@@ -46,7 +46,7 @@ use crate::i18n::Lang;
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
     Some(v) => v,
-    None => "127.0.0.1:4433",
+    None => "airhand.rw2.cc:4433",
 };
 
 /// 编译进程序的服务器证书 SHA-256 指纹（64 位十六进制，允许用 `:` 或空白分隔），`config.toml` 里没有设置时使用。

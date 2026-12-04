@@ -1,0 +1,119 @@
+name: Build Windows Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Override AIRHAND_SERVER host:port (empty = use built-in default airhand.rw2.cc:4433)"
+        required: false
+        default: ""
+      server_fp:
+        description: "Optional AIRHAND_SERVER_FP (64-hex SHA-256 fingerprint, empty = trust on first use)"
+        required: false
+        default: ""
+      version:
+        description: "Optional version override (e.g. 0.4.1, empty = tauri.conf.json version)"
+        required: false
+        default: ""
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Windows x64 (NSIS)
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'build-windows')
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      AIRHAND_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NASM
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+
+      - name: Configure build metadata
+        id: meta
+        env:
+          INPUT_SERVER: ${{ inputs.server }}
+          INPUT_SERVER_FP: ${{ inputs.server_fp }}
+          INPUT_VERSION: ${{ inputs.version }}
+          VAR_SERVER: ${{ vars.AIRHAND_SERVER }}
+          VAR_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+        run: |
+          version="${INPUT_VERSION:-$(node -p 'require("./client/src-tauri/tauri.conf.json").version')}"
+          if [ -n "$INPUT_VERSION" ]; then
+            node .github/scripts/set-version.mjs "$version"
+          fi
+
+          server="${INPUT_SERVER:-$VAR_SERVER}"
+          fp="${INPUT_SERVER_FP:-$VAR_SERVER_FP}"
+          if [ -n "$server" ]; then
+            echo "AIRHAND_SERVER=$server" >> "$GITHUB_ENV"
+            effective_server="$server"
+          else
+            effective_server="airhand.rw2.cc:4433 (built-in default)"
+          fi
+          if [ -n "$fp" ]; then
+            echo "AIRHAND_SERVER_FP=$fp" >> "$GITHUB_ENV"
+            fp_mode="pinned"
+          else
+            fp_mode="trust on first use (empty)"
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Airhand Windows x64 Build ($version)"
+            echo "- Server: \`$effective_server\`"
+            echo "- Fingerprint: $fp_mode"
+            echo "- Update repo: \`$AIRHAND_UPDATE_REPO\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Collect
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          (cd dist && sha256sum "Airhand_${VERSION}_windows-x64-setup.exe" > SHA256SUMS.txt)
+          ls -lh dist
+          cat dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Airhand-windows-x64-${{ steps.meta.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
