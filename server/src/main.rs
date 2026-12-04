@@ -3,6 +3,7 @@
 //! 环境变量：
 //! * `AIRHAND_LISTEN`        QUIC 中转与信令监听地址，默认 `0.0.0.0:4433`（UDP）
 //! * `AIRHAND_HTTP_LISTEN`   Web 管理后台与账号 API 监听地址（单端口 HTTP/HTTPS 双协议），默认 `0.0.0.0:8443`（TCP）；设为 `off`/`disabled`/`none` 可关闭
+//! * `AIRHAND_HTTP_ROOT`     Web 管理后台静态资源目录（未设置时依次探测 `<exe_dir>/admin`、`/usr/share/airhand/admin`、`admin/dist`）
 //! * `AIRHAND_CERT`          证书路径，默认 `data/cert.pem`，`data` 是服务端程序旁边的文件夹（不存在则自动创建，证书不存在则自动生成）
 //! * `AIRHAND_KEY`           私钥路径，默认 `data/key.pem`（同上）
 //! * `AIRHAND_HTTP_CERT`     HTTP/HTTPS 控制平面独立证书路径（默认复用 `AIRHAND_CERT`）
@@ -84,6 +85,41 @@ fn resolve_db_path() -> PathBuf {
             .map(|d| d.join("airhand.db"))
             .unwrap_or_else(|| PathBuf::from("airhand.db")),
     }
+}
+
+fn resolve_http_root() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var("AIRHAND_HTTP_ROOT") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            if matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "off" | "disabled" | "none"
+            ) {
+                return None;
+            }
+            let p = PathBuf::from(trimmed);
+            if p.join("index.html").is_file() {
+                return Some(p);
+            }
+            warn!(
+                "AIRHAND_HTTP_ROOT={} does not contain index.html; falling back to placeholder page",
+                p.display()
+            );
+            return None;
+        }
+    }
+
+    let candidates = [
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("admin"))),
+        Some(PathBuf::from("/usr/share/airhand/admin")),
+        Some(PathBuf::from("admin/dist")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join("index.html").is_file())
 }
 
 fn parse_user_pass_args(cmd: &str, args: &[String]) -> Result<(String, String)> {
@@ -456,7 +492,8 @@ async fn main() -> Result<()> {
                 cleanup_state.cleanup_transient();
             }
         }));
-        let router = http::router(http_state);
+        let http_root = resolve_http_root();
+        let router = http::router_with_static(http_state, http_root.clone());
         http_task = Some(tokio::spawn(async move {
             http::tls_dual::serve(tcp_listener, router, http_tls, async move {
                 let _ = http_shutdown_rx.changed().await;
@@ -464,11 +501,15 @@ async fn main() -> Result<()> {
             .await;
         }));
         info!(
-            "HTTP/HTTPS control plane started on tcp://{http_addr} (publicApiUrl: {})",
+            "HTTP/HTTPS control plane started on tcp://{http_addr} (publicApiUrl: {}, ui: {})",
             live_settings
                 .public_api_url
                 .as_deref()
-                .unwrap_or("<inferred from Host header>")
+                .unwrap_or("<inferred from Host header>"),
+            http_root
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<built-in placeholder>".into())
         );
     } else {
         info!("HTTP/HTTPS control plane disabled (AIRHAND_HTTP_LISTEN=off)");

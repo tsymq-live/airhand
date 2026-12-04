@@ -29,6 +29,8 @@ services:
       AIRHAND_CERT_NAMES: airhand,localhost
       # Web 管理后台与账号 API 监听地址；设为 off 可关闭控制平面
       # AIRHAND_HTTP_LISTEN: "0.0.0.0:8443"
+      # Web 管理后台静态前端目录（镜像内置 /usr/share/airhand/admin；如需自定义可挂载并覆盖）
+      # AIRHAND_HTTP_ROOT: "/usr/share/airhand/admin"
       # 对外公布的控制平面 URL（用于客户端自动发现后台与 OAuth 回调，不填则从请求 Host 推断）
       # AIRHAND_API_URL: "https://relay.example.com:8443"
       # 初始注册模式：open / invite / admin_only（默认 admin_only，仅管理员建号或引导页面创建首管）
