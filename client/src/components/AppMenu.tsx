@@ -54,7 +54,8 @@ export function SettingsButton() {
         aria-expanded={open}
         onClick={toggle}
       >
-        <IconSettings size={17} />
+        <IconSettings size={16} />
+        <span>{t("menu.title")}</span>
         {update && <span className="title-dot" />}
       </button>
       {open && <AppMenu onClose={close} />}

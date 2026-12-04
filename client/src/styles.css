@@ -305,11 +305,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 }
 .tab.pinned {
   flex: none;
-  width: 50px;
+  width: auto;
   min-width: 0;
   justify-content: center;
-  gap: 4px;
-  padding: 0;
+  gap: 5px;
+  padding: 0 10px;
   container-type: normal;
 }
 .tab-count {
@@ -408,17 +408,22 @@ html.os-web .title-actions {
 }
 
 .title-btn {
-  width: 30px;
   height: 30px;
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 9px;
   border-radius: 9px;
   color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
   transition:
     background 0.12s,
     color 0.12s;
 }
 .title-btn svg {
+  flex-shrink: 0;
   transition: transform 0.3s ease;
 }
 .title-btn:hover,
@@ -655,8 +660,8 @@ kbd {
 }
 .title-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 4px;
+  right: 4px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -1808,7 +1813,7 @@ kbd {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 0 8px;
   background: rgba(12, 14, 22, 0.55);
   border-top: 1px solid var(--line);
@@ -1942,20 +1947,30 @@ kbd {
   height: 32px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 11px;
+  gap: 5px;
+  padding: 0 9px;
   border-radius: 9px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 12.5px;
   white-space: nowrap;
   transition:
     background 0.12s,
     color 0.12s;
 }
+.tb-btn svg {
+  flex-shrink: 0;
+}
 .tb-btn.icon {
   width: 32px;
   padding: 0;
   justify-content: center;
+}
+@media (max-width: 1080px) {
+  .tb-btn {
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
 }
 .tb-btn:hover,
 .tb-btn.on {
@@ -1975,8 +1990,8 @@ kbd {
 /* 工具栏按钮上的状态小圆点 */
 .tb-dot {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 3px;
+  right: 3px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -2341,7 +2356,7 @@ kbd {
   position: absolute;
   top: 8px;
   left: 50%;
-  width: min(1100px, calc(100% - 40px));
+  width: min(1280px, calc(100% - 32px));
   transform: translate(-50%, calc(-100% - 16px));
   border: 1px solid var(--edge-2);
   border-radius: 16px;
@@ -2432,7 +2447,7 @@ kbd {
   top: 8px;
   left: 50%;
   right: auto;
-  width: min(620px, calc(100% - 40px));
+  width: min(720px, calc(100% - 32px));
   height: 44px;
   border: 1px solid var(--edge-2);
   border-radius: 14px;

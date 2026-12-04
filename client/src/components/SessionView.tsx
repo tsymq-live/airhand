@@ -34,7 +34,6 @@ import {
   IconPointer,
   IconPopIn,
   IconPopOut,
-  IconPower,
   IconRefresh,
   IconShield,
   IconShieldOff,
@@ -359,7 +358,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
               >
                 <span key={s.toolbarNoticeSeq} className={`notice-pill-inner ${s.toolbarNoticeSeq > 0 ? "pulse" : ""}`}>
                   <IconWarn size={14} />
-                  <span>{s.toolbarNotices.length}</span>
+                  <span>
+                    {t("notice.short")} {s.toolbarNotices.length}
+                  </span>
                 </span>
               </button>
               {menu === "notices" && (
@@ -406,7 +407,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
-                <IconMonitor size={17} />
+                <IconMonitor size={16} />
                 <span>
                   {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
                 </span>
@@ -493,15 +494,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           <div className="menu-anchor">
             <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
-              <IconSliders size={17} />
+              <IconSliders size={16} />
               <span>{t("session.quality")}</span>
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
           <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
-              <IconKeyboard size={17} />
+            <button className={`tb-btn ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
+              <IconKeyboard size={16} />
+              <span>{t(s.hostActions.length > 0 ? "session.systemKeysShort" : "session.shortcutsShort")}</span>
             </button>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
@@ -557,11 +559,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
+              className={`tb-btn ${menu === "clipboard" ? "on" : ""}`}
               title={t("session.clipboard")}
               onClick={() => toggleMenu("clipboard")}
             >
-              <IconClipboard size={17} />
+              <IconClipboard size={16} />
+              <span>{t("session.clipboard")}</span>
               {s.clipboardSync && <span className="tb-dot" />}
             </button>
             {menu === "clipboard" && (
@@ -603,11 +606,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
               const audioWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
               return (
                 <button
-                  className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
+                  className={`tb-btn ${menu === "audio" ? "on" : ""}`}
                   title={audioWarn ? audioHint(s) : s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
                   onClick={() => toggleMenu("audio")}
                 >
-                  {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
+                  {s.audioEnabled ? <IconVolume size={16} /> : <IconVolumeOff size={16} />}
+                  <span>{t("session.sound")}</span>
                   {audioWarn ? <span className="tb-dot warn" /> : s.audioEnabled && s.avSync && <span className="tb-dot" />}
                 </button>
               );
@@ -662,11 +666,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
+                className={`tb-btn ${menu === "mic" ? "on" : ""}`}
                 title={s.micLive ? t("session.micOn") : t("session.mic")}
                 onClick={() => toggleMenu("mic")}
               >
-                {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
+                {s.micEnabled ? <IconMic size={16} /> : <IconMicOff size={16} />}
+                <span>{t("session.micShort")}</span>
                 {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
               </button>
               {menu === "mic" && (
@@ -691,11 +696,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
+                className={`tb-btn ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
                 title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
                 onClick={() => toggleMenu("privacy")}
               >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+                {privacyActive(s) ? <IconShield size={16} /> : <IconShieldOff size={16} />}
+                <span>{t("session.privacyShort")}</span>
                 {s.privacyState === "failed" ? (
                   <span className="tb-dot warn" />
                 ) : (
@@ -731,11 +737,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 手柄：对方说了它能不能接、这里也接着手柄（浏览器在手柄上按过键之后才说）时才显示
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "gamepad" ? "on" : ""}`}
+                className={`tb-btn ${menu === "gamepad" ? "on" : ""}`}
                 title={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")}
                 onClick={() => toggleMenu("gamepad")}
               >
-                <IconController size={17} />
+                <IconController size={16} />
+                <span>{t("session.gamepad")}</span>
                 {s.gamepadEnabled && s.gamepadState !== "ready" ? (
                   <span className="tb-dot warn" />
                 ) : (
@@ -776,35 +783,34 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
+                className={`tb-btn ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
                 title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
                 onClick={() => toggleMenu("mouse")}
               >
-                <MouseIcon size={17} />
+                <MouseIcon size={16} />
+                <span>{t("mouse.title")}</span>
               </button>
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
           <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
+              className={`tb-btn ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
               title={t("scale.title")}
               onClick={() => toggleMenu("scale")}
             >
-              <IconFit size={17} />
+              <IconFit size={16} />
+              <span>{t("scale.short")}</span>
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
           <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
+            className={`tb-btn ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
             onClick={fullscreen}
           >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
-          <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconPower size={17} />
+            {immersive ? <IconShrink size={16} /> : <IconExpand size={16} />}
+            <span>{t("session.fullscreen")}</span>
           </button>
         </div>
       </header>
