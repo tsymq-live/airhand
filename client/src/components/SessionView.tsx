@@ -322,6 +322,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </span>
             </span>
           )}
+          {s.guestThrottled && live && (
+            <span className="tag warn" title={t("session.guestThrottledHint")}>
+              <span className="tag-text">{t("session.guestThrottled")}</span>
+            </span>
+          )}
         </div>
 
         <div className="tb-right">

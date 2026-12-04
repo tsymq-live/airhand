@@ -380,6 +380,10 @@ fn awdl_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
 /// 被控端：服务器状态、控制码、正在控制本机的控制端
 fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
     menu.append(&label(app, server_line(&st.host.server))?)?;
+    if let Some(bound) = &st.host.bound_account {
+        let u = &bound.username;
+        menu.append(&label(app, tr!("已绑定账号：{u}", "Bound account: {u}"))?)?;
+    }
     {
         #[cfg(target_os = "macos")]
         permission_items(app, menu)?;

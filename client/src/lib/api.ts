@@ -580,6 +580,164 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  /** 账号与云端设备（只有桌面版；网页端请直接访问门户站点） */
+  readonly account?: AccountBackend;
+  /** 云端已绑定被控端上下线状态推送 */
+  onDeviceStatus(cb: (u: DeviceStatusUpdate) => void): () => void;
+  /** 信令握手 / 认证响应中服务器宣告的元信息（apiUrl 与账号） */
+  onServerMeta(cb: (m: ServerMeta) => void): () => void;
+}
+
+export interface DeviceStatusUpdate {
+  deviceId: string;
+  code: number;
+  online: boolean;
+  name: string;
+  os: string;
+}
+
+export interface ServerMeta {
+  apiUrl: string | null;
+  account: { userId: string; username: string } | null;
+}
+
+export interface AccountUser {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: string;
+}
+
+export interface BoundAccount {
+  deviceId: string;
+  userId: string;
+  username: string;
+}
+
+export interface AccountState {
+  server: string;
+  apiUrl: string | null;
+  resolvedApiUrl: string | null;
+  signedIn: boolean;
+  user: AccountUser | null;
+  hostBound: BoundAccount | null;
+  pendingTicket: boolean;
+}
+
+export interface OAuthProviders {
+  google: boolean;
+  github: boolean;
+  wechat: boolean;
+}
+
+export interface ServerAuthInfo {
+  needsSetup: boolean;
+  registrationMode: string;
+  guestRelayKbps: number;
+  publicApiUrl: string | null;
+  oauth: OAuthProviders;
+}
+
+export interface BrowserLoginStart {
+  ticketId: string;
+  expiresInSecs: number;
+}
+
+export interface BrowserLoginPoll {
+  status: string;
+  state: AccountState | null;
+}
+
+export interface OwnedDevice {
+  id: string;
+  userId: string;
+  ownerUsername: string;
+  groupId: string | null;
+  code: number;
+  hostname: string;
+  os: string;
+  alias: string;
+  hostKey: string;
+  prefs: unknown;
+  createdAt: number;
+  lastSeenAt: number;
+  online: boolean;
+  activeSessions: number;
+  liveName: string | null;
+  liveOs: string | null;
+}
+
+export interface CloudSavedDevice {
+  id: string;
+  groupId: string | null;
+  code: number;
+  alias: string;
+  hostName: string;
+  hostOs: string;
+  hostKey: string;
+  resumeToken: number[] | null;
+  prefs: unknown;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DeviceGroup {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+}
+
+export interface CloudDevicesSnapshot {
+  ownedDevices: OwnedDevice[];
+  savedDevices: CloudSavedDevice[];
+  groups: DeviceGroup[];
+}
+
+export interface UpdateDevicePatch {
+  alias?: string;
+  groupId?: string | null;
+  prefs?: unknown;
+}
+
+export interface UpsertSavedDeviceInput {
+  groupId?: string;
+  code: number;
+  alias: string;
+  hostName: string;
+  hostOs: string;
+  hostKey: string;
+  resumeToken?: number[];
+  prefs?: unknown;
+}
+
+export interface AccountError {
+  code: string;
+  message: string;
+}
+
+export interface AccountBackend {
+  state(refresh?: boolean): Promise<AccountState>;
+  onChanged(cb: (s: AccountState) => void): () => void;
+  serverInfo(): Promise<ServerAuthInfo>;
+  loginPassword(username: string, password: string): Promise<AccountState>;
+  startBrowserLogin(): Promise<BrowserLoginStart>;
+  pollBrowserLogin(): Promise<BrowserLoginPoll>;
+  cancelBrowserLogin(): Promise<void>;
+  logout(): Promise<AccountState>;
+  openPortal(): Promise<void>;
+  bindHost(alias?: string): Promise<OwnedDevice>;
+  unbindHost(): Promise<AccountState>;
+  listDevices(): Promise<CloudDevicesSnapshot>;
+  updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;
+  unbindOwned(id: string): Promise<void>;
+  upsertSaved(input: UpsertSavedDeviceInput): Promise<CloudSavedDevice>;
+  updateSaved(id: string, patch: UpdateDevicePatch): Promise<CloudSavedDevice>;
+  deleteSaved(id: string): Promise<void>;
+  createGroup(name: string, sortOrder?: number): Promise<DeviceGroup>;
+  updateGroup(id: string, name?: string, sortOrder?: number): Promise<DeviceGroup>;
+  deleteGroup(id: string): Promise<void>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

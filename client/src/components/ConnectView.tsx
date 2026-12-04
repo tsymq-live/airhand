@@ -2,19 +2,39 @@
 //
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
 import { useEffect, useRef, useState } from "react";
-import type { SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import type { CloudSavedDevice, DeviceGroup, OwnedDevice, SavedDevice } from "../lib/api";
+import {
+  createCloudGroup,
+  deleteCloudGroup,
+  fmtCode,
+  forgetDevice,
+  loadCloudDevices,
+  moveCloudSavedGroup,
+  moveOwnedDeviceGroup,
+  openSession,
+  openTerminal,
+  removeCloudSaved,
+  renameCloudGroup,
+  renameCloudSaved,
+  renameDevice,
+  renameOwnedDevice,
+  resetDraft,
+  restoreDevice,
+  toAccountError,
+  unbindOwnedDevice,
+} from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
-import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings, type PresetId } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
+import type { Codec } from "../lib/api";
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconTerminal, IconWarn } from "./Icons";
+import { IconBolt, IconClose, IconFolder, IconMonitor, IconPencil, IconSearch, IconTerminal, IconWarn } from "./Icons";
 
 export function ConnectView() {
   const t = useT();
@@ -23,6 +43,7 @@ export function ConnectView() {
   const serverProblem = useStore((s) => s.serverProblem);
   const decoders = useStore((s) => s.decoders);
   const devices = useStore((s) => s.devices);
+  const signedIn = useStore((s) => Boolean(s.account?.signedIn));
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
@@ -251,8 +272,540 @@ export function ConnectView() {
           </div>
         </section>
 
-        <MyDevices onOpen={openDevice} onTerminal={(d) => void openTerminal(d.code)} disabled={busy || !online} />
+        {signedIn && <CloudDevices preset={preset} codec={codec} disabled={busy || !online} />}
+        {(!signedIn || devices.length > 0) && (
+          <MyDevices onOpen={openDevice} onTerminal={(d) => void openTerminal(d.code)} disabled={busy || !online} />
+        )}
       </div>
+    </div>
+  );
+}
+
+const padCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
+const ownedTitle = (d: OwnedDevice) =>
+  d.alias.trim() || d.liveName?.trim() || d.hostname || (d.code > 0 ? fmtCode(padCode(d.code)) : d.id);
+const cloudSavedTitle = (d: CloudSavedDevice) =>
+  d.alias.trim() || d.hostName || fmtCode(padCode(d.code));
+
+function matchesCloudQuery(parts: (string | number | null | undefined)[], query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return parts.some((p) => p !== null && p !== undefined && String(p).toLowerCase().includes(q));
+}
+
+function GroupSelect({
+  value,
+  groups,
+  onChange,
+}: {
+  value: string | null;
+  groups: DeviceGroup[];
+  onChange: (groupId: string | null) => void;
+}) {
+  const t = useT();
+  return (
+    <select
+      className="device-group-select"
+      value={value ?? ""}
+      aria-label={t("cloud.group")}
+      title={t("cloud.moveGroup")}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        e.stopPropagation();
+        onChange(e.target.value || null);
+      }}
+    >
+      <option value="">{t("cloud.ungrouped")}</option>
+      {groups.map((g) => (
+        <option key={g.id} value={g.id}>
+          {g.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function CloudDevices({
+  preset,
+  codec,
+  disabled,
+}: {
+  preset: PresetId;
+  codec: Codec;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const cloud = useStore((s) => s.cloud);
+  const loading = useStore((s) => s.cloudLoading);
+  const cloudError = useStore((s) => s.cloudError);
+  const sessions = useStore((s) => s.sessions);
+  const localDevices = useStore((s) => s.devices);
+  const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [query, setQuery] = useState("");
+  const [addingGroup, setAddingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editingOwnedId, setEditingOwnedId] = useState<string | null>(null);
+  const [editingSavedId, setEditingSavedId] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const groups = cloud?.groups ?? [];
+  const owned = cloud?.ownedDevices ?? [];
+  const saved = cloud?.savedDevices ?? [];
+
+  useEffect(() => {
+    if (groupFilter !== "all" && groupFilter !== "ungrouped" && !groups.some((g) => g.id === groupFilter)) {
+      setGroupFilter("all");
+    }
+  }, [groups, groupFilter]);
+
+  const byGroup = (groupId: string | null) =>
+    groupFilter === "all" || (groupFilter === "ungrouped" ? !groupId : groupId === groupFilter);
+
+  const filteredOwned = owned.filter(
+    (d) =>
+      byGroup(d.groupId) &&
+      matchesCloudQuery([d.alias, d.liveName, d.hostname, d.os, d.liveOs, padCode(d.code)], query),
+  );
+  const filteredSaved = saved.filter(
+    (d) =>
+      byGroup(d.groupId) &&
+      matchesCloudQuery([d.alias, d.hostName, d.hostOs, padCode(d.code)], query),
+  );
+
+  const openSessions = new Map(sessions.filter(isDesktop).map((s) => [s.code, s]));
+
+  const onCreateGroup = async () => {
+    const trimmed = newGroupName.trim();
+    if (!trimmed) {
+      setAddingGroup(false);
+      return;
+    }
+    setActionErr(null);
+    try {
+      await createCloudGroup(trimmed);
+      setNewGroupName("");
+      setAddingGroup(false);
+    } catch (e) {
+      setActionErr(toAccountError(e).message);
+    }
+  };
+
+  const openOwned = (d: OwnedDevice) => {
+    if (d.code <= 0) return;
+    const codeStr = padCode(d.code);
+    const localQuality = localDevices.find((x) => x.code === codeStr)?.quality ?? null;
+    void openSession(codeStr, localQuality ?? presetSettings(preset, codec), {
+      hostKey: d.hostKey || null,
+      name: d.liveName || d.hostname,
+      os: d.liveOs || d.os,
+      pairing: null,
+    });
+  };
+
+  const openOwnedTerminal = (d: OwnedDevice) => {
+    if (d.code <= 0) return;
+    const codeStr = padCode(d.code);
+    void openTerminal(codeStr, {
+      hostKey: d.hostKey || null,
+      name: d.liveName || d.hostname,
+      os: d.liveOs || d.os,
+      pairing: null,
+    });
+  };
+
+  const openCloudSaved = (d: CloudSavedDevice) => {
+    const codeStr = padCode(d.code);
+    const localQuality = localDevices.find((x) => x.code === codeStr)?.quality ?? null;
+    void openSession(codeStr, localQuality ?? presetSettings(preset, codec), {
+      hostKey: d.hostKey || null,
+      resume: d.resumeToken,
+      name: d.hostName,
+      os: d.hostOs,
+    });
+  };
+
+  const openCloudSavedTerminal = (d: CloudSavedDevice) => {
+    const codeStr = padCode(d.code);
+    void openTerminal(codeStr, {
+      hostKey: d.hostKey || null,
+      resume: d.resumeToken,
+      name: d.hostName,
+      os: d.hostOs,
+    });
+  };
+
+  if (loading && !cloud) {
+    return <p className="nt-empty muted small">{t("cloud.loading")}</p>;
+  }
+
+  return (
+    <div className="cloud-devices">
+      {(cloudError || actionErr) && (
+        <div className="undo-bar" role="status">
+          <span>{cloudError || actionErr}</span>
+          <button
+            className="text-btn"
+            onClick={() => {
+              setActionErr(null);
+              void loadCloudDevices();
+            }}
+          >
+            {t("cloud.retry")}
+          </button>
+        </div>
+      )}
+
+      <div className="cloud-toolbar">
+        <div className="cloud-groups">
+          <button
+            className={`group-pill ${groupFilter === "all" ? "active" : ""}`}
+            onClick={() => setGroupFilter("all")}
+          >
+            {t("cloud.allGroups")}
+          </button>
+          <button
+            className={`group-pill ${groupFilter === "ungrouped" ? "active" : ""}`}
+            onClick={() => setGroupFilter("ungrouped")}
+          >
+            {t("cloud.ungrouped")}
+          </button>
+          {groups.map((g) => (
+            <div key={g.id} className={`group-pill-wrap ${groupFilter === g.id ? "active" : ""}`}>
+              {editingGroupId === g.id ? (
+                <input
+                  className="group-edit-input"
+                  autoFocus
+                  defaultValue={g.name}
+                  maxLength={32}
+                  onFocus={(e) => e.target.select()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const v = e.currentTarget.value.trim();
+                      setEditingGroupId(null);
+                      if (v && v !== g.name) {
+                        void renameCloudGroup(g.id, v).catch((err) => setActionErr(toAccountError(err).message));
+                      }
+                    } else if (e.key === "Escape") {
+                      setEditingGroupId(null);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const v = e.currentTarget.value.trim();
+                    setEditingGroupId(null);
+                    if (v && v !== g.name) {
+                      void renameCloudGroup(g.id, v).catch((err) => setActionErr(toAccountError(err).message));
+                    }
+                  }}
+                />
+              ) : (
+                <>
+                  <button className="group-pill-btn" onClick={() => setGroupFilter(g.id)}>
+                    <IconFolder size={12} />
+                    <span>{g.name}</span>
+                  </button>
+                  <button
+                    className="group-mini-btn"
+                    title={t("devices.rename")}
+                    onClick={() => setEditingGroupId(g.id)}
+                  >
+                    <IconPencil size={11} />
+                  </button>
+                  <button
+                    className="group-mini-btn"
+                    title={t("cloud.deleteGroup")}
+                    onClick={() =>
+                      void deleteCloudGroup(g.id).catch((err) => setActionErr(toAccountError(err).message))
+                    }
+                  >
+                    <IconClose size={11} />
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+          {addingGroup ? (
+            <form
+              className="group-add-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void onCreateGroup();
+              }}
+            >
+              <input
+                className="group-add-input"
+                autoFocus
+                value={newGroupName}
+                maxLength={32}
+                placeholder={t("cloud.groupNamePlaceholder")}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setAddingGroup(false);
+                    setNewGroupName("");
+                  }
+                }}
+              />
+              <button type="submit" className="text-btn small">
+                {t("cloud.add")}
+              </button>
+            </form>
+          ) : (
+            <button className="group-pill add" onClick={() => setAddingGroup(true)}>
+              + {t("cloud.newGroup")}
+            </button>
+          )}
+        </div>
+
+        {(owned.length + saved.length > 0 || query) && (
+          <label className="nt-search">
+            <IconSearch size={14} />
+            <input
+              value={query}
+              placeholder={t("devices.search")}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            />
+          </label>
+        )}
+      </div>
+
+      <section className="nt-devices">
+        <div className="section-title">
+          <span>
+            <IconMonitor size={14} />
+            {t("cloud.ownedTitle")}
+            <span className="count">{filteredOwned.length}</span>
+          </span>
+          <span className="small">{t("cloud.ownedHint")}</span>
+        </div>
+
+        {filteredOwned.length === 0 ? (
+          <p className="nt-empty muted small">{t(owned.length === 0 ? "cloud.ownedEmpty" : "devices.noMatch")}</p>
+        ) : (
+          <div className="device-list">
+            {filteredOwned.map((d) => {
+              const codeStr = padCode(d.code);
+              const session = codeStr ? openSessions.get(codeStr) : undefined;
+              const off = !session && (disabled || !d.online || d.code <= 0);
+              const editing = editingOwnedId === d.id;
+              const title = ownedTitle(d);
+              const osLabel = d.liveOs || d.os;
+              return (
+                <div
+                  key={d.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`device-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
+                  title={[d.hostname, osLabel, codeStr && fmtCode(codeStr)].filter(Boolean).join(" · ")}
+                  onClick={() => !off && !editing && openOwned(d)}
+                  onKeyDown={(e) => e.key === "Enter" && !off && !editing && openOwned(d)}
+                >
+                  <span className="avatar">
+                    {title.slice(0, 1).toUpperCase()}
+                    <span className={`status-dot ${d.online ? "online" : "offline"}`} />
+                  </span>
+                  <span className="device-meta">
+                    {editing ? (
+                      <input
+                        className="device-rename"
+                        autoFocus
+                        defaultValue={title}
+                        maxLength={60}
+                        onClick={(e) => e.stopPropagation()}
+                        onFocus={(e) => e.target.select()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") {
+                            const val = e.currentTarget.value.trim();
+                            setEditingOwnedId(null);
+                            void renameOwnedDevice(d.id, val).catch((err) => setActionErr(toAccountError(err).message));
+                          } else if (e.key === "Escape") {
+                            setEditingOwnedId(null);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const val = e.currentTarget.value.trim();
+                          setEditingOwnedId(null);
+                          if (val !== title) {
+                            void renameOwnedDevice(d.id, val).catch((err) => setActionErr(toAccountError(err).message));
+                          }
+                        }}
+                      />
+                    ) : (
+                      <span className="device-name">{title}</span>
+                    )}
+                    <span className="device-sub">
+                      {session && <span className={`dot ${session.state}`} />}
+                      {d.online ? t("cloud.online") : t("cloud.offline")}
+                      {codeStr ? ` · ${fmtCode(codeStr)}` : ""}
+                      {osLabel ? ` · ${osLabel}` : ""}
+                    </span>
+                  </span>
+                  {!editing && (
+                    <span className="device-actions">
+                      <GroupSelect
+                        value={d.groupId}
+                        groups={groups}
+                        onChange={(gid) =>
+                          void moveOwnedDeviceGroup(d.id, gid).catch((err) => setActionErr(toAccountError(err).message))
+                        }
+                      />
+                      <button
+                        className="icon-btn subtle"
+                        title={t("devices.terminal")}
+                        disabled={disabled || !d.online || d.code <= 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOwnedTerminal(d);
+                        }}
+                      >
+                        <IconTerminal size={14} />
+                      </button>
+                      <button
+                        className="icon-btn subtle"
+                        title={t("devices.rename")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingOwnedId(d.id);
+                        }}
+                      >
+                        <IconPencil size={13} />
+                      </button>
+                      <button
+                        className="icon-btn subtle"
+                        title={t("cloud.unbind")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void unbindOwnedDevice(d.id).catch((err) => setActionErr(toAccountError(err).message));
+                        }}
+                      >
+                        <IconClose size={13} />
+                      </button>
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="nt-devices">
+        <div className="section-title">
+          <span>
+            <IconMonitor size={14} />
+            {t("cloud.savedTitle")}
+            <span className="count">{filteredSaved.length}</span>
+          </span>
+          <span className="small">{t("cloud.savedHint")}</span>
+        </div>
+
+        {filteredSaved.length === 0 ? (
+          <p className="nt-empty muted small">{t(saved.length === 0 ? "cloud.savedEmpty" : "devices.noMatch")}</p>
+        ) : (
+          <div className="device-list">
+            {filteredSaved.map((d) => {
+              const codeStr = padCode(d.code);
+              const session = openSessions.get(codeStr);
+              const off = disabled && !session;
+              const editing = editingSavedId === d.id;
+              const title = cloudSavedTitle(d);
+              return (
+                <div
+                  key={d.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`device-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
+                  title={[d.hostName, d.hostOs, fmtCode(codeStr)].filter(Boolean).join(" · ")}
+                  onClick={() => !off && !editing && openCloudSaved(d)}
+                  onKeyDown={(e) => e.key === "Enter" && !off && !editing && openCloudSaved(d)}
+                >
+                  <span className="avatar">{title.slice(0, 1).toUpperCase()}</span>
+                  <span className="device-meta">
+                    {editing ? (
+                      <input
+                        className="device-rename"
+                        autoFocus
+                        defaultValue={title}
+                        maxLength={60}
+                        onClick={(e) => e.stopPropagation()}
+                        onFocus={(e) => e.target.select()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") {
+                            const val = e.currentTarget.value.trim();
+                            setEditingSavedId(null);
+                            void renameCloudSaved(d.id, val).catch((err) => setActionErr(toAccountError(err).message));
+                          } else if (e.key === "Escape") {
+                            setEditingSavedId(null);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const val = e.currentTarget.value.trim();
+                          setEditingSavedId(null);
+                          if (val !== title) {
+                            void renameCloudSaved(d.id, val).catch((err) => setActionErr(toAccountError(err).message));
+                          }
+                        }}
+                      />
+                    ) : (
+                      <span className="device-name">{title}</span>
+                    )}
+                    <span className="device-sub">
+                      {session && <span className={`dot ${session.state}`} />}
+                      {fmtCode(codeStr)}
+                      {d.hostOs ? ` · ${d.hostOs}` : ""}
+                    </span>
+                  </span>
+                  {!editing && (
+                    <span className="device-actions">
+                      <GroupSelect
+                        value={d.groupId}
+                        groups={groups}
+                        onChange={(gid) =>
+                          void moveCloudSavedGroup(d.id, gid).catch((err) => setActionErr(toAccountError(err).message))
+                        }
+                      />
+                      <button
+                        className="icon-btn subtle"
+                        title={t("devices.terminal")}
+                        disabled={disabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCloudSavedTerminal(d);
+                        }}
+                      >
+                        <IconTerminal size={14} />
+                      </button>
+                      <button
+                        className="icon-btn subtle"
+                        title={t("devices.rename")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingSavedId(d.id);
+                        }}
+                      >
+                        <IconPencil size={13} />
+                      </button>
+                      <button
+                        className="icon-btn subtle"
+                        title={t("devices.forget")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void removeCloudSaved(d.id).catch((err) => setActionErr(toAccountError(err).message));
+                        }}
+                      >
+                        <IconClose size={13} />
+                      </button>
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

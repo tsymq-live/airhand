@@ -176,12 +176,47 @@ impl HostCode {
     }
 }
 
+#[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct BindingSync {
+    cmd: mpsc::UnboundedSender<HostCmd>,
+    gate: Arc<DesktopGate>,
+    hub: StatusHub,
+    binding: Arc<std::sync::Mutex<Option<config::HostBinding>>>,
+}
+
+impl BindingSync {
+    /// 重新加载当前服务器的 `[host].binding` 并通知服务器刷新认证（绑定或解绑之后调用）
+    pub fn refresh(&self) {
+        let server = config::link().server.clone();
+        let next = config::host_binding(&server);
+        self.gate.set_same_account(next.is_some());
+        let bound = next.as_ref().map(to_bound_account);
+        *self.binding.lock().unwrap() = next;
+        self.hub.send_if_modified(|s| {
+            let changed = s.host.bound_account != bound;
+            s.host.bound_account = bound;
+            changed
+        });
+        let _ = self.cmd.send(HostCmd::RefreshAuth);
+    }
+}
+
 pub struct HostService {
     task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
+    sync: BindingSync,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
+}
+
+fn to_bound_account(b: &config::HostBinding) -> crate::status::BoundAccount {
+    crate::status::BoundAccount {
+        device_id: b.device_id.clone(),
+        user_id: b.user_id.clone(),
+        username: b.username.clone(),
+    }
 }
 
 impl HostService {
@@ -193,28 +228,52 @@ impl HostService {
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        let initial_binding = config::host_binding(&config::link().server);
+        let bound_account = initial_binding.as_ref().map(to_bound_account);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.remote_terminal != remote_terminal;
+                || s.host.remote_terminal != remote_terminal
+                || s.host.bound_account != bound_account;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.bound_account = bound_account;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
+        let binding = Arc::new(std::sync::Mutex::new(initial_binding));
         let (cmd, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
+        let task =
+            tauri::async_runtime::spawn(run(hub.clone(), gate.clone(), code, binding.clone(), rx));
+        let sync = BindingSync {
+            cmd: cmd.clone(),
+            gate: gate.clone(),
+            hub,
+            binding,
+        };
         Self {
             task,
             cmd,
             gate,
+            sync,
             _hosting: power::hosting(),
         }
     }
 
     pub fn send(&self, c: HostCmd) {
         let _ = self.cmd.send(c);
+    }
+
+    /// 重新加载当前服务器的 `[host].binding` 并通知服务器刷新认证（绑定或解绑之后调用）
+    pub fn refresh_binding(&self) {
+        self.sync.refresh();
+    }
+
+    /// 在 Windows 系统服务中交给命名管道句柄，用于在写入 `[host].binding` 后同步刷新
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn binding_sync(&self) -> BindingSync {
+        self.sync.clone()
     }
 
     /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
@@ -240,18 +299,37 @@ async fn run(
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
+    binding: Arc<std::sync::Mutex<Option<config::HostBinding>>>,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
+    let initial_server = config::link().server.clone();
     let events = Arc::new(TrayStatus {
         hub,
         gate: gate.clone(),
         code: code.clone(),
+        binding,
+        server: std::sync::Mutex::new(initial_server),
     });
     let mut links = config::watch_link();
+    let mut prev_server: Option<String> = None;
     loop {
         let link = links.borrow_and_update().clone();
+        if prev_server.as_deref() != Some(link.server.as_str()) {
+            let next_binding = config::host_binding(&link.server);
+            *events.server.lock().unwrap() = link.server.clone();
+            *events.binding.lock().unwrap() = next_binding.clone();
+            gate.set_same_account(next_binding.is_some());
+            let bound = next_binding.as_ref().map(to_bound_account);
+            if prev_server.is_some() {
+                events.hub.send_modify(|s| {
+                    s.host.api_url = None;
+                    s.host.bound_account = bound;
+                });
+            }
+            prev_server = Some(link.server.clone());
+        }
         {
             // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
             let reclaim = code.current();
@@ -298,6 +376,43 @@ struct TrayStatus {
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
+    binding: Arc<std::sync::Mutex<Option<config::HostBinding>>>,
+    server: std::sync::Mutex<String>,
+}
+
+impl TrayStatus {
+    fn sync_server_auth(&self, account: Option<&airhand_proto::signal::AccountInfo>) {
+        match account {
+            Some(info) => {
+                self.gate.set_same_account(true);
+                let device_id = self
+                    .binding
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|b| b.device_id.clone())
+                    .unwrap_or_default();
+                let next = Some(crate::status::BoundAccount {
+                    device_id,
+                    user_id: info.user_id.clone(),
+                    username: info.username.clone(),
+                });
+                self.hub.send_if_modified(|s| {
+                    let changed = s.host.bound_account != next;
+                    s.host.bound_account = next;
+                    changed
+                });
+            }
+            None => {
+                self.gate.set_same_account(false);
+                self.hub.send_if_modified(|s| {
+                    let changed = s.host.bound_account.is_some();
+                    s.host.bound_account = None;
+                    changed
+                });
+            }
+        }
+    }
 }
 
 /// 保存控制码（找不到配置文件的位置时什么也不做）。写不进去只是下次启动时换一个控制码，不影响这次运行
@@ -314,6 +429,52 @@ impl HostEvents for TrayStatus {
             let changed = st.host.server != state;
             st.host.server = state;
             changed
+        });
+    }
+
+    fn host_key(&self) -> Option<[u8; 32]> {
+        self.binding
+            .lock()
+            .unwrap()
+            .is_some()
+            .then(|| *airhand_link::host::Gate::identity(&*self.gate).public())
+    }
+
+    fn auth_token(&self) -> Option<String> {
+        self.binding
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|b| b.device_token.clone())
+    }
+
+    fn hello(&self, api_url: Option<&str>, account: Option<&airhand_proto::signal::AccountInfo>) {
+        let url = api_url.map(str::to_owned);
+        self.hub.send_if_modified(|st| {
+            let changed = st.host.api_url != url;
+            st.host.api_url = url;
+            changed
+        });
+        self.sync_server_auth(account);
+    }
+
+    fn auth_changed(&self, account: Option<&airhand_proto::signal::AccountInfo>) {
+        self.sync_server_auth(account);
+    }
+
+    fn unbound(&self, _device_id: &str) {
+        *self.binding.lock().unwrap() = None;
+        self.gate.set_same_account(false);
+        self.hub.send_if_modified(|st| {
+            let changed = st.host.bound_account.is_some();
+            st.host.bound_account = None;
+            changed
+        });
+        let srv = self.server.lock().unwrap().clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = config::clear_host_binding(Some(&srv)) {
+                warn!("can't clear unbound host binding: {e:#}");
+            }
         });
     }
 
@@ -368,6 +529,8 @@ mod tests {
             hub: hub.clone(),
             gate: DesktopGate::load(hub.clone()),
             code: code.clone(),
+            binding: Arc::default(),
+            server: std::sync::Mutex::new(String::new()),
         };
         // 托盘里只有一份，被控端每次启动拿的是它的克隆
         let next_start = code.clone();

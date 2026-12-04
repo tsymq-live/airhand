@@ -51,6 +51,7 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 # 从本机 Steam 的安装目录或自解压 ZIP 读取虚拟麦克风驱动

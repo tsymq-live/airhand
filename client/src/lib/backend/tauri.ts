@@ -6,7 +6,27 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, UpdateStatus, Updates, WindowFrame } from "../api";
+import type {
+  AccountBackend,
+  AccountState,
+  Backend,
+  BrowserLoginPoll,
+  BrowserLoginStart,
+  CloudDevicesSnapshot,
+  CloudSavedDevice,
+  DeviceGroup,
+  OwnedDevice,
+  PopoutFrames,
+  SavedDevice,
+  ServerAuthInfo,
+  ServerConfig,
+  ServerSettings,
+  UpdateDevicePatch,
+  UpdateStatus,
+  Updates,
+  UpsertSavedDeviceInput,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -61,12 +81,36 @@ const serverSettings: ServerSettings = {
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
 };
 
+const account: AccountBackend = {
+  state: (refresh) => invoke<AccountState>("account_state", refresh !== undefined ? { refresh } : {}),
+  onChanged: (cb) => unlistenLater(listen<AccountState>("account-changed", (e) => cb(e.payload))),
+  serverInfo: () => invoke<ServerAuthInfo>("account_server_info"),
+  loginPassword: (username, password) => invoke<AccountState>("account_login_password", { username, password }),
+  startBrowserLogin: () => invoke<BrowserLoginStart>("account_start_browser_login"),
+  pollBrowserLogin: () => invoke<BrowserLoginPoll>("account_poll_browser_login"),
+  cancelBrowserLogin: () => invoke<void>("account_cancel_browser_login"),
+  logout: () => invoke<AccountState>("account_logout"),
+  openPortal: () => invoke<void>("account_open_portal"),
+  bindHost: (alias) => invoke<OwnedDevice>("host_bind_account", alias !== undefined ? { alias } : {}),
+  unbindHost: () => invoke<AccountState>("host_unbind_account"),
+  listDevices: () => invoke<CloudDevicesSnapshot>("cloud_list_devices"),
+  updateOwned: (id, patch) => invoke<OwnedDevice>("cloud_update_owned", { id, patch }),
+  unbindOwned: (id) => invoke<void>("cloud_unbind_owned", { id }),
+  upsertSaved: (input: UpsertSavedDeviceInput) => invoke<CloudSavedDevice>("cloud_upsert_saved", { input }),
+  updateSaved: (id, patch: UpdateDevicePatch) => invoke<CloudSavedDevice>("cloud_update_saved", { id, patch }),
+  deleteSaved: (id) => invoke<void>("cloud_delete_saved", { id }),
+  createGroup: (name, sortOrder) => invoke<DeviceGroup>("cloud_create_group", { name, sortOrder }),
+  updateGroup: (id, name, sortOrder) => invoke<DeviceGroup>("cloud_update_group", { id, name, sortOrder }),
+  deleteGroup: (id) => invoke<void>("cloud_delete_group", { id }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly account = account;
 
   constructor() {
     super(() => invoke<string>("console_url"));

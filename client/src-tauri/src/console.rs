@@ -126,6 +126,13 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
+        auth: Some(state.account.subscribe_token()),
+        meta: Some({
+            let account = std::sync::Arc::clone(&state.account);
+            std::sync::Arc::new(move |api_url, _acct| {
+                account.set_advertised_api_url(api_url);
+            })
+        }),
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))

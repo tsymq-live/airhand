@@ -27,7 +27,7 @@ use tracing::{info, warn};
 
 use crate::status::StatusHub;
 
-pub use install::{Target, open_url};
+pub use install::{Target, open_external_url, open_url};
 
 /// 更新源：GitHub 仓库 `owner/repo`，构建时用环境变量 `AIRHAND_UPDATE_REPO` 指定（见模块说明）。
 /// 没有设置（或者是空的）时为 `None`：不检查更新

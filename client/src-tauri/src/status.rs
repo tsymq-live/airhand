@@ -29,6 +29,15 @@ pub struct AppStatus {
     pub update: crate::update::UpdateStatus,
 }
 
+/// 被控端绑定到的云端账号信息（已绑定且服务端校验通过时展示）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundAccount {
+    pub device_id: String,
+    pub user_id: String,
+    pub username: String,
+}
+
 /// 被控端的状态。Windows 安装版由系统服务里的被控端经命名管道发给托盘（见 `winsvc::ipc`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostStatus {
@@ -54,10 +63,19 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
-    /// 允许远程终端（托盘菜单里切换，见 `host::terminal`）。`None`：还不知道（被控端还没启动、托盘还没连上服务里的
+    /// 允许远程终端（托盘菜单里切换，见 `host::terminal`）。`None`：还不知道（被控端还没启动、还没连上服务里的
     /// 被控端、服务里的被控端是旧版本），托盘里不显示这一项
     #[serde(default)]
     pub remote_terminal: Option<bool>,
+    /// 中转服务器在信令握手里宣告的 HTTP 控制面地址（例如 `https://relay.example.com:8443`）
+    #[serde(default)]
+    pub api_url: Option<String>,
+    /// 本机当前已绑定到云端账号（仅当服务端认领凭证有效时有值）
+    #[serde(default)]
+    pub bound_account: Option<BoundAccount>,
+    /// 本机被控端的端到端加密公钥（64 位小写十六进制），绑定账号时提交给服务器
+    #[serde(default)]
+    pub host_key: Option<String>,
 }
 
 impl Default for HostStatus {
@@ -72,6 +90,9 @@ impl Default for HostStatus {
             lock_on_end: None,
             prevent_sleep: None,
             remote_terminal: None,
+            api_url: None,
+            bound_account: None,
+            host_key: None,
         }
     }
 }

@@ -19,6 +19,7 @@ pub struct DesktopGate {
     identity: Identity,
     pairing: Pairing,
     hub: StatusHub,
+    same_account: std::sync::atomic::AtomicBool,
 }
 
 /// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
@@ -65,13 +66,26 @@ impl DesktopGate {
         };
         let pairing = Pairing::new(Some(saved.pairing), ConfigStore(hub.clone()));
         let state = pairing.state();
-        info!(key = %hex(identity.public()), paired = state.paired.len(), "host identity loaded");
+        let bound = config::host_binding(&config::link().server).is_some();
+        let pub_hex = hex(identity.public());
+        info!(key = %pub_hex, paired = state.paired.len(), bound, "host identity loaded");
+        hub.send_modify(|s| s.host.host_key = Some(pub_hex));
         publish(&hub, &state);
         Arc::new(Self {
             identity,
             pairing,
             hub,
+            same_account: std::sync::atomic::AtomicBool::new(bound),
         })
+    }
+
+    pub fn set_same_account(&self, allow: bool) {
+        self.same_account
+            .store(allow, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn public_key_hex(&self) -> String {
+        hex(self.identity.public())
     }
 
     /// 本机用户换一个配对码（托盘菜单）：暂停的配对也随之恢复。配对过的控制端不受影响
@@ -116,6 +130,10 @@ impl Gate for DesktopGate {
 
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
+    }
+
+    fn allows_same_account(&self) -> bool {
+        self.same_account.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）

@@ -17,6 +17,7 @@
 // 最先声明：其它模块都要用到 `tr!`
 #[macro_use]
 mod i18n;
+mod account;
 #[cfg(target_os = "macos")]
 mod awdl;
 mod clipboard;
@@ -44,8 +45,8 @@ mod update;
 mod winsvc;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::Problem;
@@ -76,6 +77,8 @@ pub struct AppState {
     console: tokio::sync::OnceCell<String>,
     /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
     updater: std::sync::OnceLock<update::Updater>,
+    /// 账号会话、设备绑定与云端控制面管理
+    account: Arc<account::AccountManager>,
 }
 
 #[derive(Default)]
@@ -111,6 +114,7 @@ impl Hosting {
             Hosting::Service(link) => link.send(match cmd {
                 HostCmd::KickAll => winsvc::ipc::ToAgent::KickAll,
                 HostCmd::NewCode => winsvc::ipc::ToAgent::NewCode,
+                HostCmd::RefreshAuth => winsvc::ipc::ToAgent::RefreshAuth,
             }),
         }
     }
@@ -836,6 +840,370 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
+// ───────────────────────────── 账号与云端设备 ─────────────────────────────
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn persist_account_sessions(
+    state: &AppState,
+    entries: Vec<String>,
+) -> Result<(), account::AccountError> {
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sv = state.services.lock().unwrap();
+        return match &sv.host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(winsvc::ipc::ToAgent::SaveAccountSessions { entries });
+                Ok(())
+            }
+            _ => Err(account::AccountError::new(
+                "service_unreachable",
+                "the Airhand service isn't reachable from this session",
+            )),
+        };
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_account_sessions(&entries))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+        .map_err(|e| account::AccountError::new("config_error", format!("{e:#}")))
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn persist_host_binding(
+    state: &AppState,
+    binding: config::HostBinding,
+) -> Result<(), account::AccountError> {
+    let bound = status::BoundAccount {
+        device_id: binding.device_id.clone(),
+        user_id: binding.user_id.clone(),
+        username: binding.username.clone(),
+    };
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(winsvc::ipc::ToAgent::SetHostBinding { binding });
+            }
+            _ => {
+                return Err(account::AccountError::new(
+                    "service_unreachable",
+                    "the Airhand service isn't reachable from this session",
+                ));
+            }
+        }
+        state.account.set_host_bound(Some(bound));
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_host_binding(&binding))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+        .map_err(|e| account::AccountError::new("config_error", format!("{e:#}")))?;
+    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+        h.refresh_binding();
+    }
+    state.account.set_host_bound(Some(bound));
+    Ok(())
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn clear_persisted_host_binding(
+    state: &AppState,
+    server: Option<String>,
+) -> Result<(), account::AccountError> {
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(winsvc::ipc::ToAgent::ClearHostBinding { server });
+            }
+            _ => {
+                return Err(account::AccountError::new(
+                    "service_unreachable",
+                    "the Airhand service isn't reachable from this session",
+                ));
+            }
+        }
+        state.account.set_host_bound(None);
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || config::clear_host_binding(server.as_deref()))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+        .map_err(|e| account::AccountError::new("config_error", format!("{e:#}")))?;
+    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+        h.refresh_binding();
+    }
+    state.account.set_host_bound(None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_state(
+    state: tauri::State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<account::AccountState, account::AccountError> {
+    if refresh.unwrap_or(false) && state.account.state().signed_in {
+        let acct = Arc::clone(&state.account);
+        if let Ok(Ok((st, updated))) =
+            tauri::async_runtime::spawn_blocking(move || acct.refresh_profile()).await
+        {
+            if let Some((_server, _next, entries)) = updated {
+                let _ = persist_account_sessions(&state, entries).await;
+            }
+            return Ok(st);
+        }
+    }
+    Ok(state.account.state())
+}
+
+#[tauri::command]
+async fn account_server_info(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::ServerAuthInfo, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.server_info())
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn account_login_password(
+    state: tauri::State<'_, AppState>,
+    username: String,
+    password: String,
+) -> Result<account::AccountState, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (st, _server, entries) =
+        tauri::async_runtime::spawn_blocking(move || acct.login_password(username, password))
+            .await
+            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    persist_account_sessions(&state, entries).await?;
+    Ok(st)
+}
+
+#[tauri::command]
+async fn account_start_browser_login(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::BrowserLoginStart, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.start_browser_login())
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn account_poll_browser_login(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::BrowserLoginPoll, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (poll, persisted) = tauri::async_runtime::spawn_blocking(move || acct.poll_browser_login())
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    if let Some((_server, entries)) = persisted {
+        persist_account_sessions(&state, entries).await?;
+    }
+    Ok(poll)
+}
+
+#[tauri::command]
+fn account_cancel_browser_login(state: tauri::State<'_, AppState>) {
+    state.account.cancel_browser_login();
+}
+
+#[tauri::command]
+async fn account_logout(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::AccountState, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || acct.logout())
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    persist_account_sessions(&state, entries).await?;
+    Ok(st)
+}
+
+#[tauri::command]
+fn account_open_portal(state: tauri::State<'_, AppState>) -> Result<(), account::AccountError> {
+    state.account.open_portal()
+}
+
+#[tauri::command]
+async fn host_bind_account(
+    state: tauri::State<'_, AppState>,
+    alias: Option<String>,
+) -> Result<account::OwnedDevice, account::AccountError> {
+    let host = state.hub.borrow().host.clone();
+    let code = host.code;
+    let mut host_key = host.host_key;
+    if host_key.is_none()
+        && let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host
+    {
+        host_key = Some(h.gate().public_key_hex());
+    }
+    let acct = Arc::clone(&state.account);
+    let (device, binding) =
+        tauri::async_runtime::spawn_blocking(move || acct.bind_host(alias, code, host_key))
+            .await
+            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    persist_host_binding(&state, binding).await?;
+    Ok(device)
+}
+
+#[tauri::command]
+async fn host_unbind_account(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::AccountState, account::AccountError> {
+    let cur = state.account.state();
+    let device_id = state
+        .account
+        .current_host_device_id()
+        .or_else(|| {
+            state
+                .hub
+                .borrow()
+                .host
+                .bound_account
+                .as_ref()
+                .map(|b| b.device_id.clone())
+        })
+        .unwrap_or_default();
+    let server = cur.server.clone();
+    if cur.signed_in && !device_id.is_empty() {
+        let acct = Arc::clone(&state.account);
+        let id = device_id.clone();
+        match tauri::async_runtime::spawn_blocking(move || acct.unbind_owned(&id))
+            .await
+            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+        {
+            Ok(_) => {}
+            Err(e) if e.code == "device_not_found" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    clear_persisted_host_binding(&state, Some(server)).await?;
+    Ok(state.account.state())
+}
+
+#[tauri::command]
+async fn cloud_list_devices(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::CloudDevicesSnapshot, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.list_devices())
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_update_owned(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    patch: account::UpdateDevicePatch,
+) -> Result<account::OwnedDevice, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.update_owned(&id, patch))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_unbind_owned(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let id_req = id.clone();
+    let server = tauri::async_runtime::spawn_blocking(move || acct.unbind_owned(&id_req))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    let matches_local = state.account.current_host_device_id().as_deref() == Some(id.as_str())
+        || state
+            .hub
+            .borrow()
+            .host
+            .bound_account
+            .as_ref()
+            .is_some_and(|b| b.device_id == id);
+    if matches_local {
+        clear_persisted_host_binding(&state, Some(server)).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn cloud_upsert_saved(
+    state: tauri::State<'_, AppState>,
+    input: account::UpsertSavedDeviceInput,
+) -> Result<account::SavedDevice, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.upsert_saved(input))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_update_saved(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    patch: account::UpdateDevicePatch,
+) -> Result<account::SavedDevice, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.update_saved(&id, patch))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_delete_saved(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.delete_saved(&id))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_create_group(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    sort_order: Option<i64>,
+) -> Result<account::DeviceGroup, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.create_group(name, sort_order))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_update_group(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    name: Option<String>,
+    sort_order: Option<i64>,
+) -> Result<account::DeviceGroup, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.update_group(&id, name, sort_order))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn cloud_delete_group(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || acct.delete_group(&id))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
@@ -918,6 +1286,19 @@ pub fn run() {
     clipfiles::linux::sweep_stale();
 
     let hub = status::new_hub();
+    let initial_link = config::link();
+    let initial_session = config::account_session(&initial_link.server);
+    let initial_host_bound =
+        config::host_binding(&initial_link.server).map(|b| status::BoundAccount {
+            device_id: b.device_id,
+            user_id: b.user_id,
+            username: b.username,
+        });
+    let account = Arc::new(account::AccountManager::new(
+        initial_link.server.clone(),
+        initial_session,
+        initial_host_bound,
+    ));
     hub.send_modify(|s| s.update = update::initial(&update_target));
     #[cfg(windows)]
     hub.send_modify(|s| s.user_autostart = user_autostart);
@@ -925,6 +1306,7 @@ pub fn run() {
     clipfiles::macos::init(&hub);
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
+    let account_setup = Arc::clone(&account);
     let app = tauri::Builder::default()
         .manage(AppState {
             hub: hub.clone(),
@@ -934,6 +1316,7 @@ pub fn run() {
             service_mode,
             console: Default::default(),
             updater: Default::default(),
+            account,
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -962,9 +1345,29 @@ pub fn run() {
             update_open_page,
             update_set_channel,
             update_set_auto_check,
+            account_state,
+            account_server_info,
+            account_login_password,
+            account_start_browser_login,
+            account_poll_browser_login,
+            account_cancel_browser_login,
+            account_logout,
+            account_open_portal,
+            host_bind_account,
+            host_unbind_account,
+            cloud_list_devices,
+            cloud_update_owned,
+            cloud_unbind_owned,
+            cloud_upsert_saved,
+            cloud_update_saved,
+            cloud_delete_saved,
+            cloud_create_group,
+            cloud_update_group,
+            cloud_delete_group,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            account_setup.attach_app(handle.clone());
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -1012,11 +1415,28 @@ pub fn run() {
                 login_item_startup(hub.clone());
             }
 
+            // 中转服务器切换 → 切换当前服务器的登录会话与控制端认证
+            let mut link_rx = config::watch_link();
+            let acct_link = Arc::clone(&account_setup);
+            let mut prev_server = link_rx.borrow_and_update().server.clone();
+            tauri::async_runtime::spawn(async move {
+                while link_rx.changed().await.is_ok() {
+                    let next_server = link_rx.borrow_and_update().server.clone();
+                    if next_server != prev_server {
+                        prev_server = next_server.clone();
+                        acct_link.on_server_switched(next_server);
+                    }
+                }
+            });
+
             // 状态（或界面语言）变化 → 刷新托盘 / 通知控制台
             let mut rx = hub.subscribe();
+            let acct_status = account_setup;
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
                 let mut update = None;
+                let mut api_url: Option<String> = None;
+                let mut bound_account: Option<status::BoundAccount> = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -1030,6 +1450,16 @@ pub fn run() {
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
                         update = Some(st.update);
+                    }
+                    if let Some(url) = st.host.api_url.clone()
+                        && api_url.as_ref() != Some(&url)
+                    {
+                        api_url = Some(url.clone());
+                        acct_status.set_advertised_api_url(Some(url));
+                    }
+                    if bound_account != st.host.bound_account {
+                        bound_account = st.host.bound_account.clone();
+                        acct_status.set_host_bound(bound_account.clone());
                     }
                     if rx.changed().await.is_err() {
                         break;
