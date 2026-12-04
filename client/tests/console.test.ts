@@ -399,3 +399,62 @@ test("Worker：发不出去的积压太多就断开", () => {
   assert.deepEqual(ws.sent, []);
   assert.equal(ws.closed[0], 1013);
 });
+
+test("deviceStatus 与 serverMeta 消息会推给对应监听者并支持取消订阅", async () => {
+  const h = linkHarness();
+  await tick();
+  h.fromWorker({ t: "open" });
+
+  const statuses: any[] = [];
+  const metas: any[] = [];
+  const offStatus = h.link.onDeviceStatus((u: any) => statuses.push(u));
+  const offMeta = h.link.onServerMeta((m: any) => metas.push(m));
+
+  h.text({
+    type: "serverMeta",
+    apiUrl: "https://relay.example.com:8443",
+    account: { userId: "u1", username: "alice" },
+  });
+  h.text({
+    type: "deviceStatus",
+    deviceId: "dev1",
+    code: 654321,
+    online: true,
+    name: "Studio PC",
+    os: "Windows",
+  });
+
+  offStatus();
+  offMeta();
+
+  h.text({
+    type: "deviceStatus",
+    deviceId: "dev1",
+    code: 0,
+    online: false,
+    name: "Studio PC",
+    os: "Windows",
+  });
+  h.text({
+    type: "serverMeta",
+    apiUrl: null,
+    account: null,
+  });
+
+  assert.deepEqual(plain(metas), [
+    {
+      apiUrl: "https://relay.example.com:8443",
+      account: { userId: "u1", username: "alice" },
+    },
+  ]);
+  assert.deepEqual(plain(statuses), [
+    {
+      deviceId: "dev1",
+      code: 654321,
+      online: true,
+      name: "Studio PC",
+      os: "Windows",
+    },
+  ]);
+});
+

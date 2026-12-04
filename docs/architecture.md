@@ -6,18 +6,22 @@
 
 ```mermaid
 flowchart LR
-    host["<b>Host</b><br>Windows / macOS / Linux / Android<br><br>Screen capture (Windows: DXGI Desktop Duplication)<br>GPU scaling + NV12 conversion (zero-copy)<br>Hardware encoding AV1 / HEVC / H.264<br>Input injection (Windows: SendInput)<br>System audio (Windows: WASAPI loopback) + Opus"]
-    relay["<b>airhand-server</b> (Docker)<br><br>Control-code registry / reclaim<br>Session pairing<br>Zero-copy byte relay<br>Brute-force rate limiting"]
-    ctrl["<b>Controller</b><br>Desktop console / web console / Android<br><br>Hardware decoding (WebCodecs; MediaCodec on Android)<br>Low-latency rendering<br>Input capture + local cursor<br>Multi-session / overview<br>Jitter-buffered audio"]
-    host <-->|"QUIC / TLS 1.3<br>UDP 4433"| relay
-    relay <-->|"QUIC / TLS 1.3<br>UDP 4433"| ctrl
+    host["<b>Host</b><br>Windows / macOS / Linux / Android / iOS<br><br>Screen capture (Windows: DXGI Desktop Duplication)<br>GPU scaling + NV12 conversion (zero-copy)<br>Hardware encoding AV1 / HEVC / H.264<br>Input injection (Windows: SendInput)<br>System audio (Windows: WASAPI loopback) + Opus"]
+    relay["<b>airhand-server</b> (Docker)<br><br>Control-code registry / reclaim (UDP 4433)<br>HTTP/HTTPS control plane & admin/ (TCP 8443)<br>Account / device / group SQLite store (airhand.db)<br>Zero-copy byte relay + guest bandwidth shaping<br>Brute-force rate limiting"]
+    ctrl["<b>Controller</b><br>Desktop / Web console / Android / iOS<br><br>Account auth & cloud device sync<br>Hardware decoding (WebCodecs; MediaCodec; VideoToolbox)<br>Low-latency rendering<br>Input capture + local cursor<br>Multi-session / overview<br>Jitter-buffered audio"]
+    admin["<b>Admin Dashboard (admin/)</b><br>Setup / Users / Devices / Audit / Settings"]
+    host <-->|"QUIC / TLS 1.3 (UDP 4433)<br>+ HTTPS control plane (TCP 8443)"| relay
+    relay <-->|"QUIC / TLS 1.3 (UDP 4433)<br>+ HTTPS control plane (TCP 8443)"| ctrl
+    admin <-->|"HTTPS (TCP 8443)"| relay
     host -. "end-to-end: Noise handshake (X25519) + AES-256-GCM" .- ctrl
     host <-. "direct QUIC, hole-punched (when possible)" .-> ctrl
 ```
 
 For how the host is implemented on each platform, see the [table below](#the-host-on-each-platform). How the two ends also talk without the relay: see [Direct path](#direct-path).
 
-The first bidirectional stream on every QUIC connection is the **signaling stream**. The controller includes the first end-to-end handshake message in its connection request (`ClientMsg::Connect::init`). Once approved, the relay passes it on unchanged in `ServerMsg::Incoming`, so the host can answer without another round trip.
+The first bidirectional stream on every QUIC connection is the **signaling stream** (v11). Both hosts and controllers optionally attach their bearer/binding token (`auth_token`) in `ClientHello`, and the relay responds in `ServerHello` with `api_url` plus live server metadata (`registration_mode`, active account identity, and whether guest bandwidth throttling is active). The controller includes the first end-to-end handshake message in its connection request (`ClientMsg::Connect::init`, or `same_account` authentication flag when both ends belong to the same bound account). Once approved, the relay passes it on unchanged in `ServerMsg::Incoming`, so the host can answer without another round trip.
+
+During long-lived QUIC signaling connections, the relay also pushes `ServerMsg::DeviceStatus` updates whenever a user's bound/saved devices come online or go offline, pushes `ServerMsg::DeviceUnbound` when a host binding is revoked from the cloud or admin console, and honors `ClientMsg::RefreshAuth` so token sign-ins, logouts, and reloads apply without tearing down active transport connections. The embedded HTTP/HTTPS control plane on **TCP 8443** serves both client account APIs (`/api/auth/*`, `/api/devices/*`, `/api/groups/*`, `/api/oauth/*`, `/api/info`) and the embedded React admin dashboard (`admin/`, backed by `airhand.db` tables for `users`, `sessions`, `device_bindings`, `saved_devices`, `device_groups`, `oauth_providers`, `traffic_logs`, `audit_logs`, and `settings`).
 
 Every **unidirectional session stream** starts with a 9-byte header, `session_id u64 LE | lane u8`. Control (0) and bulk (1) each use one persistent stream per end. Video (2–5) uses one stream per frame, and files (6) use one stream per fetch. The relay derives the priority and stream limits from the lane number. It then forwards available `Bytes` chunks in batches without copying payloads or waiting for a full batch. The session ends when either end's control lane ends. See `crates/airhand-proto/src/stream.rs`.
 
@@ -60,7 +64,7 @@ Through the relay every byte is encrypted and decrypted by QUIC twice, retransmi
 
 ### Frame streams and reference invalidation
 
-Video used to be a single ordered QUIC stream: one lost packet in a frame held back every later frame that had already arrived (head-of-line blocking), and through the relay there are two QUIC connections with their own retransmissions, so a loss on either leg stalls it. When the retransmission is lost too, or the path is congested, the whole video stream stops for several round trips. Protocol v10 splits it up ("Frame streams" in `airhand_proto::session`):
+Video used to be a single ordered QUIC stream: one lost packet in a frame held back every later frame that had already arrived (head-of-line blocking), and through the relay there are two QUIC connections with their own retransmissions, so a loss on either leg stalls it. When the retransmission is lost too, or the path is congested, the whole video stream stops for several round trips. Protocol v11 uses this frame-stream design ("Frame streams" in `airhand_proto::session`):
 
 - **One stream per frame**: each short stream on a video lane carries exactly one frame and then ends; a lane may open many of them (on the relay and on the direct path). A loss only stalls that one frame, later frames still arrive. The server still just forwards bytes and allows at most 256 open frame streams per end per session (`MAX_FRAME_STREAMS`, enough for every stream when several displays are shown); if one end abandons a stream (reset), the forwarded one is reset too
 - **Each frame says which frame it references** in the video header (TLV extension, type 1, `VideoHeader::reference`): a delta frame depends only on that frame (and whatever that one depends on, back to a keyframe). The controller uses it to hand only **decodable** frames to the decoder (`crates/airhand-link/src/merge.rs`): once the referenced frame has been decoded, the frame can be decoded no matter which frames in between are missing; undecodable frames aren't given to the UI and are acknowledged on its behalf. The UIs don't need to know (the header length skips the extension as before)
@@ -80,7 +84,7 @@ Which encoders use long-term references (Windows Media Foundation hardware encod
 
 `ltr_trusted` (`client/src-tauri/src/host/encoder/mf.rs`) decides which encoders use them; verify a new one with the `ltr_recovery_decodes_without_the_lost_frames` test (needs ffmpeg) before adding it. Abandoned frames make the H.264 `frame_num` skip a few values: the standard lets decoders treat that as lost frames and carry on, which ffmpeg (also the browsers' software H.264 decoder) does in tests; OpenH264's decoder doesn't support long-term references used this way, but controllers never use it to decode. If a decoder really fails, the console still asks for a keyframe.
 
-Frame streams are mandatory in v10. Every 500 ms the controller reports the number of completed and stalled frames per display. Idle displays skip empty reports.
+Frame streams are mandatory in v11. Every 500 ms the controller reports the number of completed and stalled frames per display. Idle displays skip empty reports.
 
 ### Multiple displays
 
@@ -341,4 +345,4 @@ Below, "the giver" is the end whose clipboard has the files and "the taker" is t
 - On Linux, the few things that can only be handed over as files (the tray icon for AppIndicator, WebKitGTK's GStreamer plugin cache) live in a random per-process directory under `XDG_RUNTIME_DIR` (a RAM disk) that is removed on exit, including on SIGTERM / SIGINT. Files copied on the other side are mounted at `XDG_RUNTIME_DIR/airhand-clip/<pid>` (FUSE, nothing on disk, unmounted on exit; see [Files on the clipboard](#files-on-the-clipboard)). The Mesa / NVIDIA on-disk shader caches are turned off
 - The UI language you pick is saved in `config.toml` (`language`); other console settings (closed tabs…) live in memory only
 - Android: settings, saved devices and the phone's control code are only stored in the app's private directory, never backed up or transferred, and removed by the system on uninstall (see [Where the data is stored](android.md#where-the-data-is-stored))
-- All of the above is about the desktop client. The web console is a service you deploy: it keeps its self-signed HTTPS certificate in `web/data/`, and the browser also keeps settings in memory only; My devices isn't saved there and is cleared when the page reloads (plus a session cookie when a password is set)
+- All of the above is about the desktop client. The web console is a service you deploy: it keeps its self-signed HTTPS certificate in `web/data/`, and isolates each browser's account session via an opaque server-side store + `HttpOnly` cookie, while the browser itself keeps only temporary UI settings and unpersisted state in memory (plus an access gate cookie when a password is set)

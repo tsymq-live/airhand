@@ -4,9 +4,9 @@
 
 ## Relay server
 
-The server listens on **UDP 4433**. On first start it generates a self-signed certificate in the `data/` directory next to `docker-compose.yml`. **Keep that directory**: clients recognise the server by the certificate's fingerprint, and it holds the SQLite database with the hosts' fixed control codes (`airhand.db`, plus its `-wal` / `-shm` files while the server runs). Every host that keeps its code (the desktop client with its `config.toml`, Android) gets the same code back from it, however long it has been offline.
+The server listens on **UDP 4433** (QUIC signaling and relay) and **TCP 8443** (single-port dual HTTP/HTTPS account control plane and `admin/` dashboard). On first start it generates a self-signed certificate in the `data/` directory next to `docker-compose.yml`. **Keep that directory**: clients recognise the server by the certificate's fingerprint, and it holds the SQLite database with the hosts' fixed control codes and account system data (`airhand.db`, plus its `-wal` / `-shm` files while the server runs). Every host that keeps its code (the desktop client with its `config.toml`, Android, iOS) gets the same code back from it, however long it has been offline. After initial deployment, open `https://<server-address>:8443` to complete the `/setup` wizard, create the first admin user, and configure registration policy, guest relay throttling, and OAuth providers.
 
-Upgrade the clients, web console service and relay together. All use signaling v10 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
+Upgrade the clients, web console service and relay together. All use signaling v11 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
 
 On its first start a newer server upgrades `airhand.db` to a new format (a table of retired control codes was added); older servers then refuse to open it and won't start. Back up the `data/` directory before upgrading, and restore the backup if you need to go back (and pin the old version with `AIRHAND_VERSION`, see [Images and upgrades](#images-and-upgrades)).
 
@@ -14,10 +14,14 @@ Environment variables (see `docker-compose.yml`):
 
 | Variable | Default | Description |
 |---|---|---|
-| `AIRHAND_LISTEN` | `0.0.0.0:4433` | Listen address (UDP) |
+| `AIRHAND_LISTEN` | `0.0.0.0:4433` | Listen address (UDP, QUIC signaling and relay) |
+| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | HTTP/HTTPS control plane & admin dashboard listen address (TCP, single port supporting both HTTP and HTTPS; set to `off`, `disabled`, or `none` to disable) |
+| `AIRHAND_HTTP_ROOT` | auto-detected | Directory serving the admin dashboard static assets (probes `admin` next to the binary, `/usr/share/airhand/admin`, then `admin/dist`) |
+| `AIRHAND_API_URL` | empty | Public HTTP/HTTPS control-plane URL advertised to clients in `ServerHello` and used for OAuth callbacks (e.g., `https://relay.example.com:8443`) |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem` / `data/key.pem` next to the server binary (`/data/cert.pem` / `/data/key.pem` in the Docker image) | Certificate paths; generated automatically if missing; the `data/` folder is created if it doesn't exist |
+| `AIRHAND_HTTP_CERT` / `AIRHAND_HTTP_KEY` | reuses `AIRHAND_CERT` / `AIRHAND_KEY` | Optional separate TLS certificate and private key for the HTTPS control plane; defaults to the QUIC certificate |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
-| `AIRHAND_DB` | `airhand.db` next to the certificate (by default `data/airhand.db` next to the server binary) | SQLite database with the fixed control codes (code, hash of the host's secret, last seen) and the retired ones (codes their hosts changed: code, when it was retired). Without it, codes of hosts that are offline could go to other hosts (a host still gets its code back if nobody took it), and changed codes could be taken back. If it can't be opened, or was written by a newer server, the server doesn't start and logs an error (rather than handing codes out again from an empty table) |
+| `AIRHAND_DB` | `airhand.db` next to the certificate (by default `data/airhand.db` next to the server binary) | SQLite database holding fixed control codes (code, hash of the host's secret, last seen), retired codes, and account system tables (users, sessions, device bindings, device groups, OAuth providers, traffic/audit logs, and settings). If it can't be opened, or was written by a newer server, the server doesn't start and logs an error (rather than handing codes out again from an empty table) |
 | `AIRHAND_MAX_SESSIONS` | `4` | Max simultaneous controllers per host |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max simultaneous connections per IPv4 address / IPv6 /64 (a web console uses one per browser tab; raise it if many hosts share one public IP) |
 | `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 address / IPv6 /48 per 10 minutes (getting an existing code back doesn't count) |
@@ -57,9 +61,10 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 | Variable | Default | Description |
 |---|---|---|
 | `AIRHAND_SERVER` | (required) | Relay server address `host:port` |
+| `AIRHAND_API_URL` | empty (learned from signaling) | Explicit HTTP/HTTPS URL for the relay's control plane when accessed through the web console (proxies account login, device binding, and cloud device sync) |
 | `AIRHAND_SERVER_FP` | empty | Relay certificate fingerprint. Empty means the relay's certificate is remembered on the first connection (`data/server-trust.txt`) and a different one is refused later; delete that file if the relay really gets a new certificate |
 | `AIRHAND_NAME` | `Airhand Web` | The name shown in the host's tray under who is controlling it |
-| `AIRHAND_WEB_IDENTITY` | `controller-key.txt` next to `AIRHAND_WEB_CERT` (`/data/controller-key.txt` in the image) | The web console's end-to-end identity (one private key shared by all tabs, file mode 600). Computers paired with the web console recognize it by this key; without a place to keep it the key lives in memory and every restart needs pairing again. End-to-end encryption ends at the web console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |
+| `AIRHAND_WEB_IDENTITY` | `controller-key.txt` next to `AIRHAND_WEB_CERT` (`/data/controller-key.txt` in the image) | The web console's end-to-end identity (one private key shared by all tabs, file mode 600). Computers paired with the web console recognize it by this key; without a place to keep it the key lives in memory and every restart needs pairing again. Account sessions and cloud device lists are isolated per browser via `HttpOnly` session cookies and protected against CSRF by a same-origin `X-Airhand-Web: 1` header. End-to-end encryption ends at the web console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |
 | `AIRHAND_WEB_PASSWORD` | empty | Access password: the browser shows a login prompt, any user name works. Empty means anyone who can reach the port can use the console (connecting to a computer still needs its control code) |
 | `AIRHAND_WEB_PORT` | `8080` | Port published on the Docker host |
 | `AIRHAND_VERSION` | `latest` | Image version to run (see [Images and upgrades](#images-and-upgrades)) |
@@ -72,7 +77,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 - The clipboard is the browser's: text copied on the remote computer is written to this computer's clipboard (while the page is in front); text copied here is sent when you come back to the page, which needs the browser's permission to read the clipboard (Chrome / Edge ask the first time). Firefox doesn't let pages read the clipboard on their own, so there it only syncs from the remote side
 - Outside fullscreen the browser keeps some shortcuts (Ctrl+W, Ctrl+T…) for itself; in fullscreen Chrome / Edge lock the keyboard, so the Win key, Alt+Tab and the like go to the remote computer
 - Behind a reverse proxy (for your own domain and certificate): proxy to the container's `http://…:8080`, forward WebSockets (`/ws`) and keep the `Host` header (or set `X-Forwarded-Host`), otherwise the WebSocket is rejected as cross-site. A sub-path works too
-- The image (`ghcr.io/sqlpxc/airhand-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It only needs outbound UDP (to the relay) and this one inbound TCP port
+- The image (`ghcr.io/sqlpxc/airhand-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It needs outbound UDP (to the relay), outbound TCP HTTP/HTTPS (to the relay control plane on TCP 8443 or `AIRHAND_API_URL` when account features are used), and this one inbound TCP port
 
 ## Images and upgrades
 
@@ -101,5 +106,5 @@ Both Compose files use `latest`, the newest stable release, by default. `docker 
 
   ```bash
   docker run -d --name airhand-server --restart unless-stopped \
-    -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
   ```

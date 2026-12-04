@@ -70,13 +70,15 @@ pub enum HostCmd {
     KickAll,
     /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
+    /// 重新向服务器发送本机账号绑定凭证（不踢掉现有控制端）
+    RefreshAuth,
 }
 
 impl HostCmd {
     /// 告诉被断开的控制端的原因
     pub fn reason(self) -> ByeReason {
         match self {
-            HostCmd::KickAll => ByeReason::Kicked,
+            HostCmd::KickAll | HostCmd::RefreshAuth => ByeReason::Kicked,
             HostCmd::NewCode => ByeReason::CodeChanged,
         }
     }
@@ -90,6 +92,15 @@ pub trait HostEvents: Send + Sync + 'static {
     fn host_key(&self) -> Option<[u8; 32]> {
         None
     }
+    /// 当前本机绑定账号的设备凭证（`ahd_...`），随信令认证或刷新命令发给服务器
+    fn auth_token(&self) -> Option<String> {
+        None
+    }
+    /// 握手完成拿到服务器公开元信息（`api_url` 与当前生效账号）
+    fn hello(&self, _api_url: Option<&str>, _account: Option<&airhand_proto::signal::AccountInfo>) {
+    }
+    /// 响应 [`HostCmd::RefreshAuth`] 后收到服务器返回的最新绑定账号
+    fn auth_changed(&self, _account: Option<&airhand_proto::signal::AccountInfo>) {}
     /// 服务器解绑了本机账号绑定凭证（网页端操作）
     fn unbound(&self, _device_id: &str) {}
     /// 注册成功（每次连上服务器都会），或者服务器换了密钥（本机用户断开所有控制端之后）。
@@ -191,7 +202,10 @@ where
         rekey: id.rekey && id.reclaim.is_some(),
         host_key: events.host_key(),
     };
-    let mut sig = net::connect_signal(link, Role::Host, Some(&register)).await?;
+    let mut link_with_auth = link.clone();
+    link_with_auth.auth_token = events.auth_token();
+    let mut sig = net::connect_signal(&link_with_auth, Role::Host, Some(&register)).await?;
+    events.hello(sig.api_url.as_deref(), sig.account.as_ref());
     let reclaim = &mut id.reclaim;
 
     // 独立的读任务，保证 select 中的接收是取消安全的
@@ -299,7 +313,9 @@ where
                     info!(%device_id, "server unbound this host from its account");
                     events.unbound(&device_id);
                 }
-                Some(ServerMsg::AuthResult { .. }) => {}
+                Some(ServerMsg::AuthResult { account }) => {
+                    events.auth_changed(account.as_ref());
+                }
                 Some(other) => warn!("ignoring server message: {other:?}"),
                 None => match sig.conn.close_reason() {
                     Some(reason) => bail!(reason),
@@ -313,6 +329,16 @@ where
             }
             Some(cmd) = cmds.recv() => {
                 info!(?cmd, "command from the local user");
+                if cmd == HostCmd::RefreshAuth {
+                    write_msg(
+                        &mut sig.send,
+                        &ClientMsg::Authenticate {
+                            token: events.auth_token(),
+                        },
+                    )
+                    .await?;
+                    continue;
+                }
                 if cmd == HostCmd::KickAll {
                     // 先让服务器换密钥（之前发出的重连凭证随之作废），再让会话发 Bye：
                     // 被断开的控制端不能带着凭证马上连回来。更换控制码时旧码直接作废，不用换。

@@ -132,6 +132,7 @@ export class RemoteSession implements GamepadTarget {
   hostName = "";
   hostOs = "";
   hostVersion = "";
+  guestThrottled = false;
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */
   currentDisplay = 0;
@@ -486,6 +487,7 @@ export class RemoteSession implements GamepadTarget {
     this.sid = info.sid;
     this.hostName = info.hostName;
     this.hostOs = info.hostOs;
+    this.guestThrottled = Boolean(info.guestThrottled);
     // 收到对方的 hello 才算开始；
     // hello 也可能比这里先到，那时已经是 live 了
     this.retries = 0;

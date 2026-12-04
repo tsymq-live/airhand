@@ -14,10 +14,13 @@ cargo test -p airhand-link --no-default-features
 # 需要 nightly 和 cargo-fuzz
 cargo +nightly fuzz run signal    # 还有 hello、session_header
 
-# web/：网页控制台（WebSocket 协议、访问密码、HTTPS 证书）
-cargo test
+# web/：网页控制台（WebSocket 协议、账号会话 Cookie 与 CSRF 代理、访问密码、HTTPS 证书）
+cargo test --locked
 
-# client/：界面（抖动缓冲和音画同步仿真、H.264 格式转换、界面文案）
+# admin/：管理后台 SPA 单元测试与生产构建
+cd admin && npm test && npm run build
+
+# client/：界面（抖动缓冲和音画同步仿真、账号同步、H.264 格式转换、界面文案）
 npm test
 
 # client/src-tauri/：客户端 Rust 部分（编码器含硬件探测、Opus 打包、格式转换等）
@@ -166,8 +169,9 @@ ci: build all platforms when a tag is pushed
   | `windows`、`macos`、`linux` | 只和这个系统有关的桌面端代码（被控端或控制端） |
   | `android`、`ios` | Android / iOS 应用 |
   | `client` | 桌面客户端整体（`client/`）：界面、控制台、跨平台的被控端和控制端代码 |
+  | `admin` | 内嵌管理后台 SPA（`admin/`）：初始化向导、用户与设备管理、审计日志及策略设置 |
   | `web` | 网页控制台服务（`web/`） |
-  | `server` | 中转服务器（`server/`） |
+  | `server` | 中转服务器与 HTTP/HTTPS 控制面（`server/`） |
   | `proto`、`link`、`mobile` | `crates/airhand-proto`、`crates/airhand-link`、`crates/airhand-mobile` |
   | `clipboard`、`privacy`、`audio`、`video`、`input`、`update` | 跨平台的功能：剪贴板和复制文件、防窥模式、声音和麦克风、采集 / 编码 / 显示、键盘 / 鼠标 / 触控、自动更新 |
   | `deps` | 依赖更新 |
@@ -180,10 +184,10 @@ ci: build all platforms when a tag is pushed
 
 有两个版本号（`crates/airhand-proto/src/lib.rs`），分别精确校验，不做版本区间或协议能力位协商：
 
-- `SIGNAL_VERSION`（10）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。不同就不处理后续请求。
+- `SIGNAL_VERSION`（11）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。信令 v11 新增可选账号/绑定令牌、`api_url` 与服务端账号元信息下发、`DeviceStatus` / `DeviceUnbound` 推送、`RefreshAuth` 令牌刷新以及游客带宽策略。版本不同就不处理后续请求。
 - `SESSION_VERSION`（1）：被控端和控制端在端到端握手里校验，中转不看。不匹配就不建立会话。
 
-v10 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转、桌面、Android 和网页服务，不要混用早期 v10 构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
+v11 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转、桌面、Android、iOS 和网页服务，不要混用旧版本构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
 
 中转延迟基准（本机回环，真实 QUIC，不包含编解码）：
 
@@ -193,7 +197,7 @@ cargo test --release -p airhand-server relay_video_bench -- --ignored --nocaptur
 
 ### 一份协议，四份实现
 
-`crates/airhand-proto/tests/v10.rs` 固定当前 v10 的握手、流头、控制消息和媒体包头的线上字节。
+`crates/airhand-proto/tests/v11.rs` 固定当前 v11 的握手、流头、控制消息和媒体包头的线上字节。
 
 Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同一套格式：媒体包（`crates/airhand-proto/src/media.rs`）、输入事件、界面命令、连接选项（`airhand_link::controller::Command`、`ConnectOptions`）。界面和 Rust 之间的 JSON 全都是 camelCase：字段名、枚举值（`"h264"`、`"android"`、`"quickSettings"`），带字段的联合类型用一个字段标明是哪一种（命令 `cmd`、事件和输入 `type`、问题和提示 `kind`）。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的样例；`npm test`（`tests/protocol.test.ts`）、`./gradlew testDebugUnitTest`（`ProtocolTest`）和 iOS 的 `xcodebuild test`（`ios/Tests/ProtocolTests.swift`）用同一个文件检查各自的解析和拼装。改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外三边的测试通过。
 

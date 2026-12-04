@@ -45,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +87,7 @@ import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 电视上的主界面（从电视桌面打开）：只能看别的设备的画面。
@@ -116,6 +119,7 @@ private fun TvHome(onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
+    val acct by app.account.state.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
@@ -299,7 +303,16 @@ private fun TvHome(onSettings: () -> Unit) {
         // 右：最近连接
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.tv_recent), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.tv_recent), style = MaterialTheme.typography.titleLarge)
+                    acct.session?.let { sess ->
+                        Text(
+                            stringResource(R.string.account_badge, sess.user.label),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
                 // 找到了新版本：设置按钮上写着（在设置里更新）
                 val update by app.updater.state.collectAsState()
                 val settingsLabel = (update as? UpdateState.Available)?.let { stringResource(R.string.update_found, it.release.version) }
@@ -307,11 +320,58 @@ private fun TvHome(onSettings: () -> Unit) {
                 TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = update is UpdateState.Available, wide = true) { onSettings() }
             }
             Spacer(Modifier.height(16.dp))
-            if (devices.isEmpty()) {
+            val cloudOwned = if (acct.signedIn) acct.cloud.ownedDevices else emptyList()
+            val ownedCodes = cloudOwned.mapTo(HashSet()) { it.code }
+            val cloudSaved = if (acct.signedIn) acct.cloud.savedDevices.filter { it.code !in ownedCodes } else emptyList()
+            val cloudCodes = (ownedCodes + cloudSaved.map { it.code }).toSet()
+            val localOnly = devices.filter { it.code !in cloudCodes }
+            if (cloudOwned.isEmpty() && cloudSaved.isEmpty() && localOnly.isEmpty()) {
                 Text(stringResource(R.string.tv_recent_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(devices, key = { it.code }) { d ->
+                items(cloudOwned, key = { "owned-${it.id}" }) { d ->
+                    TvCloudCard(
+                        title = d.label,
+                        subtitle = buildString {
+                            append(Code.format(d.code))
+                            append(" · ")
+                            append(stringResource(if (d.online) R.string.account_online else R.string.account_offline))
+                            if (d.displayOs.isNotBlank()) {
+                                append(" · ")
+                                append(d.displayOs)
+                            }
+                        },
+                        os = d.displayOs,
+                        online = d.online,
+                        waiting = waitingCode == d.code,
+                        connecting = busy && session?.code == d.code,
+                    ) {
+                        if (waitingCode == d.code) {
+                            app.endSession()
+                        } else {
+                            error = null
+                            app.startSession(d.code, viewOnly = true, hostKey = d.hostKey)
+                        }
+                    }
+                }
+                items(cloudSaved, key = { "saved-${it.id}" }) { d ->
+                    TvCloudCard(
+                        title = d.label,
+                        subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
+                        os = d.hostOs,
+                        online = null,
+                        waiting = waitingCode == d.code,
+                        connecting = busy && session?.code == d.code,
+                    ) {
+                        if (waitingCode == d.code) {
+                            app.endSession()
+                        } else {
+                            error = null
+                            app.startSession(d.code, viewOnly = true, hostKey = d.hostKey, resume = d.resume)
+                        }
+                    }
+                }
+                items(localOnly, key = { it.code }) { d ->
                     val focus = cardFocus.getOrPut(d.code) { FocusRequester() }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvDeviceCard(
@@ -328,7 +388,7 @@ private fun TvHome(onSettings: () -> Unit) {
                     }
                 }
             }
-            if (devices.isNotEmpty()) {
+            if (localOnly.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.tv_device_delete_hint), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
@@ -363,6 +423,66 @@ private fun TvHome(onSettings: () -> Unit) {
  * 一台保存的设备。确认键：连接；长按确认键 / 菜单键：删除（松开之后才弹出确认，
  * 免得这次的松开落到对话框的按钮上）
  */
+@Composable
+private fun TvCloudCard(
+    title: String,
+    subtitle: String,
+    os: String,
+    online: Boolean?,
+    waiting: Boolean,
+    connecting: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        shape = shape,
+        color = if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = shape,
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .clickOnCenter(onClick)
+            .focusable(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OsAvatar(os)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (online != null) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(if (online) Brand.good else MaterialTheme.colorScheme.outline),
+                        )
+                    }
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    if (waiting) stringResource(R.string.device_waiting) else subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (waiting) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (connecting) {
+                Spacer(Modifier.width(8.dp))
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun TvDeviceCard(
     d: SavedDevice,
@@ -480,10 +600,16 @@ private fun TvKey(
 @Composable
 private fun TvSettings(onBack: () -> Unit) {
     val app = AirhandApp.instance
+    val scope = rememberCoroutineScope()
     val s = app.settings.value
+    val acct by app.account.state.collectAsState()
     var server by remember { mutableStateOf(s.server) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
+    var showLogin by remember { mutableStateOf(false) }
+    var loginUser by remember { mutableStateOf("") }
+    var loginPass by remember { mutableStateOf("") }
+    var loginError by remember { mutableStateOf<String?>(null) }
     val serverOk = validServer(server)
     val fpError = Native.checkFingerprint(fp)
     val first = remember { FocusRequester() }
@@ -545,12 +671,92 @@ private fun TvSettings(onBack: () -> Unit) {
             }
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }
         }
+        Spacer(Modifier.height(24.dp))
+        Text(stringResource(R.string.settings_account), style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(8.dp))
+        val sess = acct.session
+        if (sess != null) {
+            Text(
+                stringResource(R.string.account_signed_in_summary, sess.user.label, sess.user.username),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                stringResource(R.string.account_tv_manage_hint),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvKey(stringResource(R.string.account_sync_now), wide = true, enabled = !acct.loading) {
+                    scope.launch { runCatching { app.account.refreshDevices() } }
+                }
+                TvKey(stringResource(R.string.account_sign_out), wide = true) {
+                    scope.launch { app.account.logout() }
+                }
+            }
+        } else {
+            Text(stringResource(R.string.account_signed_out_summary), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            TvKey(stringResource(R.string.account_sign_in_password), accent = true, wide = true) {
+                loginError = null
+                showLogin = true
+            }
+        }
         if (app.updater.enabled) TvUpdate()
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             stringResource(R.string.version_value, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "", Native.protocolVersion()),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    if (showLogin) {
+        AlertDialog(
+            onDismissRequest = { if (!acct.loading) showLogin = false },
+            title = { Text(stringResource(R.string.account_sign_in_password)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = loginUser,
+                        onValueChange = { loginUser = it },
+                        label = { Text(stringResource(R.string.account_username)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = loginPass,
+                        onValueChange = { loginPass = it },
+                        label = { Text(stringResource(R.string.account_password)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    loginError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = loginUser.isNotBlank() && loginPass.isNotEmpty() && !acct.loading,
+                    onClick = {
+                        loginError = null
+                        scope.launch {
+                            val err = runCatching { app.account.loginPassword(loginUser, loginPass) }.exceptionOrNull()
+                            if (err == null) {
+                                loginPass = ""
+                                showLogin = false
+                            } else {
+                                loginError = err.message
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.account_sign_in)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogin = false }, enabled = !acct.loading) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
         )
     }
 }

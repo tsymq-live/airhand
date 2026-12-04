@@ -133,3 +133,14 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 - **签名**：设置了 `AIRHAND_KEYSTORE`（以及 `AIRHAND_KEYSTORE_PASSWORD`、`AIRHAND_KEY_ALIAS`、`AIRHAND_KEY_PASSWORD`）就用你的密钥签名；没设置时用本机的调试密钥签名，生成的 APK 也能直接安装。要发给别人长期使用（覆盖安装升级），请始终用同一个自己的密钥
 - `./gradlew assembleDebug` 生成调试版（包名 `app.airhand.android.debug`，可以和正式版同时安装）
 - 指纹写错了构建会直接报错（规则和桌面版相同）
+
+## 中转服务器与管理后台（`server/` + `admin/`）
+
+若需要让本地编译的中转服务器直接托管内嵌管理后台，先构建 `admin/` 前端（输出到 `admin/dist`），再构建 `airhand-server`：
+
+```bash
+cd admin && npm ci && npm run build && cd ..
+cargo build --release -p airhand-server
+```
+
+运行时 `airhand-server` 按 `AIRHAND_HTTP_ROOT` 查找静态资源，未设置时自动按顺序探测可执行文件旁边的 `admin`、`/usr/share/airhand/admin` 与 `admin/dist`。仓库根目录的 `Dockerfile` 会将 `admin/dist` 打包进 `/usr/share/airhand/admin` 并开放 **UDP 4433** 与 **TCP 8443**。

@@ -115,6 +115,20 @@ pub enum ToAgent {
         server: String,
         fingerprint: String,
     },
+    /// 刷新被控端向服务器提交的账号绑定凭证
+    RefreshAuth,
+    /// 更新控制台账号登录会话列表（托盘按当前用户 DPAPI 加密好后交由服务落盘）
+    SaveAccountSessions {
+        entries: Vec<String>,
+    },
+    /// 保存本机被控端绑定信息并刷新服务端认证
+    SetHostBinding {
+        binding: crate::config::HostBinding,
+    },
+    /// 清除本机被控端绑定信息并刷新服务端认证
+    ClearHostBinding {
+        server: Option<String>,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -173,6 +187,7 @@ pub struct Agent {
     pub cmds: mpsc::UnboundedSender<HostCmd>,
     pub autostart: Arc<watch::Sender<bool>>,
     pub gate: Arc<DesktopGate>,
+    pub sync: crate::host::BindingSync,
 }
 
 /// 在本会话的管道上接受托盘的连接
@@ -355,6 +370,45 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Ok(())) => debug!(n, "saved the devices"),
                 Ok(Err(e)) => warn!("can't save the devices: {e:#}"),
                 Err(e) => warn!("can't save the devices: {e}"),
+            }
+        }
+        ToAgent::RefreshAuth => {
+            let _ = cmds.send(HostCmd::RefreshAuth);
+        }
+        ToAgent::SaveAccountSessions { entries } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_account_sessions(&entries))
+                    .await;
+            match r {
+                Ok(Ok(())) => debug!("saved account sessions"),
+                Ok(Err(e)) => warn!("can't save account sessions: {e:#}"),
+                Err(e) => warn!("can't save account sessions: {e}"),
+            }
+        }
+        ToAgent::SetHostBinding { binding } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_host_binding(&binding))
+                .await;
+            match r {
+                Ok(Ok(())) => {
+                    info!("saved host account binding");
+                    agent.sync.refresh();
+                }
+                Ok(Err(e)) => warn!("can't save host account binding: {e:#}"),
+                Err(e) => warn!("can't save host account binding: {e}"),
+            }
+        }
+        ToAgent::ClearHostBinding { server } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::clear_host_binding(server.as_deref())
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => {
+                    info!("cleared host account binding");
+                    agent.sync.refresh();
+                }
+                Ok(Err(e)) => warn!("can't clear host account binding: {e:#}"),
+                Err(e) => warn!("can't clear host account binding: {e}"),
             }
         }
     }

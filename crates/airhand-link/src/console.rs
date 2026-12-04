@@ -122,6 +122,10 @@ pub struct Setup {
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
+    /// 可选：动态监听账号会话令牌变化（`ahs_...`），并在后台更新给 [`ControllerService`]
+    pub auth: Option<tokio::sync::watch::Receiver<Option<String>>>,
+    /// 可选：信令握手或 `AuthResult` 收到服务器元信息（`api_url` 与生效账号）时触发
+    pub meta: Option<crate::controller::ServerMetaHandler>,
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -253,6 +257,13 @@ struct Request {
 
 /// 服务 → 控制台的文本消息
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerAccount<'a> {
+    pub user_id: &'a str,
+    pub username: &'a str,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Out<'a> {
     Reply {
@@ -271,6 +282,19 @@ pub enum Out<'a> {
     },
     HostOnline {
         code: u32,
+    },
+    DeviceStatus {
+        #[serde(rename = "deviceId")]
+        device_id: &'a str,
+        code: u32,
+        online: bool,
+        name: &'a str,
+        os: &'a str,
+    },
+    ServerMeta {
+        #[serde(rename = "apiUrl")]
+        api_url: Option<&'a str>,
+        account: Option<ServerAccount<'a>>,
     },
     /// 被控端要控制台这边复制的文件：列出目录（答 `fileListed`）
     FileList {
@@ -344,9 +368,21 @@ where
             let _ = out.json(&Out::HostOnline { code });
         })
     };
+    let mut auth_rx = setup.auth;
+    let initial_auth = auth_rx
+        .as_mut()
+        .and_then(|rx| rx.borrow_and_update().clone());
+    let link = match initial_auth {
+        Some(token) => {
+            let mut next = (*setup.link).clone();
+            next.auth_token = Some(token);
+            Arc::new(next)
+        }
+        None => setup.link,
+    };
     let mut console = Console {
         svc: Arc::new(ControllerService::start(
-            setup.link,
+            link,
             Handle::current(),
             report,
             host_online,
@@ -363,6 +399,44 @@ where
         clipboard: setup.clipboard,
         session: setup.session,
         tasks: JoinSet::new(),
+    };
+    console.svc.set_device_status_handler({
+        let out = console.out.clone();
+        Arc::new(move |status| {
+            let _ = out.json(&Out::DeviceStatus {
+                device_id: &status.device_id,
+                code: status.code,
+                online: status.online,
+                name: &status.name,
+                os: &status.os,
+            });
+        })
+    });
+    console.svc.set_meta_handler({
+        let out = console.out.clone();
+        let meta = setup.meta;
+        Arc::new(move |api_url, account| {
+            if let Some(cb) = &meta {
+                cb(api_url.clone(), account.clone());
+            }
+            let _ = out.json(&Out::ServerMeta {
+                api_url: api_url.as_deref(),
+                account: account.as_ref().map(|a| ServerAccount {
+                    user_id: &a.user_id,
+                    username: &a.username,
+                }),
+            });
+        })
+    });
+    let svc_for_auth = Arc::clone(&console.svc);
+    let watch_auth = async move {
+        if let Some(ref mut rx) = auth_rx {
+            while rx.changed().await.is_ok() {
+                let token = rx.borrow_and_update().clone();
+                svc_for_auth.set_auth_token(token);
+            }
+        }
+        std::future::pending::<()>().await
     };
 
     let reader = async {
@@ -397,6 +471,7 @@ where
     tokio::select! {
         r = reader => r,
         () = writer => Ok(()),
+        () = watch_auth => Ok(()),
         _ = overflow.notified() => Err(anyhow!("the console isn't receiving anymore")),
     }
     // console 在这里释放：中止进行中的 connect，断开所有会话和到中转服务器的连接
@@ -1149,6 +1224,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            auth: None,
+            meta: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1232,6 +1309,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            auth: None,
+            meta: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

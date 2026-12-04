@@ -52,6 +52,7 @@ final class RemoteSession {
     private(set) var quality: Quality
     /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
+    private(set) var guestThrottled = false
     /// 被控端能不能接本机的麦克风（ready / busy / noDevice ...），nil：不支持
     private(set) var micState: String?
     private(set) var micOn = false
@@ -287,10 +288,12 @@ final class RemoteSession {
         resume = Resume.fromJson(ok.arr("resume")) ?? resume
         if let k = ok.str("hostKey"), !k.isEmpty { hostKey = k }
         let safety = ok.str("safety")
+        let throttled = ok.bool("guestThrottled")
         pairing = nil
         grantName = ok.str("hostName") ?? ""
         grantOs = ok.str("hostOs") ?? ""
         main {
+            self.guestThrottled = throttled
             self.safety = safety?.isEmpty == false ? safety : nil
             if !self.grantName.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = self.grantName }
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
@@ -309,6 +312,14 @@ final class RemoteSession {
 
     private func onHello() {
         app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        let c = code
+        let n = grantName
+        let o = grantOs
+        let hk = hostKey
+        let r = resume
+        Task { @MainActor in
+            self.app?.account.syncSavedToCloud(code: c, hostName: n, hostOs: o, hostKey: hk, resume: r)
+        }
         connectedOnce = true
         setPhase(.live)
     }

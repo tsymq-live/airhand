@@ -412,6 +412,35 @@ struct Mic {
     on: AtomicBool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatusUpdate {
+    pub device_id: String,
+    pub code: u32,
+    pub online: bool,
+    pub name: String,
+    pub os: String,
+}
+
+pub type DeviceStatusHandler = Arc<dyn Fn(DeviceStatusUpdate) + Send + Sync + 'static>;
+pub type ServerMetaHandler =
+    Arc<dyn Fn(Option<String>, Option<airhand_proto::signal::AccountInfo>) + Send + Sync + 'static>;
+
+impl ControllerService {
+    pub fn set_device_status_handler(&self, handler: DeviceStatusHandler) {
+        *self.inner.device_status.lock().unwrap() = Some(handler);
+    }
+
+    pub fn set_meta_handler(&self, handler: ServerMetaHandler) {
+        let api_url = self.inner.api_url.lock().unwrap().clone();
+        let account = self.inner.account.lock().unwrap().clone();
+        *self.inner.server_meta.lock().unwrap() = Some(Arc::clone(&handler));
+        if api_url.is_some() || account.is_some() {
+            handler(api_url, account);
+        }
+    }
+}
+
 struct Inner {
     cfg: Arc<LinkConfig>,
     /// 本机的身份（端到端握手里的静态密钥）：被控端据此认出配对过的控制端
@@ -420,6 +449,8 @@ struct Inner {
     auth_token: Mutex<Option<String>>,
     api_url: Mutex<Option<String>>,
     account: Mutex<Option<airhand_proto::signal::AccountInfo>>,
+    device_status: Mutex<Option<DeviceStatusHandler>>,
+    server_meta: Mutex<Option<ServerMetaHandler>>,
     live: Mutex<Option<Live>>,
     sessions: Mutex<HashMap<u32, SessionHandle>>,
     next_req: AtomicU32,
@@ -469,6 +500,8 @@ impl ControllerService {
             auth_token: Mutex::new(auth_token),
             api_url: Mutex::new(None),
             account: Mutex::new(None),
+            device_status: Mutex::default(),
+            server_meta: Mutex::default(),
             live: Mutex::default(),
             sessions: Mutex::default(),
             next_req: AtomicU32::new(0),
@@ -997,6 +1030,9 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let sig = net::connect_signal(&cfg, Role::Controller, None).await?;
     *inner.api_url.lock().unwrap() = sig.api_url.clone();
     *inner.account.lock().unwrap() = sig.account.clone();
+    if let Some(cb) = inner.server_meta.lock().unwrap().clone() {
+        cb(sig.api_url.clone(), sig.account.clone());
+    }
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
@@ -1038,9 +1074,30 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                     (inner.host_online)(code);
                 }
                 ServerMsg::AuthResult { account } => {
-                    *inner.account.lock().unwrap() = account;
+                    *inner.account.lock().unwrap() = account.clone();
+                    let api_url = inner.api_url.lock().unwrap().clone();
+                    if let Some(cb) = inner.server_meta.lock().unwrap().clone() {
+                        cb(api_url, account);
+                    }
                 }
-                ServerMsg::DeviceStatus { .. } | ServerMsg::DeviceUnbound { .. } => {}
+                ServerMsg::DeviceStatus {
+                    device_id,
+                    code,
+                    online,
+                    name,
+                    os,
+                } => {
+                    if let Some(cb) = inner.device_status.lock().unwrap().clone() {
+                        cb(DeviceStatusUpdate {
+                            device_id,
+                            code,
+                            online,
+                            name,
+                            os,
+                        });
+                    }
+                }
+                ServerMsg::DeviceUnbound { .. } => {}
                 other => warn!("ignoring server message: {other:?}"),
             }
         }

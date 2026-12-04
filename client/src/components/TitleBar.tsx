@@ -13,6 +13,7 @@ import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { isDesktop, showGrid, store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
+import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
@@ -40,6 +41,7 @@ export function TitleBar() {
       <TabStrip />
       <div className="title-actions">
         <ServerIndicator />
+        <AccountButton />
         <SettingsButton />
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}

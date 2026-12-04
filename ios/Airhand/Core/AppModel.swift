@@ -16,6 +16,7 @@ final class AppModel {
     /// 检查更新（见 Updater.swift）
     let updater = Updater()
     @ObservationIgnored private(set) var controller: ControllerClient!
+    @ObservationIgnored private(set) var account: AccountManager!
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
@@ -43,7 +44,12 @@ final class AppModel {
     /// 对方要求配对码：弹出对话框
     var pairingFor: PairingRequest?
     /// 广播扩展的实时状态
-    var hostLive: HostLive?
+    var hostLive: HostLive? {
+        didSet {
+            let live = hostLive
+            Task { @MainActor in self.account?.onHostLiveUpdated(live) }
+        }
+    }
     var toast: Toast?
     var tab: Tab = .connect
 
@@ -69,10 +75,28 @@ final class AppModel {
 
     private init() {
         settings = AppSettings.load()
+        account = AccountManager(settings: { AppModel.shared.settings })
         controller = ControllerClient(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
             AppModel.shared.settings.trustServer = server
             AppModel.shared.settings.trustFp = fp
         })
+        controller.authTokenProvider = { AppModel.shared.account.currentToken }
+        controller.onServerMeta = { apiUrl, userId, username in
+            Task { @MainActor in
+                AppModel.shared.account.onServerMeta(apiUrl: apiUrl, userId: userId, username: username)
+            }
+        }
+        controller.onDeviceStatus = { deviceId, code, online, name, os in
+            Task { @MainActor in
+                AppModel.shared.account.onDeviceStatus(deviceId: deviceId, code: code, online: online, name: name, os: os)
+            }
+        }
+        account.onAuthTokenForController = { tok in
+            AppModel.shared.controller.setAuthToken(tok)
+        }
+        account.onHostBindingChanged = { _ in
+            if AppModel.shared.sharing { HostCommand.send("refreshAuth") }
+        }
         hostLive = HostLive.load()
         IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
         // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
@@ -111,7 +135,7 @@ final class AppModel {
     // ───────────────────────────── 远程会话 ─────────────────────────────
 
     /// 连接一台设备（首页输入的控制码、我的设备、配对码对话框）。连接过程留在首页，连上了才进入远程画面
-    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false) {
+    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, hostKey: String? = nil, resume: String? = nil) {
         if let s = session {
             if s.code == code, pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
@@ -121,8 +145,9 @@ final class AppModel {
             session = nil
         }
         let saved = devices.get(code)
-        let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
-                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing)
+        let resolvedResume = resume ?? (saved?.resume.isEmpty == false ? saved?.resume : nil)
+        let resolvedHostKey = forgetKey ? nil : (hostKey ?? saved?.hostKey)
+        let s = RemoteSession(app: self, code: code, resume: resolvedResume, hostKey: resolvedHostKey, pairing: pairing)
         session = s
         connectingCode = code
         connectError = nil
@@ -177,7 +202,7 @@ final class AppModel {
 
     /// 在一台电脑上开远程终端（不传画面）。连接过程留在首页，连上了才进入终端。已经开着这台的就回到终端；
     /// 开着别的会先关掉（首页上先问过用户）
-    func openTerminal(code: String, pairing: String? = nil) {
+    func openTerminal(code: String, pairing: String? = nil, hostKey: String? = nil, resume: String? = nil) {
         if let t = terminal {
             if t.code == code, pairing == nil, t.phase.isActive {
                 if t.phase == .live { showingTerminal = true }
@@ -186,7 +211,7 @@ final class AppModel {
             t.close()
             terminal = nil
         }
-        let s = TerminalSession(app: self, code: code, pairing: pairing)
+        let s = TerminalSession(app: self, code: code, pairing: pairing, knownHostKey: hostKey, knownResume: resume)
         terminal = s
         connectingTerminalCode = code
         connectError = nil

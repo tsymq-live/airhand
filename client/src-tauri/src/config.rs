@@ -877,7 +877,7 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         put_trust(&mut doc, &server, &fp);
     }
     // 端到端加密的身份、配对码、配对过的控制端：丢了的话控制端会认为本机"身份变了"，配对过的也要重新配对
-    for key in ["host", "controller"] {
+    for key in ["host", "controller", "account"] {
         if let Some(item) = old.get(key).filter(|i| i.is_table()) {
             doc[key] = item.clone();
         }
@@ -1534,6 +1534,208 @@ fn host_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
         .ok_or_else(|| anyhow::anyhow!("`host` in config.toml must be a table"))
 }
 
+/// 账号登录会话（控制端使用的 `ahs_...` 凭证，按服务器地址隔离，用 [`secret::Kind::UserSession`] 加密保存在 `[account].sessions`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountAuth {
+    pub server: String,
+    #[serde(default)]
+    pub api_url: Option<String>,
+    pub token: String,
+    pub user_id: String,
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+/// 本机被控端与账号的绑定凭证（`ahd_...`，加密保存在 `[host].binding`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBinding {
+    pub server: String,
+    pub device_id: String,
+    pub device_token: String,
+    pub user_id: String,
+    pub username: String,
+}
+
+fn account_comment() -> String {
+    tr!(
+        "# 账号登录会话：各中转服务器上的当前登录凭证（已加密，切勿手改）。\n",
+        "# Account sessions: encrypted login credentials per relay server (do not edit manually).\n"
+    )
+}
+
+fn account_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
+    let item = doc.entry("account").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.decor_mut().set_prefix(format!("\n{}", account_comment()));
+        Item::Table(t)
+    });
+    item.as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`account` in config.toml must be a table"))
+}
+
+fn read_account_session_from_doc(doc: &DocumentMut, server: &str) -> Option<AccountAuth> {
+    let arr = doc.get("account")?.get("sessions")?.as_array()?;
+    arr.iter().filter_map(|v| v.as_str()).find_map(|sealed| {
+        let bytes = secret::open_bytes(sealed, secret::Kind::UserSession).ok()?;
+        let auth: AccountAuth = serde_json::from_slice(&bytes).ok()?;
+        (auth.server == server).then_some(auth)
+    })
+}
+
+fn prepare_account_sessions_in_doc(
+    doc: Option<&DocumentMut>,
+    server: &str,
+    next: Option<&AccountAuth>,
+) -> Result<Vec<String>> {
+    let mut entries = Vec::new();
+    if let Some(arr) = doc
+        .and_then(|d| d.get("account"))
+        .and_then(|a| a.get("sessions"))
+        .and_then(Item::as_array)
+    {
+        for raw in arr.iter().filter_map(|v| v.as_str()) {
+            match secret::open_bytes(raw, secret::Kind::UserSession) {
+                Ok(bytes) => {
+                    if let Ok(auth) = serde_json::from_slice::<AccountAuth>(&bytes)
+                        && auth.server != server
+                    {
+                        entries.push(raw.to_string());
+                    }
+                }
+                // 其它 Windows 用户的会话：保留原文
+                Err(_) => entries.push(raw.to_string()),
+            }
+        }
+    }
+    if let Some(next) = next {
+        let mut normalized = next.clone();
+        normalized.server = server.to_string();
+        let json = serde_json::to_vec(&normalized)?;
+        entries.push(secret::seal_bytes(&json, secret::Kind::UserSession)?);
+    }
+    Ok(entries)
+}
+
+fn put_account_sessions_in_doc(doc: &mut DocumentMut, entries: &[String]) -> Result<()> {
+    if entries.is_empty() {
+        if let Some(t) = doc.get_mut("account").and_then(Item::as_table_mut) {
+            t.remove("sessions");
+            if t.is_empty() {
+                doc.remove("account");
+            }
+        }
+        return Ok(());
+    }
+    let mut arr = toml_edit::Array::new();
+    for entry in entries {
+        arr.push(entry.as_str());
+    }
+    account_table(doc)?["sessions"] = toml_edit::value(arr);
+    Ok(())
+}
+
+/// 读取当前服务器对应的已保存账号会话（仅解得出当前用户 DPAPI 密文的项）
+pub fn account_session(server: &str) -> Option<AccountAuth> {
+    let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok())?;
+    read_account_session_from_doc(&doc, server)
+}
+
+/// 生成更新后的 `[account].sessions` 密文列表（保留其它服务器与其它 Windows 用户的密文）
+pub fn prepare_account_sessions(server: &str, next: Option<&AccountAuth>) -> Result<Vec<String>> {
+    let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok());
+    prepare_account_sessions_in_doc(doc.as_ref(), server, next)
+}
+
+/// 把已经密封好的 `[account].sessions` 写入配置文件
+pub fn save_account_sessions(entries: &[String]) -> Result<()> {
+    edit(|doc| put_account_sessions_in_doc(doc, entries))
+}
+
+fn read_host_binding_from_doc(doc: &DocumentMut, server: &str) -> Option<HostBinding> {
+    let sealed = doc.get("host")?.get("binding")?.as_str()?;
+    let bytes = secret::open_bytes(sealed, secret::Kind::HostBinding).ok()?;
+    let binding: HostBinding = serde_json::from_slice(&bytes).ok()?;
+    (binding.server == server).then_some(binding)
+}
+
+fn put_host_binding_in_doc(doc: &mut DocumentMut, binding: &HostBinding) -> Result<()> {
+    let json = serde_json::to_vec(binding)?;
+    let sealed = secret::seal_bytes(&json, secret::Kind::HostBinding)?;
+    host_table(doc)?["binding"] = toml_edit::value(sealed);
+    Ok(())
+}
+
+fn clear_host_binding_in_doc(doc: &mut DocumentMut, server: Option<&str>) {
+    let Some(t) = doc.get_mut("host").and_then(Item::as_table_mut) else {
+        return;
+    };
+    let should_remove = match server {
+        None => true,
+        Some(target) => match t.get("binding").and_then(Item::as_str) {
+            Some(sealed) => secret::open_bytes(sealed, secret::Kind::HostBinding)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<HostBinding>(&bytes).ok())
+                .map(|b| b.server == target)
+                .unwrap_or(true),
+            None => false,
+        },
+    };
+    if should_remove {
+        t.remove("binding");
+    }
+}
+
+/// 读取本机作为被控端在指定中转服务器上的绑定凭证
+pub fn host_binding(server: &str) -> Option<HostBinding> {
+    let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok())?;
+    read_host_binding_from_doc(&doc, server)
+}
+
+/// 保存本机作为被控端的绑定凭证到 `[host].binding`
+pub fn save_host_binding(binding: &HostBinding) -> Result<()> {
+    edit(|doc| put_host_binding_in_doc(doc, binding))
+}
+
+/// 清除 `[host].binding`；传入 `Some(server)` 时只清除对应服务器的绑定
+pub fn clear_host_binding(server: Option<&str>) -> Result<()> {
+    edit(|doc| {
+        clear_host_binding_in_doc(doc, server);
+        Ok(())
+    })
+}
+
+/// 当前正在使用的中转服务器证书 SHA-256 指纹（来自固定设置或 `[server_trust]` TOFU 记录）
+pub fn current_server_fingerprint() -> Option<[u8; 32]> {
+    let l = link();
+    match l.trust {
+        Trust::Pinned(fp) => Some(fp),
+        Trust::FirstUse(_) => {
+            let text = read_text()?;
+            let doc = text.parse::<DocumentMut>().ok()?;
+            let fp = doc
+                .get("server_trust")?
+                .as_table_like()?
+                .get(&l.server)?
+                .as_str()?
+                .trim();
+            if fp.is_empty() {
+                return None;
+            }
+            LinkConfig::new(&l.server, fp, &l.name, &l.os)
+                .ok()
+                .and_then(|cfg| match cfg.trust {
+                    Trust::Pinned(bytes) => Some(bytes),
+                    Trust::FirstUse(_) => None,
+                })
+        }
+    }
+}
+
 /// 控制台的身份（端到端握手里的静态密钥）：`[controller]` 里这个账户解得开的那一把。
 ///
 /// Windows 上配置文件是所有账户共用的，每个账户一把，用各自的 DPAPI 加密（和我的设备里的控制码一样）。
@@ -1632,6 +1834,10 @@ pub(crate) mod secret {
         Pairing,
         /// 控制台的身份密钥（Windows：用户的 DPAPI）
         ControllerKey,
+        /// 账号登录会话凭证（Windows：用户的 DPAPI）
+        UserSession,
+        /// 本机被控端绑定账号的设备凭证（Windows：SYSTEM / 本机服务的 DPAPI）
+        HostBinding,
     }
 
     #[cfg(windows)]
@@ -1640,6 +1846,8 @@ pub(crate) mod secret {
             Kind::HostKey => b"airhand host identity v1",
             Kind::Pairing => b"airhand pairing code v1",
             Kind::ControllerKey => b"airhand console identity v1",
+            Kind::UserSession => b"airhand:user-session:v1",
+            Kind::HostBinding => b"airhand:host-binding:v1",
         }
     }
 
@@ -2528,5 +2736,114 @@ mod tests {
         let parsed = parse(&regen).unwrap();
         assert_eq!(parsed.hw_encoder, HwEncoderPref::Vaapi);
         assert_eq!(parsed.vaapi_device.as_deref(), Some("/dev/dri/renderD128"));
+    }
+
+    #[test]
+    fn account_session_and_host_binding_roundtrip_and_survive_regeneration() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        let auth_a = AccountAuth {
+            server: "a.example.com:4433".into(),
+            api_url: Some("https://a.example.com:8443".into()),
+            token: "ahs_token_a".into(),
+            user_id: "u1".into(),
+            username: "alice".into(),
+            display_name: "Alice".into(),
+            role: "user".into(),
+        };
+        let auth_b = AccountAuth {
+            server: "b.example.com:4433".into(),
+            api_url: None,
+            token: "ahs_token_b".into(),
+            user_id: "u2".into(),
+            username: "bob".into(),
+            display_name: "Bob".into(),
+            role: "admin".into(),
+        };
+
+        let entries =
+            prepare_account_sessions_in_doc(Some(&doc), &auth_a.server, Some(&auth_a)).unwrap();
+        put_account_sessions_in_doc(&mut doc, &entries).unwrap();
+        let entries =
+            prepare_account_sessions_in_doc(Some(&doc), &auth_b.server, Some(&auth_b)).unwrap();
+        put_account_sessions_in_doc(&mut doc, &entries).unwrap();
+
+        // 加一条别的 Windows 用户无法解开的密文：改写当前服务器时必须保留它
+        if let Some(arr) = doc
+            .get_mut("account")
+            .and_then(|t| t.get_mut("sessions"))
+            .and_then(|v| v.as_array_mut())
+        {
+            arr.push("not-valid-for-this-user-###");
+        }
+
+        assert_eq!(
+            read_account_session_from_doc(&doc, "a.example.com:4433"),
+            Some(auth_a.clone())
+        );
+        assert_eq!(
+            read_account_session_from_doc(&doc, "b.example.com:4433"),
+            Some(auth_b.clone())
+        );
+        assert_eq!(
+            read_account_session_from_doc(&doc, "c.example.com:4433"),
+            None
+        );
+
+        let binding = HostBinding {
+            server: "a.example.com:4433".into(),
+            device_id: "dev1".into(),
+            device_token: "ahd_dev1".into(),
+            user_id: "u1".into(),
+            username: "alice".into(),
+        };
+        put_host_binding_in_doc(&mut doc, &binding).unwrap();
+        assert_eq!(
+            read_host_binding_from_doc(&doc, "a.example.com:4433"),
+            Some(binding.clone())
+        );
+        assert_eq!(read_host_binding_from_doc(&doc, "b.example.com:4433"), None);
+
+        // 重建配置文件时保留 [account] 和 [host].binding
+        let regen = regenerate(Some(&doc.to_string())).unwrap();
+        assert_eq!(
+            read_account_session_from_doc(&regen, "a.example.com:4433"),
+            Some(auth_a)
+        );
+        assert_eq!(
+            read_account_session_from_doc(&regen, "b.example.com:4433"),
+            Some(auth_b.clone())
+        );
+        assert_eq!(
+            read_host_binding_from_doc(&regen, "a.example.com:4433"),
+            Some(binding.clone())
+        );
+
+        // 清除 a 的会话：保留 b 的会话和那条其它用户的密文
+        let after_logout_a =
+            prepare_account_sessions_in_doc(Some(&regen), "a.example.com:4433", None).unwrap();
+        assert_eq!(after_logout_a.len(), 2);
+        let mut cleared_doc = regen.clone();
+        put_account_sessions_in_doc(&mut cleared_doc, &after_logout_a).unwrap();
+        assert_eq!(
+            read_account_session_from_doc(&cleared_doc, "a.example.com:4433"),
+            None
+        );
+        assert_eq!(
+            read_account_session_from_doc(&cleared_doc, "b.example.com:4433"),
+            Some(auth_b)
+        );
+
+        // 对其它服务器 clear_host_binding 不应删掉 a 的绑定；对 a 才会清除
+        let mut binding_doc = regen;
+        clear_host_binding_in_doc(&mut binding_doc, Some("b.example.com:4433"));
+        assert_eq!(
+            read_host_binding_from_doc(&binding_doc, "a.example.com:4433"),
+            Some(binding)
+        );
+        clear_host_binding_in_doc(&mut binding_doc, Some("a.example.com:4433"));
+        assert_eq!(
+            read_host_binding_from_doc(&binding_doc, "a.example.com:4433"),
+            None
+        );
     }
 }

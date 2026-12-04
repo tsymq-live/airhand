@@ -133,3 +133,14 @@ This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.a
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
 - `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)
+
+## Relay server & admin dashboard (`server/` + `admin/`)
+
+Build the React admin SPA (`admin/dist`) first when serving the embedded dashboard from a local relay build, then build `airhand-server`:
+
+```bash
+cd admin && npm ci && npm run build && cd ..
+cargo build --release -p airhand-server
+```
+
+At runtime `airhand-server` serves static assets from `AIRHAND_HTTP_ROOT`, or automatically probes `admin` next to the binary, `/usr/share/airhand/admin`, and `admin/dist`. The Docker image (`Dockerfile` at repository root) stages `admin/dist` into `/usr/share/airhand/admin` and exposes both **UDP 4433** and **TCP 8443**.

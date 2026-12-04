@@ -1,0 +1,103 @@
+package app.airhand.android.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AccountStoreTest {
+    @Test
+    fun parseSessionBindingAndDevicesHandlesNullJsonValues() {
+        val sessJson = JSONObject()
+            .put("token", "ahs_tok")
+            .put("apiUrl", JSONObject.NULL)
+            .put("server", "relay.example.com:4433")
+            .put(
+                "user",
+                JSONObject()
+                    .put("id", "u1")
+                    .put("username", "alice")
+                    .put("displayName", JSONObject.NULL)
+                    .put("role", "user")
+                    .put("disabled", false)
+                    .put("hasPassword", true),
+            )
+        val session = AccountSession.parse(sessJson)!!
+        assertEquals("ahs_tok", session.token)
+        assertNull(session.apiUrl)
+        assertEquals("alice", session.user.label)
+
+        val binding = HostBinding.parse(
+            JSONObject()
+                .put("deviceId", "d1")
+                .put("deviceToken", "ahd_dev")
+                .put("ownerUserId", "u1")
+                .put("hostKey", "abcd")
+                .put("server", "relay.example.com:4433"),
+        )!!
+        assertEquals("d1", binding.deviceId)
+        assertEquals("ahd_dev", binding.deviceToken)
+
+        val snap = CloudSnapshot.parse(
+            JSONObject()
+                .put(
+                    "ownedDevices",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "d1")
+                            .put("code", 123456)
+                            .put("hostname", "Workstation")
+                            .put("os", "windows")
+                            .put("alias", JSONObject.NULL)
+                            .put("groupId", JSONObject.NULL)
+                            .put("hostKey", "abcd")
+                            .put("online", true)
+                            .put("activeSessions", 1)
+                            .put("liveName", "Workstation Live")
+                            .put("liveOs", "Windows 11")
+                            .put("lastSeenAt", 1700000000L),
+                    ),
+                )
+                .put(
+                    "savedDevices",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "s1")
+                            .put("groupId", "g1")
+                            .put("code", 654321)
+                            .put("alias", "")
+                            .put("hostName", "Mac Mini")
+                            .put("hostOs", "macos")
+                            .put("hostKey", "ef01")
+                            .put("resumeToken", JSONArray((0 until 16).toList()))
+                            .put("updatedAt", 1700000001L),
+                    ),
+                )
+                .put(
+                    "groups",
+                    JSONArray()
+                        .put(JSONObject().put("id", "g2").put("name", "Lab").put("sortOrder", 2).put("createdAt", 20L))
+                        .put(JSONObject().put("id", "g1").put("name", "Home").put("sortOrder", 1).put("createdAt", 10L)),
+                ),
+        )
+
+        assertEquals(1, snap.ownedDevices.size)
+        assertNull(snap.ownedDevices[0].alias)
+        assertNull(snap.ownedDevices[0].groupId)
+        assertEquals("123456", snap.ownedDevices[0].code)
+        assertEquals("Workstation Live", snap.ownedDevices[0].label)
+
+        assertEquals("654321", snap.savedDevices[0].code)
+        assertEquals("000102030405060708090a0b0c0d0e0f", snap.savedDevices[0].resume)
+        assertEquals(listOf("g1", "g2"), snap.groups.map { it.id })
+
+        val updated = snap.applyDeviceStatus("d1", "123456", online = false, name = "", os = "")
+        assertFalse(updated.ownedDevices[0].online)
+        assertNull(updated.ownedDevices[0].liveName)
+        assertEquals("Workstation", updated.ownedDevices[0].label)
+        assertTrue(updated.applyDeviceStatus("d1", "123456", online = true, name = "Studio", os = "Windows").ownedDevices[0].online)
+    }
+}

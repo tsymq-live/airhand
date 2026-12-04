@@ -6,20 +6,24 @@
 
 ```mermaid
 flowchart LR
-    host["<b>被控端</b><br>Windows / macOS / Linux / Android<br><br>屏幕采集（Windows：DXGI 桌面复制）<br>GPU 缩放 + NV12 转换（零拷贝）<br>硬件编码 AV1 / HEVC / H.264<br>键鼠注入（Windows：SendInput）<br>系统声音（Windows：WASAPI 环回）+ Opus"]
-    relay["<b>airhand-server</b>（Docker）<br><br>控制码注册 / 取回<br>会话配对<br>字节级零拷贝透传<br>防暴力猜码限速"]
-    ctrl["<b>控制端</b><br>桌面控制台 / 网页控制台 / Android<br><br>硬件解码（WebCodecs；Android 用 MediaCodec）<br>低延迟渲染<br>输入采集 + 本地光标<br>多会话 / 多屏总览<br>声音抖动缓冲播放"]
-    host <-->|"QUIC / TLS 1.3<br>UDP 4433"| relay
-    relay <-->|"QUIC / TLS 1.3<br>UDP 4433"| ctrl
+    host["<b>被控端</b><br>Windows / macOS / Linux / Android / iOS<br><br>屏幕采集（Windows：DXGI 桌面复制）<br>GPU 缩放 + NV12 转换（零拷贝）<br>硬件编码 AV1 / HEVC / H.264<br>键鼠注入（Windows：SendInput）<br>系统声音（Windows：WASAPI 环回）+ Opus"]
+    relay["<b>airhand-server</b>（Docker）<br><br>控制码注册 / 取回（UDP 4433）<br>HTTP/HTTPS 控制面与 admin/（TCP 8443）<br>账号 / 设备 / 分组 SQLite 存储（airhand.db）<br>字节级零拷贝透传 + 游客限速<br>防暴力猜码限速"]
+    ctrl["<b>控制端</b><br>桌面 / 网页控制台 / Android / iOS<br><br>账号认证与云端设备同步<br>硬件解码（WebCodecs；Android MediaCodec；iOS VideoToolbox）<br>低延迟渲染<br>输入采集 + 本地光标<br>多会话 / 多屏总览<br>声音抖动缓冲播放"]
+    admin["<b>管理后台（admin/）</b><br>初始化 / 用户 / 设备 / 审计 / 系统设置"]
+    host <-->|"QUIC / TLS 1.3（UDP 4433）<br>+ HTTPS 控制面（TCP 8443）"| relay
+    relay <-->|"QUIC / TLS 1.3（UDP 4433）<br>+ HTTPS 控制面（TCP 8443）"| ctrl
+    admin <-->|"HTTPS（TCP 8443）"| relay
     host -. "端到端：Noise 握手（X25519）+ AES-256-GCM" .- ctrl
     host <-. "直连 QUIC，打洞（打得通时）" .-> ctrl
 ```
 
 被控端各平台的具体实现见[下面的表](#被控端在各平台上的实现)。两端怎么不经过中转直接说话，见[直连](#直连)。
 
-每条 QUIC 连接上的第一条双向流是**信令流**。控制端发起会话时会把端到端握手的第一条消息放进请求（`ClientMsg::Connect::init`），中转批准后用 `ServerMsg::Incoming` 原样转交给被控端。被控端可以立即回答，省一次往返。
+每条 QUIC 连接上的第一条双向流是**信令流**（v11）。被控端和控制端在 `ClientHello` 中可附带账号/绑定令牌（`auth_token`），中转则在 `ServerHello` 中返回 `api_url` 以及实时服务端元信息（`registration_mode`、当前生效账号、是否对游客启用了中继限速）。控制端发起会话时会把端到端握手的第一条消息放进请求（`ClientMsg::Connect::init`，若同一账号已绑定主机且允许免配对，则同步核验 `same_account` 权限），中转批准后用 `ServerMsg::Incoming` 原样转交给被控端。被控端可以立即回答，省一次往返。
 
-会话的**单向流**以 9 字节头 `session_id u64 LE | lane u8` 开始。控制（0 号）和大块（1 号）每端各一条常驻流，视频（2～5 号）每帧一条流，文件（6 号）每次取用一条流。中转按编号设置优先级、限制流数，随后批量转发已到达的 `Bytes` 块，不复制负载，也不等凑满。任一端的控制通道结束，整个会话结束。流头定义在 `crates/airhand-proto/src/stream.rs`。
+在长连接的信令通道上，中转还会在用户绑定或收藏的设备上下线时主动推送 `ServerMsg::DeviceStatus`，在管理后台或账号解绑设备时推送 `ServerMsg::DeviceUnbound`，并响应 `ClientMsg::RefreshAuth` 以免断连直接切换登录状态。内嵌在 **TCP 8443** 的 HTTP/HTTPS 控制面同时服务于客户端账号接口（`/api/auth/*`、`/api/devices/*`、`/api/groups/*`、`/api/oauth/*`、`/api/info`）以及 `admin/` React 管理后台，持久化到 `airhand.db` 的 `users`、`sessions`、`device_bindings`、`saved_devices`、`device_groups`、`oauth_providers`、`traffic_logs`、`audit_logs` 与 `settings` 表。
+
+会话的**单向流**以 9 字节头 `session_id u64 LE | lane u8` 开始。控制（0 号）和大块（1 号）每端各一条常驻流，视频（2～5 号）每帧一条流，文件（6 号）每次取用一条流。中转按编号设置优先级、限制流数，随后批量转发已到达的 `Bytes` 块，不复制负载，也不等凑满，并在游客未登录且开启游客带宽策略时在转发层施加带宽限制。任一端的控制通道结束，整个会话结束。流头定义在 `crates/airhand-proto/src/stream.rs`。
 
 控制通道做完 [Noise 握手](security.zh-CN.md#端到端加密)后，每帧、每个数据报都用 AES-256-GCM 端到端加密。密文末尾带着计数：控制和大块通道要求连续，视频和声音允许乱序、丢弃过时数据，但不接受重放。流上的消息使用 `u32 LE` 长度前缀；信令、控制和大块是 CBOR，视频是[媒体包](#画面)。控制端原地解密，将媒体包原样交给界面。
 
@@ -27,9 +31,9 @@ flowchart LR
 
 断线后控制端用重连凭证重新连接；被控端不在线时，中转等它重新上线再发 `HostOnline` 通知（见 `crates/airhand-proto/src/signal.rs`）。
 
-界面和控制端服务之间（桌面版和网页版是同一个 WebSocket 协议，Android 是 JNI）用同一套 JSON：对会话的操作都是 `airhand_link::controller::Command`，会话事件都是 `SessionEvent`。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的协议样例（媒体包、输入事件、命令），TypeScript 和 Kotlin 的测试读同一个文件，三边的实现对不上测试就会失败。
+各平台界面通过类型化的请求/事件与共享 Rust 核心通信（桌面版和网页版走同一 WebSocket/JSON 协议，Android 走 `android/native` JNI，iOS 走 `ios/native` C ABI）。账号控制面请求在移动端共用 `crates/airhand-mobile/src/account.rs`，在桌面与网页控制台分别位于 `client/src-tauri` 与 `web/src/account.rs`（浏览器通过 `HttpOnly` 会话 Cookie 彼此隔离）。对会话的操作都是 `airhand_link::controller::Command`，会话事件都是 `SessionEvent`。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的协议样例（媒体包、输入事件、命令），TypeScript 和 Kotlin 的测试读同一个文件，各端实现对不上测试就会失败。
 
-被控端与服务器的连接（注册、取回控制码、断开所有控制端、更换控制码）、会话各条通道的收发，以及会话本身都在 `airhand_link::host`，桌面版和 Android 共用。协议层的事只有一份，在 `host::serve`：失联检测、本机用户断开所有控制端时发 `Bye`、画质设置的校验。回应 Ping、把画面确认交给平台（`host::Platform::acks`）在会话的读任务里就做了，不经过这个主循环：主循环可能正等着平台做一件慢事（换显示器时要等编码线程退出），Pong 和确认晚了，控制端测到的往返时延、被控端的码率控制都会当成网络变慢。各平台实现 `host::Platform`，只管真正不同的事：采集、编码、注入输入、怎么显示谁连着。配对（配对码、配对过的控制端、未成功尝试的预算，`host::pairing`）也只有一份，各平台只决定存在哪里（电脑是 `config.toml`，Android 是应用自己的私有文件）。发给控制端的消息经 `host::Outbox`：按消息挑通道（剪贴板、光标形状走大块通道），只关心最新值的状态（显示器列表、光标可见性）只留最新的一个、排在前面发，和控制端的命令队列是同一个设计。
+被控端与服务器的连接（注册、取回控制码、绑定解绑校验、断开所有控制端、更换控制码）、会话各条通道的收发，以及会话本身都在 `airhand_link::host`，桌面版、Android 和 iOS 共用。协议层的事只有一份，在 `host::serve`：失联检测、本机用户断开所有控制端时发 `Bye`、画质设置的校验。回应 Ping、把画面确认交给平台（`host::Platform::acks`）在会话的读任务里就做了，不经过这个主循环：主循环可能正等着平台做一件慢事（换显示器时要等编码线程退出），Pong 和确认晚了，控制端测到的往返时延、被控端的码率控制都会当成网络变慢。各平台实现 `host::Platform`，只管真正不同的事：采集、编码、注入输入、怎么显示谁连着。配对（配对码、配对过的控制端、未成功尝试的预算，`host::pairing`）也只有一份，各平台只决定存在哪里（电脑是 `config.toml`，Android / iOS 是应用私有目录或 App Group）。发给控制端的消息经 `host::Outbox`：按消息挑通道（剪贴板、光标形状走大块通道），只关心最新值的状态（显示器列表、光标可见性）只留最新的一个、排在前面发，和控制端的命令队列是同一个设计。
 
 **鼠标**有两种发法，原则是谁决定光标的位置，就由谁画光标：
 
@@ -60,7 +64,7 @@ flowchart LR
 
 ### 帧流与参考帧失效
 
-画面以前是一条有序的 QUIC 流：一帧里丢了一个包，后面已经到了的帧也只能等它重传（队头阻塞）；经过中转时是两段 QUIC 连接、两套重传，哪一段丢包都要等。重传也丢了、路上堵着时，整条画面流卡住好几个往返。协议 v10 把画面拆开（`airhand_proto::session` 的“帧流”）：
+画面以前是一条有序的 QUIC 流：一帧里丢了一个包，后面已经到了的帧也只能等它重传（队头阻塞）；经过中转时是两段 QUIC 连接、两套重传，哪一段丢包都要等。重传也丢了、路上堵着时，整条画面流卡住好几个往返。协议 v11 延续将画面拆开的做法（`airhand_proto::session` 的“帧流”）：
 
 - **每帧一条流**：视频通道上的短流只装一帧，写完就结束，同一条通道可以开很多条（中转和直连上都是）。一帧丢了包只卡它自己，后面的帧照样到。服务器照样只转发字节，每个会话每端同时开着的帧流不超过 256 条（`MAX_FRAME_STREAMS`，同时显示几个显示器时每一路都够用）；一端放弃了一条（reset），转过去的那条也放弃
 - **每一帧参考哪一帧写在画面包头里**（TLV 扩展，类型 1，`VideoHeader::reference`）：增量帧只依赖那一帧（和它自己依赖的，一直到关键帧）。控制端据此只把**解得了**的帧交给解码器（`crates/airhand-link/src/merge.rs`）：参考的帧交给过解码器就解得了，中间缺了哪些不要紧；解不了的不交给界面，替它确认。界面完全不用管这些（头的长度照常跳过扩展）
@@ -80,7 +84,7 @@ flowchart LR
 
 用了长期参考帧的编码器由 `ltr_trusted`（`client/src-tauri/src/host/encoder/mf.rs`）决定；新的编码器先用 `ltr_recovery_decodes_without_the_lost_frames` 测试（要装 ffmpeg）验证过再加。被放弃的帧让 H.264 的 `frame_num` 跳了几个：标准允许解码器把它当成丢了帧、照常解码，ffmpeg（浏览器的软件 H.264 解码也是它）实测没问题；OpenH264 的解码器不支持这样用长期参考帧，但控制端从来不用它解码。解码器真的出错时控制台照旧要关键帧。
 
-帧流是 v10 的必备格式。每路控制端每 500 ms 报告收完和等待重传的帧数。静止时跳过空报告。
+帧流是 v11 的必备格式。每路控制端每 500 ms 报告收完和等待重传的帧数。静止时跳过空报告。
 
 ### 多屏
 
@@ -341,4 +345,4 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 - Linux 上几样只能以文件形式交出去的东西（交给 AppIndicator 的托盘图标、WebKitGTK 的 GStreamer 插件缓存）放在 `XDG_RUNTIME_DIR`（内存盘）里本进程专用的随机目录，退出时删除（收到 SIGTERM / SIGINT 也一样）。对方复制的文件挂在 `XDG_RUNTIME_DIR/airhand-clip/<进程号>`（FUSE，不占磁盘，退出时卸载；见[剪贴板里的文件](#剪贴板里的文件)）；Mesa / NVIDIA 的着色器磁盘缓存直接关闭
 - 选的界面语言记在 `config.toml` 里（`language`）；控制台的其它设置（关闭的标签……）只保存在内存里
 - Android：只在应用自己的私有目录里保存设置、连接过的设备和本机的控制码，不备份、不迁移，卸载时由系统全部删除（见[数据保存在哪里](android.zh-CN.md#数据保存在哪里)）
-- 以上说的是桌面客户端。网页控制台是部署在服务器上的服务：它把自签名的 HTTPS 证书存在 `web/data/` 里，浏览器那边也只在内存里保存设置，我的设备不保存、刷新页面后清空（登录密码时会有一个会话 Cookie）
+- 以上说的是桌面客户端。网页控制台是部署在服务器上的服务：它把自签名的 HTTPS 证书存在 `web/data/` 里；每个浏览器的账号会话由服务端的 `HttpOnly` Cookie 隔离开，浏览器本身只在内存里保存临时界面设置与非持久化设备状态（设置访问密码时另有门禁 Cookie）

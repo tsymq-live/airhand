@@ -27,6 +27,7 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
+import app.airhand.android.data.ServerAccountMeta
 import app.airhand.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +125,8 @@ class HostService : Service() {
             .put("identity", app.settings.identity())
             // 配对码、配对过的控制端（没有的话 Rust 生成配对码，用 pairing 事件交回来保存）
             .put("pairing", app.pairing.value?.toJson() ?: JSONObject.NULL)
+            .put("authToken", app.account.state.value.hostBinding?.deviceToken ?: JSONObject.NULL)
+            .put("sameAccount", app.account.state.value.hostBinding != null)
         val h = try {
             Native.hostStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -173,9 +176,22 @@ class HostService : Service() {
             }
             "registered" -> {
                 val code = e.getInt("code")
+                val hostKey = if (e.isNull("hostKey")) null else e.optString("hostKey").takeIf { it.isNotEmpty() }
                 app.hostCodes.save(HostCode(code, e.getString("secret")))
-                HostState.update { it.copy(code = code.toString()) }
+                HostState.update { it.copy(code = code.toString(), hostKey = hostKey ?: it.hostKey) }
+                app.account.onHostRegistered(hostKey)
                 updateNotification()
+            }
+            "serverMeta" -> {
+                val apiUrl = if (e.isNull("apiUrl")) null else e.optString("apiUrl").takeIf { it.isNotEmpty() }
+                app.account.onServerMeta(apiUrl, ServerAccountMeta.parse(e.optJSONObject("account")))
+            }
+            "authChanged" -> {
+                app.account.onHostAuthChanged(ServerAccountMeta.parse(e.optJSONObject("account")))
+            }
+            "deviceUnbound" -> {
+                val deviceId = if (e.isNull("deviceId")) "" else e.optString("deviceId", "")
+                app.account.onHostUnbound(deviceId)
             }
             "released" -> {
                 app.hostCodes.save(null)
@@ -447,6 +463,21 @@ class HostService : Service() {
         fun clipboardChanged(text: String) {
             val h = instance?.handle ?: return
             if (h != 0L && text.isNotEmpty()) Native.hostCall(h, JSONObject().put("op", "clipboard").put("text", text).toString())
+        }
+
+        /** 账号绑定状态变了：把新的设备令牌和同账号直连开关交给 Rust 被控端（在共享时生效） */
+        fun refreshAuth(token: String?, sameAccount: Boolean) {
+            val h = instance?.handle ?: return
+            if (h != 0L) {
+                Native.hostCall(
+                    h,
+                    JSONObject()
+                        .put("op", "refreshAuth")
+                        .put("token", token?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+                        .put("sameAccount", sameAccount)
+                        .toString(),
+                )
+            }
         }
     }
 }

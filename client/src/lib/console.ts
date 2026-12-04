@@ -13,9 +13,11 @@ import type {
   Codec,
   Command,
   ConnectOptions,
+  DeviceStatusUpdate,
   FileEntry,
   FileError,
   Problem,
+  ServerMeta,
   ServerState,
   SessionEvent,
   SessionInfo,
@@ -71,6 +73,8 @@ type Incoming =
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
   | { type: "hostOnline"; code: number }
+  | ({ type: "deviceStatus" } & DeviceStatusUpdate)
+  | ({ type: "serverMeta" } & ServerMeta)
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
@@ -119,6 +123,8 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private deviceStatusListeners = new Set<(u: DeviceStatusUpdate) => void>();
+  private serverMetaListeners = new Set<(m: ServerMeta) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -297,6 +303,13 @@ export class ConsoleLink {
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
+      case "deviceStatus":
+        for (const l of this.deviceStatusListeners)
+          l({ deviceId: msg.deviceId, code: msg.code, online: msg.online, name: msg.name, os: msg.os });
+        return;
+      case "serverMeta":
+        for (const l of this.serverMetaListeners) l({ apiUrl: msg.apiUrl, account: msg.account });
+        return;
       case "fileList":
         void this.answerList(msg.req, msg.path);
         return;
@@ -382,6 +395,16 @@ export class ConsoleLink {
   onHostOnline(cb: (code: number) => void): () => void {
     this.onlineListeners.add(cb);
     return () => void this.onlineListeners.delete(cb);
+  }
+
+  onDeviceStatus(cb: (u: DeviceStatusUpdate) => void): () => void {
+    this.deviceStatusListeners.add(cb);
+    return () => void this.deviceStatusListeners.delete(cb);
+  }
+
+  onServerMeta(cb: (m: ServerMeta) => void): () => void {
+    this.serverMetaListeners.add(cb);
+    return () => void this.serverMetaListeners.delete(cb);
   }
 
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {

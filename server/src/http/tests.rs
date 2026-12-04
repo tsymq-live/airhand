@@ -1093,3 +1093,82 @@ async fn admin_rbac_users_settings_secret_masking_and_logs() {
     assert_eq!(st, StatusCode::OK);
     assert!(conns["logs"].is_array());
 }
+
+#[tokio::test]
+async fn static_spa_serving_fallback_and_api_404() {
+    use super::router_with_static;
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("airhand-http-static-{}", uuid::Uuid::new_v4()));
+    let assets_dir = tmp_dir.join("assets");
+    std::fs::create_dir_all(&assets_dir).unwrap();
+    std::fs::write(
+        tmp_dir.join("index.html"),
+        "<!doctype html><html><body>SPA</body></html>",
+    )
+    .unwrap();
+    std::fs::write(assets_dir.join("app.js"), "console.log('ok');").unwrap();
+
+    let broker = Broker::new(Config {
+        max_sessions_per_host: 4,
+        db: None,
+        max_conns_per_ip: Config::DEFAULT_MAX_CONNS_PER_IP,
+        new_codes_per_ip: Config::DEFAULT_NEW_CODES_PER_IP,
+        connects_per_minute: Config::DEFAULT_CONNECTS_PER_MINUTE,
+        file_limit: Some(50 << 20),
+    })
+    .unwrap();
+    let state = HttpState::new(broker).unwrap();
+    let app = router_with_static(state, Some(tmp_dir.clone()));
+
+    let (st, hdrs, raw) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdrs.get("cache-control").unwrap(), "no-cache");
+    assert!(String::from_utf8_lossy(&raw).contains("SPA"));
+
+    let (st, hdrs, raw) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/assets/app.js")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert!(String::from_utf8_lossy(&raw).contains("console.log"));
+
+    // Deep SPA route falls back to index.html with 200 OK
+    let (st, hdrs, raw) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/admin/users")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdrs.get("cache-control").unwrap(), "no-cache");
+    assert!(String::from_utf8_lossy(&raw).contains("SPA"));
+
+    // Unknown /api/* returns JSON 404 instead of index.html fallback
+    let (st, hdrs, body) = call_json(&app, Method::GET, "/api/unknown", None, &[]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(hdrs.get("cache-control").unwrap(), "no-store");
+    assert_eq!(body["error"], "not_found");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

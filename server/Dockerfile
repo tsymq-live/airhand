@@ -1,5 +1,15 @@
 # syntax=docker/dockerfile:1
-# ── 构建 ──────────────────────────────────────────────
+# ── 前端管理后台与账号门户（React + Vite）──────────────────
+FROM node:22-bookworm-slim AS ui
+WORKDIR /ui
+COPY admin/package.json admin/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY admin/index.html admin/vite.config.ts admin/tsconfig.json ./
+COPY admin/public ./public
+COPY admin/src ./src
+RUN npm run build
+
+# ── 构建（Rust）──────────────────────────────────────────
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -15,8 +25,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # 自己 mkdir 的属于你的用户，nonroot（65532）都写不进去，服务会因为写不了证书而退出。代价：data/ 里生成的文件在宿主机上属于 root。
 FROM gcr.io/distroless/cc-debian12
 COPY --from=builder /airhand-server /usr/local/bin/airhand-server
+COPY --from=ui /ui/dist /usr/share/airhand/admin
 ENV AIRHAND_LISTEN=0.0.0.0:4433 \
     AIRHAND_HTTP_LISTEN=0.0.0.0:8443 \
+    AIRHAND_HTTP_ROOT=/usr/share/airhand/admin \
     AIRHAND_CERT=/data/cert.pem \
     AIRHAND_KEY=/data/key.pem \
     RUST_LOG=info

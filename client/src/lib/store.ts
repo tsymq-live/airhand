@@ -2,7 +2,18 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type {
+  AccountState,
+  AppInfo,
+  CloudDevicesSnapshot,
+  Codec,
+  DeviceStatusUpdate,
+  Problem,
+  QualitySettings,
+  SavedDevice,
+  ServerState,
+  UpdateStatus,
+} from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -79,6 +90,10 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  account: AccountState | null;
+  cloud: CloudDevicesSnapshot | null;
+  cloudLoading: boolean;
+  cloudError: string | null;
 }
 
 const MAX_RECENT = 8;
@@ -151,6 +166,10 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  account: null,
+  cloud: null,
+  cloudLoading: false,
+  cloudError: null,
 };
 
 const listeners = new Set<() => void>();
@@ -322,6 +341,30 @@ export const store = {
   setDevices: (devices: SavedDevice[], saved = state.devicesSaved) => set({ devices, devicesSaved: saved }),
 
   setConfirm: (confirm: Confirm) => set({ confirm }),
+
+  setAccount: (account: AccountState | null) =>
+    set(account?.signedIn ? { account } : { account, cloud: null, cloudLoading: false, cloudError: null }),
+  setCloud: (cloud: CloudDevicesSnapshot | null) => set({ cloud, cloudError: null }),
+  setCloudLoading: (cloudLoading: boolean) => set({ cloudLoading }),
+  setCloudError: (cloudError: string | null) => set({ cloudError }),
+  applyDeviceStatus: (u: DeviceStatusUpdate) => {
+    const cloud = state.cloud;
+    if (!cloud) return;
+    let changed = false;
+    const ownedDevices = cloud.ownedDevices.map((d) => {
+      if (d.id !== u.deviceId) return d;
+      changed = true;
+      return {
+        ...d,
+        online: u.online,
+        code: u.code > 0 ? u.code : d.code,
+        liveName: u.online ? u.name : null,
+        liveOs: u.online ? u.os : null,
+        activeSessions: u.online ? d.activeSessions : 0,
+      };
+    });
+    if (changed) set({ cloud: { ...cloud, ownedDevices } });
+  },
 };
 
 export function useStore<T>(select: (s: State) => T): T {

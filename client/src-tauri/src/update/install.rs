@@ -330,7 +330,26 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://github.com/") {
         return;
     }
-    let url = url.to_string();
+    launch_url(url.to_string());
+}
+
+/// 在系统浏览器里打开已验证过协议的 http(s) 地址（例如账号网页登录与门户入口）
+pub fn open_external_url(url: &str) -> anyhow::Result<()> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        anyhow::bail!("refusing to open non-http(s) URL");
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        anyhow::bail!("URL contains whitespace or control characters");
+    }
+    launch_url(trimmed.to_string());
+    Ok(())
+}
+
+fn launch_url(url: String) {
     std::thread::spawn(move || {
         #[cfg(windows)]
         windows::open(&url);

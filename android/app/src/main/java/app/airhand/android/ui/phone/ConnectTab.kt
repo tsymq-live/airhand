@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,22 +20,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -73,7 +83,12 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.AccountState
+import app.airhand.android.data.CloudSavedDevice
+import app.airhand.android.data.DeviceGroup
+import app.airhand.android.data.OwnedDevice
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
@@ -104,6 +119,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
+    val acct by app.account.state.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val terminal by app.terminal.collectAsState()
@@ -114,11 +130,20 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var selectedGroup by remember { mutableStateOf<String?>(null) }
+    var showNewGroup by remember { mutableStateOf(false) }
+    var renamingGroup by remember { mutableStateOf<DeviceGroup?>(null) }
+    var deletingGroup by remember { mutableStateOf<DeviceGroup?>(null) }
+    var renamingOwned by remember { mutableStateOf<OwnedDevice?>(null) }
+    var renamingCloudSaved by remember { mutableStateOf<CloudSavedDevice?>(null) }
+    var movingGroupTarget by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var unbindingOwned by remember { mutableStateOf<OwnedDevice?>(null) }
+    var deletingCloudSaved by remember { mutableStateOf<CloudSavedDevice?>(null) }
     // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题、是不是在开终端
     var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     // 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
-    var replacing by remember { mutableStateOf<String?>(null) }
+    var replacing by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
     var closingTerminal by remember { mutableStateOf(false) }
     val clipHasText = rememberClipHasText()
 
@@ -146,7 +171,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (termPhase is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
     }
 
-    fun connect(c: String) {
+    fun connect(c: String, knownHostKey: String? = null, knownResume: String? = null) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
@@ -158,12 +183,17 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
         errorCode = null
-        app.startSession(parsed, viewOnly = false)
+        app.startSession(parsed, viewOnly = false, hostKey = knownHostKey, resume = knownResume)
         focus.clearFocus()
     }
 
     /** 在这台电脑上开远程终端。已经开着它的就回到终端；开着别的先问一下（[replacing]） */
-    fun openTerminal(c: String, confirmed: Boolean = false) {
+    fun openTerminal(
+        c: String,
+        confirmed: Boolean = false,
+        knownHostKey: String? = null,
+        knownResume: String? = null,
+    ) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
@@ -179,12 +209,12 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             return
         }
         if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
-            replacing = parsed
+            replacing = Triple(parsed, knownHostKey, knownResume)
             return
         }
         error = null
         errorCode = null
-        app.startTerminal(parsed)
+        app.startTerminal(parsed, hostKey = knownHostKey, resume = knownResume)
         focus.clearFocus()
     }
 
@@ -356,11 +386,48 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             }
         }
 
-        item { SectionTitle(stringResource(R.string.my_devices)) }
-        if (devices.isEmpty()) {
-            item { EmptyDevices() }
+        if (acct.signedIn) {
+            cloudConnectSection(
+                acct = acct,
+                app = app,
+                snackbar = snackbar,
+                selectedGroup = selectedGroup,
+                waitingCode = waitingCode,
+                termWaitingCode = termWaitingCode,
+                busyCode = busyCode,
+                termBusyCode = termBusyCode,
+                onSelectGroup = { selectedGroup = it },
+                onNewGroup = { showNewGroup = true },
+                onRenameGroup = { renamingGroup = it },
+                onDeleteGroup = { deletingGroup = it },
+                onConnect = { c, hk, res -> connect(c, knownHostKey = hk, knownResume = res) },
+                onOpenTerminal = { c, hk, res -> openTerminal(c, knownHostKey = hk, knownResume = res) },
+                onRenameOwned = { renamingOwned = it },
+                onMoveOwned = { movingGroupTarget = true to it.id },
+                onUnbindOwned = { unbindingOwned = it },
+                onRenameSaved = { renamingCloudSaved = it },
+                onMoveSaved = { movingGroupTarget = false to it.id },
+                onDeleteSaved = { deletingCloudSaved = it },
+            )
         }
-        items(devices, key = { it.code }) { d ->
+
+        val cloudCodes = if (acct.signedIn) {
+            (acct.cloud.ownedDevices.map { it.code } + acct.cloud.savedDevices.map { it.code }).toSet()
+        } else {
+            emptySet()
+        }
+        val visibleLocal = if (acct.signedIn) devices.filter { it.code !in cloudCodes } else devices
+        if (!acct.signedIn || visibleLocal.isNotEmpty()) {
+            item {
+                SectionTitle(
+                    stringResource(if (acct.signedIn) R.string.account_local_devices else R.string.my_devices),
+                )
+            }
+            if (!acct.signedIn && visibleLocal.isEmpty()) {
+                item { EmptyDevices() }
+            }
+        }
+        items(visibleLocal, key = { it.code }) { d ->
             DeviceRow(
                 d,
                 connecting = busyCode == d.code || termBusyCode == d.code,
@@ -409,7 +476,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             },
         )
     }
-    replacing?.let { c ->
+    replacing?.let { (c, hk, res) ->
         val cur = terminal
         ConfirmDialog(
             title = stringResource(R.string.terminal_replace_title),
@@ -422,7 +489,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             onDismiss = { replacing = null },
             onConfirm = {
                 replacing = null
-                openTerminal(c, confirmed = true)
+                openTerminal(c, confirmed = true, knownHostKey = hk, knownResume = res)
             },
         )
     }
@@ -473,8 +540,146 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             },
         )
     }
+    if (showNewGroup) {
+        EditTextDialog(
+            title = stringResource(R.string.account_group_new),
+            initial = "",
+            label = stringResource(R.string.account_group_name),
+            validate = { if (it.isBlank()) ctx.getString(R.string.account_group_name) else null },
+            onDismiss = { showNewGroup = false },
+            onSave = { name ->
+                showNewGroup = false
+                scope.launch {
+                    runCatching { app.account.createGroup(name) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    renamingGroup?.let { g ->
+        EditTextDialog(
+            title = stringResource(R.string.account_group_rename),
+            initial = g.name,
+            label = stringResource(R.string.account_group_name),
+            validate = { if (it.isBlank()) ctx.getString(R.string.account_group_name) else null },
+            onDismiss = { renamingGroup = null },
+            onSave = { name ->
+                renamingGroup = null
+                scope.launch {
+                    runCatching { app.account.renameGroup(g.id, name) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    deletingGroup?.let { g ->
+        ConfirmDialog(
+            title = stringResource(R.string.account_group_delete),
+            text = stringResource(R.string.account_group_delete_text, g.name),
+            confirm = stringResource(R.string.delete),
+            destructive = true,
+            onDismiss = { deletingGroup = null },
+            onConfirm = {
+                deletingGroup = null
+                if (selectedGroup == g.id) selectedGroup = null
+                scope.launch {
+                    runCatching { app.account.deleteGroup(g.id) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    renamingOwned?.let { d ->
+        EditTextDialog(
+            title = stringResource(R.string.device_rename),
+            initial = d.alias ?: "",
+            placeholder = d.hostName.ifBlank { Code.format(d.code) },
+            onDismiss = { renamingOwned = null },
+            onSave = { alias ->
+                renamingOwned = null
+                scope.launch {
+                    runCatching { app.account.renameOwnedDevice(d.id, alias) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    renamingCloudSaved?.let { d ->
+        EditTextDialog(
+            title = stringResource(R.string.device_rename),
+            initial = d.alias,
+            placeholder = d.hostName.ifBlank { Code.format(d.code) },
+            onDismiss = { renamingCloudSaved = null },
+            onSave = { alias ->
+                renamingCloudSaved = null
+                scope.launch {
+                    runCatching { app.account.renameSavedDevice(d.id, alias) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    movingGroupTarget?.let { (isOwned, deviceId) ->
+        val currentGroupId = if (isOwned) {
+            acct.cloud.ownedDevices.firstOrNull { it.id == deviceId }?.groupId
+        } else {
+            acct.cloud.savedDevices.firstOrNull { it.id == deviceId }?.groupId
+        }
+        val options: List<DeviceGroup?> = listOf(null) + acct.cloud.groups
+        ChoiceDialog(
+            title = stringResource(R.string.account_move_group),
+            options = options,
+            selected = options.firstOrNull { it?.id == currentGroupId },
+            label = { g -> Text(g?.name ?: stringResource(R.string.account_group_ungrouped)) },
+            onDismiss = { movingGroupTarget = null },
+            onSelect = { g ->
+                movingGroupTarget = null
+                scope.launch {
+                    runCatching {
+                        if (isOwned) {
+                            app.account.moveOwnedDevice(deviceId, g?.id)
+                        } else {
+                            app.account.moveSavedDevice(deviceId, g?.id)
+                        }
+                    }.onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    unbindingOwned?.let { d ->
+        ConfirmDialog(
+            title = stringResource(R.string.account_unbind_device_title),
+            text = stringResource(R.string.account_unbind_device_text, d.label),
+            confirm = stringResource(R.string.account_unbind),
+            destructive = true,
+            onDismiss = { unbindingOwned = null },
+            onConfirm = {
+                unbindingOwned = null
+                scope.launch {
+                    runCatching { app.account.unbindOwnedDevice(d.id) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
+    deletingCloudSaved?.let { d ->
+        ConfirmDialog(
+            title = stringResource(R.string.device_delete_title),
+            text = stringResource(R.string.device_delete_text, d.label),
+            confirm = stringResource(R.string.delete),
+            destructive = true,
+            onDismiss = { deletingCloudSaved = null },
+            onConfirm = {
+                deletingCloudSaved = null
+                scope.launch {
+                    runCatching { app.account.deleteSavedDevice(d.id) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                }
+            },
+        )
+    }
     if (serverDetails) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { serverDetails = false },
             title = { Text(stringResource(R.string.server)) },
             text = {
@@ -492,6 +697,324 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 }) { Text(stringResource(R.string.open_settings)) }
             },
         )
+    }
+}
+
+private const val UNGROUPED_FILTER = "__ungrouped__"
+
+private fun matchesGroup(groupId: String?, selected: String?): Boolean = when (selected) {
+    null -> true
+    UNGROUPED_FILTER -> groupId.isNullOrBlank()
+    else -> groupId == selected
+}
+
+private fun LazyListScope.cloudConnectSection(
+    acct: AccountState,
+    app: AirhandApp,
+    snackbar: SnackbarHostState,
+    selectedGroup: String?,
+    waitingCode: String?,
+    termWaitingCode: String?,
+    busyCode: String?,
+    termBusyCode: String?,
+    onSelectGroup: (String?) -> Unit,
+    onNewGroup: () -> Unit,
+    onRenameGroup: (DeviceGroup) -> Unit,
+    onDeleteGroup: (DeviceGroup) -> Unit,
+    onConnect: (String, String?, String?) -> Unit,
+    onOpenTerminal: (String, String?, String?) -> Unit,
+    onRenameOwned: (OwnedDevice) -> Unit,
+    onMoveOwned: (OwnedDevice) -> Unit,
+    onUnbindOwned: (OwnedDevice) -> Unit,
+    onRenameSaved: (CloudSavedDevice) -> Unit,
+    onMoveSaved: (CloudSavedDevice) -> Unit,
+    onDeleteSaved: (CloudSavedDevice) -> Unit,
+) {
+    item(key = "cloud-groups") {
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = acct.session?.user?.let {
+                        stringResource(R.string.account_badge, it.label)
+                    } ?: stringResource(R.string.settings_account),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    enabled = !acct.loading,
+                    onClick = {
+                        scope.launch {
+                            runCatching { app.account.refreshDevices() }
+                                .onFailure { e -> snackbar.showSnackbar(e.message ?: "Sync failed") }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Outlined.Refresh, stringResource(R.string.account_refresh))
+                }
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "grp-all") {
+                    FilterChip(
+                        selected = selectedGroup == null,
+                        onClick = { onSelectGroup(null) },
+                        label = { Text(stringResource(R.string.account_group_all)) },
+                    )
+                }
+                items(acct.cloud.groups, key = { "grp-${it.id}" }) { g ->
+                    var groupMenu by remember { mutableStateOf(false) }
+                    Box {
+                        FilterChip(
+                            selected = selectedGroup == g.id,
+                            onClick = {
+                                if (selectedGroup == g.id) groupMenu = true else onSelectGroup(g.id)
+                            },
+                            label = { Text(g.name) },
+                            trailingIcon = if (selectedGroup == g.id) {
+                                { Icon(Icons.Outlined.MoreVert, null, Modifier.size(16.dp)) }
+                            } else {
+                                null
+                            },
+                        )
+                        DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.account_group_rename)) },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                onClick = {
+                                    groupMenu = false
+                                    onRenameGroup(g)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.account_group_delete), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    groupMenu = false
+                                    onDeleteGroup(g)
+                                },
+                            )
+                        }
+                    }
+                }
+                item(key = "grp-ungrouped") {
+                    FilterChip(
+                        selected = selectedGroup == UNGROUPED_FILTER,
+                        onClick = { onSelectGroup(UNGROUPED_FILTER) },
+                        label = { Text(stringResource(R.string.account_group_ungrouped)) },
+                    )
+                }
+                item(key = "grp-new") {
+                    FilterChip(
+                        selected = false,
+                        onClick = onNewGroup,
+                        leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.account_group_new)) },
+                    )
+                }
+            }
+        }
+    }
+
+    val filteredOwned = acct.cloud.ownedDevices.filter { matchesGroup(it.groupId, selectedGroup) }
+    if (filteredOwned.isNotEmpty()) {
+        item(key = "owned-header") { SectionTitle(stringResource(R.string.account_bound_hosts)) }
+        items(filteredOwned, key = { "owned-${it.id}" }) { d ->
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val waiting = waitingCode == d.code || termWaitingCode == d.code
+            val connecting = busyCode == d.code || termBusyCode == d.code
+            CloudDeviceRow(
+                title = d.label,
+                code = d.code,
+                os = d.displayOs,
+                subtitle = buildString {
+                    append(Code.format(d.code))
+                    append(" · ")
+                    append(stringResource(if (d.online) R.string.account_online else R.string.account_offline))
+                    if (d.displayOs.isNotBlank()) {
+                        append(" · ")
+                        append(d.displayOs)
+                    }
+                },
+                online = d.online,
+                connecting = connecting,
+                waiting = waiting,
+                onClick = {
+                    if (!waiting && !connecting) onConnect(d.code, d.hostKey, null)
+                },
+                onTerminal = {
+                    if (termWaitingCode != d.code && termBusyCode != d.code) onOpenTerminal(d.code, d.hostKey, null)
+                },
+                onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                onRename = { onRenameOwned(d) },
+                onMoveGroup = { onMoveOwned(d) },
+                onCopy = {
+                    app.clipboard.write(Code.format(d.code))
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                },
+                destructiveLabel = stringResource(R.string.account_unbind),
+                destructiveIcon = Icons.Outlined.LinkOff,
+                onDestructive = { onUnbindOwned(d) },
+            )
+        }
+    }
+
+    val filteredSaved = acct.cloud.savedDevices.filter { matchesGroup(it.groupId, selectedGroup) }
+    if (filteredSaved.isNotEmpty()) {
+        item(key = "cloud-saved-header") { SectionTitle(stringResource(R.string.account_cloud_saved)) }
+        items(filteredSaved, key = { "csaved-${it.id}" }) { d ->
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val waiting = waitingCode == d.code || termWaitingCode == d.code
+            val connecting = busyCode == d.code || termBusyCode == d.code
+            CloudDeviceRow(
+                title = d.label,
+                code = d.code,
+                os = d.hostOs,
+                subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
+                online = null,
+                connecting = connecting,
+                waiting = waiting,
+                onClick = {
+                    if (!waiting && !connecting) onConnect(d.code, d.hostKey, d.resume)
+                },
+                onTerminal = {
+                    if (termWaitingCode != d.code && termBusyCode != d.code) onOpenTerminal(d.code, d.hostKey, d.resume)
+                },
+                onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                onRename = { onRenameSaved(d) },
+                onMoveGroup = { onMoveSaved(d) },
+                onCopy = {
+                    app.clipboard.write(Code.format(d.code))
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                },
+                destructiveLabel = stringResource(R.string.delete),
+                destructiveIcon = Icons.Outlined.DeleteOutline,
+                onDestructive = { onDeleteSaved(d) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudDeviceRow(
+    title: String,
+    code: String,
+    os: String,
+    subtitle: String,
+    online: Boolean?,
+    connecting: Boolean,
+    waiting: Boolean,
+    onClick: () -> Unit,
+    onTerminal: () -> Unit,
+    onCancel: () -> Unit,
+    onRename: () -> Unit,
+    onMoveGroup: () -> Unit,
+    onCopy: () -> Unit,
+    destructiveLabel: String,
+    destructiveIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onDestructive: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = !connecting && !waiting, onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OsAvatar(os)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (online != null) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (online) Brand.good else MaterialTheme.colorScheme.outline),
+                        )
+                    }
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    if (waiting) stringResource(R.string.device_waiting) else subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (waiting) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (connecting) {
+                CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
+            } else if (waiting) {
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+            } else {
+                IconButton(onClick = onTerminal) {
+                    Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_open), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Outlined.MoreVert, stringResource(R.string.more))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.terminal_open)) },
+                        leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
+                        onClick = {
+                            menu = false
+                            onTerminal()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.device_rename)) },
+                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                        onClick = {
+                            menu = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.account_move_group)) },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                        onClick = {
+                            menu = false
+                            onMoveGroup()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.copy_code)) },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                        onClick = {
+                            menu = false
+                            onCopy()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(destructiveLabel, color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(destructiveIcon, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menu = false
+                            onDestructive()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

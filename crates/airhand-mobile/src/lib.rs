@@ -5,6 +5,7 @@
 //! * 数据交换尽量简单：命令和事件是 JSON 字符串，画面 / 声音是字节。核心不回调界面：
 //!   界面的线程用 `poll*` 阻塞地取（见 [`queue`]）。
 
+pub mod account;
 pub mod ctl;
 pub mod files;
 pub mod host;

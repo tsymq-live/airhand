@@ -65,6 +65,7 @@ struct SessionBanner: View {
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
         if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Theme.sub)) }
+        if session.guestThrottled, session.phase == .live { out.append(("guestThrottled", L.t("guest_throttled_banner"), Theme.warn)) }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
             if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
         }

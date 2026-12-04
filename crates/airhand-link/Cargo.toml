@@ -83,3 +83,8 @@ serde_json = "1"
 name = "protocol"
 path = "tests/protocol.rs"
 required-features = ["client"]
+
+[[test]]
+name = "account_signal"
+path = "tests/account_signal.rs"
+required-features = ["client"]

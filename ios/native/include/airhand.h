@@ -21,6 +21,7 @@ void ah_init(const char *filter, ah_log_fn log);
 int32_t ah_protocol_version(void);
 // 合法返回 NULL，否则返回原因
 char *ah_check_fingerprint(const char *fp);
+char *ah_account_call(const char *json);
 void ah_string_free(char *s);
 void ah_bytes_free(uint8_t *p, size_t len);
 

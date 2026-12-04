@@ -17,6 +17,7 @@ mod session;
 pub mod video;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{
     Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SystemAction,
 };
-use airhand_proto::signal::Reclaim;
+use airhand_proto::signal::{AccountInfo, Reclaim};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -69,6 +70,12 @@ pub struct HostConfig {
     /// 告诉控制端的平台（默认 Android）。iOS 只能被看：不能操作是这个平台本来就这样，不提示"缺少权限"
     #[serde(default = "default_platform")]
     pub platform: Platform,
+    /// 本机绑定账号的设备凭证（`ahd_...`）
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    /// 同账号已绑定设备免配对直连开关
+    #[serde(default)]
+    pub same_account: bool,
 }
 
 fn default_platform() -> Platform {
@@ -107,6 +114,13 @@ pub enum Op {
     NewPairingCode,
     /// 忘掉所有配对过的控制端
     ForgetPaired,
+    /// 刷新或解绑本机账号绑定凭证
+    RefreshAuth {
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(default)]
+        same_account: Option<bool>,
+    },
 }
 
 /// 会话开始时告诉控制端的信息，以及之后的变化
@@ -138,6 +152,10 @@ pub(crate) struct Shared {
     pairing: Pairing,
     /// 本机的端到端加密身份
     identity: Identity,
+    /// 本机绑定账号的设备令牌（`ahd_...`）
+    auth_token: Mutex<Option<String>>,
+    /// 是否允许同账号已绑定控制端免配对直连
+    same_account: AtomicBool,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
 }
@@ -227,6 +245,10 @@ impl Gate for Shared {
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
     }
+
+    fn allows_same_account(&self) -> bool {
+        self.same_account.load(Ordering::Relaxed)
+    }
 }
 
 pub struct Host {
@@ -240,9 +262,18 @@ impl Host {
         let events = Arc::new(Queue::new(1024));
         let link = Arc::new(cfg.link.link(events.clone())?);
         let identity = cfg.link.identity(&events);
+        let host_key_hex = hex(identity.public());
+        events.push(json!({ "type": "hostKey", "key": host_key_hex }).to_string());
         let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
         KotlinStore(events.clone()).changed(&pairing.state());
+        let auth_token = cfg
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let allow_same = cfg.same_account || auth_token.is_some();
         let (broadcast, _) = broadcast::channel(32);
         let shared = Arc::new(Shared {
             info: Mutex::new(Info {
@@ -265,6 +296,8 @@ impl Host {
             controllers: Mutex::default(),
             pairing,
             identity,
+            auth_token: Mutex::new(auth_token),
+            same_account: AtomicBool::new(allow_same),
             files: Mutex::default(),
         });
         let reclaim = cfg.reclaim.and_then(|s| {
@@ -368,6 +401,20 @@ impl Host {
             }
             Op::NewPairingCode => sh.pairing.new_code(),
             Op::ForgetPaired => sh.pairing.forget(),
+            Op::RefreshAuth {
+                token,
+                same_account,
+            } => {
+                let norm = token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let allow = same_account.unwrap_or(norm.is_some());
+                *sh.auth_token.lock().unwrap() = norm;
+                sh.same_account.store(allow, Ordering::Relaxed);
+                let _ = self.cmd.send(HostCmd::RefreshAuth);
+            }
         }
         Ok(())
     }
@@ -387,8 +434,42 @@ impl HostEvents for Shared {
         self.event(json!({ "type": "server", "state": state }));
     }
 
+    fn host_key(&self) -> Option<[u8; 32]> {
+        Some(*self.identity.public())
+    }
+
+    fn auth_token(&self) -> Option<String> {
+        self.auth_token.lock().unwrap().clone()
+    }
+
+    fn hello(&self, api_url: Option<&str>, account: Option<&AccountInfo>) {
+        self.event(json!({
+            "type": "serverMeta",
+            "apiUrl": api_url,
+            "account": account,
+        }));
+    }
+
+    fn auth_changed(&self, account: Option<&AccountInfo>) {
+        self.event(json!({
+            "type": "authChanged",
+            "account": account,
+        }));
+    }
+
+    fn unbound(&self, device_id: &str) {
+        *self.auth_token.lock().unwrap() = None;
+        self.same_account.store(false, Ordering::Relaxed);
+        self.event(json!({ "type": "deviceUnbound", "deviceId": device_id }));
+    }
+
     async fn registered(&self, code: Reclaim, _changed: bool) {
-        self.event(json!({ "type": "registered", "code": code.code, "secret": hex(&code.secret) }));
+        self.event(json!({
+            "type": "registered",
+            "code": code.code,
+            "secret": hex(&code.secret),
+            "hostKey": hex(self.identity.public()),
+        }));
     }
 
     async fn released(&self) {
@@ -443,9 +524,12 @@ mod tests {
                 "version":"0.1.0","reclaim":{"code":123456,"secret":"00112233445566778899aabbccddeeff"},
                 "displays":[{"index":0,"name":"Screen","x":0,"y":0,"width":1080,"height":2400,"primary":true}],
                 "codecs":["h264","h265"],"input":false,"touch":true,"actions":["back","home","volumeUp"],
-                "pairing":{"code":"482913","locked":false,"paired":[{"key":"ab","name":"PC","since":1}]}}"#,
+                "pairing":{"code":"482913","locked":false,"paired":[{"key":"ab","name":"PC","since":1}]},
+                "authToken":"ahd_dev","sameAccount":true}"#,
         )
         .unwrap();
+        assert_eq!(cfg.auth_token.as_deref(), Some("ahd_dev"));
+        assert!(cfg.same_account);
         assert_eq!(cfg.link.name, "Pixel 8");
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
@@ -472,6 +556,8 @@ mod tests {
             r#"{"op":"displays","displays":[]}"#,
             r#"{"op":"newPairingCode"}"#,
             r#"{"op":"forgetPaired"}"#,
+            r#"{"op":"refreshAuth","token":"ahd_new","sameAccount":true}"#,
+            r#"{"op":"refreshAuth","token":null,"sameAccount":false}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }

@@ -1,5 +1,17 @@
-// 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
+// 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台（先确认）、全屏、账号与云端设备。
+import {
+  api,
+  toProblem,
+  type AccountError,
+  type AccountState,
+  type BrowserLoginPoll,
+  type BrowserLoginStart,
+  type CloudDevicesSnapshot,
+  type OwnedDevice,
+  type QualitySettings,
+  type ResumeToken,
+  type SavedDevice,
+} from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
@@ -17,6 +29,37 @@ let pending: Session | null = null;
  */
 export interface OpenOptions {
   pairing?: string | null;
+  hostKey?: string | null;
+  resume?: ResumeToken | null;
+  name?: string;
+  os?: string;
+}
+
+function resolveSavedTarget(list: SavedDevice[], code: string, opts: OpenOptions): SavedDevice | undefined {
+  const existing = list.find((d) => d.code === code);
+  if (existing) {
+    if (opts.hostKey !== undefined || opts.resume !== undefined) {
+      return {
+        ...existing,
+        hostKey: opts.hostKey ?? existing.hostKey,
+        resume: opts.resume ?? existing.resume,
+      };
+    }
+    return existing;
+  }
+  if (!opts.hostKey) return undefined;
+  return {
+    code,
+    name: opts.name ?? "",
+    os: opts.os ?? "",
+    alias: null,
+    resume: opts.resume ?? null,
+    quality: null,
+    hostKey: opts.hostKey,
+    mouse: null,
+    swapCtrlCommand: false,
+    lastUsed: 0,
+  };
 }
 
 /**
@@ -40,7 +83,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const saved = st.devices.find((d) => d.code === code);
+  const saved = resolveSavedTarget(st.devices, code, opts);
   const s = new RemoteSession(code, settings, saved, opts.pairing);
   pending = s;
   try {
@@ -74,7 +117,7 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   if (store.get().draft?.busy) return;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
-  const saved = st.devices.find((d) => d.code === code);
+  const saved = resolveSavedTarget(st.devices, code, opts);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
   let s: TerminalSession;
   try {
@@ -180,6 +223,7 @@ export function rememberSession(s: RemoteSession) {
     swapCtrlCommand: s.swapCtrlCommand,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
+  syncSavedToCloud(seen);
 }
 
 /** 终端连上了：同样记下这台电脑（画质、鼠标模式这些桌面的偏好不动） */
@@ -193,6 +237,43 @@ function rememberTerminal(s: TerminalSession) {
     hostKey: s.hostKey,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
+  syncSavedToCloud(seen);
+}
+
+export function isOwnedCode(cloud: CloudDevicesSnapshot | null, code: string): boolean {
+  if (!cloud) return false;
+  const num = Number(code);
+  return Number.isFinite(num) && num > 0 && cloud.ownedDevices.some((d) => d.code === num);
+}
+
+function syncSavedToCloud(seen: {
+  code: string;
+  name: string;
+  os: string;
+  hostKey: string | null;
+  resume: ResumeToken | null;
+}) {
+  const accountBackend = api.account;
+  if (!accountBackend) return;
+  const st = store.get();
+  if (!st.account?.signedIn || isOwnedCode(st.cloud, seen.code)) return;
+  const num = Number(seen.code);
+  if (!Number.isFinite(num) || num <= 0) return;
+  const localAlias = st.devices.find((d) => d.code === seen.code)?.alias ?? "";
+  const existingCloud = st.cloud?.savedDevices.find((d) => d.code === num);
+  void accountBackend
+    .upsertSaved({
+      groupId: existingCloud?.groupId ?? undefined,
+      code: num,
+      alias: localAlias,
+      hostName: seen.name,
+      hostOs: seen.os,
+      hostKey: seen.hostKey ?? "",
+      resumeToken: seen.resume ?? undefined,
+      prefs: existingCloud?.prefs,
+    })
+    .then(() => loadCloudDevices())
+    .catch((e) => console.warn("can't sync saved device to cloud", e));
 }
 
 /** 画质改了：下次用同样的画质连（只更新已经记下的） */
@@ -282,4 +363,240 @@ export async function toggleFullscreen() {
   store.setImmersive(next);
   await applyFullscreen(next);
 }
+
+// ── 账号与云端设备 ──
+
+export function toAccountError(e: unknown): AccountError {
+  if (typeof e === "object" && e !== null && typeof (e as { code?: unknown }).code === "string") {
+    const err = e as { code: string; message?: unknown };
+    return { code: err.code, message: typeof err.message === "string" ? err.message : err.code };
+  }
+  return { code: "unknown", message: e instanceof Error ? e.message : String(e) };
+}
+
+export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
+  const accountBackend = api.account;
+  if (!accountBackend || !store.get().account?.signedIn) {
+    store.setCloud(null);
+    return null;
+  }
+  store.setCloudLoading(true);
+  try {
+    const snap = await accountBackend.listDevices();
+    store.setCloud(snap);
+    return snap;
+  } catch (e) {
+    const err = toAccountError(e);
+    if (err.code === "unauthorized") {
+      await accountBackend.state(true).then(store.setAccount).catch(() => {});
+    } else {
+      store.setCloudError(err.message);
+    }
+    return null;
+  } finally {
+    store.setCloudLoading(false);
+  }
+}
+
+export function initAccount(): () => void {
+  const unStatus = api.onDeviceStatus((u) => store.applyDeviceStatus(u));
+  const accountBackend = api.account;
+  if (!accountBackend) return unStatus;
+  let lastServer: string | undefined;
+  let wasSignedIn = false;
+  const applyState = (next: AccountState) => {
+    const changedUser =
+      next.signedIn !== wasSignedIn ||
+      next.server !== lastServer ||
+      (next.signedIn && !store.get().cloud && !store.get().cloudLoading);
+    wasSignedIn = next.signedIn;
+    lastServer = next.server;
+    store.setAccount(next);
+    if (next.signedIn && changedUser) {
+      void loadCloudDevices();
+    }
+  };
+  const unChanged = accountBackend.onChanged(applyState);
+  const unMeta = api.onServerMeta(() => {
+    void accountBackend.state(false).then(applyState).catch(() => {});
+  });
+  void accountBackend
+    .state(true)
+    .then(applyState)
+    .catch((e) => console.warn("can't load account state", e));
+  return () => {
+    unStatus();
+    unChanged();
+    unMeta();
+  };
+}
+
+export async function loginWithPassword(username: string, password: string): Promise<AccountState> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const st = await api.account.loginPassword(username, password);
+  store.setAccount(st);
+  if (st.signedIn) void loadCloudDevices();
+  return st;
+}
+
+export async function startBrowserLogin(): Promise<BrowserLoginStart> {
+  if (!api.account) throw new Error("account backend unavailable");
+  return api.account.startBrowserLogin();
+}
+
+export async function pollBrowserLogin(): Promise<BrowserLoginPoll> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const res = await api.account.pollBrowserLogin();
+  if (res.state) {
+    store.setAccount(res.state);
+    if (res.state.signedIn) void loadCloudDevices();
+  }
+  return res;
+}
+
+export async function cancelBrowserLogin(): Promise<void> {
+  if (!api.account) return;
+  await api.account.cancelBrowserLogin();
+}
+
+export async function logoutAccount(): Promise<AccountState> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const st = await api.account.logout();
+  store.setAccount(st);
+  return st;
+}
+
+export async function openAccountPortal(): Promise<void> {
+  if (!api.account) return;
+  await api.account.openPortal();
+}
+
+export async function bindCurrentHost(alias?: string): Promise<OwnedDevice> {
+  if (!api.account?.bindHost) throw new Error("host binding unavailable");
+  const dev = await api.account.bindHost(alias);
+  await api.account.state(false).then(store.setAccount).catch(() => {});
+  await loadCloudDevices();
+  return dev;
+}
+
+export async function unbindCurrentHost(): Promise<AccountState> {
+  if (!api.account?.unbindHost) throw new Error("host binding unavailable");
+  const st = await api.account.unbindHost();
+  store.setAccount(st);
+  if (st.signedIn) await loadCloudDevices();
+  return st;
+}
+
+export async function renameOwnedDevice(id: string, alias: string): Promise<void> {
+  if (!api.account) return;
+  const updated = await api.account.updateOwned(id, { alias });
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      ownedDevices: cloud.ownedDevices.map((d) => (d.id === id ? { ...d, ...updated } : d)),
+    });
+  }
+}
+
+export async function moveOwnedDeviceGroup(id: string, groupId: string | null): Promise<void> {
+  if (!api.account) return;
+  const updated = await api.account.updateOwned(id, { groupId });
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      ownedDevices: cloud.ownedDevices.map((d) => (d.id === id ? { ...d, ...updated } : d)),
+    });
+  }
+}
+
+export async function unbindOwnedDevice(id: string): Promise<void> {
+  if (!api.account) return;
+  await api.account.unbindOwned(id);
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      ownedDevices: cloud.ownedDevices.filter((d) => d.id !== id),
+    });
+  }
+  await api.account.state(false).then(store.setAccount).catch(() => {});
+}
+
+export async function renameCloudSaved(id: string, alias: string): Promise<void> {
+  if (!api.account) return;
+  const updated = await api.account.updateSaved(id, { alias });
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      savedDevices: cloud.savedDevices.map((d) => (d.id === id ? updated : d)),
+    });
+  }
+}
+
+export async function moveCloudSavedGroup(id: string, groupId: string | null): Promise<void> {
+  if (!api.account) return;
+  const updated = await api.account.updateSaved(id, { groupId });
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      savedDevices: cloud.savedDevices.map((d) => (d.id === id ? updated : d)),
+    });
+  }
+}
+
+export async function removeCloudSaved(id: string): Promise<void> {
+  if (!api.account) return;
+  await api.account.deleteSaved(id);
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      savedDevices: cloud.savedDevices.filter((d) => d.id !== id),
+    });
+  }
+}
+
+export async function createCloudGroup(name: string): Promise<void> {
+  if (!api.account) return;
+  const group = await api.account.createGroup(name);
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      groups: [...cloud.groups, group],
+    });
+  } else {
+    await loadCloudDevices();
+  }
+}
+
+export async function renameCloudGroup(id: string, name: string): Promise<void> {
+  if (!api.account) return;
+  const updated = await api.account.updateGroup(id, name);
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ...cloud,
+      groups: cloud.groups.map((g) => (g.id === id ? updated : g)),
+    });
+  }
+}
+
+export async function deleteCloudGroup(id: string): Promise<void> {
+  if (!api.account) return;
+  await api.account.deleteGroup(id);
+  const cloud = store.get().cloud;
+  if (cloud) {
+    store.setCloud({
+      ownedDevices: cloud.ownedDevices.map((d) => (d.groupId === id ? { ...d, groupId: null } : d)),
+      savedDevices: cloud.savedDevices.map((d) => (d.groupId === id ? { ...d, groupId: null } : d)),
+      groups: cloud.groups.filter((g) => g.id !== id),
+    });
+  }
+}
+
 

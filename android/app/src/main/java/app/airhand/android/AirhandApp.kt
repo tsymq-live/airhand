@@ -24,12 +24,18 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
 import app.airhand.android.host.HostService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
+        private set
+    lateinit var account: app.airhand.android.data.AccountManager
         private set
     lateinit var devices: DeviceStore
         private set
@@ -62,6 +68,8 @@ class AirhandApp : Application() {
     /** 当前的远程终端（同一时间一个，和远程画面的会话互不影响） */
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
@@ -69,12 +77,28 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
+        account = app.airhand.android.data.AccountManager(this, settings)
         devices = DeviceStore(this)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)
         shortcuts = ShortcutStore(this)
-        controller = ControllerClient(settings)
+        controller = ControllerClient(settings).apply {
+            authTokenProvider = { account.state.value.session?.token }
+            onServerMeta = { apiUrl, userId, username ->
+                val meta = if (userId != null || username != null) {
+                    app.airhand.android.data.ServerAccountMeta(userId.orEmpty(), username.orEmpty())
+                } else {
+                    null
+                }
+                account.onServerMeta(apiUrl, meta)
+            }
+            onDeviceStatus = { deviceId, code, online, name, os ->
+                account.onDeviceStatus(deviceId, code, online, name, os)
+            }
+        }
+        account.onAuthTokenForController = { tok -> controller.setAuthToken(tok) }
+        account.onHostBindingChanged = { b -> HostService.refreshAuth(b?.deviceToken, b != null) }
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 
@@ -82,17 +106,31 @@ class AirhandApp : Application() {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
             override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
         })
+        appScope.launch { account.restore() }
     }
 
     /**
      * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
-    fun startSession(code: String, viewOnly: Boolean, pairing: String? = null): RemoteSession {
+    fun startSession(
+        code: String,
+        viewOnly: Boolean,
+        pairing: String? = null,
+        hostKey: String? = null,
+        resume: String? = null,
+    ): RemoteSession {
         android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
         _session.value?.close()
         val saved = devices.get(code)
-        val s = RemoteSession(this, code, saved?.resume, viewOnly, saved?.hostKey, pairing)
+        val s = RemoteSession(
+            this,
+            code,
+            resume ?: saved?.resume,
+            viewOnly,
+            hostKey ?: saved?.hostKey,
+            pairing,
+        )
         _session.value = s
         s.start()
         return s
@@ -107,10 +145,15 @@ class AirhandApp : Application() {
      * 在一台电脑上开远程终端（不传画面）。之前的终端会话先关掉（界面上先问过用户）。
      * 主线程上调用（显示终端的页面要在主线程上建）
      */
-    fun startTerminal(code: String, pairing: String? = null): TerminalSession {
+    fun startTerminal(
+        code: String,
+        pairing: String? = null,
+        hostKey: String? = null,
+        resume: String? = null,
+    ): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
         _terminal.value?.close()
-        val s = TerminalSession(this, code, pairing)
+        val s = TerminalSession(this, code, pairing, hostKey, resume)
         _terminal.value = s
         s.start()
         return s
@@ -135,6 +178,9 @@ class AirhandApp : Application() {
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
+        if (old.server != now.server) {
+            account.onServerSwitched(now.server)
+        }
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
             endTerminal()

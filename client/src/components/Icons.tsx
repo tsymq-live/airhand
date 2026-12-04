@@ -240,6 +240,45 @@ export const IconSearch = (p: P) =>
       <path d="M16 16l4.5 4.5" />
     </>,
   );
+export const IconUser = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="8.5" r="3.5" />
+      <path d="M5.5 19.5c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5" />
+    </>,
+  );
+export const IconLink = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7l-1.5 1.5" />
+      <path d="M14 10.5a4 4 0 0 0-5.7 0L5.5 13.3a4 4 0 0 0 5.7 5.7l1.5-1.5" />
+    </>,
+  );
+export const IconExternalLink = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M14.5 4.5h5v5" />
+      <path d="M19.5 4.5l-8.5 8.5" />
+      <path d="M18.5 13.5v4a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2h4" />
+    </>,
+  );
+export const IconFolder = (p: P) =>
+  base(
+    p,
+    <path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11z" />,
+  );
+export const IconLogout = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M10 19.5H5.5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2H10" />
+      <path d="M14.5 8l4 4-4 4" />
+      <path d="M9.5 12h9" />
+    </>,
+  );
 
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {

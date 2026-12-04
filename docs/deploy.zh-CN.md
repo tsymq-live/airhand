@@ -4,9 +4,9 @@
 
 ## 中转服务器
 
-服务器监听 **UDP 4433**。首次启动时会在 `docker-compose.yml` 同目录的 `data/` 下生成自签名证书，**请保留这个目录**：客户端靠证书指纹认出服务器，被控端固定的控制码也记在这里的 SQLite 数据库里（`airhand.db`，服务器运行时旁边还有 `-wal`、`-shm` 两个文件）。保存控制码的被控端（有 `config.toml` 的桌面客户端、Android）不管离线多久，都能从这里取回原来的控制码。
+服务器同时监听 **UDP 4433**（QUIC 信令与中转）与 **TCP 8443**（单端口兼顾 HTTP/HTTPS 的账号控制面与 `admin/` 管理后台）。首次启动时会在 `docker-compose.yml` 同目录的 `data/` 下生成自签名证书，**请保留这个目录**：客户端靠证书指纹认出服务器，被控端固定的控制码与账号体系也记在这里的 SQLite 数据库里（`airhand.db`，服务器运行时旁边还有 `-wal`、`-shm` 两个文件）。保存控制码的被控端（有 `config.toml` 的桌面客户端、Android、iOS）不管离线多久，都能从这里取回原来的控制码。首次部署后请打开 `https://<服务器地址>:8443` 完成 `/setup` 初始化，创建首个管理员账号，并在后台配置注册策略、游客中继限速与 OAuth 提供方。
 
-客户端、网页控制台服务和中转服务器均使用信令 v10，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
+客户端、网页控制台服务和中转服务器均使用信令 v11，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
 
 新版本的服务器第一次启动时会把 `airhand.db` 升级到新的格式（加了一张记作废控制码的表），之后旧版本的服务器打不开它，不会启动。升级前请先备份 `data/` 目录，要退回旧版本时换回备份（再用 `AIRHAND_VERSION` 固定旧的版本，见[镜像与升级](#镜像与升级)）。
 
@@ -14,10 +14,14 @@
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `AIRHAND_LISTEN` | `0.0.0.0:4433` | 监听地址（UDP） |
+| `AIRHAND_LISTEN` | `0.0.0.0:4433` | 监听地址（UDP，QUIC 信令与中转） |
+| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | HTTP/HTTPS 控制面与管理后台监听地址（TCP，单端口同时支持 HTTP 与 HTTPS；设为 `off`、`disabled` 或 `none` 可关闭） |
+| `AIRHAND_HTTP_ROOT` | 自动探测 | 管理后台静态文件目录（依次探测程序旁边的 `admin`、`/usr/share/airhand/admin`、`admin/dist`） |
+| `AIRHAND_API_URL` | 空 | 对外通告的控制面 HTTP/HTTPS URL（例如 `https://relay.example.com:8443`，通过信令发给客户端并用于 OAuth 回调） |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | 服务端程序旁边的 `data/cert.pem` / `data/key.pem`（Docker 镜像里是 `/data/cert.pem` / `/data/key.pem`） | 证书路径，不存在时自动生成；`data/` 文件夹不存在时自动创建 |
+| `AIRHAND_HTTP_CERT` / `AIRHAND_HTTP_KEY` | 复用 `AIRHAND_CERT` / `AIRHAND_KEY` | 控制面 HTTPS 可选独立证书与私钥路径；未设置时复用 QUIC 证书 |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | 自动生成证书时写入的 SAN |
-| `AIRHAND_DB` | 证书旁边的 `airhand.db`（默认就是服务端程序旁边的 `data/airhand.db`） | SQLite 数据库，存固定的控制码（控制码、被控端密钥的哈希、最后在线时间）和作废了的控制码（被控端更换了控制码：控制码、作废的时间）。丢了它，离线的被控端的控制码就可能分给别人（没人占用的话仍然能取回），更换掉的旧控制码也可能被取回去。打不开、或者是更新版本的服务器写的时候，服务器不启动，在日志里报错（不会拿一张空表重新分配控制码） |
+| `AIRHAND_DB` | 证书旁边的 `airhand.db`（默认就是服务端程序旁边的 `data/airhand.db`） | SQLite 数据库，存固定的控制码（控制码、被控端密钥的哈希、最后在线时间）、作废控制码，以及账号、会话、设备绑定、设备分组、OAuth 提供方、流量/审计与系统设置表。打不开或由更新版本的服务器写入时，服务器不启动，在日志里报错（不会拿空表重新分配控制码） |
 | `AIRHAND_MAX_SESSIONS` | `4` | 每台被控端同时允许的控制端数量 |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | 同一个 IPv4 地址 / IPv6 的 /64 同时最多几条连接（网页控制台每个标签页一条；很多被控端共用一个出口 IP 时调大） |
 | `AIRHAND_NEW_CODES_PER_IP` | `30` | 同一个 IPv4 地址 / IPv6 的 /48 每 10 分钟最多分配几个新控制码（取回原来的控制码不算） |
@@ -57,9 +61,10 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `AIRHAND_SERVER` | （必填） | 中转服务器地址 `host:port` |
+| `AIRHAND_API_URL` | 空（自动从信令读取） | 当客户端仅通过 Web 控制台接入时，显式覆盖中转控制面 HTTP/HTTPS URL（用于账号登录、设备绑定与云端设备列表代理） |
 | `AIRHAND_SERVER_FP` | 空 | 中转服务器的证书指纹。留空则第一次连上时记住服务器的证书（`data/server-trust.txt`），之后证书变了就拒绝连接；服务器确实换了证书时删掉这个文件 |
 | `AIRHAND_NAME` | `Airhand Web` | 被控端托盘里“谁在控制”显示的名称 |
-| `AIRHAND_WEB_IDENTITY` | `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`（镜像里是 `/data/controller-key.txt`） | 网页控制台的端到端加密身份（所有标签页共用的一把私钥，文件权限 600）。和网页控制台配对过的电脑靠它认出网页控制台；没有地方保存时只在内存里，每次重启都要重新配对。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |
+| `AIRHAND_WEB_IDENTITY` | `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`（镜像里是 `/data/controller-key.txt`） | 网页控制台的端到端加密身份（所有标签页共用的一把私钥，文件权限 600）。和网页控制台配对过的电脑靠它认出网页控制台；没有地方保存时只在内存里，每次重启都要重新配对。账号登录与设备列表按浏览器的 `HttpOnly` 会话 Cookie 隔离，并由同源 `X-Airhand-Web: 1` 头防 CSRF。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |
 | `AIRHAND_WEB_PASSWORD` | 空 | 访问密码：浏览器弹出登录框，用户名随意。留空则任何能访问这个端口的人都能使用控制台（连接每台电脑仍然需要它的控制码） |
 | `AIRHAND_WEB_PORT` | `8080` | 映射到宿主机的端口 |
 | `AIRHAND_VERSION` | `latest` | 使用的镜像版本（见[镜像与升级](#镜像与升级)） |
@@ -72,7 +77,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 - 剪贴板用的是浏览器的剪贴板：对方复制的文本写进本机剪贴板（页面在前台时）；本机复制的文本在回到这个页面时发给对方，需要浏览器允许读取剪贴板（Chrome / Edge 第一次会询问）。Firefox 不允许网页自动读取剪贴板，只能从对方同步过来
 - 不全屏时，Ctrl+W、Ctrl+T 等快捷键会被浏览器拦截；全屏时 Chrome / Edge 会锁定键盘，Win、Alt+Tab 等也发给远端
 - 放在反向代理后面（例如用自己的域名和证书）：代理到容器的 `http://…:8080`，需要转发 WebSocket（`/ws`）并保留 `Host` 头（或设置 `X-Forwarded-Host`），否则会被当成跨站请求拒绝。可以放在子路径下
-- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。只需要出站的 UDP（到中转服务器）和入站的这一个 TCP 端口
+- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。除了到中转服务器的出站 UDP 和入站的这一个 TCP 端口外，启用账号功能时还需要到中转控制面（默认 TCP 8443 或 `AIRHAND_API_URL`）的出站 HTTP/HTTPS TCP 连接
 
 ## 镜像与升级
 
@@ -101,5 +106,5 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 
   ```bash
   docker run -d --name airhand-server --restart unless-stopped \
-    -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
   ```
