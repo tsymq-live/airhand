@@ -9,6 +9,7 @@ pub mod tls_dual;
 mod tests;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -20,9 +21,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use axum::{Json, Router};
 use serde::Serialize;
+use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
 use crate::auth::{AuthRateLimiter, LoginTicketStore, OAuthStateStore, USER_SESSION_TTL_SECS};
@@ -366,7 +368,9 @@ pub fn clear_session_cookie_header(https: bool) -> HeaderValue {
 }
 
 async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
-    let is_api = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let is_api = path.starts_with("/api/");
+    let is_immutable = !is_api && path.contains("/assets/");
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     headers.insert(
@@ -383,13 +387,24 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
     );
     headers.entry(CONTENT_SECURITY_POLICY).or_insert_with(|| {
         HeaderValue::from_static(
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
     });
-    if is_api {
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if is_api {
+            "no-store"
+        } else if is_immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }),
+    );
     resp
+}
+
+async fn api_not_found() -> ApiError {
+    ApiError::not_found("not_found", "API endpoint not found")
 }
 
 async fn index_placeholder(
@@ -425,7 +440,7 @@ async fn index_placeholder(
     <h1>Airhand Account &amp; Relay Control Plane</h1>
     <p>Server API backend is running (Signal protocol v{sig_ver}, registration mode: <code>{mode}</code>).</p>
     {setup_hint}
-    <p>Static Web Admin Dashboard UI will be bundled here in Milestone 2.</p>
+    <p>Build <code>admin/</code> or set <code>AIRHAND_HTTP_ROOT</code> to serve the Web Admin &amp; Account Portal UI.</p>
     <ul>
       <li><a href="/api/health">GET /api/health</a></li>
       <li><a href="/api/setup/status">GET /api/setup/status</a></li>
@@ -440,9 +455,13 @@ async fn index_placeholder(
     Ok(Html(html))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn router(state: HttpState) -> Router {
-    Router::new()
-        .route("/", get(index_placeholder))
+    router_with_static(state, None)
+}
+
+pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Router {
+    let base = Router::new()
         // 健康检查 & 首次管理员引导
         .route("/api/health", get(auth::health))
         .route("/api/setup/status", get(auth::setup_status))
@@ -512,6 +531,17 @@ pub fn router(state: HttpState) -> Router {
             "/api/admin/connection-logs",
             get(admin::list_connection_logs),
         )
+        .route("/api/{*rest}", any(api_not_found));
+
+    let routed = match static_root.filter(|dir| dir.join("index.html").is_file()) {
+        Some(dir) => {
+            let spa = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
+            base.fallback_service(spa)
+        }
+        None => base.route("/", get(index_placeholder)),
+    };
+
+    routed
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
