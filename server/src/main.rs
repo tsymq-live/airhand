@@ -1,24 +1,38 @@
-//! Airhand 中转服务器。
+//! Airhand 中转与账号控制服务器。
 //!
 //! 环境变量：
-//! * `AIRHAND_LISTEN`        监听地址，默认 `0.0.0.0:4433`（UDP）
+//! * `AIRHAND_LISTEN`        QUIC 中转与信令监听地址，默认 `0.0.0.0:4433`（UDP）
+//! * `AIRHAND_HTTP_LISTEN`   Web 管理后台与账号 API 监听地址（单端口 HTTP/HTTPS 双协议），默认 `0.0.0.0:8443`（TCP）；设为 `off`/`disabled`/`none` 可关闭
 //! * `AIRHAND_CERT`          证书路径，默认 `data/cert.pem`，`data` 是服务端程序旁边的文件夹（不存在则自动创建，证书不存在则自动生成）
 //! * `AIRHAND_KEY`           私钥路径，默认 `data/key.pem`（同上）
-//! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认和证书放在同一个目录（默认 `data/airhand.db`）
+//! * `AIRHAND_HTTP_CERT`     HTTP/HTTPS 控制平面独立证书路径（默认复用 `AIRHAND_CERT`）
+//! * `AIRHAND_HTTP_KEY`      HTTP/HTTPS 控制平面独立私钥路径（默认复用 `AIRHAND_KEY`）
+//! * `AIRHAND_DB`            SQLite 数据库（控制码、账号、设备、配置与日志），默认和证书放在同一个目录（默认 `data/airhand.db`）
 //! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
+//! * `AIRHAND_API_URL`       对外公布的 HTTP/HTTPS 控制平面 URL（例如 `https://relay.example.com:8443`；通过 `ServerHello` 下发给客户端并用于 OAuth 回调）
+//! * `AIRHAND_REGISTRATION_MODE` 初始注册策略：`open` / `invite` / `admin_only`（默认 `admin_only`）
+//! * `AIRHAND_GUEST_RELAY_KBPS` 初始纯游客会话中转限速（kbps，默认 `1000`；`0` 表示禁用纯游客中转）
 //! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
 //! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
-//!   （网页控制台每个标签页一条；公司出口 IP 后面可能有很多台被控端）
 //! * `AIRHAND_NEW_CODES_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码，默认 30
-//!   （取回原来的控制码不算）
 //! * `AIRHAND_CONNECTS_PER_MINUTE` 同一个来源（IPv4 地址 / IPv6 的 /64）一分钟内最多向同一台被控端发起几个会话，默认 6
-//!   （不低于 `AIRHAND_MAX_SESSIONS`；带重连凭证的也算）
-//! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（可以写 `512KiB`、`2GiB`、字节数；
-//!   `0`：中转不传文件，只能走直连；`unlimited`：不限）。直连通着时不受它限制（见 `airhand_proto::files`）
+//! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（`0` 禁用，`unlimited` 不限）
+//! * `AIRHAND_GUEST_MAX_FILE_SIZE` 纯游客会话剪贴板文件上限，默认 `10MiB`（`0` 禁用，`unlimited` 不限）
+//! * `AIRHAND_ADMIN_USER` / `AIRHAND_ADMIN_PASSWORD` 启动时若数据库尚无管理员则自动创建初始管理员
 //! * `RUST_LOG`              日志级别，默认 `info`
+//!
+//! 管理命令行：
+//! * `airhand-server create-admin <username> <password>`
+//! * `airhand-server reset-password <username> <password>`
 
+mod auth;
 mod broker;
 mod codes;
+mod db;
+mod http;
+mod oauth;
+mod settings;
+mod store;
 mod tls;
 
 use std::net::SocketAddr;
@@ -31,7 +45,7 @@ use anyhow::{Context, Result};
 use quinn::crypto::rustls::QuicServerConfig;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig, VarInt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tracing::info;
+use tracing::{error, info, warn};
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key)
@@ -58,6 +72,75 @@ fn env_path(key: &str, default: PathBuf) -> PathBuf {
         .filter(|v| !v.trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or(default)
+}
+
+fn resolve_db_path() -> PathBuf {
+    let data_dir = default_data_dir();
+    let cert_path = env_path("AIRHAND_CERT", data_dir.join("cert.pem"));
+    match std::env::var("AIRHAND_DB") {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
+        _ => cert_path
+            .parent()
+            .map(|d| d.join("airhand.db"))
+            .unwrap_or_else(|| PathBuf::from("airhand.db")),
+    }
+}
+
+fn parse_user_pass_args(cmd: &str, args: &[String]) -> Result<(String, String)> {
+    let mut username: Option<String> = None;
+    let mut password: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--username" | "-u" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .with_context(|| format!("{cmd}: missing value after --username"))?;
+                username = Some(v.clone());
+            }
+            "--password" | "-p" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .with_context(|| format!("{cmd}: missing value after --password"))?;
+                password = Some(v.clone());
+            }
+            "--help" | "-h" => {
+                anyhow::bail!(
+                    "usage: airhand-server {cmd} [--username <USER>] [--password <PASS>] | <USER> <PASS>"
+                );
+            }
+            other if other.starts_with('-') => {
+                anyhow::bail!("{cmd}: unknown option {other}");
+            }
+            other => positional.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let u = username
+        .or_else(|| (!positional.is_empty()).then(|| positional.remove(0)))
+        .with_context(|| format!("usage: airhand-server {cmd} <username> <password>"))?;
+    let p = password
+        .or_else(|| (!positional.is_empty()).then(|| positional.remove(0)))
+        .with_context(|| format!("usage: airhand-server {cmd} <username> <password>"))?;
+    anyhow::ensure!(
+        positional.is_empty(),
+        "usage: airhand-server {cmd} <username> <password>"
+    );
+    Ok((u, p))
+}
+
+fn print_cli_help() {
+    println!(
+        "airhand-server {}\n\n\
+         USAGE:\n  \
+           airhand-server                            Start QUIC relay & HTTP/HTTPS control plane\n  \
+           airhand-server create-admin <USER> <PASS> Create a new administrator user in DB\n  \
+           airhand-server reset-password <USER> <PASS> Reset password and revoke sessions for USER",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 /// 针对实时画面优化的传输参数（客户端见 `crates/airhand-link/src/net.rs`）。
@@ -108,6 +191,45 @@ pub fn server_config(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first().map(String::as_str) {
+        match cmd {
+            "--help" | "-h" | "help" => {
+                print_cli_help();
+                return Ok(());
+            }
+            "create-admin" => {
+                let (username, password) = parse_user_pass_args("create-admin", &args[1..])?;
+                let db_path = resolve_db_path();
+                let store =
+                    store::Store::open(Some(&db_path), settings::SettingsDefaults::default())?;
+                store.cli_create_admin(&username, &password)?;
+                println!(
+                    "created administrator '{username}' in {}",
+                    db_path.display()
+                );
+                return Ok(());
+            }
+            "reset-password" => {
+                let (username, password) = parse_user_pass_args("reset-password", &args[1..])?;
+                let db_path = resolve_db_path();
+                let store =
+                    store::Store::open(Some(&db_path), settings::SettingsDefaults::default())?;
+                store.cli_reset_password(&username, &password)?;
+                println!(
+                    "reset password and revoked active sessions for '{username}' in {}",
+                    db_path.display()
+                );
+                return Ok(());
+            }
+            other => {
+                anyhow::bail!("unknown command or argument: {other} (try --help)");
+            }
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -117,16 +239,21 @@ async fn main() -> Result<()> {
     let listen: SocketAddr = env_or("AIRHAND_LISTEN", "0.0.0.0:4433")
         .parse()
         .context("invalid AIRHAND_LISTEN")?;
+    let http_listen_raw = env_or("AIRHAND_HTTP_LISTEN", "0.0.0.0:8443");
+    let http_listen: Option<SocketAddr> = match http_listen_raw.trim().to_ascii_lowercase().as_str()
+    {
+        "off" | "disabled" | "none" => None,
+        _ => Some(
+            http_listen_raw
+                .parse()
+                .context("invalid AIRHAND_HTTP_LISTEN")?,
+        ),
+    };
+
     let data_dir = default_data_dir();
     let cert_path = env_path("AIRHAND_CERT", data_dir.join("cert.pem"));
     let key_path = env_path("AIRHAND_KEY", data_dir.join("key.pem"));
-    let db_path = match std::env::var("AIRHAND_DB") {
-        Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
-        _ => cert_path
-            .parent()
-            .map(|d| d.join("airhand.db"))
-            .unwrap_or_else(|| PathBuf::from("airhand.db")),
-    };
+    let db_path = resolve_db_path();
     let names: Vec<String> = env_or("AIRHAND_CERT_NAMES", "airhand,localhost")
         .split(',')
         .map(|s| s.trim().to_string())
@@ -156,12 +283,38 @@ async fn main() -> Result<()> {
         broker::Config::DEFAULT_CONNECTS_PER_MINUTE,
     )
     .max(max_sessions);
+
     let file_limit = match std::env::var("AIRHAND_MAX_FILE_SIZE") {
         Ok(v) if !v.trim().is_empty() => {
             parse_size(&v).with_context(|| format!("invalid AIRHAND_MAX_FILE_SIZE: {v:?}"))?
         }
-        _ => Some(broker::Config::DEFAULT_FILE_LIMIT),
+        _ => Some(settings::DEFAULT_FILE_LIMIT),
     };
+    let guest_file_limit = match std::env::var("AIRHAND_GUEST_MAX_FILE_SIZE") {
+        Ok(v) if !v.trim().is_empty() => {
+            parse_size(&v).with_context(|| format!("invalid AIRHAND_GUEST_MAX_FILE_SIZE: {v:?}"))?
+        }
+        _ => match file_limit {
+            None => Some(settings::DEFAULT_GUEST_FILE_LIMIT),
+            Some(n) => Some(n.min(settings::DEFAULT_GUEST_FILE_LIMIT)),
+        },
+    };
+    let registration_mode = match std::env::var("AIRHAND_REGISTRATION_MODE") {
+        Ok(v) if !v.trim().is_empty() => settings::RegistrationMode::parse(&v)
+            .with_context(|| format!("invalid AIRHAND_REGISTRATION_MODE: {v:?}"))?,
+        _ => settings::RegistrationMode::AdminOnly,
+    };
+    let guest_relay_kbps: u64 = match std::env::var("AIRHAND_GUEST_RELAY_KBPS") {
+        Ok(v) if !v.trim().is_empty() => v
+            .trim()
+            .parse()
+            .with_context(|| format!("invalid AIRHAND_GUEST_RELAY_KBPS: {v:?}"))?,
+        _ => settings::DEFAULT_GUEST_RELAY_KBPS,
+    };
+    let public_api_url = std::env::var("AIRHAND_API_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
 
     let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
     info!("Certificate SHA-256 fingerprint: {}", cert.fingerprint);
@@ -169,37 +322,82 @@ async fn main() -> Result<()> {
         "(to enable certificate pinning, set AIRHAND_SERVER_FP to this fingerprint when building the clients and when starting the web console; installed desktop clients can also set it in the console's server panel or as server_fp in config.toml, and Android in Settings)"
     );
 
+    let settings_defaults = settings::SettingsDefaults {
+        registration_mode,
+        guest_relay_kbps,
+        file_limit_bytes: file_limit,
+        guest_file_limit_bytes: guest_file_limit,
+        public_api_url,
+    };
+    let store = store::Store::open(Some(&db_path), settings_defaults)?;
+
+    if let (Ok(admin_user), Ok(admin_pass)) = (
+        std::env::var("AIRHAND_ADMIN_USER"),
+        std::env::var("AIRHAND_ADMIN_PASSWORD"),
+    ) && !admin_user.trim().is_empty()
+        && !admin_pass.is_empty()
+    {
+        match store.bootstrap_env_admin(&admin_user, &admin_pass).await {
+            Ok(true) => info!("bootstrapped initial administrator from AIRHAND_ADMIN_USER"),
+            Ok(false) => {}
+            Err(e) => return Err(e.context("failed to bootstrap AIRHAND_ADMIN_USER")),
+        }
+    }
+
+    let broker = broker::Broker::with_store(
+        broker::Config {
+            max_sessions_per_host: max_sessions,
+            db: Some(db_path),
+            max_conns_per_ip,
+            new_codes_per_ip,
+            connects_per_minute,
+            file_limit,
+        },
+        store.clone(),
+        cert.fingerprint.clone(),
+    )?;
+
     // 收发缓冲区调大了的 socket（见 airhand_link::udp；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
     let socket = airhand_link::udp::bind(listen, false)
         .with_context(|| format!("can't listen on {listen}"))?;
     let runtime = quinn::default_runtime().context("no async runtime")?;
     let endpoint = Endpoint::new(
         EndpointConfig::default(),
-        Some(server_config(cert.chain, cert.key)?),
+        Some(server_config(cert.chain.clone(), cert.key.clone_key())?),
         socket,
         runtime,
     )
     .with_context(|| format!("can't listen on {listen}"))?;
     info!("Airhand server started on udp://{listen}, up to {max_sessions} sessions per host");
-    match file_limit {
-        None => info!("clipboard files: no limit on what the relay carries"),
-        Some(0) => info!("clipboard files: not relayed (direct connections only)"),
+
+    let live_settings = broker.settings().snapshot();
+    match live_settings.file_limit_bytes {
+        None => info!("clipboard files (authenticated): no limit on what the relay carries"),
+        Some(0) => info!("clipboard files (authenticated): not relayed (direct connections only)"),
         Some(n) => info!(
-            "clipboard files: up to {} per paste through the relay (no limit on direct connections)",
+            "clipboard files (authenticated): up to {} per paste through the relay",
             format_size(n)
         ),
     }
+    if live_settings.guest_relay_kbps == 0 {
+        info!("pure-guest relay: disabled (guest <-> guest rejected)");
+    } else {
+        info!(
+            "pure-guest relay: throttled to {} kbps (guest file limit: {})",
+            live_settings.guest_relay_kbps,
+            live_settings
+                .guest_file_limit_bytes
+                .map_or_else(|| "unlimited".to_string(), format_size)
+        );
+    }
+    if store.needs_setup().await.unwrap_or(false) {
+        info!(
+            "initial setup pending: configure first admin via HTTP POST /api/setup or create-admin"
+        );
+    }
 
-    let broker = broker::Broker::new(broker::Config {
-        max_sessions_per_host: max_sessions,
-        db: Some(db_path),
-        max_conns_per_ip,
-        new_codes_per_ip,
-        connects_per_minute,
-        file_limit,
-    })?;
-    tokio::spawn(broker.clone().janitor());
-    {
+    let janitor_task = tokio::spawn(broker.clone().janitor());
+    let stats_task = {
         let broker = broker.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(300));
@@ -218,7 +416,62 @@ async fn main() -> Result<()> {
                     format_size(broker.relayed_file_bytes())
                 );
             }
-        });
+        })
+    };
+
+    let (http_shutdown_tx, mut http_shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut http_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut http_cleanup_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    if let Some(http_addr) = http_listen {
+        let http_cert_env = std::env::var("AIRHAND_HTTP_CERT")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let http_key_env = std::env::var("AIRHAND_HTTP_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let http_tls = match (http_cert_env, http_key_env) {
+            (Some(c), Some(k)) => http::tls_dual::load_tls_acceptor(
+                PathBuf::from(c).as_path(),
+                PathBuf::from(k).as_path(),
+                &names,
+            )?,
+            (None, None) => http::tls_dual::tls_acceptor_from_cert(&cert)?,
+            _ => anyhow::bail!(
+                "AIRHAND_HTTP_CERT and AIRHAND_HTTP_KEY must both be set when overriding the HTTP TLS certificate"
+            ),
+        };
+        let tcp_listener = tokio::net::TcpListener::bind(http_addr)
+            .await
+            .with_context(|| format!("can't listen on HTTP control plane {http_addr}"))?;
+        let http_state = http::HttpState::new(broker.clone())?;
+        let cleanup_state = http_state.clone();
+        http_cleanup_task = Some(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                cleanup_state.cleanup_transient();
+            }
+        }));
+        let router = http::router(http_state);
+        http_task = Some(tokio::spawn(async move {
+            http::tls_dual::serve(tcp_listener, router, http_tls, async move {
+                let _ = http_shutdown_rx.changed().await;
+            })
+            .await;
+        }));
+        info!(
+            "HTTP/HTTPS control plane started on tcp://{http_addr} (publicApiUrl: {})",
+            live_settings
+                .public_api_url
+                .as_deref()
+                .unwrap_or("<inferred from Host header>")
+        );
+    } else {
+        info!("HTTP/HTTPS control plane disabled (AIRHAND_HTTP_LISTEN=off)");
     }
 
     let shutdown = shutdown_signal();
@@ -235,9 +488,23 @@ async fn main() -> Result<()> {
             }
         }
     }
+
+    let _ = http_shutdown_tx.send(true);
     endpoint.close(VarInt::from_u32(0), b"server shutdown");
     let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.wait_idle()).await;
-    broker.flush_bindings().await;
+    if let Some(task) = http_task
+        && let Err(e) = tokio::time::timeout(Duration::from_secs(3), task).await
+    {
+        warn!("HTTP/HTTPS server task did not exit within timeout: {e}");
+    }
+    if let Some(t) = http_cleanup_task {
+        t.abort();
+    }
+    stats_task.abort();
+    janitor_task.abort();
+    if let Err(e) = tokio::time::timeout(Duration::from_secs(6), broker.flush_bindings()).await {
+        error!("timed out flushing bindings: {e}");
+    }
     Ok(())
 }
 

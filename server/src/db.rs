@@ -1,0 +1,209 @@
+//! SQLite 数据库打开与 Schema 迁移（v1~v4）。
+//!
+//! 固定控制码（`fixed_codes` / `retired_codes`）和账号系统（用户、OAuth 绑定、会话、设备、系统配置、
+//! 审计与连接日志）共用同一个 SQLite 数据库（WAL 模式）。
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use rusqlite::Connection;
+
+pub const SCHEMA_VERSION: i64 = 4;
+
+/// 打开（或创建）磁盘数据库并迁移到最新 Schema。
+pub fn open_and_migrate(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let db = Connection::open(path)?;
+    migrate(&db, true)?;
+    Ok(db)
+}
+
+/// 打开内存数据库并初始化到最新 Schema（测试及无持久化目录时使用）。
+pub fn open_memory() -> Result<Connection> {
+    let db = Connection::open_in_memory()?;
+    migrate(&db, false)?;
+    Ok(db)
+}
+
+fn migrate(db: &Connection, wal: bool) -> Result<()> {
+    db.busy_timeout(Duration::from_secs(5))?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        bail!("database schema {version} is newer than this server");
+    }
+    db.execute_batch("PRAGMA foreign_keys = ON;")?;
+    if wal {
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    }
+    if version < 1 {
+        db.execute_batch(
+            "BEGIN;
+            CREATE TABLE fixed_codes (code INTEGER PRIMARY KEY, secret_hash BLOB NOT NULL, last_seen INTEGER NOT NULL);
+            CREATE INDEX fixed_codes_last_seen ON fixed_codes (last_seen);
+            PRAGMA user_version = 1; COMMIT;",
+        )?;
+    }
+    if version < 2 {
+        // 2：换密钥时记下旧密钥的哈希；服务器自己的密钥
+        db.execute_batch(
+            "BEGIN;
+            ALTER TABLE fixed_codes ADD COLUMN prev_hash BLOB;
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+            PRAGMA user_version = 2; COMMIT;",
+        )?;
+    }
+    if version < 3 {
+        // 3：作废了的控制码（被控端更换了控制码）
+        db.execute_batch(
+            "BEGIN;
+            CREATE TABLE retired_codes (code INTEGER PRIMARY KEY, retired_at INTEGER NOT NULL);
+            CREATE INDEX retired_codes_retired_at ON retired_codes (retired_at);
+            PRAGMA user_version = 3; COMMIT;",
+        )?;
+    }
+    if version < 4 {
+        // 4：账号系统、第三方 OAuth2、设备与分组同步、系统热配置、审计与连接日志
+        db.execute_batch(
+            "BEGIN;
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                password_hash TEXT,
+                role TEXT NOT NULL DEFAULT 'user',
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_login_at INTEGER
+            );
+
+            CREATE TABLE oauth_identities (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                provider_uid TEXT NOT NULL,
+                provider_username TEXT NOT NULL DEFAULT '',
+                provider_email TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                UNIQUE(provider, provider_uid)
+            );
+            CREATE INDEX oauth_identities_user ON oauth_identities (user_id);
+
+            CREATE TABLE user_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash BLOB NOT NULL UNIQUE,
+                client_type TEXT NOT NULL,
+                client_name TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX user_sessions_user ON user_sessions (user_id);
+            CREATE INDEX user_sessions_expires ON user_sessions (expires_at);
+
+            CREATE TABLE invite_codes (
+                code TEXT PRIMARY KEY,
+                created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER,
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE device_groups (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                UNIQUE(user_id, name)
+            );
+
+            CREATE TABLE account_devices (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                group_id TEXT REFERENCES device_groups(id) ON DELETE SET NULL,
+                device_token_hash BLOB NOT NULL UNIQUE,
+                code INTEGER NOT NULL DEFAULT 0,
+                hostname TEXT NOT NULL DEFAULT '',
+                os TEXT NOT NULL DEFAULT '',
+                alias TEXT NOT NULL DEFAULT '',
+                host_key TEXT NOT NULL DEFAULT '',
+                prefs_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL
+            );
+            CREATE INDEX account_devices_user ON account_devices (user_id);
+            CREATE INDEX account_devices_code ON account_devices (code);
+
+            CREATE TABLE saved_devices (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                group_id TEXT REFERENCES device_groups(id) ON DELETE SET NULL,
+                code INTEGER NOT NULL,
+                alias TEXT NOT NULL DEFAULT '',
+                host_name TEXT NOT NULL DEFAULT '',
+                host_os TEXT NOT NULL DEFAULT '',
+                host_key TEXT NOT NULL DEFAULT '',
+                resume_token BLOB,
+                prefs_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(user_id, code)
+            );
+            CREATE INDEX saved_devices_user ON saved_devices (user_id);
+
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                actor_user_id TEXT,
+                actor_username TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX audit_logs_created ON audit_logs (created_at DESC);
+
+            CREATE TABLE connection_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                host_code INTEGER NOT NULL,
+                host_device_id TEXT,
+                host_user_id TEXT,
+                host_name TEXT NOT NULL DEFAULT '',
+                controller_user_id TEXT,
+                controller_name TEXT NOT NULL DEFAULT '',
+                controller_ip TEXT NOT NULL DEFAULT '',
+                same_account INTEGER NOT NULL DEFAULT 0,
+                guest_throttled INTEGER NOT NULL DEFAULT 0,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                relay_bytes INTEGER NOT NULL DEFAULT 0,
+                file_bytes INTEGER NOT NULL DEFAULT 0,
+                end_reason TEXT
+            );
+            CREATE INDEX connection_logs_started ON connection_logs (started_at DESC);
+            CREATE INDEX connection_logs_host_user ON connection_logs (host_user_id, started_at DESC);
+            CREATE INDEX connection_logs_ctrl_user ON connection_logs (controller_user_id, started_at DESC);
+
+            PRAGMA user_version = 4;
+            COMMIT;",
+        )?;
+    }
+    Ok(())
+}

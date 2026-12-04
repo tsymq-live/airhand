@@ -13,7 +13,7 @@
 //! 被控端放弃了的控制码（更换控制码）不是删掉就算了，而是**作废**（[`Bindings::retire`]），记在 `retired_codes` 表里
 //! （控制码和作废的时间）：谁的密钥都不认，[`RETIRED_HOLD`] 之内也不分给别人；之后可以分给新的被控端（作废的记录随之去掉），
 //! 没分出去的旧密钥照样不认，[`BINDING_TTL`] 之后清理。同一个控制码不会既绑定着、又作废了。
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -26,7 +26,8 @@ use tracing::{info, warn};
 pub const BINDING_TTL: Duration = Duration::from_secs(180 * 24 * 3600);
 /// 作废了的控制码（[`Bindings::retire`]）多久之内不分给别人
 pub const RETIRED_HOLD: Duration = Duration::from_secs(7 * 24 * 3600);
-const SCHEMA_VERSION: i64 = 3;
+#[cfg(test)]
+const SCHEMA_VERSION: i64 = crate::db::SCHEMA_VERSION;
 
 /// 绑定（`fixed_codes` 表的一行）：控制码绑定给了持有某个密钥的被控端
 #[derive(Clone)]
@@ -119,41 +120,7 @@ fn secret_hash(secret: &[u8; 16]) -> Vec<u8> {
 }
 
 fn open(path: &Path) -> Result<Connection> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > SCHEMA_VERSION {
-        bail!("database schema {version} is newer than this server");
-    }
-    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-    if version < 1 {
-        db.execute_batch("BEGIN;
-            CREATE TABLE fixed_codes (code INTEGER PRIMARY KEY, secret_hash BLOB NOT NULL, last_seen INTEGER NOT NULL);
-            CREATE INDEX fixed_codes_last_seen ON fixed_codes (last_seen);
-            PRAGMA user_version = 1; COMMIT;")?;
-    }
-    if version < 2 {
-        // 2：换密钥时记下旧密钥的哈希；服务器自己的密钥
-        db.execute_batch(
-            "BEGIN;
-            ALTER TABLE fixed_codes ADD COLUMN prev_hash BLOB;
-            CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-            PRAGMA user_version = 2; COMMIT;",
-        )?;
-    }
-    if version < 3 {
-        // 3：作废了的控制码（被控端更换了控制码）
-        db.execute_batch(
-            "BEGIN;
-            CREATE TABLE retired_codes (code INTEGER PRIMARY KEY, retired_at INTEGER NOT NULL);
-            CREATE INDEX retired_codes_retired_at ON retired_codes (retired_at);
-            PRAGMA user_version = 3; COMMIT;",
-        )?;
-    }
-    Ok(db)
+    crate::db::open_and_migrate(path)
 }
 
 /// 绑定着的控制码，作废了的控制码和作废的时间

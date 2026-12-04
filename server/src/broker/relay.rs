@@ -1,17 +1,7 @@
-//! 会话中转。会话由 [`super::registry`] 登记（[`Broker::add_session`]），从那时起：
-//!
-//! * 每条流的头只携带会话 ID 和通道编号。中转按通道设置优先级，成批转发已有的 `Bytes` 块（[`pipe`]），不解析负载；
-//! * 控制和大块通道每端各一条常驻流；视频每帧一条流，每端同时开着的不超过 [`MAX_FRAME_STREAMS`]；
-//! * 文件每次取用一条流，每端同时开着的不超过 [`MAX_FILE_STREAMS`]。当一条流超过服务器配置的
-//!   `files::wire_size(file_limit)` 就两头都 reset（`files::reset::RELAY_LIMIT`）。服务器看不到内容，只能按单条流兜底：
-//!   一次粘贴的总量由给的一方遵守；
-//! * 一端 reset / 叫停了一条流，转给另一端的那条也用同一个错误码 reset / 叫停（文件流靠它说明原因）；
-//! * 会话的数据报按开头的会话 ID 在两端之间原样转发（[`Broker::relay_datagrams`]）。
-//!
-//! 任何一端的控制通道（0 号）结束，整个会话结束：其它通道随之断开、不再转发数据报、归还会话槽位。
-//! 两端的控制通道一直没都到的会话由 [`Broker::janitor`] 清掉。
+//! 会话中转、字节统计、纯游客令牌桶限速、实时路径观测与强制断开。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -23,13 +13,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, SendStream, VarInt, WriteError};
 use rand::Rng;
-use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::{debug, info};
 
 use super::limits::SlotGuard;
-use super::{Broker, HANDSHAKE_TIMEOUT};
+use super::throttle::{BandwidthTracker, SessionThrottle};
+use super::{ActiveSessionSnapshot, Broker, HANDSHAKE_TIMEOUT};
 
 /// 两端的控制通道最多等这么久
 const PENDING_TTL: Duration = Duration::from_secs(20);
@@ -37,60 +27,71 @@ const PENDING_TTL: Duration = Duration::from_secs(20);
 /// 一个会话：从服务器批准开始，到任何一端的控制通道结束为止
 pub(super) struct Session {
     /// 两端的连接（编号和连接）
-    host: (u64, quinn::Connection),
-    ctrl: (u64, quinn::Connection),
-    created: Instant,
+    pub(super) host: (u64, quinn::Connection),
+    pub(super) ctrl: (u64, quinn::Connection),
+    pub(super) host_code: u32,
+    pub(super) host_device_id: Option<String>,
+    pub(super) host_user_id: Option<String>,
+    pub(super) host_name: String,
+    pub(super) ctrl_user_id: Option<String>,
+    pub(super) ctrl_username: Option<String>,
+    pub(super) ctrl_name: String,
+    pub(super) ctrl_ip: String,
+    pub(super) same_account: bool,
+    pub(super) guest_throttled: bool,
+    pub(super) file_limit: Option<u64>,
+    pub(super) throttle: Option<Arc<SessionThrottle>>,
+    pub(super) created: Instant,
+    pub(super) started_at_unix: i64,
     /// 每一端开过哪些通道（第 i 位是 i 号通道），`[被控端, 控制端]`
-    opened: [u8; 2],
-    /// 每一端同时开着几条帧流（见模块说明），`[被控端, 控制端]`
-    frames: [u16; 2],
+    pub(super) opened: [u8; 2],
+    /// 每一端同时开着几条帧流，`[被控端, 控制端]`
+    pub(super) frames: [u16; 2],
     /// 每一端同时开着几条文件流
-    files: [u16; 2],
-    /// 这个会话的文件流一共转发了多少字节（会话结束时记进日志）
-    file_bytes: Arc<AtomicU64>,
+    pub(super) files: [u16; 2],
+    /// 这个会话的文件流一共转发了多少字节
+    pub(super) file_bytes: Arc<AtomicU64>,
+    /// 这个会话经中转转发的总字节数
+    pub(super) relay_bytes: Arc<AtomicU64>,
+    /// 最近一次经中转转发视频帧流数据的时间（相对于 `created` 的毫秒数；`u64::MAX` 表示尚未通过中转转发过视频）
+    pub(super) last_video_ms: Arc<AtomicU64>,
     /// 会话结束时告诉所有转发任务
-    ended: watch::Sender<bool>,
+    pub(super) ended: watch::Sender<bool>,
     /// 被控端的一个会话槽位，会话结束时归还
-    _slot: SlotGuard,
-    label: String,
+    pub(super) _slot: SlotGuard,
+    pub(super) label: String,
 }
 
 const CONTROL: u8 = 1 << SessionLane::Control.number();
 
 impl Session {
-    pub(super) fn new(
-        host: (u64, quinn::Connection),
-        ctrl: (u64, quinn::Connection),
-        slot: SlotGuard,
-        label: String,
-    ) -> Self {
-        Self {
-            host,
-            ctrl,
-            created: Instant::now(),
-            opened: [0; 2],
-            frames: [0; 2],
-            files: [0; 2],
-            file_bytes: Arc::default(),
-            ended: watch::Sender::new(false),
-            _slot: slot,
-            label,
-        }
-    }
-
-    /// 两端的控制通道都到了
-    fn started(&self) -> bool {
+    pub(super) fn started(&self) -> bool {
         self.opened.iter().all(|o| o & CONTROL != 0)
     }
 
-    /// 连接 `conn_id` 发来的东西转给谁；不是这个会话的两端时为 `None`
-    fn peer_of(&self, conn_id: u64) -> Option<&quinn::Connection> {
+    pub(super) fn peer_of(&self, conn_id: u64) -> Option<&quinn::Connection> {
         if conn_id == self.host.0 {
             Some(&self.ctrl.1)
         } else if conn_id == self.ctrl.0 {
             Some(&self.host.1)
         } else {
             None
+        }
+    }
+
+    fn path_mode(&self) -> &'static str {
+        if !self.started() {
+            return "starting";
+        }
+        let last = self.last_video_ms.load(Ordering::Relaxed);
+        if last == u64::MAX {
+            return "direct";
+        }
+        let now_rel = self.created.elapsed().as_millis() as u64;
+        if now_rel.saturating_sub(last) <= 5_000 {
+            "relayed"
+        } else {
+            "direct"
         }
     }
 }
@@ -103,40 +104,38 @@ fn reject_with(mut recv: RecvStream, code: u32) {
     let _ = recv.stop(VarInt::from_u32(code));
 }
 
-/// 一条文件流最多转发多少字节、转发了的记在哪里（见模块说明）
 pub(super) struct Budget {
-    /// 还能转发多少（`None`：不限）
     left: Option<u64>,
-    /// 这个会话的、整个服务器的
     counted: [Arc<AtomicU64>; 2],
 }
 
-/// [`pipe`] 为什么停下来：另一端也用同一个错误码断开
+struct Meter {
+    session_bytes: Arc<AtomicU64>,
+    global_bytes: Arc<AtomicU64>,
+    bandwidth: Arc<BandwidthTracker>,
+    video_tick: Option<(Instant, Arc<AtomicU64>)>,
+    throttle: Option<Arc<SessionThrottle>>,
+}
+
 enum Stop {
-    /// 发的一端 reset 了（带着它的错误码）
     Reset(VarInt),
-    /// 收的一端叫停了
     Stopped(VarInt),
-    /// 超过了文件流的上限
     OverLimit,
-    /// 连接断了、会话结束了……
     Other,
 }
 
-/// 把 `rx` 转进 `tx`，直到 `rx` 结束（之后结束 `tx`）、出错或者会话结束（之后两头都断开）。
-/// 一头 reset / 叫停了，另一头用同一个错误码；有 `budget` 时超过了就两头都用 [`reset::RELAY_LIMIT`]
 async fn pipe(
     mut rx: RecvStream,
     mut tx: SendStream,
     mut ended: watch::Receiver<bool>,
     mut budget: Option<Budget>,
+    meter: Meter,
 ) {
-    // 文件接收方可能在发送方等额度时取消，不能等下一次写入才叫停源流。
     let stopped = budget.is_some().then(|| tx.stopped());
+    let mut ended_wait = ended.clone();
     let copy = async {
         let mut chunks = [const { Bytes::new() }; 16];
         loop {
-            // 只批量处理已经可读的块，不等凑满。两端 QUIC 每批各拿一次连接锁。
             let n = match rx.read_chunks(&mut chunks).await {
                 Ok(Some(n)) => n,
                 Ok(None) => return Ok(()),
@@ -144,13 +143,29 @@ async fn pipe(
                 Err(_) => return Err(Stop::Other),
             };
             let batch = &mut chunks[..n];
+            let batch_bytes: u64 = batch.iter().map(|chunk| chunk.len() as u64).sum();
             if let Some(b) = &mut budget {
-                let n = batch.iter().map(|chunk| chunk.len() as u64).sum();
                 if let Some(left) = &mut b.left {
-                    *left = left.checked_sub(n).ok_or(Stop::OverLimit)?;
+                    *left = left.checked_sub(batch_bytes).ok_or(Stop::OverLimit)?;
                 }
                 for c in &b.counted {
-                    c.fetch_add(n, Ordering::Relaxed);
+                    c.fetch_add(batch_bytes, Ordering::Relaxed);
+                }
+            }
+            if batch_bytes > 0
+                && let Some(t) = &meter.throttle
+                && !t.acquire(batch_bytes as usize, &mut ended).await
+            {
+                return Err(Stop::Other);
+            }
+            if batch_bytes > 0 {
+                meter
+                    .session_bytes
+                    .fetch_add(batch_bytes, Ordering::Relaxed);
+                meter.global_bytes.fetch_add(batch_bytes, Ordering::Relaxed);
+                meter.bandwidth.record(batch_bytes as usize);
+                if let Some((created, last_video)) = &meter.video_tick {
+                    last_video.store(created.elapsed().as_millis() as u64, Ordering::Relaxed);
                 }
             }
             match tx.write_all_chunks(batch).await {
@@ -162,7 +177,7 @@ async fn pipe(
     };
     let r = tokio::select! {
         r = copy => r,
-        _ = ended.wait_for(|e| *e) => Err(Stop::Other),
+        _ = ended_wait.wait_for(|e| *e) => Err(Stop::Other),
         r = async {
             match stopped {
                 Some(stopped) => stopped.await,
@@ -190,7 +205,6 @@ async fn pipe(
 }
 
 impl Broker {
-    /// 登记一个新会话，从现在起转发它的通道和数据报。返回随机挑的会话 ID（挑和登记在同一把锁里，不会撞上别的会话）
     pub(super) fn add_session(&self, s: Session) -> u64 {
         let mut sessions = self.sessions.lock();
         let mut rng = rand::rng();
@@ -204,34 +218,84 @@ impl Broker {
         id
     }
 
-    /// 结束一个会话：转发任务随之断开各自的通道，不再转发数据报，归还会话槽位
     pub(super) fn end_session(&self, id: u64) {
-        let s = self.sessions.lock().remove(&id);
-        if let Some(s) = s {
-            s.ended.send_replace(true);
-            let file_bytes = s.file_bytes.load(Ordering::Relaxed);
-            if file_bytes > 0 {
-                info!(
-                    session_id = id,
-                    file_bytes,
-                    "{}: session ended, {} of clipboard files relayed",
-                    s.label,
-                    crate::format_size(file_bytes)
-                );
-            } else {
-                info!(session_id = id, "{}: session ended", s.label);
-            }
-        }
+        self.end_session_with_reason(id, "closed");
     }
 
-    /// (会话, 其中两端的控制通道还没都到的)
+    pub(super) fn end_session_with_reason(&self, id: u64, reason: &str) -> bool {
+        let s = self.sessions.lock().remove(&id);
+        let Some(s) = s else {
+            return false;
+        };
+        s.ended.send_replace(true);
+        let file_bytes = s.file_bytes.load(Ordering::Relaxed);
+        let relay_bytes = s.relay_bytes.load(Ordering::Relaxed);
+        if file_bytes > 0 {
+            info!(
+                session_id = id,
+                file_bytes,
+                relay_bytes,
+                reason,
+                "{}: session ended, {} of clipboard files relayed",
+                s.label,
+                crate::format_size(file_bytes)
+            );
+        } else {
+            info!(
+                session_id = id,
+                relay_bytes, reason, "{}: session ended", s.label
+            );
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let store = self.store.clone();
+            let sid_hex = format!("{id:016x}");
+            let reason = reason.to_string();
+            tokio::spawn(async move {
+                let _ = store
+                    .log_connection_end(sid_hex, relay_bytes, file_bytes, reason)
+                    .await;
+            });
+        }
+        true
+    }
+
+    pub fn force_kick_session(&self, session_id: u64) -> bool {
+        self.end_session_with_reason(session_id, "admin_kick")
+    }
+
+    pub fn active_sessions_snapshot(&self) -> Vec<ActiveSessionSnapshot> {
+        let sessions = self.sessions.lock();
+        let mut out: Vec<_> = sessions
+            .iter()
+            .map(|(&id, s)| ActiveSessionSnapshot {
+                session_id: format!("{id:016x}"),
+                host_code: s.host_code,
+                host_device_id: s.host_device_id.clone(),
+                host_user_id: s.host_user_id.clone(),
+                host_name: s.host_name.clone(),
+                controller_user_id: s.ctrl_user_id.clone(),
+                controller_username: s.ctrl_username.clone(),
+                controller_name: s.ctrl_name.clone(),
+                controller_ip: s.ctrl_ip.clone(),
+                same_account: s.same_account,
+                guest_throttled: s.guest_throttled,
+                path_mode: s.path_mode(),
+                started_at: s.started_at_unix,
+                duration_secs: s.created.elapsed().as_secs(),
+                relay_bytes: s.relay_bytes.load(Ordering::Relaxed),
+                file_bytes: s.file_bytes.load(Ordering::Relaxed),
+            })
+            .collect();
+        out.sort_by_key(|s| s.started_at);
+        out
+    }
+
     pub(super) fn session_counts(&self) -> (usize, usize) {
         let sessions = self.sessions.lock();
         let starting = sessions.values().filter(|s| !s.started()).count();
         (sessions.len(), starting)
     }
 
-    /// 两端的控制通道一直没都到的会话
     pub(super) fn expire_sessions(&self, now: Instant) {
         let expired: Vec<u64> = self
             .sessions
@@ -242,42 +306,58 @@ impl Broker {
             .collect();
         for id in expired {
             debug!(session_id = id, "the session never started");
-            self.end_session(id);
+            self.end_session_with_reason(id, "timeout");
         }
     }
 
-    /// 转发连接 `conn_id` 发来的数据报：开头的会话 ID 是这条连接所在的会话，就原样转给会话的另一端，否则丢掉。
-    /// 数据报本来就可能丢：另一端的发送缓冲满了、太大了，都直接丢掉。
-    ///
-    /// 声音、画面确认、Ping 每个会话每秒几百个：这条连接自己记着它的会话的另一端（`peers`），
-    /// 不用每个数据报都拿一次全局的 `sessions` 锁。会话结束时 `ended` 变了（会话丢掉之后发送端也没了），
-    /// 记着的就作废；作废的记录在下一次查全局表时清掉
     pub(super) async fn relay_datagrams(self: Arc<Self>, conn: quinn::Connection, conn_id: u64) {
-        let mut peers: HashMap<u64, (quinn::Connection, watch::Receiver<bool>)> = HashMap::new();
+        type PeerEntry = (
+            quinn::Connection,
+            watch::Receiver<bool>,
+            Option<Arc<SessionThrottle>>,
+            Arc<AtomicU64>,
+        );
+        let mut peers: HashMap<u64, PeerEntry> = HashMap::new();
         let live = |ended: &watch::Receiver<bool>| matches!(ended.has_changed(), Ok(false));
         while let Ok(d) = conn.read_datagram().await {
             let Some(session_id) = datagram::session(&d) else {
                 continue;
             };
-            if let Some((to, ended)) = peers.get(&session_id)
-                && live(ended)
+            let entry = if let Some(entry) = peers.get(&session_id).filter(|e| live(&e.1)) {
+                entry
+            } else {
+                peers.retain(|_, (_, ended, _, _)| live(ended));
+                let found = self.sessions.lock().get(&session_id).and_then(|s| {
+                    let to = s.peer_of(conn_id)?.clone();
+                    Some((
+                        to,
+                        s.ended.subscribe(),
+                        s.throttle.clone(),
+                        s.relay_bytes.clone(),
+                    ))
+                });
+                let Some(entry) = found else {
+                    continue;
+                };
+                peers.entry(session_id).or_insert(entry)
+            };
+            let (to, _ended, throttle, sess_bytes) = entry;
+            // 控制数据报（Ping/Pong/画面确认/直连探测）永远不被限速；仅在纯游客且为音频数据报时限速。
+            if datagram::kind(&d) == Some(datagram::AUDIO)
+                && let Some(t) = throttle
+                && !t.try_consume_datagram(d.len())
             {
-                let _ = to.send_datagram(d);
                 continue;
             }
-            peers.retain(|_, (_, ended)| live(ended));
-            let found = self.sessions.lock().get(&session_id).and_then(|s| {
-                let to = s.peer_of(conn_id)?.clone();
-                Some((to, s.ended.subscribe()))
-            });
-            if let Some((to, ended)) = found {
-                let _ = to.send_datagram(d);
-                peers.insert(session_id, (to, ended));
+            let len = d.len();
+            if to.send_datagram(d).is_ok() {
+                sess_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                self.relay_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                self.bandwidth.record(len);
             }
         }
     }
 
-    /// 接受连接 `conn_id`（角色是 `role`）开过来的通道，各自转给会话的另一端
     pub(super) async fn accept_lanes(
         self: Arc<Self>,
         conn: quinn::Connection,
@@ -301,7 +381,6 @@ impl Broker {
         }
     }
 
-    /// 会话 `session_id` 的被控端现在开着几条帧流（测试用）
     #[cfg(test)]
     pub(super) fn host_frame_streams(&self, session_id: u64) -> u16 {
         self.sessions
@@ -310,7 +389,6 @@ impl Broker {
             .map_or(0, |s| s.frames[0])
     }
 
-    /// 一条帧流转发完了（或者没转成）：会话 `session_id` 第 `side` 端开着的帧流（`file`：文件流）少了一条
     fn frame_done(&self, session_id: u64, side: usize, file: bool) {
         if let Some(s) = self.sessions.lock().get_mut(&session_id) {
             let n = if file {
@@ -322,7 +400,6 @@ impl Broker {
         }
     }
 
-    /// 会话 `session_id` 的文件流一共转发了多少字节（测试用）
     #[cfg(test)]
     pub(super) fn session_file_bytes(&self, session_id: u64) -> u64 {
         self.sessions
@@ -331,8 +408,6 @@ impl Broker {
             .map_or(0, |s| s.file_bytes.load(Ordering::Relaxed))
     }
 
-    /// 一条通道（或者一条帧流）：读会话头，向会话的另一端开一条单向流、写同样的会话头，转发到结束。
-    /// 控制通道结束时整个会话结束
     async fn forward(
         self: Arc<Self>,
         conn_id: u64,
@@ -350,12 +425,7 @@ impl Broker {
         let session_id = h.session_id;
         let lane = h.lane;
         let file = lane == SessionLane::File;
-        // 文件流的上限（会话头之后的字节，见模块说明）：上限是 0 的服务器不转文件
-        let file_budget = file.then(|| self.cfg.file_limit.map(files::wire_size));
-        if file && self.cfg.file_limit == Some(0) {
-            reject_with(recv, reset::RELAY_LIMIT);
-            bail!("this server doesn't relay files");
-        }
+        let is_video = matches!(lane, SessionLane::Video(_));
         let found = {
             let mut sessions = self.sessions.lock();
             sessions.get_mut(&session_id).and_then(|s| {
@@ -364,13 +434,15 @@ impl Broker {
                     Role::Controller if s.ctrl.0 == conn_id => 1,
                     _ => return None,
                 };
+                if file && s.file_limit == Some(0) {
+                    return Some(Err("file_disabled"));
+                }
                 if file {
-                    // 文件流：另外数，上限小得多
                     if s.files[side] >= MAX_FILE_STREAMS {
                         return Some(Err("too many file streams are open"));
                     }
                     s.files[side] += 1;
-                } else if matches!(lane, SessionLane::Video(_)) {
+                } else if is_video {
                     if s.frames[side] >= MAX_FRAME_STREAMS {
                         return Some(Err("too many frame streams are open"));
                     }
@@ -383,15 +455,30 @@ impl Broker {
                     s.opened[side] |= bit;
                 }
                 let peer = s.peer_of(conn_id).expect("one of the two ends").clone();
-                let budget = file_budget.map(|left| Budget {
-                    left,
+                let budget = file.then(|| Budget {
+                    left: s.file_limit.map(files::wire_size),
                     counted: [s.file_bytes.clone(), self.file_bytes.clone()],
                 });
-                Some(Ok((peer, s.ended.subscribe(), side, budget)))
+                // 控制通道不限速（确保直连 P2P 打洞协商、输入指令和 Bye 永不堵塞）。
+                let throttle = (lane != SessionLane::Control)
+                    .then(|| s.throttle.clone())
+                    .flatten();
+                let meter = Meter {
+                    session_bytes: s.relay_bytes.clone(),
+                    global_bytes: self.relay_bytes.clone(),
+                    bandwidth: self.bandwidth.clone(),
+                    video_tick: is_video.then(|| (s.created, s.last_video_ms.clone())),
+                    throttle,
+                };
+                Some(Ok((peer, s.ended.subscribe(), side, budget, meter)))
             })
         };
-        let (peer, ended, side, budget) = match found {
+        let (peer, ended, side, budget, meter) = match found {
             Some(Ok(found)) => found,
+            Some(Err("file_disabled")) => {
+                reject_with(recv, reset::RELAY_LIMIT);
+                bail!("this session doesn't allow relayed files");
+            }
             Some(Err(why)) => {
                 reject(recv);
                 bail!("session lane {lane:?} rejected: {why}");
@@ -409,7 +496,7 @@ impl Broker {
         };
         let piped = match timeout(HANDSHAKE_TIMEOUT, open).await {
             Ok(Ok(send)) => {
-                pipe(recv, send, ended, budget).await;
+                pipe(recv, send, ended, budget, meter).await;
                 Ok(())
             }
             r => {

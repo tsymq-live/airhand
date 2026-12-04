@@ -1,18 +1,15 @@
-//! 控制码登记：被控端注册（分配或者取回控制码）、换密钥、放弃控制码；控制端按控制码发起会话、等被控端上线。
-//!
-//! 被控端掉线后控制码保留一段时间（[`RESERVE_TTL`]），固定的控制码（[`crate::codes`]）一直保留。
-//! 控制端发起的会话登记到 [`super::relay`]，由它转发两端的通道和数据报。
+//! 控制码登记、账号身份绑定、在线状态推送与会话准入控制。
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_link::wire::read_msg;
 use airhand_proto::handshake::MAX_MSG;
 use airhand_proto::signal::{
-    ClientMsg, ConnectError, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
+    AccountInfo, ClientMsg, ConnectError, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
 };
 use airhand_proto::{CODE_MAX, CODE_MIN, MAX_SIGNAL_MSG};
 use anyhow::{Result, bail};
@@ -22,15 +19,38 @@ use tracing::{debug, info, warn};
 
 use super::limits::{FAIL_LIMIT, SlotGuard, limiter_key, registration_key};
 use super::relay::Session;
+use super::throttle::SessionThrottle;
 use super::tokens::{Secrets, ct_eq};
-use super::{Broker, SignalTx, close};
+use super::{Broker, OnlineDeviceLive, OnlineHostSnapshot, SignalTx, close};
 use crate::codes::{Barrier, Owner, RETIRED_HOLD};
+use crate::store::{NewConnectionLog, now_secs};
 
 /// 被控端掉线后，控制码保留的时长（期间只有原设备能取回）。固定的控制码（`keep`）一直保留，见 [`crate::codes`]。
 pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 每条控制端连接最多同时等这么多个被控端上线，再多就忘掉最早的
 pub(super) const MAX_WAITING: usize = 32;
+
+#[derive(Clone)]
+pub(super) struct HostAccount {
+    pub(super) user_id: String,
+    pub(super) username: String,
+    pub(super) device_id: String,
+}
+
+#[derive(Clone)]
+pub(super) struct CtrlAccount {
+    pub(super) user_id: String,
+    pub(super) username: String,
+    pub(super) session_id: String,
+}
+
+pub(super) struct ControllerConn {
+    pub(super) conn_id: u64,
+    pub(super) session_id: String,
+    pub(super) state: Arc<Mutex<Option<CtrlAccount>>>,
+    pub(super) tx: SignalTx,
+}
 
 pub(super) struct HostEntry {
     conn_id: u64,
@@ -41,6 +61,8 @@ pub(super) struct HostEntry {
     pub(super) released: bool,
     name: String,
     os: String,
+    host_key: Option<String>,
+    account: Option<HostAccount>,
     tx: SignalTx,
     conn: quinn::Connection,
     sessions: Arc<AtomicUsize>,
@@ -51,9 +73,7 @@ pub(super) struct Reserved {
     until: Instant,
 }
 
-/// 等被控端上线的控制端（带着本服务器为这个控制码发的凭证，回答过它 [`ConnectError::Offline`]）。
-/// 被控端用这个控制码上线时发 [`ServerMsg::HostOnline`]，然后忘掉。凭证的后一半对不上（被控端换过密钥）的也通知：
-/// 它重连时会收到 [`ConnectError::Revoked`]，而不是一直等下去
+/// 等被控端上线的控制端
 pub(super) struct Waiter {
     conn_id: u64,
     tx: SignalTx,
@@ -66,11 +86,10 @@ struct Ctrl<'a> {
     ip: IpAddr,
     peer: SocketAddr,
     name: &'a str,
+    account: Option<CtrlAccount>,
     tx: &'a SignalTx,
 }
 
-/// 服务器看到的这条连接的来源地址（IPv4 映射的 IPv6 地址写成 IPv4）。会话开始时才取：
-/// 客户端换了网络、QUIC 连接迁移了的话是新的地址
 fn observed(conn: &quinn::Connection) -> SocketAddr {
     let a = conn.remote_address();
     SocketAddr::new(a.ip().to_canonical(), a.port())
@@ -80,30 +99,28 @@ fn observed(conn: &quinn::Connection) -> SocketAddr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Denied {
     /// 控制码不存在，或者被控端还没准备好（正在注册、正在断开）：算一次猜错，晚一点回答。
-    /// 这两种情况必须答得一模一样，否则能靠回答的快慢看出控制码存在
     Unknown,
-    /// 回答带凭证的请求：被控端不在线（凭证的前一半是本服务器为这个控制码签的，回答实情不泄露什么）
+    /// 回答带凭证的请求或已登录本人离线设备：被控端不在线
     Offline,
-    /// 回答带凭证的请求：凭证作废了，或者不是本服务器为这个控制码发的
+    /// 重连凭证作废了，或者不是本服务器为这个控制码发的
     Revoked,
     /// 猜错次数过多
     Limited,
-    /// 这个来源短时间内向这台被控端发起了太多会话（[`super::Config::connects_per_minute`]）
+    /// 短时间内向这台被控端发起了太多会话
     Flooding,
     /// 对方会话数已满
     Busy,
+    /// 服务器禁止双方均未登录的纯游客中转连接
+    GuestDisabled,
 }
 
 impl Denied {
-    /// 记进日志的说法
     fn describe(self) -> &'static str {
         match self {
             Denied::Unknown => {
                 "no host with this code is online (or it isn't ready yet); counted as a wrong guess"
             }
-            Denied::Offline => {
-                "the host is offline; the controller has a reconnect token and waits for it to come back"
-            }
+            Denied::Offline => "the host is offline; the controller waits for it to come back",
             Denied::Revoked => {
                 "the controller's reconnect token isn't valid for this code (any more)"
             }
@@ -112,6 +129,7 @@ impl Denied {
                 "too many sessions requested to this host from this network in the last minute"
             }
             Denied::Busy => "the host already has as many sessions as it allows",
+            Denied::GuestDisabled => "server policy disables pure guest-to-guest relay connections",
         }
     }
 
@@ -122,6 +140,7 @@ impl Denied {
             Denied::Revoked => ConnectError::Revoked,
             Denied::Limited | Denied::Flooding => ConnectError::RateLimited,
             Denied::Busy => ConnectError::Busy,
+            Denied::GuestDisabled => ConnectError::GuestRelayDisabled,
         }
     }
 }
@@ -129,9 +148,7 @@ impl Denied {
 /// 注册被拒绝的原因（关闭连接时告诉被控端）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
-    /// 这个来源短时间内申请了太多新控制码
     Limited,
-    /// 控制码用完了
     Exhausted,
 }
 
@@ -146,7 +163,6 @@ impl Refused {
     }
 }
 
-/// 连接 `conn_id` 不再等 `code` 上线了
 fn forget_waiter(all: &mut HashMap<u32, Vec<Waiter>>, code: u32, conn_id: u64) {
     if let Some(list) = all.get_mut(&code) {
         list.retain(|w| w.conn_id != conn_id);
@@ -156,7 +172,28 @@ fn forget_waiter(all: &mut HashMap<u32, Vec<Waiter>>, code: u32, conn_id: u64) {
     }
 }
 
-/// 被控端的一条连接（注册、换密钥时用）
+fn notify_device_status(
+    controllers: &HashMap<String, Vec<ControllerConn>>,
+    user_id: &str,
+    device_id: String,
+    code: u32,
+    online: bool,
+    name: String,
+    os: String,
+) {
+    if let Some(list) = controllers.get(user_id) {
+        for c in list {
+            let _ = c.tx.send(ServerMsg::DeviceStatus {
+                device_id: device_id.clone(),
+                code,
+                online,
+                name: name.clone(),
+                os: os.clone(),
+            });
+        }
+    }
+}
+
 pub(super) struct HostConn<'a> {
     pub(super) conn: &'a quinn::Connection,
     pub(super) conn_id: u64,
@@ -170,6 +207,7 @@ impl Broker {
     pub(super) async fn host_loop(
         self: &Arc<Self>,
         host: &HostConn<'_>,
+        mut host_account: Option<HostAccount>,
         mut recv: RecvStream,
         buf: &mut Vec<u8>,
         code: &mut Option<u32>,
@@ -183,10 +221,19 @@ impl Broker {
                         reclaim,
                         keep,
                         rekey,
+                        host_key,
                     },
                     None,
                 ) => {
-                    let (got, barrier) = match self.register(host, reclaim, keep, rekey) {
+                    let host_key_hex = host_key.map(hex::encode);
+                    let (got, barrier) = match self.register(
+                        host,
+                        reclaim,
+                        keep,
+                        rekey,
+                        host_key_hex,
+                        host_account.clone(),
+                    ) {
                         Ok(r) => r,
                         Err(refused) => {
                             info!(%peer, conn_id, ?refused, "registration refused");
@@ -196,11 +243,17 @@ impl Broker {
                         }
                     };
                     *code = Some(got);
-                    // 绑定有实质变化（新绑定、换了密钥）时，落盘之后才告诉被控端（在所有 broker 锁之外等）
                     if let Some(barrier) = barrier {
                         self.persisted(barrier).await;
                     }
-                    self.announce(conn_id, got);
+                    if let Some((device_id, name, os, hk)) = self.announce(conn_id, got) {
+                        let store = self.store.clone();
+                        tokio::spawn(async move {
+                            let _ = store
+                                .record_device_registered(&device_id, got, name, os, hk)
+                                .await;
+                        });
+                    }
                     let previous = reclaim.map(|r| r.code);
                     let how = match previous {
                         Some(p) if p == got => "took back its control code",
@@ -209,13 +262,10 @@ impl Broker {
                         }
                         None => "got a new control code",
                     };
-                    // fixed：被控端保存控制码，服务器一直为它保留；rekey：顺便换一个密钥（见 ClientMsg::Register）
                     info!(%peer, conn_id, code = got, ?previous, fixed = keep, rekey, "host registered: {how}");
                 }
                 (ClientMsg::Release, Some(c)) => {
                     if let Some(barrier) = self.release(conn_id, c) {
-                        // 落盘之后再接着读：被控端等到连接断开才算放弃完了（见 airhand_link::host），
-                        // 之后服务器崩溃了，旧密钥也取不回这个控制码
                         self.persisted(barrier).await;
                         info!(
                             %peer,
@@ -237,21 +287,108 @@ impl Broker {
                     let _ = host.tx.send(ServerMsg::Rekeyed { secret });
                     info!(%peer, conn_id, code = c, "host disconnected all its controllers: gave it a new secret, earlier reconnect tokens no longer work");
                 }
+                (ClientMsg::Authenticate { token }, cur_code) => {
+                    let (next_acct, info) =
+                        match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            Some(tok) => match self.store.verify_device_token(tok).await {
+                                Ok(Some(v)) => {
+                                    let info = AccountInfo {
+                                        user_id: v.user_id.clone(),
+                                        username: v.username.clone(),
+                                    };
+                                    let acct = HostAccount {
+                                        user_id: v.user_id,
+                                        username: v.username,
+                                        device_id: v.device_id,
+                                    };
+                                    (Some(acct), Some(info))
+                                }
+                                _ => (None, None),
+                            },
+                            None => (None, None),
+                        };
+                    host_account = next_acct.clone();
+                    if let Some(c) = cur_code {
+                        self.update_host_auth(conn_id, c, next_acct);
+                    }
+                    let _ = host.tx.send(ServerMsg::AuthResult { account: info });
+                }
                 (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
             }
         }
         Ok(())
     }
 
-    /// 分配（或者还回原来的）控制码并登记被控端（还不发布，见 [`Broker::announce`]）。
-    /// `rekey`：还回原来的控制码时换一个密钥（被控端之前的 [`ClientMsg::Rekey`] 没等到回答，见 `ClientMsg::Register`）。
-    /// 返回控制码，以及绑定有实质变化时要等它落盘的屏障
+    fn update_host_auth(&self, conn_id: u64, code: u32, next_acct: Option<HostAccount>) {
+        let mut reg_sync = None;
+        let mut offline_note = None;
+        let mut online_note = None;
+
+        {
+            let mut hosts = self.hosts.lock();
+            if let Some(h) = hosts
+                .get_mut(&code)
+                .filter(|h| h.conn_id == conn_id && !h.released)
+            {
+                let old = h.account.take();
+                if let Some(old_acct) = old
+                    && next_acct.as_ref().map(|a| &a.device_id) != Some(&old_acct.device_id)
+                {
+                    offline_note = Some((
+                        old_acct.user_id,
+                        old_acct.device_id,
+                        h.name.clone(),
+                        h.os.clone(),
+                    ));
+                }
+                h.account = next_acct.clone();
+                if h.ready
+                    && let Some(acct) = next_acct
+                {
+                    online_note = Some((
+                        acct.user_id,
+                        acct.device_id.clone(),
+                        h.name.clone(),
+                        h.os.clone(),
+                    ));
+                    reg_sync = Some((
+                        acct.device_id,
+                        h.name.clone(),
+                        h.os.clone(),
+                        h.host_key.clone(),
+                    ));
+                }
+            }
+        }
+
+        if offline_note.is_some() || online_note.is_some() {
+            let controllers = self.controllers.lock();
+            if let Some((uid, did, name, os)) = offline_note {
+                notify_device_status(&controllers, &uid, did, code, false, name, os);
+            }
+            if let Some((uid, did, name, os)) = online_note {
+                notify_device_status(&controllers, &uid, did, code, true, name, os);
+            }
+        }
+        if let Some((did, name, os, hk)) = reg_sync {
+            let store = self.store.clone();
+            tokio::spawn(async move {
+                let _ = store
+                    .record_device_registered(&did, code, name, os, hk)
+                    .await;
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn register(
         &self,
         host: &HostConn<'_>,
         reclaim: Option<Reclaim>,
         keep: bool,
         rekey: bool,
+        host_key: Option<String>,
+        account: Option<HostAccount>,
     ) -> Result<(u32, Option<Barrier>), Refused> {
         let mut hosts = self.hosts.lock();
         let mut reserved = self.reserved.lock();
@@ -261,7 +398,6 @@ impl Broker {
         let mut chosen: Option<(u32, Secrets)> = None;
         if let Some(r) = reclaim.filter(|r| (CODE_MIN..=CODE_MAX).contains(&r.code)) {
             let owner = if let Some(old) = hosts.get(&r.code) {
-                // 放弃了、正在断开的：不还给任何人（绑定已经作废了，见 Broker::release）
                 if old.released {
                     Owner::Other
                 } else {
@@ -271,7 +407,6 @@ impl Broker {
                 res.secrets.owner(&r.secret)
             } else {
                 match bindings.check(r.code, &r.secret) {
-                    // 空闲的控制码（服务器重启过，或者保留期过了、还没给别人）：只还给出示了本服务器为它签发的密钥的
                     Owner::Free if self.issued_here(r.code, &r.secret) => Owner::Current,
                     Owner::Free => Owner::Other,
                     owner => owner,
@@ -279,8 +414,6 @@ impl Broker {
             };
             let secrets = match owner {
                 Owner::Current if !rekey => Some(Secrets::new(r.secret)),
-                // 被控端没来得及保存上次换的密钥，或者请求换的密钥没等到回答（服务器可能没收到、或者没记下来就重启了）：
-                // 签发一个新的给它，用它手里的密钥算出的重连凭证随之作废；它手里的密钥继续认到它保存了新的为止
                 Owner::Current | Owner::Previous => Some(Secrets {
                     cur: self.issue_secret(r.code),
                     prev: Some(r.secret),
@@ -288,7 +421,6 @@ impl Broker {
                 Owner::Free | Owner::Other => None,
             };
             if let Some(secrets) = secrets {
-                // 旧连接尚未超时（例如网络切换后立即重连）：顶替旧连接
                 if let Some(old) = hosts.remove(&r.code) {
                     old.conn
                         .close(VarInt::from_u32(close::REPLACED), b"replaced");
@@ -305,12 +437,10 @@ impl Broker {
                 if self.new_codes.count(source) >= self.cfg.new_codes_per_ip {
                     return Err(Refused::Limited);
                 }
-                // 作废了的控制码过了一段时间也可以分（见 crate::codes::RETIRED_HOLD）
                 let assignable = bindings.assignable();
                 let free =
                     |c: &u32| !hosts.contains_key(c) && !reserved.contains_key(c) && assignable(*c);
                 let mut rng = rand::rng();
-                // 随机挑几次（平常第一次就是空闲的），挑不到再从随机位置开始逐个找
                 let code = (0..64)
                     .map(|_| rng.random_range(CODE_MIN..=CODE_MAX))
                     .find(free)
@@ -331,8 +461,6 @@ impl Broker {
                 .bind(code, &secrets.cur, secrets.prev.as_ref())
                 .then(|| bindings.barrier())
         } else {
-            // 这个控制码是它的（取回的或者新分配的），它不再保存控制码了：解除绑定
-            //（分到的是作废过的控制码时，作废的记录也去掉：现在是它的了，它掉线之后要能取回）
             bindings.remove(code);
             None
         };
@@ -347,6 +475,8 @@ impl Broker {
                 released: false,
                 name: host.name.to_string(),
                 os: host.os.to_string(),
+                host_key,
+                account,
                 tx: host.tx.clone(),
                 conn: host.conn.clone(),
                 sessions: Arc::new(AtomicUsize::new(0)),
@@ -355,20 +485,17 @@ impl Broker {
         Ok((code, barrier))
     }
 
-    fn announce(&self, conn_id: u64, code: u32) {
+    fn announce(
+        &self,
+        conn_id: u64,
+        code: u32,
+    ) -> Option<(String, String, String, Option<String>)> {
         let mut hosts = self.hosts.lock();
-        let Some(h) = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id) else {
-            return;
-        };
+        let h = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id)?;
         h.ready = true;
         let secret = h.secrets.cur;
-        let tx = &h.tx;
-        // 在通知控制端之前（并且还持有锁）发出：被控端收到的第一条消息必须是 Registered，
-        // 控制端收到通知后马上发起的会话（Incoming）只能排在它后面
-        let _ = tx.send(ServerMsg::Registered { code, secret });
+        let _ = h.tx.send(ServerMsg::Registered { code, secret });
 
-        // 叫醒在等这个控制码的控制端（它们的凭证是本服务器为这个控制码发的）。凭证作废了的（被控端换过密钥、
-        // 控制码换了主人）重连时会收到 Revoked，而不是一直等下去
         if let Some(list) = self.waiters.lock().remove(&code) {
             for w in &list {
                 debug!(
@@ -379,44 +506,82 @@ impl Broker {
                 let _ = w.tx.send(ServerMsg::HostOnline { code });
             }
         }
+
+        if let Some(acct) = &h.account {
+            let controllers = self.controllers.lock();
+            notify_device_status(
+                &controllers,
+                &acct.user_id,
+                acct.device_id.clone(),
+                code,
+                true,
+                h.name.clone(),
+                h.os.clone(),
+            );
+            Some((
+                acct.device_id.clone(),
+                h.name.clone(),
+                h.os.clone(),
+                h.host_key.clone(),
+            ))
+        } else {
+            None
+        }
     }
 
-    /// 保留期过了的控制码不再保留（[`Broker::janitor`]）
     pub(super) fn expire_reserved(&self, now: Instant) {
         self.reserved.lock().retain(|_, r| r.until > now);
     }
 
-    /// 很久没有上线的固定控制码解除绑定（[`Broker::janitor`]，每小时一次）。在线的被控端不算
     pub(super) fn expire_bindings(&self) {
         let hosts = self.hosts.lock();
         let mut bindings = self.bindings.lock();
         bindings.expire(|code| hosts.contains_key(&code));
     }
 
-    /// 被控端断开：控制码保留一段时间（固定的控制码一直保留）
     pub(super) fn unregister(&self, conn_id: u64, code: u32) {
-        let mut hosts = self.hosts.lock();
-        // 被同一台被控端的新连接顶替了：登记已经是新连接的
-        if !hosts.get(&code).is_some_and(|h| h.conn_id == conn_id) {
-            return;
+        let acct_info = {
+            let mut hosts = self.hosts.lock();
+            if !hosts.get(&code).is_some_and(|h| h.conn_id == conn_id) {
+                return;
+            }
+            let h = hosts.remove(&code).unwrap();
+            let acct_info = h.account.map(|a| (a, h.name, h.os));
+            if !h.released {
+                self.reserved.lock().insert(
+                    code,
+                    Reserved {
+                        secrets: h.secrets,
+                        until: Instant::now() + RESERVE_TTL,
+                    },
+                );
+                self.bindings.lock().touch(code);
+            }
+            acct_info
+        };
+
+        if let Some((acct, name, os)) = acct_info {
+            let controllers = self.controllers.lock();
+            notify_device_status(
+                &controllers,
+                &acct.user_id,
+                acct.device_id.clone(),
+                code,
+                false,
+                name,
+                os,
+            );
+            drop(controllers);
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let store = self.store.clone();
+                let did = acct.device_id;
+                tokio::spawn(async move {
+                    let _ = store.touch_device_seen(&did).await;
+                });
+            }
         }
-        let h = hosts.remove(&code).unwrap();
-        if h.released {
-            return;
-        }
-        self.reserved.lock().insert(
-            code,
-            Reserved {
-                secrets: h.secrets,
-                until: Instant::now() + RESERVE_TTL,
-            },
-        );
-        self.bindings.lock().touch(code);
     }
 
-    /// 被控端放弃控制码（更换控制码）：作废（[`crate::codes::Bindings::retire`]），断开后也不保留。
-    /// 不管它保不保存控制码（`keep`）都作废：空闲的控制码出示本服务器签发过的密钥就能取回（见 [`Broker::register`]），
-    /// 拿着旧密钥的被控端不能再把换掉的控制码取回去。返回要等它落盘的屏障；`None`：不是这条连接的控制码
     fn release(&self, conn_id: u64, code: u32) -> Option<Barrier> {
         let mut hosts = self.hosts.lock();
         let h = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id)?;
@@ -426,10 +591,6 @@ impl Broker {
         Some(bindings.barrier())
     }
 
-    /// 被控端的用户断开了所有控制端：换一个密钥，之前发出的重连凭证随之作废。
-    /// 被控端手里的旧密钥继续认，直到它带着新密钥回来（它可能没来得及保存新的）。
-    /// 返回新的密钥，以及固定的控制码要等它落盘的屏障
-    /// 被控端明确证明持有新密钥后才淘汰上一把（`known`：它已经保存的密钥）；重复请求不会继续轮换。
     fn rekey(
         &self,
         conn_id: u64,
@@ -471,50 +632,135 @@ impl Broker {
         conn_id: u64,
         peer: SocketAddr,
         name: String,
+        initial_account: Option<CtrlAccount>,
         tx: SignalTx,
         mut recv: RecvStream,
         buf: &mut Vec<u8>,
     ) -> Result<()> {
-        let ctrl = Ctrl {
-            conn_id,
-            ip: limiter_key(peer.ip()),
-            peer,
-            name: &name,
-            tx: &tx,
-        };
-        // 这条连接在等哪些被控端上线（最早的在前面）
+        let account_state = Arc::new(Mutex::new(initial_account.clone()));
+        if let Some(acct) = &initial_account {
+            self.register_controller_conn(conn_id, acct, account_state.clone(), tx.clone());
+        }
+
         let mut waiting: Vec<u32> = Vec::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
-                let ClientMsg::Connect {
-                    req_id,
-                    code,
-                    resume,
-                    init,
-                } = msg
-                else {
-                    warn!(%peer, "invalid message from controller");
-                    continue;
-                };
-                // 握手的第一条消息原样交给被控端：太大的话被控端读不了通知（我们的客户端不会发这么大的）
-                if init.len() > MAX_MSG {
-                    bail!("an oversized handshake message");
-                }
-                let result = self.connect(&ctrl, code, resume, init, &mut waiting);
-                if let Err(denied) = result {
-                    if denied == Denied::Unknown {
-                        self.record_failure(ctrl.ip);
-                        // 放慢猜码速度
-                        tokio::time::sleep(Duration::from_millis(400)).await;
+                match msg {
+                    ClientMsg::Connect {
+                        req_id,
+                        code,
+                        resume,
+                        init,
+                    } => {
+                        if init.len() > MAX_MSG {
+                            bail!("an oversized handshake message");
+                        }
+                        let cur_account = account_state.lock().unwrap().clone();
+                        let ctrl = Ctrl {
+                            conn_id,
+                            ip: limiter_key(peer.ip()),
+                            peer,
+                            name: &name,
+                            account: cur_account.clone(),
+                            tx: &tx,
+                        };
+                        let outcome = self.connect(&ctrl, code, resume, init.clone(), &mut waiting);
+                        let result = match outcome {
+                            Ok((grant, log_entry)) => {
+                                let store = self.store.clone();
+                                tokio::spawn(async move {
+                                    let _ = store.log_connection_start(log_entry).await;
+                                });
+                                Ok(grant)
+                            }
+                            Err(Denied::Unknown)
+                                if resume.is_none()
+                                    && cur_account.is_some()
+                                    && self
+                                        .store
+                                        .is_code_owned_by(
+                                            &cur_account.as_ref().unwrap().user_id,
+                                            code,
+                                        )
+                                        .await
+                                        .unwrap_or(false) =>
+                            {
+                                // 本人账号下目前离线的设备：不计猜错、不罚时 400ms，立即登记等待上线通知
+                                match self.connect_or_wait_owned(
+                                    &ctrl,
+                                    code,
+                                    init,
+                                    &mut waiting,
+                                ) {
+                                    Ok((grant, log_entry)) => {
+                                        let store = self.store.clone();
+                                        tokio::spawn(async move {
+                                            let _ = store.log_connection_start(log_entry).await;
+                                        });
+                                        Ok(grant)
+                                    }
+                                    Err(denied) => {
+                                        info!(
+                                            %peer,
+                                            code,
+                                            "connect request refused: {}",
+                                            denied.describe()
+                                        );
+                                        Err(denied.error())
+                                    }
+                                }
+                            }
+                            Err(denied) => {
+                                if denied == Denied::Unknown {
+                                    self.record_failure(ctrl.ip);
+                                    tokio::time::sleep(Duration::from_millis(400)).await;
+                                }
+                                info!(%peer, code, "connect request refused: {}", denied.describe());
+                                Err(denied.error())
+                            }
+                        };
+                        let _ = tx.send(ServerMsg::connect_result(req_id, result));
                     }
-                    info!(%peer, code, "connect request refused: {}", denied.describe());
+                    ClientMsg::Authenticate { token } => {
+                        let (next_acct, info) =
+                            match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                Some(tok) => match self.store.verify_user_token(tok).await {
+                                    Ok(Some(v)) => {
+                                        let info = AccountInfo {
+                                            user_id: v.user_id.clone(),
+                                            username: v.username.clone(),
+                                        };
+                                        let acct = CtrlAccount {
+                                            user_id: v.user_id,
+                                            username: v.username,
+                                            session_id: v.session_id,
+                                        };
+                                        (Some(acct), Some(info))
+                                    }
+                                    _ => (None, None),
+                                },
+                                None => (None, None),
+                            };
+                        self.unregister_controller_conn(conn_id);
+                        *account_state.lock().unwrap() = next_acct.clone();
+                        if let Some(acct) = &next_acct {
+                            self.register_controller_conn(
+                                conn_id,
+                                acct,
+                                account_state.clone(),
+                                tx.clone(),
+                            );
+                        }
+                        let _ = tx.send(ServerMsg::AuthResult { account: info });
+                    }
+                    other => warn!(%peer, "invalid message from controller: {other:?}"),
                 }
-                let result = result.map_err(Denied::error);
-                let _ = tx.send(ServerMsg::connect_result(req_id, result));
             }
             anyhow::Ok(())
         }
         .await;
+
+        self.unregister_controller_conn(conn_id);
         let mut all = self.waiters.lock();
         for code in waiting {
             forget_waiter(&mut all, code, conn_id);
@@ -522,34 +768,53 @@ impl Broker {
         result
     }
 
-    /// `resume` 是控制端带来的重连凭证（见 [`Broker::resume_token`]）。
-    /// `init`：控制端的端到端握手的第一条消息，原样交给被控端
+    fn register_controller_conn(
+        &self,
+        conn_id: u64,
+        acct: &CtrlAccount,
+        state: Arc<Mutex<Option<CtrlAccount>>>,
+        tx: SignalTx,
+    ) {
+        let mut map = self.controllers.lock();
+        let list = map.entry(acct.user_id.clone()).or_default();
+        list.retain(|c| c.conn_id != conn_id);
+        list.push(ControllerConn {
+            conn_id,
+            session_id: acct.session_id.clone(),
+            state,
+            tx,
+        });
+    }
+
+    fn unregister_controller_conn(&self, conn_id: u64) {
+        let mut map = self.controllers.lock();
+        map.retain(|_, list| {
+            list.retain(|c| c.conn_id != conn_id);
+            !list.is_empty()
+        });
+    }
+
     fn connect(
         &self,
-        ctrl: &Ctrl,
+        ctrl: &Ctrl<'_>,
         code: u32,
         resume: Option<ResumeToken>,
         init: Vec<u8>,
         waiting: &mut Vec<u32>,
-    ) -> Result<SessionGrant, Denied> {
+    ) -> Result<(SessionGrant, NewConnectionLog), Denied> {
         let hosts = self.hosts.lock();
         let host = match resume {
             Some(token) => {
-                // 不是本服务器为这个控制码发的（伪造的、旧版本的、别的服务器的）：回答只取决于凭证本身，
-                // 和控制码在不在、有没有人用都无关，所以凭证不能用来猜码
                 if !self.vouches(code, &token) {
                     return Err(Denied::Revoked);
                 }
-                // 是本服务器为这个控制码发的：控制端本来就知道这个控制码，回答实情，不算猜错，也不必限速
                 match hosts.get(&code) {
                     Some(h) if h.ready => {
                         if !ct_eq(&self.resume_token(code, &h.secrets.cur), &token) {
-                            // 被控端换过密钥（断开过所有控制端）、控制码换了主人
                             return Err(Denied::Revoked);
                         }
                         h
                     }
-                    // 不在线，或者正在上线：等它
                     _ => {
                         self.wait(ctrl, code, waiting);
                         return Err(Denied::Offline);
@@ -557,35 +822,108 @@ impl Broker {
                 }
             }
             None => {
-                // 先检查限速再查控制码：被限速时不透露控制码是否存在
                 if self.failure_count(ctrl.ip) >= FAIL_LIMIT {
                     return Err(Denied::Limited);
                 }
-                // 还没准备好的被控端（正在注册、正在断开）和不存在的控制码答得一样
                 match hosts.get(&code) {
                     Some(h) if h.ready => h,
                     _ => return Err(Denied::Unknown),
                 }
             }
         };
-        // 控制码对了（带凭证的也一样）也限速：每批准一个，被控端就要开一个会话、可能还要问一次本机用户，
-        // 并且占着一个会话槽位直到配对超时。只数批准了的：被限速的来源本来就连上过这个控制码，这个回答不透露什么
+        self.admit_session(ctrl, code, host, resume.is_some(), init, waiting)
+    }
+
+    fn connect_or_wait_owned(
+        &self,
+        ctrl: &Ctrl<'_>,
+        code: u32,
+        init: Vec<u8>,
+        waiting: &mut Vec<u32>,
+    ) -> Result<(SessionGrant, NewConnectionLog), Denied> {
+        let hosts = self.hosts.lock();
+        match hosts.get(&code) {
+            Some(h) if h.ready => self.admit_session(ctrl, code, h, true, init, waiting),
+            _ => {
+                self.wait(ctrl, code, waiting);
+                Err(Denied::Offline)
+            }
+        }
+    }
+
+    fn admit_session(
+        &self,
+        ctrl: &Ctrl<'_>,
+        code: u32,
+        host: &HostEntry,
+        wait_on_send_err: bool,
+        init: Vec<u8>,
+        waiting: &mut Vec<u32>,
+    ) -> Result<(SessionGrant, NewConnectionLog), Denied> {
+        let host_uid = host.account.as_ref().map(|a| a.user_id.as_str());
+        let ctrl_uid = ctrl.account.as_ref().map(|a| a.user_id.as_str());
+        let same_account = matches!((ctrl_uid, host_uid), (Some(a), Some(b)) if a == b);
+        let both_guests = ctrl_uid.is_none() && host_uid.is_none();
+
+        if both_guests && self.settings.guest_relay_kbps() == 0 {
+            return Err(Denied::GuestDisabled);
+        }
+
         let source = (ctrl.ip, code);
         if self.connects.count(source) >= self.cfg.connects_per_minute {
             return Err(Denied::Flooding);
         }
-        // 预占一个会话槽位（超过上限时随之归还）
         let (slot, before) = SlotGuard::take(&host.sessions);
         if before >= self.cfg.max_sessions_per_host {
             return Err(Denied::Busy);
         }
+
+        let file_limit = if both_guests {
+            self.settings.guest_file_limit()
+        } else {
+            self.settings.file_limit()
+        };
+        let throttle = both_guests.then(|| {
+            Arc::new(SessionThrottle::new(
+                self.settings.guest_relay_kbps_atomic(),
+            ))
+        });
+
         let label = format!("{}@{} -> {code}", ctrl.name, ctrl.peer);
-        let session_id = self.add_session(Session::new(
-            (host.conn_id, host.conn.clone()),
-            (ctrl.conn_id, ctrl.tx.conn.clone()),
-            slot,
-            label.clone(),
-        ));
+        let started_at_unix = now_secs();
+        let ctrl_ip_str = ctrl.peer.ip().to_canonical().to_string();
+        let host_device_id = host.account.as_ref().map(|a| a.device_id.clone());
+        let host_user_id = host.account.as_ref().map(|a| a.user_id.clone());
+        let ctrl_user_id = ctrl.account.as_ref().map(|a| a.user_id.clone());
+        let ctrl_username = ctrl.account.as_ref().map(|a| a.username.clone());
+
+        let session_id = self.add_session(Session {
+            host: (host.conn_id, host.conn.clone()),
+            ctrl: (ctrl.conn_id, ctrl.tx.conn.clone()),
+            host_code: code,
+            host_device_id: host_device_id.clone(),
+            host_user_id: host_user_id.clone(),
+            host_name: host.name.clone(),
+            ctrl_user_id: ctrl_user_id.clone(),
+            ctrl_username,
+            ctrl_name: ctrl.name.to_string(),
+            ctrl_ip: ctrl_ip_str.clone(),
+            same_account,
+            guest_throttled: both_guests,
+            file_limit,
+            throttle,
+            created: Instant::now(),
+            started_at_unix,
+            opened: [0; 2],
+            frames: [0; 2],
+            files: [0; 2],
+            file_bytes: Arc::default(),
+            relay_bytes: Arc::default(),
+            last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            ended: tokio::sync::watch::Sender::new(false),
+            _slot: slot,
+            label: label.clone(),
+        });
         let incoming = ServerMsg::Incoming {
             session_id,
             peer: Peer {
@@ -594,31 +932,54 @@ impl Broker {
             },
             observed: observed(&host.conn),
             init,
+            file_limit,
+            same_account,
         };
         if host.tx.send(incoming).is_err() {
-            // 被控端正在断开（槽位随着会话的登记一起归还）
             self.end_session(session_id);
-            return Err(match resume {
-                Some(_) => {
-                    self.wait(ctrl, code, waiting);
-                    Denied::Offline
-                }
-                None => Denied::Unknown,
+            return Err(if wait_on_send_err {
+                self.wait(ctrl, code, waiting);
+                Denied::Offline
+            } else {
+                Denied::Unknown
             });
         }
         self.connects.hit(source);
-        info!(session_id, "{label}: session created");
-        Ok(SessionGrant {
+        info!(
             session_id,
+            same_account,
+            guest_throttled = both_guests,
+            "{label}: session created"
+        );
+
+        let log_entry = NewConnectionLog {
+            session_id: format!("{session_id:016x}"),
+            host_code: code,
+            host_device_id,
+            host_user_id,
             host_name: host.name.clone(),
-            host_os: host.os.clone(),
-            resume: self.resume_token(code, &host.secrets.cur),
-            observed: observed(&ctrl.tx.conn),
-        })
+            controller_user_id: ctrl_user_id,
+            controller_name: ctrl.name.to_string(),
+            controller_ip: ctrl_ip_str,
+            same_account,
+            guest_throttled: both_guests,
+            started_at: started_at_unix,
+        };
+
+        Ok((
+            SessionGrant {
+                session_id,
+                host_name: host.name.clone(),
+                host_os: host.os.clone(),
+                resume: self.resume_token(code, &host.secrets.cur),
+                observed: observed(&ctrl.tx.conn),
+                file_limit,
+                guest_throttled: both_guests,
+            },
+            log_entry,
+        ))
     }
 
-    /// 记下 `ctrl` 在等 `code` 上线（调用方持有 hosts 锁，所以不会错过同时发生的上线）。
-    /// `waiting` 是这条连接在等的控制码，最多 [`MAX_WAITING`] 个
     fn wait(&self, ctrl: &Ctrl, code: u32, waiting: &mut Vec<u32>) {
         let mut all = self.waiters.lock();
         let list = all.entry(code).or_default();
@@ -632,6 +993,110 @@ impl Broker {
         if waiting.len() > MAX_WAITING {
             let oldest = waiting.remove(0);
             forget_waiter(&mut all, oldest, ctrl.conn_id);
+        }
+    }
+
+    // ───────────────────────────── 管理端与个人门户状态接口 ─────────────────────────────
+
+    pub fn online_device_lives(&self) -> HashMap<String, OnlineDeviceLive> {
+        let hosts = self.hosts.lock();
+        let mut map = HashMap::new();
+        for (&code, h) in hosts.iter() {
+            if h.ready
+                && !h.released
+                && let Some(acct) = &h.account
+            {
+                map.insert(
+                    acct.device_id.clone(),
+                    OnlineDeviceLive {
+                        code,
+                        name: h.name.clone(),
+                        os: h.os.clone(),
+                        active_sessions: h.sessions.load(Ordering::Relaxed),
+                    },
+                );
+            }
+        }
+        map
+    }
+
+    pub fn online_hosts_snapshot(&self) -> Vec<OnlineHostSnapshot> {
+        let hosts = self.hosts.lock();
+        let mut out: Vec<_> = hosts
+            .iter()
+            .filter(|(_, h)| h.ready && !h.released)
+            .map(|(&code, h)| OnlineHostSnapshot {
+                code,
+                name: h.name.clone(),
+                os: h.os.clone(),
+                device_id: h.account.as_ref().map(|a| a.device_id.clone()),
+                user_id: h.account.as_ref().map(|a| a.user_id.clone()),
+                username: h.account.as_ref().map(|a| a.username.clone()),
+                active_sessions: h.sessions.load(Ordering::Relaxed),
+            })
+            .collect();
+        out.sort_by_key(|h| h.code);
+        out
+    }
+
+    /// 解绑一台在线或离线的绑定设备：清除其内存账号身份，通知被控端清除绑定，并通知主人离线。
+    pub fn unbind_device(&self, device_id: &str) {
+        let mut offline_note = None;
+        {
+            let mut hosts = self.hosts.lock();
+            for (&code, h) in hosts.iter_mut() {
+                if let Some(acct) = &h.account
+                    && acct.device_id == device_id
+                {
+                    let uid = acct.user_id.clone();
+                    h.account = None;
+                    let _ = h.tx.send(ServerMsg::DeviceUnbound {
+                        device_id: device_id.to_string(),
+                    });
+                    offline_note = Some((uid, code, h.name.clone(), h.os.clone()));
+                    break;
+                }
+            }
+        }
+        if let Some((uid, code, name, os)) = offline_note {
+            let controllers = self.controllers.lock();
+            notify_device_status(
+                &controllers,
+                &uid,
+                device_id.to_string(),
+                code,
+                false,
+                name,
+                os,
+            );
+        }
+    }
+
+    pub fn disconnect_user(&self, user_id: &str) {
+        let mut controllers = self.controllers.lock();
+        if let Some(list) = controllers.remove(user_id) {
+            for c in list {
+                *c.state.lock().unwrap() = None;
+                let _ = c.tx.send(ServerMsg::AuthResult { account: None });
+            }
+        }
+    }
+
+    pub fn disconnect_user_session(&self, user_id: &str, session_id: &str) {
+        let mut controllers = self.controllers.lock();
+        if let Some(list) = controllers.get_mut(user_id) {
+            list.retain(|c| {
+                if c.session_id == session_id {
+                    *c.state.lock().unwrap() = None;
+                    let _ = c.tx.send(ServerMsg::AuthResult { account: None });
+                    false
+                } else {
+                    true
+                }
+            });
+            if list.is_empty() {
+                controllers.remove(user_id);
+            }
         }
     }
 }

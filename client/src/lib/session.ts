@@ -107,7 +107,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  * 端到端握手的问题要用户决定：对方的身份变了（信任新的身份？）、要配对码、版本不兼容
  */
 const GIVE_UP = new Set<Problem["kind"]>([
-  "codeNotFound", "rateLimited", "invalidCode", "kicked",
+  "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */

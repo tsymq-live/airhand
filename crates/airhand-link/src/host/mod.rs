@@ -86,6 +86,12 @@ impl HostCmd {
 pub trait HostEvents: Send + Sync + 'static {
     /// 与服务器的连接状态（注册成功之后才算 `Connected`）
     fn server(&self, state: ServerState);
+    /// 本机的端到端加密身份公钥（32 字节 X25519）；绑定账号时随 [`ClientMsg::Register`] 发给服务器
+    fn host_key(&self) -> Option<[u8; 32]> {
+        None
+    }
+    /// 服务器解绑了本机账号绑定凭证（网页端操作）
+    fn unbound(&self, _device_id: &str) {}
     /// 注册成功（每次连上服务器都会），或者服务器换了密钥（本机用户断开所有控制端之后）。
     /// `changed`：和带去的不一样（第一次注册、原来的控制码取不回来了、换了密钥），要保存下来，下次启动时带上
     fn registered(&self, code: Reclaim, changed: bool) -> impl Future<Output = ()> + Send;
@@ -115,8 +121,10 @@ pub struct Incoming {
     pub kick: watch::Receiver<ByeReason>,
     /// 直连（见 [`crate::direct`]）：这条服务器连接上的 [`DirectHub`] 和服务器看到的本机地址；`None`：不建直连
     pub direct: Option<HostLink>,
-    /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
+    /// 一次粘贴经中转最多传多少（剪贴板里的文件，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    /// 服务器确认发起会话的控制端与本被控端登录于同一账号
+    pub same_account: bool,
 }
 
 /// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
@@ -181,6 +189,7 @@ where
         reclaim: id.reclaim,
         keep,
         rekey: id.rekey && id.reclaim.is_some(),
+        host_key: events.host_key(),
     };
     let mut sig = net::connect_signal(link, Role::Host, Some(&register)).await?;
     let reclaim = &mut id.reclaim;
@@ -246,8 +255,15 @@ where
     loop {
         tokio::select! {
             msg = rx.recv() => match msg {
-                Some(ServerMsg::Incoming { session_id, peer, observed, init }) => {
-                    info!(session_id, name = %peer.name, ip = %peer.ip, "controller wants to connect");
+                Some(ServerMsg::Incoming {
+                    session_id,
+                    peer,
+                    observed,
+                    init,
+                    file_limit,
+                    same_account,
+                }) => {
+                    info!(session_id, name = %peer.name, ip = %peer.ip, same_account, "controller wants to connect");
                     let run = session(Incoming {
                         conn: sig.conn.clone(),
                         router: router.clone(),
@@ -260,7 +276,8 @@ where
                             hub: hub.clone(),
                             observed,
                         }),
-                        file_limit: sig.file_limit,
+                        file_limit,
+                        same_account,
                     });
                     sessions.spawn(async move {
                         run.await;
@@ -278,6 +295,11 @@ where
                     }
                     info!(code, "the server changed this host's secret, old reconnect tokens are void");
                 }
+                Some(ServerMsg::DeviceUnbound { device_id }) => {
+                    info!(%device_id, "server unbound this host from its account");
+                    events.unbound(&device_id);
+                }
+                Some(ServerMsg::AuthResult { .. }) => {}
                 Some(other) => warn!("ignoring server message: {other:?}"),
                 None => match sig.conn.close_reason() {
                     Some(reason) => bail!(reason),

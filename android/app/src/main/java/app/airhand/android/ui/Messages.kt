@@ -53,6 +53,7 @@ object Messages {
         "hostBusy" -> R.string.problem_host_busy
         "serverTimeout" -> R.string.problem_server_timeout
         "hostOffline" -> R.string.problem_host_offline
+        "guestRelayDisabled" -> R.string.problem_guest_relay_disabled
         "hostKeyChanged" -> R.string.problem_host_key_changed
         "pairingRequired" -> R.string.problem_pairing_required
         "pairingFailed" -> R.string.problem_pairing_failed

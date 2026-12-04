@@ -1,4 +1,4 @@
-//! Airhand v10 协议定义，只做编解码，不依赖异步运行时。
+//! Airhand v11 协议定义，只做编解码，不依赖异步运行时。
 //!
 //! # 两层协议
 //!
@@ -45,9 +45,9 @@ pub use stream::{MAX_FILE_STREAMS, MAX_FRAME_STREAMS, MAX_STREAMS, SessionHeader
 use cbor::open_enum;
 
 /// 信令及中转格式版本（客户端 ⇄ 服务器）。
-pub const SIGNAL_VERSION: u16 = 10;
+pub const SIGNAL_VERSION: u16 = 11;
 /// 端到端会话格式版本（被控端 ⇄ 控制端）。
-pub const SESSION_VERSION: u16 = 1;
+pub const SESSION_VERSION: u16 = 2;
 
 /// 信令 QUIC ALPN，具体版本由 Hello 校验。
 pub const ALPN: &[u8] = b"airhand/1";
