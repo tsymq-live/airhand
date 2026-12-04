@@ -17,8 +17,22 @@ use airhand_link::files::RemoteOffer;
 use airhand_proto::session::MAX_CLIPBOARD_TEXT;
 use tracing::{debug, info, warn};
 
-/// 轮询间隔（被控端与控制端相同）
+/// 轮询间隔（被控端与控制端相同；作为平台通知之外的兜底检查）
 pub const POLL: Duration = airhand_link::controller::CLIPBOARD_POLL;
+
+/// 其它程序占用剪贴板时的读取退避（总等待约 370 ms）
+const READ_BACKOFF: [u64; 5] = [20, 40, 60, 100, 150];
+/// 写入被占用时的退避（共 8 次尝试，最长等 820 ms）
+const WRITE_BACKOFF: [u64; 7] = [20, 40, 60, 100, 150, 200, 250];
+
+fn changes_tx() -> &'static tokio::sync::watch::Sender<u64> {
+    static TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    TX.get_or_init(|| tokio::sync::watch::Sender::new(0))
+}
+
+fn wake_clipboard() {
+    changes_tx().send_modify(|n| *n = n.wrapping_add(1));
+}
 
 pub fn sequence() -> u32 {
     #[cfg(windows)]
@@ -111,6 +125,14 @@ pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error>
 
 /// 本进程读剪贴板里复制的文件
 fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+        use windows::Win32::System::Ole::CF_HDROP;
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_err() {
+            return Ok(None);
+        }
+    }
     match with_clipboard(|c| c.get().file_list()) {
         // 自己放进去的对方的文件（Linux：本程序挂的文件系统里的）不算本机复制的
         Ok(files)
@@ -127,10 +149,13 @@ fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
 
 /// 剪贴板里是什么：复制的文件优先，不然是文本。自己放进去的对方的文件不算（见模块说明）
 fn read_clip() -> Result<Option<Clip>, arboard::Error> {
-    if crate::clipfiles::is_ours() {
-        return Ok(None);
-    }
-    for attempt in 0..3 {
+    for attempt in 0..=READ_BACKOFF.len() {
+        if crate::clipfiles::is_ours() {
+            return Ok(None);
+        }
+        if writer().busy() {
+            return Err(arboard::Error::ClipboardOccupied);
+        }
         let read = get_files().and_then(|files| match files {
             Some(files) => Ok(Some(Clip::Files(files))),
             None => match get_text() {
@@ -141,22 +166,56 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
         });
         match read {
             Ok(c) => return Ok(c),
-            Err(e) if attempt == 2 => return Err(e),
+            Err(e) if attempt == READ_BACKOFF.len() => return Err(e),
             // 其它程序正占用剪贴板，稍后重试；失败不能被缓存成这个序号没有内容。
-            Err(_) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => std::thread::sleep(Duration::from_millis(READ_BACKOFF[attempt])),
         }
     }
     unreachable!()
 }
 
-fn write_text(t: &str) -> bool {
+/// 读取一个在读前后序号一致的剪贴板快照：Windows 上部分应用复制时会连续触发多次序号跳变，
+/// 重读一次即可拿到稳定后的新序号和内容，避免丢掉刚读完的快照再等下一轮。
+fn read_snapshot(
+    mut seq_fn: impl FnMut() -> u32,
+    mut read: impl FnMut() -> Result<Option<Clip>, arboard::Error>,
+) -> (u32, Result<Option<Clip>, arboard::Error>) {
     for _ in 0..3 {
-        if set_text(t).is_ok() {
+        let before = seq_fn();
+        let res = read();
+        let after = seq_fn();
+        if before == after || res.is_err() {
+            return (after, res);
+        }
+    }
+    let before = seq_fn();
+    let res = read();
+    let after = seq_fn();
+    if before == after {
+        (after, res)
+    } else {
+        (before, res)
+    }
+}
+
+fn retry_write(cancel: &dyn Fn() -> bool, mut attempt: impl FnMut() -> bool) -> bool {
+    for &wait in &WRITE_BACKOFF {
+        if cancel() {
+            return false;
+        }
+        if attempt() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(40));
+        if cancel() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(wait));
     }
-    false
+    !cancel() && attempt()
+}
+
+fn write_text_until(t: &str, cancel: &dyn Fn() -> bool) -> bool {
+    retry_write(cancel, || set_text(t).is_ok())
 }
 
 /// 整个进程只有一个写入任务。正在写一项时，其余更新只保留最新的一项；
@@ -173,6 +232,7 @@ struct Writes {
 struct Update {
     text: String,
     synced: Weak<AtomicU64>,
+    echo: Weak<AtomicU64>,
 }
 
 impl ClipboardWriter {
@@ -180,17 +240,22 @@ impl ClipboardWriter {
         self.0.lock().unwrap().running
     }
 
+    fn has_pending(&self) -> bool {
+        self.0.lock().unwrap().pending.is_some()
+    }
+
     /// true 表示调用方需要启动唯一的写任务。
-    fn push(&self, text: String, synced: &Arc<AtomicU64>) -> bool {
+    fn push(&self, text: String, synced: &Arc<AtomicU64>, echo: &Arc<AtomicU64>) -> bool {
         let mut state = self.0.lock().unwrap();
         state.pending = Some(Update {
             text,
             synced: Arc::downgrade(synced),
+            echo: Arc::downgrade(echo),
         });
         !std::mem::replace(&mut state.running, true)
     }
 
-    fn drain(&self, mut write: impl FnMut(&str) -> bool) {
+    fn drain(&self, mut write: impl FnMut(&str, &dyn Fn() -> bool) -> bool) {
         loop {
             let update = {
                 let mut state = self.0.lock().unwrap();
@@ -198,18 +263,26 @@ impl ClipboardWriter {
                     Some(update) => update,
                     None => {
                         state.running = false;
+                        drop(state);
+                        wake_clipboard();
                         return;
                     }
                 }
             };
             // 会话已经结束的、尚未开始的写入不再执行。
-            let Some(synced) = update.synced.upgrade() else {
+            if update.synced.strong_count() == 0 {
                 continue;
-            };
-            if write(&update.text) {
-                synced.store(hash(&update.text), Ordering::Release);
-            } else {
-                tracing::debug!("writing the clipboard failed");
+            }
+            let cancel = || self.has_pending() || update.synced.strong_count() == 0;
+            if write(&update.text, &cancel) {
+                if let (Some(synced), Some(echo)) = (update.synced.upgrade(), update.echo.upgrade())
+                {
+                    let h = hash(&update.text);
+                    synced.store(h, Ordering::Release);
+                    echo.store(h, Ordering::Release);
+                }
+            } else if !cancel() {
+                warn!("writing the clipboard failed after retries");
             }
         }
     }
@@ -254,7 +327,7 @@ struct Reads {
 struct Pending {
     seq: u32,
     started: Instant,
-    rx: tokio::sync::oneshot::Receiver<ReadResult>,
+    rx: tokio::sync::oneshot::Receiver<(u32, ReadResult)>,
     /// 已经记过"读得慢"的日志
     slow: bool,
 }
@@ -276,11 +349,21 @@ impl Drop for Running {
 }
 
 impl ClipboardReader {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn poll(
         &self,
         seq: u32,
         now: Instant,
         read: impl FnOnce() -> Result<Option<Clip>, arboard::Error> + Send + 'static,
+    ) -> Option<Option<Arc<Clip>>> {
+        self.poll_snapshot(seq, now, move || (seq, read()))
+    }
+
+    fn poll_snapshot(
+        &self,
+        seq: u32,
+        now: Instant,
+        read: impl FnOnce() -> (u32, Result<Option<Clip>, arboard::Error>) + Send + 'static,
     ) -> Option<Option<Arc<Clip>>> {
         use tokio::sync::oneshot::error::TryRecvError;
 
@@ -288,16 +371,16 @@ impl ClipboardReader {
         let state = &mut *guard;
         if let Some(p) = &mut state.pending {
             match p.rx.try_recv() {
-                Ok(Ok(clip)) => {
+                Ok((read_seq, Ok(clip))) => {
                     if state.failures >= FAILURES_TO_WARN {
                         info!("reading the clipboard works again");
                     }
                     state.failures = 0;
-                    state.latest = Some((p.seq, clip));
+                    state.latest = Some((read_seq, clip));
                     state.pending = None;
                 }
                 // 下一次 poll 重读
-                Ok(Err(e)) => {
+                Ok((_, Err(e))) => {
                     state.failures += 1;
                     if state.failures == FAILURES_TO_WARN {
                         warn!("reading the clipboard keeps failing: {e}");
@@ -358,7 +441,9 @@ impl ClipboardReader {
             let running = Running::start(&state.running);
             tokio::task::spawn_blocking(move || {
                 let started = Instant::now();
-                let clip = read().map(|clip| {
+                let (read_seq, res) = read();
+                let ok = res.is_ok();
+                let clip = res.map(|clip| {
                     clip.filter(|c| match c {
                         Clip::Text(t) => !t.is_empty() && t.len() <= MAX_CLIPBOARD_TEXT,
                         Clip::Files(f) => !f.is_empty(),
@@ -370,7 +455,10 @@ impl ClipboardReader {
                 if took >= READ_TIMEOUT {
                     info!(?took, "a slow clipboard read returned");
                 }
-                let _ = tx.send(clip);
+                let _ = tx.send((read_seq, clip));
+                if ok {
+                    wake_clipboard();
+                }
             });
         }
         None
@@ -386,18 +474,41 @@ fn reader() -> &'static ClipboardReader {
 pub struct ClipSync {
     last_seq: u32,
     synced: Arc<AtomicU64>,
+    /// 最近一次由本端写入远端内容时记录的哈希：只用于抑制这一次写入产生的回声，
+    /// 不会阻止用户之后在本地再次显式复制相同的内容。
+    echo: Arc<AtomicU64>,
     /// 最近放进本机剪贴板的对方的文件：会话结束时还在剪贴板里的话拿掉
     applied: Mutex<Option<RemoteOffer>>,
 }
 
 impl ClipSync {
     pub fn new() -> Self {
+        #[cfg(windows)]
+        win_watch::start();
         // 从"当前状态"开始，只同步之后的变化
         Self {
             last_seq: sequence(),
             synced: Arc::new(AtomicU64::new(0)),
+            echo: Arc::new(AtomicU64::new(0)),
             applied: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    fn with_seq(seq: u32) -> Self {
+        Self {
+            last_seq: seq,
+            synced: Arc::new(AtomicU64::new(0)),
+            echo: Arc::new(AtomicU64::new(0)),
+            applied: Mutex::new(None),
+        }
+    }
+
+    /// 剪贴板可能发生变化或后台读取完成时的通知接收端。
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        #[cfg(windows)]
+        win_watch::start();
+        changes_tx().subscribe()
     }
 
     /// 本机剪贴板有新内容（文本、复制的文件，且不是对端刚写入的）时返回它。
@@ -410,14 +521,35 @@ impl ClipSync {
         if seq == self.last_seq {
             return None;
         }
-        let clip = reader().poll(seq, Instant::now(), read_clip)?;
-        if writer().busy() || sequence() != seq {
+        let clip =
+            reader().poll_snapshot(seq, Instant::now(), || read_snapshot(sequence, read_clip))?;
+        self.poll_with(seq, writer().busy(), sequence, Some(clip))
+    }
+
+    fn poll_with(
+        &mut self,
+        seq: u32,
+        busy: bool,
+        current_seq: impl FnOnce() -> u32,
+        clip: Option<Option<Arc<Clip>>>,
+    ) -> Option<Clip> {
+        if busy || seq == self.last_seq {
+            return None;
+        }
+        let clip = clip?;
+        if current_seq() != seq {
             return None;
         }
         self.last_seq = seq;
-        let clip = clip?;
+        let Some(clip) = clip else {
+            // 非文本/空内容/本程序放置的虚拟文件：清除同步状态，避免之后再复制相同文本被误拦截。
+            self.synced.store(0, Ordering::Release);
+            self.echo.store(0, Ordering::Release);
+            return None;
+        };
         let h = hash_clip(&clip);
-        if self.synced.swap(h, Ordering::AcqRel) == h {
+        self.synced.store(h, Ordering::Release);
+        if self.echo.swap(0, Ordering::AcqRel) == h {
             return None;
         }
         Some((*clip).clone())
@@ -427,6 +559,7 @@ impl ClipSync {
     pub fn apply_files(&self, offer: RemoteOffer) {
         // 之后本机再复制同样的东西也要同步过去
         self.synced.store(0, Ordering::Release);
+        self.echo.store(0, Ordering::Release);
         *self.applied.lock().unwrap() = Some(offer.clone());
         crate::clipfiles::apply(offer);
     }
@@ -444,9 +577,9 @@ impl ClipSync {
         if !writer.busy() && self.synced.load(Ordering::Acquire) == hash(&text) {
             return;
         }
-        if writer.push(text, &self.synced) {
+        if writer.push(text, &self.synced, &self.echo) {
             let writer = writer.clone();
-            tokio::task::spawn_blocking(move || writer.drain(write_text));
+            tokio::task::spawn_blocking(move || writer.drain(write_text_until));
         }
     }
 }
@@ -463,6 +596,10 @@ impl airhand_link::controller::ClipboardSync for ClipSync {
 
     fn apply_files(&self, offer: RemoteOffer) {
         ClipSync::apply_files(self, offer)
+    }
+
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(ClipSync::changes(self))
     }
 }
 
@@ -636,13 +773,14 @@ mod tests {
     fn clipboard_writes_are_serial_and_keep_only_the_latest_pending_value() {
         let writer = Arc::new(ClipboardWriter::default());
         let synced = Arc::new(AtomicU64::new(0));
-        assert!(writer.push("A".into(), &synced));
+        let echo = Arc::new(AtomicU64::new(0));
+        assert!(writer.push("A".into(), &synced, &echo));
         let (started, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let w = writer.clone();
         let task = std::thread::spawn(move || {
             let mut written = Vec::new();
-            w.drain(|text| {
+            w.drain(|text, _cancel| {
                 if text == "A" {
                     started.send(()).unwrap();
                     wait.recv().unwrap();
@@ -654,18 +792,209 @@ mod tests {
         });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(writer.busy());
-        assert!(!writer.push("B".into(), &synced));
-        assert!(!writer.push("C".into(), &synced));
+        assert!(!writer.push("B".into(), &synced, &echo));
+        assert!(!writer.push("C".into(), &synced, &echo));
         release.send(()).unwrap();
         assert_eq!(task.join().unwrap(), ["A", "C"]);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
+        assert_eq!(echo.load(Ordering::Acquire), hash("C"));
         assert!(!writer.busy());
-        assert!(writer.push("failed".into(), &synced));
-        writer.drain(|_| false);
+        assert!(writer.push("failed".into(), &synced, &echo));
+        writer.drain(|_, _| false);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
-        assert!(writer.push("cancelled".into(), &synced));
+        assert_eq!(echo.load(Ordering::Acquire), hash("C"));
+        assert!(writer.push("cancelled".into(), &synced, &echo));
         drop(synced);
-        writer.drain(|_| panic!("a closed session must not write queued text"));
+        writer.drain(|_, _| panic!("a closed session must not write queued text"));
+    }
+
+    #[tokio::test]
+    async fn read_snapshot_and_reader_handle_mid_read_sequence_jump_and_wake() {
+        let mut seqs = [10u32, 11, 11, 11].into_iter();
+        let mut reads = ["stale", "fresh"].into_iter();
+        let (snap_seq, snap_res) = read_snapshot(
+            || seqs.next().unwrap_or(11),
+            || Ok(Some(Clip::Text(reads.next().unwrap().into()))),
+        );
+        assert_eq!(snap_seq, 11);
+        assert_eq!(snap_res.unwrap(), Some(Clip::Text("fresh".into())));
+
+        // 连续跳变超出重试次数时返回读取前序号，避免被缓存成最新序号下的半截状态
+        let mut jumping = [1u32, 2, 3, 4, 5, 6, 7, 8].into_iter();
+        let (torn_seq, _) = read_snapshot(
+            || jumping.next().unwrap(),
+            || Ok(Some(Clip::Text("torn".into()))),
+        );
+        assert_eq!(torn_seq, 7);
+
+        let reader = ClipboardReader::default();
+        let now = Instant::now();
+        let mut wake = changes_tx().subscribe();
+        assert!(
+            reader
+                .poll_snapshot(1, now, || (2, Ok(Some(Clip::Text("jumped".into())))))
+                .is_none()
+        );
+        let got = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                wake.changed().await.unwrap();
+                if let Some(got) = reader.poll_snapshot(2, now, || {
+                    panic!("must reuse snapshot cached under post-jump seq")
+                }) {
+                    break got;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got.as_deref(), Some(&Clip::Text("jumped".into())));
+    }
+
+    #[test]
+    fn retry_write_succeeds_after_transient_busy_and_stops_when_cancelled() {
+        let mut attempts = 0usize;
+        assert!(retry_write(&|| false, || {
+            attempts += 1;
+            attempts >= 3
+        }));
+        assert_eq!(attempts, 3);
+
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let mut attempts = 0usize;
+        assert!(!retry_write(&|| cancelled.load(Ordering::Relaxed), || {
+            attempts += 1;
+            cancelled.store(true, Ordering::Relaxed);
+            false
+        }));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn same_content_can_be_recopied_while_remote_echo_is_suppressed() {
+        let mut sync = ClipSync::with_seq(1);
+        let writer = ClipboardWriter::default();
+
+        // 1. 远端写入 "hello"：成功写入后更新 synced 与 echo
+        assert!(writer.push("hello".into(), &sync.synced, &sync.echo));
+        writer.drain(|_, _| true);
+        assert_eq!(sync.synced.load(Ordering::Acquire), hash("hello"));
+        assert_eq!(sync.echo.load(Ordering::Acquire), hash("hello"));
+
+        // 2. 本机随即读到这次写入的内容：回声被抑制一次，echo 被消费清零
+        let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
+        assert_eq!(sync.poll_with(2, false, || 2, clip), None);
+        assert_eq!(sync.echo.load(Ordering::Acquire), 0);
+
+        // 3. 用户在本机再次显式复制相同文本 "hello"：可以再次发出
+        let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
+        assert_eq!(
+            sync.poll_with(3, false, || 3, clip),
+            Some(Clip::Text("hello".into()))
+        );
+
+        // 4. 剪贴板变成截图/非文本（None）：清空 synced 与 echo
+        assert_eq!(sync.poll_with(4, false, || 4, Some(None)), None);
+        assert_eq!(sync.synced.load(Ordering::Acquire), 0);
+        assert_eq!(sync.echo.load(Ordering::Acquire), 0);
+
+        // 5. 写入失败不更新 synced 与 echo
+        assert!(writer.push("fail".into(), &sync.synced, &sync.echo));
+        writer.drain(|_, _| false);
+        assert_eq!(sync.synced.load(Ordering::Acquire), 0);
+        assert_eq!(sync.echo.load(Ordering::Acquire), 0);
+    }
+}
+
+/// Windows：用隐藏消息窗口监听 `WM_CLIPBOARDUPDATE`，剪贴板变化时立即唤醒会话轮询。
+#[cfg(windows)]
+mod win_watch {
+    use std::sync::Once;
+
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::DataExchange::{
+        AddClipboardFormatListener, RemoveClipboardFormatListener,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        HWND_MESSAGE, MSG, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CLIPBOARDUPDATE, WNDCLASSW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    static START: Once = Once::new();
+
+    pub fn start() {
+        START.call_once(|| {
+            if let Err(e) = std::thread::Builder::new()
+                .name("airhand-clipboard".into())
+                .spawn(run)
+            {
+                tracing::warn!("can't start the Windows clipboard watcher: {e}");
+            }
+        });
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_CLIPBOARDUPDATE {
+            super::wake_clipboard();
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    fn run() {
+        unsafe {
+            let hinstance = GetModuleHandleW(None)
+                .ok()
+                .map(|m| HINSTANCE(m.0))
+                .unwrap_or_default();
+            let class = w!("AirhandClipboardListener");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinstance,
+                lpszClassName: class,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let hwnd = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinstance),
+                None,
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::warn!("can't create the Windows clipboard listener window: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = AddClipboardFormatListener(hwnd) {
+                tracing::warn!("can't listen for Windows clipboard updates: {e}");
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = RemoveClipboardFormatListener(hwnd);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
@@ -699,6 +1028,7 @@ mod x11_watch {
                         }
                         // 连接断开：可能错过了变化，让下一次轮询重新读取
                         SEQ.fetch_add(1, Ordering::AcqRel);
+                        super::wake_clipboard();
                         std::thread::sleep(Duration::from_secs(5));
                     }
                 });
@@ -718,6 +1048,7 @@ mod x11_watch {
         loop {
             if let Event::XfixesSelectionNotify(_) = x.conn.wait_for_event()? {
                 SEQ.fetch_add(1, Ordering::AcqRel);
+                super::wake_clipboard();
             }
         }
     }
