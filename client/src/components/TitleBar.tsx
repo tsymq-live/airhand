@@ -143,6 +143,7 @@ function TabStrip() {
           onMouseDown={keepFocus}
         >
           <IconGrid size={15} />
+          <span className="tab-grid-label">{t("tabs.gridShort")}</span>
           <span className="tab-count">{sessions.filter(isDesktop).length}</span>
         </div>
       )}

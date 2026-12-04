@@ -8,7 +8,7 @@ import { problemText, sessionStateText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
-import { IconExpand, IconInfo, IconPower, IconRefresh, IconShrink, IconTerminal, IconWarn } from "./Icons";
+import { IconExpand, IconInfo, IconRefresh, IconShrink, IconTerminal, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
 
 /** 把终端挂到当前位置（同一时刻只会挂在一个地方） */
@@ -75,8 +75,9 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           </div>
         </div>
         <div className="tb-right">
-          <span className="tb-btn icon help" title={t(OS === "mac" ? "terminal.helpMac" : "terminal.help")}>
-            <IconInfo size={17} />
+          <span className="tb-btn help" title={t(OS === "mac" ? "terminal.helpMac" : "terminal.help")}>
+            <IconInfo size={16} />
+            <span>{t("terminal.helpShort")}</span>
           </span>
           <button
             className="tb-btn icon font-btn"
@@ -101,15 +102,12 @@ export function TerminalView({ s }: { s: TerminalSession }) {
             A<sup>+</sup>
           </button>
           <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
+            className={`tb-btn ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
             onClick={() => void fullscreen()}
           >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
-          <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconPower size={17} />
+            {immersive ? <IconShrink size={16} /> : <IconExpand size={16} />}
+            <span>{t("session.fullscreen")}</span>
           </button>
         </div>
       </header>

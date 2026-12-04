@@ -62,15 +62,16 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
         <button
-          className={`tb-btn icon ${fullscreen ? "on" : ""}`}
+          className={`tb-btn ${fullscreen ? "on" : ""}`}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
           onClick={() => void p.setFullscreen(!fullscreen)}
         >
-          {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
+          {fullscreen ? <IconShrink size={16} /> : <IconExpand size={16} />}
+          <span>{t("session.fullscreen")}</span>
         </button>
         <button
-          className="tb-btn icon"
+          className="tb-btn"
           title={t("session.popIn")}
           onClick={() => {
             s.dockDisplay(display);
@@ -78,7 +79,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
             s.focus();
           }}
         >
-          <IconPopIn size={17} />
+          <IconPopIn size={16} />
+          <span>{t("session.popInShort")}</span>
         </button>
       </header>
       {!live && (
