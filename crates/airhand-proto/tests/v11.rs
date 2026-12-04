@@ -1,11 +1,13 @@
-//! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
+//! 当前 v11 格式的固定字节样例，覆盖握手、账号信令扩展、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
     Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
 use airhand_proto::session::*;
-use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::signal::{
+    AccountInfo, ClientHello, ClientMsg, ConnectError, Peer, ServerHello, ServerMsg, SessionGrant,
+};
 use airhand_proto::terminal::{TermEvent, TermRequest};
 use airhand_proto::{Role, SESSION_VERSION, SessionHeader, SessionLane, framing};
 
@@ -24,17 +26,41 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
 fn signal_and_handshake_layout() {
     golden(
         ClientHello::new(Role::Host, "PC".into(), "W".into()),
-        "840a006250436157",
+        "840b006250436157",
     );
-    golden(ServerHello::new(None), "810a");
-    golden(ServerHello::new(Some(0)), "820a00");
+    golden(
+        ClientHello::new(Role::Controller, "PC".into(), "W".into())
+            .with_auth_token(Some("tok".into())),
+        "850b01625043615763746f6b",
+    );
+    golden(ServerHello::new(None), "810b");
+    golden(ServerHello::new(Some(0)), "820b00");
+    golden(
+        ServerHello::new(None)
+            .with_api_url(Some("https://a".into()))
+            .with_account(Some(AccountInfo {
+                user_id: "u".into(),
+                username: "a".into(),
+            })),
+        "840bf66968747470733a2f2f618261756161",
+    );
     golden(
         ClientMsg::Register {
             reclaim: None,
             keep: true,
             rekey: false,
+            host_key: None,
         },
         "820183f6f5f4",
+    );
+    golden(
+        ClientMsg::Register {
+            reclaim: None,
+            keep: true,
+            rekey: false,
+            host_key: Some([1; 32]),
+        },
+        &format!("820184f6f5f45820{}", "01".repeat(32)),
     );
     golden(
         ClientMsg::Connect {
@@ -48,6 +74,70 @@ fn signal_and_handshake_layout() {
     golden(
         ClientMsg::Rekey { secret: [7; 16] },
         "8204815007070707070707070707070707070707",
+    );
+    golden(
+        ClientMsg::Authenticate {
+            token: Some("tok".into()),
+        },
+        "82058163746f6b",
+    );
+    golden(
+        ServerMsg::connect_result(1, Err(ConnectError::GuestRelayDisabled)),
+        "82028301f605",
+    );
+    golden(
+        ServerMsg::Incoming {
+            session_id: 1,
+            peer: Peer {
+                name: "PC".into(),
+                ip: "127.0.0.1".parse().unwrap(),
+            },
+            observed: "127.0.0.1:4433".parse().unwrap(),
+            init: vec![1, 2],
+            file_limit: Some(1024),
+            same_account: true,
+        },
+        "82038601826250438200447f000001820082447f000001191151420102190400f5",
+    );
+    golden(
+        ServerMsg::connect_result(
+            2,
+            Ok(SessionGrant {
+                session_id: 1,
+                host_name: "PC".into(),
+                host_os: "W".into(),
+                resume: [7; 16],
+                observed: "127.0.0.1:4433".parse().unwrap(),
+                file_limit: Some(1024),
+                guest_throttled: true,
+            }),
+        ),
+        "82028202870162504361575007070707070707070707070707070707820082447f000001191151190400f5",
+    );
+    golden(
+        ServerMsg::AuthResult {
+            account: Some(AccountInfo {
+                user_id: "u".into(),
+                username: "a".into(),
+            }),
+        },
+        "8206818261756161",
+    );
+    golden(
+        ServerMsg::DeviceStatus {
+            device_id: "d".into(),
+            code: 123456,
+            online: true,
+            name: "PC".into(),
+            os: "W".into(),
+        },
+        "82078561641a0001e240f56250436157",
+    );
+    golden(
+        ServerMsg::DeviceUnbound {
+            device_id: "d".into(),
+        },
+        "8208816164",
     );
     golden(
         HandshakeInit {
@@ -68,7 +158,7 @@ fn signal_and_handshake_layout() {
             privacy: false,
             terminal: false,
         },
-        "8601625043615785181e190fa0190438f500f580",
+        "8602625043615785181e190fa0190438f500f580",
     );
     // 终端会话：后面还有一项，没开的防窥模式照样写成 false
     golden(
@@ -82,7 +172,7 @@ fn signal_and_handshake_layout() {
             privacy: false,
             terminal: true,
         },
-        "8801625043615785181e190fa0190438f500f480f4f5",
+        "8802625043615785181e190fa0190438f500f480f4f5",
     );
     // 防窥模式：开着才写，数组多一项
     golden(
@@ -96,28 +186,28 @@ fn signal_and_handshake_layout() {
             privacy: true,
             terminal: false,
         },
-        "8701625043615785181e190fa0190438f500f580f5",
+        "8702625043615785181e190fa0190438f500f580f5",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
         },
-        "8101",
+        "8102",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
         },
-        "820101",
+        "820201",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
         },
-        "820102",
+        "820202",
     );
     golden(Confirm::default(), "a0");
 }

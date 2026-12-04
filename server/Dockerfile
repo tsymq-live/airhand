@@ -16,9 +16,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian12
 COPY --from=builder /airhand-server /usr/local/bin/airhand-server
 ENV AIRHAND_LISTEN=0.0.0.0:4433 \
+    AIRHAND_HTTP_LISTEN=0.0.0.0:8443 \
     AIRHAND_CERT=/data/cert.pem \
     AIRHAND_KEY=/data/key.pem \
     RUST_LOG=info
 VOLUME ["/data"]
-EXPOSE 4433/udp
+EXPOSE 4433/udp 8443/tcp
 ENTRYPOINT ["/usr/local/bin/airhand-server"]

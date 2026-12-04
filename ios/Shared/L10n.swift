@@ -206,6 +206,7 @@ enum L {
         "problem_invalid_code": "控制码应为 6 位数字", "problem_code_not_found": "控制码不存在或对方不在线",
         "problem_rate_limited": "尝试过于频繁，请稍后再试", "problem_host_busy": "对方当前连接的设备数已满",
         "problem_server_timeout": "服务器响应超时", "problem_host_offline": "对方已离线",
+        "problem_guest_relay_disabled": "服务器已禁止双方均未登录的游客连接，请先登录账号",
         "problem_host_key_changed": "对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
         "problem_pairing_required": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
         "problem_pairing_failed": "配对码不对，请核对对方显示的配对码",
@@ -420,6 +421,7 @@ enum L {
         "problem_invalid_code": "The control code is 6 digits", "problem_code_not_found": "Unknown control code, or the device is offline",
         "problem_rate_limited": "Too many attempts, try again later", "problem_host_busy": "The remote has too many connected devices",
         "problem_server_timeout": "The server didn't respond", "problem_host_offline": "The remote is offline",
+        "problem_guest_relay_disabled": "This server does not allow connections when neither device is signed in — please sign in first",
         "problem_host_key_changed": "The remote's identity changed since last time: Airhand may have been reinstalled there, or someone is impersonating it. Once you're sure it was reinstalled, pair again with its current pairing code",
         "problem_pairing_required": "First connection to this device: enter its pairing code (in the Airhand tray menu on a computer, on the Share page on a phone)",
         "problem_pairing_failed": "Wrong pairing code — check the code shown on the other device",
@@ -481,6 +483,7 @@ enum Messages {
         case "hostBusy": return L.t("problem_host_busy")
         case "serverTimeout": return L.t("problem_server_timeout")
         case "hostOffline": return L.t("problem_host_offline")
+        case "guestRelayDisabled": return L.t("problem_guest_relay_disabled")
         case "hostKeyChanged": return L.t("problem_host_key_changed")
         case "pairingRequired": return L.t("problem_pairing_required")
         case "pairingFailed": return L.t("problem_pairing_failed")

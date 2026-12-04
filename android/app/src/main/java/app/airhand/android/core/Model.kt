@@ -79,7 +79,7 @@ data class Problem(
 
     companion object {
         private val FINAL = setOf(
-            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "kicked", "codeChanged", "guestRelayDisabled", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(

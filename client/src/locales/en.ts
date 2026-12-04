@@ -434,6 +434,7 @@ const en: Record<MsgKey, Msg> = {
   "problem.hostBusy": "The remote computer has reached its session limit",
   "problem.serverTimeout": "The server didn't respond in time",
   "problem.hostOffline": "The remote computer is offline",
+  "problem.guestRelayDisabled": "This server does not allow connections when neither device is signed in — please sign in first",
   "problem.hostKeyChanged":
     "The remote device's identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
   "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone)",

@@ -366,7 +366,18 @@ mod tests {
                 reclaim: Some(reclaim),
                 keep: false,
                 rekey: true,
+                host_key: Some([9; 32]),
             },
+            ClientMsg::Register {
+                reclaim: None,
+                keep: true,
+                rekey: false,
+                host_key: None,
+            },
+            ClientMsg::Authenticate {
+                token: Some("ahs_secret".into()),
+            },
+            ClientMsg::Authenticate { token: None },
         ];
         for m in client {
             let wire = encode(&m);
@@ -377,6 +388,10 @@ mod tests {
             name: "PC".into(),
             ip: ip.parse().unwrap(),
         };
+        let account = AccountInfo {
+            user_id: "u1".into(),
+            username: "alice".into(),
+        };
         for m in [
             ServerMsg::connect_result(
                 5,
@@ -386,29 +401,50 @@ mod tests {
                     host_os: "Windows".into(),
                     resume: token,
                     observed: "203.0.113.9:50000".parse().unwrap(),
+                    file_limit: Some(10 << 20),
+                    guest_throttled: true,
                 }),
             ),
             ServerMsg::connect_result(6, Err(ConnectError::Offline)),
             ServerMsg::connect_result(7, Err(ConnectError::Revoked)),
             ServerMsg::connect_result(8, Err(ConnectError::Busy)),
+            ServerMsg::connect_result(9, Err(ConnectError::GuestRelayDisabled)),
             ServerMsg::connect_result(10, Err(ConnectError::Unknown(77))),
             ServerMsg::Incoming {
                 session_id: 9,
                 peer: peer("10.0.0.7"),
                 observed: "10.0.0.8:4433".parse().unwrap(),
                 init: vec![7; 40],
+                file_limit: Some(50 << 20),
+                same_account: true,
             },
             ServerMsg::Incoming {
                 session_id: 9,
                 peer: peer("2001:db8::1"),
                 observed: "[2001:db8::2]:4433".parse().unwrap(),
                 init: vec![],
+                file_limit: None,
+                same_account: false,
             },
             ServerMsg::HostOnline { code: 123_456 },
             ServerMsg::Rekeyed { secret: [3; 16] },
             ServerMsg::Registered {
                 code: 123_456,
                 secret: [4; 16],
+            },
+            ServerMsg::AuthResult {
+                account: Some(account),
+            },
+            ServerMsg::AuthResult { account: None },
+            ServerMsg::DeviceStatus {
+                device_id: "dev1".into(),
+                code: 123_456,
+                online: true,
+                name: "Workstation".into(),
+                os: "Windows 11".into(),
+            },
+            ServerMsg::DeviceUnbound {
+                device_id: "dev1".into(),
             },
         ] {
             let wire = encode(&m);
@@ -596,11 +632,10 @@ mod tests {
     #[test]
     fn hostile_bytes_never_panic() {
         use crate::{MAX_SIGNAL_MSG, Role, SessionHeader, SessionLane};
-        let hello = to_vec(&ClientHello::new(
-            Role::Host,
-            "PC".into(),
-            "Windows 11".into(),
-        ));
+        let hello = to_vec(
+            &ClientHello::new(Role::Host, "PC".into(), "Windows 11".into())
+                .with_auth_token(Some("ahd_tok".into())),
+        );
         let mut signal = Vec::new();
         for m in [
             ClientMsg::Register {
@@ -610,6 +645,7 @@ mod tests {
                 }),
                 keep: true,
                 rekey: false,
+                host_key: Some([7; 32]),
             },
             ClientMsg::Connect {
                 req_id: 4,
@@ -619,6 +655,9 @@ mod tests {
             },
             ClientMsg::Rekey { secret: [5; 16] },
             ClientMsg::Release,
+            ClientMsg::Authenticate {
+                token: Some("ahs_tok".into()),
+            },
         ] {
             signal.extend(encode(&m));
         }

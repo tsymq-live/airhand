@@ -363,6 +363,7 @@ impl HostStreams {
             ResponderParams {
                 code: inc.code,
                 gate,
+                same_account: inc.same_account,
             },
         )
         .await?;

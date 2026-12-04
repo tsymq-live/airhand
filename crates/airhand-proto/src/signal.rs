@@ -77,6 +77,16 @@ use crate::{Role, SIGNAL_VERSION};
 
 // ───────────────────────────── 版本握手 ─────────────────────────────
 
+/// 账号信息摘要（在 [`ServerHello`] 与 [`ServerMsg::AuthResult`] 里返回）。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInfo {
+    #[n(0)]
+    pub user_id: String,
+    #[n(1)]
+    pub username: String,
+}
+
 /// 客户端的第一条消息；`name` 为空表示不知道本机名称。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ClientHello {
@@ -88,6 +98,9 @@ pub struct ClientHello {
     pub name: String,
     #[n(3)]
     pub os: String,
+    /// 可选认证凭证：控制端为用户会话令牌（`ahs_...`），被控端为设备绑定令牌（`ahd_...`）。
+    #[n(4)]
+    pub auth_token: Option<String>,
 }
 
 impl ClientHello {
@@ -97,7 +110,13 @@ impl ClientHello {
             role,
             name,
             os,
+            auth_token: None,
         }
+    }
+
+    pub fn with_auth_token(mut self, token: Option<String>) -> Self {
+        self.auth_token = token;
+        self
     }
 }
 
@@ -109,6 +128,12 @@ pub struct ServerHello {
     /// 单次粘贴经中转的字节上限（见 [`crate::files`]）。`None` 不限，`Some(0)` 只允许直连。
     #[n(1)]
     pub file_limit: Option<u64>,
+    /// 服务器 HTTP(S) 控制平面的公开地址（例如 `https://relay.example.com:8443`）。
+    #[n(2)]
+    pub api_url: Option<String>,
+    /// 如果客户端在 Hello 里提供了有效凭证，返回对应的账号摘要。
+    #[n(3)]
+    pub account: Option<AccountInfo>,
 }
 
 impl ServerHello {
@@ -116,7 +141,19 @@ impl ServerHello {
         Self {
             version: SIGNAL_VERSION,
             file_limit,
+            api_url: None,
+            account: None,
         }
+    }
+
+    pub fn with_api_url(mut self, api_url: Option<String>) -> Self {
+        self.api_url = api_url;
+        self
+    }
+
+    pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
+        self.account = account;
+        self
     }
 }
 
@@ -131,6 +168,8 @@ pub enum ClientMsg {
     ///
     /// `rekey`：上次发的 [`ClientMsg::Rekey`] 没有等到回答：取回控制码时换一个密钥，`reclaim` 里的密钥
     /// 和用它算出的重连凭证随之作废（见模块说明的"重连凭证"）。
+    ///
+    /// `host_key`：被控端的长期 X25519 公钥（端到端加密身份）。设备绑定了账号时由服务器同步到账号设备列表。
     #[n(1)]
     Register {
         #[n(0)]
@@ -139,6 +178,8 @@ pub enum ClientMsg {
         keep: bool,
         #[n(2)]
         rekey: bool,
+        #[cbor(n(3), with = "minicbor::bytes")]
+        host_key: Option<[u8; 32]>,
     },
     /// 控制端请求连接某个控制码对应的被控端。
     ///
@@ -167,6 +208,12 @@ pub enum ClientMsg {
     Rekey {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
+    },
+    /// 连接建立后更新或清除认证凭证（`None` 表示登出 / 切换为游客模式）。
+    #[n(5)]
+    Authenticate {
+        #[n(0)]
+        token: Option<String>,
     },
 }
 
@@ -204,7 +251,8 @@ pub enum ServerMsg {
         error: Option<ConnectError>,
     },
     /// 通知被控端：有控制端发起会话。`init` 是控制端的端到端握手的第一条消息（[`ClientMsg::Connect::init`]），
-    /// 被控端在会话的控制通道上回答它；`observed`：服务器看到的被控端自己的地址（见模块说明的"公网地址"）
+    /// 被控端在会话的控制通道上回答它；`observed`：服务器看到的被控端自己的地址（见模块说明的"公网地址"）；
+    /// `file_limit`：此次会话有效的中转文件上限；`same_account`：服务器确认双方属于同一登录账号。
     #[n(3)]
     Incoming {
         #[n(0)]
@@ -215,6 +263,10 @@ pub enum ServerMsg {
         observed: SocketAddr,
         #[cbor(n(3), with = "minicbor::bytes")]
         init: Vec<u8>,
+        #[n(4)]
+        file_limit: Option<u64>,
+        #[cbor(n(5), skip_if = "crate::session::is_false")]
+        same_account: bool,
     },
     /// 通知控制端：它在等的被控端（收到过 [`ConnectError::Offline`]）重新上线了，可以重连
     ///（凭证仍然有效的话就连上了，否则回答 [`ConnectError::Revoked`]）。
@@ -229,6 +281,32 @@ pub enum ServerMsg {
     Rekeyed {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
+    },
+    /// 对 [`ClientMsg::Authenticate`] 的应答（或凭证失效时主动下发 `None`）。
+    #[n(6)]
+    AuthResult {
+        #[n(0)]
+        account: Option<AccountInfo>,
+    },
+    /// 推送给已登录控制端：同一账号下某台绑定设备的在线状态或信息发生变化。
+    #[n(7)]
+    DeviceStatus {
+        #[n(0)]
+        device_id: String,
+        #[n(1)]
+        code: u32,
+        #[n(2)]
+        online: bool,
+        #[n(3)]
+        name: String,
+        #[n(4)]
+        os: String,
+    },
+    /// 推送给已登录被控端：本机已被管理员或账号主人从网页端解绑，客户端应清除本地绑定凭证。
+    #[n(8)]
+    DeviceUnbound {
+        #[n(0)]
+        device_id: String,
     },
 }
 
@@ -281,6 +359,12 @@ pub struct SessionGrant {
     /// 服务器看到的控制端自己的地址（见模块说明的"公网地址"）
     #[n(4)]
     pub observed: SocketAddr,
+    /// 此次会话有效的中转文件上限（双方均为游客时可能比全局上限更严格）。
+    #[n(5)]
+    pub file_limit: Option<u64>,
+    /// 双方均为未登录游客，本次中转受游客带宽策略限制。
+    #[cbor(n(6), skip_if = "crate::session::is_false")]
+    pub guest_throttled: bool,
 }
 
 open_enum! {
@@ -297,6 +381,8 @@ open_enum! {
         /// 重连凭证作废了（被控端的用户断开过所有控制端、控制码换了主人），或者不是这台服务器为这个控制码发的
         ///（只回答带凭证的请求，见模块说明）
         Revoked = 4 => "revoked",
+        /// 服务器配置禁止双方均未登录的纯游客中转连接
+        GuestRelayDisabled = 5 => "guestRelayDisabled",
     }
 }
 

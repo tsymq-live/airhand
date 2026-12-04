@@ -19,13 +19,25 @@ services:
     container_name: airhand-server
     restart: unless-stopped
     ports:
-      - "4433:4433/udp" # QUIC 只需要 UDP
+      - "4433:4433/udp" # QUIC 中转与信令（UDP）
+      - "8443:8443/tcp" # Web 管理后台与账号 API（单端口 HTTP/HTTPS 双协议）
     volumes:
-      - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（固定的控制码、给控制码密钥签名的服务器密钥）
+      - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（控制码、账号、设备、配置与日志）
     environment:
       RUST_LOG: info
       # 自动生成证书时写入的域名/IP（逗号分隔）
       AIRHAND_CERT_NAMES: airhand,localhost
+      # Web 管理后台与账号 API 监听地址；设为 off 可关闭控制平面
+      # AIRHAND_HTTP_LISTEN: "0.0.0.0:8443"
+      # 对外公布的控制平面 URL（用于客户端自动发现后台与 OAuth 回调，不填则从请求 Host 推断）
+      # AIRHAND_API_URL: "https://relay.example.com:8443"
+      # 初始注册模式：open / invite / admin_only（默认 admin_only，仅管理员建号或引导页面创建首管）
+      # AIRHAND_REGISTRATION_MODE: "admin_only"
+      # 纯游客会话中转限速（kbps，默认 1000；0 表示禁止纯游客之间中转）
+      # AIRHAND_GUEST_RELAY_KBPS: "1000"
+      # 首次启动无管理员时可选自动创建管理员账号
+      # AIRHAND_ADMIN_USER: admin
+      # AIRHAND_ADMIN_PASSWORD: ""
       # 每台被控端最多允许几个控制端同时连接
       AIRHAND_MAX_SESSIONS: "4"
       # 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时几条连接；很多被控端共用一个出口 IP 时调大
@@ -36,10 +48,15 @@ services:
       # AIRHAND_CONNECTS_PER_MINUTE: "6"
       # 剪贴板传文件：一次粘贴经中转最多传多少（直连时不限）；0 是中转不传文件，unlimited 是不限
       # AIRHAND_MAX_FILE_SIZE: "50MiB"
+      # 纯游客会话剪贴板传文件上限（默认 10MiB；0 禁用，unlimited 不限）
+      # AIRHAND_GUEST_MAX_FILE_SIZE: "10MiB"
       # 如需使用自己的证书，挂载到 /data 并修改以下路径
       # AIRHAND_CERT: /data/cert.pem
       # AIRHAND_KEY: /data/key.pem
-      # SQLite 数据库：固定控制码的绑定表（保存了控制码的被控端离线多久都能取回原来的控制码），默认在证书旁边
+      # HTTP/HTTPS 控制平面独立证书（默认复用 AIRHAND_CERT / AIRHAND_KEY）
+      # AIRHAND_HTTP_CERT: /data/http-cert.pem
+      # AIRHAND_HTTP_KEY: /data/http-key.pem
+      # SQLite 数据库：固定控制码及账号系统数据，默认在证书旁边
       # AIRHAND_DB: /data/airhand.db
     logging:
       driver: json-file

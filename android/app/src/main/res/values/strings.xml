@@ -600,6 +600,7 @@
     <string name="problem_host_busy">The other device has too many connections</string>
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
+    <string name="problem_guest_relay_disabled">This server does not allow connections when neither device is signed in — please sign in first</string>
     <string name="problem_host_key_changed">The other device\'s identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you\'ve confirmed it was reinstalled, enter its current pairing code to pair again</string>
     <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown in the Airhand tray menu on a computer or under Share screen in Airhand on a phone</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>

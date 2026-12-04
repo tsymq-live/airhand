@@ -10,20 +10,34 @@ airhand-proto = { path = "../crates/airhand-proto" }
 # 只用它的 wire 模块（从流里读写长度前缀帧：协议库只做编解码，不碰 IO）。关掉默认的 client：
 # 服务器不用把 Noise、SPAKE2 这些客户端才用的库编译进去（Docker 构建的 `cargo build -p airhand-server` 也是）
 airhand-link = { path = "../crates/airhand-link", default-features = false }
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.22"
+hex = "0.4"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "charset"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 rcgen = "0.14"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 bytes = "1"
 rand = "0.9"
 sha2 = "0.10"
-# 固定控制码的绑定表（见 src/codes.rs）。bundled：静态编译 SQLite，不依赖系统库（镜像是 distroless）
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+# 固定控制码、账号与设备表、系统配置与审计日志（见 src/db.rs、src/codes.rs、src/store.rs）。bundled：静态编译 SQLite，不依赖系统库（镜像是 distroless）
 rusqlite = { version = "0.40", features = ["bundled"] }
 
 [dev-dependencies]
 # 测试用真实的客户端链路（QUIC + 握手）连进程内的服务器。只在编译测试时打开 client（和模拟直连断掉的 test-hooks），
 # 不影响服务器本身的构建（resolver 2 起 dev-dependencies 的 feature 不带进正常构建）
 airhand-link = { path = "../crates/airhand-link", features = ["test-hooks"] }
+http-body-util = "0.1"

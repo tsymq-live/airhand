@@ -448,6 +448,7 @@ export default {
   "problem.hostBusy": "对方当前会话数已满",
   "problem.serverTimeout": "服务器响应超时",
   "problem.hostOffline": "对方已离线",
+  "problem.guestRelayDisabled": "服务器已禁止双方均未登录的游客连接，请先登录账号",
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   "problem.hostKeyChanged":
     "对方的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",

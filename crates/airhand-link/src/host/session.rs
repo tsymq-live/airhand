@@ -363,8 +363,10 @@ where
             return Err(e);
         }
     };
-    if admitted.admission == Admission::Known {
-        info!(session_id, "a known controller connected");
+    match admitted.admission {
+        Admission::Known => info!(session_id, "a known controller connected"),
+        Admission::SameAccount => info!(session_id, "a same-account controller connected"),
+        Admission::Paired => {}
     }
     let out = io.out.clone();
     let started = io.started();

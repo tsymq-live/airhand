@@ -593,6 +593,7 @@
     <string name="problem_host_busy">对方当前连接的设备数已满</string>
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
+    <string name="problem_guest_relay_disabled">服务器已禁止双方均未登录的游客连接，请先登录账号</string>
     <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
     <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>

@@ -1,0 +1,517 @@
+//! Web 管理后台与账号系统 HTTP/HTTPS 控制平面。
+
+mod admin;
+mod auth;
+mod devices;
+pub mod tls_dual;
+
+#[cfg(test)]
+mod tests;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, HeaderName, HeaderValue, ORIGIN,
+};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use tracing::error;
+
+use crate::auth::{AuthRateLimiter, LoginTicketStore, OAuthStateStore, USER_SESSION_TTL_SECS};
+use crate::broker::Broker;
+use crate::settings::RuntimeSettings;
+use crate::store::{Store, StoreError, VerifiedUser};
+
+use self::tls_dual::Conn;
+
+pub const SESSION_COOKIE_NAME: &str = "airhand_session";
+
+#[derive(Clone)]
+pub struct HttpState {
+    pub broker: Arc<Broker>,
+    pub store: Arc<Store>,
+    pub settings: Arc<RuntimeSettings>,
+    pub tickets: Arc<LoginTicketStore>,
+    pub oauth_states: Arc<OAuthStateStore>,
+    pub auth_limiter: Arc<AuthRateLimiter>,
+    pub http_client: reqwest::Client,
+}
+
+impl HttpState {
+    pub fn new(broker: Arc<Broker>) -> Result<Self> {
+        Ok(Self {
+            store: broker.store().clone(),
+            settings: broker.settings().clone(),
+            broker,
+            tickets: Arc::new(LoginTicketStore::default()),
+            oauth_states: Arc::new(OAuthStateStore::default()),
+            auth_limiter: Arc::new(AuthRateLimiter::default()),
+            http_client: crate::oauth::build_http_client()?,
+        })
+    }
+
+    pub fn cleanup_transient(&self) {
+        self.tickets.cleanup();
+        self.oauth_states.cleanup();
+        self.auth_limiter.cleanup();
+    }
+}
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code, message)
+    }
+
+    pub fn unauthorized(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, code, message)
+    }
+
+    pub fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, code, message)
+    }
+
+    pub fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, code, message)
+    }
+
+    pub fn too_many_requests(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, code, message)
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::BadRequest(c, m) => Self::new(StatusCode::BAD_REQUEST, c, m),
+            StoreError::Unauthorized(c, m) => Self::new(StatusCode::UNAUTHORIZED, c, m),
+            StoreError::Forbidden(c, m) => Self::new(StatusCode::FORBIDDEN, c, m),
+            StoreError::NotFound(c, m) => Self::new(StatusCode::NOT_FOUND, c, m),
+            StoreError::Conflict(c, m) => Self::new(StatusCode::CONFLICT, c, m),
+            StoreError::Internal(e) => {
+                error!("HTTP store internal error: {e:#}");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "internal server error",
+                )
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    error: &'a str,
+    message: &'a str,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ErrorBody {
+                error: self.code,
+                message: &self.message,
+            }),
+        )
+            .into_response()
+    }
+}
+
+/// 客户端网络上下文（兼容 direct TLS/HTTP、本机反代及 `Router::oneshot` 单测）。
+#[derive(Debug, Clone)]
+pub struct ClientCtx {
+    pub ip: IpAddr,
+    pub https: bool,
+    pub host: Option<String>,
+}
+
+impl<S> FromRequestParts<S> for ClientCtx
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let peer_ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(a)| a.ip().to_canonical());
+        let direct_tls = parts.extensions.get::<Conn>().is_some_and(|c| c.tls);
+        let trust_forwarded = peer_ip.is_some_and(|ip| ip.is_loopback());
+
+        let ip = if trust_forwarded {
+            extract_forwarded_ip(&parts.headers).unwrap_or_else(|| peer_ip.unwrap())
+        } else {
+            peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        };
+
+        let https = direct_tls
+            || (trust_forwarded
+                && parts
+                    .headers
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("https")));
+
+        let host = if trust_forwarded {
+            header_str(&parts.headers, "x-forwarded-host")
+                .or_else(|| parts.headers.get(HOST).and_then(|v| v.to_str().ok()))
+                .map(|s| s.trim().to_string())
+        } else {
+            parts
+                .headers
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+        };
+
+        Ok(Self { ip, https, host })
+    }
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn extract_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    if let Some(xff) = header_str(headers, "x-forwarded-for")
+        && let Some(first) = xff.split(',').next()
+        && let Ok(ip) = first.trim().parse::<IpAddr>()
+    {
+        return Some(ip.to_canonical());
+    }
+    if let Some(real) = header_str(headers, "x-real-ip")
+        && let Ok(ip) = real.trim().parse::<IpAddr>()
+    {
+        return Some(ip.to_canonical());
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthSource {
+    Bearer,
+    Cookie,
+}
+
+fn extract_session_token(headers: &HeaderMap) -> Option<(String, AuthSource)> {
+    if let Some(auth) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        let auth = auth.trim();
+        if let Some(rest) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            let tok = rest.trim();
+            if !tok.is_empty() {
+                return Some((tok.to_string(), AuthSource::Bearer));
+            }
+        }
+    }
+    if let Some(cookie_hdr) = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+    {
+        for part in cookie_hdr.split(';') {
+            let part = part.trim();
+            if let Some((k, v)) = part.split_once('=')
+                && k.trim() == SESSION_COOKIE_NAME
+            {
+                let tok = v.trim();
+                if !tok.is_empty() {
+                    return Some((tok.to_string(), AuthSource::Cookie));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_unsafe_method(m: &Method) -> bool {
+    matches!(
+        *m,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    )
+}
+
+fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
+    let origin_hdr = parts.headers.get(ORIGIN).and_then(|v| v.to_str().ok());
+    if let Some(origin_raw) = origin_hdr {
+        let origin_url = url::Url::parse(origin_raw.trim())
+            .map_err(|_| ApiError::forbidden("csrf_failed", "invalid Origin header"))?;
+        let origin_host = origin_url
+            .host_str()
+            .ok_or_else(|| ApiError::forbidden("csrf_failed", "missing Origin host"))?;
+        let origin_authority = match origin_url.port() {
+            Some(p) => format!("{origin_host}:{p}"),
+            None => origin_host.to_string(),
+        };
+        let req_host = ctx
+            .host
+            .as_deref()
+            .ok_or_else(|| ApiError::forbidden("csrf_failed", "missing Host header"))?;
+        let default_suffix = if ctx.https { ":443" } else { ":80" };
+        let normalized_req_host = req_host.strip_suffix(default_suffix).unwrap_or(req_host);
+        if origin_authority.eq_ignore_ascii_case(normalized_req_host) {
+            return Ok(());
+        }
+        return Err(ApiError::forbidden(
+            "csrf_failed",
+            "Origin does not match Host",
+        ));
+    }
+
+    // Origin 未携带时（如某些脚本或旧客户端），要求自定义请求头防止跨站表单提交。
+    let has_xhr = parts
+        .headers
+        .get("x-requested-with")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.trim().is_empty());
+    if has_xhr {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "csrf_failed",
+        "cookie-authenticated write requires matching Origin or X-Requested-With header",
+    ))
+}
+
+/// 已登录用户身份提取器（支持 `Bearer ahs_...` 和 `airhand_session` Cookie + CSRF 校验）。
+#[derive(Debug, Clone)]
+pub struct AuthUser(pub VerifiedUser);
+
+impl FromRequestParts<HttpState> for AuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &HttpState,
+    ) -> Result<Self, Self::Rejection> {
+        let (tok, source) = extract_session_token(&parts.headers)
+            .ok_or_else(|| ApiError::unauthorized("unauthorized", "authentication required"))?;
+
+        if source == AuthSource::Cookie && is_unsafe_method(&parts.method) {
+            let ctx = ClientCtx::from_request_parts(parts, state).await?;
+            verify_cookie_csrf(parts, &ctx)?;
+        }
+
+        let user =
+            state.store.verify_user_token(&tok).await?.ok_or_else(|| {
+                ApiError::unauthorized("unauthorized", "invalid or expired session")
+            })?;
+        Ok(Self(user))
+    }
+}
+
+/// 管理员身份提取器（要求 `role == "admin"`）。
+#[derive(Debug, Clone)]
+pub struct AdminUser(pub VerifiedUser);
+
+impl FromRequestParts<HttpState> for AdminUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &HttpState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if user.role != "admin" {
+            return Err(ApiError::forbidden(
+                "admin_required",
+                "administrator privileges required",
+            ));
+        }
+        Ok(Self(user))
+    }
+}
+
+pub fn set_session_cookie_header(token: &str, https: bool) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let val = format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={USER_SESSION_TTL_SECS}{secure}"
+    );
+    HeaderValue::from_str(&val).expect("session token is ASCII safe")
+}
+
+pub fn clear_session_cookie_header(https: bool) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let val = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
+    HeaderValue::from_str(&val).expect("static clear cookie header")
+}
+
+async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.entry(CONTENT_SECURITY_POLICY).or_insert_with(|| {
+        HeaderValue::from_static(
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'",
+        )
+    });
+    if is_api {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
+
+async fn index_placeholder(
+    axum::extract::State(state): axum::extract::State<HttpState>,
+) -> Result<Html<String>, ApiError> {
+    let needs_setup = state.store.needs_setup().await?;
+    let snap = state.settings.snapshot();
+    let mode = snap.registration_mode.as_str();
+    let setup_hint = if needs_setup {
+        "<p class=\"warn\">Initial administrator setup has not been completed yet. Call <code>POST /api/setup</code> or complete the setup wizard in M2 UI.</p>"
+    } else {
+        "<p class=\"ok\">Administrator account is configured.</p>"
+    };
+    let html = format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Airhand Server Control Plane</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 680px; margin: 48px auto; padding: 0 20px; color: #1f2328; background: #f6f8fa; }}
+  .card {{ background: #fff; border: 1px solid #d0d7de; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }}
+  h1 {{ margin-top: 0; font-size: 1.4rem; }}
+  code {{ background: #eff1f3; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }}
+  .ok {{ color: #1a7f37; font-weight: 500; }}
+  .warn {{ color: #9a6700; font-weight: 500; }}
+  ul {{ padding-left: 20px; line-height: 1.7; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Airhand Account &amp; Relay Control Plane</h1>
+    <p>Server API backend is running (Signal protocol v{sig_ver}, registration mode: <code>{mode}</code>).</p>
+    {setup_hint}
+    <p>Static Web Admin Dashboard UI will be bundled here in Milestone 2.</p>
+    <ul>
+      <li><a href="/api/health">GET /api/health</a></li>
+      <li><a href="/api/setup/status">GET /api/setup/status</a></li>
+    </ul>
+  </div>
+</body>
+</html>"#,
+        sig_ver = airhand_proto::SIGNAL_VERSION,
+        mode = mode,
+        setup_hint = setup_hint
+    );
+    Ok(Html(html))
+}
+
+pub fn router(state: HttpState) -> Router {
+    Router::new()
+        .route("/", get(index_placeholder))
+        // 健康检查 & 首次管理员引导
+        .route("/api/health", get(auth::health))
+        .route("/api/setup/status", get(auth::setup_status))
+        .route("/api/setup", post(auth::complete_setup))
+        // 认证、桌面 Ticket、OAuth2 与个人门户
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/ticket", post(auth::create_ticket))
+        .route("/api/auth/ticket/{id}", get(auth::poll_ticket))
+        .route("/api/auth/ticket/{id}/approve", post(auth::approve_ticket))
+        .route("/api/auth/oauth/{provider}/start", get(auth::oauth_start))
+        .route(
+            "/api/auth/oauth/{provider}/callback",
+            get(auth::oauth_callback),
+        )
+        .route("/api/account/profile", patch(auth::update_profile))
+        .route("/api/account/password", post(auth::change_password))
+        .route("/api/account/oauth", get(auth::list_oauth))
+        .route("/api/account/oauth/{provider}", delete(auth::unlink_oauth))
+        .route("/api/account/sessions", get(auth::list_sessions))
+        .route("/api/account/sessions/{id}", delete(auth::revoke_session))
+        .route("/api/account/connections", get(auth::list_connections))
+        // 云端绑定设备、外部收藏设备与分组
+        .route("/api/devices", get(devices::list_devices))
+        .route("/api/devices/bind", post(devices::bind_device))
+        .route(
+            "/api/devices/owned/{id}",
+            patch(devices::update_owned).delete(devices::unbind_owned),
+        )
+        .route("/api/devices/saved", post(devices::upsert_saved))
+        .route(
+            "/api/devices/saved/{id}",
+            patch(devices::update_saved).delete(devices::delete_saved),
+        )
+        .route("/api/devices/groups", post(devices::create_group))
+        .route(
+            "/api/devices/groups/{id}",
+            patch(devices::update_group).delete(devices::delete_group),
+        )
+        // 管理后台
+        .route("/api/admin/overview", get(admin::overview))
+        .route(
+            "/api/admin/users",
+            get(admin::list_users).post(admin::create_user),
+        )
+        .route(
+            "/api/admin/users/{id}",
+            patch(admin::update_user).delete(admin::delete_user),
+        )
+        .route(
+            "/api/admin/invites",
+            get(admin::list_invites).post(admin::create_invite),
+        )
+        .route("/api/admin/invites/{code}", delete(admin::delete_invite))
+        .route("/api/admin/devices", get(admin::list_devices))
+        .route("/api/admin/devices/{id}", delete(admin::unbind_device))
+        .route("/api/admin/sessions", get(admin::list_sessions))
+        .route("/api/admin/sessions/{id}", delete(admin::kick_session))
+        .route(
+            "/api/admin/settings",
+            get(admin::get_settings).put(admin::update_settings),
+        )
+        .route("/api/admin/audit-logs", get(admin::list_audit_logs))
+        .route(
+            "/api/admin/connection-logs",
+            get(admin::list_connection_logs),
+        )
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state)
+}

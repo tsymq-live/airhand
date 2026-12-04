@@ -1,56 +1,21 @@
 //! 信令与会话中转。
 //!
-//! 服务器只做三件事：
+//! 服务器只做三件事（并在可选账号模式下提供身份认证、同账号免配对证明、纯游客限速与运行期审计控制）：
 //! 1. 为被控端分配 6 位控制码（断线重连可取回原控制码；保存了控制码的被控端一直为它保留，见 [`crate::codes`]）；
 //! 2. 控制端按控制码发起会话时通知被控端；
 //! 3. 把一端开过来的通道（单向流）转给另一端，以 `Bytes` 块为单位零拷贝透传；会话的数据报（声音、探测，见
 //!    `airhand_proto::datagram`）按开头的会话 ID 在两端之间原样转发（见 [`relay`]）。
 //!
-//! 中转只读会话 ID 和通道编号，据此设置优先级、限制并发；不解析端到端密文或握手。任一端的控制通道结束时关闭会话。
-//! 文件流另外受 [`Config::file_limit`] 约束，服务器在 Hello 中告知客户端。
-//!
-//! 信令版本必须一致，见 `airhand_proto::signal`。
-//!
-//! 防暴力猜码：控制码不存在算一次猜错（[`FAIL_LIMIT`]），并且晚 400 ms 回答。控制码存在、但被控端还没准备好
-//! （正在注册、正在断开）时回答得一模一样（也算猜错、也晚回答），不能靠回答的快慢看出控制码存在。
-//! 之前连上过的控制端带着重连凭证重连（见 `airhand_proto::signal` 模块说明的"重连凭证"）：凭证证明它本来就知道这个
-//! 控制码，这些请求不算猜错、不受猜码限速的影响，被控端不在线时服务器记下它们（[`Waiter`]），被控端重新上线时通知它们重连。
-//!
-//! 控制码对了的请求也限速：每批准一个，被控端就要开一个会话（做一次端到端握手，带着配对码的还要占一次配对名额），
-//! 并且占着它的一个会话槽位——控制端一直不开控制通道的话，占到超时（[`relay`]）为止。不限速的话，知道控制码的人
-//! 反复发起连接，就能一直占满它的会话槽位。所以同一个来源（[`limiter_key`]）一分钟内向同一台被控端发起的会话
-//! 最多 [`Config::connects_per_minute`] 个，再多回答 `RateLimited`。带凭证的请求也算：凭证只说明它不是在猜码。
-//! 只数批准了的请求，被限速的来源本来就连上过这个控制码，这个回答不透露控制码存不存在。
-//!
-//! 注册不能用来探测控制码：取回控制码要出示密钥，密钥由服务器签名（[`Broker::issue_secret`]），
-//! 控制码空闲时也只认服务器为**这个控制码**签发过的密钥，对不上就分配一个新的——回答和控制码有没有人用无关。
-//! 新分配的控制码按来源限量（[`Config::new_codes_per_ip`]），防止批量占用控制码。
-//!
-//! 资源：每个来源同时最多 [`Config::max_conns_per_ip`] 条连接；QUIC 的流控窗口按"转发"来定（见 `main.rs`），
-//! 不读数据的一方最多让服务器替它缓存几 MiB，而不是几百 MiB。
-//!
-//! # 分成几块
-//!
-//! * [`registry`]（控制码登记）：被控端注册、取回控制码、换密钥、放弃控制码；控制端按控制码发起会话、等被控端上线；
-//! * [`relay`]（会话中转）：一端的通道转给另一端，数据报按会话 ID 转发；
-//! * [`limits`]（限速）：每个来源的连接数、猜错控制码的次数、新分配的控制码、向同一台被控端发起的会话，
-//!   每台被控端的会话数；
-//! * [`tokens`]（凭证）：控制码的密钥、重连凭证（服务器签名、常数时间比较）。
-//!
-//! 这里（`mod.rs`）是一条连接的入口：版本握手，然后按角色交给 [`registry`]。
+//! 中转只读会话 ID 和通道编号，据此设置优先级、限制并发、统计字节并按需执行纯游客限速；不解析端到端密文或握手。
+//! 任一端的控制通道结束时关闭会话。
 //!
 //! # 锁
 //!
 //! 状态都在 [`Broker`] 的几把同步锁里，拿着锁从不 `await`。同时拿几把的时候按 [`lock::Rank`] 的顺序：
 //!
 //! ```text
-//! hosts → reserved → sessions → bindings → waiters → failures → connects → new_codes → conns
+//! hosts → reserved → sessions → bindings → waiters → controllers → failures → connects → new_codes → conns
 //! ```
-//!
-//! 实际会同时拿的：`register` 拿着 hosts、reserved、bindings 去数 new_codes；`connect` 拿着 hosts 去拿 failures、
-//! connects、sessions、waiters（拿着 hosts 才不会错过同时发生的上线）；`announce` 拿着 hosts 去拿 waiters；
-//! 清理绑定表时拿着 hosts 去拿 bindings。别的都只拿一把。调试构建（包括测试）里每次加锁都会检查这个顺序
-//! （见 [`lock`]），按相反的顺序拿会直接 panic，而不是偶尔死锁。
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -60,15 +25,18 @@ use std::time::{Duration, Instant};
 
 use airhand_link::wire::{read_frame, write_msg};
 use airhand_proto::framing;
-use airhand_proto::signal::{ClientHello, ServerHello, ServerMsg};
+use airhand_proto::signal::{AccountInfo, ClientHello, ServerHello, ServerMsg};
 use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::codes::{Barrier, Bindings};
+use crate::settings::{RuntimeSettings, SettingsDefaults};
+use crate::store::Store;
 
 mod limits;
 mod lock;
@@ -76,12 +44,14 @@ mod registry;
 mod relay;
 #[cfg(test)]
 mod tests;
+pub mod throttle;
 mod tokens;
 
 use limits::{Limiter, limiter_key};
 use lock::{Rank, Ranked};
-use registry::{HostConn, HostEntry, Reserved, Waiter};
+use registry::{ControllerConn, CtrlAccount, HostAccount, HostConn, HostEntry, Reserved, Waiter};
 use relay::Session;
+use throttle::{BandwidthPoint, BandwidthTracker};
 
 /// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -101,26 +71,22 @@ pub struct Config {
     pub max_sessions_per_host: usize,
     /// 固定控制码的绑定表文件，`None` 表示只在内存里
     pub db: Option<std::path::PathBuf>,
-    /// 同一个来源（[`limiter_key`]）最多同时有这么多条连接。网页控制台每个标签页一条，
-    /// 一个公司的出口 IP 后面可能有很多台被控端，所以默认值比较宽
+    /// 同一个来源（[`limiter_key`]）最多同时有这么多条连接。
     pub max_conns_per_ip: usize,
-    /// 同一个来源（[`limits::registration_key`]）10 分钟内最多分配这么多个**新**控制码（取回自己原来的控制码不算）
+    /// 同一个来源（[`limits::registration_key`]）10 分钟内最多分配这么多个**新**控制码
     pub new_codes_per_ip: usize,
-    /// 同一个来源（[`limiter_key`]）一分钟内最多向同一台被控端发起这么多个会话（见模块说明）。
-    /// 不应该比 `max_sessions_per_host` 小：不然同一个出口 IP 后面的人坐不满一台被控端
+    /// 同一个来源（[`limiter_key`]）一分钟内最多向同一台被控端发起这么多个会话
     pub connects_per_minute: usize,
-    /// 一次粘贴（剪贴板里的一个文件公告）经中转最多传这么多字节的内容（`None`：不限；`Some(0)`：中转不传文件，
-    /// 只能走直连）。在版本握手里告诉客户端（`ServerHello::file_limit`）；服务器按单条文件流兜底（见 [`relay`]）
+    /// 初始文件中转上限（主要供 `Broker::new` 测试构造器初始化）
+    #[cfg_attr(not(test), allow(dead_code))]
     pub file_limit: Option<u64>,
 }
 
 impl Config {
     pub const DEFAULT_MAX_CONNS_PER_IP: usize = 128;
     pub const DEFAULT_NEW_CODES_PER_IP: usize = 30;
-    /// 发起之后不开流的会话占着槽位到配对超时（20 多秒）：一分钟 6 个，平均占着 2 个多，
-    /// 一个来源靠它占不满默认的 4 个槽位。正常使用（输错配对码再试、断线重连）到不了这个数
     pub const DEFAULT_CONNECTS_PER_MINUTE: usize = 6;
-    /// 剪贴板里的文件经中转的上限：50 MiB（大的走直连，见 `airhand_proto::files` 的"走哪条路"）
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const DEFAULT_FILE_LIMIT: u64 = 50 << 20;
 }
 
@@ -156,6 +122,8 @@ pub struct Broker {
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
     waiters: Ranked<HashMap<u32, Vec<Waiter>>>,
+    /// 已登录控制端连接（user_id → 连接列表，用于推送同账号设备在线状态及强制登出）
+    controllers: Ranked<HashMap<String, Vec<ControllerConn>>>,
     /// 猜错控制码（按 [`limiter_key`]）
     failures: Limiter,
     /// 批准了的连接请求（按 [`limiter_key`] 和控制码）
@@ -167,21 +135,65 @@ pub struct Broker {
     next_conn: AtomicU64,
     /// 启动以来文件流一共转发了多少字节（见 [`relay`]）
     file_bytes: Arc<AtomicU64>,
+    /// 启动以来所有中转流量总字节数
+    relay_bytes: Arc<AtomicU64>,
+    bandwidth: Arc<BandwidthTracker>,
+    store: Arc<Store>,
+    settings: Arc<RuntimeSettings>,
+    started_at: Instant,
+    cert_fingerprint: String,
 }
 
 /// 服务器现在的状况（[`Broker::stats`]）
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
-    /// 连着服务器的被控端（包括正在注册的、正在断开的）
     pub hosts: usize,
-    /// 会话：从服务器批准连接请求，到任何一端的控制通道结束（画面走直连的也算）
     pub sessions: usize,
-    /// 其中两端的控制通道还没都到的（正在建立，一直建立不起来的 20 秒后清掉）
     pub starting: usize,
-    /// 固定的控制码：绑定给了保存控制码的被控端，不管它在不在线（见 [`crate::codes`]）
     pub fixed: usize,
-    /// 作废了的控制码（被控端更换了控制码，见 [`crate::codes`]）
     pub retired: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineHostSnapshot {
+    pub code: u32,
+    pub name: String,
+    pub os: String,
+    pub device_id: Option<String>,
+    pub user_id: Option<String>,
+    pub username: Option<String>,
+    pub active_sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSessionSnapshot {
+    pub session_id: String,
+    pub host_code: u32,
+    pub host_device_id: Option<String>,
+    pub host_user_id: Option<String>,
+    pub host_name: String,
+    pub controller_user_id: Option<String>,
+    pub controller_username: Option<String>,
+    pub controller_name: String,
+    pub controller_ip: String,
+    pub same_account: bool,
+    pub guest_throttled: bool,
+    pub path_mode: &'static str,
+    pub started_at: i64,
+    pub duration_secs: u64,
+    pub relay_bytes: u64,
+    pub file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineDeviceLive {
+    pub code: u32,
+    pub name: String,
+    pub os: String,
+    pub active_sessions: usize,
 }
 
 async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
@@ -193,8 +205,34 @@ async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
 }
 
 impl Broker {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
+        let defaults = SettingsDefaults {
+            file_limit_bytes: cfg.file_limit,
+            guest_file_limit_bytes: cfg.file_limit,
+            ..Default::default()
+        };
+        let store = Store::open(cfg.db.as_deref(), defaults)?;
+        Self::with_bindings_and_store(cfg, bindings, store, String::new())
+    }
+
+    pub fn with_store(
+        cfg: Config,
+        store: Arc<Store>,
+        cert_fingerprint: String,
+    ) -> Result<Arc<Self>> {
+        let bindings = Bindings::open(cfg.db.as_deref())?;
+        Self::with_bindings_and_store(cfg, bindings, store, cert_fingerprint)
+    }
+
+    fn with_bindings_and_store(
+        cfg: Config,
+        bindings: Bindings,
+        store: Arc<Store>,
+        cert_fingerprint: String,
+    ) -> Result<Arc<Self>> {
+        let settings = store.settings();
         Ok(Arc::new(Self {
             cfg,
             key: bindings.server_key(),
@@ -203,27 +241,60 @@ impl Broker {
             sessions: Ranked::default_with(Rank::Sessions),
             bindings: Ranked::new(Rank::Bindings, bindings),
             waiters: Ranked::default_with(Rank::Waiters),
+            controllers: Ranked::default_with(Rank::Controllers),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
             connects: Limiter::new(Rank::Connects, limits::CONNECT_WINDOW),
             new_codes: Limiter::new(Rank::NewCodes, limits::NEW_CODE_WINDOW),
             conns: Ranked::default_with(Rank::Conns),
             next_conn: AtomicU64::new(1),
             file_bytes: Arc::default(),
+            relay_bytes: Arc::default(),
+            bandwidth: Arc::default(),
+            store,
+            settings,
+            started_at: Instant::now(),
+            cert_fingerprint,
         }))
     }
 
-    /// 周期性清理过期数据。
+    pub fn settings(&self) -> &Arc<RuntimeSettings> {
+        &self.settings
+    }
+
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    pub fn cert_fingerprint(&self) -> &str {
+        &self.cert_fingerprint
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// 周期性清理过期数据与采样实时带宽。
     pub async fn janitor(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut next_sweep = Instant::now();
+        let mut next_db_cleanup = Instant::now();
         let mut next_expiry = Instant::now();
         loop {
             tick.tick().await;
+            self.bandwidth.tick_1s();
             let now = Instant::now();
-            self.expire_reserved(now);
-            self.expire_sessions(now);
-            self.failures.cleanup();
-            self.connects.cleanup();
-            self.new_codes.cleanup();
+            if now >= next_sweep {
+                self.expire_reserved(now);
+                self.expire_sessions(now);
+                self.failures.cleanup();
+                self.connects.cleanup();
+                self.new_codes.cleanup();
+                next_sweep = now + Duration::from_secs(5);
+            }
+            if now >= next_db_cleanup {
+                let _ = self.store.cleanup_expired_sessions().await;
+                next_db_cleanup = now + Duration::from_secs(60);
+            }
             if now >= next_expiry {
                 self.expire_bindings();
                 next_expiry = now + Duration::from_secs(3600);
@@ -250,7 +321,6 @@ impl Broker {
 
     /// 服务器现在的状况（定时记进日志）
     pub fn stats(&self) -> Stats {
-        // 一把一把地拿（写在一个表达式里的话，几把锁的守卫会一直活到表达式结束，同时拿着）
         let hosts = self.hosts.lock().len();
         let (sessions, starting) = self.session_counts();
         let (fixed, retired) = {
@@ -269,6 +339,14 @@ impl Broker {
     /// 启动以来文件流（剪贴板里的文件）一共经中转转发了多少字节
     pub fn relayed_file_bytes(&self) -> u64 {
         self.file_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn relay_total_bytes(&self) -> u64 {
+        self.relay_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn bandwidth_snapshot(&self) -> (u64, Vec<BandwidthPoint>) {
+        self.bandwidth.snapshot()
     }
 
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
@@ -323,9 +401,12 @@ impl Broker {
             role,
             mut name,
             mut os,
+            auth_token,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
-        write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
         if version != SIGNAL_VERSION {
+            let hello = ServerHello::new(self.settings.file_limit())
+                .with_api_url(self.settings.public_api_url());
+            write_msg(&mut send, &hello).await?;
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;
             // 等 Hello 被确认送达再关闭，不靠固定延时。
@@ -338,7 +419,53 @@ impl Broker {
                 field.truncate(end);
             }
         }
-        info!(%peer, conn_id, ?role, %name, %os, version, "client connected");
+
+        // 在任意 broker 锁之外异步验证凭证（若无效则静默退化为游客）
+        let (host_account, ctrl_account, account_info) = match (
+            role,
+            auth_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Role::Host, Some(tok)) => match self.store.verify_device_token(tok).await {
+                Ok(Some(v)) => {
+                    let info = AccountInfo {
+                        user_id: v.user_id.clone(),
+                        username: v.username.clone(),
+                    };
+                    let acct = HostAccount {
+                        user_id: v.user_id,
+                        username: v.username,
+                        device_id: v.device_id,
+                    };
+                    (Some(acct), None, Some(info))
+                }
+                _ => (None, None, None),
+            },
+            (Role::Controller, Some(tok)) => match self.store.verify_user_token(tok).await {
+                Ok(Some(v)) => {
+                    let info = AccountInfo {
+                        user_id: v.user_id.clone(),
+                        username: v.username.clone(),
+                    };
+                    let acct = CtrlAccount {
+                        user_id: v.user_id,
+                        username: v.username,
+                        session_id: v.session_id,
+                    };
+                    (None, Some(acct), Some(info))
+                }
+                _ => (None, None, None),
+            },
+            _ => (None, None, None),
+        };
+
+        let hello = ServerHello::new(self.settings.file_limit())
+            .with_api_url(self.settings.public_api_url())
+            .with_account(account_info);
+        write_msg(&mut send, &hello).await?;
+        info!(%peer, conn_id, ?role, %name, %os, version, authenticated = host_account.is_some() || ctrl_account.is_some(), "client connected");
 
         let (tx, rx) = mpsc::channel::<ServerMsg>(64);
         let tx = SignalTx {
@@ -365,10 +492,11 @@ impl Broker {
                     os: &os,
                     tx: &tx,
                 };
-                self.host_loop(&host, recv, &mut buf, &mut host_code).await
+                self.host_loop(&host, host_account, recv, &mut buf, &mut host_code)
+                    .await
             }
             _ => {
-                self.controller_loop(conn_id, peer, name, tx, recv, &mut buf)
+                self.controller_loop(conn_id, peer, name, ctrl_account, tx, recv, &mut buf)
                     .await
             }
         };

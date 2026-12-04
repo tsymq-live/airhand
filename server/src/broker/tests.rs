@@ -51,6 +51,8 @@ fn incoming(
         session_id,
         peer,
         init,
+        file_limit,
+        same_account,
         ..
     } = msg
     else {
@@ -66,7 +68,8 @@ fn incoming(
         peer,
         kick,
         direct: None,
-        file_limit: host.file_limit,
+        file_limit,
+        same_account,
     };
     (inc, kick_tx)
 }
@@ -261,6 +264,7 @@ async fn a_signal_version_mismatch_cannot_register() {
                 reclaim: None,
                 keep: false,
                 rekey: false,
+                host_key: None,
             },
         );
         send.write_all(&out).await.unwrap();
@@ -312,7 +316,7 @@ async fn the_client_reports_the_servers_signal_version() {
             &mut send,
             &ServerHello {
                 version,
-                file_limit: None,
+                ..ServerHello::new(None)
             },
         )
         .await
@@ -365,6 +369,7 @@ async fn register_full(
         reclaim,
         keep,
         rekey,
+        host_key: None,
     };
     let mut sig = connect_signal(cfg, Role::Host, Some(&register))
         .await
@@ -1269,7 +1274,7 @@ async fn host_service_retries_an_unanswered_rekey() {
     conn.close(VarInt::from_u32(0), b"gone");
     let (_conn, _send, _recv, reg) = accept().await;
     assert!(
-        matches!(reg, ClientMsg::Register { reclaim: Some(r), keep: false, rekey: true } if r == (Reclaim { code: id.code, secret: [8; 16] })),
+        matches!(reg, ClientMsg::Register { reclaim: Some(r), keep: false, rekey: true, .. } if r == (Reclaim { code: id.code, secret: [8; 16] })),
         "{reg:?}"
     );
     reader.abort();
@@ -1994,6 +1999,7 @@ async fn new_codes_are_limited_per_network() {
             reclaim: None,
             keep: false,
             rekey: false,
+            host_key: None,
         },
     )
     .await
@@ -2425,4 +2431,757 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     let frames = frames.load(Ordering::Relaxed);
     assert!(frames > 100, "{frames}");
     drop(svc);
+}
+
+async fn start_with_defaults(
+    cfg: Config,
+    defaults: crate::settings::SettingsDefaults,
+) -> (Arc<Broker>, LinkConfig) {
+    let (endpoint, _) = test_endpoint();
+    let server = endpoint.local_addr().unwrap().to_string();
+    let store = crate::store::Store::open(cfg.db.as_deref(), defaults).unwrap();
+    let broker = Broker::with_store(cfg, store, "deadbeef".into()).unwrap();
+    let b = broker.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            tokio::spawn(b.clone().handle_incoming(incoming));
+        }
+    });
+    let cfg = LinkConfig::new(server, "", "test", "test").unwrap();
+    (broker, cfg)
+}
+
+async fn register_host_with_key(
+    cfg: &LinkConfig,
+    reclaim: Option<Reclaim>,
+    keep: bool,
+    host_key: Option<[u8; 32]>,
+) -> (Signal, Reclaim) {
+    let register = ClientMsg::Register {
+        reclaim,
+        keep,
+        rekey: false,
+        host_key,
+    };
+    let mut sig = connect_signal(cfg, Role::Host, Some(&register))
+        .await
+        .unwrap();
+    match next(&mut sig).await {
+        ServerMsg::Registered { code, secret } => (sig, Reclaim { code, secret }),
+        other => panic!("{other:?}"),
+    }
+}
+
+struct AccountGate {
+    id: Identity,
+    allow_same_account: bool,
+}
+
+impl Gate for AccountGate {
+    fn identity(&self) -> Identity {
+        self.id.clone()
+    }
+    fn is_known(&self, _key: &airhand_proto::handshake::PublicKey) -> bool {
+        false
+    }
+    fn allows_same_account(&self) -> bool {
+        self.allow_same_account
+    }
+}
+
+#[tokio::test]
+async fn server_hello_reports_api_url_and_account() {
+    use crate::settings::SettingsDefaults;
+    use crate::store::BindDeviceParams;
+    use airhand_proto::signal::AccountInfo;
+
+    let defaults = SettingsDefaults {
+        public_api_url: Some("https://panel.example.com:8443".into()),
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let user = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (user_tok, _) = broker
+        .store()
+        .create_session(&user.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+    let (dev_tok, _) = broker
+        .store()
+        .bind_device(BindDeviceParams {
+            user_id: user.id.clone(),
+            hostname: "host-a".into(),
+            os: "linux".into(),
+            alias: None,
+            host_key: None,
+            code: None,
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let expected_acct = Some(AccountInfo {
+        user_id: user.id.clone(),
+        username: "alice".into(),
+    });
+
+    let mut ctrl_auth_cfg = cfg.clone();
+    ctrl_auth_cfg.auth_token = Some(user_tok);
+    let ctrl_auth = connect_signal(&ctrl_auth_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ctrl_auth.api_url.as_deref(),
+        Some("https://panel.example.com:8443")
+    );
+    assert_eq!(ctrl_auth.account, expected_acct);
+
+    let mut host_auth_cfg = cfg.clone();
+    host_auth_cfg.auth_token = Some(dev_tok);
+    let (host_auth, _) = register_host_with_key(&host_auth_cfg, None, false, None).await;
+    assert_eq!(
+        host_auth.api_url.as_deref(),
+        Some("https://panel.example.com:8443")
+    );
+    assert_eq!(host_auth.account, expected_acct);
+
+    // Invalid token degrades cleanly to guest without failing handshake
+    let mut bad_cfg = cfg;
+    bad_cfg.auth_token = Some("ahs_invalid_token".into());
+    let guest = connect_signal(&bad_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        guest.api_url.as_deref(),
+        Some("https://panel.example.com:8443")
+    );
+    assert_eq!(guest.account, None);
+}
+
+#[tokio::test]
+async fn same_account_admits_without_pairing_and_respects_gate() {
+    use crate::settings::SettingsDefaults;
+    use crate::store::BindDeviceParams;
+    use airhand_link::secure::Admission;
+
+    struct NoopUi;
+    impl SessionUi for NoopUi {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+            Ok(())
+        }
+    }
+
+    let (broker, cfg) = start_with_defaults(test_config(None), SettingsDefaults::default()).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (user_tok, _) = broker
+        .store()
+        .create_session(&alice.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+    let host_id = Identity::generate();
+    let host_pub = host_id.public();
+    let host_key_hex = hex::encode(host_pub);
+    let (dev_tok, _) = broker
+        .store()
+        .bind_device(BindDeviceParams {
+            user_id: alice.id.clone(),
+            hostname: "workstation".into(),
+            os: "linux".into(),
+            alias: None,
+            host_key: Some(host_key_hex),
+            code: None,
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let mut host_cfg = cfg.clone();
+    host_cfg.auth_token = Some(dev_tok);
+    let (mut host, host_reg) =
+        register_host_with_key(&host_cfg, None, false, Some(*host_pub)).await;
+
+    let mut ctrl_cfg = cfg;
+    ctrl_cfg.auth_token = Some(user_tok);
+    let svc = ControllerService::start(
+        Arc::new(ctrl_cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+
+    // Case A: host allows same_account => admitted as Admission::SameAccount without pairing
+    let (router, _router) = Router::start(&host.conn);
+    let router_a = router.clone();
+    let host_task = tokio::spawn(async move {
+        let msg = next(&mut host).await;
+        let ServerMsg::Incoming { same_account, .. } = msg else {
+            panic!("expected Incoming, got {msg:?}");
+        };
+        assert!(same_account);
+        let (inc, _kick) = incoming(&host, &router_a, host_reg.code, msg);
+        let gate = AccountGate {
+            id: host_id.clone(),
+            allow_same_account: true,
+        };
+        let (io, admitted) = HostStreams::open(&inc, 1, 16, &gate).await.unwrap();
+        assert_eq!(admitted.admission, Admission::SameAccount);
+        (host, host_id, io, inc.session_id)
+    });
+
+    let info = timeout(Duration::from_secs(5), async {
+        loop {
+            match svc
+                .connect(
+                    &host_reg.code.to_string(),
+                    ConnectOptions::default(),
+                    Arc::new(NoopUi),
+                    Frontend::Browser,
+                )
+                .await
+            {
+                Err(Problem::NotConnected) => tokio::time::sleep(Duration::from_millis(10)).await,
+                r => break r.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!info.guest_throttled);
+
+    let (mut host, host_id, io, sid_a) = host_task.await.unwrap();
+    let _ = io.close(sid_a, Ok(())).await;
+
+    // Case B: Gate disables same_account locally => pairing still required
+    let router_b = router.clone();
+    let reject_task = tokio::spawn(async move {
+        let msg = next(&mut host).await;
+        let (inc, _kick) = incoming(&host, &router_b, host_reg.code, msg);
+        let gate = AccountGate {
+            id: host_id,
+            allow_same_account: false,
+        };
+        assert!(HostStreams::open(&inc, 1, 16, &gate).await.is_err());
+    });
+    let err = timeout(
+        Duration::from_secs(5),
+        svc.connect(
+            &host_reg.code.to_string(),
+            ConnectOptions::default(),
+            Arc::new(NoopUi),
+            Frontend::Browser,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(err, Problem::PairingRequired);
+    reject_task.await.unwrap();
+    drop(svc);
+}
+
+#[tokio::test]
+async fn cross_account_requires_pairing_and_is_not_guest_throttled() {
+    use crate::settings::SettingsDefaults;
+    use crate::store::BindDeviceParams;
+
+    struct NoopUi;
+    impl SessionUi for NoopUi {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+            Ok(())
+        }
+    }
+
+    let (broker, cfg) = start_with_defaults(test_config(None), SettingsDefaults::default()).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let bob = broker
+        .store()
+        .admin_create_user("bob".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (bob_tok, _) = broker
+        .store()
+        .create_session(&bob.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+    let host_id = Identity::generate();
+    let (alice_dev_tok, _) = broker
+        .store()
+        .bind_device(BindDeviceParams {
+            user_id: alice.id.clone(),
+            hostname: "alice-pc".into(),
+            os: "linux".into(),
+            alias: None,
+            host_key: None,
+            code: None,
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let mut host_cfg = cfg.clone();
+    host_cfg.auth_token = Some(alice_dev_tok);
+    let (mut host, host_reg) = register_host_with_key(&host_cfg, None, false, None).await;
+
+    let mut ctrl_cfg = cfg;
+    ctrl_cfg.auth_token = Some(bob_tok);
+    let mut ctrl_sig = connect_signal(&ctrl_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    let grant = ask(&mut ctrl_sig, 1, host_reg.code, None).await.unwrap();
+    assert!(!grant.guest_throttled);
+    let ServerMsg::Incoming { same_account, .. } = next(&mut host).await else {
+        panic!("expected Incoming");
+    };
+    assert!(!same_account);
+    drop(ctrl_sig);
+
+    let svc = ControllerService::start(
+        Arc::new(ctrl_cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    let (router, _r) = Router::start(&host.conn);
+    let host_task = tokio::spawn(async move {
+        let msg = next(&mut host).await;
+        let ServerMsg::Incoming { same_account, .. } = msg else {
+            panic!("expected Incoming");
+        };
+        assert!(!same_account);
+        let (inc, _kick) = incoming(&host, &router, host_reg.code, msg);
+        let gate = AccountGate {
+            id: host_id,
+            allow_same_account: true,
+        };
+        assert!(HostStreams::open(&inc, 1, 16, &gate).await.is_err());
+    });
+    let err = timeout(Duration::from_secs(5), async {
+        loop {
+            match svc
+                .connect(
+                    &host_reg.code.to_string(),
+                    ConnectOptions::default(),
+                    Arc::new(NoopUi),
+                    Frontend::Browser,
+                )
+                .await
+            {
+                Err(Problem::NotConnected) => tokio::time::sleep(Duration::from_millis(10)).await,
+                r => break r.unwrap_err(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(err, Problem::PairingRequired);
+    host_task.await.unwrap();
+    drop(svc);
+}
+
+#[tokio::test]
+async fn pure_guest_disabled_rejects_guest_only_and_preserves_anti_enumeration() {
+    use crate::settings::SettingsDefaults;
+    use crate::store::BindDeviceParams;
+
+    let defaults = SettingsDefaults {
+        guest_relay_kbps: 0,
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (alice_tok, _) = broker
+        .store()
+        .create_session(&alice.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+    let (dev_tok, _) = broker
+        .store()
+        .bind_device(BindDeviceParams {
+            user_id: alice.id.clone(),
+            hostname: "alice-pc".into(),
+            os: "linux".into(),
+            alias: None,
+            host_key: None,
+            code: None,
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    // Guest host and bound host
+    let (mut guest_host, guest_id) = register(&cfg, None).await;
+    let mut bound_cfg = cfg.clone();
+    bound_cfg.auth_token = Some(dev_tok);
+    let (mut bound_host, bound_id) = register(&bound_cfg, None).await;
+
+    let mut guest_ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let mut auth_cfg = cfg;
+    auth_cfg.auth_token = Some(alice_tok);
+    let mut auth_ctrl = connect_signal(&auth_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+
+    // Non-existent code must still return NotFound (anti-enumeration), NOT GuestRelayDisabled
+    let mut unused = 999_999;
+    if unused == guest_id.code || unused == bound_id.code {
+        unused = 888_888;
+    }
+    assert_eq!(
+        ask(&mut guest_ctrl, 1, unused, None).await.unwrap_err(),
+        ConnectError::NotFound
+    );
+
+    // Pure guest -> guest rejected with GuestRelayDisabled
+    assert_eq!(
+        ask(&mut guest_ctrl, 2, guest_id.code, None)
+            .await
+            .unwrap_err(),
+        ConnectError::GuestRelayDisabled
+    );
+
+    // Authenticated controller -> guest host allowed and unthrottled
+    let grant = ask(&mut auth_ctrl, 3, guest_id.code, None).await.unwrap();
+    assert!(!grant.guest_throttled);
+    assert!(matches!(
+        next(&mut guest_host).await,
+        ServerMsg::Incoming { .. }
+    ));
+
+    // Guest controller -> authenticated bound host allowed and unthrottled
+    let grant = ask(&mut guest_ctrl, 4, bound_id.code, None).await.unwrap();
+    assert!(!grant.guest_throttled);
+    assert!(matches!(
+        next(&mut bound_host).await,
+        ServerMsg::Incoming { .. }
+    ));
+}
+
+#[tokio::test]
+async fn pure_guest_relay_throttles_media_but_not_control_or_authenticated() {
+    use crate::settings::SettingsDefaults;
+    use airhand_proto::{SessionHeader, datagram};
+
+    let defaults = SettingsDefaults {
+        guest_relay_kbps: 160, // 20 KB/s (initial burst = 32 KiB)
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (alice_tok, _) = broker
+        .store()
+        .create_session(&alice.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut guest_ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let grant = ask(&mut guest_ctrl, 1, host_id.code, None).await.unwrap();
+    assert!(grant.guest_throttled);
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    let sid = grant.session_id;
+
+    // 1. Transfer 80 KiB over Video(0): 32 KiB burst + ~48 KiB at 20 KB/s => measurably throttled
+    let video_tx = open_lane(&host.conn, sid, SessionLane::Video(0))
+        .await
+        .unwrap();
+    let video_rx = timeout(Duration::from_secs(2), guest_ctrl.conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let started = Instant::now();
+    let payload = vec![0x5au8; 80 * 1024];
+    let send_task = tokio::spawn(async move {
+        let mut s = video_tx;
+        s.write_all(&payload).await.unwrap();
+        s.finish().unwrap();
+    });
+    let mut rx = video_rx;
+    let mut hdr = [0u8; SessionHeader::LEN];
+    rx.read_exact(&mut hdr).await.unwrap();
+    let got = timeout(Duration::from_secs(10), rx.read_to_end(256 * 1024))
+        .await
+        .unwrap()
+        .unwrap();
+    send_task.await.unwrap();
+    assert_eq!(got.len(), 80 * 1024);
+    let guest_video_elapsed = started.elapsed();
+    assert!(
+        guest_video_elapsed >= Duration::from_millis(800),
+        "expected pure-guest video stream to be throttled, took {guest_video_elapsed:?}"
+    );
+
+    // 2. Immediately after draining bucket, Control lane & control datagram stay unthrottled
+    let mut ctrl_tx = open_lane(&host.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    let ctrl_start = Instant::now();
+    let ctrl_payload = vec![0xa5u8; 40 * 1024];
+    ctrl_tx.write_all(&ctrl_payload).await.unwrap();
+    let mut ctrl_rx = timeout(Duration::from_secs(2), guest_ctrl.conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    ctrl_rx.read_exact(&mut hdr).await.unwrap();
+    let mut ctrl_got = vec![0u8; ctrl_payload.len()];
+    timeout(Duration::from_secs(2), ctrl_rx.read_exact(&mut ctrl_got))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ctrl_got, ctrl_payload);
+    assert!(
+        ctrl_start.elapsed() < Duration::from_millis(500),
+        "control lane should not be throttled (took {:?})",
+        ctrl_start.elapsed()
+    );
+
+    let mut dgram = Vec::with_capacity(datagram::HEADER + 8);
+    dgram.extend_from_slice(&datagram::header(sid, datagram::CONTROL));
+    dgram.extend_from_slice(b"pingctrl");
+    host.conn.send_datagram(dgram.into()).unwrap();
+    let got_dg = timeout(Duration::from_secs(2), guest_ctrl.conn.read_datagram())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got_dg[datagram::HEADER..], b"pingctrl");
+    drop((ctrl_tx, ctrl_rx));
+
+    // 3. Authenticated controller on same host transfers 80 KiB over Video(0) unthrottled
+    let mut auth_cfg = cfg;
+    auth_cfg.auth_token = Some(alice_tok);
+    let mut auth_ctrl = connect_signal(&auth_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    let auth_grant = ask(&mut auth_ctrl, 2, host_id.code, None).await.unwrap();
+    assert!(!auth_grant.guest_throttled);
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    let auth_sid = auth_grant.session_id;
+
+    let auth_start = Instant::now();
+    let mut auth_tx = open_lane(&host.conn, auth_sid, SessionLane::Video(0))
+        .await
+        .unwrap();
+    let auth_send = tokio::spawn(async move {
+        auth_tx.write_all(&vec![0x33u8; 80 * 1024]).await.unwrap();
+        auth_tx.finish().unwrap();
+    });
+    let mut auth_rx = timeout(Duration::from_secs(2), auth_ctrl.conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    auth_rx.read_exact(&mut hdr).await.unwrap();
+    let auth_got = timeout(Duration::from_secs(2), auth_rx.read_to_end(256 * 1024))
+        .await
+        .unwrap()
+        .unwrap();
+    auth_send.await.unwrap();
+    assert_eq!(auth_got.len(), 80 * 1024);
+    assert!(
+        auth_start.elapsed() < Duration::from_millis(600),
+        "authenticated video stream should not be throttled (took {:?})",
+        auth_start.elapsed()
+    );
+    let _ = broker;
+}
+
+#[tokio::test]
+async fn guest_file_limit_differs_from_authenticated_and_hot_reloads() {
+    use crate::settings::SettingsDefaults;
+
+    let defaults = SettingsDefaults {
+        file_limit_bytes: Some(100_000),
+        guest_file_limit_bytes: Some(1_000),
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (alice_tok, _) = broker
+        .store()
+        .create_session(&alice.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut guest_ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let mut auth_cfg = cfg;
+    auth_cfg.auth_token = Some(alice_tok);
+    let mut auth_ctrl = connect_signal(&auth_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+
+    let guest_grant = ask(&mut guest_ctrl, 1, host_id.code, None).await.unwrap();
+    assert_eq!(guest_grant.file_limit, Some(1_000));
+    assert!(guest_grant.guest_throttled);
+    match next(&mut host).await {
+        ServerMsg::Incoming { file_limit, .. } => assert_eq!(file_limit, Some(1_000)),
+        other => panic!("{other:?}"),
+    }
+
+    let auth_grant = ask(&mut auth_ctrl, 2, host_id.code, None).await.unwrap();
+    assert_eq!(auth_grant.file_limit, Some(100_000));
+    assert!(!auth_grant.guest_throttled);
+    match next(&mut host).await {
+        ServerMsg::Incoming { file_limit, .. } => assert_eq!(file_limit, Some(100_000)),
+        other => panic!("{other:?}"),
+    }
+
+    // Live hot-reload takes effect on new sessions without restart
+    broker.settings().set_guest_file_limit_for_test(Some(2_000));
+    let guest_grant_2 = ask(&mut guest_ctrl, 3, host_id.code, None).await.unwrap();
+    assert_eq!(guest_grant_2.file_limit, Some(2_000));
+    match next(&mut host).await {
+        ServerMsg::Incoming { file_limit, .. } => assert_eq!(file_limit, Some(2_000)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn authenticate_device_status_unbind_and_force_kick() {
+    use crate::settings::SettingsDefaults;
+    use crate::store::BindDeviceParams;
+    use airhand_proto::signal::AccountInfo;
+
+    let (broker, cfg) = start_with_defaults(test_config(None), SettingsDefaults::default()).await;
+    let alice = broker
+        .store()
+        .admin_create_user("alice".into(), "password123".into(), None, None, None)
+        .await
+        .unwrap();
+    let (user_tok, _) = broker
+        .store()
+        .create_session(&alice.id, "desktop", "Desktop", "127.0.0.1")
+        .await
+        .unwrap();
+    let (dev_tok, dev_rec) = broker
+        .store()
+        .bind_device(BindDeviceParams {
+            user_id: alice.id.clone(),
+            hostname: "studio-pc".into(),
+            os: "windows".into(),
+            alias: None,
+            host_key: None,
+            code: None,
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    // Controller connects unauthenticated first, then authenticates mid-connection
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    assert_eq!(ctrl.account, None);
+    write_msg(
+        &mut ctrl.send,
+        &ClientMsg::Authenticate {
+            token: Some(user_tok),
+        },
+    )
+    .await
+    .unwrap();
+    match next(&mut ctrl).await {
+        ServerMsg::AuthResult { account } => {
+            assert_eq!(
+                account,
+                Some(AccountInfo {
+                    user_id: alice.id.clone(),
+                    username: "alice".into(),
+                })
+            );
+        }
+        other => panic!("expected AuthResult, got {other:?}"),
+    }
+
+    // Bound host registers -> same-account controller receives DeviceStatus(online=true)
+    let mut host_cfg = cfg;
+    host_cfg.auth_token = Some(dev_tok);
+    let (mut host, host_id) = register(&host_cfg, None).await;
+    assert_eq!(dev_rec.code, 0);
+    assert!(host_id.code >= CODE_MIN);
+    match next(&mut ctrl).await {
+        ServerMsg::DeviceStatus {
+            device_id,
+            code,
+            online,
+            ..
+        } => {
+            assert_eq!(device_id, dev_rec.id);
+            assert_eq!(code, host_id.code);
+            assert!(online);
+        }
+        other => panic!("expected DeviceStatus(online=true), got {other:?}"),
+    }
+
+    // Start a session and verify admin force_kick_session tears it down
+    let grant = ask(&mut ctrl, 1, host_id.code, None).await.unwrap();
+    let sid = grant.session_id;
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    let mut _h_ctrl = open_lane(&host.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    let mut _c_ctrl = open_lane(&ctrl.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    wait_until("active session enters relay", || {
+        broker.stats().starting == 0
+    })
+    .await;
+    assert_eq!(broker.active_sessions_snapshot().len(), 1);
+    assert!(broker.force_kick_session(sid));
+    wait_until("kicked session is removed", || broker.stats().sessions == 0).await;
+
+    // Unbinding device pushes DeviceUnbound to host and DeviceStatus(online=false) to controller
+    broker.unbind_device(&dev_rec.id);
+    match next(&mut host).await {
+        ServerMsg::DeviceUnbound { device_id } => assert_eq!(device_id, dev_rec.id),
+        other => panic!("expected DeviceUnbound, got {other:?}"),
+    }
+    match next(&mut ctrl).await {
+        ServerMsg::DeviceStatus {
+            device_id,
+            code,
+            online,
+            ..
+        } => {
+            assert_eq!(device_id, dev_rec.id);
+            assert_eq!(code, host_id.code);
+            assert!(!online);
+        }
+        other => panic!("expected DeviceStatus(online=false), got {other:?}"),
+    }
 }

@@ -748,6 +748,10 @@ pub trait Gate: Send + Sync + 'static {
     }
     /// 这个控制端配对过
     fn is_known(&self, key: &PublicKey) -> bool;
+    /// 本机是否绑定了账号，允许信任服务器出具的同账号证明从而免配对码直连（仍受端到端加密保护）。
+    fn allows_same_account(&self) -> bool {
+        false
+    }
     /// 本机提供远程终端（平台支持、本机用户允许）：不提供时拒绝终端会话（见 `airhand_proto::terminal`）。
     /// 默认不提供
     fn terminal(&self) -> bool {
@@ -762,6 +766,8 @@ pub enum Admission {
     Paired,
     /// 配对过的
     Known,
+    /// 同一登录账号免配对授权
+    SameAccount,
 }
 
 /// 被控端握手的结果。控制端还没确认（见 `airhand_proto::handshake` 的"确认"）：`opener` 解开的第一帧必须是
@@ -780,6 +786,8 @@ pub struct ResponderParams<'a> {
     /// 本机的控制码（配对时算进 SPAKE2 的密码）
     pub code: u32,
     pub gate: &'a dyn Gate,
+    /// 服务器在 `ServerMsg::Incoming` 里断言控制端与本被控端登录于同一账号。
+    pub same_account: bool,
 }
 
 /// 被控端：回答控制端的握手（`init` 是 `ServerMsg::Incoming::init`，见 `airhand_proto::handshake`）。
@@ -908,6 +916,8 @@ where
         Some(Admission::Paired)
     } else if p.gate.is_known(&secured.peer) {
         Some(Admission::Known)
+    } else if p.same_account && p.gate.allows_same_account() {
+        Some(Admission::SameAccount)
     } else {
         None
     };
@@ -997,6 +1007,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        same_account: std::sync::atomic::AtomicBool,
     }
 
     impl TestGate {
@@ -1007,6 +1018,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                same_account: Default::default(),
             }
         }
     }
@@ -1024,6 +1036,9 @@ mod tests {
         }
         fn is_known(&self, key: &PublicKey) -> bool {
             self.known.lock().unwrap().contains(key)
+        }
+        fn allows_same_account(&self) -> bool {
+            self.same_account.load(Ordering::Relaxed)
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
@@ -1082,6 +1097,7 @@ mod tests {
         ResponderParams {
             code: 123_456,
             gate,
+            same_account: false,
         }
     }
 
@@ -1103,13 +1119,27 @@ mod tests {
         pairing: Option<&str>,
         intro: ControllerIntro,
     ) -> (Result<Initiated>, Result<Responded>) {
+        run_with_account(gate, me, host_key, pairing, intro, false).await
+    }
+
+    async fn run_with_account(
+        gate: &TestGate,
+        me: &Identity,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+        intro: ControllerIntro,
+        same_account: bool,
+    ) -> (Result<Initiated>, Result<Responded>) {
         let ((mut cr, mut cw), (mut hr, mut hw)) = pipes();
         let (initiator, init) = initiate(params(me, host_key, pairing, &intro)).unwrap();
         // 各自拿着自己那一端：一边结束（失败）时连接随之关闭，另一边马上知道
         let c = async move { initiator.finish(&mut cr, &mut cw).await };
         let h = async move {
-            let (mut r, _) =
-                respond(&init, &mut hw, async { Ok(&mut hr) }, responder(gate)).await?;
+            let rp = ResponderParams {
+                same_account,
+                ..responder(gate)
+            };
+            let (mut r, _) = respond(&init, &mut hw, async { Ok(&mut hr) }, rp).await?;
             // 确认是控制端在控制通道上发的第一帧密文
             let mut buf = Vec::new();
             read_frame(&mut hr, 1 << 16, &mut buf).await?;
@@ -1536,5 +1566,41 @@ mod tests {
         assert_eq!(a.public(), b.public());
         assert_eq!(unhex32(&hex(a.public())), Some(*a.public()));
         assert_eq!(unhex32("zz"), None);
+    }
+
+    #[tokio::test]
+    async fn same_account_admission_requires_both_server_attestation_and_host_consent() {
+        let gate = TestGate::new(Some("482913"));
+        let me = Identity::generate();
+
+        // 1. Server says same_account = true, but host is not bound (allows_same_account = false) -> refused.
+        let (c, h) = run_with_account(&gate, &me, None, None, test_intro(), true).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+
+        // 2. Host allows same account, but server says same_account = false -> refused.
+        gate.same_account.store(true, Ordering::Relaxed);
+        let (c, h) = run_with_account(&gate, &me, None, None, test_intro(), false).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+
+        // 3. Both true: First (Noise_XX) succeeds without pairing code.
+        let (c, h) = run_with_account(&gate, &me, None, None, test_intro(), true).await;
+        let (c, h) = (c.unwrap(), h.unwrap());
+        assert_eq!(h.admission, Admission::SameAccount);
+        assert_eq!(c.secured.peer, *gate.me.public());
+
+        // 4. Known (Noise_IK) with saved host_key also succeeds under SameAccount without pairing.
+        let (c, h) = run_with_account(
+            &gate,
+            &me,
+            Some(*gate.me.public()),
+            None,
+            test_intro(),
+            true,
+        )
+        .await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().admission, Admission::SameAccount);
     }
 }

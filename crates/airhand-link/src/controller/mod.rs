@@ -384,8 +384,6 @@ struct Live {
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
     pending: Pending,
-    /// 一次粘贴经中转最多传多少（服务器在版本握手里说的，见 `airhand_proto::files`）
-    file_limit: Option<u64>,
 }
 
 struct SessionHandle {
@@ -419,6 +417,9 @@ struct Inner {
     /// 本机的身份（端到端握手里的静态密钥）：被控端据此认出配对过的控制端
     identity: Identity,
     rt: Handle,
+    auth_token: Mutex<Option<String>>,
+    api_url: Mutex<Option<String>>,
+    account: Mutex<Option<airhand_proto::signal::AccountInfo>>,
     live: Mutex<Option<Live>>,
     sessions: Mutex<HashMap<u32, SessionHandle>>,
     next_req: AtomicU32,
@@ -444,6 +445,9 @@ pub struct SessionInfo {
     pub host_key: String,
     /// 安全码（见模块说明的"端到端加密"）
     pub safety: String,
+    /// 本次中转会话是否处于纯游客限速策略下
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest_throttled: bool,
 }
 
 impl ControllerService {
@@ -457,10 +461,14 @@ impl ControllerService {
         host_online: HostOnline,
         identity: Identity,
     ) -> Self {
+        let auth_token = cfg.auth_token.clone();
         let inner = Arc::new(Inner {
             cfg,
             identity,
             rt: rt.clone(),
+            auth_token: Mutex::new(auth_token),
+            api_url: Mutex::new(None),
+            account: Mutex::new(None),
             live: Mutex::default(),
             sessions: Mutex::default(),
             next_req: AtomicU32::new(0),
@@ -469,6 +477,34 @@ impl ControllerService {
         });
         let task = rt.spawn(run(inner.clone(), report));
         Self { inner, task }
+    }
+
+    /// 服务器在版本握手里下发的 HTTP(S) 控制平面公开地址。
+    pub fn api_url(&self) -> Option<String> {
+        self.inner.api_url.lock().unwrap().clone()
+    }
+
+    /// 服务器确认的当前已登录账号摘要（未登录时为 `None`）。
+    pub fn account(&self) -> Option<airhand_proto::signal::AccountInfo> {
+        self.inner.account.lock().unwrap().clone()
+    }
+
+    /// 更新或清除用户会话凭证，已连接时同步向服务器发送 [`ClientMsg::Authenticate`]。
+    pub fn set_auth_token(&self, token: Option<String>) {
+        *self.inner.auth_token.lock().unwrap() = token.clone();
+        if token.is_none() {
+            *self.inner.account.lock().unwrap() = None;
+        }
+        let tx = self
+            .inner
+            .live
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|l| l.tx.clone());
+        if let Some(tx) = tx {
+            let _ = tx.try_send(ClientMsg::Authenticate { token });
+        }
     }
 
     /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
@@ -573,7 +609,7 @@ impl ControllerService {
             grant.session_id,
             link.paths.clone(),
             file_keys,
-            live.file_limit,
+            grant.file_limit,
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
@@ -650,7 +686,7 @@ impl ControllerService {
                 remote,
             },
         );
-        info!(sid, code, host = %grant.host_name, %safety, "session established");
+        info!(sid, code, host = %grant.host_name, %safety, guest_throttled = grant.guest_throttled, "session established");
         Ok(SessionInfo {
             sid,
             code: airhand_proto::format_code(code),
@@ -659,6 +695,7 @@ impl ControllerService {
             resume: grant.resume,
             host_key: secure::hex(&peer),
             safety,
+            guest_throttled: grant.guest_throttled,
         })
     }
 
@@ -945,6 +982,7 @@ async fn run(inner: Arc<Inner>, report: Report) {
             .await
             .and_then(|()| Err(anyhow!("the server closed the control stream")));
         let live = inner.live.lock().unwrap().take();
+        *inner.account.lock().unwrap() = None;
         if let Some(live) = live {
             // 让所有等待中的连接请求立即失败
             live.pending.lock().unwrap().clear();
@@ -954,7 +992,11 @@ async fn run(inner: Arc<Inner>, report: Report) {
 }
 
 async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
-    let sig = net::connect_signal(&inner.cfg, Role::Controller, None).await?;
+    let mut cfg = (*inner.cfg).clone();
+    cfg.auth_token = inner.auth_token.lock().unwrap().clone();
+    let sig = net::connect_signal(&cfg, Role::Controller, None).await?;
+    *inner.api_url.lock().unwrap() = sig.api_url.clone();
+    *inner.account.lock().unwrap() = sig.account.clone();
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
@@ -965,7 +1007,6 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         router,
         tx,
         pending: pending.clone(),
-        file_limit: sig.file_limit,
     });
     report(ServerState::Connected);
     info!("controller connected to the server");
@@ -996,6 +1037,10 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
                 }
+                ServerMsg::AuthResult { account } => {
+                    *inner.account.lock().unwrap() = account;
+                }
+                ServerMsg::DeviceStatus { .. } | ServerMsg::DeviceUnbound { .. } => {}
                 other => warn!("ignoring server message: {other:?}"),
             }
         }

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::wire::read_frame;
 use airhand_proto::framing;
-use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::signal::{AccountInfo, ClientHello, ClientMsg, ServerHello};
 use airhand_proto::{ALPN, MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, anyhow, bail};
 use quinn::crypto::rustls::QuicClientConfig;
@@ -54,6 +54,8 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// 可选认证凭证：控制端为用户会话令牌（`ahs_...`），被控端为设备绑定令牌（`ahd_...`）。
+    pub auth_token: Option<String>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -63,6 +65,7 @@ impl std::fmt::Debug for LinkConfig {
             .field("pinned", &self.pinned())
             .field("name", &self.name)
             .field("os", &self.os)
+            .field("authenticated", &self.auth_token.is_some())
             .finish()
     }
 }
@@ -126,7 +129,14 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            auth_token: None,
         })
+    }
+
+    /// 设置或清除认证凭证（控制端：`ahs_...`，被控端：`ahd_...`）。
+    pub fn with_auth_token(mut self, token: Option<String>) -> Self {
+        self.auth_token = token;
+        self
     }
 
     /// 没有配置指纹时，第一次连上时记下的指纹存进 `store`（配置了指纹时不用它）
@@ -202,6 +212,10 @@ pub struct Signal {
     pub recv: RecvStream,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    /// 服务器 HTTP(S) 控制平面的公开地址（例如 `https://relay.example.com:8443`）
+    pub api_url: Option<String>,
+    /// 服务端对当前认证凭证的确认结果
+    pub account: Option<AccountInfo>,
     /// 连服务器的 endpoint：直连也用它（同一个 socket，见模块说明的"直连"）
     pub endpoint: Endpoint,
     /// 从这个 socket 发打洞包
@@ -421,7 +435,8 @@ async fn handshake(
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
+    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
+        .with_auth_token(cfg.auth_token.clone());
     let mut out = framing::encode(&hello);
     if let Some(m) = first {
         framing::append_msg(&mut out, m);
@@ -456,6 +471,8 @@ async fn handshake(
         send,
         recv,
         file_limit: resp.file_limit,
+        api_url: resp.api_url,
+        account: resp.account,
         endpoint,
         punch,
     })

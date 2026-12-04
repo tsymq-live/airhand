@@ -24,6 +24,8 @@ pub(super) enum Rank {
     Bindings,
     /// 等被控端上线的控制端
     Waiters,
+    /// 已登录控制端（推送设备在线状态）
+    Controllers,
     /// 猜错控制码的计数（[`super::limits`]）
     Failures,
     /// 每个来源向每台被控端发起会话的计数
@@ -36,12 +38,13 @@ pub(super) enum Rank {
 
 impl Rank {
     #[cfg(debug_assertions)]
-    const ALL: [Rank; 9] = [
+    const ALL: [Rank; 10] = [
         Rank::Hosts,
         Rank::Reserved,
         Rank::Sessions,
         Rank::Bindings,
         Rank::Waiters,
+        Rank::Controllers,
         Rank::Failures,
         Rank::Connects,
         Rank::NewCodes,

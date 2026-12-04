@@ -170,7 +170,8 @@ mod tests {
                 async { Ok(br) },
                 ResponderParams {
                     code: 123456,
-                    gate: &*gate
+                    gate: &*gate,
+                    same_account: false,
                 }
             ),
         );

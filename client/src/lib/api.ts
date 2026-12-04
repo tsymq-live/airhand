@@ -89,6 +89,7 @@ export type Problem =
   | { kind: "serverTimeout" }
   /** 重连时对方不在线（服务器确认过是之前连上的那台）：对方重新上线时会收到 onHostOnline */
   | { kind: "hostOffline" }
+  | { kind: "guestRelayDisabled" }
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   /** 对方的身份（公钥）和记下的不一样：不自动重连，用户确认是对方重装之后输入配对码重新配对 */
   | { kind: "hostKeyChanged" }
@@ -259,6 +260,7 @@ export interface SessionInfo {
   hostKey: string;
   /** 安全码：对方托盘里显示的是同一个 */
   safety: string;
+  guestThrottled?: boolean;
 }
 
 /**
