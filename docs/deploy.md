@@ -15,7 +15,9 @@ Environment variables (see `docker-compose.yml`):
 | Variable | Default | Description |
 |---|---|---|
 | `AIRHAND_LISTEN` | `0.0.0.0:4433` | Listen address (UDP, QUIC signaling and relay) |
+| `AIRHAND_PORT` | `4433` | UDP port published on the Docker host (used by `docker-compose.yml` only) |
 | `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | HTTP/HTTPS control plane & admin dashboard listen address (TCP, single port supporting both HTTP and HTTPS; set to `off`, `disabled`, or `none` to disable) |
+| `AIRHAND_HTTP_PORT` | `8091` | TCP port published on the Docker host for the admin dashboard and account API (used by `docker-compose.yml` only; set `AIRHAND_API_URL` accordingly when changing this) |
 | `AIRHAND_HTTP_ROOT` | auto-detected | Directory serving the admin dashboard static assets (probes `admin` next to the binary, `/usr/share/airhand/admin`, then `admin/dist`) |
 | `AIRHAND_API_URL` | empty | Public HTTP/HTTPS control-plane URL advertised to clients in `ServerHello` and used for OAuth callbacks (e.g., `https://relay.example.com:8443`) |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem` / `data/key.pem` next to the server binary (`/data/cert.pem` / `/data/key.pem` in the Docker image) | Certificate paths; generated automatically if missing; the `data/` folder is created if it doesn't exist |

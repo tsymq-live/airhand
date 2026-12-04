@@ -15,7 +15,9 @@
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `AIRHAND_LISTEN` | `0.0.0.0:4433` | 监听地址（UDP，QUIC 信令与中转） |
+| `AIRHAND_PORT` | `4433` | Compose 映射到宿主机的 UDP 端口（仅用于 `docker-compose.yml`） |
 | `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | HTTP/HTTPS 控制面与管理后台监听地址（TCP，单端口同时支持 HTTP 与 HTTPS；设为 `off`、`disabled` 或 `none` 可关闭） |
+| `AIRHAND_HTTP_PORT` | `8091` | Compose 映射到宿主机的管理后台 / 账号 API TCP 端口（仅用于 `docker-compose.yml`；修改后建议同步设置 `AIRHAND_API_URL`） |
 | `AIRHAND_HTTP_ROOT` | 自动探测 | 管理后台静态文件目录（依次探测程序旁边的 `admin`、`/usr/share/airhand/admin`、`admin/dist`） |
 | `AIRHAND_API_URL` | 空 | 对外通告的控制面 HTTP/HTTPS URL（例如 `https://relay.example.com:8443`，通过信令发给客户端并用于 OAuth 回调） |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | 服务端程序旁边的 `data/cert.pem` / `data/key.pem`（Docker 镜像里是 `/data/cert.pem` / `/data/key.pem`） | 证书路径，不存在时自动生成；`data/` 文件夹不存在时自动创建 |

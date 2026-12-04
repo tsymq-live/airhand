@@ -4,6 +4,8 @@
 #   升级：先备份 data/，再 docker compose pull && docker compose up -d
 #   从源码构建：docker compose up -d --build
 #   固定版本：在本目录的 .env 文件里写 AIRHAND_VERSION=0.4.2（见 docs/deploy.zh-CN.md 的“镜像与升级”）
+#   自定义端口：在 .env 或命令行设置 AIRHAND_PORT（默认 4433）和 AIRHAND_HTTP_PORT（默认 8091）；
+#              修改后台宿主机端口时建议同步设置 AIRHAND_API_URL=https://<服务器地址>:<端口>
 #   Linux 宿主机上先调大 UDP 缓冲区的上限（容器里改不了，见 docs/deploy.zh-CN.md）：
 #     sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 # 网页控制台（在浏览器里使用的控制端）见 web/docker-compose.yml
@@ -19,8 +21,8 @@ services:
     container_name: airhand-server
     restart: unless-stopped
     ports:
-      - "4433:4433/udp" # QUIC 中转与信令（UDP）
-      - "8443:8443/tcp" # Web 管理后台与账号 API（单端口 HTTP/HTTPS 双协议）
+      - "${AIRHAND_PORT:-4433}:4433/udp" # QUIC 中转与信令（UDP）
+      - "${AIRHAND_HTTP_PORT:-8091}:8443/tcp" # Web 管理后台与账号 API（单端口 HTTP/HTTPS 双协议）
     volumes:
       - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（控制码、账号、设备、配置与日志）
     environment:
@@ -31,8 +33,8 @@ services:
       # AIRHAND_HTTP_LISTEN: "0.0.0.0:8443"
       # Web 管理后台静态前端目录（镜像内置 /usr/share/airhand/admin；如需自定义可挂载并覆盖）
       # AIRHAND_HTTP_ROOT: "/usr/share/airhand/admin"
-      # 对外公布的控制平面 URL（用于客户端自动发现后台与 OAuth 回调，不填则从请求 Host 推断）
-      # AIRHAND_API_URL: "https://relay.example.com:8443"
+      # 对外公布的控制平面 URL（用于客户端自动发现后台与 OAuth 回调，留空则从请求 Host 推断）
+      AIRHAND_API_URL: ${AIRHAND_API_URL:-}
       # 初始注册模式：open / invite / admin_only（默认 admin_only，仅管理员建号或引导页面创建首管）
       # AIRHAND_REGISTRATION_MODE: "admin_only"
       # 纯游客会话中转限速（kbps，默认 1000；0 表示禁止纯游客之间中转）
