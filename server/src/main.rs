@@ -19,10 +19,18 @@
 //! * `AIRHAND_CONNECTS_PER_MINUTE` 同一个来源（IPv4 地址 / IPv6 的 /64）一分钟内最多向同一台被控端发起几个会话，默认 6
 //! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（`0` 禁用，`unlimited` 不限）
 //! * `AIRHAND_GUEST_MAX_FILE_SIZE` 纯游客会话剪贴板文件上限，默认 `10MiB`（`0` 禁用，`unlimited` 不限）
+//! * `AIRHAND_MODE`          运行模式：`full`（默认，中心+边缘一体）/ `control`（仅中心控制+信令）/ `relay`（无状态边缘中继）
+//! * `AIRHAND_CONTROL_URL`   `relay` 模式下中心控制平面 URL（如 `https://control.example.com:8443`）
+//! * `AIRHAND_CONTROL_FP`    `relay` 模式下中心 TCP 8443 TLS 证书指纹（自签名时必填）
+//! * `AIRHAND_RELAY_TOKEN`   `relay` 模式下节点接入凭证（`ahn_...`）
+//! * `AIRHAND_RELAY_PUBLIC_ADDR` `relay` 模式下对外公布的 QUIC/UDP 地址（如 `hk-relay.example.com:4433`）
+//! * `AIRHAND_RELAY_REGION`  `relay` 模式下节点所属地区标识（可选）
+//! * `AIRHAND_RELAY_CERT` / `AIRHAND_RELAY_KEY` `relay` 模式节点独立 TLS 证书与私钥路径（默认 `data/relay-cert.pem` / `data/relay-key.pem`）
 //! * `AIRHAND_ADMIN_USER` / `AIRHAND_ADMIN_PASSWORD` 启动时若数据库尚无管理员则自动创建初始管理员
 //! * `RUST_LOG`              日志级别，默认 `info`
 //!
 //! 管理命令行：
+//! * `airhand-server [--mode full|control|relay]`
 //! * `airhand-server create-admin <username> <password>`
 //! * `airhand-server reset-password <username> <password>`
 
@@ -31,9 +39,15 @@ mod broker;
 mod codes;
 mod db;
 mod http;
+#[cfg(test)]
+mod multinode_tests;
+mod nodes;
 mod oauth;
+mod probe_mux;
+mod relay_node;
 mod settings;
 mod store;
+mod ticket;
 mod tls;
 
 use std::net::SocketAddr;
@@ -44,7 +58,7 @@ use std::time::Duration;
 use airhand_proto::ALPN;
 use anyhow::{Context, Result};
 use quinn::crypto::rustls::QuicServerConfig;
-use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig, VarInt};
+use quinn::{ServerConfig, TransportConfig, VarInt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tracing::{error, info, warn};
 
@@ -172,7 +186,7 @@ fn print_cli_help() {
     println!(
         "airhand-server {}\n\n\
          USAGE:\n  \
-           airhand-server                            Start QUIC relay & HTTP/HTTPS control plane\n  \
+           airhand-server [--mode full|control|relay]\n  \
            airhand-server create-admin <USER> <PASS> Create a new administrator user in DB\n  \
            airhand-server reset-password <USER> <PASS> Reset password and revoke sessions for USER",
         env!("CARGO_PKG_VERSION")
@@ -229,15 +243,35 @@ pub fn server_config(
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(cmd) = args.first().map(String::as_str) {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut cli_mode: Option<nodes::ServerMode> = None;
+    let mut positional_args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
+        if arg == "--mode" {
+            i += 1;
+            let val = raw_args
+                .get(i)
+                .context("--mode requires a value (full, control, or relay)")?;
+            cli_mode = Some(nodes::ServerMode::parse(val)?);
+        } else if let Some(val) = arg.strip_prefix("--mode=") {
+            cli_mode = Some(nodes::ServerMode::parse(val)?);
+        } else {
+            positional_args.push(arg.clone());
+        }
+        i += 1;
+    }
+
+    if let Some(cmd) = positional_args.first().map(String::as_str) {
         match cmd {
             "--help" | "-h" | "help" => {
                 print_cli_help();
                 return Ok(());
             }
             "create-admin" => {
-                let (username, password) = parse_user_pass_args("create-admin", &args[1..])?;
+                let (username, password) =
+                    parse_user_pass_args("create-admin", &positional_args[1..])?;
                 let db_path = resolve_db_path();
                 let store =
                     store::Store::open(Some(&db_path), settings::SettingsDefaults::default())?;
@@ -249,7 +283,8 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             "reset-password" => {
-                let (username, password) = parse_user_pass_args("reset-password", &args[1..])?;
+                let (username, password) =
+                    parse_user_pass_args("reset-password", &positional_args[1..])?;
                 let db_path = resolve_db_path();
                 let store =
                     store::Store::open(Some(&db_path), settings::SettingsDefaults::default())?;
@@ -271,6 +306,74 @@ async fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+
+    let mode = match cli_mode {
+        Some(m) => m,
+        None => match std::env::var("AIRHAND_MODE") {
+            Ok(v) if !v.trim().is_empty() => nodes::ServerMode::parse(&v)?,
+            _ => nodes::ServerMode::Full,
+        },
+    };
+
+    if mode == nodes::ServerMode::Relay {
+        let listen: SocketAddr = env_or("AIRHAND_LISTEN", "0.0.0.0:4433")
+            .parse()
+            .context("invalid AIRHAND_LISTEN")?;
+        let control_url = std::env::var("AIRHAND_CONTROL_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .context("AIRHAND_CONTROL_URL is required in relay mode")?;
+        let node_token = std::env::var("AIRHAND_RELAY_TOKEN")
+            .or_else(|_| std::env::var("AIRHAND_NODE_TOKEN"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .context("AIRHAND_RELAY_TOKEN is required in relay mode")?;
+        let control_fp = match std::env::var("AIRHAND_CONTROL_FP") {
+            Ok(v) if !v.trim().is_empty() => {
+                relay_node::parse_cert_fp_hex(&v).context("invalid AIRHAND_CONTROL_FP")?
+            }
+            _ => None,
+        };
+        let public_addr = std::env::var("AIRHAND_RELAY_PUBLIC_ADDR")
+            .or_else(|_| std::env::var("AIRHAND_PUBLIC_ADDR"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let region_hint = env_or("AIRHAND_RELAY_REGION", "");
+        let data_dir = default_data_dir();
+        let cert_path = match std::env::var("AIRHAND_RELAY_CERT") {
+            Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
+            _ => env_path("AIRHAND_CERT", data_dir.join("relay-cert.pem")),
+        };
+        let key_path = match std::env::var("AIRHAND_RELAY_KEY") {
+            Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
+            _ => env_path("AIRHAND_KEY", data_dir.join("relay-key.pem")),
+        };
+        let names: Vec<String> = env_or("AIRHAND_CERT_NAMES", "airhand-relay,airhand,localhost")
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
+        info!(
+            "Airhand relay node certificate SHA-256 fingerprint: {}",
+            cert.fingerprint
+        );
+        return relay_node::run_relay_node(relay_node::RelayNodeConfig {
+            listen,
+            public_addr,
+            control_url,
+            control_fp,
+            node_token,
+            region_hint,
+            cert_chain: cert.chain,
+            cert_key: cert.key,
+            cert_fp: cert.fingerprint,
+        })
+        .await;
+    }
 
     let listen: SocketAddr = env_or("AIRHAND_LISTEN", "0.0.0.0:4433")
         .parse()
@@ -381,7 +484,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    let broker = broker::Broker::with_store(
+    let broker = broker::Broker::with_store_and_mode(
         broker::Config {
             max_sessions_per_host: max_sessions,
             db: Some(db_path),
@@ -392,20 +495,19 @@ async fn main() -> Result<()> {
         },
         store.clone(),
         cert.fingerprint.clone(),
+        mode,
     )?;
 
-    // 收发缓冲区调大了的 socket（见 airhand_link::udp；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
-    let socket = airhand_link::udp::bind(listen, false)
-        .with_context(|| format!("can't listen on {listen}"))?;
-    let runtime = quinn::default_runtime().context("no async runtime")?;
-    let endpoint = Endpoint::new(
-        EndpointConfig::default(),
-        Some(server_config(cert.chain.clone(), cert.key.clone_key())?),
-        socket,
-        runtime,
+    // 收发缓冲区调大了的 socket（见 airhand_link::udp 与 probe_mux；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
+    let endpoint = probe_mux::bind_endpoint(
+        listen,
+        server_config(cert.chain.clone(), cert.key.clone_key())?,
     )
     .with_context(|| format!("can't listen on {listen}"))?;
-    info!("Airhand server started on udp://{listen}, up to {max_sessions} sessions per host");
+    info!(
+        mode = %mode.as_str(),
+        "Airhand server started on udp://{listen}, up to {max_sessions} sessions per host"
+    );
 
     let live_settings = broker.settings().snapshot();
     match live_settings.file_limit_bytes {

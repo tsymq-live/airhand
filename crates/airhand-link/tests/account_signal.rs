@@ -118,6 +118,7 @@ async fn host_auth_hello_refresh_and_unbound() {
                 user_id: "u1".into(),
                 username: "alice".into(),
             }),
+            relay_nodes: Vec::new(),
         };
         write_msg(&mut send, &server_hello).await.unwrap();
 
@@ -246,6 +247,7 @@ async fn controller_meta_and_device_status_handlers() {
                 user_id: "u1".into(),
                 username: "alice".into(),
             }),
+            relay_nodes: Vec::new(),
         };
         write_msg(&mut send, &server_hello).await.unwrap();
 

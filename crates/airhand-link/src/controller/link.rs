@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::PublicKey;
+use airhand_proto::signal::RelayAssignment;
 use anyhow::Result;
-use quinn::{Connection, SendStream};
+use quinn::{Connection, Endpoint, SendStream};
 
 use super::receiver::HostReceiver;
 use crate::lanes::{Feed, LaneStreams, Registration, Router, Via, first_stream, open_lane};
 use crate::merge::Merge;
 use crate::paths::{DatagramSender, Paths};
+use crate::relay_conn::{EdgeRelayGuard, select_relay};
 use crate::secure::{FileKeys, Initiator, STEP_TIMEOUT, Sealer};
 
 /// 握手做完了、本端的通道开好了的会话（见模块说明）
@@ -38,6 +40,8 @@ pub struct Established {
     pub files: (FileKeys, LaneStreams),
     /// 在中转连接上的登记：丢掉之后不再收这个会话的东西
     pub registration: Registration,
+    /// 边缘中继 QUIC 连接保护句柄：会话结束释放时关闭边缘连接。
+    pub relay_guard: Option<EdgeRelayGuard>,
 }
 
 /// 服务器批准了会话 `session_id`（发起时的握手是 `initiator`）：等被控端在控制通道上回答、做完握手、开好通道。
@@ -45,6 +49,36 @@ pub struct Established {
 pub async fn establish(
     router: &Arc<Router>,
     conn: &Connection,
+    session_id: u64,
+    initiator: Initiator,
+) -> Result<Established> {
+    establish_selected(router, conn, None, session_id, initiator).await
+}
+
+/// 在存在中心调度候选边缘节点时建立会话数据通道（支持按顺序回落至备用边缘或中心节点）。
+pub async fn establish_with_relays(
+    endpoint: &Endpoint,
+    center_router: &Arc<Router>,
+    center_conn: &Connection,
+    session_id: u64,
+    relays: &[RelayAssignment],
+    initiator: Initiator,
+) -> Result<Established> {
+    let selected = select_relay(endpoint, center_conn, center_router, session_id, relays).await?;
+    establish_selected(
+        &selected.router,
+        &selected.conn,
+        selected.guard,
+        session_id,
+        initiator,
+    )
+    .await
+}
+
+async fn establish_selected(
+    router: &Arc<Router>,
+    conn: &Connection,
+    relay_guard: Option<EdgeRelayGuard>,
     session_id: u64,
     initiator: Initiator,
 ) -> Result<Established> {
@@ -88,5 +122,6 @@ pub async fn establish(
         feed: inbox.feed,
         files: (secured.files, inbox.files),
         registration,
+        relay_guard,
     })
 }

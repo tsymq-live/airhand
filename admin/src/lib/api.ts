@@ -6,6 +6,7 @@ import type {
   AdminDevicesQuery,
   AdminHostDetail,
   AdminOverview,
+  AdminRelayNode,
   AdminSessionsQuery,
   AdminUserDetail,
   AdminUsersQuery,
@@ -15,11 +16,15 @@ import type {
   BatchUsersAction,
   BatchUsersResult,
   ConnectionLogEntry,
+  CreateNodePayload,
+  CreateNodeResponse,
   DeviceGroupRecord,
   DevicesResponse,
   HealthInfo,
   InviteCodeView,
   MaskedSettings,
+  NodeDetailResponse,
+  NodesListResponse,
   OAuthIdentityView,
   OAuthProviderName,
   OnlineHostSnapshot,
@@ -28,6 +33,7 @@ import type {
   SavedDeviceRecord,
   SettingsUpdate,
   StorageStats,
+  UpdateNodePayload,
   UserRecord,
   UserSessionView,
 } from "./types.ts";
@@ -378,4 +384,29 @@ export const api = {
   adminPurgeLogs: (data: { target: "audit" | "connections" | "all"; olderThanDays?: number }) =>
     request<PurgeLogsResult>("POST", "/api/admin/logs/purge", data),
   adminStorageStats: () => request<StorageStats>("GET", "/api/admin/storage-stats"),
+  adminListNodes: () => request<NodesListResponse>("GET", "/api/admin/nodes"),
+  adminCreateNode: (data: CreateNodePayload) =>
+    request<CreateNodeResponse>("POST", "/api/admin/nodes", data),
+  adminNodeDetail: (id: string) =>
+    request<NodeDetailResponse>("GET", `/api/admin/nodes/${encodeURIComponent(id)}`),
+  adminUpdateNode: (id: string, data: UpdateNodePayload) =>
+    request<{ node: AdminRelayNode }>(
+      "PATCH",
+      `/api/admin/nodes/${encodeURIComponent(id)}`,
+      data,
+    ),
+  adminDrainNode: (id: string, draining: boolean) =>
+    request<{ node: AdminRelayNode }>(
+      "POST",
+      `/api/admin/nodes/${encodeURIComponent(id)}/drain`,
+      { draining },
+    ),
+  adminResetNodeToken: (id: string) =>
+    request<CreateNodeResponse>(
+      "POST",
+      `/api/admin/nodes/${encodeURIComponent(id)}/reset-token`,
+      {},
+    ),
+  adminDeleteNode: (id: string) =>
+    request<{ ok: boolean }>("DELETE", `/api/admin/nodes/${encodeURIComponent(id)}`),
 };

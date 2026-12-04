@@ -176,3 +176,40 @@ test("buildQueryString and adminExportLogsUrl omit blank params and target expor
     "/api/admin/logs/connections/export?hostCode=123456&endReason=admin_kick&format=json"
   );
 });
+
+test("relay docker command builders and utilization helper format accurately", async () => {
+  const { buildRelayDockerRun, buildRelayDockerCompose, calcUtilizationPct } = await import(
+    "../src/lib/format.ts"
+  );
+
+  assert.equal(calcUtilizationPct(0, 0), null);
+  assert.equal(calcUtilizationPct(250, 500), 50);
+  assert.equal(calcUtilizationPct(900, 500), 100);
+
+  const runCmd = buildRelayDockerRun({
+    name: "HK Edge 01",
+    controlUrl: "https://ctrl.example.com:8443",
+    controlCertFp: "aabbcc",
+    nodeToken: "ahn_secret",
+    publicAddr: "hk.example.com:4433",
+    region: "ap-east",
+  });
+  assert.ok(runCmd.includes("--name hk-edge-01"));
+  assert.ok(runCmd.includes("-p 4433:4433/udp"));
+  assert.ok(runCmd.includes("AIRHAND_MODE=relay"));
+  assert.ok(runCmd.includes("AIRHAND_CONTROL_URL='https://ctrl.example.com:8443'"));
+  assert.ok(runCmd.includes("AIRHAND_CONTROL_FP='aabbcc'"));
+  assert.ok(runCmd.includes("AIRHAND_RELAY_TOKEN='ahn_secret'"));
+  assert.ok(runCmd.includes("AIRHAND_RELAY_PUBLIC_ADDR='hk.example.com:4433'"));
+  assert.ok(runCmd.includes("AIRHAND_RELAY_REGION='ap-east'"));
+
+  const compose = buildRelayDockerCompose({
+    name: "US West",
+    controlUrl: "https://ctrl.example.com:8443",
+    nodeToken: "ahn_secret2",
+  });
+  assert.ok(compose.includes("us-west:"));
+  assert.ok(compose.includes("AIRHAND_MODE: relay"));
+  assert.ok(compose.includes('AIRHAND_RELAY_TOKEN: "ahn_secret2"'));
+  assert.ok(!compose.includes("AIRHAND_CONTROL_FP"));
+});

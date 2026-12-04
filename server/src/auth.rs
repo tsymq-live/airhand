@@ -82,6 +82,11 @@ pub fn generate_device_token() -> String {
     format!("ahd_{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
+pub fn generate_relay_node_token() -> String {
+    let bytes: [u8; 32] = rand::random();
+    format!("ahn_{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
 pub fn generate_secret() -> String {
     let bytes: [u8; 24] = rand::random();
     URL_SAFE_NO_PAD.encode(bytes)

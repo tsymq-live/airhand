@@ -193,6 +193,7 @@ impl From<ConnectError> for Problem {
             ConnectError::Offline => Problem::HostOffline,
             ConnectError::Revoked => Problem::Kicked,
             ConnectError::GuestRelayDisabled => Problem::GuestRelayDisabled,
+            ConnectError::NoRelayAvailable => Problem::failed("no healthy relay node available"),
             // 服务器的版本更新，拒绝的原因这边不认识
             ConnectError::Unknown(n) => {
                 Problem::failed(format!("the server refused the connection (reason {n})"))

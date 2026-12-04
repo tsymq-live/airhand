@@ -12,6 +12,7 @@ import type { AdminOverview, HealthInfo } from "../../lib/types";
 
 interface OverviewPageProps {
   health: HealthInfo;
+  navigate: (to: string, opts?: { replace?: boolean }) => void;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -38,7 +39,7 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function OverviewPage({ health }: OverviewPageProps) {
+export function OverviewPage({ health, navigate }: OverviewPageProps) {
   const { lang, t } = useI18n();
   const { toast } = useToast();
   const locale = lang === "zh" ? "zh-CN" : "en-US";
@@ -89,6 +90,16 @@ export function OverviewPage({ health }: OverviewPageProps) {
     const ok = await copyText(fp);
     toast(ok ? t.common.copied : t.common.copyFailed, ok ? "good" : "danger");
   };
+
+  const nodesSummary = data?.nodesSummary ?? {
+    total: 0,
+    online: 0,
+    draining: 0,
+    offline: 0,
+    totalBps: 0,
+    totalActiveSessions: 0,
+  };
+  const serverMode = data?.serverMode ?? health.serverMode ?? "full";
 
   return (
     <div>
@@ -172,6 +183,30 @@ export function OverviewPage({ health }: OverviewPageProps) {
                 {formatBytes(data.relayedFileBytes)}
               </div>
             </div>
+
+            <div
+              className="kpi-card kpi-card-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("/admin/nodes")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  navigate("/admin/nodes");
+                }
+              }}
+            >
+              <div className="kpi-label">{t.overview.kpiRelayNodes}</div>
+              <div className="kpi-value num">
+                {nodesSummary.online} / {nodesSummary.total}
+              </div>
+              <div className="kpi-sub">
+                {t.overview.kpiNodesSummary
+                  .replace("{online}", String(nodesSummary.online))
+                  .replace("{draining}", String(nodesSummary.draining))
+                  .replace("{offline}", String(nodesSummary.offline))}
+              </div>
+            </div>
           </div>
 
           <div className="overview-split">
@@ -188,10 +223,17 @@ export function OverviewPage({ health }: OverviewPageProps) {
             <div className="card">
               <div className="card-header">
                 <h2 className="card-title">{t.overview.serverInfoTitle}</h2>
-                <span className="badge badge-accent mono">v{health.version}</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <span className="badge badge-teal mono">{serverMode}</span>
+                  <span className="badge badge-accent mono">v{health.version}</span>
+                </div>
               </div>
 
               <div className="kv-list">
+                <div className="kv-row">
+                  <span className="kv-key">{t.overview.serverMode}</span>
+                  <span className="kv-val mono">{serverMode}</span>
+                </div>
                 <div className="kv-row">
                   <span className="kv-key">{t.overview.uptime}</span>
                   <span className="kv-val num">{formatUptime(data.uptimeSecs)}</span>

@@ -70,6 +70,8 @@ fn incoming(
         direct: None,
         file_limit,
         same_account,
+        endpoint: host.endpoint.clone(),
+        relays: Vec::new(),
     };
     (inc, kick_tx)
 }
@@ -405,6 +407,7 @@ async fn ask_with(
             code,
             resume,
             init,
+            preferred_node: None,
         },
     )
     .await
@@ -2521,6 +2524,7 @@ async fn server_hello_reports_api_url_and_account() {
             code: None,
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
@@ -2604,6 +2608,7 @@ async fn same_account_admits_without_pairing_and_respects_gate() {
             code: None,
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
@@ -2736,6 +2741,7 @@ async fn cross_account_requires_pairing_and_is_not_guest_throttled() {
             code: None,
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
@@ -2832,6 +2838,7 @@ async fn pure_guest_disabled_rejects_guest_only_and_preserves_anti_enumeration()
             code: None,
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
@@ -3099,6 +3106,7 @@ async fn authenticate_device_status_unbind_and_force_kick() {
             code: None,
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
