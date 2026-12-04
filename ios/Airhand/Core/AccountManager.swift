@@ -58,6 +58,10 @@ struct OwnedDevice: Identifiable, Equatable {
     var liveName: String?
     var liveOs: String?
     var lastSeenAt: Double
+    var prefsData: Data? = nil
+
+    var prefsJson: JSON? { prefsData.flatMap { Json.parse($0) } }
+    var parsedPrefs: DevicePrefs? { DevicePrefs.parse(prefsJson) }
 
     var label: String {
         if let alias, !alias.isEmpty { return alias }
@@ -74,7 +78,13 @@ struct OwnedDevice: Identifiable, Equatable {
     var os: OsKind { OsKind.of(displayOs) }
 
     static func parse(_ o: JSON) -> OwnedDevice {
-        OwnedDevice(
+        let prefsData: Data?
+        if let prefsObj = o.obj("prefs"), JSONSerialization.isValidJSONObject(prefsObj) {
+            prefsData = try? JSONSerialization.data(withJSONObject: prefsObj, options: [.sortedKeys])
+        } else {
+            prefsData = nil
+        }
+        return OwnedDevice(
             id: o.str("id") ?? "",
             code: parseCode(o),
             hostName: o.str("hostname") ?? "",
@@ -87,6 +97,7 @@ struct OwnedDevice: Identifiable, Equatable {
             liveName: o.str("liveName").flatMap { $0.isEmpty ? nil : $0 },
             liveOs: o.str("liveOs").flatMap { $0.isEmpty ? nil : $0 },
             lastSeenAt: o.dbl("lastSeenAt") ?? 0,
+            prefsData: prefsData,
         )
     }
 }
@@ -101,6 +112,10 @@ struct CloudSavedDevice: Identifiable, Equatable {
     var hostKey: String
     var resume: String?
     var updatedAt: Double
+    var prefsData: Data? = nil
+
+    var prefsJson: JSON? { prefsData.flatMap { Json.parse($0) } }
+    var parsedPrefs: DevicePrefs? { DevicePrefs.parse(prefsJson) }
 
     var label: String {
         if !alias.isEmpty { return alias }
@@ -111,7 +126,13 @@ struct CloudSavedDevice: Identifiable, Equatable {
     var os: OsKind { OsKind.of(hostOs) }
 
     static func parse(_ o: JSON) -> CloudSavedDevice {
-        CloudSavedDevice(
+        let prefsData: Data?
+        if let prefsObj = o.obj("prefs"), JSONSerialization.isValidJSONObject(prefsObj) {
+            prefsData = try? JSONSerialization.data(withJSONObject: prefsObj, options: [.sortedKeys])
+        } else {
+            prefsData = nil
+        }
+        return CloudSavedDevice(
             id: o.str("id") ?? "",
             groupId: o.str("groupId").flatMap { $0.isEmpty ? nil : $0 },
             code: parseCode(o),
@@ -121,6 +142,7 @@ struct CloudSavedDevice: Identifiable, Equatable {
             hostKey: o.str("hostKey") ?? "",
             resume: Resume.fromJson(o.arr("resumeToken")),
             updatedAt: o.dbl("updatedAt") ?? 0,
+            prefsData: prefsData,
         )
     }
 }
@@ -306,6 +328,8 @@ final class AccountManager {
     private func clearLocalSession(_ msg: String? = nil) {
         pollTask?.cancel()
         pollTask = nil
+        pendingPrefs.values.forEach { $0.task?.cancel() }
+        pendingPrefs.removeAll()
         AccountSession.clear()
         setCachedToken(nil)
         loading = false
@@ -700,14 +724,182 @@ final class AccountManager {
         }
     }
 
+    private struct PendingPrefs {
+        let id = UUID()
+        let code: String
+        let hostName: String
+        let hostOs: String
+        let hostKey: String?
+        let resume: String?
+        let prefs: DevicePrefs
+        var task: Task<Void, Never>?
+    }
+
+    @ObservationIgnored private var pendingPrefs: [String: PendingPrefs] = [:]
+
+    private func normalizeCode(_ code: String) -> String {
+        Code.parse(code) ?? code
+    }
+
+    private func findOwned(code: String, hostKey: String?) -> OwnedDevice? {
+        if let key = hostKey, !key.isEmpty, let matched = cloud.ownedDevices.first(where: { $0.hostKey == key }) {
+            return matched
+        }
+        return cloud.ownedDevices.first { !code.isEmpty && $0.code == code }
+    }
+
+    private func findSaved(code: String, hostKey: String?) -> CloudSavedDevice? {
+        if let key = hostKey, !key.isEmpty, let matched = cloud.savedDevices.first(where: { $0.hostKey == key }) {
+            return matched
+        }
+        return cloud.savedDevices.first { !code.isEmpty && $0.code == code }
+    }
+
+    private func encodePrefsData(_ o: JSON) -> Data? {
+        guard JSONSerialization.isValidJSONObject(o) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
+    }
+
     @MainActor
-    func syncSavedToCloud(code: String, hostName: String, hostOs: String, hostKey: String?, resume: String?) {
+    func resolveCloudPrefs(code: String, hostKey: String?) -> DevicePrefs? {
+        let normCode = normalizeCode(code)
+        let key = hostKey.flatMap { $0.isEmpty ? nil : $0 }
+        if let owned = findOwned(code: normCode, hostKey: key) {
+            return owned.parsedPrefs
+        }
+        return findSaved(code: normCode, hostKey: key)?.parsedPrefs
+    }
+
+    @MainActor
+    func syncDevicePrefs(code: String, hostName: String, hostOs: String, hostKey: String?, resume: String?, prefs: DevicePrefs) {
+        guard session != nil else { return }
+        let normCode = normalizeCode(code)
+        let key = hostKey.flatMap { $0.isEmpty ? nil : $0 }
+
+        if let idx = findOwned(code: normCode, hostKey: key).flatMap({ m in cloud.ownedDevices.firstIndex(where: { $0.id == m.id }) }) {
+            let patched = DevicePrefs.patchCloudJson(existing: cloud.ownedDevices[idx].prefsJson, next: prefs)
+            cloud.ownedDevices[idx].prefsData = encodePrefsData(patched)
+        } else if let idx = findSaved(code: normCode, hostKey: key).flatMap({ m in cloud.savedDevices.firstIndex(where: { $0.id == m.id }) }) {
+            let patched = DevicePrefs.patchCloudJson(existing: cloud.savedDevices[idx].prefsJson, next: prefs)
+            cloud.savedDevices[idx].prefsData = encodePrefsData(patched)
+        }
+
+        pendingPrefs[normCode]?.task?.cancel()
+        var entry = PendingPrefs(
+            code: normCode,
+            hostName: hostName,
+            hostOs: hostOs,
+            hostKey: key,
+            resume: resume,
+            prefs: prefs,
+            task: nil,
+        )
+        let token = entry.id
+        let task = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.pendingPrefs[normCode]?.id == token {
+                let current = self.pendingPrefs.removeValue(forKey: normCode)
+                if let current {
+                    await self.pushDevicePrefs(current)
+                }
+            }
+        }
+        entry.task = task
+        pendingPrefs[normCode] = entry
+    }
+
+    @MainActor
+    func flushDevicePrefs(code: String) {
+        let normCode = normalizeCode(code)
+        guard let pending = pendingPrefs.removeValue(forKey: normCode) else { return }
+        pending.task?.cancel()
+        Task { @MainActor [weak self] in
+            await self?.pushDevicePrefs(pending)
+        }
+    }
+
+    @MainActor
+    private func pushDevicePrefs(_ p: PendingPrefs) async {
+        guard let sess = session else { return }
+        let token = sess.token
+        let api = sess.apiUrl
+
+        if let owned = findOwned(code: p.code, hostKey: p.hostKey) {
+            let body = DevicePrefs.patchCloudJson(existing: owned.prefsJson, next: p.prefs)
+            if let updated = try? await rpcObj(
+                "updateOwned",
+                params: ["id": owned.id, "prefs": body],
+                tokenOverride: token,
+                explicitToken: true,
+                apiOverride: api,
+            ),
+               let idx = cloud.ownedDevices.firstIndex(where: { $0.id == owned.id }) {
+                cloud.ownedDevices[idx].prefsData = encodePrefsData(updated.obj("prefs") ?? body)
+            }
+            return
+        }
+
+        if let saved = findSaved(code: p.code, hostKey: p.hostKey) {
+            let body = DevicePrefs.patchCloudJson(existing: saved.prefsJson, next: p.prefs)
+            if let updated = try? await rpcObj(
+                "updateSaved",
+                params: ["id": saved.id, "prefs": body],
+                tokenOverride: token,
+                explicitToken: true,
+                apiOverride: api,
+            ),
+               let idx = cloud.savedDevices.firstIndex(where: { $0.id == saved.id }) {
+                cloud.savedDevices[idx].prefsData = encodePrefsData(updated.obj("prefs") ?? body)
+            }
+            return
+        }
+
+        guard let key = p.hostKey, !key.isEmpty, let codeInt = Int(p.code), codeInt > 0 else { return }
+        let body = DevicePrefs.patchCloudJson(existing: nil, next: p.prefs)
+        var params: JSON = [
+            "code": codeInt,
+            "alias": "",
+            "hostName": p.hostName,
+            "hostOs": p.hostOs,
+            "hostKey": key,
+            "prefs": body,
+        ]
+        let resumeArr = Resume.toJson(p.resume)
+        if !(resumeArr is NSNull) { params["resumeToken"] = resumeArr }
+        if (try? await rpcObj("upsertSaved", params: params, tokenOverride: token, explicitToken: true, apiOverride: api)) != nil {
+            _ = try? await refreshDevices()
+        }
+    }
+
+    @MainActor
+    func syncSavedToCloud(code: String, hostName: String, hostOs: String, hostKey: String?, resume: String?, prefs: DevicePrefs? = nil) {
         guard let sess = session, let key = hostKey, !key.isEmpty else { return }
         guard let codeInt = Int(Code.parse(code) ?? ""), codeInt > 0 else { return }
         let codeStr = String(format: "%06d", codeInt)
-        let ownedMatch = cloud.ownedDevices.contains { ($0.hostKey == key) || $0.code == codeStr }
-        let savedMatch = cloud.savedDevices.first { ($0.hostKey == key) || $0.code == codeStr }
-        if ownedMatch && savedMatch == nil { return }
+        let ownedMatch = findOwned(code: codeStr, hostKey: key)
+        let savedMatch = findSaved(code: codeStr, hostKey: key)
+        let token = sess.token
+        let api = sess.apiUrl
+
+        if let ownedMatch, savedMatch == nil {
+            if let prefs, !prefs.isEmpty, (prefs.updatedAt ?? 0) > (ownedMatch.parsedPrefs?.updatedAt ?? 0) {
+                let patched = DevicePrefs.patchCloudJson(existing: ownedMatch.prefsJson, next: prefs)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if (try? await self.rpcObj(
+                        "updateOwned",
+                        params: ["id": ownedMatch.id, "prefs": patched],
+                        tokenOverride: token,
+                        explicitToken: true,
+                        apiOverride: api,
+                    )) != nil {
+                        _ = try? await self.refreshDevices()
+                    }
+                }
+            }
+            return
+        }
 
         var params: JSON = [
             "code": codeInt,
@@ -719,8 +911,12 @@ final class AccountManager {
         if let gid = savedMatch?.groupId { params["groupId"] = gid }
         let resumeArr = Resume.toJson(resume)
         if !(resumeArr is NSNull) { params["resumeToken"] = resumeArr }
-        let token = sess.token
-        let api = sess.apiUrl
+        if let prefs, !prefs.isEmpty {
+            let cloudTs = savedMatch?.parsedPrefs?.updatedAt ?? 0
+            if savedMatch?.prefsJson == nil || (prefs.updatedAt ?? 0) > cloudTs {
+                params["prefs"] = DevicePrefs.patchCloudJson(existing: savedMatch?.prefsJson, next: prefs)
+            }
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             if (try? await self.rpcObj("upsertSaved", params: params, tokenOverride: token, explicitToken: true, apiOverride: api)) != nil {

@@ -100,4 +100,62 @@ class AccountStoreTest {
         assertEquals("Workstation", updated.ownedDevices[0].label)
         assertTrue(updated.applyDeviceStatus("d1", "123456", online = true, name = "Studio", os = "Windows").ownedDevices[0].online)
     }
+
+    @Test
+    fun parseDevicePrefsOnOwnedAndSavedDevices() {
+        val snap = CloudSnapshot.parse(
+            JSONObject()
+                .put(
+                    "ownedDevices",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "d1")
+                            .put("code", 111222)
+                            .put("hostname", "Owned-Box")
+                            .put("os", "windows")
+                            .put(
+                                "prefs",
+                                JSONObject()
+                                    .put("privacy", true)
+                                    .put("audio", false)
+                                    .put("codec", "av1")
+                                    .put("note", "keep-me")
+                                    .put("updatedAt", 5000L),
+                            ),
+                    ),
+                )
+                .put(
+                    "savedDevices",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "s1")
+                            .put("code", 333444)
+                            .put("alias", "Friend")
+                            .put("hostName", "Friend-PC")
+                            .put("hostOs", "macos")
+                            .put("hostKey", "abcd")
+                            .put(
+                                "prefs",
+                                JSONObject()
+                                    .put("touchMode", "touch")
+                                    .put("swapCtrlCommand", true)
+                                    .put("tvScale", "stretch")
+                                    .put("updatedAt", 6000L),
+                            ),
+                    ),
+                ),
+        )
+        val ownedPrefs = snap.ownedDevices[0].parsedPrefs()!!
+        assertTrue(ownedPrefs.privacy == true)
+        assertFalse(ownedPrefs.audio!!)
+        assertEquals("av1", ownedPrefs.codec)
+        assertEquals(5000L, ownedPrefs.updatedAt)
+        assertEquals("keep-me", snap.ownedDevices[0].prefsObject()!!.getString("note"))
+
+        val savedPrefs = snap.savedDevices[0].parsedPrefs()!!
+        assertEquals("touch", savedPrefs.touchMode)
+        assertEquals(true, savedPrefs.swapCtrlCommand)
+        assertEquals("stretch", savedPrefs.tvScale)
+        assertEquals(6000L, savedPrefs.updatedAt)
+    }
 }

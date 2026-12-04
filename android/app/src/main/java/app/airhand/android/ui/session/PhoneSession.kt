@@ -198,12 +198,21 @@ fun PhoneSession(
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
     val phase by session.phase.collectAsState()
+    val preferredTouchMode by session.preferredTouchMode.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
     val actions = hello?.actions ?: emptyList()
 
-    var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
+    var mode by remember(session.code, os, preferredTouchMode) {
+        mutableStateOf(
+            when (preferredTouchMode) {
+                "touch" -> UiMode.TOUCH
+                "trackpad" -> UiMode.TRACKPAD
+                else -> initialMode(settings.touchMode, os)
+            },
+        )
+    }
     var menu by remember { mutableStateOf(false) }
     // 键盘换成了快捷键面板（控制电脑时）；关了键盘再打开是系统键盘
     var shortcutsOpen by remember { mutableStateOf(false) }
@@ -482,7 +491,10 @@ fun PhoneSession(
                             os = os,
                             mode = mode,
                             settings = settings,
-                            onMode = { mode = it },
+                            onMode = {
+                                mode = it
+                                session.setTouchMode(if (it == UiMode.TOUCH) "touch" else "trackpad")
+                            },
                             onUpdate = { update -> app.updateSettings(update) },
                         )
                     }
@@ -1118,7 +1130,7 @@ private fun Quality(session: RemoteSession) {
             val ok = c in hostCodecs && c in VideoDecoder.decodable
             FilterChip(
                 selected = q.codec == c,
-                onClick = { session.setQuality(q.copy(codec = c)) },
+                onClick = { session.setCodec(c) },
                 enabled = ok,
                 label = { Text(c.label) },
             )

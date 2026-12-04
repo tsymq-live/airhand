@@ -18,14 +18,16 @@ function loadLib(file: string, sandbox: object, exports: string[]) {
   vm.runInNewContext(js, sandbox);
 }
 
-const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+const plain = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function accountHarness() {
+function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
+  const lsMap = new Map<string, string>();
   let onChangedCb: ((s: any) => void) | null = null;
   let onDeviceStatusCb: ((u: any) => void) | null = null;
   let onServerMetaCb: ((m: any) => void) | null = null;
+  const signedInInitial = opts.signedIn ?? true;
   let nextSnapshot: any = {
     ownedDevices: [
       {
@@ -38,7 +40,7 @@ function accountHarness() {
         os: "Linux",
         alias: "Office Box",
         hostKey: "aa".repeat(32),
-        prefs: {},
+        prefs: { privacy: true, audio: false, updatedAt: 2000 },
         createdAt: 1,
         lastSeenAt: 1,
         online: false,
@@ -65,6 +67,50 @@ function accountHarness() {
     groups: [{ id: "grp-1", name: "Work", sortOrder: 0, createdAt: 1 }],
   };
 
+  class FakeRemoteSession {
+    kind = "desktop";
+    id = "s-test";
+    code: string;
+    settings: any;
+    saved: any;
+    pairing: any;
+    sid: number | null = 9;
+    hostName: string;
+    hostOs: string;
+    hostKey: string | null;
+    resumeToken: any;
+    mouseMode: string;
+    swapCtrlCommand: boolean;
+    state = "live";
+    prefs: any;
+    onConnected: any = null;
+    onPrefsChange: any = null;
+    constructor(code: string, settings: any, saved: any, pairing: any) {
+      this.code = code;
+      this.settings = settings;
+      this.saved = saved;
+      this.pairing = pairing;
+      this.hostName = saved?.name || `Host-${code}`;
+      this.hostOs = saved?.os || "Windows 11";
+      this.hostKey = saved?.hostKey ?? "cc".repeat(32);
+      this.resumeToken = saved?.resume ?? [7, 8];
+      this.mouseMode = saved?.prefs?.mouse ?? saved?.mouse ?? "auto";
+      this.swapCtrlCommand = saved?.prefs?.swapCtrlCommand ?? saved?.swapCtrlCommand ?? false;
+      this.prefs = { ...(saved?.prefs ?? {}), quality: settings };
+      calls.push({ method: "newRemoteSession", args: [code, plain(settings), plain(saved)] });
+    }
+    async open() {}
+    setVisible() {}
+    setForeground() {}
+    focus() {}
+    dispose() { this.state = "closed"; }
+    exportPrefs() { return { ...this.prefs }; }
+    triggerPrefsChange(patch: any) {
+      this.prefs = { ...this.prefs, ...patch };
+      this.onPrefsChange?.(this);
+    }
+  }
+
   const sandbox: any = {
     console,
     JSON,
@@ -81,6 +127,15 @@ function accountHarness() {
     Error,
     setTimeout,
     clearTimeout,
+    localStorage: {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+    },
     useCallback: (fn: unknown) => fn,
     useSyncExternalStore: () => null,
     fmtCode: (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`,
@@ -88,15 +143,7 @@ function accountHarness() {
     SCROLL_STYLES: ["auto", "edge"],
     DEFAULT_PRESET: "balanced",
     OS: "linux",
-    devices: {
-      MAX_DEVICES: 50,
-      remember: (list: any[], seen: any, now: number) => [{ ...seen, alias: list[0]?.alias ?? null, lastUsed: now }],
-      sortDevices: (list: any[]) => list,
-      patchDevice: (list: any[]) => list,
-      renameDevice: (list: any[]) => list,
-      forgetDevice: (list: any[]) => list,
-      restoreDevice: (list: any[]) => list,
-    },
+    RemoteSession: FakeRemoteSession,
     api: {
       saveDevices: async () => {},
       onDeviceStatus: (cb: (u: any) => void) => {
@@ -118,8 +165,10 @@ function accountHarness() {
             server: "relay.example.com:4433",
             apiUrl: "https://relay.example.com:8443",
             resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: true,
-            user: { id: "u1", username: "alice", displayName: "Alice", email: "", role: "user" },
+            signedIn: signedInInitial,
+            user: signedInInitial
+              ? { id: "u1", username: "alice", displayName: "Alice", email: "", role: "user" }
+              : null,
             hostBound: null,
             pendingTicket: false,
           };
@@ -134,9 +183,21 @@ function accountHarness() {
           calls.push({ method: "listDevices", args: [] });
           return plain(nextSnapshot);
         },
+        updateOwned: async (id: string, patch: any) => {
+          calls.push({ method: "updateOwned", args: [id, plain(patch)] });
+          const target = nextSnapshot.ownedDevices.find((d: any) => d.id === id);
+          if (target && patch.prefs !== undefined) target.prefs = plain(patch.prefs);
+          return plain(target ?? { id, ...patch });
+        },
+        updateSaved: async (id: string, patch: any) => {
+          calls.push({ method: "updateSaved", args: [id, plain(patch)] });
+          const target = nextSnapshot.savedDevices.find((d: any) => d.id === id);
+          if (target && patch.prefs !== undefined) target.prefs = plain(patch.prefs);
+          return plain(target ?? { id, ...patch });
+        },
         upsertSaved: async (input: any) => {
-          calls.push({ method: "upsertSaved", args: [input] });
-          return { ...input, id: "sav-new", groupId: input.groupId ?? null, createdAt: 2, updatedAt: 2 };
+          calls.push({ method: "upsertSaved", args: [plain(input)] });
+          return { ...plain(input), id: "sav-new", groupId: input.groupId ?? null, createdAt: 2, updatedAt: 2 };
         },
         unbindOwned: async (id: string) => {
           calls.push({ method: "unbindOwned", args: [id] });
@@ -158,11 +219,47 @@ function accountHarness() {
     toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
   };
 
+  loadLib("device-prefs.ts", sandbox, [
+    "sanitizeDevicePrefs",
+    "hasDevicePrefs",
+    "extractSavedDevicePrefs",
+    "toStoredDesktopPrefs",
+    "mergeDevicePrefs",
+    "patchCloudPrefs",
+    "loadLocalDevicePrefs",
+    "saveLocalDevicePrefs",
+    "deleteLocalDevicePrefs",
+  ]);
+  const devicesBox: any = {
+    Intl,
+    Math,
+    Date,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+  };
+  loadLib("devices.ts", devicesBox, [
+    "MAX_DEVICES",
+    "sortDevices",
+    "remember",
+    "patchDevice",
+    "renameDevice",
+    "forgetDevice",
+    "restoreDevice",
+  ]);
+  sandbox.devices = devicesBox;
   loadLib("store.ts", sandbox, ["store", "emptyDraft"]);
+  sandbox.store.setDevices([], opts.devicesSaved ?? false);
   loadLib("actions.ts", sandbox, [
     "initAccount",
     "loadCloudDevices",
+    "openSession",
     "rememberSession",
+    "rememberPrefs",
+    "flushCloudPrefsSync",
     "isOwnedCode",
     "unbindOwnedDevice",
     "logoutAccount",
@@ -170,6 +267,7 @@ function accountHarness() {
   return {
     sandbox,
     calls,
+    lsMap,
     emitStatus: (u: any) => onDeviceStatusCb?.(u),
     emitChanged: (s: any) => onChangedCb?.(s),
     emitMeta: (m: any) => onServerMetaCb?.(m),
@@ -221,7 +319,7 @@ test("applyDeviceStatus 实时更新绑定设备的在线状态、活跃控制�
   stop();
 });
 
-test("rememberSession 自动将外部设备同步到云端并保留现有分组，跳过自有已绑定设备", async () => {
+test("rememberSession 自动将外部设备同步到云端并保留现有分组与 prefs，跳过自有已绑定设备", async () => {
   const h = accountHarness();
   const stop = h.sandbox.initAccount();
   await tick();
@@ -271,6 +369,80 @@ test("rememberSession 自动将外部设备同步到云端并保留现有分组�
     resumeToken: [3, 4],
     prefs: { note: "keep" },
   });
+  stop();
+});
+
+test("登录状态下不同设备独立恢复并云端同步 prefs（自有设备走 updateOwned，外部设备走 updateSaved 且保留 note）", async () => {
+  const h = accountHarness({ devicesSaved: true });
+  const stop = h.sandbox.initAccount();
+  await tick();
+  await tick();
+
+  const fallbackQuality = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
+
+  // 1) 连接自有设备 111222：应恢复云端 prefs（privacy: true, audio: false）
+  await h.sandbox.openSession("111222", fallbackQuality);
+  const ownedSession = h.sandbox.store.get().sessions.at(-1);
+  assert.equal(ownedSession.saved.prefs.privacy, true);
+  assert.equal(ownedSession.saved.prefs.audio, false);
+
+  // 修改自有设备偏好并 flush：必须走 updateOwned，不走 upsertSaved
+  ownedSession.triggerPrefsChange({ privacy: false, scaleMode: "native", zoom: 1.5, updatedAt: 3000 });
+  await h.sandbox.flushCloudPrefsSync("111222");
+  const ownedUpdates = h.calls.filter((c) => c.method === "updateOwned");
+  assert.equal(ownedUpdates.length, 1);
+  assert.equal(ownedUpdates[0].args[0], "own-1");
+  assert.equal(ownedUpdates[0].args[1].prefs.privacy, false);
+  assert.equal(ownedUpdates[0].args[1].prefs.scaleMode, "native");
+  assert.equal(h.calls.filter((c) => c.method === "upsertSaved").length, 0);
+
+  // 2) 连接外部设备 333444 并修改偏好：必须走 updateSaved 且保留原有的 { note: "keep" }
+  h.sandbox.store.newTab();
+  await h.sandbox.openSession("333444", fallbackQuality);
+  const savedSession = h.sandbox.store.get().sessions.at(-1);
+  savedSession.triggerPrefsChange({ privacy: true, avSync: true, updatedAt: 4000 });
+  await h.sandbox.flushCloudPrefsSync("333444");
+  const savedUpdates = h.calls.filter((c) => c.method === "updateSaved");
+  assert.equal(savedUpdates.length, 1);
+  assert.equal(savedUpdates[0].args[0], "sav-1");
+  assert.equal(savedUpdates[0].args[1].prefs.note, "keep");
+  assert.equal(savedUpdates[0].args[1].prefs.privacy, true);
+  assert.equal(savedUpdates[0].args[1].prefs.avSync, true);
+
+  // 自有设备的 prefs 依然保持互不干扰
+  assert.equal(h.sandbox.store.get().cloud.ownedDevices[0].prefs.privacy, false);
+  stop();
+});
+
+test("未登录网页版通过 localStorage 为每台机器独立记忆配置并在重连时恢复", async () => {
+  const h = accountHarness({ signedIn: false, devicesSaved: false });
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  const fallbackQuality = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
+  await h.sandbox.openSession("444555", fallbackQuality);
+  const sA = h.sandbox.store.get().sessions.at(-1);
+  sA.triggerPrefsChange({ privacy: true, audio: false, updatedAt: 1000 });
+
+  h.sandbox.store.newTab();
+  await h.sandbox.openSession("666777", fallbackQuality);
+  const sB = h.sandbox.store.get().sessions.at(-1);
+  sB.triggerPrefsChange({ privacy: false, scaleMode: "native", zoom: 2, updatedAt: 2000 });
+
+  // 模拟刷新页面后（清空内存中的 sessions/devices，仅保留 localStorage）再次连接两台设备
+  h.sandbox.store.remove(sA.id);
+  h.sandbox.store.remove(sB.id);
+  h.sandbox.store.setDevices([], false);
+  h.calls.length = 0;
+
+  await h.sandbox.openSession("444555", fallbackQuality);
+  await h.sandbox.openSession("666777", fallbackQuality);
+  const newCalls = h.calls.filter((c) => c.method === "newRemoteSession");
+  assert.equal(newCalls[0].args[2].prefs.privacy, true);
+  assert.equal(newCalls[0].args[2].prefs.audio, false);
+  assert.equal(newCalls[1].args[2].prefs.privacy, false);
+  assert.equal(newCalls[1].args[2].prefs.scaleMode, "native");
+  assert.equal(newCalls[1].args[2].prefs.zoom, 2);
   stop();
 });
 

@@ -7,6 +7,7 @@ import app.airhand.android.controller.Resume
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 internal fun JSONObject.optStr(key: String): String =
     if (!has(key) || isNull(key)) "" else optString(key, "")
@@ -192,6 +194,7 @@ data class OwnedDevice(
     val liveName: String?,
     val liveOs: String?,
     val lastSeenAt: Long,
+    val prefsRaw: String? = null,
 ) {
     val label: String
         get() = alias?.takeIf { it.isNotBlank() }
@@ -200,6 +203,10 @@ data class OwnedDevice(
 
     val displayOs: String
         get() = liveOs?.takeIf { it.isNotBlank() } ?: hostOs
+
+    fun prefsObject(): JSONObject? = prefsRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    fun parsedPrefs(): DevicePrefs? = DevicePrefs.parse(prefsObject())
 
     companion object {
         fun parse(o: JSONObject): OwnedDevice = OwnedDevice(
@@ -215,6 +222,7 @@ data class OwnedDevice(
             liveName = o.optStrOrNull("liveName"),
             liveOs = o.optStrOrNull("liveOs"),
             lastSeenAt = o.optLong("lastSeenAt", 0L),
+            prefsRaw = o.optJSONObject("prefs")?.toString(),
         )
     }
 }
@@ -229,10 +237,15 @@ data class CloudSavedDevice(
     val hostKey: String,
     val resume: String?,
     val updatedAt: Long,
+    val prefsRaw: String? = null,
 ) {
     val label: String
         get() = alias.takeIf { it.isNotBlank() }
             ?: hostName.ifBlank { Code.format(code) }
+
+    fun prefsObject(): JSONObject? = prefsRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    fun parsedPrefs(): DevicePrefs? = DevicePrefs.parse(prefsObject())
 
     companion object {
         fun parse(o: JSONObject): CloudSavedDevice = CloudSavedDevice(
@@ -245,6 +258,7 @@ data class CloudSavedDevice(
             hostKey = o.optStr("hostKey"),
             resume = Resume.fromJson(o.optJSONArray("resumeToken")),
             updatedAt = o.optLong("updatedAt", 0L),
+            prefsRaw = o.optJSONObject("prefs")?.toString(),
         )
     }
 }
@@ -843,6 +857,170 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         }
     }
 
+    private class PendingPrefs(
+        val code: String,
+        val hostName: String,
+        val hostOs: String,
+        val hostKey: String?,
+        val resume: String?,
+        val prefs: DevicePrefs,
+    ) {
+        @Volatile
+        var job: Job? = null
+    }
+
+    private val pendingPrefs = ConcurrentHashMap<String, PendingPrefs>()
+
+    private fun normalizeCode(code: String): String {
+        val digits = Code.digits(code)
+        return if (digits.length == 6) digits else code
+    }
+
+    private fun findOwned(cloud: CloudSnapshot, code: String, key: String?): OwnedDevice? {
+        if (!key.isNullOrBlank()) {
+            cloud.ownedDevices.firstOrNull { it.hostKey == key }?.let { return it }
+        }
+        return cloud.ownedDevices.firstOrNull { code.isNotEmpty() && it.code == code }
+    }
+
+    private fun findSaved(cloud: CloudSnapshot, code: String, key: String?): CloudSavedDevice? {
+        if (!key.isNullOrBlank()) {
+            cloud.savedDevices.firstOrNull { it.hostKey == key }?.let { return it }
+        }
+        return cloud.savedDevices.firstOrNull { code.isNotEmpty() && it.code == code }
+    }
+
+    fun resolveCloudPrefs(code: String, hostKey: String?): DevicePrefs? {
+        val normCode = normalizeCode(code)
+        val key = hostKey?.takeIf { it.isNotBlank() }
+        val cloud = _state.value.cloud
+        findOwned(cloud, normCode, key)?.let { return it.parsedPrefs() }
+        return findSaved(cloud, normCode, key)?.parsedPrefs()
+    }
+
+    fun syncDevicePrefsAsync(
+        code: String,
+        hostName: String,
+        hostOs: String,
+        hostKey: String?,
+        resume: String?,
+        prefs: DevicePrefs,
+    ) {
+        if (_state.value.session == null) return
+        val normCode = normalizeCode(code)
+        val key = hostKey?.takeIf { it.isNotBlank() }
+        _state.update { st ->
+            val owned = findOwned(st.cloud, normCode, key)
+            if (owned != null) {
+                val patched = DevicePrefs.patchCloudJson(owned.prefsObject(), prefs).toString()
+                st.copy(
+                    cloud = st.cloud.copy(
+                        ownedDevices = st.cloud.ownedDevices.map {
+                            if (it.id == owned.id) it.copy(prefsRaw = patched) else it
+                        },
+                    ),
+                )
+            } else {
+                val saved = findSaved(st.cloud, normCode, key)
+                if (saved != null) {
+                    val patched = DevicePrefs.patchCloudJson(saved.prefsObject(), prefs).toString()
+                    st.copy(
+                        cloud = st.cloud.copy(
+                            savedDevices = st.cloud.savedDevices.map {
+                                if (it.id == saved.id) it.copy(prefsRaw = patched) else it
+                            },
+                        ),
+                    )
+                } else {
+                    st
+                }
+            }
+        }
+        val entry = PendingPrefs(normCode, hostName, hostOs, key, resume, prefs)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(400)
+            pendingPrefs.remove(normCode, entry)
+            pushDevicePrefs(entry)
+        }
+        entry.job = job
+        pendingPrefs.put(normCode, entry)?.job?.cancel()
+        job.start()
+    }
+
+    fun flushDevicePrefsAsync(code: String) {
+        val normCode = normalizeCode(code)
+        val pending = pendingPrefs.remove(normCode) ?: return
+        pending.job?.cancel()
+        scope.launch { pushDevicePrefs(pending) }
+    }
+
+    private suspend fun pushDevicePrefs(p: PendingPrefs) {
+        val sess = _state.value.session ?: return
+        val cloud = _state.value.cloud
+        val owned = findOwned(cloud, p.code, p.hostKey)
+        if (owned != null) {
+            val body = DevicePrefs.patchCloudJson(owned.prefsObject(), p.prefs)
+            runCatching {
+                val updated = rpcObj(
+                    "updateOwned",
+                    JSONObject().put("id", owned.id).put("prefs", body),
+                    token = sess.token,
+                    apiUrl = sess.apiUrl,
+                )
+                val nextRaw = updated.optJSONObject("prefs")?.toString() ?: body.toString()
+                _state.update { st ->
+                    st.copy(
+                        cloud = st.cloud.copy(
+                            ownedDevices = st.cloud.ownedDevices.map {
+                                if (it.id == owned.id) it.copy(prefsRaw = nextRaw) else it
+                            },
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        val saved = findSaved(cloud, p.code, p.hostKey)
+        if (saved != null) {
+            val body = DevicePrefs.patchCloudJson(saved.prefsObject(), p.prefs)
+            runCatching {
+                val updated = rpcObj(
+                    "updateSaved",
+                    JSONObject().put("id", saved.id).put("prefs", body),
+                    token = sess.token,
+                    apiUrl = sess.apiUrl,
+                )
+                val nextRaw = updated.optJSONObject("prefs")?.toString() ?: body.toString()
+                _state.update { st ->
+                    st.copy(
+                        cloud = st.cloud.copy(
+                            savedDevices = st.cloud.savedDevices.map {
+                                if (it.id == saved.id) it.copy(prefsRaw = nextRaw) else it
+                            },
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        val key = p.hostKey?.takeIf { it.isNotBlank() } ?: return
+        val codeInt = p.code.toIntOrNull()?.takeIf { it > 0 } ?: return
+        runCatching {
+            val body = DevicePrefs.patchCloudJson(null, p.prefs)
+            val params = JSONObject()
+                .put("code", codeInt)
+                .put("alias", "")
+                .put("hostName", p.hostName)
+                .put("hostOs", p.hostOs)
+                .put("hostKey", key)
+                .put("prefs", body)
+            val resumeArr = Resume.toJson(p.resume)
+            if (resumeArr != JSONObject.NULL) params.put("resumeToken", resumeArr)
+            rpcObj("upsertSaved", params, token = sess.token, apiUrl = sess.apiUrl)
+            runCatching { refreshDevices() }
+        }
+    }
+
     fun syncSavedToCloudAsync(
         code: String,
         hostName: String,
@@ -856,14 +1034,28 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         val codeInt = Code.digits(code).toIntOrNull() ?: return
         if (codeInt <= 0) return
 
-        // 如果已经在名下绑定设备列表且没有新 alias 诉求，不重复写入外部收藏（名下设备已有）
-        val existingOwned = _state.value.cloud.ownedDevices.any {
-            (!it.hostKey.isNullOrBlank() && it.hostKey == key) || it.code == "%06d".format(codeInt)
+        val codeStr = "%06d".format(codeInt)
+        val cloud = _state.value.cloud
+        val existingOwned = findOwned(cloud, codeStr, key)
+        val existingSaved = findSaved(cloud, codeStr, key)
+        val localPrefs = DevicePrefs.parse(prefs)
+        if (existingOwned != null && existingSaved == null) {
+            if (localPrefs != null && (localPrefs.updatedAt ?: 0L) > (existingOwned.parsedPrefs()?.updatedAt ?: 0L)) {
+                val patched = DevicePrefs.patchCloudJson(existingOwned.prefsObject(), localPrefs)
+                scope.launch {
+                    runCatching {
+                        rpcObj(
+                            "updateOwned",
+                            JSONObject().put("id", existingOwned.id).put("prefs", patched),
+                            token = sess.token,
+                            apiUrl = sess.apiUrl,
+                        )
+                        refreshDevices()
+                    }
+                }
+            }
+            return
         }
-        val existingSaved = _state.value.cloud.savedDevices.firstOrNull {
-            (it.hostKey.isNotBlank() && it.hostKey == key) || it.code == "%06d".format(codeInt)
-        }
-        if (existingOwned && existingSaved == null) return
 
         scope.launch {
             runCatching {
@@ -876,7 +1068,12 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                 if (existingSaved?.groupId != null) params.put("groupId", existingSaved.groupId)
                 val resumeArr = Resume.toJson(resume)
                 if (resumeArr != JSONObject.NULL) params.put("resumeToken", resumeArr)
-                if (prefs != null) params.put("prefs", prefs)
+                if (localPrefs != null) {
+                    val cloudTs = existingSaved?.parsedPrefs()?.updatedAt ?: 0L
+                    if (existingSaved?.prefsObject() == null || (localPrefs.updatedAt ?: 0L) > cloudTs) {
+                        params.put("prefs", DevicePrefs.patchCloudJson(existingSaved?.prefsObject(), localPrefs))
+                    }
+                }
                 rpcObj("upsertSaved", params, token = sess.token, apiUrl = sess.apiUrl)
                 refreshDevices()
             }

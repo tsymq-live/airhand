@@ -199,6 +199,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     init(app: AppModel, session: RemoteSession) {
         self.app = app
         self.session = session
+        ui.mode = session.preferredTouchMode
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -588,6 +589,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func setMode(_ m: String) {
         ui.mode = m
+        session.setTouchMode(m)
         updateMode()
     }
 

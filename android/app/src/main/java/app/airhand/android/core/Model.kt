@@ -34,6 +34,19 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+
+    companion object {
+        fun parse(o: JSONObject?): Quality? {
+            if (o == null) return null
+            val fps = (o.opt("fps") as? Number)?.toInt() ?: return null
+            val kbps = (o.opt("bitrateKbps") as? Number)?.toInt() ?: return null
+            val maxShort = (o.opt("maxShort") as? Number)?.toInt() ?: return null
+            if (fps !in 1..120 || kbps !in 100..100_000 || maxShort < 0) return null
+            val adaptive = (o.opt("adaptive") as? Boolean) ?: true
+            val codec = (o.opt("codec") as? String)?.let(Codec::fromWire) ?: Codec.H264
+            return Quality(fps, kbps, maxShort, adaptive, codec)
+        }
+    }
 }
 
 /** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
@@ -286,6 +299,8 @@ object Code {
     }
 
     fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code
+
+    fun digits(input: String): String = input.filter { it in '0'..'9' }
 }
 
 fun JSONObject.optStringOrNull(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null

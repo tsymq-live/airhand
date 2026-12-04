@@ -19,15 +19,66 @@ enum Codec: Int, CaseIterable, Codable, Identifiable {
 }
 
 /// 画质设置，与 `QualitySettings` 对应
-struct Quality: Equatable {
+struct Quality: Equatable, Codable {
     var fps: Int
     var kbps: Int
     var maxShort: Int
     var adaptive = true
     var codec: Codec = .h264
 
+    enum CodingKeys: String, CodingKey {
+        case fps
+        case kbps = "bitrateKbps"
+        case maxShort
+        case adaptive
+        case codec
+    }
+
+    init(fps: Int, kbps: Int, maxShort: Int, adaptive: Bool = true, codec: Codec = .h264) {
+        self.fps = fps
+        self.kbps = kbps
+        self.maxShort = maxShort
+        self.adaptive = adaptive
+        self.codec = codec
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fps = try c.decode(Int.self, forKey: .fps)
+        kbps = try c.decode(Int.self, forKey: .kbps)
+        maxShort = try c.decode(Int.self, forKey: .maxShort)
+        adaptive = (try? c.decode(Bool.self, forKey: .adaptive)) ?? true
+        if let s = try? c.decode(String.self, forKey: .codec), let parsed = Codec.fromWire(s) {
+            codec = parsed
+        } else if let n = try? c.decode(Int.self, forKey: .codec), let parsed = Codec(rawValue: n) {
+            codec = parsed
+        } else {
+            codec = .h264
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(fps, forKey: .fps)
+        try c.encode(kbps, forKey: .kbps)
+        try c.encode(maxShort, forKey: .maxShort)
+        try c.encode(adaptive, forKey: .adaptive)
+        try c.encode(codec.wire, forKey: .codec)
+    }
+
     var json: JSON {
         ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+    }
+
+    static func parse(_ o: JSON?) -> Quality? {
+        guard let o,
+              let fps = o.int("fps"), (1...120).contains(fps),
+              let kbps = o.int("bitrateKbps"), (100...100_000).contains(kbps),
+              let maxShort = o.int("maxShort"), maxShort >= 0
+        else { return nil }
+        let adaptive = o.optBool("adaptive") ?? true
+        let codec = Codec.fromWire(o.str("codec")) ?? .h264
+        return Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: adaptive, codec: codec)
     }
 }
 

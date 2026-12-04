@@ -24,6 +24,8 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.data.DevicePrefs
+import app.airhand.android.data.ScaleMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -90,7 +92,17 @@ class RemoteSession(
     private val _phase = MutableStateFlow<Phase>(Phase.Connecting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
+    /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
+    @Volatile
+    private var hostKey: String? = hostKey
+
     private val saved = app.devices.get(code)
+    private val initialPrefs: DevicePrefs? = DevicePrefs.merge(
+        saved?.effectivePrefs(),
+        app.account.resolveCloudPrefs(code, this.hostKey ?: saved?.hostKey),
+    )
+    private val defaultCodec = VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264
+
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
     val hello = MutableStateFlow<HostHello?>(null)
@@ -104,18 +116,78 @@ class RemoteSession(
     val notices = MutableStateFlow<Map<String, Notice>>(emptyMap())
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
     val cursor = MutableStateFlow(CursorState())
-    val audioOn = MutableStateFlow(app.settings.value.audio)
-    val avSyncOn = MutableStateFlow(app.settings.value.avSync)
+    val audioOn = MutableStateFlow(initialPrefs?.audio ?: app.settings.value.audio)
+    val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
 
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */
     val mouseLock = MutableStateFlow(false)
 
     /** 控制 Mac 时互换外接键盘的 Ctrl 和 ⌘（见 KeyboardController）：按设备记住，默认关闭 */
-    val swapCtrlCommand = MutableStateFlow(saved?.swapCtrlCommand == true)
+    val swapCtrlCommand = MutableStateFlow(initialPrefs?.swapCtrlCommand ?: (saved?.swapCtrlCommand == true))
+
+    private val _preferredCodec = MutableStateFlow<String?>(
+        initialPrefs?.codec ?: app.settings.value.codec.takeIf { it.isNotBlank() },
+    )
+    val preferredCodec: StateFlow<String?> = _preferredCodec.asStateFlow()
+
+    private val _preferredTouchMode = MutableStateFlow<String?>(initialPrefs?.touchMode)
+    val preferredTouchMode: StateFlow<String?> = _preferredTouchMode.asStateFlow()
+
+    private val _tvScale = MutableStateFlow(
+        ScaleMode.entries.firstOrNull { it.name.equals(initialPrefs?.tvScale, ignoreCase = true) }
+            ?: app.settings.value.tvScale,
+    )
+    val tvScale: StateFlow<ScaleMode> = _tvScale.asStateFlow()
+
+    @Volatile
+    private var preferredDisplayName: String? = initialPrefs?.displayName
+
+    @Volatile
+    private var prefsUpdatedAt: Long = initialPrefs?.updatedAt ?: 0L
+
+    private fun exportPrefs(): DevicePrefs = DevicePrefs(
+        privacy = privacyPref,
+        audio = audioOn.value,
+        avSync = avSyncOn.value,
+        gamepad = gamepadEnabled.value,
+        quality = quality.value,
+        codec = _preferredCodec.value ?: "",
+        swapCtrlCommand = swapCtrlCommand.value,
+        displayName = preferredDisplayName,
+        touchMode = _preferredTouchMode.value,
+        tvScale = _tvScale.value.name.lowercase(),
+        updatedAt = prefsUpdatedAt.takeIf { it > 0L },
+    )
+
+    private fun persistPrefs(bumpTimestamp: Boolean = true) {
+        if (bumpTimestamp) {
+            prefsUpdatedAt = maxOf(System.currentTimeMillis(), prefsUpdatedAt + 1L)
+        }
+        val p = exportPrefs()
+        val name = grantName.ifBlank { hostName.value }
+        val osName = grantOs.ifBlank { hostOs.value }
+        app.devices.savePrefs(code, p, hostName = name, hostOs = osName, hostKey = hostKey)
+        app.account.syncDevicePrefsAsync(code, name, osName, hostKey, resume, p)
+    }
 
     fun setSwapCtrlCommand(on: Boolean) {
+        if (swapCtrlCommand.value == on) return
         swapCtrlCommand.value = on
-        app.devices.setSwapCtrlCommand(code, on)
+        persistPrefs()
+    }
+
+    fun setTouchMode(mode: String) {
+        val norm = mode.lowercase()
+        if (norm != "trackpad" && norm != "touch") return
+        if (_preferredTouchMode.value == norm) return
+        _preferredTouchMode.value = norm
+        persistPrefs()
+    }
+
+    fun setTvScale(scale: ScaleMode) {
+        if (_tvScale.value == scale) return
+        _tvScale.value = scale
+        persistPrefs()
     }
 
     /** 本机播放声音出错 */
@@ -133,9 +205,12 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
+    @Volatile
+    private var privacyPref = initialPrefs?.privacy ?: false
+
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
     @Volatile
-    private var privacyWanted = false
+    private var privacyWanted = privacyPref
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -147,7 +222,7 @@ class RemoteSession(
     val gamepadDetail = MutableStateFlow<String?>(null)
 
     /** 把这里的手柄插到对方电脑上（开关，默认开） */
-    val gamepadEnabled = MutableStateFlow(true)
+    val gamepadEnabled = MutableStateFlow(initialPrefs?.gamepad ?: true)
 
     /** 这里用过的手柄（界面列出来；由会话界面的 [Gamepads] 更新） */
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
@@ -160,9 +235,9 @@ class RemoteSession(
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
     val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
-        ),
+        initialPrefs?.quality?.let { q ->
+            if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
+        } ?: Preset.of(app.settings.value.preset).quality(defaultCodec),
     )
 
     private val _clipboard = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -175,10 +250,6 @@ class RemoteSession(
 
     @Volatile
     private var resume: String? = resume
-
-    /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
-    @Volatile
-    private var hostKey: String? = hostKey
 
     /** 配对码：连上之后就不要了 */
     @Volatile
@@ -403,8 +474,9 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
-        app.account.syncSavedToCloudAsync(code, grantName, grantOs, hostKey, resume)
+        val p = exportPrefs().takeIf { prefsUpdatedAt > 0L }
+        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey, prefs = p)
+        app.account.syncSavedToCloudAsync(code, grantName, grantOs, hostKey, resume, prefs = p?.toJson())
         connectedOnce = true
         _phase.value = Phase.Live
     }
@@ -506,7 +578,13 @@ class RemoteSession(
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best), fromUser = false) else refreshSettings()
+                preferredDisplayName?.takeIf { it.isNotBlank() }?.let { wanted ->
+                    val match = h.displays.firstOrNull { it.name == wanted }
+                    if (match != null && match.index != h.current) {
+                        command { Commands.display(it, match.index) }
+                    }
+                }
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -606,6 +684,7 @@ class RemoteSession(
             sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
         }
         gamepadEnabled.value = on
+        persistPrefs()
     }
 
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
@@ -694,9 +773,10 @@ class RemoteSession(
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
-    fun setQuality(q: Quality) {
+    fun setQuality(q: Quality, fromUser: Boolean = true) {
         quality.value = q
         sendSettings()
+        if (fromUser) persistPrefs()
     }
 
     /**
@@ -721,28 +801,36 @@ class RemoteSession(
 
     private fun usableCodecs(host: List<Codec>): List<Codec> = Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable }
 
-    /** 要用的格式：用户在设置里选的（双方都支持时），否则双方都支持的压缩率最高的 */
+    /** 要用的格式：这台设备选的（双方都支持时），否则双方都支持的压缩率最高的 */
     private fun pickCodec(host: List<Codec>): Codec {
         val usable = usableCodecs(host)
-        val preferred = Codec.fromWire(app.settings.value.codec)
+        val preferred = Codec.fromWire(_preferredCodec.value ?: "")
         return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
     }
 
-    /** 选编码格式（null = 自动）：记进设置，以后的会话（包括重连）也用它 */
+    /** 选编码格式（null = 自动）：只记住当前设备的偏好 */
     fun setCodec(c: Codec?) {
-        app.updateSettings { it.copy(codec = c?.wire ?: "") }
-        val host = hello.value?.codecs ?: return
-        val next = pickCodec(host)
-        if (quality.value.codec != next) setQuality(quality.value.copy(codec = next))
+        _preferredCodec.value = c?.wire ?: ""
+        val host = hello.value?.codecs
+        if (host != null) {
+            val next = pickCodec(host)
+            if (quality.value.codec != next) setQuality(quality.value.copy(codec = next), fromUser = false)
+        }
+        persistPrefs()
     }
 
     fun selectDisplay(index: Int) {
+        displays.value.firstOrNull { it.index == index }?.name?.takeIf { it.isNotBlank() }?.let {
+            preferredDisplayName = it
+        }
         command { Commands.display(it, index) }
+        persistPrefs()
     }
 
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) startAudio() else stopAudio()
+        persistPrefs()
     }
 
     /**
@@ -753,7 +841,9 @@ class RemoteSession(
         if (viewOnly) return
         val s = privacyState.value
         if (s != null && !s.usable) return
+        privacyPref = on
         privacyWanted = on
+        persistPrefs()
         if (s == null || handle == 0L || sid < 0 || closed) return
         command { Commands.privacy(it, on) }
         privacyDetail.value = null
@@ -763,9 +853,9 @@ class RemoteSession(
     @Synchronized
     fun setAvSync(on: Boolean) {
         avSyncOn.value = on
-        app.updateSettings { it.copy(avSync = on) }
         sync.setEnabled(on && audio != null)
         decoder.refreshTiming()
+        persistPrefs()
     }
 
     /** `tell`：告诉对方开始发声音（连上的时候对方已经按握手里说的开始了，不用） */
@@ -835,6 +925,7 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
+        app.account.flushDevicePrefsAsync(code)
         signal()
         val (h, s) = handle to sid
         sender.release()

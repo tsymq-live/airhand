@@ -57,6 +57,32 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
 });
 
+test("隐私屏、声音、缩放、显示器等连接偏好按台独立保存且终端重连不丢失", () => {
+  let list = remember([], { ...seen("482913"), prefs: { privacy: true, audio: false, updatedAt: 100 } }, 1);
+  list = remember(list, { ...seen("731205"), prefs: { privacy: false, scaleMode: "native", zoom: 2, updatedAt: 200 } }, 2);
+  // 终端连接不传入 prefs（undefined）时保留已保存的桌面偏好
+  list = remember(list, { code: "482913", name: "PC-482913", os: "Windows 11", resume: null, quality: null }, 3);
+  const d1 = list.find((d) => d.code === "482913")!;
+  const d2 = list.find((d) => d.code === "731205")!;
+  assert.deepEqual(d1.prefs, { privacy: true, audio: false, updatedAt: 100 });
+  assert.deepEqual(d2.prefs, { privacy: false, scaleMode: "native", zoom: 2, updatedAt: 200 });
+
+  list = patchDevice(list, "482913", { prefs: { privacy: false, allDisplays: true, displayName: "DISP2", updatedAt: 300 } });
+  assert.deepEqual(list.find((d) => d.code === "482913")!.prefs, {
+    privacy: false,
+    allDisplays: true,
+    displayName: "DISP2",
+    updatedAt: 300,
+  });
+  // 第二台设备不受影响
+  assert.deepEqual(list.find((d) => d.code === "731205")!.prefs, {
+    privacy: false,
+    scaleMode: "native",
+    zoom: 2,
+    updatedAt: 200,
+  });
+});
+
 test("自己起的名字：重连后保留；改回对方的名字或清空就是不另起名字", () => {
   let list = remember([], seen("482913"), 1);
   list = renameDevice(list, "482913", "  书房  ");

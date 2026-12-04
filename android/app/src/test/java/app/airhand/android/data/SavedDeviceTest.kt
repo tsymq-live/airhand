@@ -1,8 +1,13 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.Codec
+import app.airhand.android.core.Quality
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SavedDeviceTest {
@@ -11,7 +16,91 @@ class SavedDeviceTest {
     fun ctrlCommandSwapIsOffByDefaultAndRemembered() {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
+        assertNull(old.effectivePrefs())
         val on = old.copy(swapCtrlCommand = true)
         assertEquals(on, SavedDevice.parse(on.toJson()))
+        assertEquals(true, on.effectivePrefs()?.swapCtrlCommand)
+    }
+
+    @Test
+    fun qualityParseValidatesBoundsAndCodec() {
+        val valid = Quality.parse(
+            JSONObject()
+                .put("fps", 60)
+                .put("bitrateKbps", 8000)
+                .put("maxShort", 1080)
+                .put("adaptive", false)
+                .put("codec", "av1"),
+        )
+        assertEquals(Quality(fps = 60, kbps = 8000, maxShort = 1080, adaptive = false, codec = Codec.AV1), valid)
+        assertNull(Quality.parse(JSONObject().put("fps", 0).put("bitrateKbps", 4000).put("maxShort", 1080)))
+        assertNull(Quality.parse(JSONObject().put("fps", 60).put("bitrateKbps", 50).put("maxShort", 1080)))
+    }
+
+    @Test
+    fun devicePrefsRoundTripMergeAndPatchCloudJson() {
+        val prefs = DevicePrefs(
+            privacy = true,
+            audio = false,
+            avSync = true,
+            gamepad = false,
+            quality = Quality(fps = 60, kbps = 16000, maxShort = 1440, adaptive = true, codec = Codec.H265),
+            codec = "h265",
+            swapCtrlCommand = true,
+            displayName = "DISPLAY2",
+            touchMode = "touch",
+            tvScale = "fill",
+            updatedAt = 2000L,
+        )
+        val parsed = DevicePrefs.parse(prefs.toJson())
+        assertEquals(prefs, parsed)
+
+        val local = DevicePrefs(privacy = true, audio = false, codec = "av1", updatedAt = 1500L)
+        val cloud = DevicePrefs(privacy = false, avSync = true, touchMode = "trackpad", updatedAt = 2500L)
+        val merged = DevicePrefs.merge(local, cloud)!!
+        assertEquals(false, merged.privacy)
+        assertEquals(false, merged.audio)
+        assertEquals(true, merged.avSync)
+        assertEquals("av1", merged.codec)
+        assertEquals("trackpad", merged.touchMode)
+        assertEquals(2500L, merged.updatedAt)
+
+        val existingCloud = JSONObject()
+            .put("note", "office mac")
+            .put("mouse", "relative")
+            .put("mic", true)
+            .put("zoom", 1.5)
+            .put("privacy", false)
+        val patched = DevicePrefs.patchCloudJson(existingCloud, prefs)
+        assertEquals("office mac", patched.getString("note"))
+        assertEquals("relative", patched.getString("mouse"))
+        assertTrue(patched.getBoolean("mic"))
+        assertEquals(1.5, patched.getDouble("zoom"), 0.001)
+        assertTrue(patched.getBoolean("privacy"))
+        assertEquals("DISPLAY2", patched.getString("displayName"))
+        assertEquals("fill", patched.getString("tvScale"))
+    }
+
+    @Test
+    fun savedDeviceRoundTripPreservesIndependentPerDevicePrefs() {
+        val dev = SavedDevice(
+            code = "123456",
+            alias = "Mac Studio",
+            hostName = "studio",
+            hostOs = "macOS",
+            lastUsed = 12345L,
+            swapCtrlCommand = true,
+            prefs = DevicePrefs(
+                privacy = true,
+                audio = false,
+                codec = "",
+                swapCtrlCommand = true,
+                touchMode = "trackpad",
+                updatedAt = 9999L,
+            ),
+        )
+        val restored = SavedDevice.parse(dev.toJson())
+        assertNotNull(restored.prefs)
+        assertEquals(dev, restored)
     }
 }

@@ -14,6 +14,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
+import type { DevicePrefs } from "./device-prefs";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 
@@ -242,6 +243,8 @@ export interface SavedDevice {
   swapCtrlCommand?: boolean;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
+  /** 防窥、声音、麦克风、缩放、显示器等其余每台设备的独立配置 */
+  prefs?: DevicePrefs | null;
 }
 
 /**

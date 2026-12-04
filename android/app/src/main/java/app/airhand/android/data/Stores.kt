@@ -285,6 +285,122 @@ class SettingsStore(context: Context) {
 }
 
 /** 连接过的设备 */
+data class DevicePrefs(
+    val privacy: Boolean? = null,
+    val audio: Boolean? = null,
+    val avSync: Boolean? = null,
+    val gamepad: Boolean? = null,
+    val quality: app.airhand.android.core.Quality? = null,
+    val codec: String? = null,
+    val swapCtrlCommand: Boolean? = null,
+    val displayName: String? = null,
+    val touchMode: String? = null,
+    val tvScale: String? = null,
+    val updatedAt: Long? = null,
+) {
+    fun isEmpty(): Boolean =
+        privacy == null &&
+            audio == null &&
+            avSync == null &&
+            gamepad == null &&
+            quality == null &&
+            codec == null &&
+            swapCtrlCommand == null &&
+            displayName == null &&
+            touchMode == null &&
+            tvScale == null
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        privacy?.let { put("privacy", it) }
+        audio?.let { put("audio", it) }
+        avSync?.let { put("avSync", it) }
+        gamepad?.let { put("gamepad", it) }
+        quality?.let { put("quality", it.toJson()) }
+        codec?.let { put("codec", it) }
+        swapCtrlCommand?.let { put("swapCtrlCommand", it) }
+        displayName?.let { put("displayName", it) }
+        touchMode?.let { put("touchMode", it) }
+        tvScale?.let { put("tvScale", it) }
+        updatedAt?.takeIf { it > 0L }?.let { put("updatedAt", it) }
+    }
+
+    companion object {
+        private val TOUCH_MODES = setOf("trackpad", "touch")
+        private val TV_SCALES = setOf("fit", "fill", "stretch")
+
+        fun parse(o: JSONObject?): DevicePrefs? {
+            if (o == null) return null
+            val privacy = o.opt("privacy") as? Boolean
+            val audio = o.opt("audio") as? Boolean
+            val avSync = o.opt("avSync") as? Boolean
+            val gamepad = o.opt("gamepad") as? Boolean
+            val quality = app.airhand.android.core.Quality.parse(o.optJSONObject("quality"))
+            val codecRaw = o.opt("codec") as? String
+            val codec = when {
+                codecRaw == null -> null
+                codecRaw.isEmpty() -> ""
+                else -> app.airhand.android.core.Codec.fromWire(codecRaw)?.wire
+            }
+            val swapCtrlCommand = o.opt("swapCtrlCommand") as? Boolean
+            val displayName = (o.opt("displayName") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+            val touchMode = (o.opt("touchMode") as? String)?.lowercase()?.takeIf { it in TOUCH_MODES }
+            val tvScale = (o.opt("tvScale") as? String)?.lowercase()?.takeIf { it in TV_SCALES }
+            val updatedAt = (o.opt("updatedAt") as? Number)?.toLong()?.takeIf { it > 0L }
+            return DevicePrefs(
+                privacy = privacy,
+                audio = audio,
+                avSync = avSync,
+                gamepad = gamepad,
+                quality = quality,
+                codec = codec,
+                swapCtrlCommand = swapCtrlCommand,
+                displayName = displayName,
+                touchMode = touchMode,
+                tvScale = tvScale,
+                updatedAt = updatedAt,
+            ).takeIf { !it.isEmpty() }
+        }
+
+        fun merge(local: DevicePrefs?, cloud: DevicePrefs?): DevicePrefs? {
+            if (local == null || local.isEmpty()) return cloud?.takeIf { !it.isEmpty() }
+            if (cloud == null || cloud.isEmpty()) return local
+            val lt = local.updatedAt ?: 0L
+            val ct = cloud.updatedAt ?: 0L
+            val (primary, secondary) = if (lt > ct) local to cloud else cloud to local
+            val ts = maxOf(lt, ct).takeIf { it > 0L }
+            return DevicePrefs(
+                privacy = primary.privacy ?: secondary.privacy,
+                audio = primary.audio ?: secondary.audio,
+                avSync = primary.avSync ?: secondary.avSync,
+                gamepad = primary.gamepad ?: secondary.gamepad,
+                quality = primary.quality ?: secondary.quality,
+                codec = primary.codec ?: secondary.codec,
+                swapCtrlCommand = primary.swapCtrlCommand ?: secondary.swapCtrlCommand,
+                displayName = primary.displayName ?: secondary.displayName,
+                touchMode = primary.touchMode ?: secondary.touchMode,
+                tvScale = primary.tvScale ?: secondary.tvScale,
+                updatedAt = ts,
+            ).takeIf { !it.isEmpty() }
+        }
+
+        fun patchCloudJson(existing: JSONObject?, next: DevicePrefs): JSONObject {
+            val out = if (existing != null) JSONObject(existing.toString()) else JSONObject()
+            next.privacy?.let { out.put("privacy", it) }
+            next.audio?.let { out.put("audio", it) }
+            next.avSync?.let { out.put("avSync", it) }
+            next.gamepad?.let { out.put("gamepad", it) }
+            next.quality?.let { out.put("quality", it.toJson()) }
+            next.codec?.let { out.put("codec", it) }
+            next.swapCtrlCommand?.let { out.put("swapCtrlCommand", it) }
+            next.displayName?.let { out.put("displayName", it) }
+            next.touchMode?.let { out.put("touchMode", it) }
+            next.tvScale?.let { out.put("tvScale", it) }
+            next.updatedAt?.takeIf { it > 0L }?.let { out.put("updatedAt", it) }
+            return out
+        }
+    }
+}
+
 data class SavedDevice(
     /** 6 位控制码 */
     val code: String,
@@ -299,8 +415,15 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    val prefs: DevicePrefs? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
+
+    fun effectivePrefs(): DevicePrefs? = when {
+        prefs == null && swapCtrlCommand -> DevicePrefs(swapCtrlCommand = true)
+        prefs != null && prefs.swapCtrlCommand == null && swapCtrlCommand -> prefs.copy(swapCtrlCommand = true)
+        else -> prefs
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("code", code)
@@ -311,6 +434,9 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .apply {
+            prefs?.takeIf { !it.isEmpty() }?.let { put("prefs", it.toJson()) }
+        }
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -322,6 +448,7 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            prefs = DevicePrefs.parse(o.optJSONObject("prefs")),
         )
     }
 }
@@ -350,14 +477,50 @@ class DeviceStore(context: Context) {
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
+    fun connected(
+        code: String,
+        hostName: String,
+        hostOs: String,
+        resume: String,
+        hostKey: String?,
+        prefs: DevicePrefs? = null,
+    ) {
         val old = get(code)
+        val mergedPrefs = prefs?.takeIf { !it.isEmpty() } ?: old?.prefs
         val d = (old ?: SavedDevice(code)).copy(
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
             resume = resume,
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
+            swapCtrlCommand = mergedPrefs?.swapCtrlCommand ?: (old?.swapCtrlCommand ?: false),
+            prefs = mergedPrefs,
+        )
+        set(_flow.value.filter { it.code != code } + d)
+    }
+
+    @Synchronized
+    fun savePrefs(
+        code: String,
+        prefs: DevicePrefs,
+        hostName: String = "",
+        hostOs: String = "",
+        hostKey: String? = null,
+    ) {
+        val old = get(code)
+        val nextPrefs = prefs.takeIf { !it.isEmpty() }
+        val d = (old ?: SavedDevice(
+            code = code,
+            hostName = hostName,
+            hostOs = hostOs,
+            lastUsed = System.currentTimeMillis(),
+            hostKey = hostKey?.takeIf { it.isNotBlank() },
+        )).copy(
+            hostName = (old?.hostName ?: "").ifBlank { hostName },
+            hostOs = (old?.hostOs ?: "").ifBlank { hostOs },
+            hostKey = old?.hostKey?.takeIf { it.isNotBlank() } ?: hostKey?.takeIf { it.isNotBlank() },
+            swapCtrlCommand = nextPrefs?.swapCtrlCommand ?: (old?.swapCtrlCommand ?: false),
+            prefs = nextPrefs,
         )
         set(_flow.value.filter { it.code != code } + d)
     }
@@ -369,7 +532,18 @@ class DeviceStore(context: Context) {
 
     @Synchronized
     fun setSwapCtrlCommand(code: String, on: Boolean) {
-        set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+        val now = System.currentTimeMillis()
+        set(_flow.value.map {
+            if (it.code == code) {
+                val nextPrefs = (it.effectivePrefs() ?: DevicePrefs()).copy(
+                    swapCtrlCommand = on,
+                    updatedAt = now,
+                )
+                it.copy(swapCtrlCommand = on, prefs = nextPrefs)
+            } else {
+                it
+            }
+        })
     }
 
     @Synchronized

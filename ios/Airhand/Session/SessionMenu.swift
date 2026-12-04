@@ -272,7 +272,6 @@ struct QualityPage: View {
                 ForEach(Preset.allCases) { p in
                     Button {
                         session.setQuality(p.quality(session.quality.codec))
-                        app.settings.preset = p.rawValue
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -287,7 +286,8 @@ struct QualityPage: View {
             }
             Section(L.t("codec")) {
                 let usable = session.usableCodecs
-                let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
+                let prefCodec = session.preferredCodec ?? ""
+                let auto = prefCodec.isEmpty || !usable.contains(where: { $0.wire == prefCodec })
                 Button {
                     session.setCodec(nil)
                 } label: {
