@@ -27,7 +27,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use quinn::SendStream;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use super::{CLIPBOARD_POLL, Clip, ClipboardSync, send_clipboard};
@@ -985,8 +985,17 @@ pub(super) async fn run(
         };
         let mut tick = tokio::time::interval(CLIPBOARD_POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut clip_changes = clip.lock().unwrap().changes();
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                ok = clip_changed(&mut clip_changes) => {
+                    if !ok {
+                        clip_changes = None;
+                        continue;
+                    }
+                }
+            }
             // poll 只取后台读任务已完成的结果，锁内不执行或等待剪贴板 IO。
             let got = clip.lock().unwrap().poll();
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
@@ -1120,9 +1129,35 @@ fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
     }
 }
 
+/// 等到剪贴板变化通知（没有通知通道时一直挂起，由轮询定时器触发）。
+async fn clip_changed(rx: &mut Option<watch::Receiver<u64>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn clip_changed_wakes_on_update_and_handles_closed_sender() {
+        let (tx, rx) = watch::channel(0u64);
+        let mut opt = Some(rx);
+        tx.send_modify(|n| *n += 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), clip_changed(&mut opt))
+                .await
+                .unwrap()
+        );
+        drop(tx);
+        assert!(
+            !tokio::time::timeout(Duration::from_millis(200), clip_changed(&mut opt))
+                .await
+                .unwrap()
+        );
+    }
 
     /// 终端的输出被拆在哪里都解得对：拆开的字符留到下一段，坏字节换成 U+FFFD，用掉的字节数加起来就是收到的
     #[test]

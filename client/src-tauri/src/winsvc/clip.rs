@@ -342,12 +342,15 @@ pub fn withdraw(key: u64) {
 }
 
 /// 本机剪贴板里复制的文件：请托盘以登录的用户的身份读（见模块说明）。阻塞的。没有托盘时是 `None`
-/// （调用的一方自己读；本机复制的文件也要托盘读，反正公告不了）。托盘一直不回答（[`COPIED_WAIT`]）当作没有复制文件
+/// （调用的一方自己读；本机复制的文件也要托盘读，反正公告不了）。托盘未及时回答或管道断开时返回错误，
+/// 避免把这一次剪贴板序号误缓存成空内容
 pub fn copied_files() -> Option<Result<Option<Vec<PathBuf>>, arboard::Error>> {
     let conn = tray()?;
     let Some(f) = conn.call(|req| Msg::ReadCopied { req }, COPIED_WAIT) else {
         warn!("the tray didn't tell which files are on the clipboard");
-        return Some(Ok(None));
+        return Some(Err(arboard::Error::Unknown {
+            description: "the tray didn't answer which files are on the clipboard".into(),
+        }));
     };
     Some(match f.msg {
         Msg::Copied {

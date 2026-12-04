@@ -169,6 +169,11 @@ pub trait ClipboardSync: Send + 'static {
     fn apply_files(&self, offer: RemoteOffer) {
         offer.ready();
     }
+    /// 剪贴板可能发生变化或后台读取完成时的通知。返回 `Some` 时会话会立刻再调一次 [`Self::poll`]，
+    /// 不必等下一个 [`CLIPBOARD_POLL`] 周期。
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }
 
 /// 控制台在哪里。
