@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use crate::wire::read_frame;
 use airhand_proto::framing;
-use airhand_proto::signal::{AccountInfo, ClientHello, ClientMsg, ServerHello};
-use airhand_proto::{ALPN, MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
+use airhand_proto::signal::{AccountInfo, ClientHello, ClientMsg, RelayNodeSummary, ServerHello};
+use airhand_proto::{ALPN, MAX_SIGNAL_MSG, RELAY_ALPN, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, anyhow, bail};
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{
@@ -216,6 +216,8 @@ pub struct Signal {
     pub api_url: Option<String>,
     /// 服务端对当前认证凭证的确认结果
     pub account: Option<AccountInfo>,
+    /// 服务器下发的健康边缘中继节点摘要清单（供客户端 UDP 测速）
+    pub relay_nodes: Vec<RelayNodeSummary>,
     /// 连服务器的 endpoint：直连也用它（同一个 socket，见模块说明的"直连"）
     pub endpoint: Endpoint,
     /// 从这个 socket 发打洞包
@@ -253,7 +255,11 @@ struct Seen {
 }
 
 /// `expected`：只认这个指纹；`None` 表示第一次连接，什么证书都接受（指纹记在 `seen` 里）
-fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientConfig> {
+fn client_config_with_alpn(
+    expected: Option<[u8; 32]>,
+    seen: Arc<Seen>,
+    alpn: &[u8],
+) -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -264,10 +270,23 @@ fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientCo
             seen,
         }))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = vec![alpn.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(Arc::new(transport_config()));
     Ok(cfg)
+}
+
+fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientConfig> {
+    client_config_with_alpn(expected, seen, ALPN)
+}
+
+/// 边缘中继节点专用客户端 QUIC 配置：强制校验中心签发的证书指纹，ALPN 固定为 `airhand-relay/1`。
+pub(crate) fn relay_client_config(expected: [u8; 32]) -> Result<ClientConfig> {
+    client_config_with_alpn(Some(expected), Arc::new(Seen::default()), RELAY_ALPN)
+}
+
+pub(crate) async fn resolve_addr(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
+    resolve(addr).await
 }
 
 /// 解析服务器地址，返回 (全部地址，按连接的先后排好, SNI)。
@@ -473,6 +492,7 @@ async fn handshake(
         file_limit: resp.file_limit,
         api_url: resp.api_url,
         account: resp.account,
+        relay_nodes: resp.relay_nodes,
         endpoint,
         punch,
     })

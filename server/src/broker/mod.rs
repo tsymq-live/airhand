@@ -35,13 +35,14 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::codes::{Barrier, Bindings};
+use crate::nodes::{NodeManager, ServerMode};
 use crate::settings::{RuntimeSettings, SettingsDefaults};
 use crate::store::Store;
 
 mod limits;
 mod lock;
 mod registry;
-mod relay;
+pub(crate) mod relay;
 #[cfg(test)]
 mod tests;
 pub mod throttle;
@@ -109,6 +110,7 @@ impl SignalTx {
 
 pub struct Broker {
     cfg: Config,
+    mode: ServerMode,
     /// 给控制码密钥签名的服务器密钥（随数据库保存，见 [`Bindings::server_key`]）
     key: [u8; 32],
     // 锁的先后见模块说明的"锁"（按字段的顺序排）
@@ -133,11 +135,13 @@ pub struct Broker {
     /// 每个来源（[`limiter_key`]）现在有几条连接
     conns: Ranked<HashMap<std::net::IpAddr, usize>>,
     next_conn: AtomicU64,
-    /// 启动以来文件流一共转发了多少字节（见 [`relay`]）
+    /// 启动以来中心本机文件流一共转发了多少字节（见 [`relay`]）
     file_bytes: Arc<AtomicU64>,
-    /// 启动以来所有中转流量总字节数
+    /// 启动以来中心本机中转流量总字节数
     relay_bytes: Arc<AtomicU64>,
     bandwidth: Arc<BandwidthTracker>,
+    cluster_bandwidth: Arc<BandwidthTracker>,
+    nodes: Arc<NodeManager>,
     store: Arc<Store>,
     settings: Arc<RuntimeSettings>,
     started_at: Instant,
@@ -180,6 +184,8 @@ pub struct ActiveSessionSnapshot {
     pub controller_ip: String,
     pub same_account: bool,
     pub guest_throttled: bool,
+    pub relay_node_id: Option<String>,
+    pub relay_node_name: String,
     pub path_mode: &'static str,
     pub started_at: i64,
     pub duration_secs: u64,
@@ -197,10 +203,32 @@ pub struct OnlineDeviceLive {
     pub active_sessions: usize,
 }
 
-async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
-    while let Some(msg) = rx.recv().await {
-        if write_msg(&mut send, &msg).await.is_err() {
-            break;
+async fn writer_loop(
+    mut send: SendStream,
+    mut rx: mpsc::Receiver<ServerMsg>,
+    mut nodes_rx: tokio::sync::watch::Receiver<Vec<airhand_proto::signal::RelayNodeSummary>>,
+) {
+    nodes_rx.borrow_and_update();
+    loop {
+        tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(msg) => {
+                    if write_msg(&mut send, &msg).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            res = nodes_rx.changed() => {
+                if res.is_err() {
+                    break;
+                }
+                let nodes = nodes_rx.borrow_and_update().clone();
+                if write_msg(&mut send, &ServerMsg::RelayNodes { nodes }).await.is_err() {
+                    break;
+                }
+            }
         }
     }
 }
@@ -215,16 +243,26 @@ impl Broker {
             ..Default::default()
         };
         let store = Store::open(cfg.db.as_deref(), defaults)?;
-        Self::with_bindings_and_store(cfg, bindings, store, String::new())
+        Self::with_bindings_and_store(cfg, bindings, store, String::new(), ServerMode::Full)
     }
 
+    #[allow(dead_code)]
     pub fn with_store(
         cfg: Config,
         store: Arc<Store>,
         cert_fingerprint: String,
     ) -> Result<Arc<Self>> {
+        Self::with_store_and_mode(cfg, store, cert_fingerprint, ServerMode::Full)
+    }
+
+    pub fn with_store_and_mode(
+        cfg: Config,
+        store: Arc<Store>,
+        cert_fingerprint: String,
+        mode: ServerMode,
+    ) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
-        Self::with_bindings_and_store(cfg, bindings, store, cert_fingerprint)
+        Self::with_bindings_and_store(cfg, bindings, store, cert_fingerprint, mode)
     }
 
     fn with_bindings_and_store(
@@ -232,10 +270,13 @@ impl Broker {
         bindings: Bindings,
         store: Arc<Store>,
         cert_fingerprint: String,
+        mode: ServerMode,
     ) -> Result<Arc<Self>> {
         let settings = store.settings();
+        let nodes = NodeManager::new(store.ticket_signer());
         Ok(Arc::new(Self {
             cfg,
+            mode,
             key: bindings.server_key(),
             hosts: Ranked::default_with(Rank::Hosts),
             reserved: Ranked::default_with(Rank::Reserved),
@@ -251,11 +292,21 @@ impl Broker {
             file_bytes: Arc::default(),
             relay_bytes: Arc::default(),
             bandwidth: Arc::default(),
+            cluster_bandwidth: Arc::default(),
+            nodes,
             store,
             settings,
             started_at: Instant::now(),
             cert_fingerprint,
         }))
+    }
+
+    pub fn mode(&self) -> ServerMode {
+        self.mode
+    }
+
+    pub fn nodes(&self) -> &Arc<NodeManager> {
+        &self.nodes
     }
 
     pub fn settings(&self) -> &Arc<RuntimeSettings> {
@@ -283,6 +334,10 @@ impl Broker {
         loop {
             tick.tick().await;
             self.bandwidth.tick_1s();
+            let (center_bps, _) = self.bandwidth.snapshot();
+            let (edge_bps, _, _, _) = self.nodes.aggregate_runtime_stats();
+            self.cluster_bandwidth
+                .tick_1s_with_extra(center_bps.saturating_add(edge_bps));
             self.tick_session_rates();
             let now = Instant::now();
             if now >= next_sweep {
@@ -350,8 +405,16 @@ impl Broker {
         self.relay_bytes.load(Ordering::Relaxed)
     }
 
+    #[allow(dead_code)]
     pub fn bandwidth_snapshot(&self) -> (u64, Vec<BandwidthPoint>) {
         self.bandwidth.snapshot()
+    }
+
+    pub fn cluster_bandwidth_snapshot(&self) -> (u64, Vec<BandwidthPoint>) {
+        let (center_bps, _) = self.bandwidth.snapshot();
+        let (edge_bps, _, _, _) = self.nodes.aggregate_runtime_stats();
+        let (_, history) = self.cluster_bandwidth.snapshot();
+        (center_bps.saturating_add(edge_bps), history)
     }
 
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
@@ -443,6 +506,7 @@ impl Broker {
                         user_id: v.user_id,
                         username: v.username,
                         device_id: v.device_id,
+                        preferred_node_id: v.preferred_node_id,
                     };
                     (Some(acct), None, Some(info))
                 }
@@ -468,7 +532,8 @@ impl Broker {
 
         let hello = ServerHello::new(self.settings.file_limit())
             .with_api_url(self.settings.public_api_url())
-            .with_account(account_info);
+            .with_account(account_info)
+            .with_relay_nodes(self.nodes.healthy_summaries());
         write_msg(&mut send, &hello).await?;
         info!(%peer, conn_id, ?role, %name, %os, version, authenticated = host_account.is_some() || ctrl_account.is_some(), "client connected");
 
@@ -477,9 +542,10 @@ impl Broker {
             tx,
             conn: conn.clone(),
         };
+        let nodes_rx = self.nodes.subscribe_nodes();
         let writer_conn = conn.clone();
         let writer = tokio::spawn(async move {
-            writer_loop(send, rx).await;
+            writer_loop(send, rx, nodes_rx).await;
             writer_conn.close(VarInt::from_u32(close::SIGNAL), b"signal writer ended");
         });
         let acceptor = tokio::spawn(self.clone().accept_lanes(conn.clone(), conn_id, role));

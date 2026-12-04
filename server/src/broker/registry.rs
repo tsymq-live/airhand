@@ -2,14 +2,15 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_link::wire::read_msg;
 use airhand_proto::handshake::MAX_MSG;
 use airhand_proto::signal::{
-    AccountInfo, ClientMsg, ConnectError, Peer, Reclaim, ResumeToken, ServerMsg, SessionGrant,
+    AccountInfo, ClientMsg, ConnectError, NodeLatency, Peer, Reclaim, ResumeToken, ServerMsg,
+    SessionGrant,
 };
 use airhand_proto::{CODE_MAX, CODE_MIN, MAX_SIGNAL_MSG};
 use anyhow::{Result, bail};
@@ -31,11 +32,15 @@ pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 /// 每条控制端连接最多同时等这么多个被控端上线，再多就忘掉最早的
 pub(super) const MAX_WAITING: usize = 32;
 
+/// 节点 RTT 探测上报超过 15 分钟视为过期。
+const LATENCY_STALE: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Clone)]
 pub(super) struct HostAccount {
     pub(super) user_id: String,
     pub(super) username: String,
     pub(super) device_id: String,
+    pub(super) preferred_node_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -63,6 +68,7 @@ pub(super) struct HostEntry {
     os: String,
     host_key: Option<String>,
     account: Option<HostAccount>,
+    latencies: HashMap<String, (u32, Instant)>,
     tx: SignalTx,
     conn: quinn::Connection,
     sessions: Arc<AtomicUsize>,
@@ -88,6 +94,8 @@ struct Ctrl<'a> {
     name: &'a str,
     account: Option<CtrlAccount>,
     tx: &'a SignalTx,
+    latencies: HashMap<String, u32>,
+    preferred_node: Option<String>,
 }
 
 fn observed(conn: &quinn::Connection) -> SocketAddr {
@@ -112,6 +120,8 @@ enum Denied {
     Busy,
     /// 服务器禁止双方均未登录的纯游客中转连接
     GuestDisabled,
+    /// 当前无健康可用的边缘中继节点
+    NoRelay,
 }
 
 impl Denied {
@@ -130,6 +140,7 @@ impl Denied {
             }
             Denied::Busy => "the host already has as many sessions as it allows",
             Denied::GuestDisabled => "server policy disables pure guest-to-guest relay connections",
+            Denied::NoRelay => "no healthy relay node available to serve this session",
         }
     }
 
@@ -141,6 +152,7 @@ impl Denied {
             Denied::Limited | Denied::Flooding => ConnectError::RateLimited,
             Denied::Busy => ConnectError::Busy,
             Denied::GuestDisabled => ConnectError::GuestRelayDisabled,
+            Denied::NoRelay => ConnectError::NoRelayAvailable,
         }
     }
 }
@@ -300,6 +312,7 @@ impl Broker {
                                         user_id: v.user_id,
                                         username: v.username,
                                         device_id: v.device_id,
+                                        preferred_node_id: v.preferred_node_id,
                                     };
                                     (Some(acct), Some(info))
                                 }
@@ -313,10 +326,27 @@ impl Broker {
                     }
                     let _ = host.tx.send(ServerMsg::AuthResult { account: info });
                 }
+                (ClientMsg::ReportLatency { latencies }, Some(c)) => {
+                    self.update_host_latencies(conn_id, c, latencies);
+                }
                 (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
             }
         }
         Ok(())
+    }
+
+    fn update_host_latencies(&self, conn_id: u64, code: u32, latencies: Vec<NodeLatency>) {
+        let mut hosts = self.hosts.lock();
+        if let Some(h) = hosts
+            .get_mut(&code)
+            .filter(|h| h.conn_id == conn_id && !h.released)
+        {
+            let now = Instant::now();
+            h.latencies.clear();
+            for item in latencies.into_iter().take(16) {
+                h.latencies.insert(item.node_id, (item.rtt_ms, now));
+            }
+        }
     }
 
     fn update_host_auth(&self, conn_id: u64, code: u32, next_acct: Option<HostAccount>) {
@@ -477,6 +507,7 @@ impl Broker {
                 os: host.os.to_string(),
                 host_key,
                 account,
+                latencies: HashMap::new(),
                 tx: host.tx.clone(),
                 conn: host.conn.clone(),
                 sessions: Arc::new(AtomicUsize::new(0)),
@@ -643,6 +674,7 @@ impl Broker {
         }
 
         let mut waiting: Vec<u32> = Vec::new();
+        let mut ctrl_latencies: HashMap<String, (u32, Instant)> = HashMap::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
                 match msg {
@@ -651,11 +683,23 @@ impl Broker {
                         code,
                         resume,
                         init,
+                        preferred_node,
                     } => {
                         if init.len() > MAX_MSG {
                             bail!("an oversized handshake message");
                         }
                         let cur_account = account_state.lock().unwrap().clone();
+                        let now = Instant::now();
+                        let fresh_latencies: HashMap<String, u32> = ctrl_latencies
+                            .iter()
+                            .filter(|(_, (_, ts))| now.saturating_duration_since(*ts) <= LATENCY_STALE)
+                            .map(|(k, (rtt, _))| (k.clone(), *rtt))
+                            .collect();
+                        let preferred_node = preferred_node
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
                         let ctrl = Ctrl {
                             conn_id,
                             ip: limiter_key(peer.ip()),
@@ -663,6 +707,8 @@ impl Broker {
                             name: &name,
                             account: cur_account.clone(),
                             tx: &tx,
+                            latencies: fresh_latencies,
+                            preferred_node,
                         };
                         let outcome = self.connect(&ctrl, code, resume, init.clone(), &mut waiting);
                         let result = match outcome {
@@ -720,6 +766,13 @@ impl Broker {
                             }
                         };
                         let _ = tx.send(ServerMsg::connect_result(req_id, result));
+                    }
+                    ClientMsg::ReportLatency { latencies } => {
+                        let now = Instant::now();
+                        ctrl_latencies.clear();
+                        for item in latencies.into_iter().take(16) {
+                            ctrl_latencies.insert(item.node_id, (item.rtt_ms, now));
+                        }
                     }
                     ClientMsg::Authenticate { token } => {
                         let (next_acct, info) =
@@ -897,35 +950,82 @@ impl Broker {
         let ctrl_user_id = ctrl.account.as_ref().map(|a| a.user_id.clone());
         let ctrl_username = ctrl.account.as_ref().map(|a| a.username.clone());
 
-        let session_id = self.add_session(Session {
-            host: (host.conn_id, host.conn.clone()),
-            ctrl: (ctrl.conn_id, ctrl.tx.conn.clone()),
-            host_code: code,
-            host_device_id: host_device_id.clone(),
-            host_user_id: host_user_id.clone(),
-            host_name: host.name.clone(),
-            ctrl_user_id: ctrl_user_id.clone(),
-            ctrl_username,
-            ctrl_name: ctrl.name.to_string(),
-            ctrl_ip: ctrl_ip_str.clone(),
-            same_account,
-            guest_throttled: both_guests,
-            file_limit,
-            throttle,
-            created: Instant::now(),
-            started_at_unix,
-            opened: [0; 2],
-            frames: [0; 2],
-            files: [0; 2],
-            file_bytes: Arc::default(),
-            relay_bytes: Arc::default(),
-            prev_relay_bytes: AtomicU64::default(),
-            current_bps: AtomicU64::default(),
-            last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
-            ended: tokio::sync::watch::Sender::new(false),
-            _slot: slot,
-            label: label.clone(),
+        let cand_session_id = {
+            let sessions = self.sessions.lock();
+            let mut rng = rand::rng();
+            loop {
+                let candidate: u64 = rng.random();
+                if candidate != 0 && !sessions.contains_key(&candidate) {
+                    break candidate;
+                }
+            }
+        };
+
+        let now = Instant::now();
+        let host_latencies: HashMap<String, u32> = host
+            .latencies
+            .iter()
+            .filter(|(_, (_, ts))| now.saturating_duration_since(*ts) <= LATENCY_STALE)
+            .map(|(k, (rtt, _))| (k.clone(), *rtt))
+            .collect();
+        let eff_preferred = ctrl.preferred_node.as_deref().or_else(|| {
+            host.account
+                .as_ref()
+                .and_then(|a| a.preferred_node_id.as_deref())
         });
+
+        let sched = self
+            .nodes
+            .schedule_relays(
+                self.mode,
+                cand_session_id,
+                &host_latencies,
+                &ctrl.latencies,
+                eff_preferred,
+                both_guests.then(|| self.settings.guest_relay_kbps()),
+                file_limit,
+                both_guests,
+            )
+            .map_err(|()| Denied::NoRelay)?;
+
+        let session_id = self.insert_session(
+            cand_session_id,
+            Session {
+                host: (host.conn_id, host.conn.clone()),
+                ctrl: (ctrl.conn_id, ctrl.tx.conn.clone()),
+                host_code: code,
+                host_device_id: host_device_id.clone(),
+                host_user_id: host_user_id.clone(),
+                host_name: host.name.clone(),
+                ctrl_user_id: ctrl_user_id.clone(),
+                ctrl_username,
+                ctrl_name: ctrl.name.to_string(),
+                ctrl_ip: ctrl_ip_str.clone(),
+                same_account,
+                guest_throttled: both_guests,
+                file_limit,
+                throttle,
+                routed_to_edge: sched.routed_to_edge,
+                candidate_node_ids: sched.candidate_node_ids,
+                relay_node_id: Mutex::new(sched.primary_node_id.clone()),
+                relay_node_name: Mutex::new(sched.primary_node_name.clone()),
+                center_activated: AtomicBool::new(false),
+                edge_live: Mutex::new(None),
+                created: Instant::now(),
+                started_at_unix,
+                opened: [0; 2],
+                frames: [0; 2],
+                files: [0; 2],
+                file_bytes: Arc::default(),
+                relay_bytes: Arc::default(),
+                prev_relay_bytes: AtomicU64::default(),
+                current_bps: AtomicU64::default(),
+                last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
+                ended: tokio::sync::watch::Sender::new(false),
+                _slot: slot,
+                label: label.clone(),
+            },
+        );
         let incoming = ServerMsg::Incoming {
             session_id,
             peer: Peer {
@@ -936,6 +1036,7 @@ impl Broker {
             init,
             file_limit,
             same_account,
+            relays: sched.host_relays,
         };
         if host.tx.send(incoming).is_err() {
             self.end_session(session_id);
@@ -951,6 +1052,8 @@ impl Broker {
             session_id,
             same_account,
             guest_throttled = both_guests,
+            routed_to_edge = sched.routed_to_edge,
+            relay_node = %sched.primary_node_name,
             "{label}: session created"
         );
 
@@ -965,6 +1068,8 @@ impl Broker {
             controller_ip: ctrl_ip_str,
             same_account,
             guest_throttled: both_guests,
+            relay_node_id: sched.primary_node_id,
+            relay_node_name: sched.primary_node_name,
             started_at: started_at_unix,
         };
 
@@ -977,6 +1082,7 @@ impl Broker {
                 observed: observed(&ctrl.tx.conn),
                 file_limit,
                 guest_throttled: both_guests,
+                relays: sched.ctrl_relays,
             },
             log_entry,
         ))
@@ -1071,6 +1177,18 @@ impl Broker {
                 name,
                 os,
             );
+        }
+    }
+
+    pub fn update_device_preferred_node(&self, device_id: &str, preferred_node_id: Option<String>) {
+        let mut hosts = self.hosts.lock();
+        for h in hosts.values_mut() {
+            if let Some(acct) = &mut h.account
+                && acct.device_id == device_id
+            {
+                acct.preferred_node_id = preferred_node_id;
+                break;
+            }
         }
     }
 

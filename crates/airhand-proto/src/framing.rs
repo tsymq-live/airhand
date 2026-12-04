@@ -347,18 +347,33 @@ mod tests {
             code: 123_456,
             secret: [5; 16],
         };
+        let summary = RelayNodeSummary {
+            id: "n1".into(),
+            name: "hk".into(),
+            region: "ap-east".into(),
+            addr: "1.2.3.4:4433".into(),
+            cert_fp: "ab".repeat(32),
+        };
+        let assignment = RelayAssignment {
+            node_id: "n1".into(),
+            addr: "1.2.3.4:4433".into(),
+            cert_fp: "ab".repeat(32),
+            ticket: vec![1, 2, 3, 4],
+        };
         let client = vec![
             ClientMsg::Connect {
                 req_id: 4,
                 code: 123_456,
                 resume: Some(token),
                 init: vec![1, 2, 3],
+                preferred_node: Some("n1".into()),
             },
             ClientMsg::Connect {
                 req_id: 5,
                 code: 654_321,
                 resume: None,
                 init: vec![],
+                preferred_node: None,
             },
             ClientMsg::Rekey { secret: [6; 16] },
             ClientMsg::Release,
@@ -378,6 +393,12 @@ mod tests {
                 token: Some("ahs_secret".into()),
             },
             ClientMsg::Authenticate { token: None },
+            ClientMsg::ReportLatency {
+                latencies: vec![NodeLatency {
+                    node_id: "n1".into(),
+                    rtt_ms: 18,
+                }],
+            },
         ];
         for m in client {
             let wire = encode(&m);
@@ -403,13 +424,15 @@ mod tests {
                     observed: "203.0.113.9:50000".parse().unwrap(),
                     file_limit: Some(10 << 20),
                     guest_throttled: true,
+                    relays: vec![assignment.clone()],
                 }),
             ),
             ServerMsg::connect_result(6, Err(ConnectError::Offline)),
             ServerMsg::connect_result(7, Err(ConnectError::Revoked)),
             ServerMsg::connect_result(8, Err(ConnectError::Busy)),
             ServerMsg::connect_result(9, Err(ConnectError::GuestRelayDisabled)),
-            ServerMsg::connect_result(10, Err(ConnectError::Unknown(77))),
+            ServerMsg::connect_result(10, Err(ConnectError::NoRelayAvailable)),
+            ServerMsg::connect_result(11, Err(ConnectError::Unknown(77))),
             ServerMsg::Incoming {
                 session_id: 9,
                 peer: peer("10.0.0.7"),
@@ -417,6 +440,7 @@ mod tests {
                 init: vec![7; 40],
                 file_limit: Some(50 << 20),
                 same_account: true,
+                relays: vec![assignment],
             },
             ServerMsg::Incoming {
                 session_id: 9,
@@ -425,6 +449,7 @@ mod tests {
                 init: vec![],
                 file_limit: None,
                 same_account: false,
+                relays: vec![],
             },
             ServerMsg::HostOnline { code: 123_456 },
             ServerMsg::Rekeyed { secret: [3; 16] },
@@ -445,6 +470,9 @@ mod tests {
             },
             ServerMsg::DeviceUnbound {
                 device_id: "dev1".into(),
+            },
+            ServerMsg::RelayNodes {
+                nodes: vec![summary],
             },
         ] {
             let wire = encode(&m);
@@ -652,6 +680,7 @@ mod tests {
                 code: 123_456,
                 resume: Some([7; 16]),
                 init: vec![9; 20],
+                preferred_node: None,
             },
             ClientMsg::Rekey { secret: [5; 16] },
             ClientMsg::Release,

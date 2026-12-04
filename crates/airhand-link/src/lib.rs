@@ -50,11 +50,15 @@ pub mod net;
 #[cfg(feature = "client")]
 pub mod paths;
 #[cfg(feature = "client")]
+pub mod probe;
+#[cfg(feature = "client")]
 mod problem;
 #[cfg(feature = "client")]
 mod queue;
 #[cfg(feature = "client")]
 pub mod refs;
+#[cfg(feature = "client")]
+pub mod relay_conn;
 #[cfg(feature = "client")]
 pub mod secure;
 #[cfg(feature = "client")]

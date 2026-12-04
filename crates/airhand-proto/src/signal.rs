@@ -77,6 +77,46 @@ use crate::{Role, SIGNAL_VERSION};
 
 // ───────────────────────────── 版本握手 ─────────────────────────────
 
+/// 边缘中继节点摘要（在 [`ServerHello::relay_nodes`] 与 [`ServerMsg::RelayNodes`] 里下发给客户端测速）。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayNodeSummary {
+    #[n(0)]
+    pub id: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub region: String,
+    #[n(3)]
+    pub addr: String,
+    #[n(4)]
+    pub cert_fp: String,
+}
+
+/// 客户端测得并上报的单节点 UDP RTT。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeLatency {
+    #[n(0)]
+    pub node_id: String,
+    #[n(1)]
+    pub rtt_ms: u32,
+}
+
+/// 中心为某次会话下发的候选 relay 通道及签名短期票据；`node_id == "__center__"` 表示走中心通道。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayAssignment {
+    #[n(0)]
+    pub node_id: String,
+    #[n(1)]
+    pub addr: String,
+    #[n(2)]
+    pub cert_fp: String,
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub ticket: Vec<u8>,
+}
+
 /// 账号信息摘要（在 [`ServerHello`] 与 [`ServerMsg::AuthResult`] 里返回）。
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +174,9 @@ pub struct ServerHello {
     /// 如果客户端在 Hello 里提供了有效凭证，返回对应的账号摘要。
     #[n(3)]
     pub account: Option<AccountInfo>,
+    /// 当前可参与就近测速的在线边缘中继节点清单。
+    #[cbor(n(4), skip_if = "Vec::is_empty")]
+    pub relay_nodes: Vec<RelayNodeSummary>,
 }
 
 impl ServerHello {
@@ -143,6 +186,7 @@ impl ServerHello {
             file_limit,
             api_url: None,
             account: None,
+            relay_nodes: Vec::new(),
         }
     }
 
@@ -153,6 +197,11 @@ impl ServerHello {
 
     pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
         self.account = account;
+        self
+    }
+
+    pub fn with_relay_nodes(mut self, relay_nodes: Vec<RelayNodeSummary>) -> Self {
+        self.relay_nodes = relay_nodes;
         self
     }
 }
@@ -184,7 +233,8 @@ pub enum ClientMsg {
     /// 控制端请求连接某个控制码对应的被控端。
     ///
     /// `resume`：之前连上这个控制码时得到的重连凭证（见模块说明的"重连凭证"），第一次连接时为 `None`。
-    /// `init`：端到端握手的第一条消息（见模块说明的"发起会话"），最多 [`crate::handshake::MAX_MSG`] 字节
+    /// `init`：端到端握手的第一条消息（见模块说明的"发起会话"），最多 [`crate::handshake::MAX_MSG`] 字节。
+    /// `preferred_node`：可选指定的优先边缘节点 ID。
     #[n(2)]
     Connect {
         #[n(0)]
@@ -195,6 +245,8 @@ pub enum ClientMsg {
         resume: Option<ResumeToken>,
         #[cbor(n(3), with = "minicbor::bytes")]
         init: Vec<u8>,
+        #[n(4)]
+        preferred_node: Option<String>,
     },
     /// 被控端放弃当前的控制码（托盘"更换控制码"）：服务器作废它，谁的密钥都不再认（包括这台被控端的），
     /// 7 天（服务器的 `RETIRED_HOLD`）之内也不分给别人。之后被控端断开连接、不带 `reclaim` 重新注册。
@@ -214,6 +266,12 @@ pub enum ClientMsg {
     Authenticate {
         #[n(0)]
         token: Option<String>,
+    },
+    /// 上报本机对各边缘中继节点的 UDP 探测 RTT（通常取最优的前 8 个）。
+    #[n(6)]
+    ReportLatency {
+        #[n(0)]
+        latencies: Vec<NodeLatency>,
     },
 }
 
@@ -252,7 +310,8 @@ pub enum ServerMsg {
     },
     /// 通知被控端：有控制端发起会话。`init` 是控制端的端到端握手的第一条消息（[`ClientMsg::Connect::init`]），
     /// 被控端在会话的控制通道上回答它；`observed`：服务器看到的被控端自己的地址（见模块说明的"公网地址"）；
-    /// `file_limit`：此次会话有效的中转文件上限；`same_account`：服务器确认双方属于同一登录账号。
+    /// `file_limit`：此次会话有效的中转文件上限；`same_account`：服务器确认双方属于同一登录账号；
+    /// `relays`：已排序的候选 relay 节点清单及票据。
     #[n(3)]
     Incoming {
         #[n(0)]
@@ -267,6 +326,8 @@ pub enum ServerMsg {
         file_limit: Option<u64>,
         #[cbor(n(5), skip_if = "crate::session::is_false")]
         same_account: bool,
+        #[cbor(n(6), skip_if = "Vec::is_empty")]
+        relays: Vec<RelayAssignment>,
     },
     /// 通知控制端：它在等的被控端（收到过 [`ConnectError::Offline`]）重新上线了，可以重连
     ///（凭证仍然有效的话就连上了，否则回答 [`ConnectError::Revoked`]）。
@@ -307,6 +368,12 @@ pub enum ServerMsg {
     DeviceUnbound {
         #[n(0)]
         device_id: String,
+    },
+    /// 推送更新后的可测速边缘节点清单。
+    #[n(9)]
+    RelayNodes {
+        #[n(0)]
+        nodes: Vec<RelayNodeSummary>,
     },
 }
 
@@ -365,6 +432,9 @@ pub struct SessionGrant {
     /// 双方均为未登录游客，本次中转受游客带宽策略限制。
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub guest_throttled: bool,
+    /// 候选 relay 节点清单及票据（空表示使用中心既有的转发通道）。
+    #[cbor(n(7), skip_if = "Vec::is_empty")]
+    pub relays: Vec<RelayAssignment>,
 }
 
 open_enum! {
@@ -383,6 +453,8 @@ open_enum! {
         Revoked = 4 => "revoked",
         /// 服务器配置禁止双方均未登录的纯游客中转连接
         GuestRelayDisabled = 5 => "guestRelayDisabled",
+        /// 当前无健康的可用中继节点（例如纯 control 模式尚未接入健康边缘节点）
+        NoRelayAvailable = 6 => "noRelayAvailable",
     }
 }
 

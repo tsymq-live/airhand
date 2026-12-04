@@ -12,17 +12,19 @@ import {
   formatUptime,
 } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
-import type { ActiveSessionSnapshot } from "../../lib/types";
+import type { ActiveSessionSnapshot, AdminRelayNode } from "../../lib/types";
 
 export function SessionsPage() {
   const { t } = useI18n();
   const { toast } = useToast();
 
   const [sessions, setSessions] = useState<ActiveSessionSnapshot[]>([]);
+  const [nodes, setNodes] = useState<AdminRelayNode[]>([]);
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [pathMode, setPathMode] = useState("all");
   const [throttled, setThrottled] = useState("all");
+  const [nodeId, setNodeId] = useState("all");
   const [sort, setSort] = useState("bps_desc");
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -42,6 +44,7 @@ export function SessionsPage() {
           q: appliedSearch || undefined,
           pathMode: pathMode === "all" ? undefined : pathMode,
           throttled: throttled === "all" ? undefined : throttled,
+          nodeId: nodeId === "all" ? undefined : nodeId,
           sort: sort || undefined,
         });
         setSessions(res.sessions);
@@ -57,8 +60,12 @@ export function SessionsPage() {
         setLoading(false);
       }
     },
-    [appliedSearch, pathMode, throttled, sort, t]
+    [appliedSearch, pathMode, throttled, nodeId, sort, t]
   );
+
+  useEffect(() => {
+    void api.adminListNodes().then((r) => setNodes(r.nodes)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     void load(false);
@@ -81,6 +88,7 @@ export function SessionsPage() {
     setAppliedSearch("");
     setPathMode("all");
     setThrottled("all");
+    setNodeId("all");
     setSort("bps_desc");
   };
 
@@ -199,6 +207,19 @@ export function SessionsPage() {
           </select>
           <select
             className="select select-sm"
+            value={nodeId}
+            onChange={(e) => setNodeId(e.target.value)}
+          >
+            <option value="all">{t.sessions.nodeAll}</option>
+            <option value="__center__">{t.nodes.centerNode}</option>
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+          <select
+            className="select select-sm"
             value={sort}
             onChange={(e) => setSort(e.target.value)}
           >
@@ -251,6 +272,7 @@ export function SessionsPage() {
                   <th>{t.sessions.colSession}</th>
                   <th>{t.sessions.colHost}</th>
                   <th>{t.sessions.colController}</th>
+                  <th>{t.sessions.colNode}</th>
                   <th>{t.sessions.colAttributes}</th>
                   <th>{t.sessions.colCurrentBps}</th>
                   <th>{t.sessions.colDuration}</th>
@@ -298,6 +320,14 @@ export function SessionsPage() {
                         ) : null}
                       </div>
                       <div className="mono small muted">{s.controllerIp}</div>
+                    </td>
+                    <td>
+                      <span className="badge badge-neutral">
+                        {s.relayNodeName ||
+                          (s.relayNodeId === "__center__" || !s.relayNodeId
+                            ? t.nodes.centerNode
+                            : s.relayNodeId)}
+                      </span>
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>

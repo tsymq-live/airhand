@@ -1355,6 +1355,7 @@ async fn admin_phase1_users_filter_detail_sessions_and_batch() {
             code: Some(654321),
             prefs: None,
             group_id: None,
+            preferred_node_id: None,
         })
         .await
         .unwrap();
@@ -1518,6 +1519,8 @@ async fn admin_phase1_hosts_sessions_logs_export_purge_and_storage_stats() {
             controller_ip: "10.0.0.5".into(),
             same_account: false,
             guest_throttled: true,
+            relay_node_id: None,
+            relay_node_name: String::new(),
             started_at: crate::store::now_secs() - 20 * 86_400,
         })
         .await
@@ -1617,4 +1620,255 @@ async fn admin_phase1_hosts_sessions_logs_export_purge_and_storage_stats() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(purge_res["deletedAudit"], 0);
     assert_eq!(purge_res["deletedConnections"], 1);
+}
+
+#[tokio::test]
+async fn admin_nodes_crud_lifecycle_and_filters() {
+    let (app, state, broker) = setup_router();
+    let (admin_tok, _) = setup_admin(&app).await;
+    let admin_auth = format!("Bearer {admin_tok}");
+
+    // 1. Create relay node -> 201 + one-time ahn_ token
+    let (st, _, created) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/nodes",
+        Some(json!({
+            "name": "hk-edge-1",
+            "region": "ap-east",
+            "publicAddr": "127.0.0.1:4433",
+            "weight": 120,
+            "maxBandwidthMbps": 500,
+            "maxSessions": 200
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create node failed: {created}");
+    let tok1 = created["nodeToken"].as_str().unwrap().to_string();
+    assert!(tok1.starts_with("ahn_"));
+    let node_id = created["node"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["node"]["name"], "hk-edge-1");
+    assert_eq!(created["node"]["status"], "offline");
+    assert_eq!(created["node"]["weight"], 120);
+    assert!(created["controlCertFp"].is_string());
+
+    // Duplicate name (case-insensitive) -> 409 node_name_taken
+    let (st, _, dup) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/nodes",
+        Some(json!({ "name": "HK-EDGE-1" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(dup["error"], "node_name_taken");
+
+    // 2. List & Patch
+    let (st, _, list) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/nodes",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list["serverMode"], "full");
+    assert_eq!(list["summary"]["total"], 1);
+    assert_eq!(list["summary"]["offline"], 1);
+
+    let (st, _, patched) = call_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/admin/nodes/{node_id}"),
+        Some(json!({ "weight": 250, "region": "hk", "maxSessions": 300 })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(patched["node"]["weight"], 250);
+    assert_eq!(patched["node"]["region"], "hk");
+    assert_eq!(patched["node"]["maxSessions"], 300);
+
+    // 3. Drain toggle & token reset
+    let (st, _, drained) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/admin/nodes/{node_id}/drain"),
+        Some(json!({ "draining": true })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(drained["node"]["draining"], true);
+
+    let (st, _, undrained) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/admin/nodes/{node_id}/drain"),
+        Some(json!({ "draining": false })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(undrained["node"]["draining"], false);
+
+    let (st, _, reset) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/admin/nodes/{node_id}/reset-token"),
+        Some(json!({})),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok2 = reset["nodeToken"].as_str().unwrap();
+    assert!(tok2.starts_with("ahn_"));
+    assert_ne!(tok2, tok1);
+
+    // 4. Online guard + Overview summary + Detail
+    let rec = state.store.get_relay_node(&node_id).await.unwrap().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let seq = broker.nodes().connect_node(rec.clone(), tx);
+    broker.nodes().on_hello(&node_id, seq, rec);
+
+    let (st, _, ov) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/overview",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ov["serverMode"], "full");
+    assert_eq!(ov["nodesSummary"]["online"], 1);
+
+    let (st, _, detail) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/admin/nodes/{node_id}"),
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["node"]["connected"], true);
+    assert!(detail["activeSessions"].is_array());
+
+    let (st, _, del_online) = call_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/nodes/{node_id}"),
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(del_online["error"], "node_online");
+
+    assert!(broker.nodes().disconnect_node(&node_id, seq));
+    let (st, _, del_ok) = call_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/nodes/{node_id}"),
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(del_ok["ok"], true);
+
+    // 5. Connection log nodeId filtering & CSV node columns
+    let now = crate::store::now_secs();
+    state
+        .store
+        .log_connection_start(crate::store::NewConnectionLog {
+            session_id: "sess_edge_1".into(),
+            host_code: 222333,
+            host_device_id: None,
+            host_user_id: None,
+            host_name: "edge-host".into(),
+            controller_user_id: None,
+            controller_name: "edge-ctrl".into(),
+            controller_ip: "127.0.0.1".into(),
+            same_account: false,
+            guest_throttled: false,
+            relay_node_id: Some("node-hk-1".into()),
+            relay_node_name: "HK Edge".into(),
+            started_at: now,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .log_connection_start(crate::store::NewConnectionLog {
+            session_id: "sess_center_1".into(),
+            host_code: 444555,
+            host_device_id: None,
+            host_user_id: None,
+            host_name: "center-host".into(),
+            controller_user_id: None,
+            controller_name: "center-ctrl".into(),
+            controller_ip: "127.0.0.2".into(),
+            same_account: true,
+            guest_throttled: false,
+            relay_node_id: None,
+            relay_node_name: String::new(),
+            started_at: now,
+        })
+        .await
+        .unwrap();
+
+    let (st, _, edge_logs) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/connections?nodeId=node-hk-1",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(edge_logs["total"], 1);
+    assert_eq!(edge_logs["logs"][0]["relayNodeName"], "HK Edge");
+
+    let (st, _, center_logs) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/connections?nodeId=__center__",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(center_logs["total"], 1);
+    assert_eq!(center_logs["logs"][0]["hostCode"], 444555);
+
+    let (st, _, sess_res) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/sessions?nodeId=node-hk-1",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sess_res["sessions"].as_array().unwrap().len(), 0);
+
+    let (st, _, csv_bytes) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/logs/connections/export?nodeId=node-hk-1&format=csv")
+            .header("authorization", &admin_auth)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let csv_text = String::from_utf8(csv_bytes).unwrap();
+    assert!(csv_text.contains("relayNodeId,relayNodeName"));
+    assert!(csv_text.contains("HK Edge"));
 }
