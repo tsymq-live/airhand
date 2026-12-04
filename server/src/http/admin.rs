@@ -2,14 +2,15 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::SettingsUpdate;
-use crate::store::OwnedDeviceRecord;
+use crate::store::{
+    AuditLogFilter, BatchUsersAction, ConnectionLogFilter, OwnedDeviceRecord, UserFilter,
+};
 
-use super::auth::PaginationQuery;
 use super::{AdminUser, ApiError, ClientCtx, HttpState};
 
 pub async fn overview(
@@ -49,6 +50,10 @@ pub async fn overview(
 #[derive(Deserialize, Default)]
 pub struct ListUsersQuery {
     q: Option<String>,
+    role: Option<String>,
+    status: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
 }
 
 pub async fn list_users(
@@ -56,8 +61,15 @@ pub async fn list_users(
     AdminUser(_admin): AdminUser,
     Query(query): Query<ListUsersQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let users = state.store.list_users(query.q).await?;
-    Ok(Json(serde_json::json!({ "users": users })))
+    let filter = UserFilter {
+        query: clean_opt(query.q),
+        role: clean_opt(query.role).filter(|r| r != "all"),
+        status: clean_opt(query.status).filter(|s| s != "all"),
+        limit: parse_opt_usize(query.limit.as_deref(), "limit")?,
+        offset: parse_opt_usize(query.offset.as_deref(), "offset")?.unwrap_or(0),
+    };
+    let (users, total) = state.store.list_users_filtered(filter).await?;
+    Ok(Json(serde_json::json!({ "users": users, "total": total })))
 }
 
 #[derive(Deserialize)]
@@ -138,6 +150,7 @@ pub async fn update_user(
 
     if disabled_now {
         state.broker.disconnect_user(&id);
+        state.broker.kick_user_sessions(&id);
     }
 
     let _ = state
@@ -166,6 +179,7 @@ pub async fn delete_user(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let deleted_devices = state.store.admin_delete_user(&id).await?;
     state.broker.disconnect_user(&id);
+    state.broker.kick_user_sessions(&id);
     for did in &deleted_devices {
         state.broker.unbind_device(did);
     }
@@ -186,6 +200,157 @@ pub async fn delete_user(
         "ok": true,
         "deletedDevices": deleted_devices,
     })))
+}
+
+pub async fn user_detail(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let detail = state.store.get_user_detail(&id, &admin.session_id).await?;
+    let live = state.broker.online_device_lives();
+    let bound_devices: Vec<AdminBoundDeviceView> = detail
+        .bound_devices
+        .into_iter()
+        .map(|device| {
+            let entry = live.get(&device.id);
+            AdminBoundDeviceView {
+                online: entry.is_some(),
+                active_sessions: entry.map_or(0, |l| l.active_sessions),
+                device,
+            }
+        })
+        .collect();
+    Ok(Json(serde_json::json!({
+        "user": detail.user,
+        "boundDevices": bound_devices,
+        "sessions": detail.sessions,
+        "oauthIdentities": detail.oauth_identities,
+        "recentConnections": detail.recent_connections,
+        "recentAudits": detail.recent_audits,
+    })))
+}
+
+pub async fn revoke_user_sessions(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.store.user_exists(&id).await? {
+        return Err(ApiError::not_found("user_not_found", "user not found"));
+    }
+    let revoked = state.store.revoke_all_user_sessions(&id).await?;
+    state.broker.disconnect_user(&id);
+    let kicked_active = state.broker.kick_user_sessions(&id);
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_revoke_user_sessions".into(),
+            id,
+            ctx.ip.to_string(),
+            format!("revoked {revoked} login sessions, kicked {kicked_active} active sessions"),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "revoked": revoked,
+        "kickedActive": kicked_active,
+    })))
+}
+
+pub async fn revoke_single_user_session(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Path((id, session_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ok = state.store.revoke_session(&id, &session_id).await?;
+    if !ok {
+        return Err(ApiError::not_found(
+            "session_not_found",
+            "user session not found",
+        ));
+    }
+    state.broker.disconnect_user_session(&id, &session_id);
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_revoke_user_session".into(),
+            format!("{id}:{session_id}"),
+            ctx.ip.to_string(),
+            "revoked single user session".into(),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct BatchUsersRequest {
+    ids: Vec<String>,
+    action: String,
+}
+
+pub async fn batch_users(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Json(req): Json<BatchUsersRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let action = match req.action.trim() {
+        "disable" => BatchUsersAction::Disable,
+        "enable" => BatchUsersAction::Enable,
+        "revoke_sessions" => BatchUsersAction::RevokeSessions,
+        _ => {
+            return Err(ApiError::bad_request(
+                "invalid_action",
+                "action must be disable, enable, or revoke_sessions",
+            ));
+        }
+    };
+    if req.ids.is_empty() {
+        return Err(ApiError::bad_request("empty_ids", "ids must not be empty"));
+    }
+
+    let result = state
+        .store
+        .admin_batch_users(&admin.user_id, req.ids, action)
+        .await?;
+
+    if matches!(
+        action,
+        BatchUsersAction::Disable | BatchUsersAction::RevokeSessions
+    ) {
+        for uid in &result.affected_ids {
+            state.broker.disconnect_user(uid);
+            state.broker.kick_user_sessions(uid);
+        }
+    }
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_batch_users".into(),
+            req.action.clone(),
+            ctx.ip.to_string(),
+            format!(
+                "action={}, affected={}, skipped={}",
+                req.action, result.affected, result.skipped
+            ),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!(result)))
 }
 
 pub async fn list_invites(
@@ -279,15 +444,38 @@ struct AdminBoundDeviceView {
     active_sessions: usize,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDevicesQuery {
+    tab: Option<String>,
+    q: Option<String>,
+    status: Option<String>,
+    os: Option<String>,
+    owner_type: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
+}
+
 pub async fn list_devices(
     State(state): State<HttpState>,
     AdminUser(_admin): AdminUser,
+    Query(query): Query<ListDevicesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let tab = clean_opt(query.tab);
+    let q_lc = clean_opt(query.q).map(|s| s.to_ascii_lowercase());
+    let status = clean_opt(query.status);
+    let os_lc = clean_opt(query.os)
+        .filter(|s| s != "all")
+        .map(|s| s.to_ascii_lowercase());
+    let owner_type = clean_opt(query.owner_type);
+    let limit = parse_opt_usize(query.limit.as_deref(), "limit")?.map(|n| n.clamp(1, 200));
+    let offset = parse_opt_usize(query.offset.as_deref(), "offset")?.unwrap_or(0);
+
     let bound = state.store.list_all_bound_devices().await?;
     let live = state.broker.online_device_lives();
     let online_hosts = state.broker.online_hosts_snapshot();
 
-    let bound_views: Vec<AdminBoundDeviceView> = bound
+    let mut bound_views: Vec<AdminBoundDeviceView> = bound
         .into_iter()
         .map(|device| {
             let entry = live.get(&device.id);
@@ -297,11 +485,145 @@ pub async fn list_devices(
                 device,
             }
         })
+        .filter(|item| {
+            if let Some(q) = &q_lc {
+                let code_str = format!("{:06}", item.device.code);
+                let hits = code_str.contains(q)
+                    || item.device.hostname.to_ascii_lowercase().contains(q)
+                    || item.device.alias.to_ascii_lowercase().contains(q)
+                    || item.device.owner_username.to_ascii_lowercase().contains(q)
+                    || item.device.id.to_ascii_lowercase().contains(q)
+                    || item.device.user_id.to_ascii_lowercase().contains(q);
+                if !hits {
+                    return false;
+                }
+            }
+            if let Some(st) = status.as_deref() {
+                match st {
+                    "online" if !item.online => return false,
+                    "offline" if item.online => return false,
+                    _ => {}
+                }
+            }
+            if let Some(os) = &os_lc
+                && !item.device.os.to_ascii_lowercase().contains(os)
+            {
+                return false;
+            }
+            true
+        })
         .collect();
+
+    let bound_total = bound_views.len();
+    if let Some(lim) = limit
+        && tab.as_deref() != Some("online")
+    {
+        bound_views = paginate_vec(bound_views, offset, lim);
+    }
+
+    let mut filtered_online: Vec<crate::broker::OnlineHostSnapshot> = online_hosts
+        .into_iter()
+        .filter(|h| {
+            if let Some(q) = &q_lc {
+                let code_str = format!("{:06}", h.code);
+                let hits = code_str.contains(q)
+                    || h.name.to_ascii_lowercase().contains(q)
+                    || h.username
+                        .as_deref()
+                        .is_some_and(|u| u.to_ascii_lowercase().contains(q))
+                    || h.device_id
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(q));
+                if !hits {
+                    return false;
+                }
+            }
+            if let Some(os) = &os_lc
+                && !h.os.to_ascii_lowercase().contains(os)
+            {
+                return false;
+            }
+            if let Some(ot) = owner_type.as_deref() {
+                match ot {
+                    "bound" if h.device_id.is_none() => return false,
+                    "guest" if h.device_id.is_some() => return false,
+                    _ => {}
+                }
+            }
+            if let Some(st) = status.as_deref() {
+                match st {
+                    "offline" => return false,
+                    "busy" | "in_session" if h.active_sessions == 0 => return false,
+                    "idle" if h.active_sessions > 0 => return false,
+                    _ => {}
+                }
+            }
+            true
+        })
+        .collect();
+
+    let online_total = filtered_online.len();
+    if let Some(lim) = limit
+        && tab.as_deref() == Some("online")
+    {
+        filtered_online = paginate_vec(filtered_online, offset, lim);
+    }
 
     Ok(Json(serde_json::json!({
         "boundDevices": bound_views,
-        "onlineHosts": online_hosts,
+        "boundTotal": bound_total,
+        "onlineHosts": filtered_online,
+        "onlineTotal": online_total,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct BatchUnbindRequest {
+    ids: Vec<String>,
+}
+
+pub async fn batch_unbind_devices(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Json(req): Json<BatchUnbindRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let unique_ids = dedupe_strings(req.ids);
+    if unique_ids.is_empty() {
+        return Err(ApiError::bad_request("empty_ids", "ids must not be empty"));
+    }
+
+    let mut unbound_ids = Vec::new();
+    let mut skipped = 0usize;
+    for id in unique_ids {
+        match state.store.unbind_device(None, &id).await {
+            Ok((_uid, _code)) => {
+                state.broker.unbind_device(&id);
+                unbound_ids.push(id);
+            }
+            Err(crate::store::StoreError::NotFound(_, _)) => {
+                skipped += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_batch_unbind_devices".into(),
+            unbound_ids.join(","),
+            ctx.ip.to_string(),
+            format!("unbound={}, skipped={skipped}", unbound_ids.len()),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "unbound": unbound_ids.len(),
+        "skipped": skipped,
     })))
 }
 
@@ -333,12 +655,236 @@ pub async fn unbind_device(
     })))
 }
 
+pub async fn host_detail(
+    State(state): State<HttpState>,
+    AdminUser(_admin): AdminUser,
+    Path(code_raw): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let code = parse_host_code(&code_raw)?;
+    let online_host = state
+        .broker
+        .online_hosts_snapshot()
+        .into_iter()
+        .find(|h| h.code == code);
+    let bound_device = state.store.get_owned_device_by_code(code).await?;
+    let recent_connections = state.store.list_host_connection_logs(code, 20).await?;
+
+    if online_host.is_none() && bound_device.is_none() && recent_connections.is_empty() {
+        return Err(ApiError::not_found("host_not_found", "host code not found"));
+    }
+
+    let active_sessions: Vec<_> = state
+        .broker
+        .active_sessions_snapshot()
+        .into_iter()
+        .filter(|s| s.host_code == code)
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "onlineHost": online_host,
+        "boundDevice": bound_device,
+        "activeSessions": active_sessions,
+        "recentConnections": recent_connections,
+    })))
+}
+
+pub async fn kick_host_sessions(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Path(code_raw): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let code = parse_host_code(&code_raw)?;
+    let online = state
+        .broker
+        .online_hosts_snapshot()
+        .into_iter()
+        .any(|h| h.code == code);
+    let kicked = state.broker.kick_host_sessions(code);
+    if !online && kicked == 0 {
+        return Err(ApiError::not_found(
+            "host_not_found",
+            "online host not found",
+        ));
+    }
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_kick_host_sessions".into(),
+            format!("{code:06}"),
+            ctx.ip.to_string(),
+            format!("kicked {kicked} active sessions for host {code:06}"),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "kicked": kicked,
+    })))
+}
+
+pub async fn disconnect_host(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Path(code_raw): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let code = parse_host_code(&code_raw)?;
+    if !state.broker.disconnect_host(code) {
+        return Err(ApiError::not_found(
+            "host_not_found",
+            "online host not found",
+        ));
+    }
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_disconnect_host".into(),
+            format!("{code:06}"),
+            ctx.ip.to_string(),
+            format!("forced host {code:06} offline and closed active sessions"),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSessionsQuery {
+    q: Option<String>,
+    path_mode: Option<String>,
+    throttled: Option<String>,
+    sort: Option<String>,
+}
+
 pub async fn list_sessions(
     State(state): State<HttpState>,
     AdminUser(_admin): AdminUser,
+    Query(query): Query<ListSessionsQuery>,
 ) -> Json<serde_json::Value> {
-    let sessions = state.broker.active_sessions_snapshot();
+    let q_lc = clean_opt(query.q).map(|s| s.to_ascii_lowercase());
+    let path_mode = clean_opt(query.path_mode).filter(|s| s != "all");
+    let throttled = clean_opt(query.throttled).filter(|s| s != "all");
+    let sort = clean_opt(query.sort);
+
+    let mut sessions: Vec<_> = state
+        .broker
+        .active_sessions_snapshot()
+        .into_iter()
+        .filter(|s| {
+            if let Some(q) = &q_lc {
+                let code_str = format!("{:06}", s.host_code);
+                let hits = s.session_id.to_ascii_lowercase().contains(q)
+                    || code_str.contains(q)
+                    || s.host_name.to_ascii_lowercase().contains(q)
+                    || s.controller_name.to_ascii_lowercase().contains(q)
+                    || s.controller_ip.to_ascii_lowercase().contains(q)
+                    || s.controller_username
+                        .as_deref()
+                        .is_some_and(|u| u.to_ascii_lowercase().contains(q));
+                if !hits {
+                    return false;
+                }
+            }
+            if let Some(pm) = path_mode.as_deref()
+                && s.path_mode != pm
+            {
+                return false;
+            }
+            if let Some(th) = throttled.as_deref() {
+                match th {
+                    "yes" if !s.guest_throttled => return false,
+                    "no" if s.guest_throttled => return false,
+                    _ => {}
+                }
+            }
+            true
+        })
+        .collect();
+
+    match sort.as_deref() {
+        Some("bps_desc") => sessions.sort_by(|a, b| {
+            b.current_bps
+                .cmp(&a.current_bps)
+                .then_with(|| (b.relay_bytes + b.file_bytes).cmp(&(a.relay_bytes + a.file_bytes)))
+                .then_with(|| b.started_at.cmp(&a.started_at))
+        }),
+        Some("bytes_desc") => sessions.sort_by(|a, b| {
+            (b.relay_bytes + b.file_bytes)
+                .cmp(&(a.relay_bytes + a.file_bytes))
+                .then_with(|| b.started_at.cmp(&a.started_at))
+        }),
+        Some("duration_desc") => sessions.sort_by(|a, b| {
+            b.duration_secs
+                .cmp(&a.duration_secs)
+                .then_with(|| b.started_at.cmp(&a.started_at))
+        }),
+        Some("started_desc") => sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at)),
+        _ => {}
+    }
+
     Json(serde_json::json!({ "sessions": sessions }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchKickSessionsRequest {
+    session_ids: Vec<String>,
+}
+
+pub async fn batch_kick_sessions(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Json(req): Json<BatchKickSessionsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let unique = dedupe_strings(req.session_ids);
+    if unique.is_empty() {
+        return Err(ApiError::bad_request(
+            "empty_session_ids",
+            "sessionIds must not be empty",
+        ));
+    }
+
+    let mut parsed = Vec::with_capacity(unique.len());
+    for raw in &unique {
+        parsed.push(parse_session_id(raw)?);
+    }
+
+    let mut kicked = 0usize;
+    let mut skipped = 0usize;
+    for sid in parsed {
+        if state.broker.force_kick_session(sid) {
+            kicked += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_batch_kick_sessions".into(),
+            unique.join(","),
+            ctx.ip.to_string(),
+            format!("kicked={kicked}, skipped={skipped}"),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "kicked": kicked,
+        "skipped": skipped,
+    })))
 }
 
 pub async fn kick_session(
@@ -347,13 +893,7 @@ pub async fn kick_session(
     ctx: ClientCtx,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let s = id.trim();
-    let clean = s
-        .strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .unwrap_or(s);
-    let sid = u64::from_str_radix(clean, 16)
-        .map_err(|_| ApiError::bad_request("invalid_session_id", "invalid session id"))?;
+    let sid = parse_session_id(&id)?;
 
     if !state.broker.force_kick_session(sid) {
         return Err(ApiError::not_found(
@@ -397,11 +937,13 @@ pub async fn update_settings(
         .map_err(|msg| ApiError::bad_request("invalid_settings", msg))?;
 
     let audit_detail = format!(
-        "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, oauth=[google:{}, github:{}, wechat:{}]",
+        "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, auditRetentionDays={}, connectionRetentionDays={}, oauth=[google:{}, github:{}, wechat:{}]",
         next.registration_mode.as_str(),
         next.guest_relay_kbps,
         next.file_limit_bytes,
         next.guest_file_limit_bytes,
+        next.audit_log_retention_days,
+        next.connection_log_retention_days,
         next.oauth_google.enabled,
         next.oauth_github.enabled,
         next.oauth_wechat.enabled,
@@ -426,26 +968,401 @@ pub async fn update_settings(
     })))
 }
 
+const EXPORT_MAX_ROWS: usize = 50_000;
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogsQuery {
+    q: Option<String>,
+    actor: Option<String>,
+    action: Option<String>,
+    ip: Option<String>,
+    from_ts: Option<String>,
+    to_ts: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
+    format: Option<String>,
+}
+
+impl AuditLogsQuery {
+    fn into_filter(
+        self,
+        default_limit: usize,
+        max_limit: usize,
+    ) -> Result<AuditLogFilter, ApiError> {
+        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+            .unwrap_or(default_limit)
+            .clamp(1, max_limit);
+        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        Ok(AuditLogFilter {
+            query: clean_opt(self.q),
+            actor: clean_opt(self.actor),
+            action: clean_opt(self.action).filter(|a| a != "all"),
+            ip: clean_opt(self.ip),
+            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            limit,
+            offset,
+        })
+    }
+}
+
 pub async fn list_audit_logs(
     State(state): State<HttpState>,
     AdminUser(_admin): AdminUser,
-    Query(q): Query<PaginationQuery>,
+    Query(q): Query<AuditLogsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let logs = state
+    let filter = q.into_filter(50, 200)?;
+    let (logs, total) = state.store.list_audit_logs_filtered(filter).await?;
+    Ok(Json(serde_json::json!({ "logs": logs, "total": total })))
+}
+
+pub async fn export_audit_logs(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Query(mut q): Query<AuditLogsQuery>,
+) -> Result<Response, ApiError> {
+    let fmt = clean_opt(q.format.take())
+        .unwrap_or_else(|| "csv".to_string())
+        .to_ascii_lowercase();
+    if fmt != "csv" && fmt != "json" {
+        return Err(ApiError::bad_request(
+            "invalid_format",
+            "format must be csv or json",
+        ));
+    }
+    q.limit = Some(EXPORT_MAX_ROWS.to_string());
+    q.offset = Some("0".to_string());
+    let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
+    let (logs, total) = state.store.list_audit_logs_filtered(filter).await?;
+
+    let _ = state
         .store
-        .list_audit_logs(q.limit.unwrap_or(50), q.offset.unwrap_or(0))
-        .await?;
-    Ok(Json(serde_json::json!({ "logs": logs })))
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_export_audit_logs".into(),
+            fmt.clone(),
+            ctx.ip.to_string(),
+            format!("exported {} of {total} audit logs ({fmt})", logs.len()),
+        )
+        .await;
+
+    let ts = crate::store::now_secs();
+    if fmt == "json" {
+        let payload = serde_json::to_vec_pretty(&serde_json::json!({
+            "exportedAt": ts,
+            "total": total,
+            "truncated": total > logs.len(),
+            "logs": logs,
+        }))
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            )
+        })?;
+        return Ok(download_response(
+            "application/json; charset=utf-8",
+            &format!("airhand-audit-logs-{ts}.json"),
+            payload,
+        ));
+    }
+
+    let mut csv =
+        String::from("\u{FEFF}id,createdAt,actorUserId,actorUsername,action,target,ip,detail\r\n");
+    for row in &logs {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\r\n",
+            csv_cell(&row.id.to_string()),
+            csv_cell(&row.created_at.to_string()),
+            csv_cell(row.actor_user_id.as_deref().unwrap_or("")),
+            csv_cell(&row.actor_username),
+            csv_cell(&row.action),
+            csv_cell(&row.target),
+            csv_cell(&row.ip),
+            csv_cell(&row.detail),
+        ));
+    }
+    Ok(download_response(
+        "text/csv; charset=utf-8",
+        &format!("airhand-audit-logs-{ts}.csv"),
+        csv.into_bytes(),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionLogsQuery {
+    q: Option<String>,
+    user: Option<String>,
+    host_code: Option<String>,
+    ip: Option<String>,
+    end_reason: Option<String>,
+    from_ts: Option<String>,
+    to_ts: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
+    format: Option<String>,
+}
+
+impl ConnectionLogsQuery {
+    fn into_filter(
+        self,
+        default_limit: usize,
+        max_limit: usize,
+    ) -> Result<ConnectionLogFilter, ApiError> {
+        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+            .unwrap_or(default_limit)
+            .clamp(1, max_limit);
+        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        Ok(ConnectionLogFilter {
+            query: clean_opt(self.q),
+            user: clean_opt(self.user),
+            host_code: parse_opt_u32(self.host_code.as_deref(), "hostCode")?,
+            ip: clean_opt(self.ip),
+            end_reason: clean_opt(self.end_reason).filter(|r| r != "all"),
+            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            limit,
+            offset,
+        })
+    }
 }
 
 pub async fn list_connection_logs(
     State(state): State<HttpState>,
     AdminUser(_admin): AdminUser,
-    Query(q): Query<PaginationQuery>,
+    Query(q): Query<ConnectionLogsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let logs = state
+    let filter = q.into_filter(50, 200)?;
+    let (logs, total) = state.store.list_connection_logs_filtered(filter).await?;
+    Ok(Json(serde_json::json!({ "logs": logs, "total": total })))
+}
+
+pub async fn export_connection_logs(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Query(mut q): Query<ConnectionLogsQuery>,
+) -> Result<Response, ApiError> {
+    let fmt = clean_opt(q.format.take())
+        .unwrap_or_else(|| "csv".to_string())
+        .to_ascii_lowercase();
+    if fmt != "csv" && fmt != "json" {
+        return Err(ApiError::bad_request(
+            "invalid_format",
+            "format must be csv or json",
+        ));
+    }
+    q.limit = Some(EXPORT_MAX_ROWS.to_string());
+    q.offset = Some("0".to_string());
+    let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
+    let (logs, total) = state.store.list_connection_logs_filtered(filter).await?;
+
+    let _ = state
         .store
-        .list_connection_logs(q.limit.unwrap_or(50), q.offset.unwrap_or(0))
-        .await?;
-    Ok(Json(serde_json::json!({ "logs": logs })))
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_export_connection_logs".into(),
+            fmt.clone(),
+            ctx.ip.to_string(),
+            format!("exported {} of {total} connection logs ({fmt})", logs.len()),
+        )
+        .await;
+
+    let ts = crate::store::now_secs();
+    if fmt == "json" {
+        let payload = serde_json::to_vec_pretty(&serde_json::json!({
+            "exportedAt": ts,
+            "total": total,
+            "truncated": total > logs.len(),
+            "logs": logs,
+        }))
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            )
+        })?;
+        return Ok(download_response(
+            "application/json; charset=utf-8",
+            &format!("airhand-connection-logs-{ts}.json"),
+            payload,
+        ));
+    }
+
+    let mut csv = String::from(
+        "\u{FEFF}id,sessionId,hostCode,hostDeviceId,hostUserId,hostName,controllerUserId,controllerName,controllerIp,sameAccount,guestThrottled,startedAt,endedAt,relayBytes,fileBytes,endReason\r\n",
+    );
+    for row in &logs {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
+            csv_cell(&row.id.to_string()),
+            csv_cell(&row.session_id),
+            csv_cell(&format!("{:06}", row.host_code)),
+            csv_cell(row.host_device_id.as_deref().unwrap_or("")),
+            csv_cell(row.host_user_id.as_deref().unwrap_or("")),
+            csv_cell(&row.host_name),
+            csv_cell(row.controller_user_id.as_deref().unwrap_or("")),
+            csv_cell(&row.controller_name),
+            csv_cell(&row.controller_ip),
+            csv_cell(if row.same_account { "true" } else { "false" }),
+            csv_cell(if row.guest_throttled { "true" } else { "false" }),
+            csv_cell(&row.started_at.to_string()),
+            csv_cell(&row.ended_at.map_or_else(String::new, |v| v.to_string())),
+            csv_cell(&row.relay_bytes.to_string()),
+            csv_cell(&row.file_bytes.to_string()),
+            csv_cell(row.end_reason.as_deref().unwrap_or("active")),
+        ));
+    }
+    Ok(download_response(
+        "text/csv; charset=utf-8",
+        &format!("airhand-connection-logs-{ts}.csv"),
+        csv.into_bytes(),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeLogsRequest {
+    target: Option<String>,
+    older_than_days: Option<u64>,
+}
+
+pub async fn purge_logs(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    body: Option<Json<PurgeLogsRequest>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let target = req.target.unwrap_or_else(|| "all".to_string());
+    let res = state.store.purge_logs(&target, req.older_than_days).await?;
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_purge_logs".into(),
+            target,
+            ctx.ip.to_string(),
+            format!(
+                "olderThanDays={:?}, deletedAudit={}, deletedConnections={}",
+                req.older_than_days, res.deleted_audit, res.deleted_connections
+            ),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!(res)))
+}
+
+pub async fn storage_stats(
+    State(state): State<HttpState>,
+    AdminUser(_admin): AdminUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let stats = state.store.storage_stats().await?;
+    Ok(Json(serde_json::json!(stats)))
+}
+
+fn clean_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn parse_opt_usize(raw: Option<&str>, field: &str) -> Result<Option<usize>, ApiError> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    s.parse::<usize>()
+        .map(Some)
+        .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
+}
+
+fn parse_opt_u32(raw: Option<&str>, field: &str) -> Result<Option<u32>, ApiError> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    s.parse::<u32>()
+        .map(Some)
+        .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
+}
+
+fn parse_opt_i64(raw: Option<&str>, field: &str) -> Result<Option<i64>, ApiError> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    s.parse::<i64>()
+        .map(Some)
+        .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
+}
+
+fn parse_host_code(raw: &str) -> Result<u32, ApiError> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiError::bad_request(
+            "invalid_host_code",
+            "invalid host code",
+        ));
+    }
+    s.parse::<u32>()
+        .map_err(|_| ApiError::bad_request("invalid_host_code", "invalid host code"))
+}
+
+fn parse_session_id(raw: &str) -> Result<u64, ApiError> {
+    let s = raw.trim();
+    let clean = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    u64::from_str_radix(clean, 16)
+        .map_err(|_| ApiError::bad_request("invalid_session_id", "invalid session id"))
+}
+
+fn dedupe_strings(items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim().to_string();
+        if !trimmed.is_empty() && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+fn paginate_vec<T>(items: Vec<T>, offset: usize, limit: usize) -> Vec<T> {
+    items.into_iter().skip(offset).take(limit).collect()
+}
+
+pub(crate) fn csv_cell(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    let formula_prefix = raw.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || trimmed.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    let escaped = if formula_prefix {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    let quoted = escaped.replace('"', "\"\"");
+    format!("\"{quoted}\"")
+}
+
+fn download_response(content_type: &'static str, filename: &str, body: Vec<u8>) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response()
 }

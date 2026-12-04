@@ -1,79 +1,205 @@
 import { useCallback, useEffect, useState } from "react";
-import { IconRefresh } from "../../components/Icons";
-import { api } from "../../lib/api";
+import { FilterBar, type TimeRangeKey } from "../../components/FilterBar";
+import { IconDownload, IconRefresh } from "../../components/Icons";
+import { Pagination } from "../../components/Pagination";
+import { useToast } from "../../components/Toast";
+import { adminExportLogsUrl, api, downloadFile } from "../../lib/api";
 import {
   formatBytes,
   formatControlCode,
   formatTimestamp,
 } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
-import type { AuditLogEntry, ConnectionLogEntry } from "../../lib/types";
+import type {
+  AdminAuditLogsQuery,
+  AdminConnectionLogsQuery,
+  AuditLogEntry,
+  ConnectionLogEntry,
+} from "../../lib/types";
 
-const PAGE_LIMIT = 50;
+function timeRangeFromTs(range: TimeRangeKey): number | undefined {
+  const now = Math.floor(Date.now() / 1000);
+  switch (range) {
+    case "1h":
+      return now - 3600;
+    case "24h":
+      return now - 86400;
+    case "7d":
+      return now - 7 * 86400;
+    case "30d":
+      return now - 30 * 86400;
+    default:
+      return undefined;
+  }
+}
 
 export function LogsPage() {
   const { lang, t } = useI18n();
+  const { toast } = useToast();
   const locale = lang === "zh" ? "zh-CN" : "en-US";
 
   const [tab, setTab] = useState<"audit" | "connections">("audit");
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [connLogs, setConnLogs] = useState<ConnectionLogEntry[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditLimit, setAuditLimit] = useState(50);
   const [auditOffset, setAuditOffset] = useState(0);
+
+  const [auditDraft, setAuditDraft] = useState({
+    q: "",
+    actor: "",
+    action: "",
+    ip: "",
+  });
+  const [auditApplied, setAuditApplied] = useState({
+    q: "",
+    actor: "",
+    action: "",
+    ip: "",
+  });
+  const [auditRange, setAuditRange] = useState<TimeRangeKey>("all");
+
+  const [connLogs, setConnLogs] = useState<ConnectionLogEntry[]>([]);
+  const [connTotal, setConnTotal] = useState(0);
+  const [connLimit, setConnLimit] = useState(50);
   const [connOffset, setConnOffset] = useState(0);
+
+  const [connDraft, setConnDraft] = useState({
+    q: "",
+    user: "",
+    hostCode: "",
+    ip: "",
+  });
+  const [connApplied, setConnApplied] = useState({
+    q: "",
+    user: "",
+    hostCode: "",
+    ip: "",
+  });
+  const [connEndReason, setConnEndReason] = useState("all");
+  const [connRange, setConnRange] = useState<TimeRangeKey>("all");
+
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAudit = useCallback(
-    async (offset: number) => {
-      setLoading(true);
-      try {
-        const res = await api.adminAuditLogs(PAGE_LIMIT, offset);
-        setAuditLogs(res.logs);
-        setError(null);
-      } catch (err) {
-        setError(apiErrorMessage(err, t));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [t]
+  const buildAuditQuery = useCallback(
+    (withPagination: boolean): AdminAuditLogsQuery => ({
+      q: auditApplied.q || undefined,
+      actor: auditApplied.actor || undefined,
+      action: auditApplied.action || undefined,
+      ip: auditApplied.ip || undefined,
+      fromTs: timeRangeFromTs(auditRange),
+      ...(withPagination ? { limit: auditLimit, offset: auditOffset } : {}),
+    }),
+    [auditApplied, auditRange, auditLimit, auditOffset]
   );
 
-  const loadConnections = useCallback(
-    async (offset: number) => {
-      setLoading(true);
-      try {
-        const res = await api.adminConnectionLogs(PAGE_LIMIT, offset);
-        setConnLogs(res.logs);
-        setError(null);
-      } catch (err) {
-        setError(apiErrorMessage(err, t));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [t]
+  const buildConnQuery = useCallback(
+    (withPagination: boolean): AdminConnectionLogsQuery => ({
+      q: connApplied.q || undefined,
+      user: connApplied.user || undefined,
+      hostCode: connApplied.hostCode || undefined,
+      ip: connApplied.ip || undefined,
+      endReason: connEndReason === "all" ? undefined : connEndReason,
+      fromTs: timeRangeFromTs(connRange),
+      ...(withPagination ? { limit: connLimit, offset: connOffset } : {}),
+    }),
+    [connApplied, connEndReason, connRange, connLimit, connOffset]
   );
+
+  const loadAudit = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.adminAuditLogs(buildAuditQuery(true));
+      setAuditLogs(res.logs);
+      setAuditTotal(res.total);
+      setError(null);
+    } catch (err) {
+      setError(apiErrorMessage(err, t));
+    } finally {
+      setLoading(false);
+    }
+  }, [buildAuditQuery, t]);
+
+  const loadConnections = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.adminConnectionLogs(buildConnQuery(true));
+      setConnLogs(res.logs);
+      setConnTotal(res.total);
+      setError(null);
+    } catch (err) {
+      setError(apiErrorMessage(err, t));
+    } finally {
+      setLoading(false);
+    }
+  }, [buildConnQuery, t]);
 
   useEffect(() => {
     if (tab === "audit") {
-      void loadAudit(auditOffset);
+      void loadAudit();
     } else {
-      void loadConnections(connOffset);
+      void loadConnections();
     }
-  }, [tab, auditOffset, connOffset, loadAudit, loadConnections]);
+  }, [tab, loadAudit, loadConnections]);
 
-  const activeOffset = tab === "audit" ? auditOffset : connOffset;
-  const activeCount = tab === "audit" ? auditLogs.length : connLogs.length;
-  const currentPage = Math.floor(activeOffset / PAGE_LIMIT) + 1;
+  const handleAuditSearch = () => {
+    setAuditOffset(0);
+    setAuditApplied({
+      q: auditDraft.q.trim(),
+      actor: auditDraft.actor.trim(),
+      action: auditDraft.action.trim(),
+      ip: auditDraft.ip.trim(),
+    });
+  };
 
-  const setActiveOffset = (next: number) => {
-    if (tab === "audit") {
-      setAuditOffset(Math.max(0, next));
-    } else {
-      setConnOffset(Math.max(0, next));
+  const handleAuditReset = () => {
+    const empty = { q: "", actor: "", action: "", ip: "" };
+    setAuditDraft(empty);
+    setAuditApplied(empty);
+    setAuditRange("all");
+    setAuditOffset(0);
+  };
+
+  const handleConnSearch = () => {
+    setConnOffset(0);
+    setConnApplied({
+      q: connDraft.q.trim(),
+      user: connDraft.user.trim(),
+      hostCode: connDraft.hostCode.trim(),
+      ip: connDraft.ip.trim(),
+    });
+  };
+
+  const handleConnReset = () => {
+    const empty = { q: "", user: "", hostCode: "", ip: "" };
+    setConnDraft(empty);
+    setConnApplied(empty);
+    setConnEndReason("all");
+    setConnRange("all");
+    setConnOffset(0);
+  };
+
+  const handleExport = async (format: "csv" | "json") => {
+    setExporting(true);
+    toast(t.logs.exportStartedToast, "info");
+    try {
+      const url =
+        tab === "audit"
+          ? adminExportLogsUrl("audit", buildAuditQuery(false), format)
+          : adminExportLogsUrl("connections", buildConnQuery(false), format);
+      await downloadFile(url, `airhand-${tab}-logs.${format}`);
+    } catch (err) {
+      toast(
+        t.logs.exportFailedToast.replace("{msg}", apiErrorMessage(err, t)),
+        "danger"
+      );
+    } finally {
+      setExporting(false);
     }
   };
+
+  const activeCount = tab === "audit" ? auditLogs.length : connLogs.length;
 
   return (
     <div>
@@ -86,10 +212,26 @@ export function LogsPage() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            disabled={exporting}
+            onClick={() => void handleExport("csv")}
+          >
+            <IconDownload />
+            <span>{t.common.exportCsv}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={exporting}
+            onClick={() => void handleExport("json")}
+          >
+            <IconDownload />
+            <span>{t.common.exportJson}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             onClick={() =>
-              tab === "audit"
-                ? void loadAudit(auditOffset)
-                : void loadConnections(connOffset)
+              tab === "audit" ? void loadAudit() : void loadConnections()
             }
           >
             <IconRefresh />
@@ -99,7 +241,7 @@ export function LogsPage() {
       </div>
 
       <div className="card">
-        <div className="tabs">
+        <div className="tabs" style={{ marginBottom: "14px" }}>
           <button
             type="button"
             className={`tab-btn${tab === "audit" ? " active" : ""}`}
@@ -115,6 +257,113 @@ export function LogsPage() {
             {t.logs.tabConnections}
           </button>
         </div>
+
+        {tab === "audit" ? (
+          <FilterBar
+            onSubmit={handleAuditSearch}
+            onReset={handleAuditReset}
+            timeRange={auditRange}
+            onTimeRangeChange={(range) => {
+              setAuditRange(range);
+              setAuditOffset(0);
+            }}
+          >
+            <div className="search-box">
+              <input
+                className="input input-sm"
+                value={auditDraft.q}
+                onChange={(e) =>
+                  setAuditDraft((prev) => ({ ...prev, q: e.target.value }))
+                }
+                placeholder={t.logs.searchPlaceholder}
+                aria-label={t.common.search}
+              />
+            </div>
+            <input
+              className="input input-sm filter-field"
+              value={auditDraft.actor}
+              onChange={(e) =>
+                setAuditDraft((prev) => ({ ...prev, actor: e.target.value }))
+              }
+              placeholder={t.logs.actorPlaceholder}
+            />
+            <input
+              className="input input-sm filter-field"
+              value={auditDraft.action}
+              onChange={(e) =>
+                setAuditDraft((prev) => ({ ...prev, action: e.target.value }))
+              }
+              placeholder={t.logs.actionPlaceholder}
+            />
+            <input
+              className="input input-sm filter-field"
+              value={auditDraft.ip}
+              onChange={(e) =>
+                setAuditDraft((prev) => ({ ...prev, ip: e.target.value }))
+              }
+              placeholder={t.logs.ipPlaceholder}
+            />
+          </FilterBar>
+        ) : (
+          <FilterBar
+            onSubmit={handleConnSearch}
+            onReset={handleConnReset}
+            timeRange={connRange}
+            onTimeRangeChange={(range) => {
+              setConnRange(range);
+              setConnOffset(0);
+            }}
+          >
+            <div className="search-box">
+              <input
+                className="input input-sm"
+                value={connDraft.q}
+                onChange={(e) =>
+                  setConnDraft((prev) => ({ ...prev, q: e.target.value }))
+                }
+                placeholder={t.logs.searchPlaceholder}
+                aria-label={t.common.search}
+              />
+            </div>
+            <input
+              className="input input-sm filter-field"
+              value={connDraft.user}
+              onChange={(e) =>
+                setConnDraft((prev) => ({ ...prev, user: e.target.value }))
+              }
+              placeholder={t.logs.userPlaceholder}
+            />
+            <input
+              className="input input-sm filter-field mono"
+              value={connDraft.hostCode}
+              onChange={(e) =>
+                setConnDraft((prev) => ({ ...prev, hostCode: e.target.value }))
+              }
+              placeholder={t.logs.hostCodePlaceholder}
+            />
+            <input
+              className="input input-sm filter-field"
+              value={connDraft.ip}
+              onChange={(e) =>
+                setConnDraft((prev) => ({ ...prev, ip: e.target.value }))
+              }
+              placeholder={t.logs.ipPlaceholder}
+            />
+            <select
+              className="select select-sm"
+              value={connEndReason}
+              onChange={(e) => {
+                setConnEndReason(e.target.value);
+                setConnOffset(0);
+              }}
+            >
+              <option value="all">{t.logs.endReasonAll}</option>
+              <option value="active">{t.logs.endReasonActive}</option>
+              <option value="normal">{t.logs.endReasonNormal}</option>
+              <option value="admin_kick">{t.logs.endReasonAdminKick}</option>
+            </select>
+          </FilterBar>
+        )}
 
         {error ? (
           <div className="alert alert-danger" style={{ marginBottom: "14px" }}>
@@ -230,29 +479,21 @@ export function LogsPage() {
           </div>
         )}
 
-        <div className="pagination">
-          <span className="small muted num">
-            {t.common.pageLabel.replace("{page}", String(currentPage))}
-          </span>
-          <div style={{ display: "flex", gap: "8px" }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={activeOffset === 0 || loading}
-              onClick={() => setActiveOffset(activeOffset - PAGE_LIMIT)}
-            >
-              {t.common.prev}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={activeCount < PAGE_LIMIT || loading}
-              onClick={() => setActiveOffset(activeOffset + PAGE_LIMIT)}
-            >
-              {t.common.next}
-            </button>
-          </div>
-        </div>
+        <Pagination
+          total={tab === "audit" ? auditTotal : connTotal}
+          limit={tab === "audit" ? auditLimit : connLimit}
+          offset={tab === "audit" ? auditOffset : connOffset}
+          loading={loading}
+          onChange={(nextOffset, nextLimit) => {
+            if (tab === "audit") {
+              setAuditLimit(nextLimit);
+              setAuditOffset(nextOffset);
+            } else {
+              setConnLimit(nextLimit);
+              setConnOffset(nextOffset);
+            }
+          }}
+        />
       </div>
     </div>
   );

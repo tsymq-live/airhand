@@ -53,6 +53,9 @@ pub(super) struct Session {
     pub(super) file_bytes: Arc<AtomicU64>,
     /// 这个会话经中转转发的总字节数
     pub(super) relay_bytes: Arc<AtomicU64>,
+    /// 上一次 1s 采样时的中转字节数与最近每秒速率（B/s）
+    pub(super) prev_relay_bytes: AtomicU64,
+    pub(super) current_bps: AtomicU64,
     /// 最近一次经中转转发视频帧流数据的时间（相对于 `created` 的毫秒数；`u64::MAX` 表示尚未通过中转转发过视频）
     pub(super) last_video_ms: Arc<AtomicU64>,
     /// 会话结束时告诉所有转发任务
@@ -263,6 +266,55 @@ impl Broker {
         self.end_session_with_reason(session_id, "admin_kick")
     }
 
+    pub fn kick_host_sessions(&self, code: u32) -> usize {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| s.host_code == code)
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        let mut kicked = 0;
+        for id in ids {
+            if self.end_session_with_reason(id, "admin_kick") {
+                kicked += 1;
+            }
+        }
+        kicked
+    }
+
+    pub fn kick_user_sessions(&self, user_id: &str) -> usize {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| {
+                    s.host_user_id.as_deref() == Some(user_id)
+                        || s.ctrl_user_id.as_deref() == Some(user_id)
+                })
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        let mut kicked = 0;
+        for id in ids {
+            if self.end_session_with_reason(id, "admin_kick") {
+                kicked += 1;
+            }
+        }
+        kicked
+    }
+
+    pub fn tick_session_rates(&self) {
+        let sessions = self.sessions.lock();
+        for s in sessions.values() {
+            let total = s.relay_bytes.load(Ordering::Relaxed);
+            let prev = s.prev_relay_bytes.swap(total, Ordering::Relaxed);
+            s.current_bps
+                .store(total.saturating_sub(prev), Ordering::Relaxed);
+        }
+    }
+
     pub fn active_sessions_snapshot(&self) -> Vec<ActiveSessionSnapshot> {
         let sessions = self.sessions.lock();
         let mut out: Vec<_> = sessions
@@ -284,6 +336,7 @@ impl Broker {
                 duration_secs: s.created.elapsed().as_secs(),
                 relay_bytes: s.relay_bytes.load(Ordering::Relaxed),
                 file_bytes: s.file_bytes.load(Ordering::Relaxed),
+                current_bps: s.current_bps.load(Ordering::Relaxed),
             })
             .collect();
         out.sort_by_key(|s| s.started_at);

@@ -364,6 +364,7 @@ async fn main() -> Result<()> {
         file_limit_bytes: file_limit,
         guest_file_limit_bytes: guest_file_limit,
         public_api_url,
+        ..Default::default()
     };
     let store = store::Store::open(Some(&db_path), settings_defaults)?;
 

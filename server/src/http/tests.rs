@@ -1172,3 +1172,449 @@ async fn static_spa_serving_fallback_and_api_404() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn csv_cell_escapes_quotes_and_formula_injection() {
+    use super::admin::csv_cell;
+
+    assert_eq!(csv_cell("hello"), "\"hello\"");
+    assert_eq!(csv_cell("a \"b\" c"), "\"a \"\"b\"\" c\"");
+    assert_eq!(csv_cell("=1+1"), "\"'=1+1\"");
+    assert_eq!(csv_cell("+cmd"), "\"'+cmd\"");
+    assert_eq!(csv_cell("-2+3"), "\"'-2+3\"");
+    assert_eq!(csv_cell("@SUM(A1:A2)"), "\"'@SUM(A1:A2)\"");
+    assert_eq!(csv_cell("\t=1"), "\"'\t=1\"");
+    assert_eq!(csv_cell("\r+1"), "\"'\r+1\"");
+    assert_eq!(csv_cell("   =evil()"), "\"'   =evil()\"");
+}
+
+#[tokio::test]
+async fn admin_phase1_users_filter_detail_sessions_and_batch() {
+    let (app, state, _broker) = setup_router();
+    let (admin_tok, _) = setup_admin(&app).await;
+    let admin_auth = format!("Bearer {admin_tok}");
+
+    let (st, _, me) = call_json(
+        &app,
+        Method::GET,
+        "/api/auth/me",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let admin_id = me["user"]["id"].as_str().unwrap().to_string();
+
+    let (st, _, a_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/users",
+        Some(json!({ "username": "alice", "password": "password123", "displayName": "Alice One", "role": "user" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let alice_id = a_res["user"]["id"].as_str().unwrap().to_string();
+
+    let (st, _, b_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/users",
+        Some(json!({ "username": "bobadm", "password": "password123", "displayName": "Bob Adm", "role": "admin" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let bob_id = b_res["user"]["id"].as_str().unwrap().to_string();
+
+    // Filter by q + role + pagination
+    let (st, _, filtered) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/users?role=admin&limit=1&offset=1",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["users"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["users"][0]["username"], "bobadm");
+
+    // Batch disable must skip self (admin_id) and nonexistent id while disabling alice
+    let (st, _, batch_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/users/batch",
+        Some(json!({
+            "ids": [admin_id, alice_id, "missing-user-id"],
+            "action": "disable"
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(batch_res["affected"], 1);
+    assert_eq!(batch_res["skipped"], 2);
+
+    // Re-enable alice via batch
+    let (st, _, re_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/users/batch",
+        Some(json!({ "ids": [alice_id], "action": "enable" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(re_res["affected"], 1);
+
+    // Log in alice twice to inspect detail & revoke sessions
+    let (st, _, l1) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "alice", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok1 = l1["sessionToken"].as_str().unwrap().to_string();
+
+    let (st, _, l2) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "alice", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok2 = l2["sessionToken"].as_str().unwrap().to_string();
+
+    // Detail endpoint includes active sessions & recent audits
+    let (st, _, detail) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/admin/users/{alice_id}/detail"),
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["user"]["username"], "alice");
+    let sessions = detail["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let sid_one = sessions[0]["id"].as_str().unwrap().to_string();
+
+    // Revoke single session
+    let (st, _, _) = call_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/users/{alice_id}/sessions/{sid_one}"),
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Remaining session still works or wait until revoke-all removes all
+    let (st, _, rev_all) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{alice_id}/revoke-sessions"),
+        Some(json!({})),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rev_all["revoked"], 1);
+
+    for tok in [tok1, tok2] {
+        let auth_hdr = format!("Bearer {tok}");
+        let (st, _, _) = call_json(
+            &app,
+            Method::GET,
+            "/api/auth/me",
+            None,
+            &[("authorization", &auth_hdr)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    // Bind a device to alice and verify host detail / batch unbind
+    let bound = state
+        .store
+        .bind_device(crate::store::BindDeviceParams {
+            user_id: alice_id.clone(),
+            hostname: "Alice-Win11".into(),
+            os: "Windows".into(),
+            alias: Some("Office PC".into()),
+            host_key: Some("k1".into()),
+            code: Some(654321),
+            prefs: None,
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let (st, _, dev_list) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/devices?tab=bound&q=Office&status=offline&os=windows&limit=10&offset=0",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dev_list["boundTotal"], 1);
+    assert_eq!(dev_list["boundDevices"][0]["code"], 654321);
+
+    let (st, _, h_detail) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/hosts/654321/detail",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h_detail["boundDevice"]["id"], bound.1.id);
+
+    let (st, _, bu_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/devices/batch-unbind",
+        Some(json!({ "ids": [bound.1.id, "missing-dev"] })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bu_res["unbound"], 1);
+    assert_eq!(bu_res["skipped"], 1);
+
+    // Disabling bobadm then checking last-admin guard when only root admin remains enabled
+    let (st, _, b_dis) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/users/batch",
+        Some(json!({ "ids": [bob_id], "action": "disable" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(b_dis["affected"], 1);
+}
+
+#[tokio::test]
+async fn admin_phase1_hosts_sessions_logs_export_purge_and_storage_stats() {
+    let (app, state, _broker) = setup_router();
+    let (admin_tok, _) = setup_admin(&app).await;
+    let admin_auth = format!("Bearer {admin_tok}");
+
+    // Unknown host endpoints return 404, malformed host returns 400
+    let (st, _, _) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/hosts/999999/detail",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/hosts/abc/disconnect",
+        Some(json!({})),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/hosts/999999/kick-sessions",
+        Some(json!({})),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Session filters & batch-kick
+    let (st, _, sess_list) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/sessions?q=nonexistent&pathMode=relayed&throttled=no&sort=bps_desc",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 0);
+
+    let (st, _, kick_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/sessions/batch-kick",
+        Some(json!({ "sessionIds": ["000000000000002a"] })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kick_res["kicked"], 0);
+    assert_eq!(kick_res["skipped"], 1);
+
+    // Retention settings validation + persistence
+    let (st, _, _) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "auditLogRetentionDays": 3651 })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, upd) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "auditLogRetentionDays": 30, "connectionLogRetentionDays": 14 })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd["settings"]["auditLogRetentionDays"], 30);
+    assert_eq!(upd["settings"]["connectionLogRetentionDays"], 14);
+
+    // Write potentially dangerous formula-injection audit & connection entries
+    state
+        .store
+        .write_audit(
+            None,
+            "=CMD()".into(),
+            "test_export_action".into(),
+            "target-1".into(),
+            "127.0.0.1".into(),
+            "  @SUM(1,2)".into(),
+        )
+        .await
+        .unwrap();
+
+    state
+        .store
+        .log_connection_start(crate::store::NewConnectionLog {
+            session_id: "sess_export_1".into(),
+            host_code: 123456,
+            host_device_id: None,
+            host_user_id: None,
+            host_name: "+malicious-host".into(),
+            controller_user_id: None,
+            controller_name: "Normal \"Ctrl\"".into(),
+            controller_ip: "10.0.0.5".into(),
+            same_account: false,
+            guest_throttled: true,
+            started_at: crate::store::now_secs() - 20 * 86_400,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .log_connection_end("sess_export_1".into(), 2048, 512, "normal".into())
+        .await
+        .unwrap();
+
+    // Verify empty numeric query strings like hostCode=&fromTs=&toTs= succeed cleanly
+    let (st, _, filtered_conn) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/connections?q=123456&hostCode=&fromTs=&toTs=&endReason=normal&limit=25&offset=0",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(filtered_conn["total"], 1);
+
+    // Export audit logs CSV with BOM + formula injection escape
+    let (st, hdrs, raw_csv) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/logs/audit/export?action=test_export_action&format=csv")
+            .header("authorization", &admin_auth)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        hdrs.get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/csv")
+    );
+    let csv_text = String::from_utf8(raw_csv).unwrap();
+    assert!(csv_text.starts_with('\u{FEFF}'));
+    assert!(csv_text.contains("\"'=CMD()\""));
+    assert!(csv_text.contains("\"'  @SUM(1,2)\""));
+
+    // Export connection logs JSON
+    let (st, _, raw_json) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/logs/connections/export?format=json")
+            .header("authorization", &admin_auth)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let parsed: serde_json::Value = serde_json::from_slice(&raw_json).unwrap();
+    assert_eq!(parsed["total"], 1);
+    assert_eq!(parsed["truncated"], false);
+
+    // Verify export wrote audit records
+    let (st, _, exp_audits) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/audit?action=admin_export_audit_logs",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exp_audits["total"], 1);
+
+    // Check storage stats
+    let (st, _, stats) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/storage-stats",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(stats["auditLogCount"].as_i64().unwrap() >= 3);
+    assert_eq!(stats["connectionLogCount"], 1);
+
+    // Purge ended connection log immediately with olderThanDays=0
+    let (st, _, purge_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/logs/purge",
+        Some(json!({ "target": "connections", "olderThanDays": 0 })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(purge_res["deletedAudit"], 0);
+    assert_eq!(purge_res["deletedConnections"], 1);
+}

@@ -919,6 +919,8 @@ impl Broker {
             files: [0; 2],
             file_bytes: Arc::default(),
             relay_bytes: Arc::default(),
+            prev_relay_bytes: AtomicU64::default(),
+            current_bps: AtomicU64::default(),
             last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
             ended: tokio::sync::watch::Sender::new(false),
             _slot: slot,
@@ -1098,5 +1100,23 @@ impl Broker {
                 controllers.remove(user_id);
             }
         }
+    }
+
+    pub fn disconnect_host(&self, code: u32) -> bool {
+        let target = self
+            .hosts
+            .lock()
+            .get(&code)
+            .map(|h| (h.conn_id, h.conn.clone()));
+        let Some((conn_id, conn)) = target else {
+            return false;
+        };
+        conn.close(
+            VarInt::from_u32(close::REPLACED),
+            b"disconnected by administrator",
+        );
+        self.kick_host_sessions(code);
+        self.unregister(conn_id, code);
+        true
     }
 }

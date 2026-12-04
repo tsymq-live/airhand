@@ -1,4 +1,4 @@
-//! SQLite 数据库打开与 Schema 迁移（v1~v4）。
+//! SQLite 数据库打开与 Schema 迁移（v1~v5）。
 //!
 //! 固定控制码（`fixed_codes` / `retired_codes`）和账号系统（用户、OAuth 绑定、会话、设备、系统配置、
 //! 审计与连接日志）共用同一个 SQLite 数据库（WAL 模式）。
@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 打开（或创建）磁盘数据库并迁移到最新 Schema。
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
@@ -202,6 +202,21 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             CREATE INDEX connection_logs_ctrl_user ON connection_logs (controller_user_id, started_at DESC);
 
             PRAGMA user_version = 4;
+            COMMIT;",
+        )?;
+    }
+    if version < 5 {
+        // 5：管理后台筛选、排序与聚合查询复合索引
+        db.execute_batch(
+            "BEGIN;
+            CREATE INDEX IF NOT EXISTS audit_logs_action_created ON audit_logs (action, created_at DESC);
+            CREATE INDEX IF NOT EXISTS audit_logs_actor_created ON audit_logs (actor_username, created_at DESC);
+            CREATE INDEX IF NOT EXISTS audit_logs_ip_created ON audit_logs (ip, created_at DESC);
+            CREATE INDEX IF NOT EXISTS connection_logs_code_started ON connection_logs (host_code, started_at DESC);
+            CREATE INDEX IF NOT EXISTS connection_logs_ip_started ON connection_logs (controller_ip, started_at DESC);
+            CREATE INDEX IF NOT EXISTS connection_logs_reason_started ON connection_logs (end_reason, started_at DESC);
+            CREATE INDEX IF NOT EXISTS users_role_disabled_created ON users (role, disabled, created_at DESC);
+            PRAGMA user_version = 5;
             COMMIT;",
         )?;
     }

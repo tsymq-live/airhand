@@ -242,6 +242,83 @@ pub struct SavedDeviceUpsert {
     pub prefs: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UserFilter {
+    pub query: Option<String>,
+    pub role: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchUsersAction {
+    Disable,
+    Enable,
+    RevokeSessions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUsersResult {
+    pub affected: usize,
+    pub skipped: usize,
+    #[serde(skip_serializing)]
+    pub affected_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDetailData {
+    pub user: AdminUserView,
+    pub bound_devices: Vec<OwnedDeviceRecord>,
+    pub sessions: Vec<UserSessionView>,
+    pub oauth_identities: Vec<OAuthIdentityView>,
+    pub recent_connections: Vec<ConnectionLogEntry>,
+    pub recent_audits: Vec<AuditLogEntry>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditLogFilter {
+    pub query: Option<String>,
+    pub actor: Option<String>,
+    pub action: Option<String>,
+    pub ip: Option<String>,
+    pub from_ts: Option<i64>,
+    pub to_ts: Option<i64>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionLogFilter {
+    pub query: Option<String>,
+    pub user: Option<String>,
+    pub host_code: Option<u32>,
+    pub ip: Option<String>,
+    pub end_reason: Option<String>,
+    pub from_ts: Option<i64>,
+    pub to_ts: Option<i64>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeLogsResult {
+    pub deleted_audit: usize,
+    pub deleted_connections: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub audit_log_count: i64,
+    pub connection_log_count: i64,
+}
+
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     settings: Arc<RuntimeSettings>,
@@ -780,7 +857,6 @@ impl Store {
         .await
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn revoke_all_user_sessions(&self, user_id: &str) -> StoreResult<usize> {
         let user_id = user_id.to_string();
         self.db_task(move |conn| {
@@ -1186,6 +1262,7 @@ impl Store {
 
     // ───────────────────────────── Admin Users CRUD ─────────────────────────────
 
+    #[allow(dead_code)]
     pub async fn list_users(&self, query: Option<String>) -> StoreResult<Vec<AdminUserView>> {
         let query = query
             .map(|q| q.trim().to_ascii_lowercase())
@@ -2061,6 +2138,7 @@ impl Store {
         .await
     }
 
+    #[allow(dead_code)]
     pub async fn list_audit_logs(
         &self,
         limit: usize,
@@ -2144,6 +2222,7 @@ impl Store {
         .await
     }
 
+    #[allow(dead_code)]
     pub async fn list_connection_logs(
         &self,
         limit: usize,
@@ -2196,6 +2275,776 @@ impl Store {
         self.db_task(|conn| {
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
             Ok(n)
+        })
+        .await
+    }
+
+    pub async fn user_exists(&self, user_id: &str) -> StoreResult<bool> {
+        let user_id = user_id.to_string();
+        self.db_task(move |conn| {
+            let found: Option<String> = conn
+                .query_row("SELECT id FROM users WHERE id = ?1", [&user_id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            Ok(found.is_some())
+        })
+        .await
+    }
+
+    pub async fn list_users_filtered(
+        &self,
+        filter: UserFilter,
+    ) -> StoreResult<(Vec<AdminUserView>, usize)> {
+        self.db_task(move |conn| {
+            let mut clauses = Vec::new();
+            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = like_pattern(q);
+                let idx1 = bind.len() + 1;
+                let idx2 = bind.len() + 2;
+                let idx3 = bind.len() + 3;
+                clauses.push(format!(
+                    "(LOWER(u.username) LIKE ?{idx1} ESCAPE '\\' \
+                     OR LOWER(u.display_name) LIKE ?{idx2} ESCAPE '\\' \
+                     OR LOWER(u.email) LIKE ?{idx3} ESCAPE '\\')"
+                ));
+                bind.push(pat.clone().into());
+                bind.push(pat.clone().into());
+                bind.push(pat.into());
+            }
+            if let Some(role) = filter
+                .role
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| matches!(*s, "admin" | "user"))
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("u.role = ?{idx}"));
+                bind.push(role.to_string().into());
+            }
+            if let Some(status) = filter.status.as_deref().map(str::trim) {
+                match status {
+                    "active" => clauses.push("u.disabled = 0".to_string()),
+                    "disabled" => clauses.push("u.disabled != 0".to_string()),
+                    _ => {}
+                }
+            }
+
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", clauses.join(" AND "))
+            };
+
+            let count_sql = format!("SELECT COUNT(*) FROM users u {where_sql}");
+            let total: i64 =
+                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
+                    r.get(0)
+                })?;
+
+            let mut sql = format!(
+                "SELECT u.id, u.username, u.display_name, u.email, u.role, u.disabled,
+                        u.password_hash IS NOT NULL, u.created_at, u.updated_at, u.last_login_at,
+                        (SELECT COUNT(*) FROM account_devices d WHERE d.user_id = u.id) AS device_count
+                 FROM users u
+                 {where_sql}
+                 ORDER BY u.created_at ASC"
+            );
+            if let Some(limit) = filter.limit {
+                let lim_idx = bind.len() + 1;
+                let off_idx = bind.len() + 2;
+                sql.push_str(&format!(" LIMIT ?{lim_idx} OFFSET ?{off_idx}"));
+                bind.push((limit.clamp(1, 200) as i64).into());
+                bind.push((filter.offset as i64).into());
+            }
+
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map(rusqlite::params_from_iter(bind.iter()), |r| {
+                Ok((
+                    UserRecord {
+                        id: r.get(0)?,
+                        username: r.get(1)?,
+                        display_name: r.get(2)?,
+                        email: r.get(3)?,
+                        role: r.get(4)?,
+                        disabled: r.get::<_, i64>(5)? != 0,
+                        has_password: r.get(6)?,
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
+                        last_login_at: r.get(9)?,
+                    },
+                    r.get::<_, i64>(10)?,
+                ))
+            })?;
+
+            let mut p_stmt = conn.prepare(
+                "SELECT provider FROM oauth_identities WHERE user_id = ?1 ORDER BY provider",
+            )?;
+            let mut users = Vec::new();
+            for item in mapped {
+                let (user, device_count) = item?;
+                let oauth_providers = p_stmt
+                    .query_map([&user.id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                users.push(AdminUserView {
+                    user,
+                    device_count,
+                    oauth_providers,
+                });
+            }
+            Ok((users, total.max(0) as usize))
+        })
+        .await
+    }
+
+    pub async fn get_user_detail(
+        &self,
+        user_id: &str,
+        viewer_session_id: &str,
+    ) -> StoreResult<UserDetailData> {
+        let user_id = user_id.to_string();
+        let viewer_session_id = viewer_session_id.to_string();
+        let now = now_secs();
+        self.db_task(move |conn| {
+            let user = get_user_by_id(conn, &user_id)?
+                .ok_or_else(|| StoreError::NotFound("user_not_found", "user not found".into()))?;
+            let device_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM account_devices WHERE user_id = ?1",
+                [&user.id],
+                |r| r.get(0),
+            )?;
+            let mut p_stmt = conn.prepare(
+                "SELECT provider FROM oauth_identities WHERE user_id = ?1 ORDER BY provider",
+            )?;
+            let oauth_providers = p_stmt
+                .query_map([&user.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+
+            let mut dev_stmt = conn.prepare(
+                "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
+                        d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                 FROM account_devices d
+                 JOIN users u ON u.id = d.user_id
+                 WHERE d.user_id = ?1
+                 ORDER BY d.last_seen_at DESC
+                 LIMIT 20",
+            )?;
+            let bound_devices = dev_stmt
+                .query_map([&user.id], map_owned_device)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut sess_stmt = conn.prepare(
+                "SELECT id, client_type, client_name, ip, created_at, last_used_at, expires_at
+                 FROM user_sessions
+                 WHERE user_id = ?1 AND expires_at > ?2
+                 ORDER BY last_used_at DESC
+                 LIMIT 20",
+            )?;
+            let sessions = sess_stmt
+                .query_map(params![&user.id, now], |r| {
+                    let id: String = r.get(0)?;
+                    Ok(UserSessionView {
+                        is_current: id == viewer_session_id,
+                        id,
+                        client_type: r.get(1)?,
+                        client_name: r.get(2)?,
+                        ip: r.get(3)?,
+                        created_at: r.get(4)?,
+                        last_used_at: r.get(5)?,
+                        expires_at: r.get(6)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut oa_stmt = conn.prepare(
+                "SELECT id, provider, provider_uid, provider_username, provider_email, avatar_url, created_at
+                 FROM oauth_identities
+                 WHERE user_id = ?1
+                 ORDER BY created_at DESC
+                 LIMIT 20",
+            )?;
+            let oauth_identities = oa_stmt
+                .query_map([&user.id], |r| {
+                    Ok(OAuthIdentityView {
+                        id: r.get(0)?,
+                        provider: r.get(1)?,
+                        provider_uid: r.get(2)?,
+                        provider_username: r.get(3)?,
+                        provider_email: r.get(4)?,
+                        avatar_url: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut conn_stmt = conn.prepare(
+                "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
+                        controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
+                        started_at, ended_at, relay_bytes, file_bytes, end_reason
+                 FROM connection_logs
+                 WHERE host_user_id = ?1 OR controller_user_id = ?1
+                 ORDER BY id DESC
+                 LIMIT 20",
+            )?;
+            let recent_connections = conn_stmt
+                .query_map([&user.id], map_connection_log)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut aud_stmt = conn.prepare(
+                "SELECT id, created_at, actor_user_id, actor_username, action, target, ip, detail
+                 FROM audit_logs
+                 WHERE actor_user_id = ?1 OR target = ?1 OR actor_username = ?2
+                 ORDER BY id DESC
+                 LIMIT 20",
+            )?;
+            let recent_audits = aud_stmt
+                .query_map(params![&user.id, &user.username], |r| {
+                    Ok(AuditLogEntry {
+                        id: r.get(0)?,
+                        created_at: r.get(1)?,
+                        actor_user_id: r.get(2)?,
+                        actor_username: r.get(3)?,
+                        action: r.get(4)?,
+                        target: r.get(5)?,
+                        ip: r.get(6)?,
+                        detail: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            Ok(UserDetailData {
+                user: AdminUserView {
+                    user,
+                    device_count,
+                    oauth_providers,
+                },
+                bound_devices,
+                sessions,
+                oauth_identities,
+                recent_connections,
+                recent_audits,
+            })
+        })
+        .await
+    }
+
+    pub async fn admin_batch_users(
+        &self,
+        actor_user_id: &str,
+        ids: Vec<String>,
+        action: BatchUsersAction,
+    ) -> StoreResult<BatchUsersResult> {
+        let actor_user_id = actor_user_id.to_string();
+        let mut unique_ids = Vec::new();
+        for id in ids {
+            let id = id.trim().to_string();
+            if !id.is_empty() && !unique_ids.contains(&id) {
+                unique_ids.push(id);
+            }
+        }
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = now_secs();
+            let mut affected = 0usize;
+            let mut skipped = 0usize;
+            let mut affected_ids = Vec::new();
+
+            for id in unique_ids {
+                let Some(cur) = get_user_by_id(&tx, &id)? else {
+                    skipped += 1;
+                    continue;
+                };
+                match action {
+                    BatchUsersAction::Disable => {
+                        if id == actor_user_id || cur.disabled {
+                            skipped += 1;
+                            continue;
+                        }
+                        if cur.role == "admin" && other_enabled_admins(&tx, &id)? == 0 {
+                            skipped += 1;
+                            continue;
+                        }
+                        tx.execute(
+                            "UPDATE users SET disabled = 1, updated_at = ?1 WHERE id = ?2",
+                            params![now, &id],
+                        )?;
+                        tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&id])?;
+                        affected += 1;
+                        affected_ids.push(id);
+                    }
+                    BatchUsersAction::Enable => {
+                        if !cur.disabled {
+                            skipped += 1;
+                            continue;
+                        }
+                        tx.execute(
+                            "UPDATE users SET disabled = 0, updated_at = ?1 WHERE id = ?2",
+                            params![now, &id],
+                        )?;
+                        affected += 1;
+                        affected_ids.push(id);
+                    }
+                    BatchUsersAction::RevokeSessions => {
+                        tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&id])?;
+                        affected += 1;
+                        affected_ids.push(id);
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(BatchUsersResult {
+                affected,
+                skipped,
+                affected_ids,
+            })
+        })
+        .await
+    }
+
+    pub async fn get_owned_device_by_code(
+        &self,
+        code: u32,
+    ) -> StoreResult<Option<OwnedDeviceRecord>> {
+        self.db_task(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
+                            d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                     FROM account_devices d
+                     JOIN users u ON u.id = d.user_id
+                     WHERE d.code = ?1
+                     ORDER BY d.last_seen_at DESC
+                     LIMIT 1",
+                    [code as i64],
+                    map_owned_device,
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    pub async fn list_host_connection_logs(
+        &self,
+        code: u32,
+        limit: usize,
+    ) -> StoreResult<Vec<ConnectionLogEntry>> {
+        let limit = limit.clamp(1, 200) as i64;
+        self.db_task(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
+                        controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
+                        started_at, ended_at, relay_bytes, file_bytes, end_reason
+                 FROM connection_logs
+                 WHERE host_code = ?1
+                 ORDER BY id DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![code as i64, limit], map_connection_log)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn list_audit_logs_filtered(
+        &self,
+        filter: AuditLogFilter,
+    ) -> StoreResult<(Vec<AuditLogEntry>, usize)> {
+        let limit = filter.limit.clamp(1, 50_000) as i64;
+        let offset = filter.offset as i64;
+        self.db_task(move |conn| {
+            let mut clauses = Vec::new();
+            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(q) = filter
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let pat = like_pattern(q);
+                let i1 = bind.len() + 1;
+                let i2 = bind.len() + 2;
+                let i3 = bind.len() + 3;
+                let i4 = bind.len() + 4;
+                let i5 = bind.len() + 5;
+                clauses.push(format!(
+                    "(LOWER(actor_username) LIKE ?{i1} ESCAPE '\\' \
+                     OR LOWER(action) LIKE ?{i2} ESCAPE '\\' \
+                     OR LOWER(target) LIKE ?{i3} ESCAPE '\\' \
+                     OR LOWER(ip) LIKE ?{i4} ESCAPE '\\' \
+                     OR LOWER(detail) LIKE ?{i5} ESCAPE '\\')"
+                ));
+                for _ in 0..5 {
+                    bind.push(pat.clone().into());
+                }
+            }
+            if let Some(actor) = filter
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("LOWER(actor_username) LIKE ?{idx} ESCAPE '\\'"));
+                bind.push(like_pattern(actor).into());
+            }
+            if let Some(action) = filter
+                .action
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("action = ?{idx}"));
+                bind.push(action.to_string().into());
+            }
+            if let Some(ip) = filter
+                .ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("LOWER(ip) LIKE ?{idx} ESCAPE '\\'"));
+                bind.push(like_pattern(ip).into());
+            }
+            if let Some(from_ts) = filter.from_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("created_at >= ?{idx}"));
+                bind.push(from_ts.into());
+            }
+            if let Some(to_ts) = filter.to_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("created_at <= ?{idx}"));
+                bind.push(to_ts.into());
+            }
+
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", clauses.join(" AND "))
+            };
+
+            let count_sql = format!("SELECT COUNT(*) FROM audit_logs {where_sql}");
+            let total: i64 =
+                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
+                    r.get(0)
+                })?;
+
+            let lim_idx = bind.len() + 1;
+            let off_idx = bind.len() + 2;
+            bind.push(limit.into());
+            bind.push(offset.into());
+
+            let sql = format!(
+                "SELECT id, created_at, actor_user_id, actor_username, action, target, ip, detail
+                 FROM audit_logs
+                 {where_sql}
+                 ORDER BY id DESC
+                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
+                    Ok(AuditLogEntry {
+                        id: r.get(0)?,
+                        created_at: r.get(1)?,
+                        actor_user_id: r.get(2)?,
+                        actor_username: r.get(3)?,
+                        action: r.get(4)?,
+                        target: r.get(5)?,
+                        ip: r.get(6)?,
+                        detail: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((rows, total.max(0) as usize))
+        })
+        .await
+    }
+
+    pub async fn list_connection_logs_filtered(
+        &self,
+        filter: ConnectionLogFilter,
+    ) -> StoreResult<(Vec<ConnectionLogEntry>, usize)> {
+        let limit = filter.limit.clamp(1, 50_000) as i64;
+        let offset = filter.offset as i64;
+        self.db_task(move |conn| {
+            let mut clauses = Vec::new();
+            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = like_pattern(q);
+                let i1 = bind.len() + 1;
+                let i2 = bind.len() + 2;
+                let i3 = bind.len() + 3;
+                let i4 = bind.len() + 4;
+                let i5 = bind.len() + 5;
+                let i6 = bind.len() + 6;
+                clauses.push(format!(
+                    "(CAST(c.host_code AS TEXT) LIKE ?{i1} ESCAPE '\\' \
+                     OR LOWER(c.host_name) LIKE ?{i2} ESCAPE '\\' \
+                     OR LOWER(c.controller_name) LIKE ?{i3} ESCAPE '\\' \
+                     OR LOWER(c.controller_ip) LIKE ?{i4} ESCAPE '\\' \
+                     OR LOWER(COALESCE(c.end_reason, '')) LIKE ?{i5} ESCAPE '\\' \
+                     OR LOWER(c.session_id) LIKE ?{i6} ESCAPE '\\')"
+                ));
+                for _ in 0..6 {
+                    bind.push(pat.clone().into());
+                }
+            }
+            if let Some(user) = filter.user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = like_pattern(user);
+                let i1 = bind.len() + 1;
+                let i2 = bind.len() + 2;
+                let i3 = bind.len() + 3;
+                let i4 = bind.len() + 4;
+                let i5 = bind.len() + 5;
+                clauses.push(format!(
+                    "(LOWER(COALESCE(hu.username, '')) LIKE ?{i1} ESCAPE '\\' \
+                     OR LOWER(COALESCE(cu.username, '')) LIKE ?{i2} ESCAPE '\\' \
+                     OR LOWER(c.controller_name) LIKE ?{i3} ESCAPE '\\' \
+                     OR c.host_user_id = ?{i4} \
+                     OR c.controller_user_id = ?{i5})"
+                ));
+                bind.push(pat.clone().into());
+                bind.push(pat.clone().into());
+                bind.push(pat.into());
+                bind.push(user.to_string().into());
+                bind.push(user.to_string().into());
+            }
+            if let Some(code) = filter.host_code {
+                let idx = bind.len() + 1;
+                clauses.push(format!("c.host_code = ?{idx}"));
+                bind.push((code as i64).into());
+            }
+            if let Some(ip) = filter.ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let idx = bind.len() + 1;
+                clauses.push(format!("LOWER(c.controller_ip) LIKE ?{idx} ESCAPE '\\'"));
+                bind.push(like_pattern(ip).into());
+            }
+            if let Some(reason) = filter
+                .end_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if reason == "active" {
+                    clauses.push("c.ended_at IS NULL".to_string());
+                } else {
+                    let idx = bind.len() + 1;
+                    clauses.push(format!("c.end_reason = ?{idx}"));
+                    bind.push(reason.to_string().into());
+                }
+            }
+            if let Some(from_ts) = filter.from_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("c.started_at >= ?{idx}"));
+                bind.push(from_ts.into());
+            }
+            if let Some(to_ts) = filter.to_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("c.started_at <= ?{idx}"));
+                bind.push(to_ts.into());
+            }
+
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", clauses.join(" AND "))
+            };
+
+            let join_sql = "FROM connection_logs c
+                 LEFT JOIN users hu ON hu.id = c.host_user_id
+                 LEFT JOIN users cu ON cu.id = c.controller_user_id";
+
+            let count_sql = format!("SELECT COUNT(*) {join_sql} {where_sql}");
+            let total: i64 =
+                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
+                    r.get(0)
+                })?;
+
+            let lim_idx = bind.len() + 1;
+            let off_idx = bind.len() + 2;
+            bind.push(limit.into());
+            bind.push(offset.into());
+
+            let sql = format!(
+                "SELECT c.id, c.session_id, c.host_code, c.host_device_id, c.host_user_id, c.host_name,
+                        c.controller_user_id, c.controller_name, c.controller_ip, c.same_account, c.guest_throttled,
+                        c.started_at, c.ended_at, c.relay_bytes, c.file_bytes, c.end_reason
+                 {join_sql}
+                 {where_sql}
+                 ORDER BY c.id DESC
+                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(bind.iter()), map_connection_log)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((rows, total.max(0) as usize))
+        })
+        .await
+    }
+
+    pub async fn purge_expired_logs(&self) -> StoreResult<PurgeLogsResult> {
+        let audit_days = self.settings.audit_log_retention_days();
+        let conn_days = self.settings.connection_log_retention_days();
+        self.purge_logs_inner(
+            true,
+            audit_days > 0,
+            audit_days,
+            true,
+            conn_days > 0,
+            conn_days,
+            false,
+        )
+        .await
+    }
+
+    pub async fn purge_logs(
+        &self,
+        target: &str,
+        older_than_days: Option<u64>,
+    ) -> StoreResult<PurgeLogsResult> {
+        let do_audit = matches!(target, "audit" | "all");
+        let do_conn = matches!(target, "connections" | "all");
+        if !do_audit && !do_conn {
+            return Err(StoreError::BadRequest(
+                "invalid_target",
+                "target must be audit, connections, or all".into(),
+            ));
+        }
+        let (audit_active, audit_days, conn_active, conn_days) = match older_than_days {
+            Some(days) => {
+                if days > crate::settings::MAX_LOG_RETENTION_DAYS {
+                    return Err(StoreError::BadRequest(
+                        "invalid_days",
+                        format!(
+                            "olderThanDays must be between 0 and {}",
+                            crate::settings::MAX_LOG_RETENTION_DAYS
+                        ),
+                    ));
+                }
+                (true, days, true, days)
+            }
+            None => {
+                let a = self.settings.audit_log_retention_days();
+                let c = self.settings.connection_log_retention_days();
+                (a > 0, a, c > 0, c)
+            }
+        };
+        self.purge_logs_inner(
+            do_audit,
+            audit_active,
+            audit_days,
+            do_conn,
+            conn_active,
+            conn_days,
+            true,
+        )
+        .await
+    }
+
+    async fn purge_logs_inner(
+        &self,
+        do_audit: bool,
+        audit_active: bool,
+        audit_days: u64,
+        do_conn: bool,
+        conn_active: bool,
+        conn_days: u64,
+        force_optimize: bool,
+    ) -> StoreResult<PurgeLogsResult> {
+        let now = now_secs();
+        self.db_task(move |conn| {
+            let mut deleted_audit = 0usize;
+            if do_audit && audit_active {
+                let cutoff = now.saturating_sub((audit_days as i64).saturating_mul(86_400));
+                loop {
+                    let n = conn.execute(
+                        "DELETE FROM audit_logs WHERE id IN (
+                            SELECT id FROM audit_logs WHERE created_at <= ?1 LIMIT 5000
+                        )",
+                        [cutoff],
+                    )?;
+                    deleted_audit += n;
+                    if n < 5000 {
+                        break;
+                    }
+                }
+            }
+
+            let mut deleted_connections = 0usize;
+            if do_conn && conn_active {
+                let cutoff = now.saturating_sub((conn_days as i64).saturating_mul(86_400));
+                let orphan_cutoff = cutoff.saturating_sub(7 * 86_400);
+                loop {
+                    let n = conn.execute(
+                        "DELETE FROM connection_logs WHERE id IN (
+                            SELECT id FROM connection_logs
+                            WHERE (ended_at IS NOT NULL AND ended_at <= ?1)
+                               OR (ended_at IS NULL AND started_at <= ?2)
+                            LIMIT 5000
+                        )",
+                        params![cutoff, orphan_cutoff],
+                    )?;
+                    deleted_connections += n;
+                    if n < 5000 {
+                        break;
+                    }
+                }
+            }
+
+            if force_optimize || deleted_audit + deleted_connections >= 1000 {
+                let _ = conn.execute_batch("PRAGMA optimize;");
+            }
+
+            Ok(PurgeLogsResult {
+                deleted_audit,
+                deleted_connections,
+            })
+        })
+        .await
+    }
+
+    pub async fn storage_stats(&self) -> StoreResult<StorageStats> {
+        self.db_task(|conn| {
+            let audit_log_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
+            let connection_log_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM connection_logs", [], |r| r.get(0))?;
+
+            let mut main_file = String::new();
+            let mut stmt = conn.prepare("PRAGMA database_list")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+            for item in rows {
+                let (name, file) = item?;
+                if name == "main" {
+                    main_file = file;
+                    break;
+                }
+            }
+
+            let (db_bytes, wal_bytes) = if main_file.is_empty() {
+                (0, 0)
+            } else {
+                let db_len = std::fs::metadata(&main_file).map_or(0, |m| m.len());
+                let wal_len = std::fs::metadata(format!("{main_file}-wal")).map_or(0, |m| m.len());
+                (db_len, wal_len)
+            };
+
+            Ok(StorageStats {
+                db_bytes,
+                wal_bytes,
+                audit_log_count,
+                connection_log_count,
+            })
         })
         .await
     }
@@ -2495,4 +3344,20 @@ fn map_connection_log(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionLogEn
         file_bytes: r.get::<_, i64>(14)?.max(0) as u64,
         end_reason: r.get(15)?,
     })
+}
+
+fn like_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len() + 4);
+    escaped.push('%');
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            c => escaped.push(c),
+        }
+    }
+    escaped.push('%');
+    escaped
 }

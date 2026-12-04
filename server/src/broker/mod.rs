@@ -185,6 +185,7 @@ pub struct ActiveSessionSnapshot {
     pub duration_secs: u64,
     pub relay_bytes: u64,
     pub file_bytes: u64,
+    pub current_bps: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,6 +283,7 @@ impl Broker {
         loop {
             tick.tick().await;
             self.bandwidth.tick_1s();
+            self.tick_session_rates();
             let now = Instant::now();
             if now >= next_sweep {
                 self.expire_reserved(now);
@@ -297,6 +299,9 @@ impl Broker {
             }
             if now >= next_expiry {
                 self.expire_bindings();
+                if let Err(err) = self.store.purge_expired_logs().await {
+                    tracing::warn!(err = ?err, "failed to purge expired logs");
+                }
                 next_expiry = now + Duration::from_secs(3600);
             }
         }
