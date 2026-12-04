@@ -4,11 +4,22 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { isMutableNoticeKind, MUTABLE_NOTICE_KINDS } from "../src/lib/device-prefs.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
+
+function loadRecovers(): Record<string, string> {
+  const src = fs.readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(src).replace(/\bexport\s+/g, "") + "\nglobalThis.RECOVERS = RECOVERS;";
+  const box: any = { t: (k: string) => k };
+  vm.runInNewContext(js, box);
+  return box.RECOVERS;
+}
+const RECOVERS = loadRecovers();
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -53,6 +64,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
     // 手柄：记下交给了哪个会话、震动、要重发
@@ -95,7 +107,11 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
-    onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
+    onlineAt: -1, attemptAt: 0, retries: 0,
+    blockingNotice: null, toastNotice: null, toolbarNoticeSeq: 0, noOpus: false,
+    activeToolbarNotices: new Map(), sessionDismissed: new Set(), mutedNotices: new Set(),
+    mutedNoticesTouched: false, toastSeq: 0, audioToastShown: false, noOpusToastShown: false,
+    sessionToasted: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
   return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
@@ -631,7 +647,7 @@ test("手柄：对方说了能不能接、正在查看并可以操作时才交�
   const sent: any[] = [];
   Object.assign(s, {
     sid: 7, foreground: false, interactive: false, gamepadState: null, gamepadDetail: null, gamepadEnabled: true,
-    gamepadClaimed: false, gamepadTold: false, notice: null, hostPlatform: "windows",
+    gamepadClaimed: false, gamepadTold: false, blockingNotice: null, toastNotice: null, hostPlatform: "windows",
     input: { enqueue: (events: any[], urgent: boolean) => sent.push([plain(events), urgent]), releaseAll() {}, interactive: false },
     layout() {},
   });
@@ -646,12 +662,14 @@ test("手柄：对方说了能不能接、正在查看并可以操作时才交�
   s.onEvent({ type: "gamepad", state: "noDriver", detail: null });
   assert.deepEqual(hub(), ["claim"]);
   s.gamepadInput([{ type: "gamepad", pad: 0, leftX: 900 }], false);
-  assert.equal(s.notice, null, "只动了摇杆：不说");
+  assert.equal(s.toastNotice, null, "只动了摇杆：不说");
   s.gamepadInput(press, true);
-  assert.deepEqual(plain(s.notice), { kind: "gamepadUnavailable", state: "noDriver", platform: "windows", detail: null });
-  s.notice = null;
+  assert.deepEqual(plain(s.toastNotice?.notice), { kind: "gamepadUnavailable", state: "noDriver", platform: "windows", detail: null });
+  assert.equal(s.toastNotice?.mutable, "gamepadUnavailable");
+  assert.equal(s.blockingNotice, null);
+  s.dismissToast();
   s.gamepadInput(press, true);
-  assert.equal(s.notice, null, "一次连接只说一次");
+  assert.equal(s.toastNotice, null, "一次连接只说一次");
   assert.deepEqual(sent, []);
   // 对方装好了驱动：重发手柄现在的样子，之后照常发（按钮马上发）
   s.onEvent({ type: "gamepad", state: "ready", detail: null });
@@ -807,54 +825,58 @@ test("stale completion cannot finish a newer attempt", () => {
   assert.equal(attempt.attempting, false);
 });
 
-test("对方 Mac 走 Wi-Fi 的提示：不盖住别的提示，撤下时只撤自己，关掉过就不再提示", () => {
+test("对方 Mac 走 Wi-Fi 的提示：与工具栏其他提示共存、不遮挡画面，撤下时只撤自己，忽略或静音后不再提示", () => {
   const h = sessionHarness();
   const s = h.session;
   const awdl = (active: boolean) => s.onEvent({ type: "notice", notice: { kind: "awdl", active } });
-  s.notice = null;
   awdl(true);
-  assert.equal(s.notice?.kind, "awdl");
+  assert.equal(s.blockingNotice, null);
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["awdl"]);
   // 对方插上了网线 / 暂停了 AWDL
   awdl(false);
-  assert.equal(s.notice, null);
-  // 正显示着别的提示：不盖住它，撤下时也不动它
+  assert.deepEqual(plain(s.toolbarNotices), []);
+  // 正有仅缺输入权限提示：两者都在工具栏队列中，撤下 AWDL 时不影响它
   s.onEvent({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
   awdl(true);
-  assert.equal(s.notice?.kind, "missingPermissions");
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions", "awdl"]);
   awdl(false);
-  assert.equal(s.notice?.kind, "missingPermissions");
-  s.dismissNotice();
-  // 关掉了它：这个标签页里不再提示（重连之后对方会再说一遍）
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions"]);
+  s.dismissToolbarNotice("missingPermissions");
+  assert.deepEqual(plain(s.toolbarNotices), []);
+  // 在当前连接里忽略 AWDL：即使再次 active 也不再提示
   awdl(true);
-  assert.equal(s.notice?.kind, "awdl");
-  s.dismissNotice();
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["awdl"]);
+  s.dismissToolbarNotice("awdl");
   awdl(false);
   awdl(true);
-  assert.equal(s.notice, null);
-  // 别的提示照常显示
+  assert.deepEqual(plain(s.toolbarNotices), []);
+  // 阻塞级提示仍然进入第 4 层
   s.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
-  assert.equal(s.notice?.kind, "noDisplays");
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
 });
 
-test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示，关掉过就不再提示，和 Wi-Fi 的提示各管各的", () => {
+test("对方电脑被标记成 Windows To Go 的提示：收进工具栏、不遮挡画面，静音后持久生效且和 Wi-Fi 提示互不干扰", () => {
   const h = sessionHarness();
   const s = h.session;
   const wtg = () => s.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
-  s.notice = null;
   wtg();
-  assert.equal(s.notice?.kind, "windowsToGo");
-  s.dismissNotice();
-  // 关掉了：重连时对方再说一遍也不再提示
+  assert.equal(s.blockingNotice, null);
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["windowsToGo"]);
+  s.muteNotice("windowsToGo");
+  assert.deepEqual(plain(s.toolbarNotices), []);
+  // 静音后重连时对方再说一遍也不再提示
   wtg();
-  assert.equal(s.notice, null);
-  // 关掉它不影响 Wi-Fi 的提示
+  assert.deepEqual(plain(s.toolbarNotices), []);
+  assert.deepEqual(plain(s.mutedNoticeKinds), ["windowsToGo"]);
+  // 静音它不影响 Wi-Fi 的提示
   s.onEvent({ type: "notice", notice: { kind: "awdl", active: true } });
-  assert.equal(s.notice?.kind, "awdl");
-  // 正显示着别的提示：不盖住它
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["awdl"]);
+  // 阻塞提示与工具栏提示互不覆盖
   const other = sessionHarness().session;
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
-  assert.equal(other.notice?.kind, "noDisplays");
+  assert.equal(other.blockingNotice?.kind, "noDisplays");
+  assert.deepEqual(plain(other.toolbarNotices.map((n: any) => n.kind)), ["windowsToGo"]);
 });
 
 test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置触发 onPrefsChange，主机失败事件/编码回退不覆盖用户偏好", async () => {
@@ -878,6 +900,7 @@ test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置�
   const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
     devicePixelRatio: 1,
     codecUsable: () => true,
     bestCodec: () => "h264",
@@ -1021,4 +1044,285 @@ test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置�
   assert.equal(exported.allDisplays, false);
   assert.equal(exported.displayName, "DISP-1");
   assert.ok(exported.updatedAt >= 5000);
+});
+
+function createRealSession(saved?: any, extra?: { os?: string; codecs?: string[] }) {
+  const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
+  const commands: any[] = [];
+  const fakeEl = () => ({
+    className: "",
+    classList: { toggle() {} },
+    style: {},
+    tabIndex: 0,
+    appendChild() {},
+    removeChild() {},
+    remove() {},
+    addEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
+  let onEv: any;
+  let onUndecodableCb: any;
+  let onRecoveredCb: any;
+  const codecs = extra?.codecs ?? ["h264", "h265"];
+  const hostOs = extra?.os ?? "Windows 11";
+  const sandbox: any = {
+    console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
+    devicePixelRatio: 1,
+    codecUsable: () => true,
+    bestCodec: () => "h264",
+    store: { get: () => ({ enhance: "off", decoders: codecs, scrollStyle: "bar" }), setDecoders() {} },
+    MAX_PADS: 4,
+    gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
+    document: { createElement: () => fakeEl() },
+    AudioOutput: class { onUnsupported: any = null; enable() {} disable() {} },
+    MicCapture: class { start() { return Promise.resolve(); } stop() {} },
+    ViewScroll: class { attach() {} detach() {} },
+    RemoteInput: class {
+      mode = "auto";
+      relative = false;
+      gamePaused = false;
+      interactive = false;
+      locked = false;
+      onModeChange: any = null;
+      onMouseMode: any = null;
+      shouldSwapCtrlCommand: any = null;
+      onReleaseAll: any = null;
+      setMode(m: string, notify = true) { this.mode = m; if (notify) this.onMouseMode?.(m); }
+      setRemoteCursorHidden() {}
+      reset() {}
+      releaseAll() {}
+      dispose() {}
+      focus() {}
+      enqueue() {}
+      repoint() {}
+    },
+    toProblem: (e: any) => e,
+    api: {
+      kind: "desktop",
+      view: (_canvas: any, hooks?: any) => {
+        onUndecodableCb = hooks?.undecodable;
+        onRecoveredCb = hooks?.recovered;
+        return {
+          setSync() {}, setAudio() {}, setMic() {}, setLayout() {}, dispose() {},
+          addCanvas() {}, requestKeyframe() {}, audioClock() {},
+        };
+      },
+      connect: async (code: string, _opts: any, _view: any, cb: any) => {
+        onEv = cb;
+        return { sid: 11, code, hostName: "Box", hostOs, resume: [1, 2], hostKey: "aa".repeat(32), safety: "1234" };
+      },
+      command: async (c: any) => { commands.push(plain(c)); },
+    },
+    window: { setTimeout },
+  };
+  vm.runInNewContext(js, sandbox);
+  const q = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h264" as const };
+  const s = new sandbox.RemoteSession("482913", q, saved);
+  return {
+    session: s,
+    commands,
+    emit: (ev: any) => onEv(ev),
+    triggerUndecodable: (codec: string) => onUndecodableCb?.(codec),
+    triggerRecovered: () => onRecoveredCb?.(),
+  };
+}
+
+test("声音与编码失败提示：进入第 1 层图标与第 3 层一次性轻提示，切标签/重订阅不重复弹出，支持单设备永久静音与恢复", async () => {
+  const r = createRealSession();
+  const s = r.session;
+  await s.start();
+  s.setForeground(true);
+
+  let prefChanges = 0;
+  s.onPrefsChange = () => { prefChanges++; };
+
+  // 首次 audioFailed：第 1 层保留错误细节，第 3 层右下角轻提示（不遮挡画面）
+  r.emit({ type: "notice", notice: { kind: "audioFailed", detail: "no default audio output device: 0x80070490" } });
+  assert.equal(s.blockingNotice, null);
+  assert.equal(s.audioError, "no default audio output device: 0x80070490");
+  assert.equal(s.toastNotice?.notice.kind, "audioFailed");
+  assert.equal(s.toastNotice?.action, "muteAudio");
+  assert.equal(s.toastNotice?.mutable, "audioFailed");
+  s.dismissToast();
+  assert.equal(s.toastNotice, null);
+
+  // 切走标签页再切回来（syncAudio 重新订阅声音）触发同样的 audioFailed：不再弹第 3 层轻提示，第 1 层仍展示错误
+  s.setForeground(false);
+  s.setForeground(true);
+  r.emit({ type: "notice", notice: { kind: "audioFailed", detail: "no default audio output device: 0x80070490" } });
+  assert.equal(s.toastNotice, null);
+  assert.equal(s.audioError, "no default audio output device: 0x80070490");
+
+  // 声音恢复后再出错，或用户主动开关一次声音再遇到错误：重新提醒一次
+  r.emit({ type: "notice", notice: { kind: "audioRecovered" } });
+  assert.equal(s.audioError, null);
+  r.emit({ type: "notice", notice: { kind: "audioFailed", detail: "0x80070490" } });
+  assert.equal(s.toastNotice?.notice.kind, "audioFailed");
+  s.dismissToast();
+
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  r.emit({ type: "notice", notice: { kind: "audioFailed", detail: "0x80070490" } });
+  assert.equal(s.toastNotice?.notice.kind, "audioFailed");
+
+  // 对该设备静音“声音采集失败”：立刻关掉轻提示、持久化到 mutedNotices，但保留第 1 层 audioError 提示图标
+  s.muteNotice("audioFailed");
+  assert.equal(s.toastNotice, null);
+  assert.equal(s.audioError, "0x80070490");
+  assert.deepEqual(plain(s.exportPrefs().mutedNotices), ["audioFailed"]);
+  const prefsAfterMute = prefChanges;
+  assert.ok(prefsAfterMute >= 1);
+
+  // 浏览器不支持 Opus：设置 noOpus 标记并弹一次轻提示，手动关声音后重置，支持单设备静音
+  s.audio.onUnsupported();
+  assert.equal(s.noOpus, true);
+  assert.equal(s.toastNotice?.notice.kind, "noOpus");
+  assert.equal(s.toastNotice?.mutable, "noOpus");
+  s.dismissToast();
+  s.audio.onUnsupported();
+  assert.equal(s.toastNotice, null);
+  s.muteNotice("noOpus");
+  assert.deepEqual(plain(s.exportPrefs().mutedNotices), ["audioFailed", "noOpus"]);
+
+  // 新会话恢复了该设备的 mutedNotices：即使再次发生 audioFailed/noOpus 也不再弹窗，但声音图标红点信息照常显示
+  const r2 = createRealSession({ prefs: plain(s.exportPrefs()) });
+  await r2.session.start();
+  r2.session.setForeground(true);
+  r2.emit({ type: "notice", notice: { kind: "audioFailed", detail: "0x80070490" } });
+  r2.session.audio.onUnsupported();
+  assert.equal(r2.session.audioError, "0x80070490");
+  assert.equal(r2.session.noOpus, true);
+  assert.equal(r2.session.toastNotice, null);
+});
+
+test("第 2 层工具栏提示队列：多种提示共存、权限升级/降级迁移、以及取消静音清空写回 mutedNotices: []", async () => {
+  const r = createRealSession({ prefs: { mutedNotices: ["awdl"] } });
+  const s = r.session;
+  await s.start();
+  s.setForeground(true);
+
+  let prefChanges = 0;
+  s.onPrefsChange = () => { prefChanges++; };
+
+  // 已静音的 awdl 不会进工具栏队列
+  r.emit({ type: "notice", notice: { kind: "awdl", active: true } });
+  assert.deepEqual(plain(s.toolbarNotices), []);
+
+  // 仅缺输入权限：进第 2 层队列并首次弹轻提示，同一连接再收到不重复弹轻提示
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions"]);
+  assert.equal(s.blockingNotice, null);
+  assert.equal(s.toastNotice?.notice.kind, "missingPermissions");
+  s.dismissToast();
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+  assert.equal(s.toastNotice, null);
+
+  // wayland / windowsToGo / iosViewOnly 共存（注意 iosViewOnly 在 hello 时触发；这里验证桌面系统多条第 2 层共存）
+  r.emit({ type: "notice", notice: { kind: "wayland" } });
+  r.emit({ type: "notice", notice: { kind: "windowsToGo" } });
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions", "wayland", "windowsToGo"]);
+
+  // 权限升级成缺屏幕权限（screen: true）：从工具栏移除并升到第 4 层阻塞提示
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: true, input: true } });
+  assert.equal(s.blockingNotice?.kind, "missingPermissions");
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["wayland", "windowsToGo"]);
+
+  // 降级回仅缺输入权限：撤掉第 4 层阻塞提示、回到第 2 层工具栏
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+  assert.equal(s.blockingNotice, null);
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["wayland", "windowsToGo", "missingPermissions"]);
+
+  // 全部授权：同时撤下工具栏里的权限提示
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: false } });
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["wayland", "windowsToGo"]);
+
+  // 恢复静音列表后：exportPrefs 显式保留 mutedNotices: []，以便覆盖云端旧配置，且原先激活过的 awdl 会按接收顺序立即回到工具栏
+  s.clearMutedNotices();
+  assert.deepEqual(plain(s.mutedNoticeKinds), []);
+  assert.deepEqual(plain(s.exportPrefs().mutedNotices), []);
+  assert.equal(prefChanges, 1);
+  assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["awdl", "wayland", "windowsToGo"]);
+
+  // 手机被控端场景：iOS hello 触发 iosViewOnly（第 2 层），Android hello 设置 hostPlatform 后缺权限转成 androidNoInput（第 2 层）
+  const ios = createRealSession(undefined, { os: "iOS 18" });
+  await ios.session.start();
+  ios.session.setForeground(true);
+  ios.emit({
+    type: "hello",
+    hostname: "iPhone",
+    os: "iOS 18",
+    platform: "ios",
+    actions: [],
+    version: "0.4.1",
+    maxStreams: 1,
+    displays: [{ index: 0, name: "Screen", x: 0, y: 0, width: 1170, height: 2532, primary: true }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  });
+  assert.deepEqual(plain(ios.session.toolbarNotices.map((n: any) => n.kind)), ["iosViewOnly"]);
+  assert.equal(ios.session.blockingNotice, null);
+  assert.equal(ios.session.toastNotice?.notice.kind, "iosViewOnly");
+
+  const android = createRealSession(undefined, { os: "Android 15" });
+  await android.session.start();
+  android.emit({
+    type: "hello",
+    hostname: "Pixel",
+    os: "Android 15",
+    platform: "android",
+    actions: [],
+    version: "0.4.1",
+    maxStreams: 1,
+    displays: [{ index: 0, name: "Screen", x: 0, y: 0, width: 1080, height: 2400, primary: true }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  });
+  android.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+  assert.deepEqual(plain(android.session.toolbarNotices.map((n: any) => n.kind)), ["androidNoInput"]);
+  assert.equal(android.session.blockingNotice, null);
+  android.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: false } });
+  assert.deepEqual(plain(android.session.toolbarNotices), []);
+});
+
+test("第 4 层阻塞提示与解码回退：noDisplays、captureFailed、h264Undecodable 正确上墙与恢复撤下，非 H264 触发第 3 层 codecFallback", async () => {
+  const r = createRealSession();
+  const s = r.session;
+  await s.start();
+
+  // captureFailed -> blockingNotice，captureRecovered 撤下
+  r.emit({ type: "notice", notice: { kind: "captureFailed", detail: "dxgi lost" } });
+  assert.equal(s.blockingNotice?.kind, "captureFailed");
+  r.emit({ type: "notice", notice: { kind: "captureRecovered" } });
+  assert.equal(s.blockingNotice, null);
+
+  // noDisplays -> blockingNotice，可手动关闭
+  r.emit({ type: "notice", notice: { kind: "noDisplays" } });
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
+  s.dismissBlockingNotice();
+  assert.equal(s.blockingNotice, null);
+
+  // 非 H264 解码失败：自动切换编码并在第 3 层轻提示 codecFallback（不遮挡画面）
+  s.updateSettings({ ...s.settings, codec: "h265" }, false);
+  r.triggerUndecodable("h265");
+  assert.equal(s.blockingNotice, null);
+  assert.equal(s.toastNotice?.notice.kind, "codecFallback");
+
+  // H.264 解码失败：触发 h264Undecodable 阻塞提示，recovered 自动撤下，亦可手动关闭
+  const h264Only = createRealSession(undefined, { codecs: ["h264"] });
+  await h264Only.session.start();
+  h264Only.triggerUndecodable("h264");
+  assert.equal(h264Only.session.blockingNotice?.kind, "h264Undecodable");
+  h264Only.triggerRecovered();
+  assert.equal(h264Only.session.blockingNotice, null);
+  h264Only.triggerUndecodable("h264");
+  assert.equal(h264Only.session.blockingNotice?.kind, "h264Undecodable");
+  h264Only.session.dismissBlockingNotice();
+  assert.equal(h264Only.session.blockingNotice, null);
 });

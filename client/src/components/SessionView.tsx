@@ -46,6 +46,8 @@ import {
 } from "./Icons";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { isMutableNoticeKind } from "../lib/device-prefs";
+import { IconClose } from "./Icons";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -122,6 +124,7 @@ type Menu =
   | "mic"
   | "privacy"
   | "gamepad"
+  | "notices"
   | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
@@ -191,6 +194,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastHovered, setToastHovered] = useState(false);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
@@ -218,6 +222,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
     const t = window.setTimeout(() => setToast(null), 2400);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const toastNoticeId = s.toastNotice?.id ?? null;
+  useEffect(() => {
+    setToastHovered(false);
+  }, [toastNoticeId]);
+  useEffect(() => {
+    if (toastNoticeId === null || toastHovered) return;
+    const timer = window.setTimeout(() => s.dismissToast(toastNoticeId), 5500);
+    return () => clearTimeout(timer);
+  }, [s, toastNoticeId, toastHovered]);
+
+  const toolbarNoticeCount = s.toolbarNotices.length;
+  useEffect(() => {
+    if (toolbarNoticeCount === 0 && menu === "notices") setMenu(null);
+  }, [toolbarNoticeCount, menu]);
 
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
   // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
@@ -330,6 +349,60 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          {s.toolbarNotices.length > 0 && (
+            <div className="menu-anchor">
+              <button
+                type="button"
+                className={`tb-btn notice-pill ${menu === "notices" ? "on" : ""}`}
+                title={t("notice.centerTitle")}
+                onClick={() => toggleMenu("notices")}
+              >
+                <span key={s.toolbarNoticeSeq} className={`notice-pill-inner ${s.toolbarNoticeSeq > 0 ? "pulse" : ""}`}>
+                  <IconWarn size={14} />
+                  <span>{s.toolbarNotices.length}</span>
+                </span>
+              </button>
+              {menu === "notices" && (
+                <Dropdown onClose={closeMenu} className="notice-menu">
+                  <div className="dd-title pop-title">{t("notice.centerTitle")}</div>
+                  {s.toolbarNotices.map((n) => (
+                    <div key={n.kind} className="notice-item">
+                      <div className="notice-item-head">
+                        <IconWarn size={15} />
+                        <span>{noticeText(n)}</span>
+                      </div>
+                      <div className="notice-item-actions">
+                        <button
+                          type="button"
+                          className="notice-action"
+                          onClick={() => s.dismissToolbarNotice(n.kind)}
+                        >
+                          {t("notice.dismiss")}
+                        </button>
+                        {isMutableNoticeKind(n.kind) && (
+                          <button
+                            type="button"
+                            className="notice-action primary"
+                            onClick={() => isMutableNoticeKind(n.kind) && s.muteNotice(n.kind)}
+                          >
+                            {t("notice.muteForDevice")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {s.mutedNoticeKinds.length > 0 && (
+                    <>
+                      <div className="dd-sep" />
+                      <button type="button" className="dd-item" onClick={() => s.clearMutedNotices()}>
+                        {t("notice.restoreMuted")}
+                      </button>
+                    </>
+                  )}
+                </Dropdown>
+              )}
+            </div>
+          )}
           {s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
@@ -526,18 +599,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>
           <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
-              title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
-              onClick={() => toggleMenu("audio")}
-            >
-              {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
-                <span className="tb-dot warn" />
-              ) : (
-                s.audioEnabled && s.avSync && <span className="tb-dot" />
-              )}
-            </button>
+            {(() => {
+              const audioWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
+              return (
+                <button
+                  className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
+                  title={audioWarn ? audioHint(s) : s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
+                  onClick={() => toggleMenu("audio")}
+                >
+                  {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
+                  {audioWarn ? <span className="tb-dot warn" /> : s.audioEnabled && s.avSync && <span className="tb-dot" />}
+                </button>
+              );
+            })()}
             {menu === "audio" && (
               <Dropdown onClose={closeMenu} className="audio-menu">
                 <label className="dd-item toggle">
@@ -566,6 +640,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAvSync(e.target.checked)}
                   />
                 </label>
+                {(s.isNoticeMuted("audioFailed") || s.isNoticeMuted("noOpus")) && (
+                  <>
+                    <div className="dd-sep" />
+                    <button
+                      type="button"
+                      className="dd-item"
+                      onClick={() => {
+                        s.unmuteNotice("audioFailed");
+                        s.unmuteNotice("noOpus");
+                      }}
+                    >
+                      {t("notice.restoreAudioNotice")}
+                    </button>
+                  </>
+                )}
               </Dropdown>
             )}
           </div>
@@ -806,10 +895,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
         )}
 
-        {s.notice && (
-          <div className="notice" onClick={() => s.dismissNotice()}>
+        {s.blockingNotice && (
+          <div className="notice">
             <IconWarn size={16} />
-            <span>{noticeText(s.notice)}</span>
+            <span className="notice-body">{noticeText(s.blockingNotice)}</span>
+            <button
+              type="button"
+              className="notice-close"
+              aria-label={t("notice.dismiss")}
+              onClick={() => s.dismissBlockingNotice()}
+            >
+              <IconClose size={14} />
+            </button>
           </div>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
@@ -835,6 +932,48 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <button className="ghost-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>
               ✕
             </button>
+          </div>
+        )}
+        {s.toastNotice && (
+          <div
+            className="notice-toast"
+            onMouseEnter={() => setToastHovered(true)}
+            onMouseLeave={() => setToastHovered(false)}
+          >
+            <div className="notice-toast-main">
+              <IconWarn size={16} />
+              <span className="notice-toast-text">{noticeText(s.toastNotice.notice)}</span>
+              <button
+                type="button"
+                className="notice-close"
+                aria-label={t("notice.dismiss")}
+                onClick={() => s.dismissToast(s.toastNotice!.id)}
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+            {(s.toastNotice.action === "muteAudio" || s.toastNotice.mutable) && (
+              <div className="notice-toast-actions">
+                {s.toastNotice.action === "muteAudio" && (
+                  <button
+                    type="button"
+                    className="notice-action primary"
+                    onClick={() => s.setAudioEnabled(false)}
+                  >
+                    {t("notice.muteAudio")}
+                  </button>
+                )}
+                {s.toastNotice.mutable && (
+                  <button
+                    type="button"
+                    className="notice-action"
+                    onClick={() => s.muteNotice(s.toastNotice!.mutable!)}
+                  >
+                    {t("notice.muteShort")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {toast && <div className="toast">{toast}</div>}
@@ -946,6 +1085,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
 
 function audioHint(s: RemoteSession): string {
   if (!s.audioEnabled) return t("audio.muted");
+  if (s.noOpus) return t("notice.noOpus");
   if (s.audioError !== null) return t("notice.audioFailed", { detail: s.audioError });
   const st = s.audio.stats;
   return st ? t("audio.jitter", { ms: Math.round(st.targetMs) }) : t("audio.remote");

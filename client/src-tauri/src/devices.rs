@@ -29,10 +29,10 @@
 use airhand_proto::session::{Codec, QualitySettings};
 use airhand_proto::signal::ResumeToken;
 use anyhow::Result;
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
-use toml_edit::{Datetime, InlineTable, Item, Table, Value};
+use toml_edit::{Array, Datetime, InlineTable, Item, Table, Value};
 use tracing::warn;
 
 /// 每个账户最多保存多少台（控制台也按这个数截断）
@@ -43,6 +43,16 @@ pub const MAX_IN_FILE: usize = 200;
 const MAX_TEXT: usize = 200;
 /// 加密后的 `code` 的长度上限
 const MAX_CODE: usize = 1024;
+const VALID_MUTED_NOTICES: &[&str] = &[
+    "audioFailed",
+    "noOpus",
+    "gamepadUnavailable",
+    "awdl",
+    "windowsToGo",
+    "wayland",
+    "iosViewOnly",
+    "androidNoInput",
+];
 
 /// 单台设备的连接与会话偏好（和 `client/src/lib/device-prefs.ts` 及云端 `prefs_json` 对应）。
 /// `quality`、`mouse`、`swap_ctrl_command` 仍写在设备顶层，其余偏好与时间戳存在这里（`[device.prefs]` / `prefs = { ... }`）。
@@ -70,6 +80,8 @@ pub struct DevicePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_notices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }
 
@@ -85,13 +97,33 @@ impl DevicePrefs {
             && self.zoom.is_none()
             && self.all_displays.is_none()
             && self.display_name.is_none()
+            && self.muted_notices.is_none()
             && self.updated_at.is_none()
     }
 
     pub fn normalize(mut self) -> Option<Self> {
-        self.scale_mode = self.scale_mode.as_deref().and_then(scale_mode).map(Into::into);
-        self.zoom = self.zoom.filter(|z| z.is_finite() && (1.0..=4.0).contains(z));
-        self.display_name = self.display_name.as_deref().map(clip).filter(|s| !s.is_empty());
+        self.scale_mode = self
+            .scale_mode
+            .as_deref()
+            .and_then(scale_mode)
+            .map(Into::into);
+        self.zoom = self
+            .zoom
+            .filter(|z| z.is_finite() && (1.0..=4.0).contains(z));
+        self.display_name = self
+            .display_name
+            .as_deref()
+            .map(clip)
+            .filter(|s| !s.is_empty());
+        self.muted_notices = self.muted_notices.map(|list| {
+            let mut out = Vec::new();
+            for k in list {
+                if VALID_MUTED_NOTICES.contains(&k.as_str()) && !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+            out
+        });
         self.updated_at = self.updated_at.filter(|&ts| ts > 0);
         (!self.is_empty()).then_some(self)
     }
@@ -259,6 +291,11 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
     let zoom = t
         .get("zoom")
         .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+    let muted_notices = t.get("muted_notices").and_then(Item::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(Into::into))
+            .collect::<Vec<String>>()
+    });
     DevicePrefs {
         privacy: b("privacy"),
         audio: b("audio"),
@@ -270,6 +307,7 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
         zoom,
         all_displays: b("all_displays"),
         display_name,
+        muted_notices,
         updated_at: t.get("updated_at").and_then(Item::as_integer),
     }
     .normalize()
@@ -405,6 +443,13 @@ pub fn to_table(d: &Device) -> Option<Table> {
         if let Some(v) = &p.display_name {
             it.insert("display_name", v.as_str().into());
         }
+        if let Some(list) = &p.muted_notices {
+            let mut arr = Array::new();
+            for k in list {
+                arr.push(k.as_str());
+            }
+            it.insert("muted_notices", Value::Array(arr));
+        }
         if let Some(v) = p.updated_at {
             it.insert("updated_at", v.into());
         }
@@ -537,6 +582,7 @@ mod tests {
             zoom: Some(1.5),
             all_displays: Some(true),
             display_name: Some("DISPLAY2".into()),
+            muted_notices: Some(vec!["audioFailed".into()]),
             updated_at: Some(1_762_597_230_500),
         });
         let t = to_table(&d).unwrap();
@@ -578,7 +624,7 @@ mod tests {
         let doc: toml_edit::DocumentMut = r#"
 [[device]]
 code = "123456"
-prefs = { privacy = true, scale_mode = "invalid", zoom = 9.0, display_name = "  ", updated_at = 0 }
+prefs = { privacy = true, scale_mode = "invalid", zoom = 9.0, display_name = "  ", muted_notices = ["audioFailed", "bogus", "audioFailed", "awdl"], updated_at = 0 }
 
 [[device]]
 code = "654321"
@@ -586,6 +632,7 @@ code = "654321"
 audio = false
 zoom = 2
 display_name = "Main"
+muted_notices = []
 updated_at = 1762597230000
 "#
         .parse()
@@ -598,6 +645,10 @@ updated_at = 1762597230000
         assert_eq!(p1.scale_mode, None);
         assert_eq!(p1.zoom, None);
         assert_eq!(p1.display_name, None);
+        assert_eq!(
+            p1.muted_notices.as_deref(),
+            Some(&["audioFailed".to_string(), "awdl".to_string()][..])
+        );
         assert_eq!(p1.updated_at, None);
 
         let d2 = list.iter().find(|d| d.code == "654321").unwrap();
@@ -605,7 +656,17 @@ updated_at = 1762597230000
         assert_eq!(p2.audio, Some(false));
         assert_eq!(p2.zoom, Some(2.0));
         assert_eq!(p2.display_name.as_deref(), Some("Main"));
+        assert_eq!(p2.muted_notices.as_deref(), Some(&[][..]));
         assert_eq!(p2.updated_at, Some(1_762_597_230_000));
+
+        let round = from_table(&to_table(d1).unwrap()).unwrap();
+        assert_eq!(
+            round
+                .prefs
+                .as_ref()
+                .and_then(|p| p.muted_notices.as_deref()),
+            Some(&["audioFailed".to_string(), "awdl".to_string()][..])
+        );
 
         // 全部无效时 normalize 返回 None，写回 TOML 不出现空 prefs
         let empty = Device {

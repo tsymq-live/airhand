@@ -5,6 +5,24 @@ import type { Codec, MouseMode, QualitySettings, SavedDevice } from "./api";
 
 export type ScaleModePref = "fit" | "native";
 
+export const MUTABLE_NOTICE_KINDS = [
+  "audioFailed",
+  "noOpus",
+  "gamepadUnavailable",
+  "awdl",
+  "windowsToGo",
+  "wayland",
+  "iosViewOnly",
+  "androidNoInput",
+] as const;
+
+export type MutableNoticeKind = (typeof MUTABLE_NOTICE_KINDS)[number];
+const VALID_MUTED_NOTICES = new Set<string>(MUTABLE_NOTICE_KINDS);
+
+export function isMutableNoticeKind(kind: string): kind is MutableNoticeKind {
+  return VALID_MUTED_NOTICES.has(kind);
+}
+
 export interface DevicePrefs {
   quality?: QualitySettings;
   mouse?: MouseMode;
@@ -19,6 +37,7 @@ export interface DevicePrefs {
   zoom?: number;
   allDisplays?: boolean;
   displayName?: string | null;
+  mutedNotices?: MutableNoticeKind[];
   updatedAt?: number;
 }
 
@@ -82,6 +101,13 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
     const trimmed = raw.displayName.trim().slice(0, 200);
     if (trimmed) out.displayName = trimmed;
   }
+  if (Array.isArray(raw.mutedNotices)) {
+    const seen = new Set<MutableNoticeKind>();
+    for (const item of raw.mutedNotices) {
+      if (typeof item === "string" && isMutableNoticeKind(item)) seen.add(item);
+    }
+    out.mutedNotices = [...seen];
+  }
   if (typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0) {
     out.updatedAt = Math.floor(raw.updatedAt);
   }
@@ -104,7 +130,8 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
     p.scaleMode !== undefined ||
     p.zoom !== undefined ||
     p.allDisplays !== undefined ||
-    (typeof p.displayName === "string" && p.displayName.trim().length > 0)
+    (typeof p.displayName === "string" && p.displayName.trim().length > 0) ||
+    (Array.isArray(p.mutedNotices) && p.mutedNotices.length > 0)
   );
 }
 
@@ -140,6 +167,7 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   if (s.zoom !== undefined) out.zoom = s.zoom;
   if (s.allDisplays !== undefined) out.allDisplays = s.allDisplays;
   if (typeof s.displayName === "string" && s.displayName) out.displayName = s.displayName;
+  if (s.mutedNotices !== undefined) out.mutedNotices = s.mutedNotices;
   if (s.updatedAt !== undefined) out.updatedAt = s.updatedAt;
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -150,8 +178,8 @@ export function mergeDevicePrefs(local?: DevicePrefs | null, cloud?: DevicePrefs
   const c = sanitizeDevicePrefs(cloud);
   const lt = l.updatedAt ?? 0;
   const ct = c.updatedAt ?? 0;
-  const lHas = hasDevicePrefs(l);
-  const cHas = hasDevicePrefs(c);
+  const lHas = hasDevicePrefs(l) || l.mutedNotices !== undefined;
+  const cHas = hasDevicePrefs(c) || c.mutedNotices !== undefined;
   if (!lHas && !cHas) {
     const maxTs = Math.max(lt, ct);
     return maxTs > 0 ? { updatedAt: maxTs } : {};
