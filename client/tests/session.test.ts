@@ -853,3 +853,169 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
 });
+
+test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置触发 onPrefsChange，主机失败事件/编码回退不覆盖用户偏好", async () => {
+  const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
+  const connectCalls: any[] = [];
+  const commands: any[] = [];
+  const fakeEl = () => ({
+    className: "",
+    classList: { toggle() {} },
+    style: {},
+    tabIndex: 0,
+    appendChild() {},
+    removeChild() {},
+    remove() {},
+    addEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
+  let onEv: any;
+  const sandbox: any = {
+    console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
+    devicePixelRatio: 1,
+    codecUsable: () => true,
+    bestCodec: () => "h264",
+    store: { get: () => ({ enhance: "off", decoders: ["h264", "h265"], scrollStyle: "bar" }), setDecoders() {} },
+    MAX_PADS: 4,
+    gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
+    document: { createElement: () => fakeEl() },
+    AudioOutput: class { enable() {} disable() {} },
+    MicCapture: class { start() { return Promise.resolve(); } stop() {} },
+    ViewScroll: class { attach() {} detach() {} },
+    RemoteInput: class {
+      mode = "auto";
+      relative = false;
+      gamePaused = false;
+      interactive = false;
+      locked = false;
+      onModeChange: any = null;
+      onMouseMode: any = null;
+      shouldSwapCtrlCommand: any = null;
+      onReleaseAll: any = null;
+      setMode(m: string, notify = true) { this.mode = m; if (notify) this.onMouseMode?.(m); }
+      setRemoteCursorHidden() {}
+      reset() {}
+      releaseAll() {}
+      dispose() {}
+      focus() {}
+      enqueue() {}
+      repoint() {}
+    },
+    toProblem: (e: any) => e,
+    api: {
+      kind: "desktop",
+      view: () => ({ setSync() {}, setAudio() {}, setMic() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() {}, audioClock() {} }),
+      connect: async (code: string, opts: any, _view: any, cb: any, clipboard: boolean) => {
+        connectCalls.push({ code, opts: plain(opts), clipboard });
+        onEv = cb;
+        return { sid: 11, code, hostName: "Box", hostOs: "Windows 11", resume: [1, 2], hostKey: "aa".repeat(32), safety: "1234" };
+      },
+      command: async (c: any) => { commands.push(plain(c)); },
+    },
+    window: { setTimeout },
+  };
+  vm.runInNewContext(js, sandbox);
+
+  const q = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h265" as const };
+  const s = new sandbox.RemoteSession(
+    "482913",
+    q,
+    {
+      resume: [9],
+      name: "Box",
+      os: "Windows 11",
+      hostKey: "aa".repeat(32),
+      mouse: "desktop",
+      swapCtrlCommand: true,
+      prefs: {
+        privacy: true,
+        audio: false,
+        avSync: true,
+        mic: true,
+        clipboardSync: false,
+        gamepad: false,
+        scaleMode: "native",
+        zoom: 2,
+        allDisplays: true,
+        displayName: "DISP-2",
+        updatedAt: 5000,
+      },
+    },
+  );
+  assert.equal(s.privacyWanted, true);
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.avSync, true);
+  assert.equal(s.micEnabled, true);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.gamepadEnabled, false);
+  assert.equal(s.scaleMode, "native");
+  assert.equal(s.zoom, 2);
+  assert.equal(s.allDisplays, true);
+  assert.equal(s.mouseMode, "desktop");
+  assert.equal(s.swapCtrlCommand, true);
+  assert.deepEqual(plain(s.exportPrefs()), {
+    quality: q,
+    mouse: "desktop",
+    swapCtrlCommand: true,
+    privacy: true,
+    audio: false,
+    avSync: true,
+    mic: true,
+    clipboardSync: false,
+    gamepad: false,
+    scaleMode: "native",
+    zoom: 2,
+    allDisplays: true,
+    displayName: "DISP-2",
+    updatedAt: 5000,
+  });
+
+  await s.start();
+  assert.equal(connectCalls[0].opts.privacy, true);
+  assert.equal(connectCalls[0].opts.audio, false);
+  assert.equal(connectCalls[0].clipboard, false);
+
+  // 主机报告防窥 failed：只改实时状态，不应擦除用户记住的 privacy 偏好或触发 onPrefsChange
+  let prefChanges = 0;
+  s.onPrefsChange = () => { prefChanges++; };
+  onEv({ type: "privacy", state: "failed", detail: "no driver" });
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.exportPrefs().privacy, true);
+  assert.equal(prefChanges, 0);
+
+  // 编码自动回退 / 握手协商（fromUser = false）不应覆盖或刷新时间戳
+  s.updateSettings({ ...q, codec: "h264" }, false);
+  assert.equal(prefChanges, 0);
+  assert.equal(s.exportPrefs().updatedAt, 5000);
+
+  // 本机麦克风采集失败：不擦除用户保存的 mic 偏好
+  s.micFailed("denied");
+  assert.equal(s.micEnabled, false);
+  assert.equal(s.exportPrefs().mic, true);
+  assert.equal(prefChanges, 0);
+
+  // 用户手动关闭防窥与打开声音：更新偏好并触发 onPrefsChange
+  s.setPrivacy(false);
+  s.setAudioEnabled(true);
+  s.setAvSync(false);
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(true);
+  s.setScaleMode("fit");
+  onEv({ type: "displays", displays: [{ index: 0, name: "DISP-1", x: 0, y: 0, width: 1920, height: 1080, primary: true }], current: 0, shown: [0] });
+  s.selectDisplay(0);
+  assert.equal(prefChanges, 7);
+  const exported = plain(s.exportPrefs());
+  assert.equal(exported.privacy, false);
+  assert.equal(exported.audio, true);
+  assert.equal(exported.avSync, false);
+  assert.equal(exported.clipboardSync, true);
+  assert.equal(exported.gamepad, true);
+  assert.equal(exported.scaleMode, "fit");
+  assert.equal(exported.zoom, 1);
+  assert.equal(exported.allDisplays, false);
+  assert.equal(exported.displayName, "DISP-1");
+  assert.ok(exported.updatedAt >= 5000);
+});

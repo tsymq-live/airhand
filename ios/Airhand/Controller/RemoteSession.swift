@@ -67,7 +67,9 @@ final class RemoteSession {
     /// 对方插不上虚拟手柄的原因（英文技术信息）
     private(set) var gamepadDetail: String?
     /// 把这里的手柄插到对方电脑上（开关，默认开）
-    private(set) var gamepadEnabled = true
+    private(set) var gamepadEnabled: Bool
+    private(set) var preferredCodec: String?
+    private(set) var preferredTouchMode: String?
     /// 游戏让第 pad 个手柄震动（大、小马达 0-255；在会话的线程上）：界面交给 Gamepads
     @ObservationIgnored var onRumble: ((Int, Int, Int) -> Void)?
     /// 让对方释放了所有按键（对方也把手柄放回了原位）：界面让 Gamepads 重新发一遍手柄现在的样子
@@ -113,8 +115,12 @@ final class RemoteSession {
     @ObservationIgnored private var sender: InputSender!
     @ObservationIgnored private var sentSettings: Quality?
     @ObservationIgnored private var sentAudio = false
+    @ObservationIgnored private var privacyPref = false
     /// 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。只在主线程上用
     @ObservationIgnored private var privacyWanted = false
+    @ObservationIgnored private var micPref = false
+    @ObservationIgnored private var preferredDisplayName: String?
+    @ObservationIgnored private var prefsUpdatedAt: Int64 = 0
     @ObservationIgnored private var zoomShown: CGSize?
     @ObservationIgnored private var zoomWanted: CGSize?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
@@ -124,20 +130,36 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, initialPrefs: DevicePrefs? = nil) {
         self.app = app
         self.client = app.controller
         self.code = code
         self.resume = resume
         self.hostKey = hostKey
         self.pairing = pairing
-        saved = app.devices.get(code)
-        hostName = saved?.title ?? Code.format(code)
-        hostOs = saved?.hostOs ?? ""
-        audioOn = app.settings.audio
-        avSyncOn = app.settings.avSync
-        let codec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
-        quality = Preset.of(app.settings.preset).quality(codec)
+        let savedDevice = app.devices.get(code)
+        saved = savedDevice
+        let merged = initialPrefs ?? savedDevice?.prefs
+        hostName = savedDevice?.title ?? Code.format(code)
+        hostOs = savedDevice?.hostOs ?? ""
+        audioOn = merged?.audio ?? app.settings.audio
+        avSyncOn = merged?.avSync ?? app.settings.avSync
+        gamepadEnabled = merged?.gamepad ?? true
+        preferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
+        preferredTouchMode = merged?.touchMode
+        privacyPref = merged?.privacy ?? false
+        privacyWanted = privacyPref
+        micPref = merged?.mic ?? false
+        preferredDisplayName = merged?.displayName
+        prefsUpdatedAt = merged?.updatedAt ?? 0
+        let fallbackCodec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
+        if let savedQuality = merged?.quality {
+            var q = savedQuality
+            if !VideoDecoder.decodable.contains(q.codec) { q.codec = fallbackCodec }
+            quality = q
+        } else {
+            quality = Preset.of(app.settings.preset).quality(fallbackCodec)
+        }
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
@@ -145,6 +167,48 @@ final class RemoteSession {
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
         }
+    }
+
+    func exportPrefs() -> DevicePrefs {
+        DevicePrefs(
+            privacy: privacyPref,
+            audio: audioOn,
+            avSync: avSyncOn,
+            mic: micPref,
+            gamepad: gamepadEnabled,
+            quality: quality,
+            codec: preferredCodec ?? "",
+            displayName: preferredDisplayName,
+            touchMode: preferredTouchMode,
+            updatedAt: prefsUpdatedAt > 0 ? prefsUpdatedAt : nil,
+        )
+    }
+
+    private func persistPrefs(bumpTimestamp: Bool = true) {
+        if bumpTimestamp {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            prefsUpdatedAt = max(nowMs, prefsUpdatedAt + 1)
+        }
+        let p = exportPrefs()
+        let c = code
+        let n = grantName.isEmpty ? hostName : grantName
+        let o = grantOs.isEmpty ? hostOs : grantOs
+        let hk = hostKey
+        let r = resume
+        let app = self.app
+        Task { @MainActor in
+            guard let app else { return }
+            app.devices.savePrefs(code: c, prefs: p, name: n, os: o, hostKey: hk)
+            app.account.syncDevicePrefs(code: c, hostName: n, hostOs: o, hostKey: hk, resume: r, prefs: p)
+        }
+    }
+
+    func setTouchMode(_ mode: String) {
+        let norm = mode.lowercased()
+        guard norm == "trackpad" || norm == "touch" else { return }
+        guard preferredTouchMode != norm else { return }
+        preferredTouchMode = norm
+        persistPrefs()
     }
 
     func start() {
@@ -311,14 +375,16 @@ final class RemoteSession {
     }
 
     private func onHello() {
-        app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
         let c = code
         let n = grantName
         let o = grantOs
         let hk = hostKey
         let r = resume
-        Task { @MainActor in
-            self.app?.account.syncSavedToCloud(code: c, hostName: n, hostOs: o, hostKey: hk, resume: r)
+        Task { @MainActor [weak self] in
+            guard let self, let app = self.app else { return }
+            let p = self.prefsUpdatedAt > 0 ? self.exportPrefs() : nil
+            app.devices.connected(code: c, name: n, os: o, resume: r ?? "", hostKey: hk, prefs: p)
+            app.account.syncSavedToCloud(code: c, hostName: n, hostOs: o, hostKey: hk, resume: r, prefs: p)
         }
         connectedOnce = true
         setPhase(.live)
@@ -412,9 +478,14 @@ final class RemoteSession {
                 if self.quality.codec != best {
                     var q = self.quality
                     q.codec = best
-                    self.setQuality(q)
+                    self.setQuality(q, fromUser: false)
                 } else {
                     self.refreshSettings()
+                }
+                if let wanted = self.preferredDisplayName, !wanted.isEmpty,
+                   let match = h.displays.first(where: { $0.name == wanted }),
+                   match.index != h.current {
+                    self.command { Commands.display($0, match.index) }
                 }
             }
             onHello()
@@ -474,7 +545,11 @@ final class RemoteSession {
             let state = e.str("state")
             main {
                 self.micState = state
-                if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
+                if state == "ready" && self.micPref && !self.micOn && !self.background && !self.closed {
+                    self.startMic(fromUser: false)
+                } else if state != "ready" && state != "preparing" && self.micOn {
+                    self.stopMic()
+                }
             }
         case "privacy":
             let state = PrivacyState.fromWire(e.str("state"))
@@ -570,11 +645,13 @@ final class RemoteSession {
             sender.send((0..<Gamepads.maxPads).map { Input.gamepadRemoved($0) }, now: true)
         }
         gamepadEnabled = on
+        persistPrefs()
     }
 
-    func setQuality(_ q: Quality) {
+    func setQuality(_ q: Quality, fromUser: Bool = true) {
         quality = q
         sendSettings()
+        if fromUser { persistPrefs() }
     }
 
     /// 画面放大了 / 缩回去了：放大时向对方要放大后看得清的分辨率，手指停下来一会儿才发
@@ -596,37 +673,46 @@ final class RemoteSession {
 
     private func pickCodec(_ host: [Codec]) -> Codec {
         let usable = Codec.priority.filter { host.contains($0) && VideoDecoder.decodable.contains($0) }
-        if let p = Codec.fromWire(app?.settings.codec), usable.contains(p) { return p }
+        if let p = Codec.fromWire(preferredCodec), usable.contains(p) { return p }
         return usable.first ?? .h264
     }
 
-    /// 选编码格式（nil = 自动）：记进设置，以后的会话也用它
+    /// 选编码格式（nil = 自动）：只记住当前设备的偏好
     func setCodec(_ c: Codec?) {
-        app?.settings.codec = c?.wire ?? ""
-        guard let host = hello?.codecs else { return }
-        let next = pickCodec(host)
-        if quality.codec != next {
-            var q = quality
-            q.codec = next
-            setQuality(q)
+        preferredCodec = c?.wire ?? ""
+        if let host = hello?.codecs {
+            let next = pickCodec(host)
+            if quality.codec != next {
+                var q = quality
+                q.codec = next
+                setQuality(q, fromUser: false)
+            }
         }
+        persistPrefs()
     }
 
-    func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
+    func selectDisplay(_ index: Int) {
+        if let name = displays.first(where: { $0.index == index })?.name, !name.isEmpty {
+            preferredDisplayName = name
+        }
+        command { Commands.display($0, index) }
+        persistPrefs()
+    }
 
     func setAudio(_ on: Bool) {
         audioOn = on
         if on { startAudio() } else { stopAudio() }
+        persistPrefs()
     }
 
     func setAvSync(_ on: Bool) {
         avSyncOn = on
-        app?.settings.avSync = on
         audioLock.lock()
         let playing = audio != nil
         audioLock.unlock()
         sync.setEnabled(on && playing)
         decoder.refreshTiming()
+        persistPrefs()
     }
 
     private func startAudio(tell: Bool = true) {
@@ -676,12 +762,26 @@ final class RemoteSession {
                 app?.show(L.t(micState == "busy" ? "mic_busy" : "mic_unavailable"))
                 return
             }
-            MicCapture.requestPermission { [weak self] granted in
-                guard let self else { return }
+            startMic(fromUser: true)
+        } else {
+            micPref = false
+            persistPrefs()
+            stopMic()
+        }
+    }
+
+    private func startMic(fromUser: Bool) {
+        MicCapture.requestPermission { [weak self] granted in
+            guard let self else { return }
+            self.main {
                 guard granted else {
-                    self.app?.show(L.t("mic_denied"))
+                    if fromUser {
+                        self.micPref = false
+                        self.app?.show(L.t("mic_denied"))
+                    }
                     return
                 }
+                guard !self.closed, !self.background, self.micState == "ready" else { return }
                 let h = self.handle
                 let s = self.sid
                 guard h != 0, s >= 0 else { return }
@@ -691,15 +791,18 @@ final class RemoteSession {
                     try m.start()
                     self.mic = m
                     self.micOn = true
+                    self.micPref = true
+                    if fromUser { self.persistPrefs() }
                     self.app?.show(L.t("mic_on_toast"))
                 } catch {
                     Log.warn("can't start the microphone: \(error)")
                     self.command { Commands.mic($0, false) }
-                    self.app?.show(L.t("mic_unavailable"))
+                    if fromUser {
+                        self.micPref = false
+                        self.app?.show(L.t("mic_unavailable"))
+                    }
                 }
             }
-        } else {
-            stopMic()
         }
     }
 
@@ -718,7 +821,9 @@ final class RemoteSession {
     func setPrivacy(_ on: Bool) {
         guard !viewOnly else { return }
         if let s = privacyState, !s.usable { return }
+        privacyPref = on
         privacyWanted = on
+        persistPrefs()
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }
         command { Commands.privacy($0, on) }
         privacyDetail = nil
@@ -789,6 +894,11 @@ final class RemoteSession {
     func close() {
         if closed { return }
         closed = true
+        let c = code
+        let account = app?.account
+        Task { @MainActor in
+            account?.flushDevicePrefs(code: c)
+        }
         signal()
         handlerIds.forEach { client.removeHandler($0) }
         let h = handle

@@ -44,6 +44,59 @@ const MAX_TEXT: usize = 200;
 /// 加密后的 `code` 的长度上限
 const MAX_CODE: usize = 1024;
 
+/// 单台设备的连接与会话偏好（和 `client/src/lib/device-prefs.ts` 及云端 `prefs_json` 对应）。
+/// `quality`、`mouse`、`swap_ctrl_command` 仍写在设备顶层，其余偏好与时间戳存在这里（`[device.prefs]` / `prefs = { ... }`）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub av_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamepad: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_displays: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
+impl DevicePrefs {
+    pub fn is_empty(&self) -> bool {
+        self.privacy.is_none()
+            && self.audio.is_none()
+            && self.av_sync.is_none()
+            && self.mic.is_none()
+            && self.clipboard_sync.is_none()
+            && self.gamepad.is_none()
+            && self.scale_mode.is_none()
+            && self.zoom.is_none()
+            && self.all_displays.is_none()
+            && self.display_name.is_none()
+            && self.updated_at.is_none()
+    }
+
+    pub fn normalize(mut self) -> Option<Self> {
+        self.scale_mode = self.scale_mode.as_deref().and_then(scale_mode).map(Into::into);
+        self.zoom = self.zoom.filter(|z| z.is_finite() && (1.0..=4.0).contains(z));
+        self.display_name = self.display_name.as_deref().map(clip).filter(|s| !s.is_empty());
+        self.updated_at = self.updated_at.filter(|&ts| ts > 0);
+        (!self.is_empty()).then_some(self)
+    }
+}
+
 /// 一台设备。和控制台之间是 JSON（camelCase）；`code` 在内存里是 6 位数字，写进文件之前才加密（[`seal`]）
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +127,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 防窥、声音、麦克风、缩放、显示器等其余每台设备的独立配置
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<DevicePrefs>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -81,6 +137,15 @@ fn mouse_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "desktop" => Some("desktop"),
         "game" => Some("game"),
+        _ => None,
+    }
+}
+
+/// 认识的显示比例模式
+fn scale_mode(s: &str) -> Option<&'static str> {
+    match s.trim() {
+        "fit" => Some("fit"),
+        "native" => Some("native"),
         _ => None,
     }
 }
@@ -107,6 +172,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
+        d.prefs = d.prefs.take().and_then(DevicePrefs::normalize);
     }
     list
 }
@@ -178,7 +244,35 @@ fn from_table(t: &Table) -> Option<Device> {
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
+        prefs: t.get("prefs").and_then(prefs_from),
     })
+}
+
+fn prefs_from(item: &Item) -> Option<DevicePrefs> {
+    let t = item.as_table_like()?;
+    let b = |k: &str| t.get(k).and_then(Item::as_bool);
+    let display_name = t
+        .get("display_name")
+        .and_then(Item::as_str)
+        .map(clip)
+        .filter(|s| !s.is_empty());
+    let zoom = t
+        .get("zoom")
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+    DevicePrefs {
+        privacy: b("privacy"),
+        audio: b("audio"),
+        av_sync: b("av_sync"),
+        mic: b("mic"),
+        clipboard_sync: b("clipboard_sync"),
+        gamepad: b("gamepad"),
+        scale_mode: t.get("scale_mode").and_then(Item::as_str).map(Into::into),
+        zoom,
+        all_displays: b("all_displays"),
+        display_name,
+        updated_at: t.get("updated_at").and_then(Item::as_integer),
+    }
+    .normalize()
 }
 
 fn quality_from(item: &Item) -> Option<QualitySettings> {
@@ -279,6 +373,45 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if let Some(k) = d.host_key.as_deref().and_then(host_key) {
         t["host_key"] = toml_edit::value(k);
     }
+    if let Some(p) = d.prefs.clone().and_then(DevicePrefs::normalize) {
+        let mut it = InlineTable::new();
+        if let Some(v) = p.privacy {
+            it.insert("privacy", v.into());
+        }
+        if let Some(v) = p.audio {
+            it.insert("audio", v.into());
+        }
+        if let Some(v) = p.av_sync {
+            it.insert("av_sync", v.into());
+        }
+        if let Some(v) = p.mic {
+            it.insert("mic", v.into());
+        }
+        if let Some(v) = p.clipboard_sync {
+            it.insert("clipboard_sync", v.into());
+        }
+        if let Some(v) = p.gamepad {
+            it.insert("gamepad", v.into());
+        }
+        if let Some(v) = &p.scale_mode {
+            it.insert("scale_mode", v.as_str().into());
+        }
+        if let Some(v) = p.zoom {
+            it.insert("zoom", v.into());
+        }
+        if let Some(v) = p.all_displays {
+            it.insert("all_displays", v.into());
+        }
+        if let Some(v) = &p.display_name {
+            it.insert("display_name", v.as_str().into());
+        }
+        if let Some(v) = p.updated_at {
+            it.insert("updated_at", v.into());
+        }
+        if !it.is_empty() {
+            t["prefs"] = toml_edit::value(it);
+        }
+    }
     Some(t)
 }
 
@@ -369,6 +502,7 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
+            prefs: None,
         }
     }
 
@@ -392,6 +526,19 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.prefs = Some(DevicePrefs {
+            privacy: Some(true),
+            audio: Some(false),
+            av_sync: Some(true),
+            mic: Some(true),
+            clipboard_sync: Some(false),
+            gamepad: Some(false),
+            scale_mode: Some("native".into()),
+            zoom: Some(1.5),
+            all_displays: Some(true),
+            display_name: Some("DISPLAY2".into()),
+            updated_at: Some(1_762_597_230_500),
+        });
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行
@@ -404,12 +551,15 @@ mod tests {
             swap_ctrl_command: false,
             last_used: 0,
             host_key: None,
+            prefs: None,
             ..d.clone()
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("prefs"));
         assert_eq!(from_table(&bare_table), Some(bare));
         assert!(t.to_string().contains("mouse = \"game\""));
+        assert!(t.to_string().contains("privacy = true"));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
             let other = Device {
@@ -421,6 +571,56 @@ mod tests {
             assert_eq!(from_table(&t).unwrap().mouse, None);
             assert_eq!(normalize(vec![other])[0].mouse, None);
         }
+    }
+
+    #[test]
+    fn prefs_sanitization_and_partial_toml() {
+        let doc: toml_edit::DocumentMut = r#"
+[[device]]
+code = "123456"
+prefs = { privacy = true, scale_mode = "invalid", zoom = 9.0, display_name = "  ", updated_at = 0 }
+
+[[device]]
+code = "654321"
+[device.prefs]
+audio = false
+zoom = 2
+display_name = "Main"
+updated_at = 1762597230000
+"#
+        .parse()
+        .unwrap();
+        let list = normalize(entries(&doc));
+        assert_eq!(list.len(), 2);
+        let d1 = list.iter().find(|d| d.code == "123456").unwrap();
+        let p1 = d1.prefs.as_ref().unwrap();
+        assert_eq!(p1.privacy, Some(true));
+        assert_eq!(p1.scale_mode, None);
+        assert_eq!(p1.zoom, None);
+        assert_eq!(p1.display_name, None);
+        assert_eq!(p1.updated_at, None);
+
+        let d2 = list.iter().find(|d| d.code == "654321").unwrap();
+        let p2 = d2.prefs.as_ref().unwrap();
+        assert_eq!(p2.audio, Some(false));
+        assert_eq!(p2.zoom, Some(2.0));
+        assert_eq!(p2.display_name.as_deref(), Some("Main"));
+        assert_eq!(p2.updated_at, Some(1_762_597_230_000));
+
+        // 全部无效时 normalize 返回 None，写回 TOML 不出现空 prefs
+        let empty = Device {
+            prefs: Some(DevicePrefs {
+                scale_mode: Some("bad".into()),
+                zoom: Some(f64::NAN),
+                display_name: Some("   ".into()),
+                updated_at: Some(-5),
+                ..Default::default()
+            }),
+            ..device("777777", 10)
+        };
+        let norm = normalize(vec![empty]);
+        assert_eq!(norm[0].prefs, None);
+        assert!(!to_table(&norm[0]).unwrap().contains_key("prefs"));
     }
 
     #[test]

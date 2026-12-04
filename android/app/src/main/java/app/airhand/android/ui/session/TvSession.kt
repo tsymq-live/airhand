@@ -103,6 +103,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     val notices by session.notices.collectAsState()
     val guestThrottled by session.guestThrottled.collectAsState()
     val hello by session.hello.collectAsState()
+    val tvScale by session.tvScale.collectAsState()
     val os = OsKind.of(hello?.os)
     val settings by AirhandApp.instance.settings.flow.collectAsState()
 
@@ -114,7 +115,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     val root = remember { FocusRequester() }
 
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
+    LaunchedEffect(tvScale) { view.scaleMode = tvScale }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {
             hint = true
@@ -357,7 +358,8 @@ private fun TvMenu(
         // 编码格式：自动 → 双方都支持的各种格式，按一下换一个；选择会记下来
         if (hello != null) {
             val usable = session.usableCodecs().reversed()
-            val chosen = Codec.fromWire(settings.codec)?.takeIf { it in usable }
+            val prefCodec by session.preferredCodec.collectAsState()
+            val chosen = Codec.fromWire(prefCodec)?.takeIf { it in usable }
             val choices = listOf<Codec?>(null) + usable
             TvMenuItem(
                 Icons.Outlined.VideoSettings,
@@ -365,9 +367,10 @@ private fun TvMenu(
                 chosen?.label ?: stringResource(R.string.codec_auto_value, q.codec.label),
             ) { session.setCodec(choices[(choices.indexOf(chosen) + 1) % choices.size]) }
         }
-        TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
-            val next = ScaleMode.entries[(settings.tvScale.ordinal + 1) % ScaleMode.entries.size]
-            app.updateSettings { it.copy(tvScale = next) }
+        val curScale by session.tvScale.collectAsState()
+        TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(curScale)) {
+            val next = ScaleMode.entries[(curScale.ordinal + 1) % ScaleMode.entries.size]
+            session.setTvScale(next)
         }
         TvMenuItem(Icons.Outlined.Info, stringResource(R.string.tv_info), stringResource(if (info) R.string.on else R.string.off)) { onInfo() }
         // 手柄：对方说了它能不能接才显示（电脑能接，手机不能）

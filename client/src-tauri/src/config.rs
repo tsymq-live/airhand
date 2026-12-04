@@ -2236,6 +2236,7 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             host_key: None,
+            prefs: None,
         }
     }
 

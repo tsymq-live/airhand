@@ -147,7 +147,18 @@ final class AppModel {
         let saved = devices.get(code)
         let resolvedResume = resume ?? (saved?.resume.isEmpty == false ? saved?.resume : nil)
         let resolvedHostKey = forgetKey ? nil : (hostKey ?? saved?.hostKey)
-        let s = RemoteSession(app: self, code: code, resume: resolvedResume, hostKey: resolvedHostKey, pairing: pairing)
+        let initialPrefs = DevicePrefs.merge(
+            local: saved?.prefs,
+            cloud: account.resolveCloudPrefs(code: code, hostKey: resolvedHostKey),
+        )
+        let s = RemoteSession(
+            app: self,
+            code: code,
+            resume: resolvedResume,
+            hostKey: resolvedHostKey,
+            pairing: pairing,
+            initialPrefs: initialPrefs,
+        )
         session = s
         connectingCode = code
         connectError = nil

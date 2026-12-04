@@ -34,6 +34,8 @@ export type View = "new" | "grid" | string;
 export interface Draft {
   digits: string[];
   preset: PresetId;
+  /** 用户在连接表单里显式点选过画质预设：覆盖记住的设备画质 */
+  presetTouched: boolean;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
   /** 最近一次连的是终端（要配对码时按回车接着开终端） */
@@ -142,6 +144,7 @@ function saveLocal(key: string, value: string) {
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
   preset: DEFAULT_PRESET,
+  presetTouched: false,
   pairing: "",
   terminal: false,
   busy: false,

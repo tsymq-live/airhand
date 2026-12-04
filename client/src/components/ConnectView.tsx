@@ -44,6 +44,7 @@ export function ConnectView() {
   const decoders = useStore((s) => s.decoders);
   const devices = useStore((s) => s.devices);
   const signedIn = useStore((s) => Boolean(s.account?.signedIn));
+  const cloud = useStore((s) => s.cloud);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
@@ -66,14 +67,26 @@ export function ConnectView() {
   }, [busy, error]);
 
   if (!draft) return null;
-  const { digits, preset, pairing } = draft;
+  const { digits, preset, presetTouched, pairing } = draft;
   // 还不知道对方支持什么：先按本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
   const codec = bestCodec(decoders);
   const code = digits.join("");
   const ready = /^\d{6}$/.test(code) && code[0] !== "0";
   const online = server.state === "connected";
-  // 输入的是我的设备里的：告诉用户是哪台
-  const known = ready ? devices.find((d) => d.code === code) : undefined;
+  // 输入的是我的设备 / 云端设备里的：告诉用户是哪台
+  const knownLocal = ready ? devices.find((d) => d.code === code) : undefined;
+  const knownCloudOwned = ready && signedIn && !knownLocal ? cloud?.ownedDevices.find((d) => padCode(d.code) === code) : undefined;
+  const knownCloudSaved =
+    ready && signedIn && !knownLocal && !knownCloudOwned
+      ? cloud?.savedDevices.find((d) => padCode(d.code) === code)
+      : undefined;
+  const knownTitle = knownLocal
+    ? deviceTitle(knownLocal)
+    : knownCloudOwned
+      ? ownedTitle(knownCloudOwned)
+      : knownCloudSaved
+        ? cloudSavedTitle(knownCloudSaved)
+        : null;
 
   // 对方要配对码（或者已经粘贴 / 输入了配对码）：显示配对码一栏
   const pairingProblem = error && PAIRING_PROBLEMS.has(error.kind);
@@ -101,7 +114,10 @@ export function ConnectView() {
 
   const connect = () => {
     if (!ready || busy || !online) return;
-    void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
+    void openSession(code, presetSettings(preset, codec), {
+      pairing: pairingReady ? pairing : null,
+      overrideQuality: presetTouched,
+    });
   };
 
   /** 只开终端（不传画面，见 lib/terminal.ts） */
@@ -113,7 +129,7 @@ export function ConnectView() {
   /** 回车：接着最近一次的连法（要配对码时输完配对码按回车） */
   const enter = () => (draft.terminal ? connectTerminal() : connect());
 
-  /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
+  /** 我的设备：用上次的画质和偏好连（没记下画质的用默认预设） */
   const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, codec));
 
   return (
@@ -132,7 +148,7 @@ export function ConnectView() {
             <div className="nt-label">
               <span>
                 {t("connect.code")}
-                {known && <span className="nt-known">{t("devices.known", { name: deviceTitle(known) })}</span>}
+                {knownTitle && <span className="nt-known">{t("devices.known", { name: knownTitle })}</span>}
               </span>
               {code.length > 0 && !busy && (
                 <button className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>
@@ -223,7 +239,7 @@ export function ConnectView() {
                   key={p.id}
                   className={preset === p.id ? "active" : ""}
                   title={presetDesc(p.id)}
-                  onClick={() => store.patchDraft({ preset: p.id })}
+                  onClick={() => store.patchDraft({ preset: p.id, presetTouched: true })}
                   disabled={busy}
                 >
                   {presetName(p.id)}
@@ -339,7 +355,6 @@ function CloudDevices({
   const loading = useStore((s) => s.cloudLoading);
   const cloudError = useStore((s) => s.cloudError);
   const sessions = useStore((s) => s.sessions);
-  const localDevices = useStore((s) => s.devices);
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [addingGroup, setAddingGroup] = useState(false);
@@ -394,8 +409,7 @@ function CloudDevices({
   const openOwned = (d: OwnedDevice) => {
     if (d.code <= 0) return;
     const codeStr = padCode(d.code);
-    const localQuality = localDevices.find((x) => x.code === codeStr)?.quality ?? null;
-    void openSession(codeStr, localQuality ?? presetSettings(preset, codec), {
+    void openSession(codeStr, presetSettings(preset, codec), {
       hostKey: d.hostKey || null,
       name: d.liveName || d.hostname,
       os: d.liveOs || d.os,
@@ -416,8 +430,7 @@ function CloudDevices({
 
   const openCloudSaved = (d: CloudSavedDevice) => {
     const codeStr = padCode(d.code);
-    const localQuality = localDevices.find((x) => x.code === codeStr)?.quality ?? null;
-    void openSession(codeStr, localQuality ?? presetSettings(preset, codec), {
+    void openSession(codeStr, presetSettings(preset, codec), {
       hostKey: d.hostKey || null,
       resume: d.resumeToken,
       name: d.hostName,

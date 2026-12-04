@@ -7,11 +7,24 @@ import {
   type BrowserLoginPoll,
   type BrowserLoginStart,
   type CloudDevicesSnapshot,
+  type CloudSavedDevice,
   type OwnedDevice,
   type QualitySettings,
   type ResumeToken,
   type SavedDevice,
 } from "./api";
+import {
+  deleteLocalDevicePrefs,
+  extractSavedDevicePrefs,
+  hasDevicePrefs,
+  loadLocalDevicePrefs,
+  mergeDevicePrefs,
+  patchCloudPrefs,
+  sanitizeDevicePrefs,
+  saveLocalDevicePrefs,
+  toStoredDesktopPrefs,
+  type DevicePrefs,
+} from "./device-prefs";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
@@ -33,32 +46,108 @@ export interface OpenOptions {
   resume?: ResumeToken | null;
   name?: string;
   os?: string;
+  /** 用户在新建连接页手动点选过画质预设：覆盖记住的设备画质并作为本次新偏好 */
+  overrideQuality?: boolean;
 }
 
-function resolveSavedTarget(list: SavedDevice[], code: string, opts: OpenOptions): SavedDevice | undefined {
-  const existing = list.find((d) => d.code === code);
-  if (existing) {
-    if (opts.hostKey !== undefined || opts.resume !== undefined) {
-      return {
-        ...existing,
-        hostKey: opts.hostKey ?? existing.hostKey,
-        resume: opts.resume ?? existing.resume,
-      };
-    }
-    return existing;
+const padNumCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
+
+function findCloudOwned(
+  cloud: CloudDevicesSnapshot | null,
+  code: string,
+  hostKey?: string | null,
+): OwnedDevice | undefined {
+  if (!cloud) return undefined;
+  const key = hostKey?.trim() || "";
+  if (key) {
+    const byKey = cloud.ownedDevices.find((d) => d.hostKey && d.hostKey === key);
+    if (byKey) return byKey;
   }
-  if (!opts.hostKey) return undefined;
+  const num = Number(code);
+  if (Number.isFinite(num) && num > 0) {
+    return cloud.ownedDevices.find((d) => d.code === num || padNumCode(d.code) === code);
+  }
+  return undefined;
+}
+
+function findCloudSaved(
+  cloud: CloudDevicesSnapshot | null,
+  code: string,
+  hostKey?: string | null,
+): CloudSavedDevice | undefined {
+  if (!cloud) return undefined;
+  const key = hostKey?.trim() || "";
+  if (key) {
+    const byKey = cloud.savedDevices.find((d) => d.hostKey && d.hostKey === key);
+    if (byKey) return byKey;
+  }
+  const num = Number(code);
+  if (Number.isFinite(num) && num > 0) {
+    return cloud.savedDevices.find((d) => d.code === num || padNumCode(d.code) === code);
+  }
+  return undefined;
+}
+
+function resolveMergedPrefs(
+  list: SavedDevice[],
+  cloud: CloudDevicesSnapshot | null,
+  signedIn: boolean,
+  code: string,
+  hostKey?: string | null,
+): DevicePrefs {
+  const existing = list.find((d) => d.code === code);
+  const localPrefs = mergeDevicePrefs(extractSavedDevicePrefs(existing), loadLocalDevicePrefs(code));
+  if (!signedIn || !cloud) return localPrefs;
+  const owned = findCloudOwned(cloud, code, hostKey ?? existing?.hostKey);
+  const saved = owned ? undefined : findCloudSaved(cloud, code, hostKey ?? existing?.hostKey);
+  const rawCloud = owned?.prefs ?? saved?.prefs;
+  if (!rawCloud) return localPrefs;
+  return mergeDevicePrefs(localPrefs, sanitizeDevicePrefs(rawCloud));
+}
+
+function resolveSavedTarget(
+  list: SavedDevice[],
+  cloud: CloudDevicesSnapshot | null,
+  signedIn: boolean,
+  code: string,
+  opts: OpenOptions,
+): SavedDevice | undefined {
+  const existing = list.find((d) => d.code === code);
+  const owned = signedIn ? findCloudOwned(cloud, code, opts.hostKey ?? existing?.hostKey) : undefined;
+  const cloudSaved = signedIn && !owned ? findCloudSaved(cloud, code, opts.hostKey ?? existing?.hostKey) : undefined;
+  const mergedPrefs = resolveMergedPrefs(list, cloud, signedIn, code, opts.hostKey);
+
+  const hostKey = opts.hostKey ?? existing?.hostKey ?? owned?.hostKey ?? cloudSaved?.hostKey ?? null;
+  const resume = opts.resume ?? existing?.resume ?? cloudSaved?.resumeToken ?? null;
+  const name = existing?.name || opts.name || owned?.liveName || owned?.hostname || cloudSaved?.hostName || "";
+  const os = existing?.os || opts.os || owned?.liveOs || owned?.os || cloudSaved?.hostOs || "";
+
+  if (existing) {
+    return {
+      ...existing,
+      name,
+      os,
+      hostKey: hostKey || null,
+      resume,
+      quality: mergedPrefs.quality ?? existing.quality,
+      mouse: mergedPrefs.mouse ?? existing.mouse,
+      swapCtrlCommand: mergedPrefs.swapCtrlCommand ?? existing.swapCtrlCommand,
+      prefs: mergedPrefs,
+    };
+  }
+  if (!hostKey && !hasDevicePrefs(mergedPrefs) && !name) return undefined;
   return {
     code,
-    name: opts.name ?? "",
-    os: opts.os ?? "",
-    alias: null,
-    resume: opts.resume ?? null,
-    quality: null,
-    hostKey: opts.hostKey,
-    mouse: null,
-    swapCtrlCommand: false,
+    name,
+    os,
+    alias: owned?.alias || cloudSaved?.alias || null,
+    resume,
+    quality: mergedPrefs.quality ?? null,
+    hostKey: hostKey || null,
+    mouse: mergedPrefs.mouse ?? null,
+    swapCtrlCommand: mergedPrefs.swapCtrlCommand ?? false,
     lastUsed: 0,
+    prefs: hasDevicePrefs(mergedPrefs) ? mergedPrefs : null,
   };
 }
 
@@ -81,10 +170,28 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
-  // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
-  // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const saved = resolveSavedTarget(st.devices, code, opts);
-  const s = new RemoteSession(code, settings, saved, opts.pairing);
+  // 我的设备 / 云端设备里有：带着上次的重连凭证和独立连接偏好连，只认记着的对方公钥
+  const signedIn = Boolean(st.account?.signedIn);
+  const saved = resolveSavedTarget(st.devices, st.cloud, signedIn, code, opts);
+  const mergedPrefs = saved?.prefs ?? resolveMergedPrefs(st.devices, st.cloud, signedIn, code, opts.hostKey);
+  const effectiveSettings = opts.overrideQuality ? settings : (mergedPrefs.quality ?? settings);
+  const initialPrefs: DevicePrefs = opts.overrideQuality
+    ? { ...mergedPrefs, quality: settings, updatedAt: Date.now() }
+    : mergedPrefs;
+  const sessionSaved = saved
+    ? { ...saved, prefs: initialPrefs }
+    : hasDevicePrefs(initialPrefs) || initialPrefs.updatedAt
+      ? {
+          resume: null,
+          name: opts.name ?? "",
+          os: opts.os ?? "",
+          hostKey: opts.hostKey ?? null,
+          mouse: initialPrefs.mouse ?? null,
+          swapCtrlCommand: initialPrefs.swapCtrlCommand ?? false,
+          prefs: initialPrefs,
+        }
+      : undefined;
+  const s = new RemoteSession(code, effectiveSettings, sessionSaved, opts.pairing);
   pending = s;
   try {
     await s.open();
@@ -94,11 +201,10 @@ export async function openSession(code: string, settings: QualitySettings, opts:
       return;
     }
     store.add(s);
-    // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改画质也更新
+    // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改偏好也更新
     if (s.sid !== null) rememberSession(s);
     s.onConnected = rememberSession;
-    s.onSettingsChange = rememberQuality;
-    s.onInputSettingsChange = rememberInputSettings;
+    s.onPrefsChange = rememberPrefs;
   } catch (e) {
     s.dispose();
     if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
@@ -117,7 +223,7 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   if (store.get().draft?.busy) return;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
-  const saved = resolveSavedTarget(st.devices, code, opts);
+  const saved = resolveSavedTarget(st.devices, st.cloud, Boolean(st.account?.signedIn), code, opts);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
   let s: TerminalSession;
   try {
@@ -156,7 +262,11 @@ export function closeDraft() {
 /** 关闭标签：会话标签 = 断开连接，新建连接标签 = 放弃输入 */
 export function closeTab(view: string) {
   if (view === "new") closeDraft();
-  else if (view !== "grid") store.remove(view);
+  else if (view !== "grid") {
+    const closing = store.get().sessions.find((s) => s.id === view);
+    if (closing) void flushCloudPrefsSync(closing.code);
+    store.remove(view);
+  }
 }
 
 /** 重新打开最近关闭的会话（Ctrl+Shift+T） */
@@ -210,8 +320,154 @@ function setDevices(list: SavedDevice[]) {
   saveDevices();
 }
 
-/** 连上了：记下这台电脑（名字、系统、重连凭证、画质、鼠标模式、时间） */
+interface PendingCloudPrefsSync {
+  timer: ReturnType<typeof setTimeout>;
+  run: () => Promise<void>;
+}
+
+const cloudPrefsTimers = new Map<string, PendingCloudPrefsSync>();
+const inFlightCloudPrefs = new Set<Promise<void>>();
+const CLOUD_PREFS_DEBOUNCE_MS = 400;
+
+function trackCloudSync(p: Promise<void>): Promise<void> {
+  inFlightCloudPrefs.add(p);
+  return p.finally(() => {
+    inFlightCloudPrefs.delete(p);
+  });
+}
+
+function updateOptimisticCloudPrefs(
+  code: string,
+  hostKey: string | null | undefined,
+  prefs: DevicePrefs,
+): { owned?: OwnedDevice; saved?: CloudSavedDevice; patchedPrefs?: Record<string, unknown> } {
+  const st = store.get();
+  if (!st.account?.signedIn || !st.cloud) return {};
+  const owned = findCloudOwned(st.cloud, code, hostKey);
+  if (owned) {
+    const patchedPrefs = patchCloudPrefs(owned.prefs, prefs);
+    store.setCloud({
+      ...st.cloud,
+      ownedDevices: st.cloud.ownedDevices.map((d) => (d.id === owned.id ? { ...d, prefs: patchedPrefs } : d)),
+    });
+    return { owned, patchedPrefs };
+  }
+  const saved = findCloudSaved(st.cloud, code, hostKey);
+  if (saved) {
+    const patchedPrefs = patchCloudPrefs(saved.prefs, prefs);
+    store.setCloud({
+      ...st.cloud,
+      savedDevices: st.cloud.savedDevices.map((d) => (d.id === saved.id ? { ...d, prefs: patchedPrefs } : d)),
+    });
+    return { saved, patchedPrefs };
+  }
+  return {};
+}
+
+async function pushCloudDevicePrefsNow(snap: {
+  code: string;
+  name: string;
+  os: string;
+  hostKey: string | null;
+  resume: ResumeToken | null;
+  prefs: DevicePrefs;
+}) {
+  const accountBackend = api.account;
+  if (!accountBackend) return;
+  const st = store.get();
+  if (!st.account?.signedIn) return;
+  const owned = findCloudOwned(st.cloud, snap.code, snap.hostKey);
+  if (owned) {
+    if (typeof accountBackend.updateOwned !== "function") return;
+    const nextPrefs = patchCloudPrefs(owned.prefs, snap.prefs);
+    const updated = await accountBackend.updateOwned(owned.id, { prefs: nextPrefs });
+    const latest = store.get().cloud;
+    if (latest) {
+      store.setCloud({
+        ...latest,
+        ownedDevices: latest.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated } : d)),
+      });
+    }
+    return;
+  }
+  const saved = findCloudSaved(st.cloud, snap.code, snap.hostKey);
+  if (saved && typeof accountBackend.updateSaved === "function") {
+    const nextPrefs = patchCloudPrefs(saved.prefs, snap.prefs);
+    const updated = await accountBackend.updateSaved(saved.id, { prefs: nextPrefs });
+    const latest = store.get().cloud;
+    if (latest) {
+      store.setCloud({
+        ...latest,
+        savedDevices: latest.savedDevices.map((d) => (d.id === saved.id ? updated : d)),
+      });
+    }
+    return;
+  }
+  const num = Number(snap.code);
+  if (!Number.isFinite(num) || num <= 0) return;
+  const localAlias = st.devices.find((d) => d.code === snap.code)?.alias ?? "";
+  await accountBackend.upsertSaved({
+    groupId: saved?.groupId ?? undefined,
+    code: num,
+    alias: localAlias,
+    hostName: snap.name,
+    hostOs: snap.os,
+    hostKey: snap.hostKey ?? "",
+    resumeToken: snap.resume ?? undefined,
+    prefs: patchCloudPrefs(saved?.prefs, snap.prefs),
+  });
+  await loadCloudDevices();
+}
+
+function scheduleCloudPrefsSync(snap: {
+  code: string;
+  name: string;
+  os: string;
+  hostKey: string | null;
+  resume: ResumeToken | null;
+  prefs: DevicePrefs;
+}) {
+  const accountBackend = api.account;
+  if (!accountBackend || !store.get().account?.signedIn) return;
+  updateOptimisticCloudPrefs(snap.code, snap.hostKey, snap.prefs);
+  const existing = cloudPrefsTimers.get(snap.code);
+  if (existing) clearTimeout(existing.timer);
+  const run = () =>
+    trackCloudSync(
+      pushCloudDevicePrefsNow(snap).catch((e) => console.warn("can't sync device prefs to cloud", e)),
+    );
+  const timer = setTimeout(() => {
+    cloudPrefsTimers.delete(snap.code);
+    void run();
+  }, CLOUD_PREFS_DEBOUNCE_MS);
+  cloudPrefsTimers.set(snap.code, { timer, run });
+}
+
+export async function flushCloudPrefsSync(code?: string): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  if (code) {
+    const item = cloudPrefsTimers.get(code);
+    if (item) {
+      clearTimeout(item.timer);
+      cloudPrefsTimers.delete(code);
+      tasks.push(item.run());
+    }
+  } else {
+    for (const [k, item] of cloudPrefsTimers.entries()) {
+      clearTimeout(item.timer);
+      cloudPrefsTimers.delete(k);
+      tasks.push(item.run());
+    }
+  }
+  for (const p of inFlightCloudPrefs) tasks.push(p);
+  if (tasks.length > 0) await Promise.allSettled(tasks);
+}
+
+/** 连上了：记下这台电脑（名字、系统、重连凭证、画质、鼠标模式、连接偏好、时间） */
 export function rememberSession(s: RemoteSession) {
+  const prefs =
+    typeof (s as { exportPrefs?: unknown }).exportPrefs === "function" ? s.exportPrefs() : undefined;
+  const desktopPrefs = prefs ? toStoredDesktopPrefs(prefs) : undefined;
   const seen = {
     code: s.code,
     name: s.hostName,
@@ -221,9 +477,13 @@ export function rememberSession(s: RemoteSession) {
     hostKey: s.hostKey,
     mouse: s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
+    ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
-  syncSavedToCloud(seen);
+  if (prefs && !store.get().devicesSaved && (hasDevicePrefs(prefs) || prefs.updatedAt)) {
+    saveLocalDevicePrefs(s.code, prefs);
+  }
+  syncSavedToCloud(seen, prefs);
 }
 
 /** 终端连上了：同样记下这台电脑（画质、鼠标模式这些桌面的偏好不动） */
@@ -246,53 +506,119 @@ export function isOwnedCode(cloud: CloudDevicesSnapshot | null, code: string): b
   return Number.isFinite(num) && num > 0 && cloud.ownedDevices.some((d) => d.code === num);
 }
 
-function syncSavedToCloud(seen: {
-  code: string;
-  name: string;
-  os: string;
-  hostKey: string | null;
-  resume: ResumeToken | null;
-}) {
+function syncSavedToCloud(
+  seen: {
+    code: string;
+    name: string;
+    os: string;
+    hostKey: string | null;
+    resume: ResumeToken | null;
+  },
+  prefs?: DevicePrefs,
+) {
   const accountBackend = api.account;
   if (!accountBackend) return;
   const st = store.get();
-  if (!st.account?.signedIn || isOwnedCode(st.cloud, seen.code)) return;
+  if (!st.account?.signedIn) return;
+  const owned = findCloudOwned(st.cloud, seen.code, seen.hostKey);
+  if (owned || isOwnedCode(st.cloud, seen.code)) {
+    if (owned && prefs && hasDevicePrefs(prefs)) {
+      const cloudPrefs = sanitizeDevicePrefs(owned.prefs);
+      const lt = prefs.updatedAt ?? 0;
+      const ct = cloudPrefs.updatedAt ?? 0;
+      if ((lt > ct || (!hasDevicePrefs(cloudPrefs) && lt >= ct)) && typeof accountBackend.updateOwned === "function") {
+        const merged = mergeDevicePrefs(prefs, cloudPrefs);
+        updateOptimisticCloudPrefs(seen.code, seen.hostKey, merged);
+        void trackCloudSync(
+          accountBackend
+            .updateOwned(owned.id, { prefs: patchCloudPrefs(owned.prefs, merged) })
+            .then((updated) => {
+              const latest = store.get().cloud;
+              if (latest) {
+                store.setCloud({
+                  ...latest,
+                  ownedDevices: latest.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated } : d)),
+                });
+              }
+            })
+            .catch((e) => console.warn("can't sync owned device prefs to cloud", e)),
+        );
+      }
+    }
+    return;
+  }
   const num = Number(seen.code);
   if (!Number.isFinite(num) || num <= 0) return;
   const localAlias = st.devices.find((d) => d.code === seen.code)?.alias ?? "";
-  const existingCloud = st.cloud?.savedDevices.find((d) => d.code === num);
-  void accountBackend
-    .upsertSaved({
-      groupId: existingCloud?.groupId ?? undefined,
-      code: num,
-      alias: localAlias,
-      hostName: seen.name,
-      hostOs: seen.os,
-      hostKey: seen.hostKey ?? "",
-      resumeToken: seen.resume ?? undefined,
-      prefs: existingCloud?.prefs,
-    })
-    .then(() => loadCloudDevices())
-    .catch((e) => console.warn("can't sync saved device to cloud", e));
+  const existingCloud = findCloudSaved(st.cloud, seen.code, seen.hostKey);
+  const prefsPayload = prefs
+    ? patchCloudPrefs(existingCloud?.prefs, mergeDevicePrefs(prefs, sanitizeDevicePrefs(existingCloud?.prefs)))
+    : existingCloud?.prefs;
+  if (prefsPayload && existingCloud) {
+    updateOptimisticCloudPrefs(seen.code, seen.hostKey, sanitizeDevicePrefs(prefsPayload));
+  }
+  void trackCloudSync(
+    accountBackend
+      .upsertSaved({
+        groupId: existingCloud?.groupId ?? undefined,
+        code: num,
+        alias: localAlias,
+        hostName: seen.name,
+        hostOs: seen.os,
+        hostKey: seen.hostKey ?? "",
+        resumeToken: seen.resume ?? undefined,
+        prefs: prefsPayload,
+      })
+      .then(() => loadCloudDevices())
+      .then(() => {})
+      .catch((e) => console.warn("can't sync saved device to cloud", e)),
+  );
 }
 
-/** 画质改了：下次用同样的画质连（只更新已经记下的） */
-function rememberQuality(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { quality: s.settings }));
-}
-
-/** 输入偏好按设备记住（只更新已经记下的） */
-function rememberInputSettings(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { mouse: s.mouseMode, swapCtrlCommand: s.swapCtrlCommand }));
+/** 任意单设备会话偏好变化（防窥、声音、麦克风、缩放、显示器、画质、输入等）：同步到本地与云端 */
+export function rememberPrefs(s: RemoteSession) {
+  const prefs =
+    typeof (s as { exportPrefs?: unknown }).exportPrefs === "function" ? s.exportPrefs() : undefined;
+  const desktopPrefs = prefs ? toStoredDesktopPrefs(prefs) : undefined;
+  setDevices(
+    devices.patchDevice(store.get().devices, s.code, {
+      quality: s.settings,
+      mouse: s.mouseMode,
+      swapCtrlCommand: s.swapCtrlCommand,
+      ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
+    }),
+  );
+  if (prefs && !store.get().devicesSaved) {
+    saveLocalDevicePrefs(s.code, prefs);
+  }
+  if (prefs) {
+    scheduleCloudPrefsSync({
+      code: s.code,
+      name: s.hostName,
+      os: s.hostOs,
+      hostKey: s.hostKey,
+      resume: s.resumeToken,
+      prefs,
+    });
+  }
 }
 
 export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
-export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
-export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
+export const forgetDevice = (code: string) => {
+  deleteLocalDevicePrefs(code);
+  setDevices(devices.forgetDevice(store.get().devices, code));
+};
+export const restoreDevice = (d: SavedDevice) => {
+  if (!store.get().devicesSaved && d.prefs) {
+    saveLocalDevicePrefs(d.code, extractSavedDevicePrefs(d));
+  }
+  setDevices(devices.restoreDevice(store.get().devices, d));
+};
 
 /** 等正在保存的存完（关闭控制台之前） */
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
+const cloudPrefsFlushed = () => Promise.race([flushCloudPrefsSync(), new Promise((r) => setTimeout(r, 1500))]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {
@@ -320,9 +646,9 @@ export function allowClose(): boolean {
     store.setConfirm({ kind: "close", sessions: n });
     return false;
   }
-  // 我的设备还没存完：存完再关
-  if (unsaved > 0) {
-    void devicesSaved().then(() => api.frame?.destroy());
+  // 我的设备 / 云端偏好还没存完：存完再关
+  if (unsaved > 0 || cloudPrefsTimers.size > 0 || inFlightCloudPrefs.size > 0) {
+    void Promise.all([devicesSaved(), cloudPrefsFlushed()]).then(() => api.frame?.destroy());
     return false;
   }
   return true;
@@ -331,7 +657,7 @@ export function allowClose(): boolean {
 /** 用户确认之后 */
 export async function quit() {
   store.setConfirm(null);
-  await devicesSaved();
+  await Promise.all([devicesSaved(), cloudPrefsFlushed()]);
   await api.frame?.destroy();
 }
 

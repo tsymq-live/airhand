@@ -1473,10 +1473,7 @@ impl Store {
         let token_hash = hash_token(&raw_token);
         let id = Uuid::new_v4().to_string();
         let now = now_secs();
-        let prefs_json = p
-            .prefs
-            .map(|v| serde_json::to_string(&v).unwrap_or_else(|_| "{}".into()))
-            .unwrap_or_else(|| "{}".into());
+        let prefs_json = validate_prefs_json(p.prefs)?.unwrap_or_else(|| "{}".into());
 
         let record = self
             .db_task(move |conn| {
@@ -1684,6 +1681,7 @@ impl Store {
     ) -> StoreResult<OwnedDeviceRecord> {
         let user_id = user_id.to_string();
         let device_id = device_id.to_string();
+        let validated_prefs = validate_prefs_json(prefs)?;
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur = get_owned_device(&tx, &device_id)?
@@ -1712,8 +1710,7 @@ impl Store {
             let final_alias = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
-            let final_prefs = prefs
-                .map(|p| serde_json::to_string(&p).unwrap_or_else(|_| "{}".into()))
+            let final_prefs = validated_prefs
                 .unwrap_or_else(|| serde_json::to_string(&cur.prefs).unwrap_or_else(|_| "{}".into()));
             tx.execute(
                 "UPDATE account_devices SET alias = ?1, group_id = ?2, prefs_json = ?3 WHERE id = ?4",
@@ -1942,10 +1939,7 @@ impl Store {
             ));
         }
         let now = now_secs();
-        let prefs_json = s
-            .prefs
-            .map(|v| serde_json::to_string(&v).unwrap_or_else(|_| "{}".into()))
-            .unwrap_or_else(|| "{}".into());
+        let prefs_json = validate_prefs_json(s.prefs)?;
 
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1978,7 +1972,7 @@ impl Store {
             let host_key: String = s.host_key.trim().chars().take(128).collect();
             tx.execute(
                 "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12)
                  ON CONFLICT(user_id, code) DO UPDATE SET
                     group_id = excluded.group_id,
                     alias = CASE WHEN excluded.alias != '' THEN excluded.alias ELSE saved_devices.alias END,
@@ -1986,7 +1980,7 @@ impl Store {
                     host_os = CASE WHEN excluded.host_os != '' THEN excluded.host_os ELSE saved_devices.host_os END,
                     host_key = CASE WHEN excluded.host_key != '' THEN excluded.host_key ELSE saved_devices.host_key END,
                     resume_token = COALESCE(excluded.resume_token, saved_devices.resume_token),
-                    prefs_json = excluded.prefs_json,
+                    prefs_json = COALESCE(?10, saved_devices.prefs_json),
                     updated_at = excluded.updated_at",
                 params![
                     &id,
@@ -2025,6 +2019,7 @@ impl Store {
     ) -> StoreResult<SavedDeviceRecord> {
         let user_id = user_id.to_string();
         let saved_id = saved_id.to_string();
+        let validated_prefs = validate_prefs_json(prefs)?;
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur: Option<SavedDeviceRecord> = tx
@@ -2061,8 +2056,7 @@ impl Store {
             let final_alias = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
-            let final_prefs = prefs
-                .map(|p| serde_json::to_string(&p).unwrap_or_else(|_| "{}".into()))
+            let final_prefs = validated_prefs
                 .unwrap_or_else(|| serde_json::to_string(&cur.prefs).unwrap_or_else(|_| "{}".into()));
             let now = now_secs();
             tx.execute(
@@ -3272,6 +3266,27 @@ fn unique_oauth_username(
         provider.as_str(),
         rand::random::<u32>()
     ))
+}
+
+fn validate_prefs_json(prefs: Option<serde_json::Value>) -> StoreResult<Option<String>> {
+    let Some(v) = prefs else {
+        return Ok(None);
+    };
+    if !v.is_object() {
+        return Err(StoreError::BadRequest(
+            "invalid_prefs",
+            "prefs must be a JSON object".into(),
+        ));
+    }
+    let s = serde_json::to_string(&v)
+        .map_err(|_| StoreError::BadRequest("invalid_prefs", "invalid prefs JSON".into()))?;
+    if s.len() > 16_384 {
+        return Err(StoreError::BadRequest(
+            "invalid_prefs",
+            "prefs JSON exceeds 16KB limit".into(),
+        ));
+    }
+    Ok(Some(s))
 }
 
 fn map_owned_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedDeviceRecord> {

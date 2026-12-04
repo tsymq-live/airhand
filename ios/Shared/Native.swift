@@ -158,6 +158,14 @@ extension Dictionary where Key == String, Value == Any {
     func int(_ k: String) -> Int? { (self[k] as? NSNumber)?.intValue }
     func dbl(_ k: String) -> Double? { (self[k] as? NSNumber)?.doubleValue }
     func bool(_ k: String) -> Bool { (self[k] as? NSNumber)?.boolValue ?? false }
+    func optBool(_ k: String) -> Bool? {
+        guard let n = self[k] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+    func int64(_ k: String) -> Int64? {
+        guard let n = self[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return n.int64Value
+    }
     func obj(_ k: String) -> JSON? { self[k] as? JSON }
     func arr(_ k: String) -> [Any]? { self[k] as? [Any] }
     func strings(_ k: String) -> [String] { (self[k] as? [Any])?.compactMap { $0 as? String } ?? [] }

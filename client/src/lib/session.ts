@@ -43,6 +43,7 @@ import {
   type FileEntry,
   type FileError,
 } from "./api";
+import type { DevicePrefs } from "./device-prefs";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
@@ -177,8 +178,16 @@ export class RemoteSession implements GamepadTarget {
   privacyState: PrivacyState | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
-  /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
+  /** 要防窥模式（实时会话/重连期望状态）：跟着对方报告的状态同步，避免主机短暂失败覆盖用户的偏好 */
   privacyWanted = false;
+  /** 用户明确配置并按设备记忆的防窥偏好 */
+  private privacyPref = false;
+  /** 用户明确配置并按设备记忆的麦克风转发偏好 */
+  private micPref = false;
+  /** 用户明确选过要看的显示器名称 */
+  private displayPref: string | null = null;
+  /** 最近一次由用户修改本设备偏好的时间戳（毫秒，供云端与本地合并） */
+  private prefsUpdatedAt = 0;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -202,6 +211,8 @@ export class RemoteSession implements GamepadTarget {
   /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
+  /** 任意单设备会话配置变化（防窥、声音、麦克风、缩放、显示器、画质、输入等） */
+  onPrefsChange: ((s: RemoteSession) => void) | null = null;
 
   /** 变化计数，供 React useSyncExternalStore 使用 */
   version = 0;
@@ -306,7 +317,7 @@ export class RemoteSession implements GamepadTarget {
   constructor(
     code: string,
     settings: QualitySettings,
-    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
+    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs">,
     pairing?: string | null,
   ) {
     this.code = code;
@@ -318,6 +329,25 @@ export class RemoteSession implements GamepadTarget {
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
     }
+    const p = saved?.prefs;
+    this.privacyPref = p?.privacy ?? false;
+    this.privacyWanted = this.privacyPref;
+    this.audioEnabled = p?.audio ?? true;
+    this.avSync = p?.avSync ?? false;
+    this.micPref = p?.mic ?? false;
+    this.micEnabled = this.micPref;
+    this.clipboardSync = p?.clipboardSync ?? true;
+    this.gamepadEnabled = p?.gamepad ?? true;
+    this.scaleMode = p?.scaleMode === "native" ? "native" : "fit";
+    this.zoom =
+      this.scaleMode === "native" && typeof p?.zoom === "number" && Number.isFinite(p.zoom)
+        ? Math.max(1, Math.min(MAX_ZOOM, p.zoom))
+        : 1;
+    this.allDisplays = p?.allDisplays ?? false;
+    this.displayPref = typeof p?.displayName === "string" && p.displayName.trim() ? p.displayName.trim() : null;
+    this.wantName = this.displayPref;
+    this.prefsUpdatedAt = typeof p?.updatedAt === "number" && p.updatedAt > 0 ? p.updatedAt : 0;
+
     this.pairing = pairing ?? null;
     this.screen = document.createElement("div");
     this.screen.className = "remote-screen";
@@ -341,9 +371,9 @@ export class RemoteSession implements GamepadTarget {
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
-    this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
+    this.swapCtrlCommand = p?.swapCtrlCommand ?? saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
-    this.input.setMode(saved?.mouse ?? "auto", false);
+    this.input.setMode(p?.mouse ?? saved?.mouse ?? "auto", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.notice = { kind: "noOpus" };
@@ -351,6 +381,34 @@ export class RemoteSession implements GamepadTarget {
     };
     // 本机的麦克风没了（拔掉了）：关掉，再打开时重新找
     this.mic.onEnded = () => this.micFailed("noDevice");
+  }
+
+  /** 导出这台设备当前的独立偏好（供本地持久化与云端同步） */
+  exportPrefs(): DevicePrefs {
+    const quality = { ...this.settings };
+    delete quality.drawCursor;
+    const out: DevicePrefs = {
+      quality,
+      mouse: this.input.mode,
+      swapCtrlCommand: this.swapCtrlCommand,
+      privacy: this.privacyPref,
+      audio: this.audioEnabled,
+      avSync: this.avSync,
+      mic: this.micPref,
+      clipboardSync: this.clipboardSync,
+      gamepad: this.gamepadEnabled,
+      scaleMode: this.scaleMode,
+      zoom: this.zoom,
+      allDisplays: this.allDisplays,
+    };
+    if (this.displayPref) out.displayName = this.displayPref;
+    if (this.prefsUpdatedAt > 0) out.updatedAt = this.prefsUpdatedAt;
+    return out;
+  }
+
+  private markPrefsChanged() {
+    this.prefsUpdatedAt = Date.now();
+    this.onPrefsChange?.(this);
   }
 
   /**
@@ -381,6 +439,7 @@ export class RemoteSession implements GamepadTarget {
       this.pushSettings();
       this.emit();
       this.onInputSettingsChange?.(this);
+      this.markPrefsChanged();
     };
     // 网页版：在画面上按粘贴键时，浏览器给的剪贴板里有这里复制的文件就先公告给对方（见 files.ts），粘贴键随后才发。
     // 桌面版的本机剪贴板由 Rust 端自己同步
@@ -502,6 +561,7 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    this.syncMic();
     this.emit();
     this.onConnected?.(this);
   }
@@ -811,7 +871,7 @@ export class RemoteSession implements GamepadTarget {
       const to = bestCodec(decoders, this.hostCodecs);
       console.warn(`can't decode ${codec} here, switching to ${to}`);
       this.notice = { kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] };
-      this.updateSettings({ ...this.settings, codec: to });
+      this.updateSettings({ ...this.settings, codec: to }, false);
     } else {
       console.warn(`can't decode ${codec} here`);
     }
@@ -913,6 +973,7 @@ export class RemoteSession implements GamepadTarget {
     this.detach();
     this.hostEl = host;
     host.appendChild(this.screen);
+    host.classList?.toggle("native", this.nativeScale);
     this.scroller.attach(host);
     this.resizeObs = new ResizeObserver(() => this.layout());
     this.resizeObs.observe(host);
@@ -952,6 +1013,7 @@ export class RemoteSession implements GamepadTarget {
       host.scrollLeft += after.left + focus.x * after.width - (beforeHost.left + beforeHost.width / 2);
       host.scrollTop += after.top + focus.y * after.height - (beforeHost.top + beforeHost.height / 2);
     }
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -987,6 +1049,7 @@ export class RemoteSession implements GamepadTarget {
   private layoutMain(): boolean {
     const host = this.hostEl;
     if (!host) return false;
+    host.classList?.toggle("native", this.nativeScale);
     const dpr = devicePixelRatio || 1;
     const r = host.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) this.viewport = { w: Math.floor(r.width * dpr), h: Math.floor(r.height * dpr) };
@@ -1288,6 +1351,7 @@ export class RemoteSession implements GamepadTarget {
       this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
     }
     if (v && this.gamepadClaimed) gamepads.resync(this);
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -1327,9 +1391,12 @@ export class RemoteSession implements GamepadTarget {
 
   /** 把本机麦克风发给对方（第一次打开时浏览器会问能不能用麦克风） */
   setMicEnabled(v: boolean) {
+    const changed = this.micPref !== v || this.micEnabled !== v;
+    this.micPref = v;
     this.micEnabled = v;
     if (v) this.micError = null;
     this.syncMic();
+    if (changed) this.markPrefsChanged();
     this.emit();
   }
 
@@ -1338,12 +1405,15 @@ export class RemoteSession implements GamepadTarget {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
+    const changed = this.privacyPref !== on || this.privacyWanted !== on;
+    this.privacyPref = on;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
     }
+    if (changed) this.markPrefsChanged();
     this.emit();
   }
 
@@ -1385,15 +1455,19 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setAudioEnabled(v: boolean) {
+    if (this.audioEnabled === v) return;
     this.audioEnabled = v;
     this.syncAudio();
+    this.markPrefsChanged();
     this.emit();
   }
 
   /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */
   setAvSync(v: boolean) {
+    if (this.avSync === v) return;
     this.avSync = v;
     this.applySyncState();
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -1432,11 +1506,14 @@ export class RemoteSession implements GamepadTarget {
     this.layout();
   }
 
-  updateSettings(s: QualitySettings) {
+  updateSettings(s: QualitySettings, fromUser = true) {
     this.settings = s;
     this.pushSettings();
     this.emit();
-    this.onSettingsChange?.(this);
+    if (fromUser) {
+      this.onSettingsChange?.(this);
+      this.markPrefsChanged();
+    }
   }
 
   /**
@@ -1446,7 +1523,7 @@ export class RemoteSession implements GamepadTarget {
   private fitCodec() {
     const decoders = store.get().decoders;
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) return;
-    this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
+    this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) }, false);
   }
 
   /**
@@ -1476,7 +1553,9 @@ export class RemoteSession implements GamepadTarget {
     this.releaseAll();
     this.allDisplays = false;
     this.wantName = d.name;
+    this.displayPref = d.name.trim() || null;
     this.updateView(true);
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -1491,6 +1570,7 @@ export class RemoteSession implements GamepadTarget {
     this.releaseAll();
     this.allDisplays = on;
     this.updateView(true);
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -1610,8 +1690,10 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setClipboardSync(v: boolean) {
+    if (this.clipboardSync === v) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
+    this.markPrefsChanged();
     this.emit();
   }
 
@@ -1707,6 +1789,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
+    this.markPrefsChanged();
     this.emit();
   }
 

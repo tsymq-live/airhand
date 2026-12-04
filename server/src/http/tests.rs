@@ -907,6 +907,155 @@ async fn cloud_devices_saved_devices_and_groups_crud() {
 }
 
 #[tokio::test]
+async fn device_prefs_persist_independently_preserve_on_upsert_and_validate() {
+    let (app, _, _) = setup_router();
+    let (admin_tok, _) = setup_admin(&app).await;
+    let admin_auth = format!("Bearer {admin_tok}");
+
+    let (_, _, owned1) = call_json(
+        &app,
+        Method::POST,
+        "/api/devices/bind",
+        Some(json!({ "hostname": "box-a", "os": "windows" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    let (_, _, owned2) = call_json(
+        &app,
+        Method::POST,
+        "/api/devices/bind",
+        Some(json!({ "hostname": "box-b", "os": "macos" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    let id1 = owned1["device"]["id"].as_str().unwrap().to_string();
+    let id2 = owned2["device"]["id"].as_str().unwrap().to_string();
+
+    // Update prefs independently per owned device
+    let (st, _, upd1) = call_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/devices/owned/{id1}"),
+        Some(json!({ "prefs": { "privacy": true, "audio": false, "updatedAt": 1000 } })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd1["device"]["prefs"]["privacy"], true);
+    assert_eq!(upd1["device"]["prefs"]["audio"], false);
+
+    let (st, _, upd2) = call_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/devices/owned/{id2}"),
+        Some(json!({ "prefs": { "privacy": false, "swapCtrlCommand": true, "updatedAt": 2000 } })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd2["device"]["prefs"]["swapCtrlCommand"], true);
+
+    // Saved device: create with prefs, update via PATCH, then upsert without prefs preserves existing prefs
+    let (st, _, saved1) = call_json(
+        &app,
+        Method::POST,
+        "/api/devices/saved",
+        Some(json!({
+            "code": 654321,
+            "alias": "Peer A",
+            "hostName": "PEER-A",
+            "hostOs": "windows",
+            "hostKey": "aa".repeat(32),
+            "prefs": { "privacy": true, "note": "keep" }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sid1 = saved1["device"]["id"].as_str().unwrap().to_string();
+    assert_eq!(saved1["device"]["prefs"]["privacy"], true);
+    assert_eq!(saved1["device"]["prefs"]["note"], "keep");
+
+    let (st, _, patched_saved) = call_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/devices/saved/{sid1}"),
+        Some(json!({ "prefs": { "privacy": true, "note": "keep", "scaleMode": "native", "zoom": 1.5 } })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(patched_saved["device"]["prefs"]["scaleMode"], "native");
+
+    // Calling upsert without `prefs` (e.g. from terminal connect) must NOT wipe saved prefs
+    let (st, _, reupserted) = call_json(
+        &app,
+        Method::POST,
+        "/api/devices/saved",
+        Some(json!({
+            "code": 654321,
+            "alias": "",
+            "hostName": "PEER-A",
+            "hostOs": "windows",
+            "hostKey": "aa".repeat(32)
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reupserted["device"]["prefs"]["privacy"], true);
+    assert_eq!(reupserted["device"]["prefs"]["note"], "keep");
+    assert_eq!(reupserted["device"]["prefs"]["scaleMode"], "native");
+
+    // GET /api/devices returns independent prefs per device
+    let (st, _, list) = call_json(
+        &app,
+        Method::GET,
+        "/api/devices",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let owned_list = list["ownedDevices"].as_array().unwrap();
+    let d1 = owned_list.iter().find(|d| d["id"] == id1).unwrap();
+    let d2 = owned_list.iter().find(|d| d["id"] == id2).unwrap();
+    assert_eq!(d1["prefs"]["privacy"], true);
+    assert_eq!(d2["prefs"]["privacy"], false);
+    assert_eq!(d2["prefs"]["swapCtrlCommand"], true);
+    assert_eq!(list["savedDevices"][0]["prefs"]["privacy"], true);
+
+    // Invalid prefs (non-object and >16KB) return 400 invalid_prefs
+    for bad_prefs in [
+        json!(123),
+        json!(["bad"]),
+        json!({ "blob": "x".repeat(17_000) }),
+    ] {
+        let (st, _, err) = call_json(
+            &app,
+            Method::PATCH,
+            &format!("/api/devices/owned/{id1}"),
+            Some(json!({ "prefs": bad_prefs })),
+            &[("authorization", &admin_auth)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(err["error"], "invalid_prefs");
+
+        let (st, _, err) = call_json(
+            &app,
+            Method::PATCH,
+            &format!("/api/devices/saved/{sid1}"),
+            Some(json!({ "prefs": bad_prefs })),
+            &[("authorization", &admin_auth)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(err["error"], "invalid_prefs");
+    }
+}
+
+#[tokio::test]
 async fn admin_rbac_users_settings_secret_masking_and_logs() {
     let (app, _, broker) = setup_router();
     let (admin_tok, _) = setup_admin(&app).await;
