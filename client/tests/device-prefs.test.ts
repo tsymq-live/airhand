@@ -193,3 +193,26 @@ test("localStorage 本地回退存储按控制码完全独立且限制上限为 
   assert.equal(loadLocalDevicePrefs("100000"), null);
   assert.equal(loadLocalDevicePrefs(String(100000 + MAX_LOCAL_DEVICE_PREFS + 4))?.privacy, true);
 });
+
+test("mutedNotices 过滤无效值、保留显式清空并通过时间戳合并及云端 patch 同步", () => {
+  const rawStore = installMockStorage();
+  const clean = sanitizeDevicePrefs({
+    mutedNotices: ["audioFailed", "bogus", "audioFailed", "awdl", 42],
+    updatedAt: 1000,
+  });
+  assert.deepEqual(clean.mutedNotices, ["audioFailed", "awdl"]);
+
+  // 新时间戳显式清空 mutedNotices：必须覆盖旧云端的已忽略列表
+  const cloud = { mutedNotices: ["audioFailed", "windowsToGo"], updatedAt: 2000 };
+  const unmutedLocal = { mutedNotices: [] as ("audioFailed")[], updatedAt: 3000 };
+  const merged = mergeDevicePrefs(unmutedLocal, cloud);
+  assert.deepEqual(merged.mutedNotices, []);
+  assert.equal(merged.updatedAt, 3000);
+
+  const patched = patchCloudPrefs({ note: "keep", mutedNotices: ["audioFailed"] }, unmutedLocal);
+  assert.deepEqual(patched, { note: "keep", mutedNotices: [], updatedAt: 3000 });
+
+  saveLocalDevicePrefs("482913", unmutedLocal);
+  assert.deepEqual(loadLocalDevicePrefs("482913")?.mutedNotices, []);
+  assert.ok(rawStore.get(DEVICE_PREFS_STORAGE_KEY)?.includes("482913"));
+});

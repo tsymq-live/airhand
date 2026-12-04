@@ -43,7 +43,7 @@ import {
   type FileEntry,
   type FileError,
 } from "./api";
-import type { DevicePrefs } from "./device-prefs";
+import { isMutableNoticeKind, type DevicePrefs, type MutableNoticeKind } from "./device-prefs";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
@@ -70,6 +70,13 @@ export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 /** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
 export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+
+export interface ToastNotice {
+  id: number;
+  notice: SessionNotice;
+  action?: "muteAudio";
+  mutable?: MutableNoticeKind;
+}
 
 export interface Stats {
   fps: number;
@@ -113,8 +120,6 @@ const GIVE_UP = new Set<Problem["kind"]>([
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
-/** 只是建议的提示：不盖住别的提示，关掉过就不再提示 */
-type TipKind = "awdl" | "windowsToGo";
 
 let nextId = 1;
 
@@ -150,10 +155,22 @@ export class RemoteSession implements GamepadTarget {
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
   stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
-  /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
-  notice: SessionNotice | null = null;
-  /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
-  private dismissedTips = new Set<TipKind>();
+  /** 第 4 层：仅真正影响看到画面（无显示器 / 采屏失败 / H264 无法解码 / 缺录屏权限）的阻塞提醒 */
+  blockingNotice: SessionNotice | null = null;
+  /** 第 3 层：画面右下角自动消失、带快捷操作的可关闭 Toast */
+  toastNotice: ToastNotice | null = null;
+  /** 工具栏状态提示列表的新增序号（用于提示角标轻闪烁一次） */
+  toolbarNoticeSeq = 0;
+  /** 第 1 层：本机不支持 Opus 解码，归属声音图标黄点 */
+  noOpus = false;
+  private activeToolbarNotices = new Map<string, SessionNotice>();
+  private sessionDismissed = new Set<string>();
+  private mutedNotices = new Set<MutableNoticeKind>();
+  private mutedNoticesTouched = false;
+  private toastSeq = 0;
+  private audioToastShown = false;
+  private noOpusToastShown = false;
+  private sessionToasted = new Set<string>();
   /** 被控端为什么采集不到声音（英文技术信息）；正常、或者没开声音时为 null */
   audioError: string | null = null;
   settings: QualitySettings;
@@ -346,6 +363,12 @@ export class RemoteSession implements GamepadTarget {
     this.allDisplays = p?.allDisplays ?? false;
     this.displayPref = typeof p?.displayName === "string" && p.displayName.trim() ? p.displayName.trim() : null;
     this.wantName = this.displayPref;
+    if (Array.isArray(p?.mutedNotices)) {
+      this.mutedNoticesTouched = true;
+      for (const kind of p.mutedNotices) {
+        if (isMutableNoticeKind(kind)) this.mutedNotices.add(kind);
+      }
+    }
     this.prefsUpdatedAt = typeof p?.updatedAt === "number" && p.updatedAt > 0 ? p.updatedAt : 0;
 
     this.pairing = pairing ?? null;
@@ -363,7 +386,7 @@ export class RemoteSession implements GamepadTarget {
       cursor: (pkt) => this.onCursor(pkt),
       undecodable: (codec) => this.onUndecodable(codec),
       recovered: () => {
-        if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
+        if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
       },
       stats: (decodeMs, sync) => {
         this.decodeMs = decodeMs;
@@ -376,7 +399,11 @@ export class RemoteSession implements GamepadTarget {
     this.input.setMode(p?.mouse ?? saved?.mouse ?? "auto", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
-      this.notice = { kind: "noOpus" };
+      this.noOpus = true;
+      if (!this.noOpusToastShown && !this.mutedNotices.has("noOpus")) {
+        this.noOpusToastShown = true;
+        this.pushToast({ kind: "noOpus" }, { action: "muteAudio", mutable: "noOpus" });
+      }
       this.emit();
     };
     // 本机的麦克风没了（拔掉了）：关掉，再打开时重新找
@@ -402,6 +429,9 @@ export class RemoteSession implements GamepadTarget {
       allDisplays: this.allDisplays,
     };
     if (this.displayPref) out.displayName = this.displayPref;
+    if (this.mutedNotices.size > 0 || this.mutedNoticesTouched) {
+      out.mutedNotices = [...this.mutedNotices];
+    }
     if (this.prefsUpdatedAt > 0) out.updatedAt = this.prefsUpdatedAt;
     return out;
   }
@@ -409,6 +439,106 @@ export class RemoteSession implements GamepadTarget {
   private markPrefsChanged() {
     this.prefsUpdatedAt = Date.now();
     this.onPrefsChange?.(this);
+  }
+
+  get toolbarNotices(): SessionNotice[] {
+    const out: SessionNotice[] = [];
+    for (const n of this.activeToolbarNotices.values()) {
+      if (!this.sessionDismissed.has(n.kind) && !this.isNoticeMuted(n.kind)) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  get mutedNoticeKinds(): MutableNoticeKind[] {
+    return [...this.mutedNotices];
+  }
+
+  isNoticeMuted(kind: string): boolean {
+    return isMutableNoticeKind(kind) && this.mutedNotices.has(kind);
+  }
+
+  private pushToast(notice: SessionNotice, opts?: { action?: "muteAudio"; mutable?: MutableNoticeKind }) {
+    this.toastNotice = {
+      id: ++this.toastSeq,
+      notice,
+      action: opts?.action,
+      mutable: opts?.mutable,
+    };
+  }
+
+  private addToolbarNotice(notice: SessionNotice, toastOnce = false) {
+    const hidden = this.sessionDismissed.has(notice.kind) || this.isNoticeMuted(notice.kind);
+    const wasVisible = !hidden && this.activeToolbarNotices.has(notice.kind);
+    this.activeToolbarNotices.set(notice.kind, notice);
+    if (!hidden && !wasVisible) this.toolbarNoticeSeq++;
+    if (toastOnce && !hidden && !this.sessionToasted.has(notice.kind)) {
+      this.sessionToasted.add(notice.kind);
+      this.pushToast(notice, {
+        mutable: isMutableNoticeKind(notice.kind) ? notice.kind : undefined,
+      });
+    }
+  }
+
+  private removeToolbarNotice(kind: string) {
+    this.activeToolbarNotices.delete(kind);
+    if (this.toastNotice?.notice.kind === kind) this.toastNotice = null;
+  }
+
+  dismissBlockingNotice() {
+    if (!this.blockingNotice) return;
+    this.blockingNotice = null;
+    this.emit();
+  }
+
+  dismissToast(id?: number) {
+    if (!this.toastNotice) return;
+    if (id !== undefined && this.toastNotice.id !== id) return;
+    this.toastNotice = null;
+    this.emit();
+  }
+
+  dismissToolbarNotice(kind: string) {
+    this.sessionDismissed.add(kind);
+    if (this.toastNotice?.notice.kind === kind) this.toastNotice = null;
+    this.emit();
+  }
+
+  muteNotice(kind: MutableNoticeKind) {
+    this.mutedNotices.add(kind);
+    this.mutedNoticesTouched = true;
+    if (this.toastNotice?.notice.kind === kind || this.toastNotice?.mutable === kind) {
+      this.toastNotice = null;
+    }
+    this.markPrefsChanged();
+    this.emit();
+  }
+
+  unmuteNotice(kind: MutableNoticeKind) {
+    const changed = this.mutedNotices.delete(kind);
+    this.sessionDismissed.delete(kind);
+    if (kind === "audioFailed") this.audioToastShown = false;
+    if (kind === "noOpus") this.noOpusToastShown = false;
+    if (changed) {
+      this.mutedNoticesTouched = true;
+      this.markPrefsChanged();
+    }
+    this.emit();
+  }
+
+  clearMutedNotices() {
+    if (this.mutedNotices.size === 0 && this.sessionDismissed.size === 0) return;
+    const hadMuted = this.mutedNotices.size > 0;
+    this.mutedNotices.clear();
+    this.sessionDismissed.clear();
+    this.audioToastShown = false;
+    this.noOpusToastShown = false;
+    if (hadMuted) {
+      this.mutedNoticesTouched = true;
+      this.markPrefsChanged();
+    }
+    this.emit();
   }
 
   /**
@@ -485,8 +615,10 @@ export class RemoteSession implements GamepadTarget {
     this.hostPlatform = null;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
-    // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
-    this.notice = null;
+    // 在连接之前清掉本次连接的提示：但保留 mutedNotices / sessionDismissed / *ToastShown，重连不反复弹
+    this.blockingNotice = null;
+    this.activeToolbarNotices.clear();
+    this.toastNotice = null;
     this.audioError = null;
     // 新的会话：对方在 hello 之后重新说它能不能接麦克风，打开了的话那时再告诉它
     this.micState = null;
@@ -719,8 +851,8 @@ export class RemoteSession implements GamepadTarget {
           this.pushSettings();
         }
         this.hostActions = ev.actions;
-        // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
-        if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
+        // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：工具栏提示 + 首次轻量提醒一次
+        if (ev.platform === "ios") this.addToolbarNotice({ kind: "iosViewOnly" }, true);
         this.hostVersion = ev.version;
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         this.setShown(ev.displays, ev.current, ev.shown);
@@ -731,7 +863,7 @@ export class RemoteSession implements GamepadTarget {
         break;
       case "displays":
         // 对方补上了显示器（虚拟显示器）、插回了显示器：撤下"没有显示器"
-        if (ev.displays.length > 0 && this.notice?.kind === "noDisplays") this.notice = null;
+        if (ev.displays.length > 0 && this.blockingNotice?.kind === "noDisplays") this.blockingNotice = null;
         this.setShown(ev.displays, ev.current, ev.shown);
         this.layout();
         // 同时看所有显示器时：对方插上了新的显示器也要看
@@ -771,7 +903,7 @@ export class RemoteSession implements GamepadTarget {
         this.gamepadDetail = ev.detail;
         // 刚能接（例如对方刚装好驱动）：把手柄现在的样子完整地发一遍，之前没发出去的也在里面
         if (!could && this.gamepadSendable) {
-          if (this.notice?.kind === "gamepadUnavailable") this.notice = null;
+          if (this.toastNotice?.notice.kind === "gamepadUnavailable") this.toastNotice = null;
           if (this.gamepadClaimed) gamepads.resync(this);
         }
         this.syncGamepads();
@@ -784,36 +916,49 @@ export class RemoteSession implements GamepadTarget {
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
       case "fileError":
-        this.notice = { kind: "fileError", name: ev.name, error: ev.error };
+        this.pushToast({ kind: "fileError", name: ev.name, error: ev.error });
         break;
       case "notice": {
         const n = ev.notice;
         if (n.kind === "captureRecovered" || n.kind === "audioRecovered") {
-          // 对方的问题自己恢复了：撤下对应的提示（别的提示不动）
-          if (n.kind === "audioRecovered") this.audioError = null;
-          if (this.notice?.kind === RECOVERS[n.kind]) this.notice = null;
-        } else if (n.kind === "missingPermissions" && !n.screen && !n.input) {
-          // 对方把权限都打开了：撤下之前的权限提示
-          if (this.notice?.kind === "missingPermissions" || this.notice?.kind === "androidNoInput") this.notice = null;
-        } else if (n.kind === "missingPermissions" && this.hostPlatform === "android") {
-          // 对方是手机：缺的是 Airhand 的"远程操作"（无障碍服务），不是 Mac 的系统权限
-          this.notice = { kind: "androidNoInput" };
-        } else if (n.kind === "awdl") {
-          // 只是建议：不盖住正在显示的其它提示，关掉过就不再提示；对方插上网线、暂停了 AWDL 时撤下
-          if (!n.active) {
-            if (this.notice?.kind === "awdl") this.notice = null;
-          } else if (!this.notice && !this.dismissedTips.has(n.kind)) {
-            this.notice = n;
+          // 对方的问题自己恢复了：撤下对应的提示
+          if (n.kind === "audioRecovered") {
+            this.audioError = null;
+            this.audioToastShown = false;
+            if (this.toastNotice?.notice.kind === "audioFailed") this.toastNotice = null;
+          } else if (this.blockingNotice?.kind === RECOVERS[n.kind]) {
+            this.blockingNotice = null;
           }
-        } else if (n.kind === "windowsToGo") {
-          // 同上：只是建议（改对方的注册表、重启），不盖住别的提示，关掉过就不再提示
-          if (!this.notice && !this.dismissedTips.has(n.kind)) this.notice = n;
+        } else if (n.kind === "missingPermissions" && !n.screen && !n.input) {
+          // 对方把权限都打开了：撤下阻塞与工具栏权限提示
+          if (this.blockingNotice?.kind === "missingPermissions") this.blockingNotice = null;
+          this.removeToolbarNotice("missingPermissions");
+          this.removeToolbarNotice("androidNoInput");
+        } else if (n.kind === "missingPermissions" && this.hostPlatform === "android") {
+          // 对方是手机：缺的是 Airhand 的"远程操作"（无障碍服务），收进工具栏提示中心并首次轻提示一次
+          this.addToolbarNotice({ kind: "androidNoInput" }, true);
+        } else if (n.kind === "missingPermissions") {
+          if (n.screen) {
+            this.removeToolbarNotice("missingPermissions");
+            this.blockingNotice = n;
+          } else {
+            if (this.blockingNotice?.kind === "missingPermissions") this.blockingNotice = null;
+            this.addToolbarNotice(n, true);
+          }
+        } else if (n.kind === "awdl") {
+          if (!n.active) this.removeToolbarNotice("awdl");
+          else this.addToolbarNotice(n, false);
+        } else if (n.kind === "windowsToGo" || n.kind === "wayland") {
+          this.addToolbarNotice(n, false);
         } else if (n.kind === "audioFailed") {
           this.audioError = n.detail;
-          // 声音的问题不盖住正在显示的其它提示（例如缺少权限、Wayland），原因在声音菜单里一直能看到
-          if (!this.notice || this.notice.kind === "audioFailed") this.notice = n;
+          // 第 1 层：声音图标与菜单常驻展示原因；首次触发在右下角轻提示（带静音与不再提示）
+          if (!this.audioToastShown && !this.mutedNotices.has("audioFailed")) {
+            this.audioToastShown = true;
+            this.pushToast(n, { action: "muteAudio", mutable: "audioFailed" });
+          }
         } else {
-          this.notice = n;
+          this.blockingNotice = n;
         }
         break;
       }
@@ -861,7 +1006,7 @@ export class RemoteSession implements GamepadTarget {
    */
   private onUndecodable(codec: Codec) {
     if (codec === "h264") {
-      this.notice = { kind: "h264Undecodable" };
+      this.blockingNotice = { kind: "h264Undecodable" };
       this.emit();
       return;
     }
@@ -870,7 +1015,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.settings.codec === codec) {
       const to = bestCodec(decoders, this.hostCodecs);
       console.warn(`can't decode ${codec} here, switching to ${to}`);
-      this.notice = { kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] };
+      this.pushToast({ kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] });
       this.updateSettings({ ...this.settings, codec: to }, false);
     } else {
       console.warn(`can't decode ${codec} here`);
@@ -1378,12 +1523,15 @@ export class RemoteSession implements GamepadTarget {
       this.enqueue(events, urgent);
       return;
     }
-    // 对方接不了：第一次按下按钮时说一声为什么（不盖住别的提示）
+    // 对方接不了：第一次按下按钮时说一声为什么（未对此设备静音时右下角轻提示）
     const pressed = events.some((e) => e.type === "gamepad" && (e.buttons ?? 0) !== 0);
     if (pressed && this.gamepadEnabled && this.gamepadState !== null && !this.gamepadTold) {
       this.gamepadTold = true;
-      if (!this.notice) {
-        this.notice = { kind: "gamepadUnavailable", state: this.gamepadState, platform: this.hostPlatform, detail: this.gamepadDetail };
+      if (!this.mutedNotices.has("gamepadUnavailable")) {
+        this.pushToast(
+          { kind: "gamepadUnavailable", state: this.gamepadState, platform: this.hostPlatform, detail: this.gamepadDetail },
+          { mutable: "gamepadUnavailable" },
+        );
         this.emit();
       }
     }
@@ -1457,6 +1605,12 @@ export class RemoteSession implements GamepadTarget {
   setAudioEnabled(v: boolean) {
     if (this.audioEnabled === v) return;
     this.audioEnabled = v;
+    if (v) {
+      this.audioToastShown = false;
+      this.noOpusToastShown = false;
+    } else if (this.toastNotice?.notice.kind === "audioFailed" || this.toastNotice?.notice.kind === "noOpus") {
+      this.toastNotice = null;
+    }
     this.syncAudio();
     this.markPrefsChanged();
     this.emit();
@@ -1491,10 +1645,10 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private clearAudioError() {
-    const shown = this.notice?.kind === "audioFailed";
+    const shown = this.toastNotice?.notice.kind === "audioFailed";
     if (this.audioError === null && !shown) return;
     this.audioError = null;
-    if (shown) this.notice = null;
+    if (shown) this.toastNotice = null;
     this.emit();
   }
 
@@ -1707,7 +1861,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid === null || !this.clipboardSync) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
-      this.notice = { kind: "filesUnsupported" };
+      this.pushToast({ kind: "filesUnsupported" });
       console.warn("can't offer the files", e);
       this.emit();
     });
@@ -1735,7 +1889,7 @@ export class RemoteSession implements GamepadTarget {
     } catch (e) {
       const error = typeof e === "string" ? (e as FileError) : "io";
       const name = offer.items.length === 1 ? offer.items[0].path[0] : `${offer.items.length}`;
-      this.notice = { kind: "fileError", name, error };
+      this.pushToast({ kind: "fileError", name, error });
     } finally {
       this.download = null;
       this.emit();
@@ -1745,12 +1899,6 @@ export class RemoteSession implements GamepadTarget {
   /** 不要对方复制的文件了（关掉下载的提示） */
   dismissRemoteFiles() {
     this.remoteFiles = null;
-    this.emit();
-  }
-
-  dismissNotice() {
-    if (this.notice?.kind === "awdl" || this.notice?.kind === "windowsToGo") this.dismissedTips.add(this.notice.kind);
-    this.notice = null;
     this.emit();
   }
 
