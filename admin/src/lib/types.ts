@@ -164,6 +164,7 @@ export interface ActiveSessionSnapshot {
   durationSecs: number;
   relayBytes: number;
   fileBytes: number;
+  currentBps: number;
 }
 
 export interface BandwidthPoint {
@@ -184,6 +185,8 @@ export interface MaskedSettings {
   fileLimitBytes: number | null;
   guestFileLimitBytes: number | null;
   publicApiUrl: string | null;
+  auditLogRetentionDays: number;
+  connectionLogRetentionDays: number;
   oauthGoogle: MaskedOAuthProviderConfig;
   oauthGithub: MaskedOAuthProviderConfig;
   oauthWechat: MaskedOAuthProviderConfig;
@@ -201,6 +204,8 @@ export interface SettingsUpdate {
   fileLimitBytes?: number | null;
   guestFileLimitBytes?: number | null;
   publicApiUrl?: string | null;
+  auditLogRetentionDays?: number;
+  connectionLogRetentionDays?: number;
   oauthGoogle?: OAuthProviderUpdate;
   oauthGithub?: OAuthProviderUpdate;
   oauthWechat?: OAuthProviderUpdate;
@@ -255,4 +260,89 @@ export interface ConnectionLogEntry {
   relayBytes: number;
   fileBytes: number;
   endReason: string | null;
+}
+
+export type OwnedDeviceRecord = Omit<AdminBoundDeviceView, "online" | "activeSessions">;
+
+export type BatchUsersAction = "disable" | "enable" | "revoke_sessions";
+
+export interface BatchUsersResult {
+  affected: number;
+  skipped: number;
+}
+
+export interface AdminUserDetail {
+  user: AdminUserView;
+  boundDevices: AdminBoundDeviceView[];
+  sessions: UserSessionView[];
+  oauthIdentities: OAuthIdentityView[];
+  recentConnections: ConnectionLogEntry[];
+  recentAudits: AuditLogEntry[];
+}
+
+export interface AdminHostDetail {
+  onlineHost: OnlineHostSnapshot | null;
+  boundDevice: OwnedDeviceRecord | null;
+  activeSessions: ActiveSessionSnapshot[];
+  recentConnections: ConnectionLogEntry[];
+}
+
+export interface PurgeLogsResult {
+  deletedAudit: number;
+  deletedConnections: number;
+}
+
+export interface StorageStats {
+  dbBytes: number;
+  walBytes: number;
+  auditLogCount: number;
+  connectionLogCount: number;
+}
+
+export interface AdminUsersQuery {
+  q?: string;
+  role?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminDevicesQuery {
+  tab?: "bound" | "online";
+  q?: string;
+  status?: string;
+  os?: string;
+  ownerType?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminSessionsQuery {
+  q?: string;
+  pathMode?: string;
+  throttled?: string;
+  sort?: string;
+}
+
+export interface AdminAuditLogsQuery {
+  q?: string;
+  actor?: string;
+  action?: string;
+  ip?: string;
+  fromTs?: number;
+  toTs?: number;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminConnectionLogsQuery {
+  q?: string;
+  user?: string;
+  hostCode?: string | number;
+  ip?: string;
+  endReason?: string;
+  fromTs?: number;
+  toTs?: number;
+  limit?: number;
+  offset?: number;
 }

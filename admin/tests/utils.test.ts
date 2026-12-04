@@ -152,3 +152,27 @@ test("api client helpers map errors, OAuth URLs, and CSRF headers", () => {
     "/api/auth/oauth/wechat/start?mode=link&ticketId=t1&inviteCode=inv&redirect=%2Faccount%2Fsecurity"
   );
 });
+
+test("buildQueryString and adminExportLogsUrl omit blank params and target export routes", async () => {
+  const { buildQueryString, adminExportLogsUrl } = await import("../src/lib/api.ts");
+
+  assert.equal(buildQueryString({ a: "  ", b: undefined, c: null, d: "alice", limit: 25 }), "?d=alice&limit=25");
+  assert.equal(buildQueryString({ empty: "" }), "");
+
+  assert.equal(
+    adminExportLogsUrl(
+      "audit",
+      { q: "login", actor: "admin", limit: 50, offset: 100 },
+      "csv"
+    ),
+    "/api/admin/logs/audit/export?q=login&actor=admin&format=csv"
+  );
+  assert.equal(
+    adminExportLogsUrl(
+      "connections",
+      { hostCode: 123456, endReason: "admin_kick", limit: 50, offset: 0 },
+      "json"
+    ),
+    "/api/admin/logs/connections/export?hostCode=123456&endReason=admin_kick&format=json"
+  );
+});

@@ -509,9 +509,19 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/admin/users",
             get(admin::list_users).post(admin::create_user),
         )
+        .route("/api/admin/users/batch", post(admin::batch_users))
         .route(
             "/api/admin/users/{id}",
             patch(admin::update_user).delete(admin::delete_user),
+        )
+        .route("/api/admin/users/{id}/detail", get(admin::user_detail))
+        .route(
+            "/api/admin/users/{id}/revoke-sessions",
+            post(admin::revoke_user_sessions),
+        )
+        .route(
+            "/api/admin/users/{id}/sessions/{session_id}",
+            delete(admin::revoke_single_user_session),
         )
         .route(
             "/api/admin/invites",
@@ -519,18 +529,50 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         )
         .route("/api/admin/invites/{code}", delete(admin::delete_invite))
         .route("/api/admin/devices", get(admin::list_devices))
+        .route(
+            "/api/admin/devices/batch-unbind",
+            post(admin::batch_unbind_devices),
+        )
         .route("/api/admin/devices/{id}", delete(admin::unbind_device))
+        .route("/api/admin/hosts/{code}/detail", get(admin::host_detail))
+        .route(
+            "/api/admin/hosts/{code}/kick-sessions",
+            post(admin::kick_host_sessions),
+        )
+        .route(
+            "/api/admin/hosts/{code}/disconnect",
+            post(admin::disconnect_host),
+        )
         .route("/api/admin/sessions", get(admin::list_sessions))
+        .route(
+            "/api/admin/sessions/batch-kick",
+            post(admin::batch_kick_sessions),
+        )
         .route("/api/admin/sessions/{id}", delete(admin::kick_session))
         .route(
             "/api/admin/settings",
             get(admin::get_settings).put(admin::update_settings),
         )
         .route("/api/admin/audit-logs", get(admin::list_audit_logs))
+        .route("/api/admin/logs/audit", get(admin::list_audit_logs))
+        .route(
+            "/api/admin/logs/audit/export",
+            get(admin::export_audit_logs),
+        )
         .route(
             "/api/admin/connection-logs",
             get(admin::list_connection_logs),
         )
+        .route(
+            "/api/admin/logs/connections",
+            get(admin::list_connection_logs),
+        )
+        .route(
+            "/api/admin/logs/connections/export",
+            get(admin::export_connection_logs),
+        )
+        .route("/api/admin/logs/purge", post(admin::purge_logs))
+        .route("/api/admin/storage-stats", get(admin::storage_stats))
         .route("/api/{*rest}", any(api_not_found));
 
     let routed = match static_root.filter(|dir| dir.join("index.html").is_file()) {

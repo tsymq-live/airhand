@@ -1,10 +1,19 @@
 import type {
   ActiveSessionSnapshot,
+  AdminAuditLogsQuery,
   AdminBoundDeviceView,
+  AdminConnectionLogsQuery,
+  AdminDevicesQuery,
+  AdminHostDetail,
   AdminOverview,
+  AdminSessionsQuery,
+  AdminUserDetail,
+  AdminUsersQuery,
   AdminUserView,
   AuditLogEntry,
   AuthSessionResponse,
+  BatchUsersAction,
+  BatchUsersResult,
   ConnectionLogEntry,
   DeviceGroupRecord,
   DevicesResponse,
@@ -15,8 +24,10 @@ import type {
   OAuthProviderName,
   OnlineHostSnapshot,
   OwnedDeviceView,
+  PurgeLogsResult,
   SavedDeviceRecord,
   SettingsUpdate,
+  StorageStats,
   UserRecord,
   UserSessionView,
 } from "./types.ts";
@@ -50,6 +61,76 @@ export function buildRequestHeaders(
     headers["X-Requested-With"] = "AirhandAdmin";
   }
   return headers;
+}
+
+export function buildQueryString(
+  params: Record<string, string | number | undefined | null>,
+): string {
+  const qs = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (!trimmed) continue;
+      qs.set(key, trimmed);
+    } else if (Number.isFinite(val)) {
+      qs.set(key, String(val));
+    }
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : "";
+}
+
+export function adminExportLogsUrl(
+  kind: "audit" | "connections",
+  params: AdminAuditLogsQuery | AdminConnectionLogsQuery,
+  format: "csv" | "json",
+): string {
+  const base = kind === "audit" ? "/api/admin/logs/audit/export" : "/api/admin/logs/connections/export";
+  const qs = buildQueryString({
+    ...(params as Record<string, string | number | undefined | null>),
+    limit: undefined,
+    offset: undefined,
+    format,
+  });
+  return `${base}${qs}`;
+}
+
+export async function downloadFile(url: string, fallbackFilename: string): Promise<void> {
+  const resp = await fetch(url, { credentials: "same-origin" });
+  if (!resp.ok) {
+    const text = await resp.text();
+    let obj: { error?: unknown; message?: unknown } = {};
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") {
+          obj = parsed as { error?: unknown; message?: unknown };
+        }
+      } catch {
+        // ignore JSON parse failure
+      }
+    }
+    const code = typeof obj.error === "string" ? obj.error : `http_${resp.status}`;
+    const message =
+      typeof obj.message === "string" ? obj.message : resp.statusText || "Request failed";
+    throw new ApiRequestError(resp.status, code, message);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("content-disposition") || "";
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const href = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } finally {
+    URL.revokeObjectURL(href);
+  }
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -184,11 +265,13 @@ export const api = {
 
   // Admin Console
   adminOverview: () => request<AdminOverview>("GET", "/api/admin/overview"),
-  adminListUsers: (q?: string) =>
-    request<{ users: AdminUserView[] }>(
+  adminListUsers: (params?: string | AdminUsersQuery) => {
+    const query: AdminUsersQuery = typeof params === "string" ? { q: params } : (params ?? {});
+    return request<{ users: AdminUserView[]; total: number }>(
       "GET",
-      `/api/admin/users${q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`,
-    ),
+      `/api/admin/users${buildQueryString(query as Record<string, string | number | undefined | null>)}`,
+    );
+  },
   adminCreateUser: (data: {
     username: string;
     password: string;
@@ -211,36 +294,88 @@ export const api = {
       "DELETE",
       `/api/admin/users/${encodeURIComponent(id)}`,
     ),
+  adminUserDetail: (id: string) =>
+    request<AdminUserDetail>("GET", `/api/admin/users/${encodeURIComponent(id)}/detail`),
+  adminRevokeUserSessions: (id: string) =>
+    request<{ ok: boolean; revoked: number; kickedActive: number }>(
+      "POST",
+      `/api/admin/users/${encodeURIComponent(id)}/revoke-sessions`,
+      {},
+    ),
+  adminRevokeSingleUserSession: (userId: string, sessionId: string) =>
+    request<{ ok: boolean }>(
+      "DELETE",
+      `/api/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+  adminBatchUsers: (ids: string[], action: BatchUsersAction) =>
+    request<BatchUsersResult>("POST", "/api/admin/users/batch", { ids, action }),
   adminListInvites: () => request<{ invites: InviteCodeView[] }>("GET", "/api/admin/invites"),
   adminCreateInvite: (data: { maxUses?: number; expiresInSecs?: number; note?: string }) =>
     request<{ invite: InviteCodeView }>("POST", "/api/admin/invites", data),
   adminDeleteInvite: (code: string) =>
     request<{ ok: boolean }>("DELETE", `/api/admin/invites/${encodeURIComponent(code)}`),
-  adminListDevices: () =>
-    request<{ boundDevices: AdminBoundDeviceView[]; onlineHosts: OnlineHostSnapshot[] }>(
+  adminListDevices: (params?: AdminDevicesQuery) =>
+    request<{
+      boundDevices: AdminBoundDeviceView[];
+      boundTotal: number;
+      onlineHosts: OnlineHostSnapshot[];
+      onlineTotal: number;
+    }>(
       "GET",
-      "/api/admin/devices",
+      `/api/admin/devices${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
     ),
   adminUnbindDevice: (id: string) =>
     request<{ ok: boolean; ownerUserId: string; code: number }>(
       "DELETE",
       `/api/admin/devices/${encodeURIComponent(id)}`,
     ),
-  adminListSessions: () =>
-    request<{ sessions: ActiveSessionSnapshot[] }>("GET", "/api/admin/sessions"),
+  adminBatchUnbindDevices: (ids: string[]) =>
+    request<{ ok: boolean; unbound: number; skipped: number }>(
+      "POST",
+      "/api/admin/devices/batch-unbind",
+      { ids },
+    ),
+  adminHostDetail: (code: number | string) =>
+    request<AdminHostDetail>("GET", `/api/admin/hosts/${encodeURIComponent(String(code))}/detail`),
+  adminKickHostSessions: (code: number | string) =>
+    request<{ ok: boolean; kicked: number }>(
+      "POST",
+      `/api/admin/hosts/${encodeURIComponent(String(code))}/kick-sessions`,
+      {},
+    ),
+  adminDisconnectHost: (code: number | string) =>
+    request<{ ok: boolean }>(
+      "POST",
+      `/api/admin/hosts/${encodeURIComponent(String(code))}/disconnect`,
+      {},
+    ),
+  adminListSessions: (params?: AdminSessionsQuery) =>
+    request<{ sessions: ActiveSessionSnapshot[] }>(
+      "GET",
+      `/api/admin/sessions${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
+    ),
   adminKickSession: (sessionId: string) =>
     request<{ ok: boolean }>("DELETE", `/api/admin/sessions/${encodeURIComponent(sessionId)}`),
+  adminBatchKickSessions: (sessionIds: string[]) =>
+    request<{ ok: boolean; kicked: number; skipped: number }>(
+      "POST",
+      "/api/admin/sessions/batch-kick",
+      { sessionIds },
+    ),
   adminGetSettings: () => request<{ settings: MaskedSettings }>("GET", "/api/admin/settings"),
   adminUpdateSettings: (upd: SettingsUpdate) =>
     request<{ settings: MaskedSettings }>("PUT", "/api/admin/settings", upd),
-  adminAuditLogs: (limit = 50, offset = 0) =>
-    request<{ logs: AuditLogEntry[] }>(
+  adminAuditLogs: (params?: AdminAuditLogsQuery) =>
+    request<{ logs: AuditLogEntry[]; total: number }>(
       "GET",
-      `/api/admin/audit-logs?limit=${limit}&offset=${offset}`,
+      `/api/admin/logs/audit${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
     ),
-  adminConnectionLogs: (limit = 50, offset = 0) =>
-    request<{ logs: ConnectionLogEntry[] }>(
+  adminConnectionLogs: (params?: AdminConnectionLogsQuery) =>
+    request<{ logs: ConnectionLogEntry[]; total: number }>(
       "GET",
-      `/api/admin/connection-logs?limit=${limit}&offset=${offset}`,
+      `/api/admin/logs/connections${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
     ),
+  adminPurgeLogs: (data: { target: "audit" | "connections" | "all"; olderThanDays?: number }) =>
+    request<PurgeLogsResult>("POST", "/api/admin/logs/purge", data),
+  adminStorageStats: () => request<StorageStats>("GET", "/api/admin/storage-stats"),
 };

@@ -13,6 +13,9 @@ pub const DEFAULT_GUEST_RELAY_KBPS: u64 = 1000;
 pub const DEFAULT_FILE_LIMIT: u64 = 50 << 20;
 pub const DEFAULT_GUEST_FILE_LIMIT: u64 = 10 << 20;
 pub const UNLIMITED_FILE_LIMIT: u64 = u64::MAX;
+pub const DEFAULT_AUDIT_LOG_RETENTION_DAYS: u64 = 90;
+pub const DEFAULT_CONNECTION_LOG_RETENTION_DAYS: u64 = 90;
+pub const MAX_LOG_RETENTION_DAYS: u64 = 3650;
 
 pub const KEY_REGISTRATION_MODE: &str = "registration_mode";
 pub const KEY_GUEST_RELAY_KBPS: &str = "guest_relay_kbps";
@@ -22,6 +25,8 @@ pub const KEY_PUBLIC_API_URL: &str = "public_api_url";
 pub const KEY_OAUTH_GOOGLE: &str = "oauth_google";
 pub const KEY_OAUTH_GITHUB: &str = "oauth_github";
 pub const KEY_OAUTH_WECHAT: &str = "oauth_wechat";
+pub const KEY_AUDIT_LOG_RETENTION_DAYS: &str = "audit_log_retention_days";
+pub const KEY_CONNECTION_LOG_RETENTION_DAYS: &str = "connection_log_retention_days";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +121,8 @@ pub struct SettingsDefaults {
     pub file_limit_bytes: Option<u64>,
     pub guest_file_limit_bytes: Option<u64>,
     pub public_api_url: Option<String>,
+    pub audit_log_retention_days: u64,
+    pub connection_log_retention_days: u64,
 }
 
 impl Default for SettingsDefaults {
@@ -126,6 +133,8 @@ impl Default for SettingsDefaults {
             file_limit_bytes: Some(DEFAULT_FILE_LIMIT),
             guest_file_limit_bytes: Some(DEFAULT_GUEST_FILE_LIMIT),
             public_api_url: None,
+            audit_log_retention_days: DEFAULT_AUDIT_LOG_RETENTION_DAYS,
+            connection_log_retention_days: DEFAULT_CONNECTION_LOG_RETENTION_DAYS,
         }
     }
 }
@@ -141,6 +150,8 @@ pub struct Settings {
     pub oauth_google: OAuthProviderConfig,
     pub oauth_github: OAuthProviderConfig,
     pub oauth_wechat: OAuthProviderConfig,
+    pub audit_log_retention_days: u64,
+    pub connection_log_retention_days: u64,
 }
 
 impl Settings {
@@ -154,6 +165,10 @@ impl Settings {
             oauth_google: OAuthProviderConfig::default(),
             oauth_github: OAuthProviderConfig::default(),
             oauth_wechat: OAuthProviderConfig::default(),
+            audit_log_retention_days: d.audit_log_retention_days.min(MAX_LOG_RETENTION_DAYS),
+            connection_log_retention_days: d
+                .connection_log_retention_days
+                .min(MAX_LOG_RETENTION_DAYS),
         }
     }
 
@@ -195,6 +210,16 @@ impl Settings {
         {
             self.oauth_wechat = cfg;
         }
+        if let Some(v) = rows.get(KEY_AUDIT_LOG_RETENTION_DAYS)
+            && let Ok(n) = v.trim().parse::<u64>()
+        {
+            self.audit_log_retention_days = n.min(MAX_LOG_RETENTION_DAYS);
+        }
+        if let Some(v) = rows.get(KEY_CONNECTION_LOG_RETENTION_DAYS)
+            && let Ok(n) = v.trim().parse::<u64>()
+        {
+            self.connection_log_retention_days = n.min(MAX_LOG_RETENTION_DAYS);
+        }
     }
 
     pub fn to_db_pairs(&self) -> anyhow::Result<Vec<(&'static str, String)>> {
@@ -219,6 +244,14 @@ impl Settings {
             (KEY_OAUTH_GOOGLE, serde_json::to_string(&self.oauth_google)?),
             (KEY_OAUTH_GITHUB, serde_json::to_string(&self.oauth_github)?),
             (KEY_OAUTH_WECHAT, serde_json::to_string(&self.oauth_wechat)?),
+            (
+                KEY_AUDIT_LOG_RETENTION_DAYS,
+                self.audit_log_retention_days.to_string(),
+            ),
+            (
+                KEY_CONNECTION_LOG_RETENTION_DAYS,
+                self.connection_log_retention_days.to_string(),
+            ),
         ])
     }
 
@@ -232,6 +265,8 @@ impl Settings {
             oauth_google: self.oauth_google.masked(),
             oauth_github: self.oauth_github.masked(),
             oauth_wechat: self.oauth_wechat.masked(),
+            audit_log_retention_days: self.audit_log_retention_days,
+            connection_log_retention_days: self.connection_log_retention_days,
         }
     }
 
@@ -261,6 +296,18 @@ impl Settings {
         }
         if let Some(w) = upd.oauth_wechat {
             self.oauth_wechat = merge_oauth(&self.oauth_wechat, w)?;
+        }
+        if let Some(days) = upd.audit_log_retention_days {
+            if days > MAX_LOG_RETENTION_DAYS {
+                return Err("auditLogRetentionDays must be between 0 and 3650");
+            }
+            self.audit_log_retention_days = days;
+        }
+        if let Some(days) = upd.connection_log_retention_days {
+            if days > MAX_LOG_RETENTION_DAYS {
+                return Err("connectionLogRetentionDays must be between 0 and 3650");
+            }
+            self.connection_log_retention_days = days;
         }
         Ok(())
     }
@@ -312,6 +359,8 @@ pub struct MaskedSettings {
     pub oauth_google: MaskedOAuthProviderConfig,
     pub oauth_github: MaskedOAuthProviderConfig,
     pub oauth_wechat: MaskedOAuthProviderConfig,
+    pub audit_log_retention_days: u64,
+    pub connection_log_retention_days: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -329,6 +378,8 @@ pub struct SettingsUpdate {
     pub oauth_google: Option<OAuthProviderUpdate>,
     pub oauth_github: Option<OAuthProviderUpdate>,
     pub oauth_wechat: Option<OAuthProviderUpdate>,
+    pub audit_log_retention_days: Option<u64>,
+    pub connection_log_retention_days: Option<u64>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -392,6 +443,14 @@ impl RuntimeSettings {
 
     pub fn public_api_url(&self) -> Option<String> {
         self.inner.read().unwrap().public_api_url.clone()
+    }
+
+    pub fn audit_log_retention_days(&self) -> u64 {
+        self.inner.read().unwrap().audit_log_retention_days
+    }
+
+    pub fn connection_log_retention_days(&self) -> u64 {
+        self.inner.read().unwrap().connection_log_retention_days
     }
 
     pub fn guest_relay_kbps(&self) -> u64 {

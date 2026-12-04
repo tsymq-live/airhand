@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { IconCopy, IconRefresh } from "../../components/Icons";
+import { IconCopy, IconDatabase, IconRefresh, IconTrash } from "../../components/Icons";
+import { ConfirmModal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
 import {
   buildOAuthCallbackUrl,
   bytesToMiBString,
+  formatBytes,
   parseMiBInput,
 } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
@@ -14,6 +16,7 @@ import type {
   OAuthProviderName,
   OAuthProviderUpdate,
   RegistrationMode,
+  StorageStats,
 } from "../../lib/types";
 
 type LimitMode = "unlimited" | "disabled" | "custom";
@@ -45,6 +48,14 @@ function limitModeFromBytes(bytes: number | null): {
   if (bytes === null) return { mode: "unlimited", customMiB: "100" };
   if (bytes === 0) return { mode: "disabled", customMiB: "0" };
   return { mode: "custom", customMiB: bytesToMiBString(bytes) };
+}
+
+function parseRetentionDays(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 3650) return null;
+  return n;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -93,6 +104,16 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
   const [guestLimitMode, setGuestLimitMode] = useState<LimitMode>("custom");
   const [guestCustomMiB, setGuestCustomMiB] = useState("50");
 
+  const [auditRetentionDays, setAuditRetentionDays] = useState("90");
+  const [connectionRetentionDays, setConnectionRetentionDays] = useState("90");
+
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [purgeTarget, setPurgeTarget] = useState<"all" | "audit" | "connections">("all");
+  const [purgeDays, setPurgeDays] = useState("");
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+
   const [google, setGoogle] = useState<OAuthFormState>(() =>
     toOAuthForm({
       enabled: false,
@@ -131,9 +152,24 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
     setGuestLimitMode(guest.mode);
     setGuestCustomMiB(guest.customMiB);
 
+    setAuditRetentionDays(String(s.auditLogRetentionDays ?? 90));
+    setConnectionRetentionDays(String(s.connectionLogRetentionDays ?? 90));
+
     setGoogle(toOAuthForm(s.oauthGoogle));
     setGithub(toOAuthForm(s.oauthGithub));
     setWechat(toOAuthForm(s.oauthWechat));
+  }, []);
+
+  const loadStorageStats = useCallback(async () => {
+    setStorageLoading(true);
+    try {
+      const stats = await api.adminStorageStats();
+      setStorageStats(stats);
+    } catch {
+      // non-fatal; storage card displays placeholders
+    } finally {
+      setStorageLoading(false);
+    }
   }, []);
 
   const load = useCallback(async () => {
@@ -142,12 +178,13 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
       const res = await api.adminGetSettings();
       applySettings(res.settings);
       setError(null);
+      void loadStorageStats();
     } catch (err) {
       setError(apiErrorMessage(err, t));
     } finally {
       setLoading(false);
     }
-  }, [applySettings, t]);
+  }, [applySettings, loadStorageStats, t]);
 
   useEffect(() => {
     void load();
@@ -203,6 +240,13 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
       return;
     }
 
+    const parsedAuditDays = parseRetentionDays(auditRetentionDays);
+    const parsedConnDays = parseRetentionDays(connectionRetentionDays);
+    if (parsedAuditDays === null || parsedConnDays === null) {
+      setError(t.settings.invalidRetention);
+      return;
+    }
+
     setSaving(true);
     try {
       const res = await api.adminUpdateSettings({
@@ -211,6 +255,8 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
         guestRelayKbps: parsedKbps,
         fileLimitBytes,
         guestFileLimitBytes,
+        auditLogRetentionDays: parsedAuditDays,
+        connectionLogRetentionDays: parsedConnDays,
         oauthGoogle: buildOAuthUpdate(google),
         oauthGithub: buildOAuthUpdate(github),
         oauthWechat: buildOAuthUpdate(wechat),
@@ -222,6 +268,40 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
       setError(apiErrorMessage(err, t));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handlePurgeConfirm = async () => {
+    const trimmed = purgeDays.trim();
+    let olderThanDays: number | undefined;
+    if (trimmed !== "") {
+      const parsed = parseRetentionDays(trimmed);
+      if (parsed === null) {
+        setPurgeConfirmOpen(false);
+        toast(t.settings.invalidRetention, "danger");
+        return;
+      }
+      olderThanDays = parsed;
+    }
+
+    setPurging(true);
+    try {
+      const res = await api.adminPurgeLogs({
+        target: purgeTarget,
+        olderThanDays,
+      });
+      setPurgeConfirmOpen(false);
+      toast(
+        t.settings.purgeToast
+          .replace("{audit}", String(res.deletedAudit))
+          .replace("{conn}", String(res.deletedConnections)),
+        "good"
+      );
+      await loadStorageStats();
+    } catch (err) {
+      toast(apiErrorMessage(err, t), "danger");
+    } finally {
+      setPurging(false);
     }
   };
 
@@ -358,7 +438,7 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
   ];
 
   return (
-    <form onSubmit={(e) => void handleSave(e)}>
+    <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">{t.settings.title}</h1>
@@ -376,6 +456,7 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
           </button>
           <button
             type="submit"
+            form="admin-settings-form"
             className="btn btn-primary btn-sm"
             disabled={loading || saving}
           >
@@ -396,179 +477,329 @@ export function SettingsPage({ onHealthRefresh }: SettingsPageProps) {
         </div>
       ) : (
         <div className="form-stack" style={{ gap: "18px" }}>
-          <div className="grid-2">
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">{t.settings.generalTitle}</h2>
-              </div>
-              <div className="form-stack">
-                <div className="field">
-                  <label className="field-label" htmlFor="set-reg-mode">
-                    {t.settings.registrationMode}
-                  </label>
-                  <select
-                    id="set-reg-mode"
-                    className="select"
-                    value={registrationMode}
-                    onChange={(e) =>
-                      setRegistrationMode(e.target.value as RegistrationMode)
-                    }
-                  >
-                    <option value="admin_only">{t.settings.modeAdminOnly}</option>
-                    <option value="invite">{t.settings.modeInvite}</option>
-                    <option value="open">{t.settings.modeOpen}</option>
-                  </select>
+          <form
+            id="admin-settings-form"
+            className="form-stack"
+            style={{ gap: "18px" }}
+            onSubmit={(e) => void handleSave(e)}
+          >
+            <div className="grid-2">
+              <div className="card">
+                <div className="card-header">
+                  <h2 className="card-title">{t.settings.generalTitle}</h2>
                 </div>
+                <div className="form-stack">
+                  <div className="field">
+                    <label className="field-label" htmlFor="set-reg-mode">
+                      {t.settings.registrationMode}
+                    </label>
+                    <select
+                      id="set-reg-mode"
+                      className="select"
+                      value={registrationMode}
+                      onChange={(e) =>
+                        setRegistrationMode(e.target.value as RegistrationMode)
+                      }
+                    >
+                      <option value="admin_only">{t.settings.modeAdminOnly}</option>
+                      <option value="invite">{t.settings.modeInvite}</option>
+                      <option value="open">{t.settings.modeOpen}</option>
+                    </select>
+                  </div>
 
-                <div className="field">
-                  <label className="field-label" htmlFor="set-public-url">
-                    {t.settings.publicApiUrl}
-                  </label>
-                  <input
-                    id="set-public-url"
-                    className="input mono"
-                    value={publicApiUrl}
-                    onChange={(e) => setPublicApiUrl(e.target.value)}
-                    placeholder="https://relay.example.com:8443"
-                  />
-                  <span className="field-hint">{t.settings.publicApiUrlHint}</span>
+                  <div className="field">
+                    <label className="field-label" htmlFor="set-public-url">
+                      {t.settings.publicApiUrl}
+                    </label>
+                    <input
+                      id="set-public-url"
+                      className="input mono"
+                      value={publicApiUrl}
+                      onChange={(e) => setPublicApiUrl(e.target.value)}
+                      placeholder="https://relay.example.com:8443"
+                    />
+                    <span className="field-hint">{t.settings.publicApiUrlHint}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h2 className="card-title">{t.settings.relayPolicyTitle}</h2>
+                </div>
+                <div className="form-stack">
+                  <div className="field">
+                    <label className="field-label" htmlFor="set-guest-kbps">
+                      {t.settings.guestRelayKbps}
+                    </label>
+                    <div className="preset-group" style={{ marginBottom: "6px" }}>
+                      {presetValues.map((p) => (
+                        <button
+                          key={p.val}
+                          type="button"
+                          className={`chip${guestRelayKbps === p.val ? " active" : ""}`}
+                          onClick={() => setGuestRelayKbps(p.val)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      id="set-guest-kbps"
+                      type="number"
+                      min={0}
+                      className="input num"
+                      value={guestRelayKbps}
+                      onChange={(e) => setGuestRelayKbps(e.target.value)}
+                      required
+                    />
+                    <span className="field-hint">{t.settings.guestRelayHint}</span>
+                  </div>
+
+                  <div className="form-row">
+                    <div className="field">
+                      <label className="field-label" htmlFor="set-auth-limit">
+                        {t.settings.authFileLimitLabel}
+                      </label>
+                      <select
+                        id="set-auth-limit"
+                        className="select"
+                        value={authLimitMode}
+                        onChange={(e) =>
+                          setAuthLimitMode(e.target.value as LimitMode)
+                        }
+                      >
+                        <option value="unlimited">
+                          {t.settings.limitModeUnlimited}
+                        </option>
+                        <option value="disabled">
+                          {t.settings.limitModeDisabled}
+                        </option>
+                        <option value="custom">{t.settings.limitModeCustom}</option>
+                      </select>
+                      {authLimitMode === "custom" ? (
+                        <input
+                          className="input num"
+                          value={authCustomMiB}
+                          onChange={(e) => setAuthCustomMiB(e.target.value)}
+                          aria-label={t.settings.limitModeCustom}
+                        />
+                      ) : null}
+                    </div>
+
+                    <div className="field">
+                      <label className="field-label" htmlFor="set-guest-limit">
+                        {t.settings.guestFileLimitLabel}
+                      </label>
+                      <select
+                        id="set-guest-limit"
+                        className="select"
+                        value={guestLimitMode}
+                        onChange={(e) =>
+                          setGuestLimitMode(e.target.value as LimitMode)
+                        }
+                      >
+                        <option value="unlimited">
+                          {t.settings.limitModeUnlimited}
+                        </option>
+                        <option value="disabled">
+                          {t.settings.limitModeDisabled}
+                        </option>
+                        <option value="custom">{t.settings.limitModeCustom}</option>
+                      </select>
+                      {guestLimitMode === "custom" ? (
+                        <input
+                          className="input num"
+                          value={guestCustomMiB}
+                          onChange={(e) => setGuestCustomMiB(e.target.value)}
+                          aria-label={t.settings.limitModeCustom}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div className="card">
               <div className="card-header">
-                <h2 className="card-title">{t.settings.relayPolicyTitle}</h2>
+                <div>
+                  <h2 className="card-title">{t.settings.retentionTitle}</h2>
+                  <p className="small muted" style={{ margin: "4px 0 0" }}>
+                    {t.settings.retentionDesc}
+                  </p>
+                </div>
               </div>
-              <div className="form-stack">
+              <div className="grid-2">
                 <div className="field">
-                  <label className="field-label" htmlFor="set-guest-kbps">
-                    {t.settings.guestRelayKbps}
+                  <label className="field-label" htmlFor="set-audit-retention">
+                    {t.settings.auditRetentionDays}
                   </label>
-                  <div className="preset-group" style={{ marginBottom: "6px" }}>
-                    {presetValues.map((p) => (
-                      <button
-                        key={p.val}
-                        type="button"
-                        className={`chip${guestRelayKbps === p.val ? " active" : ""}`}
-                        onClick={() => setGuestRelayKbps(p.val)}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
                   <input
-                    id="set-guest-kbps"
+                    id="set-audit-retention"
                     type="number"
                     min={0}
+                    max={3650}
                     className="input num"
-                    value={guestRelayKbps}
-                    onChange={(e) => setGuestRelayKbps(e.target.value)}
+                    value={auditRetentionDays}
+                    onChange={(e) => setAuditRetentionDays(e.target.value)}
                     required
                   />
-                  <span className="field-hint">{t.settings.guestRelayHint}</span>
+                  <span className="field-hint">{t.settings.retentionHint}</span>
                 </div>
 
-                <div className="form-row">
-                  <div className="field">
-                    <label className="field-label" htmlFor="set-auth-limit">
-                      {t.settings.authFileLimitLabel}
-                    </label>
-                    <select
-                      id="set-auth-limit"
-                      className="select"
-                      value={authLimitMode}
-                      onChange={(e) =>
-                        setAuthLimitMode(e.target.value as LimitMode)
-                      }
-                    >
-                      <option value="unlimited">
-                        {t.settings.limitModeUnlimited}
-                      </option>
-                      <option value="disabled">
-                        {t.settings.limitModeDisabled}
-                      </option>
-                      <option value="custom">{t.settings.limitModeCustom}</option>
-                    </select>
-                    {authLimitMode === "custom" ? (
-                      <input
-                        className="input num"
-                        value={authCustomMiB}
-                        onChange={(e) => setAuthCustomMiB(e.target.value)}
-                        aria-label={t.settings.limitModeCustom}
-                      />
-                    ) : null}
-                  </div>
-
-                  <div className="field">
-                    <label className="field-label" htmlFor="set-guest-limit">
-                      {t.settings.guestFileLimitLabel}
-                    </label>
-                    <select
-                      id="set-guest-limit"
-                      className="select"
-                      value={guestLimitMode}
-                      onChange={(e) =>
-                        setGuestLimitMode(e.target.value as LimitMode)
-                      }
-                    >
-                      <option value="unlimited">
-                        {t.settings.limitModeUnlimited}
-                      </option>
-                      <option value="disabled">
-                        {t.settings.limitModeDisabled}
-                      </option>
-                      <option value="custom">{t.settings.limitModeCustom}</option>
-                    </select>
-                    {guestLimitMode === "custom" ? (
-                      <input
-                        className="input num"
-                        value={guestCustomMiB}
-                        onChange={(e) => setGuestCustomMiB(e.target.value)}
-                        aria-label={t.settings.limitModeCustom}
-                      />
-                    ) : null}
-                  </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-conn-retention">
+                    {t.settings.connectionRetentionDays}
+                  </label>
+                  <input
+                    id="set-conn-retention"
+                    type="number"
+                    min={0}
+                    max={3650}
+                    className="input num"
+                    value={connectionRetentionDays}
+                    onChange={(e) => setConnectionRetentionDays(e.target.value)}
+                    required
+                  />
+                  <span className="field-hint">{t.settings.retentionHint}</span>
                 </div>
               </div>
             </div>
-          </div>
+
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">{t.settings.oauthTitle}</h2>
+                  <p className="small muted" style={{ margin: "4px 0 0" }}>
+                    {t.settings.oauthNotice}
+                  </p>
+                </div>
+              </div>
+              <div className="grid-3">
+                {renderOAuthCard(
+                  "google",
+                  t.settings.oauthGoogle,
+                  t.settings.oauthClientId,
+                  google,
+                  setGoogle
+                )}
+                {renderOAuthCard(
+                  "github",
+                  t.settings.oauthGithub,
+                  t.settings.oauthClientId,
+                  github,
+                  setGithub
+                )}
+                {renderOAuthCard(
+                  "wechat",
+                  t.settings.oauthWechat,
+                  t.settings.oauthAppId,
+                  wechat,
+                  setWechat
+                )}
+              </div>
+            </div>
+          </form>
 
           <div className="card">
             <div className="card-header">
-              <div>
-                <h2 className="card-title">{t.settings.oauthTitle}</h2>
-                <p className="small muted" style={{ margin: "4px 0 0" }}>
-                  {t.settings.oauthNotice}
-                </p>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <IconDatabase />
+                <h2 className="card-title">{t.settings.storageTitle}</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={storageLoading}
+                onClick={() => void loadStorageStats()}
+              >
+                <IconRefresh />
+                <span>{t.common.refresh}</span>
+              </button>
+            </div>
+
+            <div className="drawer-kv-grid" style={{ marginBottom: "16px" }}>
+              <div className="drawer-kv-item">
+                <div className="drawer-kv-label">{t.settings.dbSize}</div>
+                <div className="drawer-kv-value num">
+                  {storageStats ? formatBytes(storageStats.dbBytes) : "—"}
+                </div>
+              </div>
+              <div className="drawer-kv-item">
+                <div className="drawer-kv-label">{t.settings.walSize}</div>
+                <div className="drawer-kv-value num">
+                  {storageStats ? formatBytes(storageStats.walBytes) : "—"}
+                </div>
+              </div>
+              <div className="drawer-kv-item">
+                <div className="drawer-kv-label">{t.settings.auditRowCount}</div>
+                <div className="drawer-kv-value num">
+                  {storageStats ? storageStats.auditLogCount : "—"}
+                </div>
+              </div>
+              <div className="drawer-kv-item">
+                <div className="drawer-kv-label">{t.settings.connectionRowCount}</div>
+                <div className="drawer-kv-value num">
+                  {storageStats ? storageStats.connectionLogCount : "—"}
+                </div>
               </div>
             </div>
-            <div className="grid-3">
-              {renderOAuthCard(
-                "google",
-                t.settings.oauthGoogle,
-                t.settings.oauthClientId,
-                google,
-                setGoogle
-              )}
-              {renderOAuthCard(
-                "github",
-                t.settings.oauthGithub,
-                t.settings.oauthClientId,
-                github,
-                setGithub
-              )}
-              {renderOAuthCard(
-                "wechat",
-                t.settings.oauthWechat,
-                t.settings.oauthAppId,
-                wechat,
-                setWechat
-              )}
+
+            <div className="form-row">
+              <div className="field" style={{ minWidth: "180px" }}>
+                <select
+                  className="select"
+                  value={purgeTarget}
+                  aria-label={t.settings.purgeTargetAll}
+                  onChange={(e) =>
+                    setPurgeTarget(
+                      e.target.value as "all" | "audit" | "connections"
+                    )
+                  }
+                >
+                  <option value="all">{t.settings.purgeTargetAll}</option>
+                  <option value="audit">{t.settings.purgeTargetAudit}</option>
+                  <option value="connections">
+                    {t.settings.purgeTargetConnections}
+                  </option>
+                </select>
+              </div>
+              <div className="field" style={{ flex: 1, minWidth: "220px" }}>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  className="input num"
+                  value={purgeDays}
+                  onChange={(e) => setPurgeDays(e.target.value)}
+                  placeholder={t.settings.purgeDaysLabel}
+                />
+                <span className="field-hint">{t.settings.purgeDaysHint}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={purging}
+                onClick={() => setPurgeConfirmOpen(true)}
+              >
+                <IconTrash />
+                <span>{t.settings.purgeBtn}</span>
+              </button>
             </div>
           </div>
         </div>
       )}
-    </form>
+
+      <ConfirmModal
+        open={purgeConfirmOpen}
+        title={t.settings.purgeConfirmTitle}
+        body={t.settings.purgeConfirmBody}
+        confirmLabel={t.settings.purgeBtn}
+        busy={purging}
+        onConfirm={handlePurgeConfirm}
+        onClose={() => setPurgeConfirmOpen(false)}
+      />
+    </div>
   );
 }
