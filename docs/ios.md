@@ -6,17 +6,18 @@ One app (`ios/`) for iPhone and iPad, iOS / iPadOS 17 or later:
 
 | Tab | What it does |
 |---|---|
-| **Remote** | **Control others**: view and operate computers or phones (same features as the Android phone app) |
-| **Share** | **Be viewed**: share this iPhone / iPad's screen and the sound it plays through the system screen broadcast. iOS doesn't let apps inject touches, so it's **view only** |
-| **Settings** | Server, device name, control code, default quality and input mode… |
+| **Remote** | **Control others**: view and operate computers or phones, and browse synced cloud devices & groups (same features as the Android phone app) |
+| **Share** | **Be viewed**: share this iPhone / iPad's screen and playback sound via the system broadcast, and optionally bind it to your account. iOS doesn't let apps inject touches, so it's **view only** |
+| **Settings** | Account sign-in & cloud sync, server, device name, control code, default quality and input mode… |
 
 The UI follows the system language (Chinese / English), dark theme.
 
 ## Remote
 
 - Enter the other device's **6-digit control code** on the home page — it connects as soon as all 6 digits are in (or tap “Paste” to pick the code out of text like “control code: 123 456”, without the system paste prompt). Connecting stays on the home page; you enter the remote screen once connected. Wrong code, offline and similar problems show right below the boxes
-- **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
-- **My devices**: devices you connected to are saved — one tap to connect. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to rename, copy the code, or delete (with undo)
+- **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows (unless that host is bound to the same signed-in account with **Allow pairing-free same-account access** enabled); afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
+- **My devices & cloud sync**: devices you connected to are saved locally — one tap to connect. When signed in under Settings → Account, your bound hosts, saved cloud devices, **Device Groups**, and live **Online / Offline** status badges sync automatically. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to edit custom names or assign groups, copy the code, or delete (with undo)
+- **Guest bandwidth notice**: when the relay applies a guest bandwidth limit for unauthenticated sessions, signed-out tabs and sessions display a guest-throttling notice with a quick sign-in action
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **Terminal**: next to **Connect** there's **Terminal**, and a terminal icon on each device in My devices: it opens just a command-line terminal on the computer, without its screen (for `claude`, `codex`, `pi`, builds…). The filled one of the two buttons is the one you tapped last, and it's what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
 - The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (multi-monitor), privacy mode (when the remote is Windows or a Mac) and game controls
@@ -64,8 +65,9 @@ Gamepads connected to the iPhone / iPad (Xbox, PlayStation, Switch Pro, MFi) are
 Tap **Start sharing the screen** on the Share page and choose “Start Broadcast” in the system sheet. Then:
 
 - The **control code** (fixed until you change it) and **pairing code** are shown large, with copy and share
+- **Account binding**: when signed in via Settings, the Share card lets you bind or unbind this iPhone / iPad to your account (saved into the App Group container so the Broadcast Upload Extension attaches the binding token on startup) and toggle **Allow pairing-free same-account access**
 - A **notification** appears when a device connects (who, from which IP, safety code); “Viewing this device” lists them, with **Disconnect all**
-- Pairing code, forgetting paired devices and changing the control code work like on computers and Android
+- Pairing code, same-account exemptions, forgetting paired devices and changing the control code work like on computers and Android
 - Viewers can only **watch** (iOS doesn't allow injecting touches) and hear what this device plays (never the microphone); controllers show “view only”
 - Landscape screens are rotated upright; a still screen isn't encoded, with a few refinement frames for sharp text
 - Sharing runs in the system **broadcast upload extension**, so it keeps going in other apps (red recording indicator in the status bar). Stop it from the Share page or the red indicator
@@ -78,7 +80,7 @@ iOS doesn't let apps install updates themselves, and the released IPA has no rea
 
 ## Data
 
-Settings, saved devices, the end-to-end identity, control code, pairing state and game layouts live in the App Group (`group.app.airhand.ios`) container, readable only by Airhand and its broadcast extension, not backed up, deleted with the app. Received files are in the app's Documents/Airhand (visible in Files). Logs go to the system log (subsystem `app.airhand`).
+Settings, saved devices, the end-to-end identity, control code, pairing state, signed-in account session (`account-session.json`), host binding credentials (`host-binding.json`), and game layouts live in the App Group (`group.app.airhand.ios`) container, readable only by Airhand and its broadcast extension, not backed up, deleted with the app. Received files are in the app's Documents/Airhand (visible in Files). Logs go to the system log (subsystem `app.airhand`).
 
 ## Building
 

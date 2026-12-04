@@ -6,6 +6,7 @@
 //!
 //! 环境变量：
 //! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`
+//! * `AIRHAND_API_URL`         可选，中转服务器 HTTP(S) 控制面公开基址（用于账号登录/门户，未设置时由信令下发或从 `AIRHAND_SERVER` 推导为 `https://<host>:8443`）
 //! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
 //!   之后只认它（见 [`trust`]）
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
@@ -22,6 +23,7 @@
 //!   （在 `web/` 里 `cargo run` 时正好是它；Docker 镜像里另有设置）
 //! * `RUST_LOG`                日志级别，默认 `info`
 
+mod account;
 mod auth;
 mod console;
 mod http;
@@ -113,10 +115,13 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
     });
+    let link = Arc::new(link);
+    let api_url = env("AIRHAND_API_URL");
     let app = Arc::new(http::App {
-        link: Arc::new(link),
+        link: link.clone(),
         auth: password.map(auth::Auth::new),
         identity: identity::load(identity_file.as_deref()),
+        account: Arc::new(account::AccountHub::new(link, api_url)),
     });
     let router = http::router(app.clone(), &root);
     let listener = tokio::net::TcpListener::bind(listen)

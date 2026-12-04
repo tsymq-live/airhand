@@ -193,6 +193,7 @@ fun PhoneSession(
     val hostOs by session.hostOs.collectAsState()
     val name by session.hostName.collectAsState()
     val notices by session.notices.collectAsState()
+    val guestThrottled by session.guestThrottled.collectAsState()
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
@@ -377,6 +378,33 @@ fun PhoneSession(
                 },
                 onDoubleTap = { keyboardOpen.value = !keyboardOpen.value },
             )
+        }
+
+        if (guestThrottled && phase == RemoteSession.Phase.Live && "guestThrottled" !in dismissed) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xE6261E10),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
+                    Text(
+                        stringResource(R.string.guest_throttled_banner),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IconButton(onClick = { dismissed = dismissed + "guestThrottled" }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
         }
 
         if (showTips && !covered) {

@@ -42,6 +42,14 @@ struct TerminalTopBar: View {
             Text(session.hostName).font(.headline).foregroundStyle(.white).lineLimit(1)
             if session.phase == .live {
                 Text(rtt.0).font(.caption.monospacedDigit()).foregroundStyle(rtt.1)
+                if session.guestThrottled {
+                    Label(L.t("guest_throttled_short"), systemImage: "tortoise.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.warn)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.warn.opacity(0.18), in: Capsule())
+                }
             }
             Spacer(minLength: 8)
             Menu {

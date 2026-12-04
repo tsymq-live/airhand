@@ -121,6 +121,9 @@ class RemoteSession(
     /** 本机播放声音出错 */
     val audioError = MutableStateFlow<String?>(null)
 
+    private val _guestThrottled = MutableStateFlow(false)
+    val guestThrottled: StateFlow<Boolean> = _guestThrottled.asStateFlow()
+
     /**
      * 对方的防窥模式（Hello 之后对方会说，之后有变化再说）。对方不支持（Linux、手机、旧版本）、还没说、
      * 重连的间隙里为 null：不显示这个开关。整台被控端一个状态，别的控制端打开 / 关掉了这里也跟着变
@@ -385,6 +388,7 @@ class RemoteSession(
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
+        _guestThrottled.value = ok.optBoolean("guestThrottled", false)
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
         pairing = null
         grantName = ok.optString("hostName")
@@ -400,6 +404,7 @@ class RemoteSession(
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        app.account.syncSavedToCloudAsync(code, grantName, grantOs, hostKey, resume)
         connectedOnce = true
         _phase.value = Phase.Live
     }

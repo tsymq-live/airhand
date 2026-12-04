@@ -30,6 +30,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use tracing::{debug, warn};
 
+use crate::account;
 use crate::auth::{self, Auth};
 use crate::console;
 
@@ -38,6 +39,7 @@ pub struct App {
     pub auth: Option<Auth>,
     /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台
     pub identity: airhand_link::secure::Identity,
+    pub account: Arc<account::AccountHub>,
 }
 
 /// 连接信息（放在请求的 extensions 里）
@@ -55,29 +57,34 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn router(app: Arc<App>, root: &Path) -> Router {
     Router::new()
         .route("/ws", get(console::upgrade))
+        .nest("/api/account", account::routes())
         .fallback_service(ServeDir::new(root))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            account::session_cookie,
+        ))
         .layer(middleware::from_fn_with_state(app.clone(), auth::check))
         .layer(middleware::from_fn(headers))
         .with_state(app)
 }
 
 async fn headers(req: Request, next: Next) -> Response {
-    // Vite 输出的 assets/ 文件名里带内容哈希，可以一直缓存；其它（index.html）每次都检查
-    let immutable = req.uri().path().contains("/assets/");
+    // Vite 输出的 assets/ 文件名里带内容哈希，可以一直缓存；/api/ 不缓存；其它（index.html）每次都检查
+    let path = req.uri().path();
+    let cache = if path.contains("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else if path.starts_with("/api/") {
+        "no-store"
+    } else {
+        "no-cache"
+    };
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static(if immutable {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        }),
-    );
+    h.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
     res
 }
 

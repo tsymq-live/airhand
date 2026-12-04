@@ -43,6 +43,10 @@ class ControllerClient(private val settings: SettingsStore) {
     /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
 
+    @Volatile var authTokenProvider: (() -> String?)? = null
+    @Volatile var onServerMeta: ((apiUrl: String?, userId: String?, username: String?) -> Unit)? = null
+    @Volatile var onDeviceStatus: ((deviceId: String, code: String, online: Boolean, name: String, os: String) -> Unit)? = null
+
     /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {
         foreground = fg
@@ -87,6 +91,7 @@ class ControllerClient(private val settings: SettingsStore) {
             .put("os", osName())
             // 本机的端到端加密身份：配对过的电脑靠它认出本机
             .put("identity", settings.identity())
+            .put("authToken", authTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
         val h = try {
             Native.ctlStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -97,6 +102,19 @@ class ControllerClient(private val settings: SettingsStore) {
         handle = h
         _server.value = ServerState.Connecting
         thread(name = "airhand-ctl-events", isDaemon = true) { pump(h) }
+    }
+
+    fun setAuthToken(token: String?) {
+        val h = synchronized(lock) { handle }
+        if (h != 0L) {
+            Native.ctlCall(
+                h,
+                JSONObject()
+                    .put("cmd", "setAuthToken")
+                    .put("token", token?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+                    .toString(),
+            )
+        }
     }
 
     private fun stopLocked() {
@@ -114,6 +132,22 @@ class ControllerClient(private val settings: SettingsStore) {
             when (e.optString("type")) {
                 "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
                 "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
+                "serverMeta" -> if (handle == h) {
+                    val apiUrl = if (e.isNull("apiUrl")) null else e.optString("apiUrl").takeIf { it.isNotEmpty() }
+                    val acc = e.optJSONObject("account")
+                    val userId = acc?.takeIf { !it.isNull("userId") }?.optString("userId")?.takeIf { it.isNotEmpty() }
+                    val username = acc?.takeIf { !it.isNull("username") }?.optString("username")?.takeIf { it.isNotEmpty() }
+                    onServerMeta?.invoke(apiUrl, userId, username)
+                }
+                "deviceStatus" -> if (handle == h) {
+                    val deviceId = if (e.isNull("deviceId")) "" else e.optString("deviceId", "")
+                    val c = e.optInt("code", 0)
+                    val code = if (c > 0) "%06d".format(c) else ""
+                    val online = e.optBoolean("online", false)
+                    val name = if (e.isNull("name")) "" else e.optString("name", "")
+                    val os = if (e.isNull("os")) "" else e.optString("os", "")
+                    onDeviceStatus?.invoke(deviceId, code, online, name, os)
+                }
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))

@@ -17,25 +17,30 @@ use futures_util::{SinkExt, StreamExt, future};
 use serde_json::json;
 use tracing::{info, warn};
 
+use crate::account::{WebSid, extract_sid_cookie};
 use crate::http::App;
 
 pub async fn upgrade(
     ws: WebSocketUpgrade,
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req_sid: Option<axum::Extension<WebSid>>,
     headers: HeaderMap,
 ) -> Response {
     if !same_origin(&headers) {
         warn!(%peer, origin = ?headers.get(ORIGIN), "rejected a WebSocket opened by another website");
         return StatusCode::FORBIDDEN.into_response();
     }
+    let sid = req_sid
+        .map(|e| e.0.0)
+        .or_else(|| extract_sid_cookie(&headers));
     ws.max_message_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| run(socket, app, peer))
+        .on_upgrade(move |socket| run(socket, app, peer, sid))
 }
 
 /// 防止别的网站在用户的浏览器里偷偷连上来（浏览器总会带上 Origin）。
 /// 经过反向代理时，代理需要保留 Host，或者设置 X-Forwarded-Host
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN) else {
         // 不是浏览器
         return true;
@@ -55,11 +60,15 @@ fn same_origin(headers: &HeaderMap) -> bool {
         .any(|h| h.trim().eq_ignore_ascii_case(origin))
 }
 
-async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
+async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr, sid: Option<String>) {
     info!(%peer, "console opened");
     let socket = socket
         .with(|m| future::ready(Ok::<_, axum::Error>(to_axum(m))))
         .map(|m| m.map(from_axum));
+    let auth = sid.map(|s| app.account.get_or_create_session(&s).subscribe_token());
+    let hub = app.account.clone();
+    let meta: airhand_link::controller::ServerMetaHandler =
+        Arc::new(move |api_url, _account| hub.set_advertised_api_url(api_url));
     let setup = Setup {
         link: app.link.clone(),
         identity: app.identity.clone(),
@@ -74,8 +83,8 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         report: None,
         clipboard: None,
         session: None,
-        auth: None,
-        meta: None,
+        auth,
+        meta: Some(meta),
     };
     match console::serve(socket, setup).await {
         Ok(()) => info!(%peer, "console closed"),

@@ -49,6 +49,8 @@ class TerminalSession(
     val code: String,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
+    knownHostKey: String? = null,
+    knownResume: String? = null,
 ) : TerminalWebView.Listener {
     /** 终端现在怎么样（会话连着的时候）：正在开 / 接回、开着、里面的程序退出了、开不了 */
     enum class TermState { OPENING, OPEN, EXITED, FAILED }
@@ -78,6 +80,7 @@ class TerminalSession(
 
     /** 安全码（连上之后才有）：对方屏幕上显示的是同一个 */
     val safety = MutableStateFlow<String?>(null)
+    val guestThrottled = MutableStateFlow(false)
     val termState = MutableStateFlow(TermState.OPENING)
 
     /** 里面的程序的退出码（[TermState.EXITED]，不知道时为 null） */
@@ -98,10 +101,10 @@ class TerminalSession(
     private val web: TerminalWebView get() = _web.value
 
     @Volatile
-    private var resume: String? = saved?.resume
+    private var resume: String? = knownResume ?: saved?.resume
 
     @Volatile
-    private var hostKey: String? = saved?.hostKey
+    private var hostKey: String? = knownHostKey ?: saved?.hostKey
 
     @Volatile
     private var pairing: String? = pairing
@@ -266,6 +269,7 @@ class TerminalSession(
         sid = ok.getInt("sid")
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
+        guestThrottled.value = ok.optBoolean("guestThrottled", false)
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
         pairing = null
         val name = ok.optString("hostName")
@@ -274,6 +278,7 @@ class TerminalSession(
         if (os.isNotBlank()) hostOs.value = os
         // 和桌面一样：画质这些远程画面的偏好不动，只记下这台电脑和重连凭证
         app.devices.connected(code, name, os, resume ?: "", hostKey)
+        app.account.syncSavedToCloudAsync(code, name, os, hostKey, resume)
         connectedOnce = true
         _phase.value = RemoteSession.Phase.Live
         ui { openTerminal() }

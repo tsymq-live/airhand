@@ -10,8 +10,21 @@ struct ConnectView: View {
     @State private var newName = ""
     @State private var deleting: SavedDevice?
     /// 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
-    @State private var replacing: String?
+    @State private var replacing: (code: String, hostKey: String?, resume: String?)?
     @State private var closingTerminal = false
+    @State private var selectedGroup: String? = nil
+    @State private var newGroupSheet = false
+    @State private var groupInput = ""
+    @State private var renamingGroup: DeviceGroup?
+    @State private var deletingGroup: DeviceGroup?
+    @State private var renamingOwned: OwnedDevice?
+    @State private var renamingCloudSaved: CloudSavedDevice?
+    @State private var cloudNameInput = ""
+    @State private var movingTarget: (isOwned: Bool, id: String)?
+    @State private var unbindingOwned: OwnedDevice?
+    @State private var deletingCloudSaved: CloudSavedDevice?
+
+    private static let ungroupedFilter = "__ungrouped__"
 
     var body: some View {
         NavigationStack {
@@ -28,6 +41,9 @@ struct ConnectView: View {
                         terminalCard(t)
                     }
                     codeCard
+                    if app.account.signedIn {
+                        cloudSection
+                    }
                     devices
                 }
                 .padding(.horizontal, 20)
@@ -47,6 +63,113 @@ struct ConnectView: View {
             }
             Button(L.t("cancel"), role: .cancel) { renaming = nil }
         }
+        .alert(L.t("account_group_new"), isPresented: $newGroupSheet) {
+            TextField(L.t("account_group_name"), text: $groupInput)
+            Button(L.t("save")) {
+                let n = groupInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                newGroupSheet = false
+                if !n.isEmpty {
+                    Task {
+                        do { try await app.account.createGroup(n) } catch { app.show(error.localizedDescription) }
+                    }
+                }
+            }
+            Button(L.t("cancel"), role: .cancel) { newGroupSheet = false }
+        }
+        .alert(L.t("account_group_rename"), isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
+            TextField(L.t("account_group_name"), text: $groupInput)
+            Button(L.t("save")) {
+                if let g = renamingGroup {
+                    let n = groupInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        do { try await app.account.renameGroup(g.id, name: n) } catch { app.show(error.localizedDescription) }
+                    }
+                }
+                renamingGroup = nil
+            }
+            Button(L.t("cancel"), role: .cancel) { renamingGroup = nil }
+        }
+        .alert(L.t("rename"), isPresented: Binding(get: { renamingOwned != nil || renamingCloudSaved != nil }, set: {
+            if !$0 { renamingOwned = nil; renamingCloudSaved = nil }
+        })) {
+            TextField(L.t("device_name_placeholder"), text: $cloudNameInput)
+            Button(L.t("save")) {
+                let n = cloudNameInput
+                if let d = renamingOwned {
+                    Task {
+                        do { try await app.account.renameOwnedDevice(d.id, alias: n) } catch { app.show(error.localizedDescription) }
+                    }
+                } else if let d = renamingCloudSaved {
+                    Task {
+                        do { try await app.account.renameSavedDevice(d.id, alias: n) } catch { app.show(error.localizedDescription) }
+                    }
+                }
+                renamingOwned = nil
+                renamingCloudSaved = nil
+            }
+            Button(L.t("cancel"), role: .cancel) {
+                renamingOwned = nil
+                renamingCloudSaved = nil
+            }
+        }
+        .confirmationDialog(L.t("account_group_delete"), isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } }),
+                            titleVisibility: .visible, presenting: deletingGroup) { g in
+            Button(L.t("delete"), role: .destructive) {
+                if selectedGroup == g.id { selectedGroup = nil }
+                Task {
+                    do { try await app.account.deleteGroup(g.id) } catch { app.show(error.localizedDescription) }
+                }
+            }
+        } message: { g in
+            Text(L.t("account_group_delete_text", g.name))
+        }
+        .confirmationDialog(L.t("account_move_group"), isPresented: Binding(get: { movingTarget != nil }, set: { if !$0 { movingTarget = nil } }),
+                            titleVisibility: .visible) {
+            if let t = movingTarget {
+                Button(L.t("account_group_ungrouped")) {
+                    Task {
+                        do {
+                            if t.isOwned { try await app.account.moveOwnedDevice(t.id, groupId: nil) } else {
+                                try await app.account.moveSavedDevice(t.id, groupId: nil)
+                            }
+                        } catch { app.show(error.localizedDescription) }
+                    }
+                    movingTarget = nil
+                }
+                ForEach(app.account.cloud.groups) { g in
+                    Button(g.name) {
+                        Task {
+                            do {
+                                if t.isOwned { try await app.account.moveOwnedDevice(t.id, groupId: g.id) } else {
+                                    try await app.account.moveSavedDevice(t.id, groupId: g.id)
+                                }
+                            } catch { app.show(error.localizedDescription) }
+                        }
+                        movingTarget = nil
+                    }
+                }
+            }
+        }
+        .confirmationDialog(L.t("account_unbind_device_title"), isPresented: Binding(get: { unbindingOwned != nil }, set: { if !$0 { unbindingOwned = nil } }),
+                            titleVisibility: .visible, presenting: unbindingOwned) { d in
+            Button(L.t("account_unbind"), role: .destructive) {
+                Task {
+                    do { try await app.account.unbindOwnedDevice(d.id) } catch { app.show(error.localizedDescription) }
+                }
+            }
+        } message: { d in
+            Text(L.t("account_unbind_device_text", d.label))
+        }
+        .confirmationDialog(L.t("device_delete_title"), isPresented: Binding(get: { deletingCloudSaved != nil }, set: { if !$0 { deletingCloudSaved = nil } }),
+                            titleVisibility: .visible, presenting: deletingCloudSaved) { d in
+            Button(L.t("delete"), role: .destructive) {
+                Task {
+                    do { try await app.account.deleteSavedDevice(d.id) } catch { app.show(error.localizedDescription) }
+                }
+            }
+        } message: { d in
+            Text(L.t("device_delete_text", d.label))
+        }
         .confirmationDialog(L.t("device_delete_title"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { d in
             Button(L.t("delete"), role: .destructive) { delete(d) }
@@ -54,8 +177,10 @@ struct ConnectView: View {
             Text(L.t("device_delete_text", d.title))
         }
         .confirmationDialog(L.t("terminal_replace_title"), isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
-                            titleVisibility: .visible, presenting: replacing) { c in
-            Button(L.t("terminal_close"), role: .destructive) { app.openTerminal(code: c) }
+                            titleVisibility: .visible, presenting: replacing) { item in
+            Button(L.t("terminal_close"), role: .destructive) {
+                app.openTerminal(code: item.code, hostKey: item.hostKey, resume: item.resume)
+            }
         } message: { _ in
             Text(L.t("terminal_replace_text", app.terminal?.hostName ?? ""))
         }
@@ -242,38 +367,213 @@ struct ConnectView: View {
     }
 
     /// 在这台电脑上开远程终端。开着别的电脑的终端时先问一下（[replacing]）
-    private func openTerminal(_ code: String) {
+    private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
         if let t = app.terminal, t.code != code, Self.showsCard(t.phase) {
-            replacing = code
+            replacing = (code, hostKey, resume)
             return
         }
-        app.openTerminal(code: code)
+        app.openTerminal(code: code, hostKey: hostKey, resume: resume)
+    }
+
+    // ── 云端账号设备与分组 ──
+
+    private func matchesGroup(_ groupId: String?) -> Bool {
+        switch selectedGroup {
+        case nil: return true
+        case Self.ungroupedFilter: return groupId == nil || groupId?.isEmpty == true
+        case let target: return groupId == target
+        }
+    }
+
+    @ViewBuilder
+    private var cloudSection: some View {
+        let acct = app.account
+        let owned = acct.cloud.ownedDevices.filter { matchesGroup($0.groupId) }
+        let saved = acct.cloud.savedDevices.filter { matchesGroup($0.groupId) }
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if let u = acct.session?.user {
+                    Text(L.t("account_badge", u.label)).font(.caption.weight(.semibold)).foregroundStyle(Theme.c3)
+                }
+                Spacer()
+                Button {
+                    Task {
+                        do { _ = try await acct.refreshDevices() } catch { app.show(error.localizedDescription) }
+                    }
+                } label: {
+                    if acct.loading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(L.t("account_refresh"), systemImage: "arrow.clockwise").font(.caption.weight(.semibold))
+                    }
+                }
+                .disabled(acct.loading)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    groupChip(title: L.t("account_group_all"), selected: selectedGroup == nil) { selectedGroup = nil }
+                    ForEach(acct.cloud.groups) { g in
+                        groupChip(title: g.name, selected: selectedGroup == g.id) { selectedGroup = g.id }
+                            .contextMenu {
+                                Button { groupInput = g.name; renamingGroup = g } label: { Label(L.t("account_group_rename"), systemImage: "pencil") }
+                                Button(role: .destructive) { deletingGroup = g } label: { Label(L.t("account_group_delete"), systemImage: "trash") }
+                            }
+                    }
+                    groupChip(title: L.t("account_group_ungrouped"), selected: selectedGroup == Self.ungroupedFilter) {
+                        selectedGroup = Self.ungroupedFilter
+                    }
+                    groupChip(title: L.t("account_group_new"), systemImage: "plus", selected: false) {
+                        groupInput = ""
+                        newGroupSheet = true
+                    }
+                }
+            }
+
+            if !owned.isEmpty {
+                SectionTitle(text: L.t("account_bound_hosts"))
+                ForEach(owned) { d in
+                    cloudRow(
+                        title: d.label,
+                        code: d.code,
+                        os: d.os,
+                        subtitle: [Code.format(d.code), L.t(d.online ? "account_online" : "account_offline"), d.displayOs]
+                            .filter { !$0.isEmpty }.joined(separator: " · "),
+                        online: d.online,
+                        onConnect: { app.connect(code: d.code, hostKey: d.hostKey) },
+                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey) },
+                    )
+                    .contextMenu {
+                        Button { openTerminal(d.code, hostKey: d.hostKey) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                        Button { cloudNameInput = d.alias ?? ""; renamingOwned = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                        Button { movingTarget = (true, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
+                        Button {
+                            UIPasteboard.general.string = Code.format(d.code)
+                            app.show(L.t("copied"))
+                        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                        Button(role: .destructive) { unbindingOwned = d } label: { Label(L.t("account_unbind"), systemImage: "link.badge.minus") }
+                    }
+                }
+            }
+
+            if !saved.isEmpty {
+                SectionTitle(text: L.t("account_cloud_saved"))
+                ForEach(saved) { d in
+                    cloudRow(
+                        title: d.label,
+                        code: d.code,
+                        os: d.os,
+                        subtitle: [Code.format(d.code), d.hostOs].filter { !$0.isEmpty }.joined(separator: " · "),
+                        online: nil,
+                        onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume) },
+                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) },
+                    )
+                    .contextMenu {
+                        Button { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                        Button { cloudNameInput = d.alias; renamingCloudSaved = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                        Button { movingTarget = (false, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
+                        Button {
+                            UIPasteboard.general.string = Code.format(d.code)
+                            app.show(L.t("copied"))
+                        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                        Button(role: .destructive) { deletingCloudSaved = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupChip(title: String, systemImage: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage { Image(systemName: systemImage).font(.caption) }
+                Text(title).font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .foregroundStyle(selected ? .white : Theme.text)
+            .background(selected ? Theme.c2.opacity(0.45) : Theme.card, in: Capsule())
+            .overlay(Capsule().stroke(selected ? Theme.c3.opacity(0.7) : Theme.stroke))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func cloudRow(
+        title: String,
+        code: String,
+        os: OsKind,
+        subtitle: String,
+        online: Bool?,
+        onConnect: @escaping () -> Void,
+        onTerminal: @escaping () -> Void,
+    ) -> some View {
+        let busy = app.connectingCode == code || app.connectingTerminalCode == code
+        return Button {
+            if !busy { onConnect() }
+        } label: {
+            HStack(spacing: 14) {
+                DeviceIcon(os: os)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if let online {
+                            Circle().fill(online ? Theme.good : Theme.faint).frame(width: 8, height: 8)
+                        }
+                        Text(title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
+                    }
+                    Text(subtitle).font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if busy {
+                    ProgressView().tint(Theme.c3)
+                } else {
+                    Button { onTerminal() } label: {
+                        Image(systemName: "terminal").font(.body.weight(.semibold)).foregroundStyle(Theme.c3)
+                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L.t("terminal_open"))
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
+                }
+            }
+            .padding(14)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+        }
+        .buttonStyle(.plain)
     }
 
     // ── 我的设备 ──
 
     private var devices: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: L.t("my_devices"))
-            if app.devices.list.isEmpty {
-                Card {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
-                        Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
-                    }
-                }
-            } else {
-                ForEach(app.devices.list) { d in
-                    DeviceRow(app: app, device: d, openTerminal: { openTerminal($0) })
-                        .contextMenu {
-                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                            Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
-                            Button {
-                                UIPasteboard.general.string = Code.format(d.code)
-                                app.show(L.t("copied"))
-                            } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                            Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+        let cloudCodes: Set<String> = app.account.signedIn
+            ? Set(app.account.cloud.ownedDevices.map(\.code) + app.account.cloud.savedDevices.map(\.code))
+            : []
+        let localOnly = app.account.signedIn ? app.devices.list.filter { !cloudCodes.contains($0.code) } : app.devices.list
+        return Group {
+            if !app.account.signedIn || !localOnly.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionTitle(text: L.t(app.account.signedIn ? "account_local_devices" : "my_devices"))
+                    if localOnly.isEmpty {
+                        Card {
+                            HStack(spacing: 12) {
+                                Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
+                                Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
+                            }
                         }
+                    } else {
+                        ForEach(localOnly) { d in
+                            DeviceRow(app: app, device: d, openTerminal: { openTerminal($0) })
+                                .contextMenu {
+                                    Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                                    Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                                    Button {
+                                        UIPasteboard.general.string = Code.format(d.code)
+                                        app.show(L.t("copied"))
+                                    } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                                    Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                                }
+                        }
+                    }
                 }
             }
         }

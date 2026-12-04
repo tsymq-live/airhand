@@ -32,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
@@ -103,10 +105,13 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by HostState.flow.collectAsState()
+    val acct by app.account.state.collectAsState()
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
+    var confirmUnbind by remember { mutableStateOf(false) }
+    var bindingBusy by remember { mutableStateOf(false) }
     val pairing by app.pairing.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
@@ -278,6 +283,24 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             }
         }
 
+        HostBindingCard(
+            boundOwner = acct.hostBinding?.let {
+                acct.session?.user?.label ?: acct.serverAccount?.username ?: it.ownerUserId.take(8)
+            },
+            signedInUser = acct.session?.user?.label,
+            busy = bindingBusy || acct.loading,
+            onBind = {
+                bindingBusy = true
+                scope.launch {
+                    val currentCode = st.code?.toIntOrNull() ?: app.hostCodes.load()?.code
+                    val err = runCatching { app.account.bindThisDevice(currentCode = currentCode) }.exceptionOrNull()
+                    bindingBusy = false
+                    snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_bind_done))
+                }
+            },
+            onUnbind = { confirmUnbind = true },
+        )
+
         SectionTitle(stringResource(R.string.permissions))
         Card(
             Modifier
@@ -379,8 +402,83 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             },
         )
     }
+    if (confirmUnbind) {
+        val deviceId = acct.hostBinding?.deviceId
+        ConfirmDialog(
+            title = stringResource(R.string.account_unbind_confirm_title),
+            text = stringResource(R.string.account_unbind_confirm_text),
+            confirm = stringResource(R.string.account_unbind_this),
+            destructive = true,
+            onDismiss = { confirmUnbind = false },
+            onConfirm = {
+                confirmUnbind = false
+                if (deviceId != null) {
+                    bindingBusy = true
+                    scope.launch {
+                        val err = runCatching { app.account.unbindOwnedDevice(deviceId) }.exceptionOrNull()
+                        bindingBusy = false
+                        snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_unbind_done))
+                    }
+                }
+            },
+        )
+    }
     if (showA11yGuide) {
         AccessibilityGuide(onDismiss = { showA11yGuide = false })
+    }
+}
+
+@Composable
+private fun HostBindingCard(
+    boundOwner: String?,
+    signedInUser: String?,
+    busy: Boolean,
+    onBind: () -> Unit,
+    onUnbind: () -> Unit,
+) {
+    SectionTitle(stringResource(R.string.share_binding_title))
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(
+                    imageVector = if (boundOwner != null) Icons.Outlined.Link else Icons.Outlined.LinkOff,
+                    contentDescription = null,
+                    tint = if (boundOwner != null) Brand.good else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = if (boundOwner != null) {
+                        stringResource(R.string.share_bound_title)
+                    } else {
+                        stringResource(R.string.share_unbound_title)
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+            Text(
+                text = when {
+                    boundOwner != null -> stringResource(R.string.share_bound_desc, boundOwner)
+                    signedInUser != null -> stringResource(R.string.share_unbound_desc, signedInUser)
+                    else -> stringResource(R.string.share_binding_signed_out)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (boundOwner != null && signedInUser != null) {
+                OutlinedButton(onClick = onUnbind, enabled = !busy) {
+                    Text(stringResource(R.string.account_unbind_this))
+                }
+            } else if (boundOwner == null && signedInUser != null) {
+                FilledTonalButton(onClick = onBind, enabled = !busy) {
+                    Text(stringResource(R.string.account_bind_this))
+                }
+            }
+        }
     }
 }
 

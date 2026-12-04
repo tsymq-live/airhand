@@ -38,6 +38,7 @@ final class TerminalSession {
     private(set) var rttMs: Double?
     /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
+    private(set) var guestThrottled = false
     private(set) var termState: TermState = .opening
     /// 里面的程序的退出码（`.exited`，不知道时为 nil）
     private(set) var exitCode: Int?
@@ -93,14 +94,14 @@ final class TerminalSession {
     private static let copyLines = 2000
     static let fontRange = 8...28
 
-    init(app: AppModel, code: String, pairing: String?) {
+    init(app: AppModel, code: String, pairing: String?, knownHostKey: String? = nil, knownResume: String? = nil) {
         self.app = app
         self.client = app.controller
         self.code = code
         self.pairing = pairing
         saved = app.devices.get(code)
-        resume = saved?.resume.isEmpty == false ? saved?.resume : nil
-        hostKey = saved?.hostKey
+        resume = knownResume ?? (saved?.resume.isEmpty == false ? saved?.resume : nil)
+        hostKey = knownHostKey ?? saved?.hostKey
         hostName = saved?.title ?? Code.format(code)
         hostOs = saved?.hostOs ?? ""
         let font = min(max(app.settings.terminalFont, Self.fontRange.lowerBound), Self.fontRange.upperBound)
@@ -252,17 +253,28 @@ final class TerminalSession {
         if let k = ok.str("hostKey"), !k.isEmpty { hostKey = k }
         pairing = nil
         connectedOnce = true
+        let throttled = ok.bool("guestThrottled")
         let safety = ok.str("safety")
         let name = ok.str("hostName") ?? ""
         let os = ok.str("hostOs") ?? ""
         let r = resume ?? ""
         let key = hostKey
         ui {
+            self.guestThrottled = throttled
             self.safety = safety?.isEmpty == false ? safety : nil
             if !name.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = name }
             if !os.isEmpty { self.hostOs = os }
             // 和桌面一样：只记下这台电脑和重连凭证
             self.app?.devices.connected(code: self.code, name: name, os: os, resume: r, hostKey: key)
+            Task { @MainActor in
+                self.app?.account.syncSavedToCloud(
+                    code: self.code,
+                    hostName: name,
+                    hostOs: os,
+                    hostKey: key,
+                    resume: r.isEmpty ? nil : r,
+                )
+            }
             self.openTerminal()
         }
         setPhase(.live)

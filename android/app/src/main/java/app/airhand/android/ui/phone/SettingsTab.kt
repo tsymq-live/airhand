@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Sync
@@ -105,6 +106,7 @@ import kotlinx.coroutines.withContext
 
 /** 一级设置分类（与会话悬浮窗的分类完全对齐） */
 private enum class SettingsCategory {
+    ACCOUNT,
     VIDEO,
     AUDIO,
     MOUSE_TOUCH,
@@ -121,6 +123,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
+    val acct by app.account.state.collectAsState()
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val host by HostState.flow.collectAsState()
@@ -148,6 +151,13 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             )
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
+            CategoryRow(
+                Icons.Outlined.Person,
+                stringResource(R.string.settings_account),
+                acct.session?.let { u ->
+                    stringResource(R.string.account_signed_in_summary, u.user.label, u.user.username)
+                } ?: stringResource(R.string.account_signed_out_summary),
+            ) { category = SettingsCategory.ACCOUNT }
             CategoryRow(
                 Icons.Outlined.HighQuality,
                 stringResource(R.string.cat_video),
@@ -193,6 +203,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
         } else {
             val title = stringResource(
                 when (current) {
+                    SettingsCategory.ACCOUNT -> R.string.settings_account
                     SettingsCategory.VIDEO -> R.string.cat_video
                     SettingsCategory.AUDIO -> R.string.cat_audio
                     SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
@@ -213,6 +224,17 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             }
 
             when (current) {
+                SettingsCategory.ACCOUNT -> {
+                    AccountSettingsPanel(
+                        acct = acct,
+                        host = host,
+                        app = app,
+                        snackbar = snackbar,
+                        onOpenLogin = { dialog = "accountLogin" },
+                        onSignOut = { dialog = "signOut" },
+                        onUnbindThis = { dialog = "unbindThis" },
+                    )
+                }
                 SettingsCategory.VIDEO -> {
                     Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
                     Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
@@ -535,7 +557,254 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 app.devices.clear()
             },
         )
+        "accountLogin" -> AccountLoginDialog(
+            busy = acct.loading,
+            onDismiss = { dialog = null },
+            onLogin = { user, pass ->
+                app.account.loginPassword(user, pass)
+                dialog = null
+            },
+        )
+        "signOut" -> ConfirmDialog(
+            title = stringResource(R.string.account_sign_out_title),
+            text = stringResource(R.string.account_sign_out_text),
+            confirm = stringResource(R.string.account_sign_out),
+            destructive = true,
+            onDismiss = { dialog = null },
+            onConfirm = {
+                dialog = null
+                scope.launch { app.account.logout() }
+            },
+        )
+        "unbindThis" -> ConfirmDialog(
+            title = stringResource(R.string.account_unbind_confirm_title),
+            text = stringResource(R.string.account_unbind_confirm_text),
+            confirm = stringResource(R.string.account_unbind_this),
+            destructive = true,
+            onDismiss = { dialog = null },
+            onConfirm = {
+                dialog = null
+                val id = acct.hostBinding?.deviceId
+                if (id != null) {
+                    scope.launch {
+                        val err = runCatching { app.account.unbindOwnedDevice(id) }.exceptionOrNull()
+                        snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_unbind_done))
+                    }
+                }
+            },
+        )
     }
+}
+
+@Composable
+private fun AccountSettingsPanel(
+    acct: app.airhand.android.data.AccountState,
+    host: app.airhand.android.host.HostStatus,
+    app: AirhandApp,
+    snackbar: SnackbarHostState,
+    onOpenLogin: () -> Unit,
+    onSignOut: () -> Unit,
+    onUnbindThis: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    fun openExternal(url: String) {
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    if (acct.serverInfo?.needsSetup == true) {
+        Item(
+            Icons.Outlined.Info,
+            stringResource(R.string.settings_account),
+            stringResource(R.string.account_setup_needed),
+            warn = true,
+        ) {
+            scope.launch {
+                val url = acct.apiUrl ?: acct.serverInfo.publicApiUrl ?: app.account.resolveApiUrl()
+                if (url != null) openExternal(url)
+            }
+        }
+    }
+
+    val sess = acct.session
+    if (sess != null) {
+        val role = stringResource(if (sess.user.role == "admin") R.string.account_role_admin else R.string.account_role_user)
+        Item(
+            Icons.Outlined.Person,
+            sess.user.label,
+            "@${sess.user.username} · $role",
+        )
+        Item(
+            Icons.Outlined.Sync,
+            stringResource(R.string.account_sync_now),
+            if (acct.loading) "…" else stringResource(R.string.account_synced),
+            enabled = !acct.loading,
+        ) {
+            scope.launch {
+                val err = runCatching { app.account.refreshDevices() }.exceptionOrNull()
+                snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_synced))
+            }
+        }
+        if (acct.hostBinding != null) {
+            Item(
+                Icons.Outlined.VerifiedUser,
+                stringResource(R.string.account_unbind_this),
+                stringResource(R.string.share_bound_desc, sess.user.label),
+                enabled = !acct.loading,
+                onClick = onUnbindThis,
+            )
+        } else {
+            Item(
+                Icons.Outlined.VerifiedUser,
+                stringResource(R.string.account_bind_this),
+                stringResource(R.string.share_unbound_desc, sess.user.label),
+                enabled = !acct.loading,
+            ) {
+                scope.launch {
+                    val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
+                    val err = runCatching { app.account.bindThisDevice(currentCode = code) }.exceptionOrNull()
+                    snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_bind_done))
+                }
+            }
+        }
+        val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
+        if (webUrl != null) {
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard), webUrl) {
+                openExternal(webUrl)
+            }
+        }
+        Item(
+            Icons.Outlined.DeleteSweep,
+            stringResource(R.string.account_sign_out),
+            sess.server,
+            warn = true,
+            onClick = onSignOut,
+        )
+    } else {
+        val regText = when (acct.serverInfo?.registrationMode) {
+            "invite_only" -> stringResource(R.string.account_registration_invite)
+            "closed" -> stringResource(R.string.account_registration_closed)
+            else -> stringResource(R.string.account_registration_open)
+        }
+        Item(
+            Icons.Outlined.Person,
+            stringResource(R.string.settings_account),
+            acct.error ?: regText,
+            warn = acct.error != null,
+        )
+        Item(
+            Icons.Outlined.VerifiedUser,
+            stringResource(R.string.account_sign_in_password),
+            stringResource(R.string.account_signed_out_summary),
+            enabled = !acct.loading,
+            onClick = onOpenLogin,
+        )
+        Item(
+            Icons.Outlined.Sync,
+            if (acct.browserLoginPending) stringResource(R.string.account_browser_waiting) else stringResource(R.string.account_sign_in_browser),
+            if (acct.browserLoginPending) stringResource(R.string.account_browser_hint) else regText,
+            enabled = !acct.loading,
+        ) {
+            if (acct.browserLoginPending) {
+                app.account.cancelBrowserLogin()
+            } else {
+                scope.launch {
+                    runCatching { app.account.startBrowserLogin() }
+                        .onSuccess { start -> openExternal(start.loginUrl) }
+                        .onFailure { err -> snackbar.showSnackbar(err.message ?: ctx.getString(R.string.account_sign_in)) }
+                }
+            }
+        }
+        val oauth = acct.serverInfo?.oauth
+        if (oauth?.google == true) {
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_google), regText, enabled = !acct.loading) {
+                scope.launch {
+                    runCatching { app.account.startBrowserLogin() }
+                        .onSuccess { s -> openExternal(app.account.oauthUrl("google", s)) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                }
+            }
+        }
+        if (oauth?.github == true) {
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_github), regText, enabled = !acct.loading) {
+                scope.launch {
+                    runCatching { app.account.startBrowserLogin() }
+                        .onSuccess { s -> openExternal(app.account.oauthUrl("github", s)) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                }
+            }
+        }
+        if (oauth?.wechat == true) {
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_wechat), regText, enabled = !acct.loading) {
+                scope.launch {
+                    runCatching { app.account.startBrowserLogin() }
+                        .onSuccess { s -> openExternal(app.account.oauthUrl("wechat", s)) }
+                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountLoginDialog(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onLogin: suspend (String, String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!submitting && !busy) onDismiss() },
+        title = { Text(stringResource(R.string.account_sign_in_password)) },
+        text = {
+            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text(stringResource(R.string.account_username)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(stringResource(R.string.account_password)) },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = username.isNotBlank() && password.isNotEmpty() && !submitting && !busy,
+                onClick = {
+                    submitting = true
+                    error = null
+                    scope.launch {
+                        val err = runCatching { onLogin(username, password) }.exceptionOrNull()
+                        submitting = false
+                        if (err != null) error = err.message
+                    }
+                },
+            ) { Text(stringResource(R.string.account_sign_in)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !submitting && !busy) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 /**

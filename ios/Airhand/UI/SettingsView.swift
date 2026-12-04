@@ -1,6 +1,7 @@
 import SwiftUI
+import UIKit
 
-/// 设置：服务器、本机、远程控制的默认值、数据、关于
+/// 设置：账号、服务器、本机、远程控制的默认值、数据、关于
 struct SettingsView: View {
     @Bindable var app: AppModel
     @State private var server = ""
@@ -9,6 +10,12 @@ struct SettingsView: View {
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmClear = false
+    @State private var confirmSignOut = false
+    @State private var confirmUnbind = false
+    @State private var showLogin = false
+    @State private var loginUser = ""
+    @State private var loginPass = ""
+    @State private var loginError: String?
     @State private var showTips = false
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
@@ -35,6 +42,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                accountSection
+
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField(L.t("server_address"), text: $server, prompt: Text("relay.example.com:4433"))
@@ -170,6 +179,25 @@ struct SettingsView: View {
                 paired = 0
             }
         } message: { Text(L.t("share_forget_paired_text")) }
+        .confirmationDialog(L.t("account_sign_out_title"), isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button(L.t("account_sign_out"), role: .destructive) {
+                Task { await app.account.logout() }
+            }
+        } message: { Text(L.t("account_sign_out_text")) }
+        .confirmationDialog(L.t("account_unbind_confirm_title"), isPresented: $confirmUnbind, titleVisibility: .visible) {
+            Button(L.t("account_unbind_this"), role: .destructive) {
+                if let id = app.account.hostBinding?.deviceId {
+                    Task {
+                        do {
+                            try await app.account.unbindOwnedDevice(id)
+                            app.show(L.t("account_unbind_done"))
+                        } catch {
+                            app.show(error.localizedDescription)
+                        }
+                    }
+                }
+            }
+        } message: { Text(L.t("account_unbind_confirm_text")) }
         .confirmationDialog(L.t("clear_devices"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(L.t("delete"), role: .destructive) {
                 app.closeSession()
@@ -178,6 +206,197 @@ struct SettingsView: View {
             }
         } message: { Text(L.t("clear_devices_confirm")) }
         .sheet(isPresented: $showTips) { GestureTips(mode: .trackpad, os: .windows).presentationDetents([.large]) }
+        .sheet(isPresented: $showLogin) { loginSheet }
+    }
+
+    @ViewBuilder
+    private var accountSection: some View {
+        let acct = app.account
+        Section {
+            if acct.serverInfo?.needsSetup == true {
+                Button {
+                    Task {
+                        if let u = acct.apiUrl ?? acct.serverInfo?.publicApiUrl ?? (await acct.resolveApiUrl()),
+                           let url = URL(string: u)
+                        {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                } label: {
+                    Text(L.t("account_setup_needed")).font(.caption).foregroundStyle(Theme.warn)
+                }
+            }
+            if let sess = acct.session {
+                let role = L.t(sess.user.role == "admin" ? "account_role_admin" : "account_role_user")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sess.user.label).font(.headline).foregroundStyle(Theme.text)
+                    Text("@\(sess.user.username) · \(role)").font(.caption).foregroundStyle(Theme.sub)
+                }
+                Button {
+                    Task {
+                        do {
+                            _ = try await acct.refreshDevices()
+                            app.show(L.t("account_synced"))
+                        } catch {
+                            app.show(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(L.t("account_sync_now")).foregroundStyle(Theme.text)
+                        Spacer()
+                        if acct.loading { ProgressView().controlSize(.small) }
+                    }
+                }
+                .disabled(acct.loading)
+                if acct.hostBinding != nil {
+                    Button { confirmUnbind = true } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("account_unbind_this")).foregroundStyle(Theme.text)
+                            Text(L.t("share_bound_desc", sess.user.label)).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    .disabled(acct.loading)
+                } else {
+                    Button {
+                        Task {
+                            do {
+                                let code = app.hostLive?.code ?? hostCode?.code
+                                _ = try await acct.bindThisDevice(currentCode: code)
+                                app.show(L.t("account_bind_done"))
+                            } catch {
+                                app.show(error.localizedDescription)
+                            }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("account_bind_this")).foregroundStyle(Theme.c3)
+                            Text(L.t("share_unbound_desc", sess.user.label)).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    .disabled(acct.loading)
+                }
+                if let webUrl = acct.apiUrl ?? acct.serverInfo?.publicApiUrl, let url = URL(string: webUrl) {
+                    Button { UIApplication.shared.open(url) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("account_open_dashboard")).foregroundStyle(Theme.text)
+                            Text(webUrl).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                }
+                Button(L.t("account_sign_out"), role: .destructive) { confirmSignOut = true }
+            } else {
+                if let err = acct.error {
+                    Text(err).font(.caption).foregroundStyle(Theme.bad)
+                }
+                Button(L.t("account_sign_in_password")) {
+                    loginError = nil
+                    showLogin = true
+                }
+                .disabled(acct.loading)
+                if acct.browserLoginPending {
+                    Button(role: .cancel) { acct.cancelBrowserLogin() } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(L.t("account_browser_waiting"))
+                            }
+                            Text(L.t("account_browser_hint")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                } else {
+                    Button(L.t("account_sign_in_browser")) {
+                        Task {
+                            do {
+                                let start = try await acct.startBrowserLogin()
+                                if let url = URL(string: start.loginUrl) { UIApplication.shared.open(url) }
+                            } catch {
+                                app.show(error.localizedDescription)
+                            }
+                        }
+                    }
+                    .disabled(acct.loading)
+                }
+                if acct.serverInfo?.oauth.google == true {
+                    oauthButton("google", label: L.t("account_oauth_google"))
+                }
+                if acct.serverInfo?.oauth.github == true {
+                    oauthButton("github", label: L.t("account_oauth_github"))
+                }
+                if acct.serverInfo?.oauth.wechat == true {
+                    oauthButton("wechat", label: L.t("account_oauth_wechat"))
+                }
+            }
+        } header: {
+            Text(L.t("settings_account"))
+        } footer: {
+            if !acct.signedIn {
+                Text(registrationText)
+            }
+        }
+    }
+
+    private func oauthButton(_ provider: String, label: String) -> some View {
+        Button(label) {
+            Task {
+                do {
+                    let start = try await app.account.startBrowserLogin()
+                    if let url = URL(string: app.account.oauthUrl(provider, start: start)) {
+                        UIApplication.shared.open(url)
+                    }
+                } catch {
+                    app.show(error.localizedDescription)
+                }
+            }
+        }
+        .disabled(app.account.loading)
+    }
+
+    private var registrationText: String {
+        switch app.account.serverInfo?.registrationMode {
+        case "invite_only": return L.t("account_registration_invite")
+        case "closed": return L.t("account_registration_closed")
+        default: return L.t("account_registration_open")
+        }
+    }
+
+    private var loginSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L.t("account_username"), text: $loginUser)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField(L.t("account_password"), text: $loginPass)
+                }
+                if let e = loginError {
+                    Section { Text(e).foregroundStyle(Theme.bad).font(.footnote) }
+                }
+            }
+            .navigationTitle(L.t("account_sign_in_password"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { showLogin = false }.disabled(app.account.loading)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L.t("account_sign_in")) {
+                        loginError = nil
+                        Task {
+                            do {
+                                try await app.account.loginPassword(username: loginUser, password: loginPass)
+                                loginPass = ""
+                                showLogin = false
+                            } catch {
+                                loginError = error.localizedDescription
+                            }
+                        }
+                    }
+                    .disabled(loginUser.trimmingCharacters(in: .whitespaces).isEmpty || loginPass.isEmpty || app.account.loading)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private var currentCode: String {
@@ -225,7 +444,8 @@ struct SettingsView: View {
         var s = app.settings
         let newServer = server.trimmingCharacters(in: .whitespaces)
         let newFp = fingerprint.trimmingCharacters(in: .whitespaces)
-        if newServer != s.server || newFp != s.fingerprint {
+        let serverChanged = newServer != s.server
+        if serverChanged || newFp != s.fingerprint {
             // 换了服务器或者重新保存了指纹：忘掉第一次连接时记下的证书
             s.trustServer = nil
             s.trustFp = nil
@@ -234,6 +454,9 @@ struct SettingsView: View {
         s.fingerprint = newFp
         s.deviceName = name.trimmingCharacters(in: .whitespaces)
         app.settings = s
+        if serverChanged {
+            app.account.onServerSwitched(newServer)
+        }
         app.closeSession()
         app.closeTerminal()
         app.controller.restart()

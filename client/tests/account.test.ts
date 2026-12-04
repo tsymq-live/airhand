@@ -273,3 +273,87 @@ test("rememberSession 自动将外部设备同步到云端并保留现有分组�
   });
   stop();
 });
+
+test("WebConsole account 代理使用同源凭证与 X-Airhand-Web 头并透传 AccountError", async () => {
+  const requests: { url: string; method: string; headers: Record<string, string>; body?: string; credentials?: string }[] = [];
+  const sampleState = {
+    server: "relay.example.com:4433",
+    apiUrl: "https://relay.example.com:8443",
+    resolvedApiUrl: "https://relay.example.com:8443",
+    signedIn: true,
+    user: { id: "u1", username: "alice", displayName: "Alice", email: "", role: "user" },
+    hostBound: null,
+    pendingTicket: false,
+  };
+  let nextError: { status: number; body: object } | null = null;
+  const webSandbox: any = {
+    console,
+    JSON,
+    URL,
+    Promise,
+    Error,
+    setInterval: () => 0,
+    setTimeout,
+    clearTimeout,
+    document: { hasFocus: () => false },
+    window: { addEventListener: () => {}, open: () => null },
+    location: { href: "https://web.example.com/sub/" },
+    getLang: () => "zh",
+    ConsoleLink: class {
+      constructor() {}
+    },
+    fetch: async (url: string, init: RequestInit) => {
+      requests.push({
+        url,
+        method: init.method ?? "GET",
+        headers: (init.headers as Record<string, string>) ?? {},
+        body: typeof init.body === "string" ? init.body : undefined,
+        credentials: init.credentials,
+      });
+      if (nextError) {
+        const err = nextError;
+        nextError = null;
+        return {
+          ok: false,
+          status: err.status,
+          text: async () => JSON.stringify(err.body),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify(
+            url.endsWith("devices")
+              ? { ownedDevices: [], savedDevices: [], groups: [] }
+              : sampleState,
+          ),
+      };
+    },
+  };
+  loadLib("backend/web.ts", webSandbox, ["webBackend"]);
+  const backend = webSandbox.webBackend();
+  assert.equal(backend.account.bindHost, undefined);
+  assert.equal(backend.account.unbindHost, undefined);
+
+  const st = await backend.account.state(true);
+  assert.equal(st.signedIn, true);
+  assert.equal(requests[0].url, "https://web.example.com/sub/api/account/state?refresh=1");
+  assert.equal(requests[0].credentials, "same-origin");
+  assert.equal(requests[0].headers["X-Airhand-Web"], "1");
+
+  const events: any[] = [];
+  const off = backend.account.onChanged((s: any) => events.push(s));
+  await backend.account.loginPassword("alice", "pw");
+  assert.equal(requests[1].method, "POST");
+  assert.equal(requests[1].url, "https://web.example.com/sub/api/account/login");
+  assert.deepEqual(JSON.parse(requests[1].body!), { username: "alice", password: "pw" });
+  assert.equal(events.length, 1);
+
+  await backend.account.listDevices();
+  assert.equal(requests[2].url, "https://web.example.com/sub/api/account/devices");
+
+  nextError = { status: 401, body: { code: "unauthorized", message: "expired" } };
+  await assert.rejects(() => backend.account.listDevices(), { code: "unauthorized", message: "expired" });
+  off();
+});

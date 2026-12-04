@@ -13,6 +13,7 @@ struct AirhandApp: App {
             RootView(app: app)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                .task { await app.account.restore() }
         }
         .onChange(of: phase) { _, p in
             app.controller.setForeground(p == .active)
@@ -21,6 +22,11 @@ struct AirhandApp: App {
                 app.hostLive = HostLive.load()
                 // 自动检查更新（打开了的话，最多 6 小时一次）：找到了提示一次，点“查看”打开发布页面
                 app.updater.autoCheck()
+                Task { @MainActor in
+                    if app.account.signedIn {
+                        _ = try? await app.account.refreshDevices()
+                    }
+                }
             }
             // 切到别的应用一会儿（复制个东西）再回来，会话不断：系统给的后台时间里连接保持着（终端也是；
             // 被系统挂起断了的话，对方把终端留着，回来时重连接回原来的终端）

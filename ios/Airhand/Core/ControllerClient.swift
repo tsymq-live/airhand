@@ -19,6 +19,9 @@ final class ControllerClient {
     @ObservationIgnored private let learnTrust: (String, String) -> Void
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
+    @ObservationIgnored var authTokenProvider: (() -> String?)?
+    @ObservationIgnored var onServerMeta: ((String?, String?, String?) -> Void)?
+    @ObservationIgnored var onDeviceStatus: ((String, String, Bool, String, String) -> Void)?
 
     init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
         self.settings = settings
@@ -79,6 +82,16 @@ final class ControllerClient {
         if need { start() }
     }
 
+    func setAuthToken(_ token: String?) {
+        let h = handle
+        guard h != 0 else { return }
+        let cmd: JSON = ["cmd": "setAuthToken", "token": token.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()]
+        let json = Json.string(cmd)
+        DispatchQueue.global().async {
+            _ = Native.ctlCall(h, json)
+        }
+    }
+
     private func scheduleStop() {
         lock.lock(); let idle = !foreground && users == 0; lock.unlock()
         guard idle else { return }
@@ -101,9 +114,11 @@ final class ControllerClient {
             setState(.disconnected(Problem(kind: "failed", detail: L.t("server_not_set"))), error: L.t("server_not_set"))
             return
         }
+        let token = authTokenProvider?()?.trimmingCharacters(in: .whitespaces)
         let cfg: JSON = [
             "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
             "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.load() ?? NSNull(),
+            "authToken": token.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
         ]
         do {
             let h = try Native.ctlStart(Json.string(cfg))
@@ -155,6 +170,24 @@ final class ControllerClient {
                 let code = String(e.int("code") ?? 0)
                 lock.lock(); let handlers = Array(hostOnlineHandlers.values); lock.unlock()
                 handlers.forEach { $0(code) }
+            case "serverMeta":
+                if handle == h {
+                    let apiUrl = e.str("apiUrl").flatMap { $0.isEmpty ? nil : $0 }
+                    let acc = e.obj("account")
+                    let uid = acc?.str("userId").flatMap { $0.isEmpty ? nil : $0 }
+                    let uname = acc?.str("username").flatMap { $0.isEmpty ? nil : $0 }
+                    DispatchQueue.main.async { self.onServerMeta?(apiUrl, uid, uname) }
+                }
+            case "deviceStatus":
+                if handle == h {
+                    let deviceId = e.str("deviceId") ?? ""
+                    let c = e.int("code") ?? 0
+                    let code = c > 0 ? String(format: "%06d", c) : ""
+                    let online = e.bool("online")
+                    let name = e.str("name") ?? ""
+                    let os = e.str("os") ?? ""
+                    DispatchQueue.main.async { self.onDeviceStatus?(deviceId, code, online, name, os) }
+                }
             case "serverTrust":
                 if let server = e.str("server"), let fp = e.str("fp") {
                     DispatchQueue.main.async { self.learnTrust(server, fp) }

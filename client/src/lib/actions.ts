@@ -472,7 +472,7 @@ export async function openAccountPortal(): Promise<void> {
 }
 
 export async function bindCurrentHost(alias?: string): Promise<OwnedDevice> {
-  if (!api.account) throw new Error("account backend unavailable");
+  if (!api.account?.bindHost) throw new Error("host binding unavailable");
   const dev = await api.account.bindHost(alias);
   await api.account.state(false).then(store.setAccount).catch(() => {});
   await loadCloudDevices();
@@ -480,7 +480,7 @@ export async function bindCurrentHost(alias?: string): Promise<OwnedDevice> {
 }
 
 export async function unbindCurrentHost(): Promise<AccountState> {
-  if (!api.account) throw new Error("account backend unavailable");
+  if (!api.account?.unbindHost) throw new Error("host binding unavailable");
   const st = await api.account.unbindHost();
   store.setAccount(st);
   if (st.signedIn) await loadCloudDevices();

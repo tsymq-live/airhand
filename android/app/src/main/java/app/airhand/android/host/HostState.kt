@@ -32,6 +32,8 @@ data class HostStatus(
     val stoppedReason: String? = null,
     /** 声音共享不了的原因 */
     val audioProblem: String? = null,
+    /** 本机的端到端加密公钥（64 位十六进制） */
+    val hostKey: String? = null,
 )
 
 object HostState {

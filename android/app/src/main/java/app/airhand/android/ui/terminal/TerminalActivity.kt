@@ -199,6 +199,7 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     val view = LocalView.current
     val phase by s.phase.collectAsState()
     val termState by s.termState.collectAsState()
+    val guestThrottled by s.guestThrottled.collectAsState()
     val name by s.hostName.collectAsState()
     val rtt by s.rttMs.collectAsState()
     val web by s.webView.collectAsState()
@@ -307,6 +308,22 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
                 confirmClose = true
             },
         )
+        if (guestThrottled && live) {
+            Surface(color = Color(0xE6261E10), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(16.dp))
+                    Text(
+                        stringResource(R.string.guest_throttled_banner),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
         Box(
             Modifier
                 .weight(1f)

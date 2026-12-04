@@ -18,8 +18,8 @@ use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::Duration;
 
 use airhand_mobile::ctl::{Ctl, LinkSettings};
-use airhand_mobile::host::{Host, HostConfig};
 use airhand_mobile::files;
+use airhand_mobile::host::{Host, HostConfig};
 use airhand_proto::session::Codec;
 
 pub use airhand_mobile::{hex, unhex};
@@ -44,7 +44,10 @@ unsafe fn read_str(s: *const c_char) -> Option<String> {
     if s.is_null() {
         return None;
     }
-    unsafe { CStr::from_ptr(s) }.to_str().ok().map(str::to_owned)
+    unsafe { CStr::from_ptr(s) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
 }
 
 fn out_str(s: Option<String>) -> *mut c_char {
@@ -214,6 +217,20 @@ pub unsafe extern "C" fn ah_check_fingerprint(fp: *const c_char) -> *mut c_char 
     )
 }
 
+/// 移动端账号与云端设备 HTTP RPC
+///
+/// # Safety
+/// `json` 为空或者是以 0 结尾的字符串；返回字符串由调用方用 [`ah_string_free`] 释放
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_account_call(json: *const c_char) -> *mut c_char {
+    let req = unsafe { read_str(json) }.unwrap_or_default();
+    let resp = guard(
+        r#"{"err":{"code":"panic","message":"native panic"}}"#.into(),
+        || airhand_mobile::account::call(&req),
+    );
+    out_str(Some(resp))
+}
+
 // ───────────────────────────── 控制端 ─────────────────────────────
 
 /// 开始连接服务器（自动重连）。配置见 `airhand_mobile::ctl::LinkSettings`。失败返回 0，原因写进 `err`
@@ -337,7 +354,11 @@ pub unsafe extern "C" fn ah_ctl_mic(h: i64, sid: u32, data: *const u8, len: usiz
 /// # Safety
 /// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ah_files_list(key: i64, path: *const c_char, recursive: bool) -> *mut c_char {
+pub unsafe extern "C" fn ah_files_list(
+    key: i64,
+    path: *const c_char,
+    recursive: bool,
+) -> *mut c_char {
     let path = unsafe { read_str(path) }.unwrap_or_default();
     out_str(Some(guard(r#"{"error":"io"}"#.to_string(), || {
         files::list(key, &path, recursive)
@@ -349,7 +370,12 @@ pub unsafe extern "C" fn ah_files_list(key: i64, path: *const c_char, recursive:
 /// # Safety
 /// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ah_files_open(key: i64, path: *const c_char, size: i64, mtime: i64) -> i64 {
+pub unsafe extern "C" fn ah_files_open(
+    key: i64,
+    path: *const c_char,
+    size: i64,
+    mtime: i64,
+) -> i64 {
     let path = unsafe { read_str(path) }.unwrap_or_default();
     guard(0, || files::open(key, &path, size, mtime))
 }

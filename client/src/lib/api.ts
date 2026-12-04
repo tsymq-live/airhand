@@ -580,7 +580,7 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
-  /** 账号与云端设备（只有桌面版；网页端请直接访问门户站点） */
+  /** 账号与云端设备（桌面版与网页控制台） */
   readonly account?: AccountBackend;
   /** 云端已绑定被控端上下线状态推送 */
   onDeviceStatus(cb: (u: DeviceStatusUpdate) => void): () => void;
@@ -642,6 +642,7 @@ export interface ServerAuthInfo {
 export interface BrowserLoginStart {
   ticketId: string;
   expiresInSecs: number;
+  loginUrl?: string;
 }
 
 export interface BrowserLoginPoll {
@@ -727,8 +728,8 @@ export interface AccountBackend {
   cancelBrowserLogin(): Promise<void>;
   logout(): Promise<AccountState>;
   openPortal(): Promise<void>;
-  bindHost(alias?: string): Promise<OwnedDevice>;
-  unbindHost(): Promise<AccountState>;
+  bindHost?(alias?: string): Promise<OwnedDevice>;
+  unbindHost?(): Promise<AccountState>;
   listDevices(): Promise<CloudDevicesSnapshot>;
   updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;
   unbindOwned(id: string): Promise<void>;

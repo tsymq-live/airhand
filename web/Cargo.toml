@@ -12,11 +12,13 @@ license = "MIT"
 airhand-link = { path = "../crates/airhand-link", features = ["console"] }
 airhand-proto = { path = "../crates/airhand-proto" }
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json", "query"] }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-hyper = { version = "1", features = ["server", "http1"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rand = "0.9"
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +30,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+webpki-roots = "1"
 
 # 工作区的 profile 只在工作区根生效，与中转服务器（根目录 Cargo.toml）相同
 [profile.release]

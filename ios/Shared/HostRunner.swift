@@ -31,6 +31,7 @@ final class HostRunner {
             return
         }
         let screen = ScreenEncoder.screenPixels()
+        let binding = HostBinding.load()
         var cfg: JSON = [
             "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
             "name": deviceName(s), "os": osName, "identity": IdentityStore.load() ?? NSNull(),
@@ -38,6 +39,8 @@ final class HostRunner {
             "displays": [DisplayInfo(index: 0, name: UIDevice.current.model, width: screen.width, height: screen.height, primary: true).json],
             "codecs": ScreenEncoder.codecs.map(\.wire), "input": false, "touch": false, "actions": [String](), "platform": "ios",
             "pairing": PairingFile.load() ?? NSNull(),
+            "authToken": binding?.deviceToken ?? NSNull(),
+            "sameAccount": binding != nil,
         ]
         if let c = SavedHostCode.load() { cfg["reclaim"] = ["code": c.code, "secret": c.secret] } else { cfg["reclaim"] = NSNull() }
         do {
@@ -144,8 +147,15 @@ final class HostRunner {
             case "registered":
                 if let code = e.int("code"), let secret = e.str("secret") {
                     SavedHostCode(code: code, secret: secret).save()
-                    update { $0.code = code }
+                    let hk = e.str("hostKey")
+                    update {
+                        $0.code = code
+                        if let hk, !hk.isEmpty { $0.hostKey = hk }
+                    }
                 }
+            case "deviceUnbound":
+                HostBinding.clear()
+                update { $0.unbound = true }
             case "pairing":
                 if let st = e.obj("state") {
                     PairingFile.save(st)
@@ -211,6 +221,10 @@ final class HostRunner {
         case "kickAll", "newCode", "newPairingCode", "forgetPaired":
             if c.op == "newCode" { announced.removeAll() }
             if let err = Native.hostCall(host, Json.string(["op": c.op])) { Log.warn("host \(c.op): \(err)") }
+        case "refreshAuth":
+            let b = HostBinding.load()
+            let cmd: JSON = ["op": "refreshAuth", "token": b?.deviceToken ?? NSNull(), "sameAccount": b != nil]
+            if let err = Native.hostCall(host, Json.string(cmd)) { Log.warn("host refreshAuth: \(err)") }
         default: break
         }
     }

@@ -75,6 +75,7 @@ export function AccountButton() {
   const signedIn = Boolean(account?.signedIn && account.user);
   const user = account?.user ?? null;
   const hostBound = account?.hostBound ?? null;
+  const canBindHost = Boolean(api.account.bindHost && api.account.unbindHost);
   const label = user ? user.displayName || user.username : t("account.signIn");
 
   const onPasswordLogin = async (e: FormEvent) => {
@@ -172,7 +173,7 @@ export function AccountButton() {
       >
         <IconUser size={16} />
         <span className="account-btn-text">{label}</span>
-        {hostBound && <span className="account-bound-dot" />}
+        {canBindHost && hostBound && <span className="account-bound-dot" />}
       </button>
 
       {open && (
@@ -194,29 +195,31 @@ export function AccountButton() {
 
               {error && <div className="account-error">{error}</div>}
 
-              <div className="am-group">
-                <div className="am-row am-stack">
-                  <div className="am-row-line">
-                    <span className="am-label">
-                      <IconLink size={13} /> {t("account.hostBinding")}
-                    </span>
-                    <span className="small muted">
-                      {hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}
-                    </span>
-                  </div>
-                  <div className="account-row-actions">
-                    {hostBound ? (
-                      <button className="account-action-btn danger" disabled={busy} onClick={() => void onUnbindHost()}>
-                        {t("account.unbindHost")}
-                      </button>
-                    ) : (
-                      <button className="account-action-btn primary" disabled={busy} onClick={() => void onBindHost()}>
-                        {t("account.bindHost")}
-                      </button>
-                    )}
+              {canBindHost && (
+                <div className="am-group">
+                  <div className="am-row am-stack">
+                    <div className="am-row-line">
+                      <span className="am-label">
+                        <IconLink size={13} /> {t("account.hostBinding")}
+                      </span>
+                      <span className="small muted">
+                        {hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}
+                      </span>
+                    </div>
+                    <div className="account-row-actions">
+                      {hostBound ? (
+                        <button className="account-action-btn danger" disabled={busy} onClick={() => void onUnbindHost()}>
+                          {t("account.unbindHost")}
+                        </button>
+                      ) : (
+                        <button className="account-action-btn primary" disabled={busy} onClick={() => void onBindHost()}>
+                          {t("account.bindHost")}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               <div className="am-group">
                 <button className="dd-item" onClick={() => void onOpenPortal()}>

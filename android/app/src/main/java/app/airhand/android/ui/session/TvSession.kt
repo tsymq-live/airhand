@@ -101,6 +101,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     val current by session.currentDisplay.collectAsState()
     val name by session.hostName.collectAsState()
     val notices by session.notices.collectAsState()
+    val guestThrottled by session.guestThrottled.collectAsState()
     val hello by session.hello.collectAsState()
     val os = OsKind.of(hello?.os)
     val settings by AirhandApp.instance.settings.flow.collectAsState()
@@ -182,7 +183,19 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
         SessionStatus(session, big = true, onExit = onExit)
 
         // 被控端的提示（电视只看不操作：不能操作的提示不显示）
-        Column(Modifier.align(Alignment.TopCenter).padding(top = 24.dp)) {
+        Column(Modifier.align(Alignment.TopCenter).padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (guestThrottled && phase == RemoteSession.Phase.Live) {
+                Text(
+                    stringResource(R.string.guest_throttled_banner),
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xE6261E10))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             notices.values.mapNotNull { Messages.forViewer(it) }.forEach { n ->
                 Text(
                     Messages.notice(ctx, n, os),

@@ -13,7 +13,7 @@ Airhand is a **high-performance, low-latency** remote desktop: the screen is enc
 The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). The two sides meet through a **relay server** that you deploy yourself. It's small, and Docker Compose deploys it with one command. Enter the other side's 6-digit **control code** to connect.
 
 > [!NOTE]
-> **Work in progress (0.4.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> **Work in progress (0.4.1).** Build the relay, clients and web service from the same v11 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
 ## Performance
 
@@ -38,11 +38,12 @@ See [How it works → Video](docs/architecture.md#video) for details.
 - **Smooth on a Mac's Wi-Fi** (macOS): AirDrop's Wi-Fi peer-to-peer link (AWDL) keeps borrowing a Mac's wireless card, which makes remote control over Wi-Fi stutter now and then. The controller says so when it happens, and an option in the menu pauses AWDL while a remote session runs on Wi-Fi (as host or controller) and resumes it afterwards
 - **Privacy mode** (Windows, macOS): with one click the remote computer's monitors all go blank and its keyboard and mouse stop working, so only you can see and control it; it ends by itself after you disconnect, with the remote screen locked first
 - **Fixed control codes**: they survive restarts, upgrades and even server restarts until you change them yourself
-- **Console**: browser-style tabs to control several computers at once, plus a multi-screen overview to watch them all. Computers you've connected to are saved and reconnect with one click; if one is offline, it connects as soon as it comes back
-- **Web console**: the controller can also run in Docker and be used from a browser, with nothing to install on the computer you control from
+- **Accounts & cloud sync**: optional self-hosted accounts built into the relay server (`TCP 8443`, with an embedded admin & self-service web dashboard). Sign in with password, browser ticket or OAuth (Google / GitHub / WeChat) across desktop, web console, Android and iOS to bind hosts to your account, see live online/offline status, organize saved devices into cloud groups and connect to your own bound hosts without entering a pairing code; guest sessions remain supported with configurable relay bandwidth throttling
+- **Console**: browser-style tabs to control several computers at once, plus a multi-screen overview to watch them all. Computers you've connected to are saved locally (and synced to your account when signed in) and reconnect with one click; if one is offline, it connects as soon as it comes back
+- **Web console**: the controller can also run in Docker and be used from a browser, with nothing to install on the computer you control from, including per-browser-session account sign-in and cloud device sync
 - **Remote terminal**: when you only want to run command-line programs such as `claude`, `codex` or `pi` on the other computer, open just a terminal there instead of the screen (Windows / macOS / Linux hosts, running as the signed-in user), from the desktop app or from a phone (Android / iOS): next to no bandwidth, and after a dropped connection you get the same terminal back with its programs still running. [Details](docs/usage.md#remote-terminal)
-- **Android**: control computers and phones from a phone as a trackpad or touchscreen, or share your own screen to get help (a device needs the pairing code shown on the phone the first time, and you're notified whenever one connects); watch on a TV with the remote
-- **iPhone / iPad**: the same remote control as on Android (trackpad / touch gestures, keyboard, mouse with pointer lock on iPad, game controls), or share the screen through the system screen broadcast (view only: iOS doesn't let apps be controlled)
+- **Android**: control computers and phones from a phone as a trackpad or touchscreen, or share your own screen to get help (a device needs the pairing code shown on the phone the first time, and you're notified whenever one connects); supports account sign-in, host binding, cloud groups and live bound-host status; watch on a TV with the remote
+- **iPhone / iPad**: the same remote control as on Android (trackpad / touch gestures, keyboard, mouse with pointer lock on iPad, game controls, account sign-in & cloud sync), or share the screen through the system screen broadcast with optional account host binding (view only: iOS doesn't let apps be controlled)
 - **Audio**: the host's system audio plays on the controller (Opus + adaptive jitter buffer), with optional A/V sync for watching videos. The other way, the controller can send its microphone to meeting apps and voice typing on Windows, macOS 14.2+ and Linux (PipeWire) hosts. Mac and Linux hosts publish **Airhand Microphone** while forwarding is on
 - **Gamepads**: gamepads on the controller (desktop and web consoles, Android phones and TVs, iPhone / iPad) are plugged into Windows and Linux hosts as wired Xbox 360 controllers through [airhand-dock](https://github.com/sqlpxc/airhand-dock), so every game sees a real gamepad, and games make your gamepad vibrate. Game keys on phones can be an on-screen gamepad too. Windows hosts need the [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver, which the Airhand installer includes and offers to install. [Details](docs/usage.md#gamepads)
 - **Handy tools**: two-way clipboard sync (text, plus files and folders, sent when you paste), typing the clipboard as keystrokes, system shortcuts (Win, Alt+Tab, Ctrl+Shift+Esc…), multiple monitors (switch between them, show and control several at once, or give each its own window to put on your own screens in full screen), keyboard lock in fullscreen, quality presets
@@ -71,19 +72,21 @@ See [Known limitations](docs/limitations.md) for platform-specific caveats.
 flowchart LR
     host["Host<br>Windows / macOS / Linux / Android / iOS"]
     relay["Relay server<br>airhand-server (Docker)"]
-    ctrl["Controller<br>desktop console / web console / Android / iOS"]
+    ctrl["Controller<br>desktop / web console / Android / iOS"]
+    dash["Account API & Admin UI<br>HTTPS / HTTP · TCP 8443"]
     host <-->|"QUIC · UDP 4433"| relay
     relay <-->|"QUIC · UDP 4433"| ctrl
+    ctrl <-->|"Account / Devices / OAuth"| dash
     host -. "direct (when possible)" .- ctrl
 ```
 
-The host connects to the relay server and gets a 6-digit control code; the controller uses that code to find it. The server only registers codes, pairs sessions and forwards bytes; sessions are end-to-end encrypted, so it can't see their content. Both the host and the controller connect out to the server, so neither needs an open port or a public IP. Once a session starts, the two ends also try to punch a direct path; when that works, the video no longer goes through the server (otherwise it stays on the relay). See [How it works](docs/architecture.md) for details.
+The host connects to the relay server and gets a 6-digit control code; the controller uses that code to find it. The server only registers codes, pairs sessions and forwards bytes; sessions are end-to-end encrypted, so it can't see their content. Both the host and the controller connect out to the server, so neither needs an open port or a public IP. Once a session starts, the two ends also try to punch a direct path; when that works, the video no longer goes through the server (otherwise it stays on the relay). Alongside UDP 4433, the server also exposes an HTTP/HTTPS control plane on TCP 8443 for account login, bound-host registration, cloud device/group sync and administration. See [How it works](docs/architecture.md) for details.
 
 ## Quick start
 
 You need:
 
-- A machine both sides can reach, with Docker and **UDP 4433** open
+- A machine both sides can reach, with Docker and **UDP 4433** open (plus **TCP 8443** if using accounts, cloud sync and the web admin dashboard)
 - Rust, Node.js 20+ and CMake to build the client (per-platform requirements in [Building](docs/building.md#requirements))
 
 ### 1. Deploy the relay server
@@ -95,7 +98,7 @@ docker compose up -d
 docker compose logs airhand | grep fingerprint   # note the certificate's SHA-256 fingerprint
 ```
 
-The certificate and the control-code database live in `data/`. **Keep that directory**: with a new certificate, clients you've already built can no longer connect. Server settings are in [Deployment](docs/deploy.md#relay-server).
+The certificate and the database (`airhand.db`, holding control codes, accounts and cloud devices) live in `data/`. **Keep that directory**: with a new certificate, clients you've already built can no longer connect. On first launch, open `https://<relay-address>:8443` in your browser to create the initial administrator account. Server settings are in [Deployment](docs/deploy.md#relay-server).
 
 ### 2. Build the client
 
@@ -135,7 +138,7 @@ The server address and fingerprint can also be changed later in the console (cli
 
 1. Install Airhand on both computers (on Windows run the installer: installing for all users needs administrator rights, installing just for yourself doesn't but can't control the lock screen and UAC prompts; on macOS grant the permissions it asks for the first time)
 2. On the computer **to be controlled**, right-click the tray icon (on macOS, click the menu bar icon) to see its 6-digit **control code**
-3. On **your** computer, choose **Open console** from the tray menu and enter the code (this computer can still be controlled while the console is open). The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed
+3. On **your** computer, choose **Open console** from the tray menu and enter the code (this computer can still be controlled while the console is open). The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed (or sign into the same account on both ends and bind the host to connect without a pairing code)
 
 The full guide is in [Usage](docs/usage.md).
 
@@ -148,27 +151,27 @@ cd web
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> docker compose up -d
 ```
 
-Open `http://localhost:8080` on that machine, or `https://<its address>:8080` from other computers. For the access password, the HTTPS certificate and reverse proxies, see [Deployment → Web console](docs/deploy.md#web-console-docker).
+Open `http://localhost:8080` on that machine, or `https://<its address>:8080` from other computers. For the access password, optional `AIRHAND_API_URL`, HTTPS certificate and reverse proxies, see [Deployment → Web console](docs/deploy.md#web-console-docker).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [Usage](docs/usage.md) | Host, Windows installation, configuration file, uninstalling, console, quality, language |
-| [Deployment](docs/deploy.md) | Relay server settings, web console, reverse proxies |
-| [Android](docs/android.md) | Controlling from a phone, sharing the phone, gestures, TVs |
-| [iOS](docs/ios.md) | iPhone / iPad: controlling, sharing the screen, building the IPA |
-| [Building](docs/building.md) | Per-platform requirements and packages, signing, APK |
-| [How it works](docs/architecture.md) | Architecture, source layout, Windows service, video and audio pipelines, A/V sync, files on disk |
-| [Security](docs/security.md) | Encryption and pinning, brute-force protection, control codes and resume tokens |
+| [Usage](docs/usage.md) | Accounts & cloud sync, host binding, Windows installation, configuration file, console, quality, language |
+| [Deployment](docs/deploy.md) | Relay server settings (UDP 4433 & TCP 8443), admin setup, web console, reverse proxies |
+| [Android](docs/android.md) | Controlling from a phone, sharing the phone, account & cloud sync, gestures, TVs |
+| [iOS](docs/ios.md) | iPhone / iPad: controlling, sharing the screen, account & host binding, building the IPA |
+| [Building](docs/building.md) | Per-platform requirements and packages, signing, admin UI, APK |
+| [How it works](docs/architecture.md) | Architecture, source layout, Windows service, account plane, video and audio pipelines, files on disk |
+| [Security](docs/security.md) | Encryption and pinning, brute-force protection, account auth & E2EE isolation, control codes and resume tokens |
 | [Known limitations](docs/limitations.md) | Known issues by platform |
 | [Development](docs/development.md) | Tests, debugging tools, project conventions |
 
 ## Security notes
 
-- Everything runs over TLS 1.3 (QUIC), and clients verify the server by its certificate fingerprint. A client built without a fingerprint remembers the server's certificate on its first connection and refuses a different one later, so only that first connection is unprotected; pin the fingerprint for releases
-- **End-to-end encryption**: the picture, sound, keyboard and mouse input and the clipboard are encrypted between the host and the controller, so the relay server can neither read nor alter them; it only knows who connected to whom, when, and how much traffic flowed. The web console is where end-to-end encryption ends, so the machine running it can see the picture
-- **Control code + pairing code**: the server knows every control code, so the first connection also needs the pairing code from the host's tray (it never goes through the server, and pairing pauses after 5 wrong codes); the host then remembers that controller. The Windows host runs as SYSTEM, so whoever can connect controls the computer with administrator rights; the host's tray always shows who is connected and lets you disconnect them or change the control code or pairing code
+- Everything runs over TLS 1.3 (QUIC on UDP 4433 and HTTP/HTTPS on TCP 8443), and clients verify the server by its certificate fingerprint. A client built without a fingerprint remembers the server's certificate on its first connection and refuses a different one later, so only that first connection is unprotected; pin the fingerprint for releases
+- **End-to-end encryption**: the picture, sound, keyboard and mouse input and the clipboard are encrypted between the host and the controller, so the relay server can neither read nor alter them; it only knows who connected to whom, when, and how much traffic flowed. Signing into an account does not weaken or expose E2EE session keys. The web console is where end-to-end encryption ends, so the machine running it can see the picture
+- **Control code + pairing code**: the server knows every control code, so the first connection also needs the pairing code from the host's tray (it never goes through the server, and pairing pauses after 5 wrong codes), unless both devices are bound/signed into the same account; the host then remembers that controller. The Windows host runs as SYSTEM, so whoever can connect controls the computer with administrator rights; the host's tray always shows who is connected and lets you disconnect them or change the control code or pairing code
 
 See [Security](docs/security.md) for details.
 
@@ -177,7 +180,8 @@ See [Security](docs/security.md) for details.
 | Directory | Contents |
 |---|---|
 | `crates/` | The protocol (`airhand-proto`), the client-to-relay link (`airhand-link`) and the phone core shared by Android and iOS (`airhand-mobile`) |
-| `server/` | Relay server |
+| `server/` | Relay server, account API and embedded admin HTTP/HTTPS server |
+| `admin/` | Self-service account & admin web dashboard (React UI, served by `server/` on TCP 8443) |
 | `web/` | Web console service |
 | `client/` | Desktop client: Tauri (Rust) + React UI, which the web console uses too |
 | `android/` | Android app (Kotlin + Jetpack Compose) and its JNI wrapper of the phone core |

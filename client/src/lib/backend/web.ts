@@ -2,8 +2,29 @@
 //
 // 会话和桌面版一样走 WebSocket（console.ts），连的是同一个端口的 `/ws`。网页版自己的：
 // * 剪贴板在浏览器里同步（navigator.clipboard），规则与桌面版相同：只同步连接之后的变化，并抑制回声；
-// * 没有被控端、托盘和窗口；"我的设备"不保存。
-import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, SessionInfo } from "../api";
+// * 账号与云端设备经同源 `/api/account/*` 与服务端 `web/src/account.rs` 通信（浏览器不持有原始凭证）；
+// * 没有被控端、托盘和窗口；未登录时的本地连接历史仅存内存，登录后由云端设备列表管理。
+import type {
+  AccountBackend,
+  AccountError,
+  AccountState,
+  AppInfo,
+  Backend,
+  BrowserLoginPoll,
+  BrowserLoginStart,
+  CloudDevicesSnapshot,
+  CloudSavedDevice,
+  Command,
+  ConnectOptions,
+  DeviceGroup,
+  OwnedDevice,
+  Problem,
+  ServerAuthInfo,
+  SessionEvent,
+  SessionInfo,
+  UpdateDevicePatch,
+  UpsertSavedDeviceInput,
+} from "../api";
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 
@@ -30,6 +51,43 @@ function consoleUrl(): string {
   return url.href;
 }
 
+async function accountFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const url = new URL(`api/account/${path.replace(/^\/+/, "")}`, location.href);
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Airhand-Web": "1",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (init.body !== undefined && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(url.href, {
+    ...init,
+    credentials: "same-origin",
+    headers,
+  });
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!res.ok) {
+    if (typeof parsed === "object" && parsed !== null && typeof (parsed as { code?: unknown }).code === "string") {
+      throw parsed as AccountError;
+    }
+    throw {
+      code: res.status === 401 ? "unauthorized" : "http_error",
+      message: `HTTP ${res.status}`,
+    } satisfies AccountError;
+  }
+  return (parsed ?? {}) as T;
+}
+
 class WebConsole extends ConsoleLink implements Backend {
   readonly kind = "web" as const;
   /** 在浏览器的标签页里，没有自己的窗口 */
@@ -44,13 +102,116 @@ class WebConsole extends ConsoleLink implements Backend {
   private clipWriteTask: Promise<void> | null = null;
   private clipBusy = false;
 
+  private accountListeners = new Set<(s: AccountState) => void>();
+  private lastAccountState: AccountState | null = null;
+  private accountChannel: BroadcastChannel | null =
+    typeof BroadcastChannel === "function" ? new BroadcastChannel("airhand-account") : null;
+
+  readonly account: AccountBackend = {
+    state: async (refresh) => {
+      const q = refresh ? "state?refresh=1" : "state";
+      const st = await accountFetch<AccountState>(q);
+      this.notifyAccount(st, false);
+      return st;
+    },
+    onChanged: (cb) => {
+      this.accountListeners.add(cb);
+      return () => {
+        this.accountListeners.delete(cb);
+      };
+    },
+    serverInfo: () => accountFetch<ServerAuthInfo>("server-info"),
+    loginPassword: async (username, password) => {
+      const st = await accountFetch<AccountState>("login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+      this.notifyAccount(st, true);
+      return st;
+    },
+    startBrowserLogin: async () => {
+      const res = await accountFetch<BrowserLoginStart>("browser-login/start", { method: "POST" });
+      if (res.loginUrl) {
+        window.open(res.loginUrl, "_blank", "noopener,noreferrer");
+      }
+      if (this.lastAccountState) {
+        this.notifyAccount({ ...this.lastAccountState, pendingTicket: true }, false);
+      }
+      return res;
+    },
+    pollBrowserLogin: async () => {
+      const res = await accountFetch<BrowserLoginPoll>("browser-login/poll", { method: "POST" });
+      if (res.state) this.notifyAccount(res.state, true);
+      return res;
+    },
+    cancelBrowserLogin: async () => {
+      await accountFetch<void>("browser-login/cancel", { method: "POST" });
+      if (this.lastAccountState) {
+        this.notifyAccount({ ...this.lastAccountState, pendingTicket: false }, false);
+      }
+    },
+    logout: async () => {
+      const st = await accountFetch<AccountState>("logout", { method: "POST" });
+      this.notifyAccount(st, true);
+      return st;
+    },
+    openPortal: async () => {
+      const st = this.lastAccountState?.resolvedApiUrl ? this.lastAccountState : await this.account.state(false);
+      const url = st.resolvedApiUrl;
+      if (!url) throw { code: "invalid_server", message: "control-plane API URL unavailable" } satisfies AccountError;
+      window.open(`${url.replace(/\/+$/, "")}/`, "_blank", "noopener,noreferrer");
+    },
+    listDevices: () => accountFetch<CloudDevicesSnapshot>("devices"),
+    updateOwned: (id, patch: UpdateDevicePatch) =>
+      accountFetch<OwnedDevice>(`devices/owned/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+    unbindOwned: (id) => accountFetch<void>(`devices/owned/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    upsertSaved: (input: UpsertSavedDeviceInput) =>
+      accountFetch<CloudSavedDevice>("devices/saved", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateSaved: (id, patch: UpdateDevicePatch) =>
+      accountFetch<CloudSavedDevice>(`devices/saved/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+    deleteSaved: (id) => accountFetch<void>(`devices/saved/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    createGroup: (name, sortOrder) =>
+      accountFetch<DeviceGroup>("devices/groups", {
+        method: "POST",
+        body: JSON.stringify({ name, sortOrder }),
+      }),
+    updateGroup: (id, name, sortOrder) =>
+      accountFetch<DeviceGroup>(`devices/groups/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name, sortOrder }),
+      }),
+    deleteGroup: (id) => accountFetch<void>(`devices/groups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  };
+
   constructor() {
     super(async () => consoleUrl());
+    if (this.accountChannel) {
+      this.accountChannel.onmessage = (ev) => {
+        if (ev?.data && typeof ev.data === "object") {
+          this.notifyAccount(ev.data as AccountState, false);
+        }
+      };
+    }
     setInterval(() => {
       if (document.hasFocus()) void this.syncClipboard(false);
     }, CLIPBOARD_POLL_MS);
     // 在别的程序里复制完切回来：马上同步
     window.addEventListener("focus", () => void this.syncClipboard(false));
+  }
+
+  private notifyAccount(state: AccountState, broadcast: boolean) {
+    this.lastAccountState = state;
+    for (const cb of this.accountListeners) cb(state);
+    if (broadcast) this.accountChannel?.postMessage(state);
   }
 
   override async appInfo(): Promise<AppInfo> {

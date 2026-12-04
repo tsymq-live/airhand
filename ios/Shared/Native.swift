@@ -41,6 +41,11 @@ enum Native {
     /// 指纹合法返回 nil，否则返回原因
     static func checkFingerprint(_ fp: String) -> String? { take(ah_check_fingerprint(fp)) }
 
+    /// 账号 / 设备 / 分组同步 HTTP RPC（见 ah_account_call / airhand_mobile::account）
+    static func accountCall(_ reqJson: String) -> String {
+        take(ah_account_call(reqJson)) ?? #"{"err":{"code":"failed","message":"null"}}"#
+    }
+
     struct StartError: Error, CustomStringConvertible { let description: String }
 
     // ── 控制端 ──

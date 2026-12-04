@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// App 和屏幕广播扩展共用的存储：都在 App Group 的共享目录里（没有 App Group 时退回 App 自己的目录，
 /// 例如没签名的调试构建；那样扩展读不到，共享本机就用不了）。只有这台设备上 Airhand 自己的两个进程能读，
@@ -56,6 +57,10 @@ enum SharedStore {
     static let hostLiveFile = "host-live.json"
     /// App 发给广播扩展的命令
     static let hostCommandFile = "host-command.json"
+    /// 账号登录会话（仅 App 读写）
+    static let accountSessionFile = "account-session.json"
+    /// 本机作为被控端绑定的账号设备令牌（App 和广播扩展共享）
+    static let hostBindingFile = "host-binding.json"
 }
 
 /// 设置（App 和扩展都读；只有 App 写）
@@ -143,6 +148,49 @@ enum IdentityStore {
         guard key.count == 64, load() == nil else { return }
         SharedStore.write(SharedStore.identityFile, File(key: key))
     }
+
+    static func ensure() -> String {
+        if let existing = load(), existing.count == 64 { return existing }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 32, &bytes)
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        save(hex)
+        return hex
+    }
+}
+
+struct AccountUser: Codable, Equatable {
+    var id: String
+    var username: String
+    var displayName: String
+    var role: String
+    var disabled: Bool = false
+    var hasPassword: Bool = true
+
+    var label: String { displayName.isEmpty ? username : displayName }
+}
+
+struct AccountSession: Codable, Equatable {
+    var token: String
+    var apiUrl: String?
+    var server: String
+    var user: AccountUser
+
+    static func load() -> AccountSession? { SharedStore.read(SharedStore.accountSessionFile, as: AccountSession.self) }
+    func save() { SharedStore.write(SharedStore.accountSessionFile, self) }
+    static func clear() { SharedStore.remove(SharedStore.accountSessionFile) }
+}
+
+struct HostBinding: Codable, Equatable {
+    var deviceId: String
+    var deviceToken: String
+    var ownerUserId: String
+    var hostKey: String
+    var server: String = ""
+
+    static func load() -> HostBinding? { SharedStore.read(SharedStore.hostBindingFile, as: HostBinding.self) }
+    func save() { SharedStore.write(SharedStore.hostBindingFile, self) }
+    static func clear() { SharedStore.remove(SharedStore.hostBindingFile) }
 }
 
 /// 本机做被控端时的控制码（固定不变，直到用户更换）
@@ -173,6 +221,8 @@ struct HostLive: Codable, Equatable {
     var server = "connecting"
     var serverProblem: String? = nil
     var code: Int? = nil
+    var hostKey: String? = nil
+    var unbound: Bool? = nil
     var pairingCode: String? = nil
     var pairingLocked = false
     var pairedCount = 0

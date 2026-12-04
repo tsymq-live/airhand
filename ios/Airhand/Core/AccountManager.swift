@@ -1,0 +1,787 @@
+import Foundation
+import Observation
+
+struct OAuthProviders: Equatable {
+    var google = false
+    var github = false
+    var wechat = false
+
+    var any: Bool { google || github || wechat }
+
+    static func parse(_ o: JSON?) -> OAuthProviders {
+        guard let o else { return OAuthProviders() }
+        return OAuthProviders(google: o.bool("google"), github: o.bool("github"), wechat: o.bool("wechat"))
+    }
+}
+
+struct ServerInfo: Equatable {
+    var needsSetup = false
+    var registrationMode = "open"
+    var guestRelayKbps: Int = 0
+    var publicApiUrl: String?
+    var oauth = OAuthProviders()
+
+    static func parse(_ o: JSON) -> ServerInfo {
+        ServerInfo(
+            needsSetup: o.bool("needsSetup"),
+            registrationMode: o.str("registrationMode").flatMap { $0.isEmpty ? nil : $0 } ?? "open",
+            guestRelayKbps: o.int("guestRelayKbps") ?? 0,
+            publicApiUrl: o.str("publicApiUrl").flatMap { $0.isEmpty ? nil : $0 },
+            oauth: OAuthProviders.parse(o.obj("oauth")),
+        )
+    }
+}
+
+struct BrowserLoginStart: Equatable {
+    var ticketId: String
+    var pollSecret: String
+    var expiresInSecs: Int
+    var loginUrl: String
+    var resolvedApiUrl: String?
+}
+
+struct ServerAccountMeta: Equatable {
+    var userId: String
+    var username: String
+}
+
+struct OwnedDevice: Identifiable, Equatable {
+    var id: String
+    var code: String
+    var hostName: String
+    var hostOs: String
+    var alias: String?
+    var groupId: String?
+    var hostKey: String?
+    var online: Bool
+    var activeSessions: Int
+    var liveName: String?
+    var liveOs: String?
+    var lastSeenAt: Double
+
+    var label: String {
+        if let alias, !alias.isEmpty { return alias }
+        if let liveName, !liveName.isEmpty { return liveName }
+        if !hostName.isEmpty { return hostName }
+        return Code.format(code)
+    }
+
+    var displayOs: String {
+        if let liveOs, !liveOs.isEmpty { return liveOs }
+        return hostOs
+    }
+
+    var os: OsKind { OsKind.of(displayOs) }
+
+    static func parse(_ o: JSON) -> OwnedDevice {
+        OwnedDevice(
+            id: o.str("id") ?? "",
+            code: parseCode(o),
+            hostName: o.str("hostname") ?? "",
+            hostOs: o.str("os") ?? "",
+            alias: o.str("alias").flatMap { $0.isEmpty ? nil : $0 },
+            groupId: o.str("groupId").flatMap { $0.isEmpty ? nil : $0 },
+            hostKey: o.str("hostKey").flatMap { $0.isEmpty ? nil : $0 },
+            online: o.bool("online"),
+            activeSessions: o.int("activeSessions") ?? 0,
+            liveName: o.str("liveName").flatMap { $0.isEmpty ? nil : $0 },
+            liveOs: o.str("liveOs").flatMap { $0.isEmpty ? nil : $0 },
+            lastSeenAt: o.dbl("lastSeenAt") ?? 0,
+        )
+    }
+}
+
+struct CloudSavedDevice: Identifiable, Equatable {
+    var id: String
+    var groupId: String?
+    var code: String
+    var alias: String
+    var hostName: String
+    var hostOs: String
+    var hostKey: String
+    var resume: String?
+    var updatedAt: Double
+
+    var label: String {
+        if !alias.isEmpty { return alias }
+        if !hostName.isEmpty { return hostName }
+        return Code.format(code)
+    }
+
+    var os: OsKind { OsKind.of(hostOs) }
+
+    static func parse(_ o: JSON) -> CloudSavedDevice {
+        CloudSavedDevice(
+            id: o.str("id") ?? "",
+            groupId: o.str("groupId").flatMap { $0.isEmpty ? nil : $0 },
+            code: parseCode(o),
+            alias: o.str("alias") ?? "",
+            hostName: o.str("hostName") ?? "",
+            hostOs: o.str("hostOs") ?? "",
+            hostKey: o.str("hostKey") ?? "",
+            resume: Resume.fromJson(o.arr("resumeToken")),
+            updatedAt: o.dbl("updatedAt") ?? 0,
+        )
+    }
+}
+
+struct DeviceGroup: Identifiable, Equatable, Hashable {
+    var id: String
+    var name: String
+    var sortOrder: Int
+    var createdAt: Double
+
+    static func parse(_ o: JSON) -> DeviceGroup {
+        DeviceGroup(
+            id: o.str("id") ?? "",
+            name: o.str("name") ?? "",
+            sortOrder: o.int("sortOrder") ?? 0,
+            createdAt: o.dbl("createdAt") ?? 0,
+        )
+    }
+}
+
+struct CloudSnapshot: Equatable {
+    var ownedDevices: [OwnedDevice] = []
+    var savedDevices: [CloudSavedDevice] = []
+    var groups: [DeviceGroup] = []
+
+    mutating func applyDeviceStatus(deviceId: String, code: String, online: Bool, name: String, os: String) {
+        let normCode = Code.parse(code) ?? code
+        for i in ownedDevices.indices {
+            let d = ownedDevices[i]
+            let matches = (!deviceId.isEmpty && d.id == deviceId) || (!normCode.isEmpty && d.code == normCode)
+            if matches {
+                ownedDevices[i].online = online
+                ownedDevices[i].liveName = (online && !name.isEmpty) ? name : nil
+                ownedDevices[i].liveOs = (online && !os.isEmpty) ? os : nil
+                if !online { ownedDevices[i].activeSessions = 0 }
+            }
+        }
+    }
+
+    static func parse(_ o: JSON) -> CloudSnapshot {
+        let owned = (o.arr("ownedDevices") ?? []).compactMap { $0 as? JSON }.map(OwnedDevice.parse)
+        let saved = (o.arr("savedDevices") ?? []).compactMap { $0 as? JSON }.map(CloudSavedDevice.parse)
+        let groups = (o.arr("groups") ?? []).compactMap { $0 as? JSON }
+            .map(DeviceGroup.parse)
+            .sorted { a, b in a.sortOrder != b.sortOrder ? a.sortOrder < b.sortOrder : a.createdAt < b.createdAt }
+        return CloudSnapshot(ownedDevices: owned, savedDevices: saved, groups: groups)
+    }
+}
+
+struct AccountError: LocalizedError, Equatable {
+    var code: String
+    var message: String
+    var errorDescription: String? { message }
+}
+
+private func parseCode(_ o: JSON) -> String {
+    if let i = o.int("code"), i > 0 { return String(format: "%06d", i) }
+    if let s = o.str("code") { return s }
+    return ""
+}
+
+private func parseUser(_ o: JSON) -> AccountUser {
+    AccountUser(
+        id: o.str("id") ?? "",
+        username: o.str("username") ?? "",
+        displayName: o.str("displayName") ?? "",
+        role: o.str("role").flatMap { $0.isEmpty ? nil : $0 } ?? "user",
+        disabled: o.bool("disabled"),
+        hasPassword: (o["hasPassword"] as? Bool) ?? true,
+    )
+}
+
+@Observable
+final class AccountManager {
+    private(set) var loading = false
+    private(set) var session: AccountSession?
+    private(set) var serverInfo: ServerInfo?
+    private(set) var hostBinding: HostBinding?
+    private(set) var hostKey: String?
+    private(set) var cloud = CloudSnapshot()
+    private(set) var apiUrl: String?
+    private(set) var serverAccount: ServerAccountMeta?
+    private(set) var browserLoginPending = false
+    private(set) var error: String?
+
+    var signedIn: Bool { session != nil }
+
+    @ObservationIgnored private let settings: () -> AppSettings
+    @ObservationIgnored private let tokenLock = NSLock()
+    @ObservationIgnored private var _cachedToken: String?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored var onAuthTokenForController: ((String?) -> Void)?
+    @ObservationIgnored var onHostBindingChanged: ((HostBinding?) -> Void)?
+
+    var currentToken: String? {
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        return _cachedToken
+    }
+
+    private func setCachedToken(_ token: String?) {
+        tokenLock.lock()
+        _cachedToken = token
+        tokenLock.unlock()
+    }
+
+    init(settings: @escaping () -> AppSettings) {
+        self.settings = settings
+        let curServer = settings().server
+        if let saved = AccountSession.load(), saved.server.isEmpty || saved.server == curServer {
+            self.session = saved
+            self.apiUrl = saved.apiUrl
+            setCachedToken(saved.token)
+        } else {
+            AccountSession.clear()
+        }
+        if let binding = HostBinding.load(), binding.server.isEmpty || binding.server == curServer {
+            self.hostBinding = binding
+            self.hostKey = binding.hostKey.isEmpty ? nil : binding.hostKey
+        } else {
+            HostBinding.clear()
+        }
+    }
+
+    private func rpc(
+        _ op: String,
+        params: JSON = [:],
+        tokenOverride: String? = nil,
+        explicitToken: Bool = false,
+        apiOverride: String? = nil,
+    ) async throws -> Any {
+        let s = settings()
+        var req = params
+        req["server"] = s.server
+        req["fingerprint"] = s.fingerprint
+        req["trust"] = s.trustJson
+        req["apiUrl"] = apiOverride ?? apiUrl ?? session?.apiUrl ?? serverInfo?.publicApiUrl ?? NSNull()
+        req["token"] = (explicitToken ? tokenOverride : currentToken) ?? NSNull()
+        req["op"] = op
+        let raw = Json.string(req)
+        let respStr = await Task.detached(priority: .userInitiated) {
+            Native.accountCall(raw)
+        }.value
+        guard let parsed = Json.parse(respStr) else {
+            throw AccountError(code: "invalid_response", message: "Invalid native account response")
+        }
+        if let err = parsed.obj("err") {
+            throw AccountError(
+                code: err.str("code") ?? "account_error",
+                message: err.str("message") ?? "Account request failed",
+            )
+        }
+        return parsed["ok"] ?? NSNull()
+    }
+
+    private func rpcObj(
+        _ op: String,
+        params: JSON = [:],
+        tokenOverride: String? = nil,
+        explicitToken: Bool = false,
+        apiOverride: String? = nil,
+    ) async throws -> JSON {
+        let v = try await rpc(op, params: params, tokenOverride: tokenOverride, explicitToken: explicitToken, apiOverride: apiOverride)
+        guard let obj = v as? JSON else {
+            throw AccountError(code: "invalid_response", message: "Expected object response for \(op)")
+        }
+        return obj
+    }
+
+    @MainActor
+    private func applySession(token: String, user: AccountUser, resolvedApi: String? = nil) {
+        let api = resolvedApi ?? apiUrl ?? serverInfo?.publicApiUrl
+        let next = AccountSession(token: token, apiUrl: api, server: settings().server, user: user)
+        next.save()
+        setCachedToken(token)
+        session = next
+        if let api { apiUrl = api }
+        error = nil
+        onAuthTokenForController?(token)
+    }
+
+    @MainActor
+    private func clearLocalSession(_ msg: String? = nil) {
+        pollTask?.cancel()
+        pollTask = nil
+        AccountSession.clear()
+        setCachedToken(nil)
+        loading = false
+        session = nil
+        cloud = CloudSnapshot()
+        browserLoginPending = false
+        error = msg
+        onAuthTokenForController?(nil)
+    }
+
+    @MainActor
+    private func handleError(_ e: Error, clearOnUnauthorized: Bool = true) {
+        loading = false
+        if let ae = e as? AccountError {
+            if clearOnUnauthorized && ae.code == "unauthorized" {
+                clearLocalSession(ae.message)
+                return
+            }
+            error = ae.message
+        } else {
+            error = e.localizedDescription
+        }
+    }
+
+    @MainActor
+    func resolveApiUrl() async -> String? {
+        if let obj = try? await rpcObj("resolveApiUrl"), let url = obj.str("url"), !url.isEmpty {
+            if apiUrl == nil { apiUrl = url }
+            if var s = session, s.apiUrl == nil {
+                s.apiUrl = url
+                s.save()
+                session = s
+            }
+            return url
+        }
+        return apiUrl
+    }
+
+    @MainActor
+    @discardableResult
+    func resolveHostKey() async -> String? {
+        if let hk = hostKey, !hk.isEmpty { return hk }
+        if let bhk = hostBinding?.hostKey, !bhk.isEmpty {
+            hostKey = bhk
+            return bhk
+        }
+        let identity = IdentityStore.ensure()
+        if let obj = try? await rpcObj("publicKey", params: ["identity": identity]),
+           let hk = obj.str("hostKey"), !hk.isEmpty
+        {
+            hostKey = hk
+            return hk
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    func refreshServerInfo() async throws -> ServerInfo {
+        let obj = try await rpcObj("serverInfo", explicitToken: true)
+        let info = ServerInfo.parse(obj)
+        serverInfo = info
+        if apiUrl == nil { apiUrl = info.publicApiUrl }
+        return info
+    }
+
+    @MainActor
+    func restore() async {
+        _ = await resolveHostKey()
+        _ = try? await refreshServerInfo()
+        guard let current = session else { return }
+        if !current.server.isEmpty && current.server != settings().server {
+            clearLocalSession()
+            return
+        }
+        loading = true
+        error = nil
+        do {
+            let me = try await rpcObj("me", tokenOverride: current.token, explicitToken: true, apiOverride: current.apiUrl)
+            guard let uObj = me.obj("user") else {
+                throw AccountError(code: "invalid_response", message: "Missing user in /me")
+            }
+            let updated = AccountSession(
+                token: current.token,
+                apiUrl: apiUrl ?? current.apiUrl,
+                server: current.server.isEmpty ? settings().server : current.server,
+                user: parseUser(uObj),
+            )
+            updated.save()
+            setCachedToken(updated.token)
+            session = updated
+            loading = false
+            onAuthTokenForController?(updated.token)
+            try await refreshDevices()
+        } catch {
+            handleError(error)
+        }
+    }
+
+    @MainActor
+    func loginPassword(username: String, password: String) async throws {
+        cancelBrowserLogin()
+        loading = true
+        error = nil
+        do {
+            let res = try await rpcObj(
+                "loginPassword",
+                params: [
+                    "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "password": password,
+                    "clientType": "ios",
+                    "clientName": AppModel.deviceName(settings()),
+                ],
+                explicitToken: true,
+            )
+            guard let tok = res.str("sessionToken"), !tok.isEmpty, let uObj = res.obj("user") else {
+                throw AccountError(code: "invalid_response", message: "Invalid login response")
+            }
+            let api = await resolveApiUrl()
+            applySession(token: tok, user: parseUser(uObj), resolvedApi: api)
+            loading = false
+            try await refreshDevices()
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func startBrowserLogin() async throws -> BrowserLoginStart {
+        cancelBrowserLogin()
+        loading = true
+        error = nil
+        do {
+            let api = await resolveApiUrl()
+            let res = try await rpcObj(
+                "startBrowserLogin",
+                params: ["clientName": AppModel.deviceName(settings())],
+                explicitToken: true,
+                apiOverride: api,
+            )
+            let start = BrowserLoginStart(
+                ticketId: res.str("ticketId") ?? "",
+                pollSecret: res.str("pollSecret") ?? "",
+                expiresInSecs: res.int("expiresInSecs") ?? 300,
+                loginUrl: res.str("loginUrl") ?? "",
+                resolvedApiUrl: api,
+            )
+            loading = false
+            browserLoginPending = true
+            startPollLoop(start)
+            return start
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            browserLoginPending = false
+            throw error
+        }
+    }
+
+    func oauthUrl(_ provider: String, start: BrowserLoginStart) -> String {
+        let baseRaw = start.resolvedApiUrl ?? apiUrl ?? start.loginUrl.components(separatedBy: "/login").first ?? ""
+        let base = baseRaw.hasSuffix("/") ? String(baseRaw.dropLast()) : baseRaw
+        let t = start.ticketId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.ticketId
+        let s = start.pollSecret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.pollSecret
+        return "\(base)/api/auth/oauth/\(provider)/start?ticket=\(t)&poll_secret=\(s)"
+    }
+
+    private func startPollLoop(_ start: BrowserLoginStart) {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let deadline = Date().addingTimeInterval(Double(max(start.expiresInSecs, 30)))
+            while !Task.isCancelled && Date() < deadline {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                do {
+                    let res = try await self.rpcObj(
+                        "pollBrowserLogin",
+                        params: ["ticketId": start.ticketId, "pollSecret": start.pollSecret],
+                        explicitToken: true,
+                        apiOverride: start.resolvedApiUrl,
+                    )
+                    switch res.str("status") {
+                    case "completed":
+                        if let tok = res.str("token"), !tok.isEmpty, let uObj = res.obj("user") {
+                            self.applySession(token: tok, user: parseUser(uObj), resolvedApi: start.resolvedApiUrl)
+                            self.browserLoginPending = false
+                            _ = try? await self.refreshDevices()
+                            return
+                        }
+                    case "expired", "cancelled", "rejected":
+                        self.browserLoginPending = false
+                        self.error = res.str("status")
+                        return
+                    default:
+                        break
+                    }
+                } catch {
+                    self.browserLoginPending = false
+                    self.handleError(error, clearOnUnauthorized: false)
+                    return
+                }
+            }
+            self.browserLoginPending = false
+        }
+    }
+
+    @MainActor
+    func cancelBrowserLogin() {
+        pollTask?.cancel()
+        pollTask = nil
+        browserLoginPending = false
+    }
+
+    @MainActor
+    func logout() async {
+        let tok = session?.token
+        let api = session?.apiUrl ?? apiUrl
+        clearLocalSession()
+        if let tok, !tok.isEmpty {
+            _ = try? await rpc("logout", tokenOverride: tok, explicitToken: true, apiOverride: api)
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func refreshDevices() async throws -> CloudSnapshot {
+        guard session != nil else { return CloudSnapshot() }
+        do {
+            let obj = try await rpcObj("listDevices")
+            let snap = CloudSnapshot.parse(obj)
+            cloud = snap
+            error = nil
+            return snap
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func bindThisDevice(alias: String? = nil, currentCode: Int? = nil) async throws -> HostBinding {
+        guard let sess = session else {
+            throw AccountError(code: "unauthorized", message: "Sign in required")
+        }
+        loading = true
+        error = nil
+        do {
+            let hk = await resolveHostKey()
+            var params: JSON = [
+                "hostname": AppModel.deviceName(settings()),
+                "os": AppModel.osName,
+                "identity": IdentityStore.ensure(),
+            ]
+            if let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                params["alias"] = alias
+            }
+            if let currentCode { params["code"] = currentCode }
+            if let hk, !hk.isEmpty { params["hostKey"] = hk }
+            let res = try await rpcObj("bindHost", params: params)
+            guard let token = res.str("deviceToken"), !token.isEmpty, let devObj = res.obj("device") else {
+                throw AccountError(code: "invalid_response", message: "Missing bound device token")
+            }
+            let dev = OwnedDevice.parse(devObj)
+            let binding = HostBinding(
+                deviceId: dev.id,
+                deviceToken: token,
+                ownerUserId: sess.user.id,
+                hostKey: dev.hostKey ?? hk ?? "",
+                server: settings().server,
+            )
+            binding.save()
+            hostBinding = binding
+            if !binding.hostKey.isEmpty { hostKey = binding.hostKey }
+            loading = false
+            onHostBindingChanged?(binding)
+            _ = try? await refreshDevices()
+            return binding
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func unbindOwnedDevice(_ id: String) async throws {
+        loading = true
+        error = nil
+        do {
+            _ = try await rpc("unbindOwned", params: ["id": id])
+            let wasThis = hostBinding?.deviceId == id
+            if wasThis {
+                HostBinding.clear()
+                hostBinding = nil
+            }
+            cloud.ownedDevices.removeAll { $0.id == id }
+            loading = false
+            if wasThis { onHostBindingChanged?(nil) }
+            _ = try? await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func renameOwnedDevice(_ id: String, alias: String) async throws {
+        do {
+            _ = try await rpcObj("updateOwned", params: ["id": id, "alias": alias.trimmingCharacters(in: .whitespacesAndNewlines)])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func moveOwnedDevice(_ id: String, groupId: String?) async throws {
+        do {
+            _ = try await rpcObj("updateOwned", params: ["id": id, "groupId": groupId ?? NSNull()])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func renameSavedDevice(_ id: String, alias: String) async throws {
+        do {
+            _ = try await rpcObj("updateSaved", params: ["id": id, "alias": alias.trimmingCharacters(in: .whitespacesAndNewlines)])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func moveSavedDevice(_ id: String, groupId: String?) async throws {
+        do {
+            _ = try await rpcObj("updateSaved", params: ["id": id, "groupId": groupId ?? NSNull()])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func deleteSavedDevice(_ id: String) async throws {
+        do {
+            _ = try await rpc("deleteSaved", params: ["id": id])
+            cloud.savedDevices.removeAll { $0.id == id }
+            _ = try? await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func createGroup(_ name: String) async throws {
+        do {
+            _ = try await rpcObj("createGroup", params: ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func renameGroup(_ id: String, name: String) async throws {
+        do {
+            _ = try await rpcObj("updateGroup", params: ["id": id, "name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func deleteGroup(_ id: String) async throws {
+        do {
+            _ = try await rpc("deleteGroup", params: ["id": id])
+            _ = try await refreshDevices()
+        } catch {
+            handleError(error)
+            throw error
+        }
+    }
+
+    @MainActor
+    func syncSavedToCloud(code: String, hostName: String, hostOs: String, hostKey: String?, resume: String?) {
+        guard let sess = session, let key = hostKey, !key.isEmpty else { return }
+        guard let codeInt = Int(Code.parse(code) ?? ""), codeInt > 0 else { return }
+        let codeStr = String(format: "%06d", codeInt)
+        let ownedMatch = cloud.ownedDevices.contains { ($0.hostKey == key) || $0.code == codeStr }
+        let savedMatch = cloud.savedDevices.first { ($0.hostKey == key) || $0.code == codeStr }
+        if ownedMatch && savedMatch == nil { return }
+
+        var params: JSON = [
+            "code": codeInt,
+            "alias": savedMatch?.alias ?? "",
+            "hostName": hostName,
+            "hostOs": hostOs,
+            "hostKey": key,
+        ]
+        if let gid = savedMatch?.groupId { params["groupId"] = gid }
+        let resumeArr = Resume.toJson(resume)
+        if !(resumeArr is NSNull) { params["resumeToken"] = resumeArr }
+        let token = sess.token
+        let api = sess.apiUrl
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if (try? await self.rpcObj("upsertSaved", params: params, tokenOverride: token, explicitToken: true, apiOverride: api)) != nil {
+                _ = try? await self.refreshDevices()
+            }
+        }
+    }
+
+    @MainActor
+    func onServerMeta(apiUrl: String?, userId: String?, username: String?) {
+        if let apiUrl, !apiUrl.isEmpty {
+            self.apiUrl = apiUrl
+            if var s = session, s.apiUrl == nil {
+                s.apiUrl = apiUrl
+                s.save()
+                session = s
+            }
+        }
+        if userId != nil || username != nil {
+            serverAccount = ServerAccountMeta(userId: userId ?? "", username: username ?? "")
+        }
+    }
+
+    @MainActor
+    func onDeviceStatus(deviceId: String, code: String, online: Bool, name: String, os: String) {
+        cloud.applyDeviceStatus(deviceId: deviceId, code: code, online: online, name: name, os: os)
+    }
+
+    @MainActor
+    func onHostLiveUpdated(_ live: HostLive?) {
+        guard let live else { return }
+        if let hk = live.hostKey, !hk.isEmpty, hostKey != hk {
+            hostKey = hk
+        }
+        if live.unbound == true, let binding = hostBinding {
+            HostBinding.clear()
+            hostBinding = nil
+            cloud.ownedDevices.removeAll { $0.id == binding.deviceId }
+            if session != nil {
+                Task { _ = try? await refreshDevices() }
+            }
+        }
+    }
+
+    @MainActor
+    func onServerSwitched(_ newServer: String) {
+        if session?.server != newServer {
+            clearLocalSession()
+        }
+        if let b = hostBinding, b.server != newServer {
+            HostBinding.clear()
+            hostBinding = nil
+            onHostBindingChanged?(nil)
+        }
+        hostKey = nil
+        serverInfo = nil
+        apiUrl = nil
+        serverAccount = nil
+        Task { @MainActor in
+            _ = await resolveHostKey()
+            _ = try? await refreshServerInfo()
+        }
+    }
+}

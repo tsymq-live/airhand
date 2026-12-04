@@ -45,6 +45,8 @@ pub struct LinkSettings {
     /// 没有时生成一个，用 [`IDENTITY_EVENT`] 交给 Kotlin 保存。做被控端和做控制端用的是同一个
     #[serde(default)]
     pub identity: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
 }
 
 /// 本机还没有身份、刚生成了一个：`{"type":"identity","key":"64 位十六进制的私钥"}`，
@@ -103,12 +105,19 @@ impl LinkSettings {
             Some((server, fp)) => MemoryTrust::with(server, Some(fp)),
             None => MemoryTrust::default(),
         };
+        let token = self
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Ok(LinkConfig::new(
             self.server.trim(),
             &self.fingerprint,
             self.name.clone(),
             self.os.clone(),
         )?
+        .with_auth_token(token)
         .with_store(Arc::new(EventTrust { mem, events })))
     }
 }
@@ -117,6 +126,11 @@ impl LinkSettings {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cmd {
+    /// 更新或清空控制端账号会话凭证（`ahs_...`）
+    SetAuthToken {
+        #[serde(default)]
+        token: Option<String>,
+    },
     /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
@@ -157,6 +171,34 @@ impl Ctl {
         let identity = cfg.identity(&events);
         let svc =
             ControllerService::start(link, rt().handle().clone(), report, host_online, identity);
+        let ev = events.clone();
+        svc.set_meta_handler(Arc::new(move |api_url, account| {
+            ev.push(
+                json!({
+                    "type": "serverMeta",
+                    "apiUrl": api_url,
+                    "account": account.map(|a| json!({
+                        "userId": a.user_id,
+                        "username": a.username,
+                    })),
+                })
+                .to_string(),
+            );
+        }));
+        let ev = events.clone();
+        svc.set_device_status_handler(Arc::new(move |u| {
+            ev.push(
+                json!({
+                    "type": "deviceStatus",
+                    "deviceId": u.device_id,
+                    "code": u.code,
+                    "online": u.online,
+                    "name": u.name,
+                    "os": u.os,
+                })
+                .to_string(),
+            );
+        }));
         Ok(Arc::new(Ctl {
             svc,
             events,
@@ -196,6 +238,15 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
+            Cmd::SetAuthToken { token } => {
+                let norm = token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                self.svc.set_auth_token(norm);
+                Ok(())
+            }
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
@@ -297,6 +348,7 @@ mod tests {
             name: String::new(),
             os: String::new(),
             identity: None,
+            auth_token: None,
         };
         assert!(cfg.link(Arc::new(Queue::new(4))).is_err());
     }
@@ -331,6 +383,22 @@ mod tests {
     }
 
     #[test]
+    fn auth_token_and_set_auth_token_command_parse() {
+        let cfg: LinkSettings = serde_json::from_str(
+            r#"{"server":"127.0.0.1:4433","fingerprint":"","authToken":" ahs_tok "}"#,
+        )
+        .unwrap();
+        let link = cfg.link(Arc::new(Queue::new(4))).unwrap();
+        assert_eq!(link.auth_token.as_deref(), Some("ahs_tok"));
+
+        let cmd: Cmd =
+            serde_json::from_str(r#"{"cmd":"setAuthToken","token":"ahs_next"}"#).unwrap();
+        assert!(matches!(cmd, Cmd::SetAuthToken { token: Some(ref t) } if t == "ahs_next"));
+        let clear: Cmd = serde_json::from_str(r#"{"cmd":"setAuthToken","token":null}"#).unwrap();
+        assert!(matches!(clear, Cmd::SetAuthToken { token: None }));
+    }
+
+    #[test]
     fn invalid_code() {
         let ctl = Ctl::start(&LinkSettings {
             server: "127.0.0.1:1".into(),
@@ -339,8 +407,12 @@ mod tests {
             name: "test".into(),
             os: "test".into(),
             identity: Some("11".repeat(32)),
+            auth_token: None,
         })
         .unwrap();
+        let set_tok: serde_json::Value =
+            serde_json::from_str(&ctl.call(r#"{"cmd":"setAuthToken","token":"ahs_1"}"#)).unwrap();
+        assert_eq!(set_tok, json!({ "ok": null }));
         let r: serde_json::Value = serde_json::from_str(&ctl.call(
             r#"{"cmd":"connect","code":"12","resume":null,"settings":{"fps":30,"bitrateKbps":4000,"maxShort":1080,"adaptive":true,"codec":"h264"},"audio":false}"#,
         ))

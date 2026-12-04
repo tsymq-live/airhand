@@ -10,6 +10,7 @@ struct ShareView: View {
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmStop = false
+    @State private var confirmUnbind = false
 
     private var live: HostLive? { app.sharing ? app.hostLive : nil }
 
@@ -22,6 +23,7 @@ struct ShareView: View {
                     } else {
                         intro
                     }
+                    bindingCard
                 }
                 .padding(20)
                 .frame(maxWidth: 640)
@@ -54,6 +56,60 @@ struct ShareView: View {
         .confirmationDialog(L.t("share_stop_title"), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(L.t("share_stop"), role: .destructive) { HostCommand.send("stop") }
         } message: { Text(L.t("share_stop_text")) }
+        .confirmationDialog(L.t("account_unbind_confirm_title"), isPresented: $confirmUnbind, titleVisibility: .visible) {
+            Button(L.t("account_unbind_this"), role: .destructive) {
+                if let id = app.account.hostBinding?.deviceId {
+                    Task {
+                        do {
+                            try await app.account.unbindOwnedDevice(id)
+                            app.show(L.t("account_unbind_done"))
+                        } catch {
+                            app.show(error.localizedDescription)
+                        }
+                    }
+                }
+            }
+        } message: { Text(L.t("account_unbind_confirm_text")) }
+    }
+
+    private var bindingCard: some View {
+        let acct = app.account
+        let ownerName = acct.session?.user.label ?? acct.serverAccount?.username ?? acct.hostBinding?.ownerUserId.prefix(8).description
+        return Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: acct.hostBinding != nil ? "link.circle.fill" : "link.badge.plus")
+                        .foregroundStyle(acct.hostBinding != nil ? Theme.good : Theme.sub)
+                    Text(L.t(acct.hostBinding != nil ? "share_bound_title" : "share_unbound_title"))
+                        .font(.headline).foregroundStyle(Theme.text)
+                }
+                Text(
+                    acct.hostBinding != nil
+                        ? L.t("share_bound_desc", ownerName ?? "")
+                        : (acct.session != nil ? L.t("share_unbound_desc", acct.session!.user.label) : L.t("share_binding_signed_out")),
+                )
+                .font(.caption).foregroundStyle(Theme.sub)
+                if acct.hostBinding != nil && acct.session != nil {
+                    Button(L.t("account_unbind_this"), role: .destructive) { confirmUnbind = true }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
+                        .disabled(acct.loading)
+                } else if acct.hostBinding == nil && acct.session != nil {
+                    Button(L.t("account_bind_this")) {
+                        Task {
+                            do {
+                                let c = live?.code ?? SavedHostCode.load()?.code
+                                _ = try await acct.bindThisDevice(currentCode: c)
+                                app.show(L.t("account_bind_done"))
+                            } catch {
+                                app.show(error.localizedDescription)
+                            }
+                        }
+                    }
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.c3))
+                    .disabled(acct.loading)
+                }
+            }
+        }
     }
 
     // ── 没在共享 ──

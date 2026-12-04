@@ -8,7 +8,7 @@
 //! 数据交换尽量简单：命令和事件是 JSON 字符串，画面 / 声音是字节数组（Rust → Kotlin）或直接缓冲区（Kotlin → Rust）。
 //! Rust 不回调 Java：Kotlin 的线程用 `poll*` 阻塞地取（见 [`queue`]）。
 
-pub use airhand_mobile::{ctl, files, hex, host, queue, rt, unhex};
+pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, unhex};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -104,6 +104,21 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
         .err()
         .map(|e| e.to_string());
     new_string(&mut env, r)
+}
+
+/// 移动端账号与云端设备 HTTP RPC
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_accountCall(
+    mut env: JNIEnv,
+    _: JClass,
+    req: JString,
+) -> jstring {
+    let json = get_string(&mut env, &req).unwrap_or_default();
+    let resp = guard(
+        r#"{"err":{"code":"panic","message":"native panic"}}"#.into(),
+        || account::call(&json),
+    );
+    new_string(&mut env, Some(resp))
 }
 
 // ───────────────────────────── 控制端 ─────────────────────────────

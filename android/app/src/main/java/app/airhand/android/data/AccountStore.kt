@@ -1,0 +1,952 @@
+package app.airhand.android.data
+
+import android.content.Context
+import android.util.AtomicFile
+import app.airhand.android.controller.ControllerClient
+import app.airhand.android.controller.Resume
+import app.airhand.android.core.Code
+import app.airhand.android.core.Native
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.File
+
+internal fun JSONObject.optStr(key: String): String =
+    if (!has(key) || isNull(key)) "" else optString(key, "")
+
+internal fun JSONObject.optStrOrNull(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
+
+internal fun parseCodeString(o: JSONObject): String = when (val c = o.opt("code")) {
+    is Number -> "%06d".format(c.toInt())
+    is String -> c.filter(Char::isDigit).let { if (it.length == 6) it else c }
+    else -> ""
+}
+
+data class AccountUser(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val role: String,
+    val disabled: Boolean = false,
+    val hasPassword: Boolean = true,
+) {
+    val label: String get() = displayName.takeIf { it.isNotBlank() } ?: username
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("username", username)
+        .put("displayName", displayName)
+        .put("role", role)
+        .put("disabled", disabled)
+        .put("hasPassword", hasPassword)
+
+    companion object {
+        fun parse(o: JSONObject): AccountUser = AccountUser(
+            id = o.optStr("id"),
+            username = o.optStr("username"),
+            displayName = o.optStr("displayName"),
+            role = o.optStr("role").ifBlank { "user" },
+            disabled = o.optBoolean("disabled", false),
+            hasPassword = o.optBoolean("hasPassword", true),
+        )
+    }
+}
+
+data class AccountSession(
+    val token: String,
+    val apiUrl: String?,
+    val server: String,
+    val user: AccountUser,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("token", token)
+        .put("apiUrl", apiUrl ?: JSONObject.NULL)
+        .put("server", server)
+        .put("user", user.toJson())
+
+    companion object {
+        fun parse(o: JSONObject): AccountSession? {
+            val token = o.optStr("token")
+            val userObj = o.optJSONObject("user") ?: return null
+            if (token.isBlank()) return null
+            return AccountSession(
+                token = token,
+                apiUrl = o.optStrOrNull("apiUrl"),
+                server = o.optStr("server"),
+                user = AccountUser.parse(userObj),
+            )
+        }
+    }
+}
+
+data class HostBinding(
+    val deviceId: String,
+    val deviceToken: String,
+    val ownerUserId: String,
+    val hostKey: String,
+    val server: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("deviceId", deviceId)
+        .put("deviceToken", deviceToken)
+        .put("ownerUserId", ownerUserId)
+        .put("hostKey", hostKey)
+        .put("server", server)
+
+    companion object {
+        fun parse(o: JSONObject): HostBinding? {
+            val deviceId = o.optStr("deviceId")
+            val deviceToken = o.optStr("deviceToken")
+            if (deviceId.isBlank() || deviceToken.isBlank()) return null
+            return HostBinding(
+                deviceId = deviceId,
+                deviceToken = deviceToken,
+                ownerUserId = o.optStr("ownerUserId"),
+                hostKey = o.optStr("hostKey"),
+                server = o.optStr("server"),
+            )
+        }
+    }
+}
+
+data class OAuthProviders(
+    val google: Boolean = false,
+    val github: Boolean = false,
+    val wechat: Boolean = false,
+) {
+    val any: Boolean get() = google || github || wechat
+
+    companion object {
+        fun parse(o: JSONObject?): OAuthProviders = if (o == null) OAuthProviders() else OAuthProviders(
+            google = o.optBoolean("google", false),
+            github = o.optBoolean("github", false),
+            wechat = o.optBoolean("wechat", false),
+        )
+    }
+}
+
+data class ServerInfo(
+    val needsSetup: Boolean = false,
+    val registrationMode: String = "open",
+    val guestRelayKbps: Long = 0L,
+    val publicApiUrl: String? = null,
+    val oauth: OAuthProviders = OAuthProviders(),
+) {
+    companion object {
+        fun parse(o: JSONObject): ServerInfo = ServerInfo(
+            needsSetup = o.optBoolean("needsSetup", false),
+            registrationMode = o.optStr("registrationMode").ifBlank { "open" },
+            guestRelayKbps = o.optLong("guestRelayKbps", 0L),
+            publicApiUrl = o.optStrOrNull("publicApiUrl"),
+            oauth = OAuthProviders.parse(o.optJSONObject("oauth")),
+        )
+    }
+}
+
+data class BrowserLoginStart(
+    val ticketId: String,
+    val pollSecret: String,
+    val expiresInSecs: Long,
+    val loginUrl: String,
+    val resolvedApiUrl: String?,
+)
+
+data class ServerAccountMeta(
+    val userId: String,
+    val username: String,
+) {
+    companion object {
+        fun parse(o: JSONObject?): ServerAccountMeta? {
+            if (o == null) return null
+            val userId = o.optStr("userId")
+            val username = o.optStr("username")
+            if (userId.isBlank() && username.isBlank()) return null
+            return ServerAccountMeta(userId = userId, username = username)
+        }
+    }
+}
+
+data class OwnedDevice(
+    val id: String,
+    val code: String,
+    val hostName: String,
+    val hostOs: String,
+    val alias: String?,
+    val groupId: String?,
+    val hostKey: String?,
+    val online: Boolean,
+    val activeSessions: Int,
+    val liveName: String?,
+    val liveOs: String?,
+    val lastSeenAt: Long,
+) {
+    val label: String
+        get() = alias?.takeIf { it.isNotBlank() }
+            ?: liveName?.takeIf { it.isNotBlank() }
+            ?: hostName.ifBlank { Code.format(code) }
+
+    val displayOs: String
+        get() = liveOs?.takeIf { it.isNotBlank() } ?: hostOs
+
+    companion object {
+        fun parse(o: JSONObject): OwnedDevice = OwnedDevice(
+            id = o.optStr("id"),
+            code = parseCodeString(o),
+            hostName = o.optStr("hostname"),
+            hostOs = o.optStr("os"),
+            alias = o.optStrOrNull("alias"),
+            groupId = o.optStrOrNull("groupId"),
+            hostKey = o.optStrOrNull("hostKey"),
+            online = o.optBoolean("online", false),
+            activeSessions = o.optInt("activeSessions", 0),
+            liveName = o.optStrOrNull("liveName"),
+            liveOs = o.optStrOrNull("liveOs"),
+            lastSeenAt = o.optLong("lastSeenAt", 0L),
+        )
+    }
+}
+
+data class CloudSavedDevice(
+    val id: String,
+    val groupId: String?,
+    val code: String,
+    val alias: String,
+    val hostName: String,
+    val hostOs: String,
+    val hostKey: String,
+    val resume: String?,
+    val updatedAt: Long,
+) {
+    val label: String
+        get() = alias.takeIf { it.isNotBlank() }
+            ?: hostName.ifBlank { Code.format(code) }
+
+    companion object {
+        fun parse(o: JSONObject): CloudSavedDevice = CloudSavedDevice(
+            id = o.optStr("id"),
+            groupId = o.optStrOrNull("groupId"),
+            code = parseCodeString(o),
+            alias = o.optStr("alias"),
+            hostName = o.optStr("hostName"),
+            hostOs = o.optStr("hostOs"),
+            hostKey = o.optStr("hostKey"),
+            resume = Resume.fromJson(o.optJSONArray("resumeToken")),
+            updatedAt = o.optLong("updatedAt", 0L),
+        )
+    }
+}
+
+data class DeviceGroup(
+    val id: String,
+    val name: String,
+    val sortOrder: Int,
+    val createdAt: Long,
+) {
+    companion object {
+        fun parse(o: JSONObject): DeviceGroup = DeviceGroup(
+            id = o.optStr("id"),
+            name = o.optStr("name"),
+            sortOrder = o.optInt("sortOrder", 0),
+            createdAt = o.optLong("createdAt", 0L),
+        )
+    }
+}
+
+data class CloudSnapshot(
+    val ownedDevices: List<OwnedDevice> = emptyList(),
+    val savedDevices: List<CloudSavedDevice> = emptyList(),
+    val groups: List<DeviceGroup> = emptyList(),
+) {
+    fun applyDeviceStatus(
+        deviceId: String,
+        code: String,
+        online: Boolean,
+        name: String,
+        os: String,
+    ): CloudSnapshot {
+        val normCode = Code.digits(code)
+        var changed = false
+        val updated = ownedDevices.map { d ->
+            val match = (deviceId.isNotBlank() && d.id == deviceId) || (normCode.isNotBlank() && d.code == normCode)
+            if (!match) {
+                d
+            } else {
+                changed = true
+                d.copy(
+                    online = online,
+                    liveName = if (online && name.isNotBlank()) name else null,
+                    liveOs = if (online && os.isNotBlank()) os else null,
+                    activeSessions = if (online) d.activeSessions else 0,
+                )
+            }
+        }
+        return if (changed) copy(ownedDevices = updated) else this
+    }
+
+    companion object {
+        fun parse(o: JSONObject): CloudSnapshot {
+            val ownedArr = o.optJSONArray("ownedDevices") ?: JSONArray()
+            val savedArr = o.optJSONArray("savedDevices") ?: JSONArray()
+            val groupArr = o.optJSONArray("groups") ?: JSONArray()
+            return CloudSnapshot(
+                ownedDevices = (0 until ownedArr.length()).mapNotNull { i ->
+                    ownedArr.optJSONObject(i)?.let(OwnedDevice::parse)
+                },
+                savedDevices = (0 until savedArr.length()).mapNotNull { i ->
+                    savedArr.optJSONObject(i)?.let(CloudSavedDevice::parse)
+                },
+                groups = (0 until groupArr.length()).mapNotNull { i ->
+                    groupArr.optJSONObject(i)?.let(DeviceGroup::parse)
+                }.sortedWith(compareBy<DeviceGroup> { it.sortOrder }.thenBy { it.createdAt }),
+            )
+        }
+    }
+}
+
+data class AccountState(
+    val loading: Boolean = false,
+    val session: AccountSession? = null,
+    val serverInfo: ServerInfo? = null,
+    val hostBinding: HostBinding? = null,
+    val hostKey: String? = null,
+    val cloud: CloudSnapshot = CloudSnapshot(),
+    val apiUrl: String? = null,
+    val serverAccount: ServerAccountMeta? = null,
+    val browserLoginPending: Boolean = false,
+    val error: String? = null,
+    val lastSyncAt: Long? = null,
+) {
+    val signedIn: Boolean get() = session != null
+}
+
+class AccountException(val code: String, override val message: String) : Exception(message)
+
+class AccountManager(context: Context, private val settings: SettingsStore) {
+    private val sessionFile = File(context.filesDir, "account_session.json")
+    private val bindingFile = File(context.filesDir, "host_binding.json")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(initialState())
+    val state: StateFlow<AccountState> = _state.asStateFlow()
+
+    private var pollJob: Job? = null
+
+    var onAuthTokenForController: ((String?) -> Unit)? = null
+    var onHostBindingChanged: ((HostBinding?) -> Unit)? = null
+
+    private fun initialState(): AccountState {
+        val currentServer = settings.value.server
+        val savedSession = JsonFile.read(sessionFile)?.let {
+            runCatching { AccountSession.parse(JSONObject(it)) }.getOrNull()
+        }?.takeIf { it.server.isBlank() || it.server == currentServer }
+        if (savedSession == null && sessionFile.exists()) {
+            AtomicFile(sessionFile).delete()
+        }
+        val savedBinding = JsonFile.read(bindingFile)?.let {
+            runCatching { HostBinding.parse(JSONObject(it)) }.getOrNull()
+        }?.takeIf { it.server.isBlank() || it.server == currentServer }
+        if (savedBinding == null && bindingFile.exists()) {
+            AtomicFile(bindingFile).delete()
+        }
+        return AccountState(
+            session = savedSession,
+            hostBinding = savedBinding,
+            apiUrl = savedSession?.apiUrl,
+        )
+    }
+
+    private fun saveSession(session: AccountSession?) {
+        if (session == null) {
+            AtomicFile(sessionFile).delete()
+        } else {
+            JsonFile.write(sessionFile, session.toJson().toString())
+        }
+    }
+
+    private fun saveBinding(binding: HostBinding?) {
+        if (binding == null) {
+            AtomicFile(bindingFile).delete()
+        } else {
+            JsonFile.write(bindingFile, binding.toJson().toString())
+        }
+    }
+
+    private suspend fun rpcRaw(
+        op: String,
+        params: JSONObject = JSONObject(),
+        token: String? = _state.value.session?.token,
+        apiUrl: String? = _state.value.apiUrl ?: _state.value.session?.apiUrl ?: _state.value.serverInfo?.publicApiUrl,
+    ): Any? = withContext(Dispatchers.IO) {
+        val s = settings.value
+        val req = JSONObject()
+        val it = params.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            req.put(k, params.get(k))
+        }
+        req.put("server", s.server)
+        req.put("fingerprint", s.fingerprint)
+        req.put("trust", s.trustJson())
+        req.put("apiUrl", apiUrl ?: JSONObject.NULL)
+        req.put("token", token ?: JSONObject.NULL)
+        req.put("op", op)
+
+        val raw = Native.accountCall(req.toString())
+        val parsed = runCatching { JSONTokener(raw).nextValue() as? JSONObject }.getOrNull()
+            ?: throw AccountException("invalid_response", "Invalid native account response")
+        if (parsed.has("err") && !parsed.isNull("err")) {
+            val err = parsed.optJSONObject("err")
+            throw AccountException(
+                code = err?.optStr("code")?.ifBlank { "account_error" } ?: "account_error",
+                message = err?.optStr("message")?.ifBlank { "Account request failed" } ?: "Account request failed",
+            )
+        }
+        parsed.opt("ok")
+    }
+
+    private suspend fun rpcObj(
+        op: String,
+        params: JSONObject = JSONObject(),
+        token: String? = _state.value.session?.token,
+        apiUrl: String? = _state.value.apiUrl ?: _state.value.session?.apiUrl ?: _state.value.serverInfo?.publicApiUrl,
+    ): JSONObject = (rpcRaw(op, params, token, apiUrl) as? JSONObject)
+        ?: throw AccountException("invalid_response", "Expected object response for $op")
+
+    private fun applyAuthenticatedSession(token: String, user: AccountUser, resolvedApi: String? = null) {
+        val api = resolvedApi ?: _state.value.apiUrl ?: _state.value.serverInfo?.publicApiUrl
+        val session = AccountSession(
+            token = token,
+            apiUrl = api,
+            server = settings.value.server,
+            user = user,
+        )
+        saveSession(session)
+        _state.update {
+            it.copy(
+                session = session,
+                apiUrl = api ?: it.apiUrl,
+                error = null,
+            )
+        }
+        onAuthTokenForController?.invoke(token)
+    }
+
+    private fun clearLocalSession(error: String? = null) {
+        pollJob?.cancel()
+        pollJob = null
+        saveSession(null)
+        _state.update {
+            it.copy(
+                loading = false,
+                session = null,
+                cloud = CloudSnapshot(),
+                browserLoginPending = false,
+                error = error,
+                lastSyncAt = null,
+            )
+        }
+        onAuthTokenForController?.invoke(null)
+    }
+
+    private fun handleRpcFailure(e: AccountException, clearOnUnauthorized: Boolean = true): Nothing {
+        if (clearOnUnauthorized && e.code == "unauthorized") {
+            clearLocalSession(e.message)
+        } else {
+            _state.update { it.copy(loading = false, error = e.message) }
+        }
+        throw e
+    }
+
+    suspend fun resolveApiUrl(): String? {
+        val res = runCatching { rpcObj("resolveApiUrl") }.getOrNull() ?: return _state.value.apiUrl
+        val url = res.optStrOrNull("url")
+        if (url != null) {
+            _state.update { st ->
+                val sess = st.session?.let { if (it.apiUrl == null) it.copy(apiUrl = url) else it }
+                if (sess != null && sess != st.session) saveSession(sess)
+                st.copy(apiUrl = st.apiUrl ?: url, session = sess ?: st.session)
+            }
+        }
+        return url ?: _state.value.apiUrl
+    }
+
+    suspend fun resolveHostKey(): String? {
+        val existing = _state.value.hostKey ?: _state.value.hostBinding?.hostKey?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val key = runCatching {
+            rpcObj("publicKey", JSONObject().put("identity", settings.identity())).optStrOrNull("hostKey")
+        }.getOrNull()
+        if (key != null) {
+            _state.update { it.copy(hostKey = key) }
+        }
+        return key
+    }
+
+    suspend fun refreshServerInfo(): ServerInfo {
+        return try {
+            val info = ServerInfo.parse(rpcObj("serverInfo"))
+            _state.update {
+                it.copy(
+                    serverInfo = info,
+                    apiUrl = it.apiUrl ?: info.publicApiUrl,
+                )
+            }
+            info
+        } catch (e: AccountException) {
+            _state.update { it.copy(error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun restore() {
+        resolveHostKey()
+        runCatching { refreshServerInfo() }
+        val current = _state.value.session ?: return
+        if (current.server.isNotBlank() && current.server != settings.value.server) {
+            clearLocalSession()
+            return
+        }
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            val me = rpcObj("me", token = current.token, apiUrl = current.apiUrl)
+            val userObj = me.optJSONObject("user") ?: throw AccountException("invalid_response", "Missing user in /me")
+            val updated = current.copy(user = AccountUser.parse(userObj), apiUrl = _state.value.apiUrl ?: current.apiUrl)
+            saveSession(updated)
+            _state.update { it.copy(session = updated, loading = false, error = null) }
+            onAuthTokenForController?.invoke(updated.token)
+            refreshDevices()
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false) }
+            if (e.code == "unauthorized") {
+                clearLocalSession()
+            } else {
+                _state.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    suspend fun loginPassword(username: String, password: String): AccountSession {
+        cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            val res = rpcObj(
+                "loginPassword",
+                JSONObject()
+                    .put("username", username.trim())
+                    .put("password", password)
+                    .put("clientType", "android")
+                    .put("clientName", settings.deviceName()),
+                token = null,
+            )
+            val token = res.optStr("sessionToken")
+            val userObj = res.optJSONObject("user")
+                ?: throw AccountException("invalid_response", "Missing user in login response")
+            if (token.isBlank()) throw AccountException("invalid_response", "Missing session token")
+            val api = resolveApiUrl()
+            applyAuthenticatedSession(token, AccountUser.parse(userObj), api)
+            refreshDevices()
+            _state.update { it.copy(loading = false, error = null) }
+            return _state.value.session!!
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun startBrowserLogin(): BrowserLoginStart {
+        cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            val api = resolveApiUrl()
+            val res = rpcObj(
+                "startBrowserLogin",
+                JSONObject().put("clientName", settings.deviceName()),
+                token = null,
+                apiUrl = api,
+            )
+            val start = BrowserLoginStart(
+                ticketId = res.optStr("ticketId"),
+                pollSecret = res.optStr("pollSecret"),
+                expiresInSecs = res.optLong("expiresInSecs", 300L),
+                loginUrl = res.optStr("loginUrl"),
+                resolvedApiUrl = api,
+            )
+            _state.update { it.copy(loading = false, browserLoginPending = true, error = null) }
+            startPollLoop(start)
+            return start
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, browserLoginPending = false, error = e.message) }
+            throw e
+        }
+    }
+
+    fun oauthUrl(provider: String, start: BrowserLoginStart): String {
+        val base = (start.resolvedApiUrl ?: _state.value.apiUrl ?: start.loginUrl.substringBefore("/login")).trimEnd('/')
+        val encodedTicket = java.net.URLEncoder.encode(start.ticketId, "UTF-8")
+        val encodedSecret = java.net.URLEncoder.encode(start.pollSecret, "UTF-8")
+        return "$base/api/auth/oauth/$provider/start?ticket=$encodedTicket&poll_secret=$encodedSecret"
+    }
+
+    private fun startPollLoop(start: BrowserLoginStart) {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            val deadline = System.currentTimeMillis() + start.expiresInSecs.coerceAtLeast(30L) * 1000L
+            while (isActive && System.currentTimeMillis() < deadline) {
+                delay(2_000L)
+                val res = try {
+                    rpcObj(
+                        "pollBrowserLogin",
+                        JSONObject()
+                            .put("ticketId", start.ticketId)
+                            .put("pollSecret", start.pollSecret),
+                        token = null,
+                        apiUrl = start.resolvedApiUrl,
+                    )
+                } catch (e: AccountException) {
+                    _state.update { it.copy(browserLoginPending = false, error = e.message) }
+                    return@launch
+                }
+                when (res.optStr("status")) {
+                    "completed" -> {
+                        val token = res.optStrOrNull("token")
+                        val userObj = res.optJSONObject("user")
+                        if (token != null && userObj != null) {
+                            applyAuthenticatedSession(token, AccountUser.parse(userObj), start.resolvedApiUrl)
+                            _state.update { it.copy(browserLoginPending = false, error = null) }
+                            runCatching { refreshDevices() }
+                            return@launch
+                        }
+                    }
+                    "expired", "cancelled", "rejected" -> {
+                        _state.update { it.copy(browserLoginPending = false, error = res.optStr("status")) }
+                        return@launch
+                    }
+                }
+            }
+            _state.update { it.copy(browserLoginPending = false) }
+        }
+    }
+
+    fun cancelBrowserLogin() {
+        pollJob?.cancel()
+        pollJob = null
+        _state.update { it.copy(browserLoginPending = false) }
+    }
+
+    suspend fun logout() {
+        val tok = _state.value.session?.token
+        val api = _state.value.session?.apiUrl ?: _state.value.apiUrl
+        clearLocalSession()
+        if (!tok.isNullOrBlank()) {
+            runCatching { rpcRaw("logout", token = tok, apiUrl = api) }
+        }
+    }
+
+    suspend fun refreshDevices(): CloudSnapshot {
+        _state.value.session ?: return CloudSnapshot()
+        return try {
+            val obj = rpcObj("listDevices")
+            val snap = CloudSnapshot.parse(obj)
+            _state.update {
+                it.copy(
+                    cloud = snap,
+                    error = null,
+                    lastSyncAt = System.currentTimeMillis(),
+                )
+            }
+            snap
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun bindThisDevice(alias: String? = null, currentCode: Int? = null): HostBinding {
+        val sess = _state.value.session ?: throw AccountException("unauthorized", "Sign in required")
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            val hostKey = resolveHostKey()
+            val res = rpcObj(
+                "bindHost",
+                JSONObject()
+                    .put("hostname", settings.deviceName())
+                    .put("os", ControllerClient.osName())
+                    .put("alias", alias?.trim()?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                    .put("code", currentCode ?: JSONObject.NULL)
+                    .put("hostKey", hostKey ?: JSONObject.NULL)
+                    .put("identity", settings.identity()),
+            )
+            val devObj = res.optJSONObject("device")
+                ?: throw AccountException("invalid_response", "Missing bound device")
+            val token = res.optStr("deviceToken")
+            if (token.isBlank()) throw AccountException("invalid_response", "Missing device token")
+            val dev = OwnedDevice.parse(devObj)
+            val binding = HostBinding(
+                deviceId = dev.id,
+                deviceToken = token,
+                ownerUserId = sess.user.id,
+                hostKey = dev.hostKey ?: hostKey.orEmpty(),
+                server = settings.value.server,
+            )
+            saveBinding(binding)
+            _state.update {
+                it.copy(
+                    loading = false,
+                    hostBinding = binding,
+                    hostKey = binding.hostKey.ifBlank { it.hostKey },
+                    error = null,
+                )
+            }
+            onHostBindingChanged?.invoke(binding)
+            runCatching { refreshDevices() }
+            return binding
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun unbindOwnedDevice(id: String) {
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            rpcRaw("unbindOwned", JSONObject().put("id", id))
+            val wasThis = _state.value.hostBinding?.deviceId == id
+            if (wasThis) {
+                saveBinding(null)
+            }
+            _state.update {
+                it.copy(
+                    loading = false,
+                    hostBinding = if (wasThis) null else it.hostBinding,
+                    cloud = it.cloud.copy(ownedDevices = it.cloud.ownedDevices.filterNot { d -> d.id == id }),
+                    error = null,
+                )
+            }
+            if (wasThis) {
+                onHostBindingChanged?.invoke(null)
+            }
+            runCatching { refreshDevices() }
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun renameOwnedDevice(id: String, alias: String?) {
+        try {
+            rpcObj(
+                "updateOwned",
+                JSONObject()
+                    .put("id", id)
+                    .put("alias", alias?.trim() ?: ""),
+            )
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun moveOwnedDevice(id: String, groupId: String?) {
+        try {
+            rpcObj(
+                "updateOwned",
+                JSONObject()
+                    .put("id", id)
+                    .put("groupId", groupId ?: JSONObject.NULL),
+            )
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun renameSavedDevice(id: String, alias: String?) {
+        try {
+            rpcObj(
+                "updateSaved",
+                JSONObject()
+                    .put("id", id)
+                    .put("alias", alias?.trim() ?: ""),
+            )
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun moveSavedDevice(id: String, groupId: String?) {
+        try {
+            rpcObj(
+                "updateSaved",
+                JSONObject()
+                    .put("id", id)
+                    .put("groupId", groupId ?: JSONObject.NULL),
+            )
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun deleteSavedDevice(id: String) {
+        try {
+            rpcRaw("deleteSaved", JSONObject().put("id", id))
+            _state.update { st ->
+                st.copy(cloud = st.cloud.copy(savedDevices = st.cloud.savedDevices.filterNot { it.id == id }))
+            }
+            runCatching { refreshDevices() }
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun createGroup(name: String): DeviceGroup {
+        try {
+            val g = DeviceGroup.parse(rpcObj("createGroup", JSONObject().put("name", name.trim())))
+            refreshDevices()
+            return g
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun renameGroup(id: String, name: String) {
+        try {
+            rpcObj(
+                "updateGroup",
+                JSONObject()
+                    .put("id", id)
+                    .put("name", name.trim()),
+            )
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    suspend fun deleteGroup(id: String) {
+        try {
+            rpcRaw("deleteGroup", JSONObject().put("id", id))
+            refreshDevices()
+        } catch (e: AccountException) {
+            handleRpcFailure(e)
+        }
+    }
+
+    fun syncSavedToCloudAsync(
+        code: String,
+        hostName: String,
+        hostOs: String,
+        hostKey: String?,
+        resume: String?,
+        prefs: JSONObject? = null,
+    ) {
+        val sess = _state.value.session ?: return
+        val key = hostKey?.takeIf { it.isNotBlank() } ?: return
+        val codeInt = Code.digits(code).toIntOrNull() ?: return
+        if (codeInt <= 0) return
+
+        // 如果已经在名下绑定设备列表且没有新 alias 诉求，不重复写入外部收藏（名下设备已有）
+        val existingOwned = _state.value.cloud.ownedDevices.any {
+            (!it.hostKey.isNullOrBlank() && it.hostKey == key) || it.code == "%06d".format(codeInt)
+        }
+        val existingSaved = _state.value.cloud.savedDevices.firstOrNull {
+            (it.hostKey.isNotBlank() && it.hostKey == key) || it.code == "%06d".format(codeInt)
+        }
+        if (existingOwned && existingSaved == null) return
+
+        scope.launch {
+            runCatching {
+                val params = JSONObject()
+                    .put("code", codeInt)
+                    .put("alias", existingSaved?.alias ?: "")
+                    .put("hostName", hostName)
+                    .put("hostOs", hostOs)
+                    .put("hostKey", key)
+                if (existingSaved?.groupId != null) params.put("groupId", existingSaved.groupId)
+                val resumeArr = Resume.toJson(resume)
+                if (resumeArr != JSONObject.NULL) params.put("resumeToken", resumeArr)
+                if (prefs != null) params.put("prefs", prefs)
+                rpcObj("upsertSaved", params, token = sess.token, apiUrl = sess.apiUrl)
+                refreshDevices()
+            }
+        }
+    }
+
+    fun onServerMeta(apiUrl: String?, account: ServerAccountMeta?) {
+        _state.update { st ->
+            val cleanUrl = apiUrl?.takeIf { it.isNotBlank() }
+            val nextSession = st.session?.let { s ->
+                if (s.apiUrl == null && cleanUrl != null) s.copy(apiUrl = cleanUrl) else s
+            }
+            if (nextSession != null && nextSession != st.session) saveSession(nextSession)
+            st.copy(
+                apiUrl = cleanUrl ?: st.apiUrl,
+                session = nextSession ?: st.session,
+                serverAccount = account ?: st.serverAccount,
+            )
+        }
+    }
+
+    fun onHostAuthChanged(account: ServerAccountMeta?) {
+        _state.update { it.copy(serverAccount = account) }
+    }
+
+    fun onHostUnbound(deviceId: String) {
+        val current = _state.value.hostBinding
+        if (current != null && (deviceId.isBlank() || current.deviceId == deviceId)) {
+            saveBinding(null)
+            _state.update {
+                it.copy(
+                    hostBinding = null,
+                    cloud = it.cloud.copy(ownedDevices = it.cloud.ownedDevices.filterNot { d -> d.id == current.deviceId }),
+                )
+            }
+            onHostBindingChanged?.invoke(null)
+        }
+        if (_state.value.session != null) {
+            scope.launch { runCatching { refreshDevices() } }
+        }
+    }
+
+    fun onDeviceStatus(deviceId: String, code: String, online: Boolean, name: String, os: String) {
+        _state.update { st ->
+            st.copy(cloud = st.cloud.applyDeviceStatus(deviceId, code, online, name, os))
+        }
+    }
+
+    fun onHostRegistered(hostKey: String?) {
+        val key = hostKey?.takeIf { it.isNotBlank() } ?: return
+        _state.update { st ->
+            if (st.hostKey == key) st else st.copy(hostKey = key)
+        }
+    }
+
+    fun onServerSwitched(newServer: String) {
+        if (_state.value.session?.server != newServer) {
+            clearLocalSession()
+        }
+        val b = _state.value.hostBinding
+        if (b != null && b.server != newServer) {
+            saveBinding(null)
+            _state.update { it.copy(hostBinding = null, hostKey = null, serverInfo = null, apiUrl = null, serverAccount = null) }
+            onHostBindingChanged?.invoke(null)
+        } else {
+            _state.update { it.copy(serverInfo = null, apiUrl = null, serverAccount = null) }
+        }
+        scope.launch {
+            resolveHostKey()
+            runCatching { refreshServerInfo() }
+        }
+    }
+}
