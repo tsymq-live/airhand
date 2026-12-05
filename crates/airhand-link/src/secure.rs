@@ -991,6 +991,7 @@ pub fn controller_intro(
         view,
         privacy,
         terminal: false,
+        virtual_display: None,
     }
 }
 

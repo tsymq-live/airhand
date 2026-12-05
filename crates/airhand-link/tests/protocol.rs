@@ -143,6 +143,15 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Privacy { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "virtualDisplay", "sid": 3, "on": true, "width": 1920, "height": 1080 }),
+            Command::VirtualDisplay {
+                sid: 3,
+                on: true,
+                width: 1920,
+                height: 1080,
+            },
+        ),
+        (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {
                 sid: 3,
@@ -241,6 +250,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            virtual_display: None,
             preferred_node: None,
         },
     )
@@ -455,6 +465,18 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),
         ConnectOptions::default()
+    );
+    let vd_json = json!({
+        "virtualDisplay": { "on": true, "width": 2560, "height": 1440 }
+    });
+    let vd_opts: ConnectOptions = serde_json::from_value(vd_json).unwrap();
+    assert_eq!(
+        vd_opts.virtual_display,
+        Some(airhand_proto::session::VirtualDisplayConfig {
+            on: true,
+            width: 2560,
+            height: 1440,
+        })
     );
 }
 

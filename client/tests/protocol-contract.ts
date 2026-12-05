@@ -66,6 +66,13 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "virtualDisplay",
+      "height": 1080,
+      "on": true,
+      "sid": 3,
+      "width": 1920
+    },
+    {
       "cmd": "clipboard",
       "sid": 3,
       "text": "hi"

@@ -37,6 +37,8 @@ import {
   type MicState,
   type Platform,
   type PrivacyState,
+  type VirtualDisplayConfig,
+  type VirtualDisplayState,
   type GamepadSupport,
   type StreamView,
   type SystemAction,
@@ -121,6 +123,27 @@ const GIVE_UP = new Set<Problem["kind"]>([
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
 
+const VIRTUAL_MIN_W = 640;
+const VIRTUAL_MAX_W = 7680;
+const VIRTUAL_MIN_H = 480;
+const VIRTUAL_MAX_H = 4320;
+
+function clampVirtualRes(width?: number, height?: number): { width: number; height: number } {
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return { width: 0, height: 0 };
+  }
+  const w = Math.max(VIRTUAL_MIN_W, Math.min(VIRTUAL_MAX_W, Math.round(width))) & ~1;
+  const h = Math.max(VIRTUAL_MIN_H, Math.min(VIRTUAL_MAX_H, Math.round(height))) & ~1;
+  return { width: w, height: h };
+}
+
 let nextId = 1;
 
 export class RemoteSession implements GamepadTarget {
@@ -197,8 +220,26 @@ export class RemoteSession implements GamepadTarget {
   privacyDetail: string | null = null;
   /** 要防窥模式（实时会话/重连期望状态）：跟着对方报告的状态同步，避免主机短暂失败覆盖用户的偏好 */
   privacyWanted = false;
-  /** 用户明确配置并按设备记忆的防窥偏好 */
+  /** 对方的自定义虚拟屏幕状态；不支持时为 null */
+  virtualDisplayState: VirtualDisplayState | null = null;
+  /** 分配给本会话的虚拟屏幕在 displays 中的序号 */
+  virtualDisplayIndex: number | null = null;
+  /** 虚拟屏幕当前实际生效分辨率（0 表示未创建） */
+  virtualDisplayWidth = 0;
+  virtualDisplayHeight = 0;
+  /** 虚拟屏幕失败原因 */
+  virtualDisplayDetail: string | null = null;
+  /** 当前是否期望启用自定义虚拟屏幕 */
+  virtualDisplayWanted = false;
+  /** 用户配置的自定义虚拟屏幕目标分辨率（0×0 表示自动） */
+  virtualWidth = 0;
+  virtualHeight = 0;
+  /** 是否在建连时显式作为新虚拟屏幕打开 */
+  readonly initialVirtualDisplay: boolean;
+  /** 用户明确配置并按设备记忆的防窥与虚拟屏幕偏好 */
   private privacyPref = false;
+  private virtualDisplayPref = false;
+  private virtualDisplayTouched = false;
   /** 用户明确配置并按设备记忆的麦克风转发偏好 */
   private micPref = false;
   /** 用户明确选过要看的显示器名称 */
@@ -336,6 +377,7 @@ export class RemoteSession implements GamepadTarget {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs">,
     pairing?: string | null,
+    extra?: { virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean },
   ) {
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
@@ -349,6 +391,16 @@ export class RemoteSession implements GamepadTarget {
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
     this.privacyWanted = this.privacyPref;
+    const savedVdRes = clampVirtualRes(p?.virtualWidth, p?.virtualHeight);
+    const extraVdRes = clampVirtualRes(extra?.virtualDisplay?.width, extra?.virtualDisplay?.height);
+    if (p?.virtualDisplay !== undefined || savedVdRes.width > 0) {
+      this.virtualDisplayTouched = true;
+    }
+    this.virtualDisplayPref = extra?.virtualDisplay?.on ?? p?.virtualDisplay ?? false;
+    this.virtualDisplayWanted = Boolean(extra?.virtualDisplay?.on || p?.virtualDisplay || this.privacyPref);
+    this.virtualWidth = extra?.virtualDisplay ? extraVdRes.width : savedVdRes.width;
+    this.virtualHeight = extra?.virtualDisplay ? extraVdRes.height : savedVdRes.height;
+    this.initialVirtualDisplay = Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
     this.audioEnabled = p?.audio ?? true;
     this.avSync = p?.avSync ?? false;
     this.micPref = p?.mic ?? false;
@@ -428,6 +480,13 @@ export class RemoteSession implements GamepadTarget {
       zoom: this.zoom,
       allDisplays: this.allDisplays,
     };
+    if (this.virtualDisplayTouched || this.virtualDisplayPref || (this.virtualWidth > 0 && this.virtualHeight > 0)) {
+      out.virtualDisplay = this.virtualDisplayPref;
+      if (this.virtualWidth > 0 && this.virtualHeight > 0) {
+        out.virtualWidth = this.virtualWidth;
+        out.virtualHeight = this.virtualHeight;
+      }
+    }
     if (this.displayPref) out.displayName = this.displayPref;
     if (this.mutedNotices.size > 0 || this.mutedNoticesTouched) {
       out.mutedNotices = [...this.mutedNotices];
@@ -624,9 +683,14 @@ export class RemoteSession implements GamepadTarget {
     this.micState = null;
     this.micDetail = null;
     this.micOn = false;
-    // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
+    // 防窥与虚拟屏幕也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    this.virtualDisplayState = null;
+    this.virtualDisplayIndex = null;
+    this.virtualDisplayWidth = 0;
+    this.virtualDisplayHeight = 0;
+    this.virtualDisplayDetail = null;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -652,6 +716,15 @@ export class RemoteSession implements GamepadTarget {
           audio,
           view,
           privacy: this.privacyWanted,
+          ...(this.virtualDisplayWanted
+            ? {
+                virtualDisplay: {
+                  on: true,
+                  width: this.virtualWidth,
+                  height: this.virtualHeight,
+                },
+              }
+            : {}),
         },
         this.view,
         onEvent,
@@ -728,6 +801,14 @@ export class RemoteSession implements GamepadTarget {
       if (p.kind !== "hostOffline" || this.disposed) throw e;
       this.scheduleRetry(p);
     }
+  }
+
+  /** 新标签内直接建会话时，把首次建连失败展示到会话覆盖层里 */
+  failOpen(problem: Problem) {
+    if (this.disposed) return;
+    this.state = "closed";
+    this.closedReason = problem;
+    this.emit();
   }
 
   /** 重连凭证（连上过才有）：记进我的设备，下次对方不在线时可以等它 */
@@ -897,6 +978,21 @@ export class RemoteSession implements GamepadTarget {
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
+      case "virtualDisplay": {
+        const wasActive = this.virtualDisplayState === "on" || this.virtualDisplayState === "starting";
+        this.virtualDisplayState = ev.state;
+        this.virtualDisplayIndex = ev.display ?? null;
+        this.virtualDisplayWidth = ev.width ?? 0;
+        this.virtualDisplayHeight = ev.height ?? 0;
+        this.virtualDisplayDetail = ev.detail ?? null;
+        if (ev.state === "on" || ev.state === "starting") {
+          this.virtualDisplayWanted = true;
+        } else if (ev.state === "unavailable" || ev.state === "failed" || (wasActive && ev.state === "off")) {
+          this.virtualDisplayWanted = false;
+          if (this.privacyState === "starting") this.privacyWanted = false;
+        }
+        break;
+      }
       case "gamepad": {
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
@@ -1549,17 +1645,117 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 打开 / 关闭对方的防窥模式。先显示成正在打开 / 已关闭，对方换好了再说（换成虚拟显示器要几秒）。
+   * 打开 / 关闭对方的防窥模式（前提自动开启虚拟屏幕；关闭防窥保留虚拟屏幕）。
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
-    const changed = this.privacyPref !== on || this.privacyWanted !== on;
+    if (on && this.virtualDisplayState === "unavailable") return;
+    let autoVirtualChanged = false;
+    if (on) {
+      const vdAlreadyWanted =
+        this.virtualDisplayWanted ||
+        this.virtualDisplayState === "on" ||
+        this.virtualDisplayState === "starting";
+      if (!vdAlreadyWanted) {
+        autoVirtualChanged = true;
+        this.virtualDisplayPref = true;
+        this.virtualDisplayWanted = true;
+        this.virtualDisplayTouched = true;
+        if (this.sid !== null && this.virtualDisplayState !== null) {
+          this.command({
+            cmd: "virtualDisplay",
+            sid: this.sid,
+            on: true,
+            width: this.virtualWidth,
+            height: this.virtualHeight,
+          });
+          this.virtualDisplayState = "starting";
+          this.virtualDisplayDetail = null;
+        }
+      }
+    }
+    const changed = this.privacyPref !== on || this.privacyWanted !== on || autoVirtualChanged;
     this.privacyPref = on;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
+    }
+    if (changed) this.markPrefsChanged();
+    this.emit();
+  }
+
+  /**
+   * 打开 / 关闭自定义虚拟屏幕并可选更新分辨率；关闭虚拟屏幕会同步关闭防窥模式
+   */
+  setVirtualDisplay(on: boolean, width?: number, height?: number) {
+    if (on && this.virtualDisplayState === "unavailable") return;
+    let resChanged = false;
+    if (width !== undefined && height !== undefined) {
+      const res = clampVirtualRes(width, height);
+      resChanged = this.virtualWidth !== res.width || this.virtualHeight !== res.height;
+      this.virtualWidth = res.width;
+      this.virtualHeight = res.height;
+    }
+    const privWasOn =
+      this.privacyWanted || this.privacyState === "on" || this.privacyState === "starting";
+    const changed =
+      this.virtualDisplayPref !== on || this.virtualDisplayWanted !== on || resChanged || (!on && privWasOn);
+    this.virtualDisplayPref = on;
+    this.virtualDisplayWanted = on;
+    this.virtualDisplayTouched = true;
+    if (!on && privWasOn) {
+      this.privacyPref = false;
+      this.privacyWanted = false;
+      if (this.sid !== null && this.privacyState !== null) {
+        this.command({ cmd: "privacy", sid: this.sid, on: false });
+        this.privacyState = "off";
+        this.privacyDetail = null;
+      }
+    }
+    if (this.sid !== null && this.virtualDisplayState !== null) {
+      this.command({
+        cmd: "virtualDisplay",
+        sid: this.sid,
+        on,
+        width: this.virtualWidth,
+        height: this.virtualHeight,
+      });
+      this.virtualDisplayState = on ? "starting" : "off";
+      this.virtualDisplayDetail = null;
+      if (!on) {
+        this.virtualDisplayIndex = null;
+        this.virtualDisplayWidth = 0;
+        this.virtualDisplayHeight = 0;
+      }
+    }
+    if (changed) this.markPrefsChanged();
+    this.emit();
+  }
+
+  /** 更新期望的自定义虚拟屏幕分辨率（0×0 表示自动）；若当前已开启则立即发送更新命令 */
+  setVirtualResolution(width: number, height: number) {
+    const res = clampVirtualRes(width, height);
+    const changed =
+      this.virtualWidth !== res.width || this.virtualHeight !== res.height || !this.virtualDisplayTouched;
+    this.virtualWidth = res.width;
+    this.virtualHeight = res.height;
+    this.virtualDisplayTouched = true;
+    const active =
+      this.virtualDisplayWanted ||
+      this.virtualDisplayState === "on" ||
+      this.virtualDisplayState === "starting";
+    if (active && this.sid !== null && this.virtualDisplayState !== null) {
+      this.command({
+        cmd: "virtualDisplay",
+        sid: this.sid,
+        on: true,
+        width: this.virtualWidth,
+        height: this.virtualHeight,
+      });
+      this.virtualDisplayState = "starting";
+      this.virtualDisplayDetail = null;
     }
     if (changed) this.markPrefsChanged();
     this.emit();
@@ -1941,6 +2137,8 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  /** 会话是否已被释放 */
+  get isDisposed(): boolean { return this.disposed; }
   /** 鼠标模式（见 input.ts） */
   get mouseMode(): MouseMode { return this.input.mode; }
   /** 本机指针锁定在画面上了 */

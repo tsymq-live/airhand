@@ -7,19 +7,22 @@
 // 和浏览器一样：按下就切换、拖动排序、中键关闭、关掉当前标签后显示右边的。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { closeTab, fmtCode } from "../lib/actions";
+import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, openVirtualScreen } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import { isDesktop, showGrid, store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
+import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitle, useStore, type Session } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
   IconMonitor,
+  IconMonitorPlus,
   IconPlus,
+  IconRefresh,
   IconTerminal,
   IconWarn,
   IconWinClose,
@@ -61,6 +64,8 @@ function TabStrip() {
   const draft = useStore((s) => s.draft);
   const grid = useStore(showGrid);
   const strip = useRef<HTMLDivElement>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; sessionId: string } | null>(null);
+  const ctxSession = ctxMenu ? sessions.find((x) => x.id === ctxMenu.sessionId) ?? null : null;
 
   // 标签放不下时可以用滚轮横向滚动；切换后把当前标签滚到看得见的地方
   useEffect(() => {
@@ -148,7 +153,13 @@ function TabStrip() {
         </div>
       )}
       {sessions.map((s) => (
-        <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
+        <SessionTab
+          key={s.id}
+          s={s}
+          active={view === s.id}
+          onPress={press}
+          onContextMenu={(x, y, sessionId) => setCtxMenu({ x, y, sessionId })}
+        />
       ))}
       {draft && (
         <div
@@ -168,7 +179,123 @@ function TabStrip() {
       <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
         <IconPlus size={16} />
       </button>
+      {ctxMenu && ctxSession && (
+        <TabContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          session={ctxSession}
+          hostDesktopCount={sessions.filter((x) => isDesktop(x) && x.code === ctxSession.code).length}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function TabContextMenu({
+  x,
+  y,
+  session,
+  hostDesktopCount,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  session: Session;
+  hostDesktopCount: number;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  useSession(session);
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const close = () => onClose();
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [onClose]);
+
+  const left = Math.max(8, Math.min(x, window.innerWidth - 236));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 160));
+  const desktop = isDesktop(session) ? session : null;
+  const atLimit = hostDesktopCount >= MAX_VIRTUAL_SESSIONS_PER_HOST;
+  const unavailable = desktop?.virtualDisplayState === "unavailable";
+  const newDisabled = atLimit || unavailable;
+
+  return createPortal(
+    <div
+      ref={ref}
+      className="tab-ctx-menu"
+      style={{ left, top }}
+      role="menu"
+      onMouseDown={keepFocus}
+    >
+      {desktop && (
+        <button
+          className={`dd-item ${newDisabled ? "disabled" : ""}`}
+          disabled={newDisabled}
+          onClick={() => {
+            onClose();
+            void openVirtualScreen(desktop);
+          }}
+        >
+          <span className="tab-ctx-label">
+            <IconMonitorPlus size={15} />
+            <span>
+              {t("tabs.newVirtualScreen")}
+              {atLimit ? (
+                <span className="muted small block">
+                  {t("tabs.newVirtualScreenLimit", { n: MAX_VIRTUAL_SESSIONS_PER_HOST })}
+                </span>
+              ) : (
+                unavailable && <span className="muted small block">{t("tabs.newVirtualScreenUnavailable")}</span>
+              )}
+            </span>
+          </span>
+        </button>
+      )}
+      {session.state === "closed" && (
+        <button
+          className="dd-item"
+          onClick={() => {
+            onClose();
+            session.reconnect();
+          }}
+        >
+          <span className="tab-ctx-label">
+            <IconRefresh size={15} />
+            <span>{t("tabs.reconnect")}</span>
+          </span>
+        </button>
+      )}
+      <div className="dd-sep" />
+      <button
+        className="dd-item"
+        onClick={() => {
+          onClose();
+          closeTab(session.id);
+        }}
+      >
+        <span className="tab-ctx-label">
+          <IconClose size={14} />
+          <span>{t("tabs.closeSession")}</span>
+        </span>
+      </button>
+    </div>,
+    document.body,
   );
 }
 
@@ -178,14 +305,17 @@ function SessionTab({
   s,
   active,
   onPress,
+  onContextMenu,
 }: {
   s: Session;
   active: boolean;
   onPress: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
+  onContextMenu: (x: number, y: number, id: string) => void;
 }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
+  const badge = useSessionBadge(s);
   const terminal = s.kind === "terminal";
   return (
     <div
@@ -195,6 +325,11 @@ function SessionTab({
       className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
       title={`${name}${terminal ? ` · ${t("terminal.label")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
       onPointerDown={(e) => onPress(e, s.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu(e.clientX, e.clientY, s.id);
+      }}
       {...middleClickCloses(s.id)}
     >
       <span className="tab-icon">
@@ -210,6 +345,15 @@ function SessionTab({
         )}
       </span>
       <span className="tab-title">{name}</span>
+      {badge && (
+        <span className={`tab-badge ${badge.virtual ? "virtual" : ""}`}>
+          {badge.virtual
+            ? badge.total > 1
+              ? t("tabs.virtualIndexBadge", { n: badge.index })
+              : t("tabs.virtualBadge")
+            : t("tabs.sessionIndexBadge", { n: badge.index })}
+        </span>
+      )}
       <CloseButton view={s.id} title={t("tabs.closeSession")} />
     </div>
   );

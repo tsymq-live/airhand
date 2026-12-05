@@ -62,6 +62,12 @@ pub struct DevicePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_display: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub av_sync: Option<bool>,
@@ -88,6 +94,9 @@ pub struct DevicePrefs {
 impl DevicePrefs {
     pub fn is_empty(&self) -> bool {
         self.privacy.is_none()
+            && self.virtual_display.is_none()
+            && self.virtual_width.is_none()
+            && self.virtual_height.is_none()
             && self.audio.is_none()
             && self.av_sync.is_none()
             && self.mic.is_none()
@@ -102,6 +111,20 @@ impl DevicePrefs {
     }
 
     pub fn normalize(mut self) -> Option<Self> {
+        let (vw, vh) = match (self.virtual_width, self.virtual_height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                let s = airhand_proto::session::VirtualDisplayConfig {
+                    on: true,
+                    width: w,
+                    height: h,
+                }
+                .sanitized();
+                (Some(s.width), Some(s.height))
+            }
+            _ => (None, None),
+        };
+        self.virtual_width = vw;
+        self.virtual_height = vh;
         self.scale_mode = self
             .scale_mode
             .as_deref()
@@ -283,6 +306,11 @@ fn from_table(t: &Table) -> Option<Device> {
 fn prefs_from(item: &Item) -> Option<DevicePrefs> {
     let t = item.as_table_like()?;
     let b = |k: &str| t.get(k).and_then(Item::as_bool);
+    let u = |k: &str| {
+        t.get(k)
+            .and_then(Item::as_integer)
+            .and_then(|v| u32::try_from(v).ok())
+    };
     let display_name = t
         .get("display_name")
         .and_then(Item::as_str)
@@ -298,6 +326,9 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
     });
     DevicePrefs {
         privacy: b("privacy"),
+        virtual_display: b("virtual_display"),
+        virtual_width: u("virtual_width"),
+        virtual_height: u("virtual_height"),
         audio: b("audio"),
         av_sync: b("av_sync"),
         mic: b("mic"),
@@ -415,6 +446,15 @@ pub fn to_table(d: &Device) -> Option<Table> {
         let mut it = InlineTable::new();
         if let Some(v) = p.privacy {
             it.insert("privacy", v.into());
+        }
+        if let Some(v) = p.virtual_display {
+            it.insert("virtual_display", v.into());
+        }
+        if let Some(v) = p.virtual_width {
+            it.insert("virtual_width", i64::from(v).into());
+        }
+        if let Some(v) = p.virtual_height {
+            it.insert("virtual_height", i64::from(v).into());
         }
         if let Some(v) = p.audio {
             it.insert("audio", v.into());
@@ -573,6 +613,9 @@ mod tests {
         d.alias = Some("设计部".into());
         d.prefs = Some(DevicePrefs {
             privacy: Some(true),
+            virtual_display: None,
+            virtual_width: None,
+            virtual_height: None,
             audio: Some(false),
             av_sync: Some(true),
             mic: Some(true),
@@ -746,5 +789,34 @@ name = "no code"
             ..device("482913", 1)
         };
         assert_eq!(open(broken), None);
+    }
+
+    #[test]
+    fn device_prefs_virtual_display_roundtrip_and_normalize() {
+        let mut d = device("482913", 1_762_597_230_000);
+        d.prefs = Some(DevicePrefs {
+            virtual_display: Some(true),
+            virtual_width: Some(1921),
+            virtual_height: Some(1081),
+            ..DevicePrefs::default()
+        });
+        let tbl = to_table(&d).unwrap();
+        let back = from_table(&tbl).unwrap();
+        assert_eq!(back.prefs.as_ref().and_then(|p| p.virtual_display), Some(true));
+        assert_eq!(back.prefs.as_ref().and_then(|p| p.virtual_width), Some(1920));
+        assert_eq!(back.prefs.as_ref().and_then(|p| p.virtual_height), Some(1080));
+
+        // 有一边为 0 或缺失时两组自定义分辨率字段都清空（视为自动）
+        let partial = DevicePrefs {
+            virtual_display: Some(true),
+            virtual_width: Some(1920),
+            virtual_height: Some(0),
+            ..DevicePrefs::default()
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(partial.virtual_width, None);
+        assert_eq!(partial.virtual_height, None);
+        assert_eq!(partial.virtual_display, Some(true));
     }
 }

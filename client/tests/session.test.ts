@@ -1326,3 +1326,156 @@ test("第 4 层阻塞提示与解码回退：noDisplays、captureFailed、h264Un
   h264Only.session.dismissBlockingNotice();
   assert.equal(h264Only.session.blockingNotice, null);
 });
+
+test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防窥保留虚拟屏、关虚拟屏自动关防窥，以及自定义分辨率与多开选项", async () => {
+  const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
+  const connectCalls: any[] = [];
+  const commands: any[] = [];
+  const fakeEl = () => ({
+    className: "",
+    classList: { toggle() {} },
+    style: {},
+    tabIndex: 0,
+    appendChild() {},
+    removeChild() {},
+    remove() {},
+    addEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
+  let onEv: any;
+  const sandbox: any = {
+    console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    devicePixelRatio: 1,
+    codecUsable: () => true,
+    bestCodec: () => "h264",
+    store: { get: () => ({ enhance: "off", decoders: ["h264", "h265"], scrollStyle: "bar" }), setDecoders() {} },
+    MAX_PADS: 4,
+    gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
+    document: { createElement: () => fakeEl() },
+    AudioOutput: class { enable() {} disable() {} },
+    MicCapture: class { start() { return Promise.resolve(); } stop() {} },
+    ViewScroll: class { attach() {} detach() {} },
+    RemoteInput: class {
+      mode = "auto";
+      relative = false;
+      gamePaused = false;
+      interactive = false;
+      locked = false;
+      onModeChange: any = null;
+      onMouseMode: any = null;
+      shouldSwapCtrlCommand: any = null;
+      onReleaseAll: any = null;
+      setMode(m: string, notify = true) { this.mode = m; if (notify) this.onMouseMode?.(m); }
+      setRemoteCursorHidden() {}
+      reset() {}
+      releaseAll() {}
+      dispose() {}
+      focus() {}
+      enqueue() {}
+      repoint() {}
+    },
+    toProblem: (e: any) => e,
+    api: {
+      kind: "desktop",
+      view: () => ({ setSync() {}, setAudio() {}, setMic() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() {}, audioClock() {} }),
+      connect: async (code: string, opts: any, _view: any, cb: any) => {
+        connectCalls.push({ code, opts: plain(opts) });
+        onEv = cb;
+        return { sid: 12, code, hostName: "Box", hostOs: "Windows 11", resume: [1, 2], hostKey: "aa".repeat(32), safety: "1234" };
+      },
+      command: async (c: any) => { commands.push(plain(c)); },
+    },
+    window: { setTimeout },
+  };
+  vm.runInNewContext(js, sandbox);
+
+  const q = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h264" as const };
+  const s = new sandbox.RemoteSession("482913", q, {
+    name: "Box",
+    os: "Windows 11",
+    hostKey: "aa".repeat(32),
+    prefs: { virtualDisplay: true, virtualWidth: 2561, virtualHeight: 1441, updatedAt: 100 },
+  });
+  assert.equal(s.virtualDisplayWanted, true);
+  assert.equal(s.virtualWidth, 2560);
+  assert.equal(s.virtualHeight, 1440);
+
+  await s.start();
+  assert.deepEqual(connectCalls[0].opts.virtualDisplay, { on: true, width: 2560, height: 1440 });
+  assert.equal(connectCalls[0].opts.privacy, false);
+
+  onEv({ type: "virtualDisplay", state: "off", index: null, width: 2560, height: 1440, detail: null });
+  onEv({ type: "privacy", state: "off", detail: null });
+
+  // 打开防窥：自动先开虚拟屏幕，再开防窥
+  s.setVirtualDisplay(false);
+  commands.length = 0;
+  s.setPrivacy(true);
+  assert.deepEqual(commands, [
+    { cmd: "virtualDisplay", sid: 12, on: true, width: 2560, height: 1440 },
+    { cmd: "privacy", sid: 12, on: true },
+  ]);
+  assert.equal(s.virtualDisplayWanted, true);
+  assert.equal(s.privacyWanted, true);
+
+  onEv({ type: "virtualDisplay", state: "on", index: 2, width: 2560, height: 1440, detail: null });
+  onEv({ type: "privacy", state: "on", detail: null });
+
+  // 关防窥：保留虚拟屏幕开启
+  commands.length = 0;
+  s.setPrivacy(false);
+  assert.deepEqual(commands, [{ cmd: "privacy", sid: 12, on: false }]);
+  assert.equal(s.virtualDisplayWanted, true);
+
+  // 修改分辨率（钳位到偶数）并即时更新已开启的虚拟屏幕
+  commands.length = 0;
+  s.setVirtualResolution(301, 1920);
+  assert.equal(s.virtualWidth, 640);
+  assert.equal(s.virtualHeight, 1920);
+  assert.deepEqual(commands, [{ cmd: "virtualDisplay", sid: 12, on: true, width: 640, height: 1920 }]);
+
+  // 关闭虚拟屏幕：防窥开启时自动一并关闭
+  s.setPrivacy(true);
+  commands.length = 0;
+  s.setVirtualDisplay(false);
+  assert.deepEqual(commands, [
+    { cmd: "privacy", sid: 12, on: false },
+    { cmd: "virtualDisplay", sid: 12, on: false, width: 640, height: 1920 },
+  ]);
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.virtualDisplayWanted, false);
+  const exported = plain(s.exportPrefs());
+  assert.equal(exported.privacy, false);
+  assert.equal(exported.virtualDisplay, false);
+  assert.equal(exported.virtualWidth, 640);
+  assert.equal(exported.virtualHeight, 1920);
+
+  // 右键新建虚拟屏幕分支：extra.virtualDisplay 与 forceVirtualDisplay 在首次连接即携带钳位后的 virtualDisplay
+  const sExtra = new sandbox.RemoteSession(
+    "482913",
+    q,
+    { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32), prefs: {} },
+    null,
+    { virtualDisplay: { on: true, width: 1921, height: 1081 }, forceVirtualDisplay: true },
+  );
+  await sExtra.start();
+  assert.equal(sExtra.initialVirtualDisplay, true);
+  assert.deepEqual(connectCalls[1].opts.virtualDisplay, { on: true, width: 1920, height: 1080 });
+  assert.equal(sExtra.exportPrefs().virtualDisplay, true);
+  assert.equal(sExtra.exportPrefs().virtualWidth, 1920);
+  assert.equal(sExtra.exportPrefs().virtualHeight, 1080);
+
+  // 未触碰虚拟屏配置的新会话不主动写入 virtualDisplay 偏好
+  const sUntouched = new sandbox.RemoteSession(
+    "482913",
+    q,
+    { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32), prefs: {} },
+  );
+  assert.equal(sUntouched.initialVirtualDisplay, false);
+  assert.equal(sUntouched.exportPrefs().virtualDisplay, undefined);
+});
+

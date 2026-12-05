@@ -282,6 +282,9 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
+        ControllerMsg::VirtualDisplay { on, width, height } => {
+            Request::VirtualDisplay { on, width, height }
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
@@ -341,6 +344,8 @@ pub struct Admitted {
     pub privacy: bool,
     /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
     pub terminal: bool,
+    /// 开始时要不要自定义虚拟屏幕与分辨率
+    pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
 }
 
 impl HostStreams {
@@ -393,6 +398,7 @@ impl HostStreams {
                 .collect(),
             privacy: r.intro.privacy,
             terminal: r.intro.terminal,
+            virtual_display: r.intro.virtual_display.map(|v| v.sanitized()),
         };
         info!(
             session_id,

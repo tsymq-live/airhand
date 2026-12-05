@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, openVirtualScreen, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -30,6 +30,7 @@ import {
   IconMic,
   IconMicOff,
   IconMonitor,
+  IconMonitorPlus,
   IconMouse,
   IconPointer,
   IconPopIn,
@@ -39,6 +40,7 @@ import {
   IconShieldOff,
   IconShrink,
   IconSliders,
+  IconVirtualScreen,
   IconVolume,
   IconVolumeOff,
   IconWarn,
@@ -436,6 +438,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                           <span>
                             {t("session.display", { n: d.index + 1 })}
                             {d.primary ? t("session.primary") : ""}
+                            {d.index === s.virtualDisplayIndex && <span className="vp-tag">{t("virtual.tag")}</span>}
                             {popped && <span className="muted small block">{t("session.inWindow")}</span>}
                           </span>
                           <span className="muted small">
@@ -692,45 +695,35 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {s.privacyState !== null && (
-            // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
+          {(s.virtualDisplayState !== null || s.privacyState !== null) && (
+            // 虚拟屏幕 + 防窥模式二合一设置（Windows、macOS 桌面被控端）
             <div className="menu-anchor">
               <button
-                className={`tb-btn ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                className={`tb-btn ${menu === "privacy" || virtualActive(s) || privacyActive(s) ? "on" : ""}`}
+                title={
+                  privacyActive(s)
+                    ? t("session.privacyOn")
+                    : virtualActive(s)
+                      ? t("session.virtualOn")
+                      : t("session.virtualPrivacy")
+                }
                 onClick={() => toggleMenu("privacy")}
               >
-                {privacyActive(s) ? <IconShield size={16} /> : <IconShieldOff size={16} />}
-                <span>{t("session.privacyShort")}</span>
-                {s.privacyState === "failed" ? (
+                {privacyActive(s) ? (
+                  <IconShield size={16} />
+                ) : virtualActive(s) ? (
+                  <IconVirtualScreen size={16} />
+                ) : (
+                  <IconShieldOff size={16} />
+                )}
+                <span>{privacyActive(s) ? t("session.privacyShortOn") : t("session.virtualPrivacyShort")}</span>
+                {s.privacyState === "failed" || s.virtualDisplayState === "failed" ? (
                   <span className="tb-dot warn" />
                 ) : (
-                  s.privacyState === "on" && <span className="tb-dot" />
+                  (privacyActive(s) || virtualActive(s)) && <span className="tb-dot" />
                 )}
               </button>
-              {menu === "privacy" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
-                    <span>
-                      {t("privacy.toggle")}
-                      <span className="muted small block">{privacyHint(s)}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={privacyActive(s)}
-                      disabled={!privacyUsable(s)}
-                      onChange={(e) => s.setPrivacy(e.target.checked)}
-                    />
-                  </label>
-                  {privacyUsable(s) && (
-                    <>
-                      <div className="dd-sep" />
-                      <div className="dd-foot muted small">{t("privacy.note")}</div>
-                    </>
-                  )}
-                </Dropdown>
-              )}
+              {menu === "privacy" && <VirtualPrivacyMenu s={s} onClose={closeMenu} />}
             </div>
           )}
           {s.gamepadState !== null && pads.length > 0 && (
@@ -1128,19 +1121,54 @@ function micHint(s: RemoteSession): string {
   }
 }
 
+/** 虚拟屏幕开着或正在开启 */
+function virtualActive(s: RemoteSession): boolean {
+  return s.virtualDisplayWanted || s.virtualDisplayState === "on" || s.virtualDisplayState === "starting";
+}
+
+/** 对方能开虚拟屏幕 */
+function virtualUsable(s: RemoteSession): boolean {
+  return s.virtualDisplayState !== null && s.virtualDisplayState !== "unavailable";
+}
+
+function virtualHint(s: RemoteSession): string {
+  switch (s.virtualDisplayState) {
+    case "unavailable":
+      return t("virtual.unavailable");
+    case "starting":
+      return t("virtual.starting");
+    case "on":
+      return s.virtualDisplayWidth > 0 && s.virtualDisplayHeight > 0
+        ? t("virtual.on", { w: s.virtualDisplayWidth, h: s.virtualDisplayHeight })
+        : t("virtual.onAuto");
+    case "failed":
+      return t("virtual.failed", { detail: s.virtualDisplayDetail ?? "—" });
+    default:
+      return t("virtual.off");
+  }
+}
+
 /** 防窥模式开着或者正在打开 */
 function privacyActive(s: RemoteSession): boolean {
   return s.privacyState === "on" || s.privacyState === "starting";
 }
 
-/** 对方能开防窥模式（Windows 装了虚拟显示器驱动、Mac 允许了辅助功能，设置也允许） */
+/** 对方能开防窥模式（前置需要虚拟屏幕可用；Windows 装了驱动、Mac 允许了辅助功能，设置也允许） */
 function privacyUsable(s: RemoteSession): boolean {
-  return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
+  return (
+    s.privacyState !== null &&
+    s.privacyState !== "unavailable" &&
+    s.privacyState !== "notAllowed" &&
+    s.virtualDisplayState !== "unavailable"
+  );
 }
 
 /** 防窥模式现在怎么样。对方是 Mac 时不换虚拟显示器，开不了的原因也不一样 */
 function privacyHint(s: RemoteSession): string {
   const mac = s.hostPlatform === "mac";
+  if (s.virtualDisplayState === "unavailable" && s.privacyState === "unavailable") {
+    return t(mac ? "privacy.unavailableMac" : "privacy.unavailable");
+  }
   switch (s.privacyState) {
     case "unavailable":
       return t(mac ? "privacy.unavailableMac" : "privacy.unavailable");
@@ -1155,6 +1183,172 @@ function privacyHint(s: RemoteSession): string {
     default:
       return t(mac ? "privacy.offMac" : "privacy.off");
   }
+}
+
+const VIRTUAL_RES_PRESETS: ReadonlyArray<{ w: number; h: number }> = [
+  { w: 0, h: 0 },
+  { w: 1280, h: 720 },
+  { w: 1600, h: 900 },
+  { w: 1920, h: 1080 },
+  { w: 1920, h: 1200 },
+  { w: 2560, h: 1440 },
+  { w: 2560, h: 1600 },
+  { w: 3440, h: 1440 },
+  { w: 3840, h: 2160 },
+];
+
+function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  const t = useT();
+  const hostSessions = useStore((st) => st.sessions.filter((x) => x.kind === "desktop" && x.code === s.code).length);
+  const [wInput, setWInput] = useState(s.virtualWidth > 0 ? String(s.virtualWidth) : "");
+  const [hInput, setHInput] = useState(s.virtualHeight > 0 ? String(s.virtualHeight) : "");
+
+  useEffect(() => {
+    setWInput(s.virtualWidth > 0 ? String(s.virtualWidth) : "");
+    setHInput(s.virtualHeight > 0 ? String(s.virtualHeight) : "");
+  }, [s.virtualWidth, s.virtualHeight]);
+
+  const vOn = virtualActive(s);
+  const vOk = virtualUsable(s);
+  const pOn = privacyActive(s);
+  const pOk = privacyUsable(s);
+  const atLimit = hostSessions >= MAX_VIRTUAL_SESSIONS_PER_HOST;
+
+  const applyManual = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const w = Number(wInput);
+    const h = Number(hInput);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      s.setVirtualDisplay(true, w, h);
+    } else {
+      s.setVirtualDisplay(true, 0, 0);
+    }
+  };
+
+  return (
+    <Dropdown onClose={onClose} className="vp-menu">
+      {s.virtualDisplayState !== null && (
+        <>
+          <div className="vp-section-title">{t("virtual.section")}</div>
+          <label className={`dd-item toggle ${vOk ? "" : "disabled"}`}>
+            <span>
+              {t("virtual.toggle")}
+              <span className="muted small block">{virtualHint(s)}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={vOn}
+              disabled={!vOk}
+              onChange={(e) => s.setVirtualDisplay(e.target.checked)}
+            />
+          </label>
+          {vOk && (
+            <div className="vp-res-box">
+              <div className="vp-res-head">
+                <span className="muted small">{t("virtual.resolution")}</span>
+                <span className="muted small">{t("virtual.resHint")}</span>
+              </div>
+              <div className="vp-presets">
+                {VIRTUAL_RES_PRESETS.map((p) => {
+                  const active = s.virtualWidth === p.w && s.virtualHeight === p.h;
+                  return (
+                    <button
+                      key={`${p.w}x${p.h}`}
+                      type="button"
+                      className={`vp-chip ${active ? "active" : ""}`}
+                      onClick={() => {
+                        setWInput(p.w > 0 ? String(p.w) : "");
+                        setHInput(p.h > 0 ? String(p.h) : "");
+                        if (vOn) {
+                          s.setVirtualDisplay(true, p.w, p.h);
+                        } else {
+                          s.setVirtualResolution(p.w, p.h);
+                        }
+                      }}
+                    >
+                      {p.w === 0 ? t("virtual.auto") : `${p.w}×${p.h}`}
+                    </button>
+                  );
+                })}
+              </div>
+              <form className="vp-custom-res" onSubmit={applyManual}>
+                <input
+                  type="number"
+                  min={640}
+                  max={7680}
+                  step={2}
+                  placeholder={t("virtual.width")}
+                  value={wInput}
+                  onChange={(e) => setWInput(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  aria-label={t("virtual.width")}
+                />
+                <span className="muted">×</span>
+                <input
+                  type="number"
+                  min={480}
+                  max={4320}
+                  step={2}
+                  placeholder={t("virtual.height")}
+                  value={hInput}
+                  onChange={(e) => setHInput(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  aria-label={t("virtual.height")}
+                />
+                <button type="submit" className="vp-apply">
+                  {t("virtual.apply")}
+                </button>
+              </form>
+            </div>
+          )}
+        </>
+      )}
+
+      {s.virtualDisplayState !== null && s.privacyState !== null && <div className="dd-sep" />}
+
+      {s.privacyState !== null && (
+        <>
+          <label className={`dd-item toggle ${pOk ? "" : "disabled"}`}>
+            <span>
+              {t("privacy.toggle")}
+              <span className="muted small block">{privacyHint(s)}</span>
+              {pOk && !pOn && <span className="muted small block">{t("privacy.needVirtual")}</span>}
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={pOn}
+              disabled={!pOk}
+              onChange={(e) => s.setPrivacy(e.target.checked)}
+            />
+          </label>
+          {pOk && <div className="dd-foot muted small">{t("privacy.note")}</div>}
+        </>
+      )}
+
+      {s.virtualDisplayState !== null && (
+        <>
+          <div className="dd-sep" />
+          <button
+            type="button"
+            className="vp-new-btn"
+            disabled={!vOk || atLimit}
+            onClick={() => {
+              onClose();
+              void openVirtualScreen(s);
+            }}
+          >
+            <IconMonitorPlus size={15} />
+            <span>{t("virtual.newTabBtn")}</span>
+          </button>
+          <div className="dd-foot muted small">
+            {atLimit ? t("virtual.limitReached", { n: MAX_VIRTUAL_SESSIONS_PER_HOST }) : t("virtual.newTabHint")}
+          </div>
+        </>
+      )}
+    </Dropdown>
+  );
 }
 
 function syncHint(s: RemoteSession): string {

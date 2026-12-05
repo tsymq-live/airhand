@@ -238,14 +238,21 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
         enabled,
         ..Facts::default()
     };
+    let mut virtual_connected = HashSet::new();
+    let mut virtual_active = HashSet::new();
     for p in &cfg.paths {
         let available = p.targetInfo.targetAvailable.as_bool();
         if !available && !active(p) {
             continue;
         }
         if displays.is_virtual(p) {
-            f.virtual_connected |= available;
-            f.virtual_active |= active(p);
+            let t = target(p);
+            if available {
+                virtual_connected.insert(t);
+            }
+            if active(p) {
+                virtual_active.insert(t);
+            }
             continue;
         }
         let live = available && displays.monitor(p) != Monitor::Missing;
@@ -260,6 +267,8 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
             f.physical_connected.push(target(p));
         }
     }
+    f.virtual_connected = virtual_connected.len();
+    f.virtual_active = virtual_active.len();
     f.physical_connected.sort_unstable();
     f.physical_connected.dedup();
     Ok(f)
@@ -386,18 +395,117 @@ pub(super) fn restore() -> Result<()> {
     Ok(())
 }
 
-/// 桌面上的第一个虚拟显示器：GDI 名字和现在的大小
-fn virtual_source() -> Option<(String, u32, u32)> {
-    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
+/// 把还没有放进桌面的虚拟显示器扩展到桌面上（保留已有的物理和虚拟显示器），
+/// 不带 `SDC_SAVE_TO_DATABASE` 以免 Windows 记住虚拟显示器拓扑
+pub(super) fn extend_virtual() -> Result<()> {
+    let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
-    cfg.paths.iter().find_map(|p| {
-        if !active(p) || !displays.is_virtual(p) {
-            return None;
+    let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+    let mut sources: HashSet<Target> = HashSet::new();
+    let mut targets: HashSet<Target> = HashSet::new();
+    for p in &cfg.paths {
+        if active(p) {
+            sources.insert(source(p));
+            targets.insert(target(p));
+            chosen.push(*p);
         }
-        let m = source_mode(&cfg, p)?;
-        let name = source_name(p.sourceInfo.adapterId, p.sourceInfo.id)?;
-        Some((name, m.width, m.height))
-    })
+    }
+    let mut candidates: Vec<&DISPLAYCONFIG_PATH_INFO> = cfg
+        .paths
+        .iter()
+        .filter(|p| {
+            !active(p) && p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p)
+        })
+        .collect();
+    candidates.sort_by_key(|p| target(p));
+    let mut added = false;
+    for p in candidates {
+        let t = target(p);
+        let s = source(p);
+        if targets.contains(&t) || sources.contains(&s) {
+            continue;
+        }
+        let mut q = *p;
+        q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        sources.insert(s);
+        targets.insert(t);
+        chosen.push(q);
+        added = true;
+    }
+    if !added {
+        return Ok(());
+    }
+    // 保留已有激活路径的模式信息（编号重排），新增虚拟路径让 Windows 自动分配模式
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
+    for q in &mut chosen {
+        unsafe {
+            for idx in [
+                &mut q.sourceInfo.Anonymous.modeInfoIdx,
+                &mut q.targetInfo.Anonymous.modeInfoIdx,
+            ] {
+                if *idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
+                    continue;
+                }
+                let Some(m) = cfg.modes.get(*idx as usize) else {
+                    *idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    continue;
+                };
+                *idx = modes.len() as u32;
+                modes.push(*m);
+            }
+        }
+    }
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&chosen),
+            (!modes.is_empty()).then_some(modes.as_slice()),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    for q in &mut chosen {
+        q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    }
+    let again = unsafe {
+        SetDisplayConfig(
+            Some(&chosen),
+            None,
+            SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES,
+        )
+    };
+    ensure!(again == 0, "extend SetDisplayConfig failed ({r}, then {again})");
+    Ok(())
+}
+
+/// 桌面上的虚拟显示器们（按输出端口排好序、去重）：GDI 名字和现在的大小
+pub(super) fn virtual_sources() -> Vec<(String, u32, u32)> {
+    let Ok(cfg) = query(QDC_ONLY_ACTIVE_PATHS) else {
+        return Vec::new();
+    };
+    let mut displays = Displays::new();
+    let mut entries: Vec<(Target, String, u32, u32)> = cfg
+        .paths
+        .iter()
+        .filter_map(|p| {
+            if !active(p) || !displays.is_virtual(p) {
+                return None;
+            }
+            let m = source_mode(&cfg, p)?;
+            let name = source_name(p.sourceInfo.adapterId, p.sourceInfo.id)?;
+            Some((target(p), name, m.width, m.height))
+        })
+        .collect();
+    entries.sort_by_key(|e| e.0);
+    entries.dedup_by_key(|e| e.0);
+    entries
+        .into_iter()
+        .map(|(_, name, w, h)| (name, w, h))
+        .collect()
 }
 
 /// 接着的、在桌面上的输出一个一行：显卡和输出编号，接着没有、在不在桌面上，显卡和显示器的设备路径，认成了什么。
@@ -437,18 +545,16 @@ pub(super) fn describe() -> String {
 
 /// 桌面上的第一个虚拟显示器的名字，和 `DisplayInfo::name` 一样（`DISPLAY19`，没有前面的 `\\.\`）
 pub(super) fn virtual_name() -> Option<String> {
-    virtual_source().map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
+    virtual_sources()
+        .into_iter()
+        .next()
+        .map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
 }
 
-/// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
-/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
-/// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
-pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
-    let Some((name, w, h)) = virtual_source() else {
-        return Ok(false);
-    };
-    if (w, h) == (mode.width, mode.height) {
-        return Ok(true);
+/// 把指定虚拟显示器 `gdi_name` 换成 `mode`（只改这一次，不存进注册表 `CDS_TYPE(0)`）
+pub(super) fn apply_mode_to(gdi_name: &str, cur_w: u32, cur_h: u32, mode: Mode) -> Result<()> {
+    if (cur_w, cur_h) == (mode.width, mode.height) {
+        return Ok(());
     }
     let mut dm = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
@@ -458,7 +564,7 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
         dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
         ..Default::default()
     };
-    let name = HSTRING::from(name);
+    let name = HSTRING::from(gdi_name);
     let mut r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
     if r != DISP_CHANGE_SUCCESSFUL {
         // 驱动没有这个刷新率：只改大小
@@ -467,11 +573,24 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
     }
     ensure!(
         r == DISP_CHANGE_SUCCESSFUL,
-        "can't set the virtual display to {}x{} ({})",
+        "can't set the virtual display {} to {}x{} ({})",
+        gdi_name,
         mode.width,
         mode.height,
         r.0
     );
+    Ok(())
+}
+
+/// 桌面上的第一个虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
+/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
+/// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
+pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
+    let sources = virtual_sources();
+    let Some((name, w, h)) = sources.first() else {
+        return Ok(false);
+    };
+    apply_mode_to(name, *w, *h, mode)?;
     Ok(true)
 }
 

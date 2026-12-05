@@ -199,24 +199,50 @@ const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
-/// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
-/// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-pub(super) fn settings_xml(mode: Mode) -> String {
+fn build_resolutions(modes: &[Mode]) -> Vec<(u32, u32, Vec<u32>)> {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
-    let mut rates = vec![mode.hz.clamp(24, 240)];
-    if rates[0] != 60 {
-        rates.push(60);
+    for m in modes {
+        let hz = m.hz.clamp(24, 240);
+        if let Some((_, _, rates)) = list
+            .iter_mut()
+            .find(|(w, h, _)| (*w, *h) == (m.width, m.height))
+        {
+            if !rates.contains(&hz) {
+                rates.push(hz);
+            }
+        } else {
+            let mut rates = vec![hz];
+            if hz != 60 {
+                rates.push(60);
+            }
+            list.push((m.width, m.height, rates));
+        }
     }
-    list.push((mode.width, mode.height, rates));
     for (w, h) in COMMON {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             list.push((w, h, vec![60]));
         }
     }
-    let mut out = String::from(
+    list
+}
+
+/// 写入配置时包含的去重分辨率列表
+pub(super) fn resolution_list(modes: &[Mode]) -> Vec<(u32, u32)> {
+    build_resolutions(modes)
+        .into_iter()
+        .map(|(w, h, _)| (w, h))
+        .collect()
+}
+
+/// 设置文件的内容：指定数量与所需的分辨率，再加上几个常见的分辨率（都是 60 Hz）。
+/// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
+pub(super) fn settings_xml(count: usize, modes: &[Mode]) -> String {
+    let count = count.clamp(1, airhand_proto::session::MAX_VIRTUAL_DISPLAYS);
+    let list = build_resolutions(modes);
+    let mut out = format!(
         "<?xml version='1.0' encoding='utf-8'?>\n\
          <!-- Written by Airhand before it enables its virtual display: edits are overwritten. -->\n\
-         <vdd_settings>\n    <monitors>\n        <count>1</count>\n    </monitors>\n\
+         <vdd_settings>\n    <monitors>\n        <count>{count}</count>\n    </monitors>\n\
          \x20   <gpu>\n        <friendlyname>default</friendlyname>\n    </gpu>\n    <resolutions>\n",
     );
     for (w, h, rates) in list {
@@ -272,11 +298,13 @@ fn make_settings_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 重写设置文件（启用之前，见模块说明）
-pub(super) fn write_settings(mode: Mode) -> Result<()> {
+/// 重写设置文件（启用之前，见模块说明）并返回实际写入的分辨率清单
+pub(super) fn write_settings(count: usize, modes: &[Mode]) -> Result<Vec<(u32, u32)>> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode)).with_context(|| format!("writing {}", path.display()))
+    std::fs::write(&path, settings_xml(count, modes))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(resolution_list(modes))
 }
 
 // ───────────────────────────── 安装 / 卸载 ─────────────────────────────
@@ -434,7 +462,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(Mode::default())?;
+    write_settings(1, &[Mode::default()])?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -537,14 +565,24 @@ pub fn uninstall() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// 想要的分辨率排第一（驱动把第一个当作首选），常见的分辨率不重复，没有全局的刷新率
+    /// 想要的分辨率排在前面（驱动把前面的当作可选首选），常见的分辨率不重复，没有全局的刷新率
     #[test]
     fn settings_put_the_wanted_mode_first() {
-        let xml = settings_xml(Mode {
-            width: 2560,
-            height: 1440,
-            hz: 144,
-        });
+        let xml = settings_xml(
+            3,
+            &[
+                Mode {
+                    width: 2560,
+                    height: 1440,
+                    hz: 144,
+                },
+                Mode {
+                    width: 1800,
+                    height: 1100,
+                    hz: 60,
+                },
+            ],
+        );
         let first = xml.find("<width>").unwrap();
         assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
         assert_eq!(
@@ -552,15 +590,16 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(xml.matches("<width>").count(), COMMON.len());
+        assert_eq!(xml.matches("<width>").count(), COMMON.len() + 1);
         assert!(!xml.contains("g_refresh_rate"));
-        assert!(xml.contains("<count>1</count>"));
+        assert!(xml.contains("<count>3</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default());
+        let plain = settings_xml(1, &[Mode::default()]);
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
             COMMON.len()
         );
+        assert!(plain.contains("<count>1</count>"));
     }
 }

@@ -280,6 +280,20 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 虚拟屏幕状态及当前为该会话分配的屏幕编号、生效分辨率
+    #[n(18)]
+    VirtualDisplay {
+        #[n(0)]
+        state: VirtualDisplayState,
+        #[cbor(n(1), skip_if = "Option::is_none")]
+        display: Option<u8>,
+        #[cbor(n(2), skip_if = "is_zero_u32")]
+        width: u32,
+        #[cbor(n(3), skip_if = "is_zero_u32")]
+        height: u32,
+        #[cbor(n(4), skip_if = "Option::is_none")]
+        detail: Option<String>,
+    },
 }
 
 open_enum! {
@@ -319,6 +333,64 @@ pub mod gamepad_buttons {
     pub const B: u16 = 0x2000;
     pub const X: u16 = 0x4000;
     pub const Y: u16 = 0x8000;
+}
+
+/// 同一主机同时允许的最大虚拟屏幕数量（与多会话上限一致）
+pub const MAX_VIRTUAL_DISPLAYS: usize = 4;
+pub const VIRTUAL_MIN_WIDTH: u32 = 640;
+pub const VIRTUAL_MAX_WIDTH: u32 = 7680;
+pub const VIRTUAL_MIN_HEIGHT: u32 = 480;
+pub const VIRTUAL_MAX_HEIGHT: u32 = 4320;
+
+/// 虚拟屏幕期望开关与分辨率（`width == 0 || height == 0` 表示自动）
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualDisplayConfig {
+    #[serde(default)]
+    #[cbor(n(0), skip_if = "is_false")]
+    pub on: bool,
+    #[serde(default)]
+    #[cbor(n(1), skip_if = "is_zero_u32")]
+    pub width: u32,
+    #[serde(default)]
+    #[cbor(n(2), skip_if = "is_zero_u32")]
+    pub height: u32,
+}
+
+impl VirtualDisplayConfig {
+    /// 把分辨率规范到支持范围内（偶数，且任一边为 0 时视为自动 `(0, 0)`）
+    pub fn sanitized(self) -> Self {
+        let (width, height) = if self.width == 0 || self.height == 0 {
+            (0, 0)
+        } else {
+            (
+                self.width.clamp(VIRTUAL_MIN_WIDTH, VIRTUAL_MAX_WIDTH) & !1,
+                self.height.clamp(VIRTUAL_MIN_HEIGHT, VIRTUAL_MAX_HEIGHT) & !1,
+            )
+        };
+        Self {
+            on: self.on,
+            width,
+            height,
+        }
+    }
+
+    /// 如果指定了有效自定义分辨率则返回 `Some((width, height))`，否则返回 `None`（自动）
+    pub fn resolution(self) -> Option<(u32, u32)> {
+        let s = self.sanitized();
+        (s.width > 0 && s.height > 0).then_some((s.width, s.height))
+    }
+}
+
+open_enum! {
+    /// 被控端的虚拟屏幕状态。不认识的值（对方版本新增的）控制端当作不支持
+    pub enum VirtualDisplayState {
+        Unavailable = 0 => "unavailable",
+        Off = 1 => "off",
+        Starting = 2 => "starting",
+        On = 3 => "on",
+        Failed = 4 => "failed",
+    }
 }
 
 open_enum! {
@@ -402,13 +474,18 @@ impl HostMsg {
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
-            | HostMsg::Terminal(_) => SessionLane::Control,
+            | HostMsg::Terminal(_)
+            | HostMsg::VirtualDisplay { .. } => SessionLane::Control,
         }
     }
 }
 
 /// 第 0 路（只看一个显示器时）的这一项不写进线上的数组（见模块说明的"多屏"）
 pub(crate) fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
@@ -780,6 +857,16 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 打开 / 关闭自定义虚拟屏幕并可选设置分辨率（`width == 0 || height == 0` 表示自动）
+    #[n(15)]
+    VirtualDisplay {
+        #[n(0)]
+        on: bool,
+        #[cbor(n(1), skip_if = "is_zero_u32")]
+        width: u32,
+        #[cbor(n(2), skip_if = "is_zero_u32")]
+        height: u32,
+    },
 }
 
 impl ControllerMsg {
@@ -797,7 +884,8 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::Terminal(_) => SessionLane::Control,
+            | Self::Terminal(_)
+            | Self::VirtualDisplay { .. } => SessionLane::Control,
         }
     }
 }
@@ -1554,6 +1642,91 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
+        );
+    }
+
+    #[test]
+    fn virtual_display_types_and_bounds() {
+        use serde_json::json;
+
+        assert_eq!(
+            VirtualDisplayConfig {
+                on: true,
+                width: 0,
+                height: 1080,
+            }
+            .sanitized(),
+            VirtualDisplayConfig {
+                on: true,
+                width: 0,
+                height: 0,
+            }
+        );
+        assert_eq!(
+            VirtualDisplayConfig {
+                on: true,
+                width: 301,
+                height: 9999,
+            }
+            .resolution(),
+            Some((VIRTUAL_MIN_WIDTH, VIRTUAL_MAX_HEIGHT))
+        );
+        assert_eq!(
+            VirtualDisplayConfig {
+                on: true,
+                width: 1921,
+                height: 1081,
+            }
+            .resolution(),
+            Some((1920, 1080))
+        );
+
+        let host = HostMsg::VirtualDisplay {
+            state: VirtualDisplayState::On,
+            display: Some(2),
+            width: 2560,
+            height: 1440,
+            detail: None,
+        };
+        assert_eq!(host.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&host).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            HostMsg::VirtualDisplay {
+                state: VirtualDisplayState::On,
+                display: Some(2),
+                width: 2560,
+                height: 1440,
+                detail: None,
+            }
+        ));
+
+        let ctl = ControllerMsg::VirtualDisplay {
+            on: true,
+            width: 2560,
+            height: 1440,
+        };
+        assert_eq!(ctl.lane(), SessionLane::Control);
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&ctl).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            ControllerMsg::VirtualDisplay {
+                on: true,
+                width: 2560,
+                height: 1440,
+            }
+        ));
+
+        assert_eq!(
+            serde_json::to_value([
+                VirtualDisplayState::Unavailable,
+                VirtualDisplayState::Off,
+                VirtualDisplayState::Starting,
+                VirtualDisplayState::On,
+                VirtualDisplayState::Failed,
+            ])
+            .unwrap(),
+            json!(["unavailable", "off", "starting", "on", "failed"])
         );
     }
 }

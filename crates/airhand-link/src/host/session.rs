@@ -157,6 +157,12 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// 打开 / 关闭自定义虚拟屏幕并设置分辨率
+    VirtualDisplay {
+        on: bool,
+        width: u32,
+        height: u32,
+    },
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
@@ -190,6 +196,8 @@ pub struct Start {
     pub view: Vec<StreamView>,
     /// 一开始就要防窥模式（重连时控制端带上的，见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    /// 一开始就要自定义虚拟屏幕及分辨率（新建虚拟屏或重连时控制端带上的）
+    pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -441,6 +449,7 @@ async fn drive<P: Platform>(
             audio: admitted.audio,
             view: admitted.view.clone(),
             privacy: admitted.privacy,
+            virtual_display: admitted.virtual_display,
         })
         .await?;
     info!(session_id, "session started");
@@ -611,6 +620,7 @@ mod tests {
             view: Vec::new(),
             privacy: false,
             terminal: false,
+            virtual_display: None,
         }
     }
 
@@ -785,6 +795,7 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    virtual_display: None,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

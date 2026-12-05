@@ -304,6 +304,18 @@ export const store = {
       draft: null,
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     }),
+  /** 在指定会话右侧插入新的会话标签并激活它（保留现有草稿标签） */
+  addAfter: (afterId: string, s: Session) => {
+    const idx = state.sessions.findIndex((x) => x.id === afterId);
+    const sessions = [...state.sessions];
+    if (idx >= 0) sessions.splice(idx + 1, 0, s);
+    else sessions.push(s);
+    set({
+      sessions,
+      view: s.id,
+      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+    });
+  },
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
     const idx = state.sessions.findIndex((s) => s.id === id);
@@ -389,6 +401,23 @@ export function useStore<T>(select: (s: State) => T): T {
 export function useSessionTitle(s: Session): string {
   const alias = useStore((st) => st.devices.find((d) => d.code === s.code)?.alias ?? null);
   return alias || s.hostName || fmtCode(s.code);
+}
+
+/** 同一台主机有多个桌面会话、或当前开启了虚拟屏幕时返回标签/卡片徽章信息 */
+export function useSessionBadge(s: Session): { index: number; total: number; virtual: boolean } | null {
+  const siblings = useStore((st) => st.sessions.filter((x) => isDesktop(x) && x.code === s.code));
+  if (!isDesktop(s)) return null;
+  const virtual =
+    s.virtualDisplayState === "on" ||
+    s.virtualDisplayState === "starting" ||
+    s.initialVirtualDisplay;
+  if (siblings.length <= 1 && !virtual) return null;
+  const idx = siblings.findIndex((x) => x.id === s.id);
+  return {
+    index: idx >= 0 ? idx + 1 : 1,
+    total: siblings.length,
+    virtual,
+  };
 }
 
 /** 订阅单个会话的变化 */

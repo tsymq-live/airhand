@@ -4,13 +4,16 @@
 //! 都要几百毫秒到几秒，放在自己的线程上，不挡会话的任务；改完了告诉会话（`Hub::displays`），
 //! 会话马上重新列出显示器，不等定时检查。
 
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, fail, topology};
+use super::{
+    ActiveVirtual, HUB, Mode, device, fail, fail_all_pending_virtual, publish_virtual, topology,
+};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -47,27 +50,36 @@ fn run() {
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
+    let mut extend_failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
     // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
     let mut mode = Mode::default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
+    // 本轮已写入驱动配置文件的数量和分辨率清单
+    let mut written_count: usize = 0;
+    let mut written_resolutions: Vec<(u32, u32)> = Vec::new();
+    let mut mode_failed: HashMap<usize, (u32, u32)> = HashMap::new();
     loop {
         let now = Instant::now();
-        let (wants, stopping) = {
+        let (privacy, sessions, stopping, slot_reqs) = {
             let w = HUB.wants.lock().unwrap();
-            let wants = Wants {
-                privacy: w.privacy(now),
-                sessions: w.sessions(now),
+            let slot_reqs = if w.stopping {
+                BTreeMap::new()
+            } else {
+                w.active_virtual_slots(now)
             };
-            (wants, w.stopping)
+            (w.privacy(now), w.sessions(now), w.stopping, slot_reqs)
         };
-        // 要退出了：什么都不要了，恢复原样
-        let wants = if stopping { Wants::default() } else { wants };
-        if wants.privacy && blocker.is_none() {
+        let (privacy, sessions) = if stopping {
+            (false, false)
+        } else {
+            (privacy, sessions)
+        };
+        if privacy && blocker.is_none() {
             blocker = Some(Blocker::start());
-        } else if !wants.privacy {
+        } else if !privacy {
             blocker = None;
         }
         desktop::follow();
@@ -102,37 +114,134 @@ fn run() {
         {
             mode = m;
         }
+        let virtual_count = slot_reqs.len();
+        let wanted_count = virtual_count.max(usize::from(privacy)).max(1);
+        let need_reload = facts.enabled
+            && (virtual_count > 0 || privacy)
+            && (written_count != wanted_count
+                || slot_reqs
+                    .values()
+                    .flatten()
+                    .any(|res| !written_resolutions.contains(res)));
+        let wants = Wants {
+            privacy,
+            sessions,
+            virtual_count,
+            need_reload,
+        };
         let step = plan.step(wants, &facts, now);
         let mut busy = true;
         match step {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if facts.virtual_active && !mode_set {
-                    match topology::apply_mode(mode) {
-                        Ok(true) => mode_set = true,
-                        Ok(false) => {}
-                        Err(e) => {
-                            info!("{e:#}");
-                            mode_set = true;
+                extend_failures = 0;
+                let mut next_active = BTreeMap::new();
+                if facts.virtual_active > 0 {
+                    if slot_reqs.is_empty() {
+                        if !mode_set {
+                            match topology::apply_mode(mode) {
+                                Ok(true) => mode_set = true,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    info!("{e:#}");
+                                    mode_set = true;
+                                }
+                            }
+                        }
+                    } else {
+                        let sources = topology::virtual_sources();
+                        for (idx, (&slot, &req_res)) in slot_reqs.iter().enumerate() {
+                            let Some((gdi_name, cur_w, cur_h)) = sources.get(idx) else {
+                                continue;
+                            };
+                            let desired = req_res
+                                .map(|(w, h)| Mode {
+                                    width: w,
+                                    height: h,
+                                    hz: mode.hz,
+                                })
+                                .unwrap_or(mode);
+                            let (mut eff_w, mut eff_h) = (*cur_w, *cur_h);
+                            if (*cur_w, *cur_h) != (desired.width, desired.height)
+                                && mode_failed.get(&slot) != Some(&(desired.width, desired.height))
+                            {
+                                match topology::apply_mode_to(gdi_name, *cur_w, *cur_h, desired) {
+                                    Ok(()) => {
+                                        eff_w = desired.width;
+                                        eff_h = desired.height;
+                                        mode_failed.remove(&slot);
+                                        bump();
+                                    }
+                                    Err(e) => {
+                                        warn!(slot, "{e:#}");
+                                        mode_failed.insert(slot, (desired.width, desired.height));
+                                    }
+                                }
+                            }
+                            next_active.insert(
+                                slot,
+                                ActiveVirtual {
+                                    name: gdi_name.trim_start_matches(r"\\.\").to_string(),
+                                    width: eff_w,
+                                    height: eff_h,
+                                },
+                            );
                         }
                     }
+                }
+                let active_changed = {
+                    let mut w = HUB.wants.lock().unwrap();
+                    let changed = w.active_slots != next_active;
+                    if changed {
+                        w.active_slots = next_active;
+                    }
+                    changed
+                };
+                if active_changed {
+                    publish_virtual();
                 }
             }
             Step::Wait => {
                 // 不是这里启用的（进程启动之前就启用着）：从现在算起
                 let since = *enabled_at.get_or_insert(now);
-                if wants.privacy && now.duration_since(since) > APPEAR {
+                if (wants.privacy || wants.virtual_count > 0) && now.duration_since(since) > APPEAR
+                {
                     // 看得出是没出来，还是出来了没认出来（#50）
                     info!("displays: {}", topology::describe());
-                    fail("the virtual display didn't show up".into());
+                    if wants.privacy {
+                        fail("the virtual display didn't show up".into());
+                    }
+                    if wants.virtual_count > 0 {
+                        fail_all_pending_virtual("the virtual display didn't show up".into());
+                    }
                 }
             }
             Step::Enable => {
-                info!(?mode, "enabling the virtual display");
-                if let Err(e) = device::write_settings(mode) {
-                    warn!("{e:#}");
+                let mut modes: Vec<Mode> = slot_reqs
+                    .values()
+                    .flatten()
+                    .map(|&(width, height)| Mode {
+                        width,
+                        height,
+                        hz: mode.hz,
+                    })
+                    .collect();
+                modes.push(mode);
+                info!(wanted_count, ?modes, "enabling the virtual display");
+                match device::write_settings(wanted_count, &modes) {
+                    Ok(res) => {
+                        written_count = wanted_count;
+                        written_resolutions = res;
+                    }
+                    Err(e) => {
+                        warn!("{e:#}");
+                        written_count = wanted_count;
+                        written_resolutions = device::resolution_list(&modes);
+                    }
                 }
+                mode_failed.clear();
+                extend_failures = 0;
                 match device::set_enabled(true) {
                     Ok(()) => {
                         enabled_at = Some(now);
@@ -141,8 +250,12 @@ fn run() {
                     }
                     Err(e) => {
                         warn!("{e:#}");
+                        let detail = crate::host::capture::wire_detail(&e);
                         if wants.privacy {
-                            fail(crate::host::capture::wire_detail(&e));
+                            fail(detail.clone());
+                        }
+                        if wants.virtual_count > 0 {
+                            fail_all_pending_virtual(detail);
                         }
                     }
                 }
@@ -152,6 +265,17 @@ fn run() {
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
+                        mode_failed.clear();
+                        extend_failures = 0;
+                        let cleared = {
+                            let mut w = HUB.wants.lock().unwrap();
+                            let had = !w.active_slots.is_empty();
+                            w.active_slots.clear();
+                            had
+                        };
+                        if cleared {
+                            publish_virtual();
+                        }
                         bump();
                     }
                     Err(e) => {
@@ -162,6 +286,28 @@ fn run() {
             }
             // 停用刚失败过：等着再试（要退出了也等：不然虚拟显示器就留在桌面上了）
             Step::Backoff => {}
+            Step::Extend => {
+                extend_failures += 1;
+                let r = topology::extend_virtual();
+                match &r {
+                    Ok(()) => {
+                        mode_set = false;
+                        bump();
+                    }
+                    Err(e) => warn!("{e:#}"),
+                }
+                let give_up = match &r {
+                    Err(_) => extend_failures >= MAX_FAILURES,
+                    Ok(()) => extend_failures > MAX_FAILURES,
+                };
+                if give_up {
+                    info!("displays: {}", topology::describe());
+                    fail_all_pending_virtual(match r {
+                        Err(e) => crate::host::capture::wire_detail(&e),
+                        Ok(()) => "Windows didn't extend the virtual display".into(),
+                    });
+                }
+            }
             Step::Isolate => {
                 info!("privacy mode: only the virtual display stays on the desktop");
                 // 先记下来：改到一半进程没了，下次启动按它恢复
@@ -231,7 +377,7 @@ fn run() {
         }
         let period = if busy {
             BUSY
-        } else if wants.privacy || wants.sessions || facts.enabled {
+        } else if wants.privacy || wants.sessions || wants.virtual_count > 0 || facts.enabled {
             WATCH
         } else {
             IDLE
