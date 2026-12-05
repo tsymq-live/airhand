@@ -352,9 +352,35 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     virtual_changes: watch::Sender::new(0),
 });
 
+static PRIVACY_ALLOWED: LazyLock<std::sync::atomic::AtomicBool> =
+    LazyLock::new(|| std::sync::atomic::AtomicBool::new(crate::config::settings().privacy_mode));
+
+/// 当前平台是否支持防窥模式
+pub fn supports_privacy() -> bool {
+    HAS_PRIVACY
+}
+
 /// 被控端的设置允许防窥模式
-fn allowed() -> bool {
-    crate::config::settings().privacy_mode
+pub fn allowed() -> bool {
+    PRIVACY_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn set_allowed(on: bool) {
+    PRIVACY_ALLOWED.store(on, std::sync::atomic::Ordering::Release);
+    if !on {
+        release_privacy();
+    }
+    let w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
+    publish(&w);
+}
+
+pub fn save_allowed(hub: &crate::status::StatusHub, on: bool) {
+    match crate::config::save_privacy_mode(on) {
+        Ok(()) => set_allowed(on),
+        Err(e) => tracing::warn!("can't save privacy_mode: {e:#}"),
+    }
+    let current = allowed();
+    hub.send_modify(|s| s.host.privacy_mode = Some(current));
 }
 
 /// 通知会话虚拟屏幕状态可能有变化

@@ -54,17 +54,19 @@ import { IconClose } from "./Icons";
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const scrollStyle = useStore((st) => st.scrollStyle);
+  const appLocked = useStore((st) => st.appLocked);
+  const active = interactive && !appLocked;
   useLayoutEffect(() => {
     const el = ref.current!;
     s.attach(el);
-    s.setInteractive(interactive);
-    if (interactive) s.focus();
+    s.setInteractive(active);
+    if (active) s.focus();
     return () => {
       s.setInteractive(false);
       s.detach();
     };
-  }, [s, interactive]);
-  const native = interactive && s.scaleMode === "native";
+  }, [s, active]);
+  const native = active && s.scaleMode === "native";
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }

@@ -62,6 +62,8 @@ object Messages {
         else R.string.problem_peer_incompatible_update_peer
         // 开远程终端时对方不提供（没有允许，或者对方是手机）
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
+        "remoteControlDisabled" -> R.string.problem_remote_control_disabled
+        "doNotDisturb" -> R.string.problem_do_not_disturb
         "hostEnded" -> R.string.problem_host_ended
         "hostUnresponsive" -> R.string.problem_host_unresponsive
         "kicked" -> R.string.problem_kicked

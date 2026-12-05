@@ -19,8 +19,8 @@ use tokio::sync::watch;
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, TcpConnector,
-    Transport, TransportAdapter,
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers,
+    NextTimeout, RustlsConnector, SocksConnector, TcpConnector, Transport, TransportAdapter,
 };
 use ureq::{Agent, Error as UreqError};
 
@@ -435,16 +435,21 @@ impl ServerCertVerifier for PinnedVerifier {
 
 struct PinnedRustlsConnector {
     config: Arc<ClientConfig>,
+    target_host: String,
+    target_port: u16,
 }
 
 impl fmt::Debug for PinnedRustlsConnector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedRustlsConnector").finish()
+        f.debug_struct("PinnedRustlsConnector")
+            .field("target_host", &self.target_host)
+            .field("target_port", &self.target_port)
+            .finish()
     }
 }
 
 impl PinnedRustlsConnector {
-    fn new(expected: [u8; 32]) -> Self {
+    fn new(expected: [u8; 32], target_host: String, target_port: u16) -> Self {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(PinnedVerifier::new(expected));
         let config = ClientConfig::builder_with_provider(provider)
@@ -455,6 +460,8 @@ impl PinnedRustlsConnector {
             .with_no_client_auth();
         Self {
             config: Arc::new(config),
+            target_host,
+            target_port,
         }
     }
 }
@@ -523,6 +530,11 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
             .host()
             .trim_start_matches('[')
             .trim_end_matches(']');
+        let port = authority.port_u16().unwrap_or(443);
+        // 若正在通过 ConnectProxyConnector 连接 HTTPS 代理服务器本身，放行给后续 RustlsConnector 按系统根证书校验
+        if !host.eq_ignore_ascii_case(&self.target_host) || port != self.target_port {
+            return Ok(Some(Either::A(transport)));
+        }
         let name_borrowed: ServerName<'_> = host
             .try_into()
             .map_err(|_| UreqError::Tls("invalid TLS server name"))?;
@@ -544,9 +556,7 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
 }
 
 #[derive(Clone)]
-pub struct ApiClient {
-    default_agent: Agent,
-}
+pub struct ApiClient;
 
 enum HttpCallError {
     Status { status: u16, err: AccountError },
@@ -571,26 +581,49 @@ struct ServerApiErrorBody {
 
 impl ApiClient {
     pub fn new() -> Self {
-        Self {
-            default_agent: Self::build_default_agent(),
-        }
+        Self
     }
 
-    fn base_config() -> ureq::config::Config {
-        Agent::config_builder()
+    fn base_config(target_url: &str) -> Result<ureq::config::Config, HttpCallError> {
+        let proxy = config::proxy_config()
+            .to_ureq_proxy(target_url)
+            .map_err(|e| HttpCallError::Other(AccountError::new("proxy_error", format!("{e:#}"))))?;
+        Ok(Agent::config_builder()
             .https_only(false)
             .http_status_as_error(false)
+            .proxy(proxy)
             .timeout_global(Some(HTTP_TIMEOUT))
-            .build()
+            .build())
     }
 
-    fn build_default_agent() -> Agent {
-        Agent::new_with_config(Self::base_config())
+    fn build_default_agent(target_url: &str) -> Result<Agent, HttpCallError> {
+        Ok(Agent::new_with_config(Self::base_config(target_url)?))
     }
 
-    fn build_pinned_agent(fp: [u8; 32]) -> Agent {
-        let connector = TcpConnector::default().chain(PinnedRustlsConnector::new(fp));
-        Agent::with_parts(Self::base_config(), connector, DefaultResolver::default())
+    fn build_pinned_agent(fp: [u8; 32], target_url: &str) -> Result<Agent, HttpCallError> {
+        let uri: ureq::http::Uri = target_url.parse().map_err(|e| {
+            HttpCallError::Other(AccountError::new("invalid_url", format!("{e}")))
+        })?;
+        let authority = uri.authority().ok_or_else(|| {
+            HttpCallError::Other(AccountError::new("invalid_url", "missing URI authority"))
+        })?;
+        let target_host = authority
+            .host()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let target_port = authority.port_u16().unwrap_or(443);
+        let connector = ()
+            .chain(SocksConnector::default())
+            .chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(PinnedRustlsConnector::new(fp, target_host, target_port))
+            .chain(RustlsConnector::default());
+        Ok(Agent::with_parts(
+            Self::base_config(target_url)?,
+            connector,
+            DefaultResolver::default(),
+        ))
     }
 
     fn call_once(
@@ -642,8 +675,9 @@ impl ApiClient {
         let mut last_err: Option<AccountError> = None;
         for base in base_urls {
             let url = format!("{}{path}", base.trim_end_matches('/'));
+            let default_agent = Self::build_default_agent(&url)?;
             let res = match Self::call_once(
-                &self.default_agent,
+                &default_agent,
                 &url,
                 &method,
                 token,
@@ -652,7 +686,7 @@ impl ApiClient {
             ) {
                 Ok(r) => Ok(r),
                 Err(UreqError::Tls(_)) if fp.is_some() => {
-                    let pinned = Self::build_pinned_agent(fp.unwrap());
+                    let pinned = Self::build_pinned_agent(fp.unwrap(), &url)?;
                     Self::call_once(
                         &pinned,
                         &url,
@@ -1169,7 +1203,7 @@ impl AccountManager {
                 obj.insert("lang".into(), serde_json::Value::String(l.to_string()));
             }
         }
-        self.client.request_json(
+        Ok(self.client.request_json(
             &urls,
             fp,
             Method::POST,
@@ -1177,7 +1211,7 @@ impl AccountManager {
             None,
             None,
             Some(&body),
-        )
+        )?)
     }
 
     pub fn confirm_password_reset(

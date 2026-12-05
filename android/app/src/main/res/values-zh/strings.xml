@@ -601,6 +601,8 @@
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
     <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持</string>
+    <string name="problem_remote_control_disabled">对方已关闭“允许远程控制本机”</string>
+    <string name="problem_do_not_disturb">对方当前处于勿扰时段</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>

@@ -42,6 +42,7 @@ use tracing::{info, warn};
 
 use crate::direct::Punch;
 use crate::problem::Problem;
+use crate::proxy::Socks5Proxy;
 
 /// 连接中转服务器所需的配置：桌面客户端编译进程序，网页控制台从环境变量读取。
 #[derive(Clone)]
@@ -56,6 +57,8 @@ pub struct LinkConfig {
     pub os: String,
     /// 可选认证凭证：控制端为用户会话令牌（`ahs_...`），被控端为设备绑定令牌（`ahd_...`）。
     pub auth_token: Option<String>,
+    /// 可选 SOCKS5 代理配置（未命中绕过规则时用于 QUIC UDP ASSOCIATE）
+    pub socks5_proxy: Option<Socks5Proxy>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -66,6 +69,7 @@ impl std::fmt::Debug for LinkConfig {
             .field("name", &self.name)
             .field("os", &self.os)
             .field("authenticated", &self.auth_token.is_some())
+            .field("socks5_proxy", &self.socks5_proxy.is_some())
             .finish()
     }
 }
@@ -130,12 +134,19 @@ impl LinkConfig {
             name: name.into(),
             os: os.into(),
             auth_token: None,
+            socks5_proxy: None,
         })
     }
 
     /// 设置或清除认证凭证（控制端：`ahs_...`，被控端：`ahd_...`）。
     pub fn with_auth_token(mut self, token: Option<String>) -> Self {
         self.auth_token = token;
+        self
+    }
+
+    /// 设置或清除 SOCKS5 UDP 代理。
+    pub fn with_socks5_proxy(mut self, proxy: Option<Socks5Proxy>) -> Self {
+        self.socks5_proxy = proxy;
         self
     }
 
@@ -344,10 +355,15 @@ async fn attempt(
     sni: Arc<str>,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
+    socks5: Option<Socks5Proxy>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
-    let (socket, punch, runtime) =
-        crate::direct::bind(addr).context("can't create a UDP socket")?;
+    let (socket, punch, runtime) = match socks5 {
+        Some(ref proxy) => crate::proxy::bind_socks5(proxy, addr)
+            .await
+            .context("can't create a SOCKS5 UDP socket")?,
+        None => crate::direct::bind(addr).context("can't create a UDP socket")?,
+    };
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
             .context("can't create a QUIC endpoint")?;
@@ -373,6 +389,7 @@ async fn connect_any(
     sni: String,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
+    socks5: Option<Socks5Proxy>,
 ) -> Result<Attempt> {
     const STAGGER: Duration = Duration::from_millis(250);
     type Attempts = JoinSet<Result<Attempt>>;
@@ -381,7 +398,13 @@ async fn connect_any(
     let mut tasks: Attempts = JoinSet::new();
     let mut last_err: Option<anyhow::Error> = None;
     let spawn = |tasks: &mut Attempts, addr: SocketAddr| {
-        tasks.spawn(attempt(addr, sni.clone(), expected, mismatch.clone()));
+        tasks.spawn(attempt(
+            addr,
+            sni.clone(),
+            expected,
+            mismatch.clone(),
+            socks5.clone(),
+        ));
     };
     if let Some(addr) = next.next() {
         spawn(&mut tasks, addr);
@@ -451,8 +474,15 @@ async fn handshake(
 ) -> Result<Signal> {
     let (addrs, sni) = resolve(&cfg.server).await?;
     let expected = cfg.expected();
-    let (endpoint, punch, conn, fp) =
-        connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
+    let (endpoint, punch, conn, fp) = connect_any(
+        &cfg.server,
+        addrs,
+        sni,
+        expected,
+        mismatch,
+        cfg.socks5_proxy.clone(),
+    )
+    .await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
         .with_auth_token(cfg.auth_token.clone());

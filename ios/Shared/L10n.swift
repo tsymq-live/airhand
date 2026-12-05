@@ -214,6 +214,8 @@ enum L {
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
         "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持",
+        "problem_remote_control_disabled": "对方已关闭“允许远程控制本机”",
+        "problem_do_not_disturb": "对方当前处于勿扰时段",
         // 远程终端（不传画面，见 Terminal/）
         "terminal": "终端", "terminal_open": "打开终端（不传画面）",
         "terminal_connect_hint": "终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）",
@@ -567,6 +569,8 @@ enum L {
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
         "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu), or it can't (phones)",
+        "problem_remote_control_disabled": "The remote currently has remote control turned off",
+        "problem_do_not_disturb": "The remote is currently in Do Not Disturb mode",
         // Remote terminal (no screen, see Terminal/)
         "terminal": "Terminal", "terminal_open": "Open a terminal (no screen)",
         "terminal_connect_hint": "Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen",
@@ -767,6 +771,8 @@ enum Messages {
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
+        case "remoteControlDisabled": return L.t("problem_remote_control_disabled")
+        case "doNotDisturb": return L.t("problem_do_not_disturb")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")

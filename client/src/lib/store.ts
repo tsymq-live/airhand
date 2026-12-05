@@ -2,17 +2,19 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type {
-  AccountState,
-  AppInfo,
-  CloudDevicesSnapshot,
-  Codec,
-  DeviceStatusUpdate,
-  Problem,
-  QualitySettings,
-  SavedDevice,
-  ServerState,
-  UpdateStatus,
+import {
+  api,
+  type AccountState,
+  type AllSettingsSnapshot,
+  type AppInfo,
+  type CloudDevicesSnapshot,
+  type Codec,
+  type DeviceStatusUpdate,
+  type Problem,
+  type QualitySettings,
+  type SavedDevice,
+  type ServerState,
+  type UpdateStatus,
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
@@ -29,6 +31,9 @@ export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
+
+export type HomeTab = "devices" | "assist" | "settings";
+export type SettingsTab = "general" | "keyboard" | "security" | "proxy" | "about";
 
 /** 新建连接标签里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
@@ -62,6 +67,8 @@ interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
   view: View;
+  homeTab: HomeTab;
+  settingsTab: SettingsTab;
   /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
   draft: Draft | null;
   recent: Recent[];
@@ -96,6 +103,8 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  settings: AllSettingsSnapshot | null;
+  appLocked: boolean;
   account: AccountState | null;
   cloud: CloudDevicesSnapshot | null;
   cloudLoading: boolean;
@@ -158,6 +167,8 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   view: "new",
+  homeTab: "devices",
+  settingsTab: "general",
   draft: emptyDraft(),
   recent: [],
   devices: [],
@@ -174,6 +185,8 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  settings: null,
+  appLocked: false,
   account: null,
   cloud: null,
   cloudLoading: false,
@@ -265,22 +278,61 @@ export const store = {
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
     saveLocal(ENHANCE_KEY, enhance);
-    set({ enhance });
+    const nextDisplay = { enhance, localCursor: state.localCursor, scrollStyle: state.scrollStyle };
+    set({
+      enhance,
+      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
+    });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
+    void api.settings?.setDisplay(nextDisplay).catch(() => {});
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
-    set({ localCursor });
+    const nextDisplay = { enhance: state.enhance, localCursor, scrollStyle: state.scrollStyle };
+    set({
+      localCursor,
+      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
+    });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+    void api.settings?.setDisplay(nextDisplay).catch(() => {});
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
-    set({ scrollStyle });
+    const nextDisplay = { enhance: state.enhance, localCursor: state.localCursor, scrollStyle };
+    set({
+      scrollStyle,
+      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
+    });
+    void api.settings?.setDisplay(nextDisplay).catch(() => {});
   },
+  setSettings: (settings: AllSettingsSnapshot) => {
+    const prev = state;
+    const { enhance, localCursor, scrollStyle } = settings.display;
+    saveLocal(ENHANCE_KEY, enhance);
+    saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
+    saveLocal(SCROLL_STYLE_KEY, scrollStyle);
+    set({ settings, enhance, localCursor, scrollStyle });
+    if (enhance !== prev.enhance) for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
+    if (localCursor !== prev.localCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+  },
+  setAppLocked: (appLocked: boolean) => {
+    set({ appLocked });
+    for (const s of state.sessions.filter(isDesktop)) s.setAppLocked(appLocked);
+  },
+  setHomeTab: (homeTab: HomeTab) => set({ homeTab }),
+  setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),
+  openSettings: (tab?: SettingsTab) =>
+    set({
+      homeTab: "settings",
+      ...(tab ? { settingsTab: tab } : {}),
+      draft: state.draft ?? emptyDraft(),
+      view: "new",
+      immersive: false,
+    }),
 
   // ── 标签 ──
 

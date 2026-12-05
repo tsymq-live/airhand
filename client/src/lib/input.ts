@@ -44,6 +44,7 @@
 // 指针锁定、设备像素比例都按画面所在的窗口算（element.ownerDocument），不是主窗口的。
 import type { InputEvent, MouseButton, MouseMode } from "./api";
 import { isPasteKey } from "./files.ts";
+import type { HotkeyAction } from "./keyboard-settings.ts";
 
 /** 指针在网页里的位置 */
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
@@ -116,10 +117,22 @@ export class RemoteInput {
   private lastPointer: Point | null = null;
   private pressed = new Set<string>();
   shouldSwapCtrlCommand: (() => boolean) | null = null;
+  resolveKeyMap: (() => ReadonlyMap<string, string>) | null = null;
+  classifyHotkey: ((e: KeyboardEvent) => HotkeyAction) | null = null;
+  onLocalConsoleShortcut: ((e: KeyboardEvent) => void) | null = null;
+  onLocalFullscreen: (() => void) | null = null;
   /** 一组按键全部松开前沿用按下时的映射，避免切换开关后松开了另一个键 */
-  private swapForChord = false;
+  private chordMap: ReadonlyMap<string, string> | null = null;
+  private snapshotChordMap() {
+    if (this.pressed.size) return;
+    if (this.resolveKeyMap) {
+      this.chordMap = this.resolveKeyMap();
+    } else {
+      this.chordMap = this.shouldSwapCtrlCommand?.() ? CTRL_COMMAND_SWAP : null;
+    }
+  }
   private outgoingCode(code: string) {
-    return this.swapForChord ? CTRL_COMMAND_SWAP.get(code) ?? code : code;
+    return this.chordMap?.get(code) ?? code;
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
   private buttons = 0;
@@ -251,6 +264,8 @@ export class RemoteInput {
     this.scheduled = false;
     this.queue = [];
     this.pressed.clear();
+    this.chordMap = null;
+    this.swallowed.clear();
     this.buttons = 0;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
@@ -266,6 +281,7 @@ export class RemoteInput {
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
     this.pressed.clear();
+    this.chordMap = null;
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
@@ -556,49 +572,85 @@ export class RemoteInput {
       if (!this._interactive) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
-      if (!paste) e.preventDefault();
-      e.stopPropagation();
-      const code = physicalCode(e);
-      if (!code) return;
-      if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
+        e.stopPropagation();
+        const code = physicalCode(e);
+        if (!code) return;
+        this.snapshotChordMap();
         this.pressed.add(code);
-        setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
+        const mapped = this.outgoingCode(code);
+        setTimeout(() => this.enqueue([{ type: "key", code: mapped, down: true }], true), 0);
         return;
       }
+      const code = physicalCode(e);
+      if (!code) return;
       if (isLockShortcut(e)) {
+        e.preventDefault();
+        e.stopPropagation();
         if (!e.repeat) this.toggleGame();
         this.swallowed.add(code);
         return;
       }
+      const action = this.classifyHotkey?.(e) ?? "passthrough";
+      if (action === "local-console") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          this.swallowed.add(code);
+          this.releaseAll();
+          this.onLocalConsoleShortcut?.(e);
+        }
+        return;
+      }
+      if (action === "local-fullscreen") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          this.swallowed.add(code);
+          this.releaseAll();
+          this.onLocalFullscreen?.();
+        }
+        return;
+      }
+      if (action === "local-system") {
+        this.swallowed.add(code);
+        if (!e.repeat) this.releaseAll();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      this.snapshotChordMap();
       // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
       if (code === "Escape" && (this.escHeld || this.locked)) {
         if (e.repeat) return;
         this.holdEsc();
       }
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
+      const out = this.outgoingCode(code);
+      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps();
       if (e.repeat && !this.pressed.has(code)) return;
       this.pressed.add(code);
-      this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+      this.enqueue([{ type: "key", code: out, down: true }], true);
     });
     on("keyup", e => {
       if (!this._interactive) return;
-      e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
       if (this.swallowed.delete(code)) return;
+      e.preventDefault(); e.stopPropagation();
       if (code === "Escape") this.cancelEscHold();
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
+      const out = this.outgoingCode(code);
+      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps();
       this.pressed.delete(code);
       const events: InputEvent[] = [];
       if (IS_MAC && META_KEYS.has(code)) {
         for (const held of this.pressed) {
           if (MODIFIERS.has(held)) continue;
           this.pressed.delete(held);
-          events.push({ type: "key", code: held, down: false });
+          events.push({ type: "key", code: this.outgoingCode(held), down: false });
         }
       }
-      events.push({ type: "key", code: this.outgoingCode(code), down: false });
+      events.push({ type: "key", code: out, down: false });
+      if (!this.pressed.size) this.chordMap = null;
       this.enqueue(events, true);
     });
     on("blur", () => { this.cancelEscHold(); this.releaseAll(); });

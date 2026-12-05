@@ -36,6 +36,7 @@ const MAX_RETRIES = 30;
 /** 和桌面会话一样（session.ts）：服务器的明确回答、要用户决定的问题，不自动重试 */
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
+  "remoteControlDisabled", "doNotDisturb",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
   "terminalUnavailable",
 ]);

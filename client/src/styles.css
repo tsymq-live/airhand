@@ -4774,3 +4774,244 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .pin-modal-clear {
   margin-right: auto;
 }
+
+/* ── 设置中心 5 大分区与软件锁屏 ── */
+.home-sidebar-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid #e4e8ec;
+  background: #ffffff;
+  color: #4b5563;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s var(--ease-std), border-color 0.14s var(--ease-std), color 0.14s var(--ease-std);
+}
+
+.settings-tab:hover {
+  background: #f5f7f9;
+  color: #1f2328;
+}
+
+.settings-tab.active {
+  background: var(--md-primary-container);
+  border-color: transparent;
+  color: var(--md-on-primary-container);
+}
+
+.settings-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+.settings-banner.error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.settings-select,
+.settings-time {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #dfe3e8;
+  background: #f9fafb;
+  color: #1f2328;
+  font-size: 13px;
+  outline: none;
+}
+
+.settings-select:focus,
+.settings-time:focus {
+  border-color: var(--md-primary);
+  background: #ffffff;
+}
+
+.settings-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  width: 100%;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.settings-field .input,
+.settings-field .settings-select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.hotkey-recorder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.hotkey-rule-item {
+  justify-content: space-between;
+}
+
+.dnd-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.settings-pw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.settings-pw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proxy-test-result {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+}
+
+.proxy-test-result.ok {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.proxy-test-result.fail {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.app-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(17, 24, 39, 0.72);
+  backdrop-filter: blur(14px);
+}
+
+.app-lock-card {
+  width: min(380px, 100%);
+  padding: 28px 26px 24px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  box-shadow: var(--elev-3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.app-lock-brand {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+}
+
+.app-lock-badge {
+  position: absolute;
+  right: -6px;
+  bottom: -4px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--md-primary);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  border: 2px solid #ffffff;
+}
+
+.app-lock-card h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #1f2328;
+}
+
+.app-lock-card p {
+  margin: 0 0 6px;
+}
+
+.app-lock-input-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.app-lock-input {
+  width: 100%;
+  padding-right: 38px;
+  box-sizing: border-box;
+}
+
+.app-lock-eye {
+  position: absolute;
+  right: 6px;
+}
+
+.app-lock-error {
+  width: 100%;
+  font-size: 12.5px;
+  color: #b91c1c;
+  text-align: left;
+}
+
+.app-lock-submit {
+  width: 100%;
+  margin-top: 4px;
+}
+
+@media (max-width: 600px) {
+  .settings-field-grid {
+    grid-template-columns: 1fr;
+  }
+}

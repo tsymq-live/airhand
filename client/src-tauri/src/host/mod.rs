@@ -207,8 +207,38 @@ impl BindingSync {
     }
 }
 
+/// 同步安全策略（是否允许远控、剪切板同步、防窥模式、勿扰时段、结束锁屏、远程终端）到运行时状态与 StatusHub；
+/// 关闭“允许远程控制本机”时立即断开所有在途控制端。
+pub(crate) fn apply_security_settings(
+    hub: &StatusHub,
+    cmds: &mpsc::UnboundedSender<HostCmd>,
+    sec: &crate::client_settings::StoredSecurityConfig,
+    lock_on_end: bool,
+    remote_terminal: bool,
+    privacy_mode: bool,
+) {
+    let prev_allow = crate::client_settings::allow_remote_control();
+    crate::client_settings::apply_runtime_security(sec);
+    ending::set_lock_on_end(lock_on_end);
+    terminal::set_allowed(remote_terminal);
+    virtual_display::set_allowed(privacy_mode);
+    if prev_allow && !sec.allow_remote_control {
+        let _ = cmds.send(HostCmd::KickAll);
+    }
+    let dnd_active = crate::client_settings::is_dnd_active_now();
+    hub.send_modify(|s| {
+        s.host.allow_remote_control = Some(sec.allow_remote_control);
+        s.host.allow_clipboard_sync = Some(sec.allow_clipboard_sync);
+        s.host.lock_on_end = Some(lock_on_end);
+        s.host.remote_terminal = Some(remote_terminal);
+        s.host.privacy_mode = Some(privacy_mode);
+        s.host.dnd_active = dnd_active;
+    });
+}
+
 pub struct HostService {
     task: JoinHandle<()>,
+    maintenance: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
     sync: BindingSync,
@@ -230,20 +260,33 @@ impl HostService {
     pub fn start(hub: StatusHub, code: HostCode) -> Self {
         clock::init();
         encoder::prewarm();
+        crate::client_settings::init_runtime_security(&config::security_config());
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        let allow_remote_control = Some(crate::client_settings::allow_remote_control());
+        let allow_clipboard_sync = Some(crate::client_settings::allow_clipboard_sync());
+        let privacy_mode = Some(virtual_display::allowed());
+        let dnd_active = crate::client_settings::is_dnd_active_now();
         let initial_binding = config::host_binding(&config::link().server);
         let bound_account = initial_binding.as_ref().map(to_bound_account);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
+                || s.host.allow_remote_control != allow_remote_control
+                || s.host.allow_clipboard_sync != allow_clipboard_sync
+                || s.host.privacy_mode != privacy_mode
+                || s.host.dnd_active != dnd_active
                 || s.host.bound_account != bound_account;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.allow_remote_control = allow_remote_control;
+            s.host.allow_clipboard_sync = allow_clipboard_sync;
+            s.host.privacy_mode = privacy_mode;
+            s.host.dnd_active = dnd_active;
             s.host.bound_account = bound_account;
             changed
         });
@@ -252,6 +295,7 @@ impl HostService {
         let (cmd, rx) = mpsc::unbounded_channel();
         let task =
             tauri::async_runtime::spawn(run(hub.clone(), gate.clone(), code, binding.clone(), rx));
+        let maintenance = tauri::async_runtime::spawn(run_maintenance(hub.clone(), gate.clone()));
         let sync = BindingSync {
             cmd: cmd.clone(),
             gate: gate.clone(),
@@ -260,6 +304,7 @@ impl HostService {
         };
         Self {
             task,
+            maintenance,
             cmd,
             gate,
             sync,
@@ -298,6 +343,43 @@ impl Drop for HostService {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
+        self.maintenance.abort();
+    }
+}
+
+async fn run_maintenance(hub: StatusHub, gate: Arc<DesktopGate>) {
+    let mut ended = ending::subscribe_ended();
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let dnd = crate::client_settings::is_dnd_active_now();
+                hub.send_if_modified(|s| {
+                    let changed = s.host.dnd_active != dnd;
+                    s.host.dnd_active = dnd;
+                    changed
+                });
+                if let Some(interval) = crate::client_settings::pairing_refresh().interval_secs() {
+                    let last = config::pairing_updated_at();
+                    let now = crate::client_settings::now_unix_secs();
+                    let locked = hub.borrow().host.pairing_locked;
+                    if !locked && last > 0 && now.saturating_sub(last) >= interval {
+                        let g = gate.clone();
+                        let _ = tokio::task::spawn_blocking(move || g.new_pairing_code()).await;
+                    }
+                }
+            }
+            res = ended.recv() => match res {
+                Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if crate::client_settings::pairing_refresh() == crate::client_settings::PairingRefresh::AfterSession {
+                        let g = gate.clone();
+                        let _ = tokio::task::spawn_blocking(move || g.new_pairing_code()).await;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
     }
 }
 

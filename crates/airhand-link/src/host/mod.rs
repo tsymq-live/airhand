@@ -53,7 +53,7 @@ use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::tasks::OwnedTask;
 use crate::wire::{read_msg, write_msg};
 
-pub use crate::secure::{Admission, Gate};
+pub use crate::secure::{Admission, Gate, IncomingPolicy};
 pub use clock::InputClock;
 pub use cursor::CursorCache;
 pub use pairing::{Paired, Pairing, PairingState, PairingStore};
@@ -261,15 +261,24 @@ where
     events.registered(got, changed).await;
     info!(code, "host connected to the server");
     events.server(ServerState::Connected);
-    // 控制端的通道和数据报按会话交给会话；控制端连过来的直连（见 crate::direct），建不了就只走中转
+    // 控制端的通道和数据报按会话交给会话；控制端连过来的直连（见 crate::direct），走 SOCKS5 代理或建不了时只走中转
     let (router, _router) = Router::start(&sig.conn);
-    let direct = DirectHub::start(&sig.endpoint, &sig.punch, &sig.conn)
-        .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
-        .ok();
+    let direct = if link.socks5_proxy.is_none() {
+        DirectHub::start(&sig.endpoint, &sig.punch, &sig.conn)
+            .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
+            .ok()
+    } else {
+        None
+    };
 
+    let allow_probe = link.socks5_proxy.is_none();
     let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
     let (lat_tx, mut lat_rx) = mpsc::channel::<Vec<NodeLatency>>(4);
     let _probe_task = OwnedTask(tokio::spawn(async move {
+        if !allow_probe {
+            while probe_rx.recv().await.is_some() {}
+            return;
+        }
         let mut nodes = Vec::new();
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -294,7 +303,7 @@ where
             }
         }
     }));
-    if !sig.relay_nodes.is_empty() {
+    if allow_probe && !sig.relay_nodes.is_empty() {
         let _ = probe_tx.try_send(sig.relay_nodes);
     }
 

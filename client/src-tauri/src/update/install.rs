@@ -95,11 +95,18 @@ impl Target {
 
 // ───────────────────────────── 网络 ─────────────────────────────
 
-/// 连 GitHub 用的 HTTP 客户端。证书按系统的信任列表校验；代理：环境变量（`HTTPS_PROXY` 等），Windows 上还有系统的代理设置
+/// 连 GitHub 用的 HTTP 客户端。证书按系统的信任列表校验；代理按控制台配置的网络代理设置（none / system / http / https / socks5）
 pub(super) fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
+    let proxy = crate::config::proxy_config()
+        .to_ureq_proxy("https://api.github.com")
+        .unwrap_or_else(|e| {
+            warn!("ignoring invalid updater proxy configuration: {e:#}");
+            None
+        });
     ureq::Agent::config_builder()
         .https_only(true)
+        .proxy(proxy)
         .user_agent(format!(
             "Airhand/{} ({})",
             crate::config::VERSION,

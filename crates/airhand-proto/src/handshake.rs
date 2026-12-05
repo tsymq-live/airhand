@@ -200,6 +200,10 @@ open_enum! {
         PairingUnavailable = 3 => "pairingUnavailable",
         /// 消息格式不对
         Malformed = 4 => "malformed",
+        /// 被控端当前已关闭远程控制
+        RemoteControlDisabled = 5 => "remoteControlDisabled",
+        /// 被控端当前处于勿扰时段
+        DoNotDisturb = 6 => "doNotDisturb",
     }
 }
 
@@ -255,6 +259,10 @@ open_enum! {
         PairingRequired = 1 => "pairingRequired",
         /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
+        /// 被控端已关闭远程控制
+        RemoteControlDisabled = 3 => "remoteControlDisabled",
+        /// 被控端处于勿扰时段
+        DoNotDisturb = 4 => "doNotDisturb",
     }
 }
 

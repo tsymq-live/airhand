@@ -790,9 +790,20 @@ impl Platform for Desktop {
                     self.out.send(&self.displays_msg())?;
                 }
             }
-            Request::Clipboard(text) => self.clip.apply(text),
+            Request::Clipboard(text) => {
+                if crate::client_settings::allow_clipboard_sync() {
+                    self.clip.apply(text);
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            // 关闭剪贴板同步时也要通知控制端已就绪（ready），防止对端按住输入阻塞 HOLD_INPUT
+            Request::ClipboardFiles(offer) => {
+                if crate::client_settings::allow_clipboard_sync() {
+                    self.clip.apply_files(offer);
+                } else {
+                    offer.ready();
+                }
+            }
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
@@ -904,26 +915,32 @@ impl Platform for Desktop {
     async fn event(&mut self, tick: Tick) -> Result<()> {
         let session_id = self.session_id;
         match tick {
-            Tick::Clipboard => match self.clip.poll() {
-                // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
-                Some(Clip::Text(text)) => {
-                    if let Some(f) = &self.files {
-                        f.withdraw();
-                    }
-                    if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
-                        warn!(session_id, "dropped a clipboard update: {e:#}");
-                    }
+            Tick::Clipboard => {
+                if !crate::client_settings::allow_clipboard_sync() {
+                    self.clip.skip_current();
+                    return Ok(());
                 }
-                // 本机复制了文件：只发清单，控制端粘贴时才来取。
-                Some(Clip::Files(paths)) => {
-                    if let Some(f) = self.files.clone()
-                        && let Some(provider) = super::clip_provider(paths).await
-                    {
-                        f.offer(provider);
+                match self.clip.poll() {
+                    // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
+                    Some(Clip::Text(text)) => {
+                        if let Some(f) = &self.files {
+                            f.withdraw();
+                        }
+                        if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
+                            warn!(session_id, "dropped a clipboard update: {e:#}");
+                        }
                     }
+                    // 本机复制了文件：只发清单，控制端粘贴时才来取。
+                    Some(Clip::Files(paths)) => {
+                        if let Some(f) = self.files.clone()
+                            && let Some(provider) = super::clip_provider(paths).await
+                        {
+                            f.offer(provider);
+                        }
+                    }
+                    None => {}
                 }
-                None => {}
-            },
+            }
             Tick::Audio(failure) => {
                 self.out.send(&notice(match failure {
                     Some(detail) => Notice::AudioFailed { detail },

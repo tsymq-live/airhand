@@ -76,6 +76,21 @@ pub struct HostStatus {
     /// 本机被控端的端到端加密公钥（64 位小写十六进制），绑定账号时提交给服务器
     #[serde(default)]
     pub host_key: Option<String>,
+    /// 是否允许远程控制本机
+    #[serde(default)]
+    pub allow_remote_control: Option<bool>,
+    /// 是否允许同步剪切板
+    #[serde(default)]
+    pub allow_clipboard_sync: Option<bool>,
+    /// 是否允许控制端开启防窥模式
+    #[serde(default)]
+    pub privacy_mode: Option<bool>,
+    /// 当前是否处于勿扰时段
+    #[serde(default)]
+    pub dnd_active: bool,
+    /// 配对码最后更新时间戳（Unix 秒）
+    #[serde(default)]
+    pub pairing_updated_at: u64,
 }
 
 impl Default for HostStatus {
@@ -93,6 +108,11 @@ impl Default for HostStatus {
             api_url: None,
             bound_account: None,
             host_key: None,
+            allow_remote_control: None,
+            allow_clipboard_sync: None,
+            privacy_mode: None,
+            dnd_active: false,
+            pairing_updated_at: 0,
         }
     }
 }

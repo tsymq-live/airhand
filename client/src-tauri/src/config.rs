@@ -28,7 +28,7 @@
 //!   密钥和配对码加密保存（见 [`secret`]）。
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use airhand_link::LinkConfig;
@@ -41,6 +41,11 @@ use tokio::sync::watch;
 use toml_edit::{DocumentMut, Item};
 use tracing::{error, info, warn};
 
+use crate::client_settings::{
+    CustomHotkeyRule, DisplaySettings, HotkeyPassthroughSettings, KeyboardSettings,
+    MacKeymapSettings, PairingRefresh, ProxyConfig, ProxyMode, StoredSecurityConfig,
+    now_unix_secs,
+};
 use crate::i18n::Lang;
 
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
@@ -178,6 +183,16 @@ pub struct Settings {
     /// Linux VA-API 指定渲染节点路径（`vaapi_device`，例如 `"/dev/dri/renderD128"`，模板里没有它）
     #[cfg(target_os = "linux")]
     pub vaapi_device: Option<String>,
+    /// 本机控制端显示与操控偏好（`[display]`）
+    pub display: DisplaySettings,
+    /// 热键穿透与 macOS 键盘映射设置（`[keyboard]`）
+    pub keyboard: KeyboardSettings,
+    /// 本机安全策略、勿扰时段与软件锁屏设置（`[security]`）
+    pub security: StoredSecurityConfig,
+    /// 网络代理设置（`[proxy]`）
+    pub proxy: ProxyConfig,
+    /// 上一次更换/初始化配对码的时间戳（Unix 秒，`[host].pairing_updated_at`）
+    pub pairing_updated_at: u64,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -201,6 +216,11 @@ impl Default for Settings {
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
             vaapi_device: None,
+            display: DisplaySettings::default(),
+            keyboard: KeyboardSettings::default(),
+            security: StoredSecurityConfig::default(),
+            proxy: ProxyConfig::default(),
+            pairing_updated_at: 0,
             saved_code: None,
         }
     }
@@ -364,20 +384,89 @@ fn parse(text: &str) -> Result<Settings> {
             s.saved_code = Some((code, secret.to_string()));
         }
     }
+    if let Some(t) = doc.get("host").and_then(Item::as_table_like)
+        && let Some(ts) = t.get("pairing_updated_at").and_then(Item::as_integer)
+        && ts >= 0
+    {
+        s.pairing_updated_at = ts as u64;
+    }
+    s.display = parse_display(&doc);
+    s.keyboard = parse_keyboard(&doc);
+    s.security = parse_security(&doc);
+    s.proxy = parse_proxy(&doc);
     Ok(s)
 }
 
-/// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]）
+/// 现在用的网络代理配置：启动时按配置文件，之后在设置页修改时立即更新（[`set_proxy`] / [`apply_proxy`]）
+static PROXY: LazyLock<RwLock<ProxyConfig>> =
+    LazyLock::new(|| RwLock::new(settings().proxy.clone()));
+
+static DISPLAY_CACHE: LazyLock<RwLock<DisplaySettings>> =
+    LazyLock::new(|| RwLock::new(settings().display.clone()));
+
+static KEYBOARD_CACHE: LazyLock<RwLock<KeyboardSettings>> =
+    LazyLock::new(|| RwLock::new(settings().keyboard.clone()));
+
+static SECURITY_CACHE: LazyLock<RwLock<StoredSecurityConfig>> =
+    LazyLock::new(|| RwLock::new(settings().security.clone()));
+
+static PAIRING_UPDATED_AT: LazyLock<std::sync::atomic::AtomicU64> =
+    LazyLock::new(|| std::sync::atomic::AtomicU64::new(settings().pairing_updated_at));
+
+/// 当前生效的网络代理设置（供 HTTP 客户端和代理测试读取）
+pub fn proxy_config() -> ProxyConfig {
+    PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// 当前保存的显示与操控偏好
+pub fn display_settings() -> DisplaySettings {
+    DISPLAY_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 当前保存的键盘与热键设置
+pub fn keyboard_settings() -> KeyboardSettings {
+    KEYBOARD_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 当前保存的安全设置（含锁屏密码哈希）
+pub fn security_config() -> StoredSecurityConfig {
+    SECURITY_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 当前配对码最后更新时间（Unix 秒）
+pub fn pairing_updated_at() -> u64 {
+    PAIRING_UPDATED_AT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]、[`set_proxy`]）
 static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
     let s = settings();
-    watch::Sender::new(new_link(&s.server, &s.server_fp))
+    watch::Sender::new(new_link_with_proxy(&s.server, &s.server_fp, &s.proxy))
 });
 
 fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
+    let proxy = proxy_config();
+    new_link_with_proxy(server, fp, &proxy)
+}
+
+fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkConfig> {
     let (name, os) = crate::sysinfo::host_identity();
+    let socks5 = proxy.to_socks5_for_link(server);
     Arc::new(
         LinkConfig::new(server, fp, name.clone(), os.clone())
-            .map(|l| l.with_store(Arc::new(FileTrust::default())))
+            .map(|l| {
+                l.with_store(Arc::new(FileTrust::default()))
+                    .with_socks5_proxy(socks5.clone())
+            })
             .unwrap_or_else(|e| {
                 // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
@@ -387,9 +476,51 @@ fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
                     name,
                     os,
                     auth_token: None,
+                    socks5_proxy: socks5,
                 }
             }),
     )
+}
+
+/// 保存并应用新的网络代理设置：HTTP/HTTPS 代理马上用于下一次账号/更新请求；
+/// 仅当有效的 SOCKS5 代理配置发生变化时才重建 [`LINK`] 并触发中转重连。
+pub fn set_proxy(cfg: &ProxyConfig) -> Result<()> {
+    save_proxy(cfg)?;
+    apply_proxy(cfg);
+    Ok(())
+}
+
+/// 仅应用网络代理设置到本进程（不写文件；Windows 服务模式下由服务端写盘后同步调用）。
+pub fn apply_proxy(cfg: &ProxyConfig) {
+    *PROXY.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+    LINK.send_if_modified(|link| {
+        let next_socks = cfg.to_socks5_for_link(&link.server);
+        if link.socks5_proxy == next_socks {
+            return false;
+        }
+        info!(
+            socks5 = next_socks.is_some(),
+            "SOCKS5 proxy settings changed, rebuilding relay link"
+        );
+        let choice = ServerChoice::of(link);
+        *link = new_link_with_proxy(&choice.server, &choice.fingerprint, cfg);
+        true
+    });
+}
+
+/// 仅更新本进程内存中的显示偏好缓存（Windows 服务模式下配合 IPC 使用）
+pub fn apply_display(d: &DisplaySettings) {
+    *DISPLAY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = d.sanitized();
+}
+
+/// 仅更新本进程内存中的键盘设置缓存（Windows 服务模式下配合 IPC 使用）
+pub fn apply_keyboard(k: &KeyboardSettings) {
+    *KEYBOARD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = k.sanitized();
+}
+
+/// 仅更新本进程内存中的安全设置缓存（Windows 服务模式下配合 IPC 使用）
+pub fn apply_security(sec: &StoredSecurityConfig) {
+    *SECURITY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = sec.sanitized();
 }
 
 /// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）。
@@ -819,6 +950,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
+    if let Some(on) = old.get("privacy_mode").and_then(Item::as_bool) {
+        put_privacy_mode(&mut doc, on);
+    }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
@@ -876,8 +1010,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }) {
         put_trust(&mut doc, &server, &fp);
     }
-    // 端到端加密的身份、配对码、配对过的控制端：丢了的话控制端会认为本机"身份变了"，配对过的也要重新配对
-    for key in ["host", "controller", "account"] {
+    // 端到端加密的身份、配对码、配对过的控制端、以及客户端设置：重新生成时一并保留
+    for key in [
+        "host",
+        "controller",
+        "account",
+        "display",
+        "keyboard",
+        "security",
+        "proxy",
+    ] {
         if let Some(item) = old.get(key).filter(|i| i.is_table()) {
             doc[key] = item.clone();
         }
@@ -1490,16 +1632,396 @@ pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
     })
 }
 
-/// 保存配对状态：配对码和它有没有暂停（`[host]`），配对过的控制端（`[[paired]]`，整个换掉）
+/// 保存配对状态：配对码和它有没有暂停（`[host]`），配对过的控制端（`[[paired]]`，整个换掉）；
+/// 当配对码发生变化或尚未记录更新时间时刷新 `pairing_updated_at`
 pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     let sealed = secret::seal_bytes(s.code.as_bytes(), secret::Kind::Pairing)?;
+    let now = now_unix_secs();
     edit(|doc| {
+        let code_changed = host_security_in(doc).pairing.code != s.code;
         let t = host_table(doc)?;
         t["pairing"] = toml_edit::value(sealed);
         t["pairing_locked"] = toml_edit::value(s.locked);
+        if code_changed || !t.contains_key("pairing_updated_at") {
+            t["pairing_updated_at"] = toml_edit::value(i64::try_from(now).unwrap_or(i64::MAX));
+            PAIRING_UPDATED_AT.store(now, std::sync::atomic::Ordering::Release);
+        } else if let Some(existing) = t.get("pairing_updated_at").and_then(Item::as_integer)
+            && existing >= 0
+        {
+            PAIRING_UPDATED_AT.store(existing as u64, std::sync::atomic::Ordering::Release);
+        }
         put_paired(doc, &s.paired);
         Ok(())
     })
+}
+
+/// 写入并保存 `privacy_mode`
+pub fn save_privacy_mode(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_mode(doc, on);
+        Ok(())
+    })
+}
+
+fn put_privacy_mode(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "privacy_mode",
+        toml_edit::value(on),
+        privacy_mode_note,
+    );
+}
+
+fn privacy_mode_note() -> String {
+    tr!(
+        "# 允许防窥模式：控制端可在远程会话中开启防窥（被控端黑屏并屏蔽本地键鼠输入）\n",
+        "# Allow privacy mode: controllers can black out this computer's displays and block local input during a session\n"
+    )
+}
+
+fn parse_display(doc: &DocumentMut) -> DisplaySettings {
+    let Some(t) = doc.get("display").and_then(Item::as_table_like) else {
+        return DisplaySettings::default();
+    };
+    let mut d = DisplaySettings::default();
+    if let Some(v) = t.get("enhance").and_then(Item::as_str) {
+        d.enhance = v.to_string();
+    }
+    if let Some(v) = t.get("local_cursor").and_then(Item::as_bool) {
+        d.local_cursor = v;
+    }
+    if let Some(v) = t.get("scroll_style").and_then(Item::as_str) {
+        d.scroll_style = v.to_string();
+    }
+    d.sanitized()
+}
+
+pub fn save_display(d: &DisplaySettings) -> Result<()> {
+    let clean = d.sanitized();
+    edit(|doc| write_display_in_doc(doc, &clean))?;
+    *DISPLAY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = clean;
+    Ok(())
+}
+
+fn write_display_in_doc(doc: &mut DocumentMut, clean: &DisplaySettings) -> Result<()> {
+    let item = doc.entry("display").or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let t = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`display` in config.toml must be a table"))?;
+    t["enhance"] = toml_edit::value(&clean.enhance);
+    t["local_cursor"] = toml_edit::value(clean.local_cursor);
+    t["scroll_style"] = toml_edit::value(&clean.scroll_style);
+    Ok(())
+}
+
+fn parse_keyboard(doc: &DocumentMut) -> KeyboardSettings {
+    let Some(t) = doc.get("keyboard").and_then(Item::as_table_like) else {
+        return KeyboardSettings::default();
+    };
+    let mut k = KeyboardSettings::default();
+    if let Some(p) = t.get("passthrough").and_then(Item::as_table_like) {
+        let mut pt = HotkeyPassthroughSettings::default();
+        if let Some(v) = p.get("enabled").and_then(Item::as_bool) {
+            pt.enabled = v;
+        }
+        if let Some(v) = p.get("alt_tab").and_then(Item::as_bool) {
+            pt.alt_tab = v;
+        }
+        if let Some(v) = p.get("meta_key").and_then(Item::as_bool) {
+            pt.meta_key = v;
+        }
+        if let Some(v) = p.get("alt_f4").and_then(Item::as_bool) {
+            pt.alt_f4 = v;
+        }
+        if let Some(v) = p.get("print_screen").and_then(Item::as_bool) {
+            pt.print_screen = v;
+        }
+        if let Some(v) = p.get("ctrl_shift_esc").and_then(Item::as_bool) {
+            pt.ctrl_shift_esc = v;
+        }
+        if let Some(v) = p.get("f11").and_then(Item::as_bool) {
+            pt.f11 = v;
+        }
+        if let Some(v) = p.get("spotlight").and_then(Item::as_bool) {
+            pt.spotlight = v;
+        }
+        if let Some(v) = p.get("escape").and_then(Item::as_bool) {
+            pt.escape = v;
+        }
+        if let Some(v) = p.get("console_tab_switch").and_then(Item::as_bool) {
+            pt.console_tab_switch = v;
+        }
+        if let Some(v) = p.get("console_tab_manage").and_then(Item::as_bool) {
+            pt.console_tab_manage = v;
+        }
+        k.passthrough = pt;
+    }
+    if let Some(m) = t.get("mac").and_then(Item::as_table_like) {
+        let mut mac = MacKeymapSettings::default();
+        if let Some(v) = m.get("remote_preset").and_then(Item::as_str) {
+            mac.remote_preset = v.to_string();
+        }
+        if let Some(v) = m.get("remote_ctrl").and_then(Item::as_str) {
+            mac.remote_ctrl = v.to_string();
+        }
+        if let Some(v) = m.get("remote_alt").and_then(Item::as_str) {
+            mac.remote_alt = v.to_string();
+        }
+        if let Some(v) = m.get("remote_meta").and_then(Item::as_str) {
+            mac.remote_meta = v.to_string();
+        }
+        if let Some(v) = m.get("remote_caps_lock").and_then(Item::as_str) {
+            mac.remote_caps_lock = v.to_string();
+        }
+        if let Some(v) = m.get("local_mac_cmd_mode").and_then(Item::as_str) {
+            mac.local_mac_cmd_mode = v.to_string();
+        }
+        if let Some(v) = m.get("local_mac_opt_mode").and_then(Item::as_str) {
+            mac.local_mac_opt_mode = v.to_string();
+        }
+        k.mac = mac;
+    }
+    if let Some(arr) = t.get("custom_hotkeys").and_then(Item::as_array_of_tables) {
+        k.custom_hotkeys = arr
+            .iter()
+            .filter_map(|row| {
+                Some(CustomHotkeyRule {
+                    id: row.get("id").and_then(Item::as_str).unwrap_or("").to_string(),
+                    code: row.get("code")?.as_str()?.to_string(),
+                    ctrl: row.get("ctrl").and_then(Item::as_bool).unwrap_or(false),
+                    alt: row.get("alt").and_then(Item::as_bool).unwrap_or(false),
+                    shift: row.get("shift").and_then(Item::as_bool).unwrap_or(false),
+                    meta: row.get("meta").and_then(Item::as_bool).unwrap_or(false),
+                    action: row
+                        .get("action")
+                        .and_then(Item::as_str)
+                        .unwrap_or("passthrough")
+                        .to_string(),
+                    enabled: row.get("enabled").and_then(Item::as_bool).unwrap_or(true),
+                })
+            })
+            .collect();
+    }
+    k.sanitized()
+}
+
+pub fn save_keyboard(k: &KeyboardSettings) -> Result<()> {
+    let clean = k.sanitized();
+    edit(|doc| write_keyboard_in_doc(doc, &clean))?;
+    *KEYBOARD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = clean;
+    Ok(())
+}
+
+fn write_keyboard_in_doc(doc: &mut DocumentMut, clean: &KeyboardSettings) -> Result<()> {
+    let item = doc.entry("keyboard").or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let kt = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`keyboard` in config.toml must be a table"))?;
+
+    let pt_item = kt
+        .entry("passthrough")
+        .or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let pt = pt_item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`keyboard.passthrough` must be a table"))?;
+    pt["enabled"] = toml_edit::value(clean.passthrough.enabled);
+    pt["alt_tab"] = toml_edit::value(clean.passthrough.alt_tab);
+    pt["meta_key"] = toml_edit::value(clean.passthrough.meta_key);
+    pt["alt_f4"] = toml_edit::value(clean.passthrough.alt_f4);
+    pt["print_screen"] = toml_edit::value(clean.passthrough.print_screen);
+    pt["ctrl_shift_esc"] = toml_edit::value(clean.passthrough.ctrl_shift_esc);
+    pt["f11"] = toml_edit::value(clean.passthrough.f11);
+    pt["spotlight"] = toml_edit::value(clean.passthrough.spotlight);
+    pt["escape"] = toml_edit::value(clean.passthrough.escape);
+    pt["console_tab_switch"] = toml_edit::value(clean.passthrough.console_tab_switch);
+    pt["console_tab_manage"] = toml_edit::value(clean.passthrough.console_tab_manage);
+
+    let mac_item = kt
+        .entry("mac")
+        .or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let mac = mac_item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`keyboard.mac` must be a table"))?;
+    mac["remote_preset"] = toml_edit::value(&clean.mac.remote_preset);
+    mac["remote_ctrl"] = toml_edit::value(&clean.mac.remote_ctrl);
+    mac["remote_alt"] = toml_edit::value(&clean.mac.remote_alt);
+    mac["remote_meta"] = toml_edit::value(&clean.mac.remote_meta);
+    mac["remote_caps_lock"] = toml_edit::value(&clean.mac.remote_caps_lock);
+    mac["local_mac_cmd_mode"] = toml_edit::value(&clean.mac.local_mac_cmd_mode);
+    mac["local_mac_opt_mode"] = toml_edit::value(&clean.mac.local_mac_opt_mode);
+
+    kt.remove("custom_hotkeys");
+    if !clean.custom_hotkeys.is_empty() {
+        let mut arr = toml_edit::ArrayOfTables::new();
+        for rule in &clean.custom_hotkeys {
+            let mut row = toml_edit::Table::new();
+            row["id"] = toml_edit::value(&rule.id);
+            row["code"] = toml_edit::value(&rule.code);
+            row["ctrl"] = toml_edit::value(rule.ctrl);
+            row["alt"] = toml_edit::value(rule.alt);
+            row["shift"] = toml_edit::value(rule.shift);
+            row["meta"] = toml_edit::value(rule.meta);
+            row["action"] = toml_edit::value(&rule.action);
+            row["enabled"] = toml_edit::value(rule.enabled);
+            arr.push(row);
+        }
+        kt.insert("custom_hotkeys", Item::ArrayOfTables(arr));
+    }
+    Ok(())
+}
+
+fn parse_security(doc: &DocumentMut) -> StoredSecurityConfig {
+    let Some(t) = doc.get("security").and_then(Item::as_table_like) else {
+        return StoredSecurityConfig::default();
+    };
+    let mut s = StoredSecurityConfig::default();
+    if let Some(v) = t.get("allow_remote_control").and_then(Item::as_bool) {
+        s.allow_remote_control = v;
+    }
+    if let Some(v) = t.get("pairing_refresh").and_then(Item::as_str)
+        && let Some(r) = PairingRefresh::from_code(v)
+    {
+        s.pairing_refresh = r;
+    }
+    if let Some(v) = t.get("allow_clipboard_sync").and_then(Item::as_bool) {
+        s.allow_clipboard_sync = v;
+    }
+    if let Some(v) = t.get("dnd_enabled").and_then(Item::as_bool) {
+        s.dnd_enabled = v;
+    }
+    if let Some(v) = t.get("dnd_start").and_then(Item::as_str) {
+        s.dnd_start = v.to_string();
+    }
+    if let Some(v) = t.get("dnd_end").and_then(Item::as_str) {
+        s.dnd_end = v.to_string();
+    }
+    if let Some(v) = t.get("app_lock_enabled").and_then(Item::as_bool) {
+        s.app_lock_enabled = v;
+    }
+    if let Some(v) = t.get("auto_lock_minutes").and_then(Item::as_integer)
+        && v >= 0
+    {
+        s.auto_lock_minutes = (v as u64).min(1440) as u32;
+    }
+    if let Some(v) = t.get("app_lock_on_open").and_then(Item::as_bool) {
+        s.app_lock_on_open = v;
+    }
+    if let Some(v) = t.get("app_lock_password_hash").and_then(Item::as_str)
+        && !v.trim().is_empty()
+    {
+        s.app_lock_password_hash = Some(v.trim().to_string());
+    }
+    s.sanitized()
+}
+
+pub fn save_security(sec: &StoredSecurityConfig) -> Result<()> {
+    let clean = sec.sanitized();
+    edit(|doc| write_security_in_doc(doc, &clean))?;
+    *SECURITY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = clean;
+    Ok(())
+}
+
+pub fn save_lock_password_hash(hash: Option<&str>) -> Result<StoredSecurityConfig> {
+    let mut next = security_config();
+    next.app_lock_password_hash = hash.map(str::to_string);
+    if next.app_lock_password_hash.is_none() {
+        next.app_lock_enabled = false;
+        next.app_lock_on_open = false;
+    }
+    let clean = next.sanitized();
+    save_security(&clean)?;
+    Ok(clean)
+}
+
+fn write_security_in_doc(doc: &mut DocumentMut, clean: &StoredSecurityConfig) -> Result<()> {
+    let item = doc.entry("security").or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let t = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`security` in config.toml must be a table"))?;
+    t["allow_remote_control"] = toml_edit::value(clean.allow_remote_control);
+    t["pairing_refresh"] = toml_edit::value(clean.pairing_refresh.as_str());
+    t["allow_clipboard_sync"] = toml_edit::value(clean.allow_clipboard_sync);
+    t["dnd_enabled"] = toml_edit::value(clean.dnd_enabled);
+    t["dnd_start"] = toml_edit::value(&clean.dnd_start);
+    t["dnd_end"] = toml_edit::value(&clean.dnd_end);
+    t["app_lock_enabled"] = toml_edit::value(clean.app_lock_enabled);
+    t["auto_lock_minutes"] = toml_edit::value(i64::from(clean.auto_lock_minutes));
+    t["app_lock_on_open"] = toml_edit::value(clean.app_lock_on_open);
+    if let Some(hash) = &clean.app_lock_password_hash {
+        t["app_lock_password_hash"] = toml_edit::value(hash);
+    } else {
+        t.remove("app_lock_password_hash");
+    }
+    Ok(())
+}
+
+fn parse_proxy(doc: &DocumentMut) -> ProxyConfig {
+    let Some(t) = doc.get("proxy").and_then(Item::as_table_like) else {
+        return ProxyConfig::default();
+    };
+    let mut p = ProxyConfig::default();
+    if let Some(v) = t.get("mode").and_then(Item::as_str)
+        && let Some(m) = ProxyMode::from_code(v)
+    {
+        p.mode = m;
+    }
+    if let Some(v) = t.get("host").and_then(Item::as_str) {
+        p.host = v.trim().to_string();
+    }
+    if let Some(v) = t.get("port").and_then(Item::as_integer)
+        && (0..=65535).contains(&v)
+    {
+        p.port = v as u16;
+    }
+    if let Some(v) = t.get("username").and_then(Item::as_str) {
+        p.username = v.trim().to_string();
+    }
+    if let Some(sealed) = t.get("password").and_then(Item::as_str)
+        && !sealed.trim().is_empty()
+    {
+        match secret::open_bytes(sealed, secret::Kind::ProxyPassword)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        {
+            Some(pw) => p.password = pw,
+            None => warn!("config.toml: can't decrypt [proxy].password, treating as empty"),
+        }
+    }
+    if let Some(v) = t.get("no_proxy").and_then(Item::as_str) {
+        p.no_proxy = v.trim().to_string();
+    }
+    p
+}
+
+fn write_proxy_in_doc(doc: &mut DocumentMut, cfg: &ProxyConfig, sealed: Option<&str>) -> Result<()> {
+    let item = doc.entry("proxy").or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let t = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`proxy` in config.toml must be a table"))?;
+    t["mode"] = toml_edit::value(cfg.mode.as_str());
+    t["host"] = toml_edit::value(&cfg.host);
+    t["port"] = toml_edit::value(i64::from(cfg.port));
+    t["username"] = toml_edit::value(&cfg.username);
+    if let Some(s) = sealed {
+        t["password"] = toml_edit::value(s);
+    } else {
+        t.remove("password");
+    }
+    t["no_proxy"] = toml_edit::value(&cfg.no_proxy);
+    Ok(())
+}
+
+pub fn save_proxy(cfg: &ProxyConfig) -> Result<()> {
+    let sealed = if cfg.password.is_empty() {
+        None
+    } else {
+        Some(secret::seal_bytes(
+            cfg.password.as_bytes(),
+            secret::Kind::ProxyPassword,
+        )?)
+    };
+    edit(|doc| write_proxy_in_doc(doc, cfg, sealed.as_deref()))?;
+    Ok(())
 }
 
 fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
@@ -1840,6 +2362,8 @@ pub(crate) mod secret {
         UserSession,
         /// 本机被控端绑定账号的设备凭证（Windows：SYSTEM / 本机服务的 DPAPI）
         HostBinding,
+        /// 网络代理密码（Windows：DPAPI 加密）
+        ProxyPassword,
     }
 
     #[cfg(windows)]
@@ -1850,6 +2374,7 @@ pub(crate) mod secret {
             Kind::ControllerKey => b"airhand console identity v1",
             Kind::UserSession => b"airhand:user-session:v1",
             Kind::HostBinding => b"airhand:host-binding:v1",
+            Kind::ProxyPassword => b"airhand:proxy-password:v1",
         }
     }
 
@@ -2879,5 +3404,109 @@ mod tests {
             read_host_binding_from_doc(&binding_doc, "a.example.com:4433"),
             None
         );
+    }
+
+    #[test]
+    fn client_settings_sections_roundtrip_and_survive_regenerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "airhand-cfg-settings-{}-{}",
+            std::process::id(),
+            crate::client_settings::now_unix_secs()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("config.toml");
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(dir);
+
+        let mut doc: DocumentMut = template().parse().unwrap();
+
+        let disp = DisplaySettings {
+            enhance: "high".into(),
+            local_cursor: false,
+            scroll_style: "edge".into(),
+        };
+        let disp_clean = disp.sanitized();
+        write_display_in_doc(&mut doc, &disp_clean).unwrap();
+
+        let kb = KeyboardSettings {
+            passthrough: HotkeyPassthroughSettings {
+                enabled: true,
+                alt_tab: false,
+                console_tab_switch: true,
+                ..Default::default()
+            },
+            mac: MacKeymapSettings {
+                remote_preset: "swapCtrlCmd".into(),
+                local_mac_cmd_mode: "cmdToCtrl".into(),
+                local_mac_opt_mode: "meta".into(),
+                ..Default::default()
+            },
+            custom_hotkeys: vec![CustomHotkeyRule {
+                id: "r1".into(),
+                code: "KeyK".into(),
+                ctrl: true,
+                alt: false,
+                shift: true,
+                meta: false,
+                action: "local".into(),
+                enabled: true,
+            }],
+        };
+        let kb_clean = kb.sanitized();
+        write_keyboard_in_doc(&mut doc, &kb_clean).unwrap();
+
+        let hash = crate::client_settings::hash_lock_password("pass1234").unwrap();
+        let sec = StoredSecurityConfig {
+            allow_remote_control: false,
+            pairing_refresh: PairingRefresh::Daily,
+            allow_clipboard_sync: false,
+            dnd_enabled: true,
+            dnd_start: "23:15".into(),
+            dnd_end: "07:30".into(),
+            app_lock_enabled: true,
+            auto_lock_minutes: 15,
+            app_lock_on_open: true,
+            app_lock_password_hash: Some(hash.clone()),
+        };
+        let sec_clean = sec.sanitized();
+        write_security_in_doc(&mut doc, &sec_clean).unwrap();
+
+        let proxy = ProxyConfig {
+            mode: ProxyMode::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: "u1".into(),
+            password: "pw!".into(),
+            no_proxy: "localhost,.local".into(),
+        };
+        let sealed = secret::seal_bytes(proxy.password.as_bytes(), secret::Kind::ProxyPassword)
+            .unwrap();
+        write_proxy_in_doc(&mut doc, &proxy, Some(&sealed)).unwrap();
+        put_privacy_mode(&mut doc, false);
+
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let parsed = parse(&raw).unwrap();
+        assert_eq!(parsed.display, disp_clean);
+        assert_eq!(parsed.keyboard.passthrough.alt_tab, false);
+        assert_eq!(parsed.keyboard.passthrough.console_tab_switch, true);
+        assert_eq!(parsed.keyboard.mac.remote_ctrl, "meta");
+        assert_eq!(parsed.keyboard.custom_hotkeys.len(), 1);
+        assert_eq!(parsed.security, sec_clean);
+        assert_eq!(parsed.proxy, proxy);
+        assert!(!parsed.privacy_mode);
+
+        let regen = regenerate(Some(&raw)).unwrap().to_string();
+        let after = parse(&regen).unwrap();
+        assert_eq!(after.display, disp_clean);
+        assert_eq!(after.keyboard, parsed.keyboard);
+        assert_eq!(after.security, sec_clean);
+        assert_eq!(after.proxy, proxy);
+        assert!(!after.privacy_mode);
     }
 }

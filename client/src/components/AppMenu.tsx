@@ -9,7 +9,7 @@ import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { serverStatus, useStore } from "../lib/store";
+import { serverStatus, store, useStore } from "../lib/store";
 import {
   IconCheck,
   IconChevron,
@@ -74,6 +74,22 @@ function AppMenu({ onClose }: { onClose: () => void }) {
           <div className="am-name">Airhand</div>
           <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}</div>
         </div>
+      </div>
+
+      <div className="am-actions">
+        <button
+          type="button"
+          className="am-item"
+          onClick={() => {
+            onClose();
+            store.openSettings("general");
+          }}
+        >
+          <span className="am-item-icon">
+            <IconSettings size={16} />
+          </span>
+          <span className="am-item-text">{t("menu.openAllSettings")}</span>
+        </button>
       </div>
 
       <div className="am-group">

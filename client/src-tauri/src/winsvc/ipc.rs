@@ -129,6 +129,29 @@ pub enum ToAgent {
     ClearHostBinding {
         server: Option<String>,
     },
+    /// 保存控制台显示与操控偏好
+    SaveDisplay {
+        display: crate::client_settings::DisplaySettings,
+    },
+    /// 保存热键穿透与 macOS 键盘映射设置
+    SaveKeyboard {
+        keyboard: crate::client_settings::KeyboardSettings,
+    },
+    /// 保存本机安全策略并立即生效（关闭远程控制时踢出在途连接）
+    SaveSecurity {
+        security: crate::client_settings::StoredSecurityConfig,
+        lock_on_end: bool,
+        remote_terminal: bool,
+        privacy_mode: bool,
+    },
+    /// 保存或清除软件锁屏密码哈希
+    SaveLockPasswordHash {
+        hash: Option<String>,
+    },
+    /// 保存并应用网络代理设置
+    SaveProxy {
+        proxy: crate::client_settings::ProxyConfig,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -410,6 +433,68 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Err(e)) => warn!("can't clear host account binding: {e:#}"),
                 Err(e) => warn!("can't clear host account binding: {e}"),
             }
+        }
+        ToAgent::SaveDisplay { display } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_display(&display)).await;
+            if let Ok(Err(e)) | Err(e) = r.map_err(|e| anyhow::anyhow!(e)) {
+                warn!("can't save display settings: {e:#}");
+            }
+        }
+        ToAgent::SaveKeyboard { keyboard } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_keyboard(&keyboard)).await;
+            if let Ok(Err(e)) | Err(e) = r.map_err(|e| anyhow::anyhow!(e)) {
+                warn!("can't save keyboard settings: {e:#}");
+            }
+        }
+        ToAgent::SaveSecurity {
+            security,
+            lock_on_end,
+            remote_terminal,
+            privacy_mode,
+        } => {
+            let hub = hub.clone();
+            let cmds = cmds.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_security(&security) {
+                    warn!("can't save security settings: {e:#}");
+                }
+                if let Err(e) = crate::config::save_lock_on_end(lock_on_end) {
+                    warn!("can't save lock_on_end: {e:#}");
+                }
+                if let Err(e) = crate::config::save_remote_terminal(remote_terminal) {
+                    warn!("can't save remote_terminal: {e:#}");
+                }
+                if let Err(e) = crate::config::save_privacy_mode(privacy_mode) {
+                    warn!("can't save privacy_mode: {e:#}");
+                }
+                crate::host::apply_security_settings(
+                    &hub,
+                    &cmds,
+                    &security,
+                    lock_on_end,
+                    remote_terminal,
+                    privacy_mode,
+                );
+            })
+            .await;
+        }
+        ToAgent::SaveLockPasswordHash { hash } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_lock_password_hash(hash.as_deref()) {
+                    warn!("can't save app lock password: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::SaveProxy { proxy } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::set_proxy(&proxy) {
+                    warn!("can't save proxy settings: {e:#}");
+                }
+            })
+            .await;
         }
     }
 }

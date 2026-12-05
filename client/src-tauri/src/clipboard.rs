@@ -511,6 +511,11 @@ impl ClipSync {
         changes_tx().subscribe()
     }
 
+    /// 忽略当前剪贴板变化序号（例如“允许同步剪切板”关闭期间发生的本机复制，避免重新打开时泄漏）
+    pub fn skip_current(&mut self) {
+        self.last_seq = sequence();
+    }
+
     /// 本机剪贴板有新内容（文本、复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
         // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。
