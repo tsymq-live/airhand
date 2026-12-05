@@ -17,10 +17,12 @@ import type { MediaView, ViewOutput } from "./console";
 import type { DevicePrefs } from "./device-prefs";
 import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
+import type { GpuInfo, GpuPreference, GpuStatus } from "./gpu";
 import type { Lang } from "./i18n";
 import type { KeyboardSettings } from "./keyboard-settings";
 import type { ScrollStyle } from "./scroll-style";
 
+export type { GpuInfo, GpuPreference, GpuStatus };
 export type Codec = "h264" | "h265" | "av1";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
@@ -631,6 +633,8 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  /** 编码显卡选择（只有桌面版） */
+  readonly gpuSettings?: GpuSettings;
   /** 账号与云端设备（桌面版与网页控制台） */
   readonly account?: AccountBackend;
   /** 客户端设置（常规显示、热键与键盘映射、安全与锁屏、网络代理、被控端运行控制） */
@@ -756,6 +760,13 @@ export interface ClientSettingsBackend {
   setProxy?(input: ProxySettingsInput): Promise<ProxySettingsView>;
   testProxy?(input: ProxySettingsInput): Promise<ProxyTestResult>;
   hostAction?(action: HostSettingsAction, value?: boolean): Promise<AllSettingsSnapshot>;
+}
+
+export interface GpuSettings {
+  status(): Promise<GpuStatus>;
+  setPreference(preference: GpuPreference): Promise<GpuStatus>;
+  refresh(): Promise<GpuStatus>;
+  onChange(cb: (status: GpuStatus) => void): () => void;
 }
 
 export interface DeviceStatusUpdate {

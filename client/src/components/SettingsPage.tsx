@@ -42,7 +42,7 @@ import {
 import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
-import { breakablePath, CopyButton, LangSwitch, UpdateGroup } from "./AppMenu";
+import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
 import {
   IconGlobe,
   IconInfo,
@@ -362,6 +362,13 @@ function GeneralSettingsTab() {
           )}
         </div>
       </section>
+
+      {api.gpuSettings && (
+        <section className="settings-card">
+          <div className="settings-card-title">{t("gpu.title")}</div>
+          <GpuGroup hideTitle />
+        </section>
+      )}
 
       <section className="settings-card">
         <div className="settings-card-title">{t("home.settingsDisplay")}</div>

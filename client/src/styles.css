@@ -5015,3 +5015,44 @@ input[type="range"]::-webkit-slider-thumb:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ───────── 编码显卡选择 ───────── */
+.gpu-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #d5ddd8;
+  background: #ffffff;
+  color: var(--md-on-surface);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.gpu-select:hover:not(:disabled) {
+  border-color: #b8c4bd;
+}
+
+.gpu-select:focus-visible {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 22%, transparent);
+}
+
+.gpu-select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  background: #f3f6f4;
+}
+
+.settings-card .gpu-select {
+  background: #f7f9fa;
+  border-color: #dce2e6;
+}
+
+.gpu-meta {
+  font-size: 11.5px;
+  color: var(--md-on-surface-variant);
+}

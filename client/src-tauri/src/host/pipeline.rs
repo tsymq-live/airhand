@@ -240,6 +240,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut empty_outputs = 0u32;
     let mut encoded_any_for_current = false;
     let mut local_blacklisted: Vec<Codec> = Vec::new();
+    let mut gpu_gen = super::gpu::generation();
     let (mut frame_seq, mut cursor_seq, mut shape_seq) = (0u64, 0u64, 0u64);
     // 光标有变化还没发出去（大块通道的队列满了）：下一轮再发最新的
     let mut cursor_pending = false;
@@ -259,6 +260,22 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
     while !ctrl.stop.load(Ordering::Acquire) {
+        let cur_gpu_gen = super::gpu::generation();
+        if cur_gpu_gen != gpu_gen {
+            gpu_gen = cur_gpu_gen;
+            hw_failures = 0;
+            gpu_failures = 0;
+            non_h264_failures = 0;
+            empty_outputs = 0;
+            encoded_any_for_current = false;
+            local_blacklisted.clear();
+            enc = None;
+            ctrl.force_key.store(true, Ordering::Release);
+            info!(
+                gpu_gen,
+                "encoding GPU preference changed, recreating encoder"
+            );
+        }
         let v = ctrl.settings_ver.load(Ordering::Acquire);
         if v != ver {
             ver = v;

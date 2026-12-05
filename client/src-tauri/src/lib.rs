@@ -383,6 +383,40 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     });
 }
 
+fn apply_gpu_preference(app: &AppHandle, pref: host::gpu::GpuPreference) {
+    let state = app.state::<AppState>();
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetGpu { preference: pref });
+        }
+        state.hub.send_modify(|_| {});
+        return;
+    }
+    let hub = state.hub.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = host::gpu::save_and_apply(&hub, pref) {
+            warn!("can't update encoding GPU preference: {e:#}");
+            hub.send_modify(|_| {});
+        }
+    });
+}
+
+fn trigger_gpu_refresh(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::RefreshGpus);
+        }
+        return;
+    }
+    let hub = state.hub.clone();
+    std::thread::spawn(move || {
+        let _ = host::gpu::refresh(&hub);
+    });
+}
+
 fn on_console_destroyed(app: &AppHandle) {
     // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
     set_console_service(app, false);
@@ -585,6 +619,17 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             sv.controller = None;
             drop(sv);
             app.exit(0);
+        }
+        "gpu_auto" => apply_gpu_preference(app, host::gpu::GpuPreference::Auto),
+        "gpu_software" => apply_gpu_preference(app, host::gpu::GpuPreference::Software),
+        "gpu_refresh" => trigger_gpu_refresh(app),
+        other if other.starts_with("gpu_dev:") => {
+            if let Some(id) = other.strip_prefix("gpu_dev:") {
+                apply_gpu_preference(
+                    app,
+                    host::gpu::GpuPreference::Device { id: id.to_string() },
+                );
+            }
         }
         _ => {}
     }
@@ -839,6 +884,106 @@ fn update_set_channel(app: AppHandle, channel: update::Channel) {
 #[tauri::command]
 fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
+}
+
+/// 当前编码显卡列表与生效偏好（控制台设置使用；后续变化通过 `gpu-changed` 事件推送）
+#[tauri::command]
+async fn gpu_status(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuStatus, Problem> {
+    if let Some(st) = state.hub.borrow().host.gpu.clone() {
+        return Ok(st);
+    }
+    #[cfg(windows)]
+    if state.service_mode {
+        return Ok(host::gpu::GpuStatus::default());
+    }
+    let hub = state.hub.clone();
+    tauri::async_runtime::spawn_blocking(move || host::gpu::refresh(&hub))
+        .await
+        .map_err(Problem::failed)
+}
+
+/// 切换编码显卡偏好（写入 `config.toml` 并通知活动管线立即重建编码器）
+#[tauri::command]
+async fn set_gpu_preference(
+    state: tauri::State<'_, AppState>,
+    preference: host::gpu::GpuPreference,
+) -> Result<host::gpu::GpuStatus, Problem> {
+    let pref = preference
+        .normalized()
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    #[cfg(windows)]
+    if state.service_mode {
+        if state
+            .hub
+            .borrow()
+            .host
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.env_override)
+        {
+            return Err(Problem::failed(
+                "GPU selection is overridden by AIRHAND_GPU",
+            ));
+        }
+        {
+            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::SetGpu {
+                        preference: pref.clone(),
+                    });
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
+            }
+        }
+        let mut rx = state.hub.subscribe();
+        let applied = rx.wait_for(|s| s.host.gpu.as_ref().is_some_and(|g| g.preference == pref));
+        return match tokio::time::timeout(Duration::from_secs(5), applied).await {
+            Ok(Ok(s)) => Ok(s.host.gpu.clone().unwrap_or_default()),
+            _ => Err(Problem::failed(
+                "the Airhand service didn't apply the new GPU preference (see its log)",
+            )),
+        };
+    }
+    let hub = state.hub.clone();
+    tauri::async_runtime::spawn_blocking(move || host::gpu::save_and_apply(&hub, pref))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 重新枚举本机可用显卡并广播最新快照
+#[tauri::command]
+async fn refresh_gpus(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuStatus, Problem> {
+    #[cfg(windows)]
+    if state.service_mode {
+        {
+            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::RefreshGpus);
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
+            }
+        }
+        let mut rx = state.hub.subscribe();
+        let _ = tokio::time::timeout(Duration::from_millis(500), rx.changed()).await;
+        return Ok(state.hub.borrow().host.gpu.clone().unwrap_or_default());
+    }
+    let hub = state.hub.clone();
+    tauri::async_runtime::spawn_blocking(move || host::gpu::refresh(&hub))
+        .await
+        .map_err(Problem::failed)
 }
 
 // ───────────────────────────── 账号与云端设备 ─────────────────────────────
@@ -1939,6 +2084,9 @@ pub fn run() {
             update_open_page,
             update_set_channel,
             update_set_auto_check,
+            gpu_status,
+            set_gpu_preference,
+            refresh_gpus,
             account_state,
             account_server_info,
             account_login_password,
@@ -2043,6 +2191,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
                 let mut update = None;
+                let mut gpu: Option<host::gpu::GpuStatus> = None;
                 let mut api_url: Option<String> = None;
                 let mut bound_account: Option<status::BoundAccount> = None;
                 let mut settings_snap: Option<client_settings::AllSettingsSnapshot> = None;
@@ -2059,6 +2208,12 @@ pub fn run() {
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
                         update = Some(st.update);
+                    }
+                    if gpu != st.host.gpu {
+                        gpu = st.host.gpu.clone();
+                        if let Some(ref g) = gpu {
+                            let _ = handle.emit_to(CONSOLE, "gpu-changed", g);
+                        }
                     }
                     if let Some(url) = st.host.api_url.clone()
                         && api_url.as_ref() != Some(&url)

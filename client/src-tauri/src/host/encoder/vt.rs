@@ -40,11 +40,13 @@ use objc2_video_toolbox::{
     kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+    kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID,
 };
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
 use super::{EncodedFrame, VideoEncoder, annexb_nal_types};
 use crate::host::capture::GpuFrame;
+use crate::host::gpu::{ResolvedMacosGpu, resolved_macos_target};
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -57,15 +59,21 @@ fn codec_type(c: Codec) -> CMVideoCodecType {
     }
 }
 
-/// 只要硬件编码器
-fn hardware_spec(low_latency: bool) -> CFRetained<CFDictionary> {
+/// 只要硬件编码器；指定了显卡 Registry ID 时绑定到该 GPU
+fn hardware_spec(low_latency: bool, gpu_registry_id: Option<u64>) -> CFRetained<CFDictionary> {
     let yes: &CFType = CFBoolean::new(true);
+    let reg_num = gpu_registry_id.map(|id| CFNumber::new_i64(id as i64));
     let mut keys: Vec<&CFString> =
         vec![unsafe { kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder }];
+    let mut values: Vec<&CFType> = vec![yes];
     if low_latency {
         keys.push(unsafe { kVTVideoEncoderSpecification_EnableLowLatencyRateControl });
+        values.push(yes);
     }
-    let values = vec![yes; keys.len()];
+    if let Some(ref num) = reg_num {
+        keys.push(unsafe { kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID });
+        values.push(num);
+    }
     opaque(CFDictionary::<CFString, CFType>::from_slices(
         &keys, &values,
     ))
@@ -82,7 +90,12 @@ pub fn has_hardware(codec: Codec) -> bool {
     if codec == Codec::AV1 {
         return false;
     }
-    let spec = hardware_spec(false);
+    let reg_id = match resolved_macos_target() {
+        ResolvedMacosGpu::Software => return false,
+        ResolvedMacosGpu::Auto => None,
+        ResolvedMacosGpu::RegistryId(id) => Some(id),
+    };
+    let spec = hardware_spec(false, reg_id);
     let mut id: *const CFString = std::ptr::null();
     let mut props: *const CFDictionary = std::ptr::null();
     let status = unsafe {
@@ -153,6 +166,13 @@ impl VtEncoder {
         if codec == Codec::AV1 {
             bail!("VideoToolbox can't encode AV1");
         }
+        let reg_id = match resolved_macos_target() {
+            ResolvedMacosGpu::Software => {
+                bail!("hardware encoding disabled by GPU preference")
+            }
+            ResolvedMacosGpu::Auto => None,
+            ResolvedMacosGpu::RegistryId(id) => Some(id),
+        };
         let out = Box::new((Mutex::new(None), codec));
         let source = {
             let nv12 = CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32);
@@ -172,7 +192,7 @@ impl VtEncoder {
         let mut session = None;
         let mut low_latency = codec == Codec::H264;
         for attempt in [low_latency, false] {
-            let spec = hardware_spec(attempt);
+            let spec = hardware_spec(attempt, reg_id);
             let mut ptr: *mut VTCompressionSession = std::ptr::null_mut();
             let status = unsafe {
                 VTCompressionSession::create(

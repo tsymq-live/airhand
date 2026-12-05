@@ -152,6 +152,12 @@ pub enum ToAgent {
     SaveProxy {
         proxy: crate::client_settings::ProxyConfig,
     },
+    /// 控制台 / 托盘切换编码显卡偏好
+    SetGpu {
+        preference: crate::host::gpu::GpuPreference,
+    },
+    /// 重新检测本机可用编码显卡
+    RefreshGpus,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -495,6 +501,26 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 }
             })
             .await;
+        }
+        ToAgent::SetGpu { preference } => {
+            let hub = hub.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::host::gpu::save_and_apply(&hub, preference)
+            })
+            .await
+            {
+                Ok(Ok(st)) => info!(preference = ?st.preference, "updated encoding GPU preference"),
+                Ok(Err(e)) => warn!("can't update encoding GPU preference: {e:#}"),
+                Err(e) => warn!("can't update encoding GPU preference: {e}"),
+            }
+        }
+        ToAgent::RefreshGpus => {
+            let hub = hub.clone();
+            if let Err(e) =
+                tokio::task::spawn_blocking(move || crate::host::gpu::refresh(&hub)).await
+            {
+                warn!("can't refresh encoding GPUs: {e}");
+            }
         }
     }
 }

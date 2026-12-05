@@ -56,6 +56,9 @@ function Console() {
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
     const unSettings = initSettings();
+    // 本机编码显卡选择（桌面版）
+    const unGpu = api.gpuSettings?.onChange(store.setGpu);
+    void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
     void supportedDecoders().then(store.setDecoders);
@@ -98,6 +101,7 @@ function Console() {
       unOnline();
       unLang();
       unUpdate?.();
+      unGpu?.();
       unClose?.();
       unWinFs();
       window.removeEventListener("keydown", onKey);

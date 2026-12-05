@@ -91,6 +91,9 @@ pub struct HostStatus {
     /// 配对码最后更新时间戳（Unix 秒）
     #[serde(default)]
     pub pairing_updated_at: u64,
+    /// 本机可用编码显卡列表与当前生效偏好
+    #[serde(default)]
+    pub gpu: Option<crate::host::gpu::GpuStatus>,
 }
 
 impl Default for HostStatus {
@@ -113,6 +116,7 @@ impl Default for HostStatus {
             privacy_mode: None,
             dnd_active: false,
             pairing_updated_at: 0,
+            gpu: None,
         }
     }
 }

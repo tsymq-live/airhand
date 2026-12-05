@@ -234,16 +234,36 @@ pub(super) fn resolution_list(modes: &[Mode]) -> Vec<(u32, u32)> {
         .collect()
 }
 
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// 设置文件的内容：指定数量与所需的分辨率，再加上几个常见的分辨率（都是 60 Hz）。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-pub(super) fn settings_xml(count: usize, modes: &[Mode]) -> String {
+pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>) -> String {
     let count = count.clamp(1, airhand_proto::session::MAX_VIRTUAL_DISPLAYS);
     let list = build_resolutions(modes);
+    let gpu = gpu_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(escape_xml)
+        .unwrap_or_else(|| "default".to_string());
     let mut out = format!(
         "<?xml version='1.0' encoding='utf-8'?>\n\
          <!-- Written by Airhand before it enables its virtual display: edits are overwritten. -->\n\
          <vdd_settings>\n    <monitors>\n        <count>{count}</count>\n    </monitors>\n\
-         \x20   <gpu>\n        <friendlyname>default</friendlyname>\n    </gpu>\n    <resolutions>\n",
+         \x20   <gpu>\n        <friendlyname>{gpu}</friendlyname>\n    </gpu>\n    <resolutions>\n",
     );
     for (w, h, rates) in list {
         out.push_str(&format!(
@@ -299,10 +319,14 @@ fn make_settings_dir() -> Result<PathBuf> {
 }
 
 /// 重写设置文件（启用之前，见模块说明）并返回实际写入的分辨率清单
-pub(super) fn write_settings(count: usize, modes: &[Mode]) -> Result<Vec<(u32, u32)>> {
+pub(super) fn write_settings(
+    count: usize,
+    modes: &[Mode],
+    gpu_name: Option<&str>,
+) -> Result<Vec<(u32, u32)>> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(count, modes))
+    std::fs::write(&path, settings_xml(count, modes, gpu_name))
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(resolution_list(modes))
 }
@@ -462,7 +486,8 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(1, &[Mode::default()])?;
+    let gpu_name = crate::host::gpu::preferred_vdd_gpu_name();
+    write_settings(1, &[Mode::default()], gpu_name.as_deref())?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -582,6 +607,7 @@ mod tests {
                     hz: 60,
                 },
             ],
+            None,
         );
         let first = xml.find("<width>").unwrap();
         assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
@@ -593,13 +619,15 @@ mod tests {
         assert_eq!(xml.matches("<width>").count(), COMMON.len() + 1);
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>3</count>"));
+        assert!(xml.contains("<friendlyname>default</friendlyname>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(1, &[Mode::default()]);
+        let plain = settings_xml(1, &[Mode::default()], Some("NVIDIA GeForce RTX 4070 & Co"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
             COMMON.len()
         );
         assert!(plain.contains("<count>1</count>"));
+        assert!(plain.contains("<friendlyname>NVIDIA GeForce RTX 4070 &amp; Co</friendlyname>"));
     }
 }

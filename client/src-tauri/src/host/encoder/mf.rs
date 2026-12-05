@@ -8,6 +8,7 @@
 //!     只用和采集同一块显卡上的编码器（双显卡的笔记本上另一块显卡的编码器拿不到这个设备的纹理）；
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
+use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardM
 
 use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
 use crate::host::capture::{D3dSource, GpuFrame};
+use crate::host::gpu::{ResolvedWindowsGpu, resolved_windows_target};
 
 fn subtype(c: Codec) -> GUID {
     match c {
@@ -98,6 +100,75 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     }
 }
 
+/// 枚举 Media Foundation 硬件编码器所在的适配器 LUID 集合（不激活编码器实例）。
+/// 第二个返回值表示存在未附带 `MFT_ENUM_ADAPTER_LUID` 的未知归属 MFT（按通用可用处理）。
+pub(crate) fn encoder_luids() -> (HashSet<u64>, bool) {
+    let mut luids = HashSet::new();
+    let mut any_without_luid = false;
+    for codec in [Codec::H264, Codec::H265, Codec::AV1] {
+        for activate in enum_hardware(codec) {
+            match unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) } {
+                Ok(luid) => {
+                    luids.insert(luid);
+                }
+                Err(_) => {
+                    any_without_luid = true;
+                }
+            }
+        }
+    }
+    (luids, any_without_luid)
+}
+
+fn vendor_keyword(vendor_id: u32) -> &'static [&'static str] {
+    match vendor_id {
+        0x10de => &["nvidia", "nvenc"],
+        0x8086 => &["intel", "quick sync", "qsv"],
+        0x1002 => &["amd", "amf", "radeon"],
+        0x5143 => &["qualcomm"],
+        _ => &[],
+    }
+}
+
+fn filter_activates(
+    activates: Vec<IMFActivate>,
+    target_luid: Option<u64>,
+    target_vendor: Option<u32>,
+) -> Vec<IMFActivate> {
+    if target_luid.is_none() && target_vendor.is_none() {
+        return activates;
+    }
+    let mut luid_matches = Vec::new();
+    let mut without_luid = Vec::new();
+    for a in activates {
+        match unsafe { a.GetUINT64(&MFT_ENUM_ADAPTER_LUID) } {
+            Ok(luid) => {
+                if target_luid == Some(luid) {
+                    luid_matches.push(a);
+                }
+            }
+            Err(_) => without_luid.push(a),
+        }
+    }
+    if !luid_matches.is_empty() {
+        return luid_matches;
+    }
+    let Some(vendor_id) = target_vendor else {
+        return Vec::new();
+    };
+    let keywords = vendor_keyword(vendor_id);
+    if keywords.is_empty() {
+        return Vec::new();
+    }
+    without_luid
+        .into_iter()
+        .filter(|a| {
+            let name = friendly_name(a).to_ascii_lowercase();
+            keywords.iter().any(|kw| name.contains(kw))
+        })
+        .collect()
+}
+
 const PROBE_DIM: u32 = 256;
 const NORMAL_ENCODE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const PROBE_ENCODE_TIMEOUT: Duration = Duration::from_millis(1_000);
@@ -106,10 +177,14 @@ const PROBE_CHILD_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(not(test))]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn probe_codec_in_process(codec: Codec) -> Result<String> {
+fn probe_codec_in_process(
+    codec: Codec,
+    target_luid: Option<u64>,
+    target_vendor: Option<u32>,
+) -> Result<String> {
     ensure_init()?;
     let mut last_err = anyhow!("no hardware encoder available");
-    for activate in enum_hardware(codec) {
+    for activate in filter_activates(enum_hardware(codec), target_luid, target_vendor) {
         let name = friendly_name(&activate);
         match unsafe {
             MfEncoder::open(
@@ -141,22 +216,22 @@ fn probe_codec_in_process(codec: Codec) -> Result<String> {
     Err(last_err)
 }
 
-/// 独立探测子进程入口（`airhand --probe-encoders <h265|av1>`）。
+/// 独立探测子进程入口（`airhand --probe-encoders <h265|av1> [--luid <hex>] [--vendor <hex>]`）。
 pub fn probe_cli(args: &[String]) -> i32 {
     use std::io::Write as _;
     crate::host::capture::ignore_gpu_preference();
-    let Some(codec) = args
-        .first()
-        .and_then(|s| super::codec_from_probe_token(s))
-    else {
-        eprintln!("missing or unknown codec argument");
-        return 2;
+    let (codec, target_luid, target_vendor) = match super::parse_probe_args(args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
     };
     let Some(token) = super::codec_probe_token(codec) else {
         eprintln!("unsupported probe codec: {codec:?}");
         return 2;
     };
-    match probe_codec_in_process(codec) {
+    match probe_codec_in_process(codec, target_luid, target_vendor) {
         Ok(name) => {
             println!("OK {token}");
             let _ = std::io::stdout().flush();
@@ -171,12 +246,17 @@ pub fn probe_cli(args: &[String]) -> i32 {
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
-    if enum_hardware(codec).is_empty() {
+    let (target_luid, target_vendor) = match resolved_windows_target() {
+        ResolvedWindowsGpu::Software => return false,
+        ResolvedWindowsGpu::Auto => (None, None),
+        ResolvedWindowsGpu::Target(t) => (Some(t.luid), Some(t.vendor_id)),
+    };
+    if filter_activates(enum_hardware(codec), target_luid, target_vendor).is_empty() {
         return false;
     }
     #[cfg(test)]
     {
-        match probe_codec_in_process(codec) {
+        match probe_codec_in_process(codec, target_luid, target_vendor) {
             Ok(name) => {
                 tracing::info!(?codec, encoder = %name, "Windows hardware encoder verified");
                 true
@@ -194,11 +274,17 @@ pub fn has_hardware(codec: Codec) -> bool {
             return false;
         };
         let Ok(exe) = std::env::current_exe() else {
-            return probe_codec_in_process(codec).is_ok();
+            return probe_codec_in_process(codec, target_luid, target_vendor).is_ok();
         };
         let mut cmd = std::process::Command::new(exe);
-        cmd.args([super::PROBE_ARG, token])
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.args([super::PROBE_ARG, token]);
+        if let Some(luid) = target_luid {
+            cmd.args(["--luid", &format!("{luid:016x}")]);
+        }
+        if let Some(vendor) = target_vendor {
+            cmd.args(["--vendor", &format!("{vendor:04x}")]);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
         match super::run_probe_command(cmd, PROBE_CHILD_TIMEOUT) {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -560,8 +646,26 @@ impl MfEncoder {
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
         ensure_init()?;
-        if let Some(g) = gpu {
-            match Self::open_any(codec, w, h, fps, kbps, Some(g)) {
+        let target = match resolved_windows_target() {
+            ResolvedWindowsGpu::Software => {
+                bail!("hardware encoding disabled by GPU preference")
+            }
+            ResolvedWindowsGpu::Auto => None,
+            ResolvedWindowsGpu::Target(t) => Some(t),
+        };
+        let zero_copy_gpu = match (&target, gpu) {
+            (Some(t), Some(g)) if g.d3d().luid() != t.luid => {
+                tracing::debug!(
+                    capture_luid = format_args!("{:016x}", g.d3d().luid()),
+                    target_gpu = %t.id,
+                    "capture GPU differs from selected encoding GPU, skipping zero-copy"
+                );
+                None
+            }
+            (_, g) => g,
+        };
+        if let Some(g) = zero_copy_gpu {
+            match Self::open_any(codec, w, h, fps, kbps, Some(g), target.as_ref()) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     tracing::warn!(
@@ -571,7 +675,7 @@ impl MfEncoder {
                 }
             }
         }
-        Self::open_any(codec, w, h, fps, kbps, None)
+        Self::open_any(codec, w, h, fps, kbps, None, target.as_ref())
     }
 
     fn open_any(
@@ -581,9 +685,12 @@ impl MfEncoder {
         fps: u8,
         kbps: u32,
         gpu: Option<&GpuFrame>,
+        target: Option<&crate::host::gpu::WindowsGpuTarget>,
     ) -> Result<Self> {
         let mut last_err = anyhow!("no hardware encoder available");
-        for activate in enum_hardware(codec) {
+        let (target_luid, target_vendor) =
+            target.map_or((None, None), |t| (Some(t.luid), Some(t.vendor_id)));
+        for activate in filter_activates(enum_hardware(codec), target_luid, target_vendor) {
             let name = friendly_name(&activate);
             // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu

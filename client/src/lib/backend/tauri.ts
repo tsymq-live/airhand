@@ -19,6 +19,8 @@ import type {
   ConfirmPasswordResetInput,
   DeviceGroup,
   DisplaySettings,
+  GpuSettings,
+  GpuStatus,
   LockVerifyResult,
   LoginOutcome,
   OwnedDevice,
@@ -108,6 +110,14 @@ const clientSettings: ClientSettingsBackend = {
   hostAction: (action, value) => invoke<AllSettingsSnapshot>("settings_host_action", { action, value }),
 };
 
+/** 编码显卡选择（见 src-tauri/src/host/gpu.rs）：状态由 Rust 维护，托盘菜单的操作也会发 gpu-changed */
+const gpuSettings: GpuSettings = {
+  status: () => invoke<GpuStatus>("gpu_status"),
+  setPreference: (preference) => invoke<GpuStatus>("set_gpu_preference", { preference }),
+  refresh: () => invoke<GpuStatus>("refresh_gpus"),
+  onChange: (cb) => unlistenLater(listen<GpuStatus>("gpu-changed", (e) => cb(e.payload))),
+};
+
 const account: AccountBackend = {
   state: (refresh) => invoke<AccountState>("account_state", refresh !== undefined ? { refresh } : {}),
   onChanged: (cb) => unlistenLater(listen<AccountState>("account-changed", (e) => cb(e.payload))),
@@ -172,6 +182,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly gpuSettings = gpuSettings;
   readonly account = account;
   readonly settings = clientSettings;
 

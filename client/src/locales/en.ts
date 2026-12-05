@@ -844,6 +844,22 @@ const en: Record<MsgKey, Msg> = {
   "settings.proxy.testBtn": "Test connection",
   "settings.proxy.saveBtn": "Save proxy",
   "settings.proxy.saved": "Proxy settings saved and applied",
+
+  // Encoding GPU selection
+  "gpu.title": "Encoding GPU",
+  "gpu.selectLabel": "GPU preference",
+  "gpu.auto": "Automatic",
+  "gpu.software": "Software only (CPU)",
+  "gpu.refresh": "Refresh",
+  "gpu.hint": "Applies immediately without restarting; active sessions switch on the next frame",
+  "gpu.envOverrideHint": "Fixed by the AIRHAND_GPU environment variable",
+  "gpu.emptyHint": "No supported hardware GPU detected; CPU software encoding will be used",
+  "gpu.missingOption": "Unavailable GPU ({id})",
+  "gpu.missingHint": "The configured GPU is not connected or unavailable; encoding falls back to automatic selection",
+  "gpu.noEncoderHint": "No hardware encoder was detected on this GPU; encoding will fall back if it fails",
+  "gpu.tagDisplay": "Display",
+  "gpu.tagNoEncoder": "No HW",
+  "gpu.applyFailed": "Failed to switch encoding GPU: {reason}",
 };
 
 export default en;

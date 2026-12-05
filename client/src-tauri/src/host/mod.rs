@@ -12,6 +12,7 @@ pub mod encoder;
 pub(crate) mod ending;
 pub(crate) mod gamepad;
 pub mod gate;
+pub mod gpu;
 mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -261,6 +262,12 @@ impl HostService {
         clock::init();
         encoder::prewarm();
         crate::client_settings::init_runtime_security(&config::security_config());
+        let gpu_hub = hub.clone();
+        let _ = std::thread::Builder::new()
+            .name("airhand-gpu-probe".into())
+            .spawn(move || {
+                gpu::refresh(&gpu_hub);
+            });
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);

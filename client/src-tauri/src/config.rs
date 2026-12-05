@@ -193,6 +193,8 @@ pub struct Settings {
     pub proxy: ProxyConfig,
     /// 上一次更换/初始化配对码的时间戳（Unix 秒，`[host].pairing_updated_at`）
     pub pairing_updated_at: u64,
+    /// 编码显卡偏好（`gpu`，模板里没有它：默认 `"auto"`；可用 `AIRHAND_GPU` 环境变量覆盖）
+    pub gpu: crate::host::gpu::GpuPreference,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -221,6 +223,7 @@ impl Default for Settings {
             security: StoredSecurityConfig::default(),
             proxy: ProxyConfig::default(),
             pairing_updated_at: 0,
+            gpu: crate::host::gpu::GpuPreference::Auto,
             saved_code: None,
         }
     }
@@ -376,6 +379,9 @@ fn parse(text: &str) -> Result<Settings> {
         {
             s.vaapi_device = Some(v.trim().to_string());
         }
+    }
+    if let Some(v) = doc.get("gpu").and_then(|v| v.as_str()) {
+        s.gpu = crate::host::gpu::GpuPreference::parse_config_str(v);
     }
     if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
         let code = t.get("code").and_then(|v| v.as_integer());
@@ -994,6 +1000,12 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
             );
         }
     }
+    if let Some(v) = old.get("gpu").and_then(Item::as_str) {
+        let pref = crate::host::gpu::GpuPreference::parse_config_str(v);
+        if pref != crate::host::gpu::GpuPreference::Auto {
+            put_gpu(&mut doc, &pref);
+        }
+    }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
         doc.get_mut("code").and_then(Item::as_table_like_mut),
@@ -1406,6 +1418,42 @@ fn vaapi_device_note() -> String {
     tr!(
         "# Linux VA-API 指定渲染节点（如 \"/dev/dri/renderD128\"），修改后需重启 Airhand\n",
         "# Linux VA-API render node override (e.g. \"/dev/dri/renderD128\"; restart Airhand after changing)\n"
+    )
+}
+
+/// 保存编码显卡偏好（托盘菜单、控制台里切换的）；切回自动选择时移除 `gpu` 并清理旧版 Linux 硬编配置。
+pub fn save_gpu(pref: &crate::host::gpu::GpuPreference) -> Result<()> {
+    edit(|doc| {
+        if *pref == crate::host::gpu::GpuPreference::Auto {
+            remove_setting(doc, "gpu");
+        } else {
+            put_gpu(doc, pref);
+        }
+        clear_legacy_linux_gpu(doc);
+        Ok(())
+    })
+}
+
+/// 写入 `gpu`（模板里没有：默认 `"auto"`。加上时带一段说明）
+fn put_gpu(doc: &mut DocumentMut, pref: &crate::host::gpu::GpuPreference) {
+    put_setting(
+        doc,
+        "gpu",
+        toml_edit::value(pref.to_config_str()),
+        gpu_note,
+    );
+}
+
+fn clear_legacy_linux_gpu(doc: &mut DocumentMut) {
+    remove_setting(doc, "hw_encoder");
+    remove_setting(doc, "vaapi_device");
+}
+
+/// `gpu` 前面的说明
+fn gpu_note() -> String {
+    tr!(
+        "# 编码显卡偏好：\"auto\"（默认自动选择）、\"software\"（仅 CPU 软件编码），或指定显卡 ID（在托盘菜单或控制台设置里切换，可用 AIRHAND_GPU 覆盖）\n",
+        "# Encoding GPU preference: \"auto\" (default), \"software\" (CPU only), or a specific GPU ID (saved from the tray menu or console settings; overridable via AIRHAND_GPU)\n"
     )
 }
 
@@ -3508,5 +3556,46 @@ mod tests {
         assert_eq!(after.security, sec_clean);
         assert_eq!(after.proxy, proxy);
         assert!(!after.privacy_mode);
+    }
+
+    #[test]
+    fn gpu_config_roundtrip() {
+        let tpl = template();
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+
+        let dev = crate::host::gpu::GpuPreference::Device {
+            id: "dxgi:10de:2786:0".to_string(),
+        };
+        put_gpu(&mut doc, &dev);
+        let parsed = parse(&doc.to_string()).unwrap();
+        assert_eq!(parsed.gpu, dev);
+
+        let regen = regenerate(Some(&doc.to_string())).unwrap();
+        assert_eq!(parse(&regen.to_string()).unwrap().gpu, dev);
+
+        let sw = crate::host::gpu::GpuPreference::Software;
+        put_gpu(&mut doc, &sw);
+        assert_eq!(parse(&doc.to_string()).unwrap().gpu, sw);
+        let regen_sw = regenerate(Some(&doc.to_string())).unwrap();
+        assert_eq!(parse(&regen_sw.to_string()).unwrap().gpu, sw);
+
+        put_setting(
+            &mut doc,
+            "hw_encoder",
+            toml_edit::value("nvenc"),
+            || "# legacy\n".to_string(),
+        );
+        put_setting(
+            &mut doc,
+            "vaapi_device",
+            toml_edit::value("/dev/dri/renderD128"),
+            || "# legacy\n".to_string(),
+        );
+        remove_setting(&mut doc, "gpu");
+        clear_legacy_linux_gpu(&mut doc);
+        let cleared = parse(&doc.to_string()).unwrap();
+        assert_eq!(cleared.gpu, crate::host::gpu::GpuPreference::Auto);
+        let regen_auto = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(regen_auto.get("gpu").is_none());
     }
 }
