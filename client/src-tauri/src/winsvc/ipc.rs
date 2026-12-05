@@ -55,7 +55,7 @@ pub(super) fn my_session() -> u32 {
 }
 
 fn pipe_name(session: u32) -> String {
-    format!(r"\\.\pipe\airhand-host-{session}")
+    format!(r"\\.\pipe\airhand-plus-host-{session}")
 }
 
 /// 被控端 → 托盘
@@ -597,7 +597,7 @@ async fn run(
         .await
         .unwrap_or((super::State::Running, my_session()));
         if seen_running && matches!(state, super::State::Missing | super::State::Stopped) {
-            info!(?state, "the Airhand service stopped");
+            info!(?state, "the Airhand Plus service stopped");
             on_stopped();
             return;
         }
@@ -664,7 +664,7 @@ pub(super) fn open_pipe(name: &str, check_owner: bool) -> std::io::Result<NamedP
         unsafe {
             let _ = CloseHandle(handle);
         }
-        warn!("{name} isn't served by Airhand, ignoring it");
+        warn!("{name} isn't served by Airhand Plus, ignoring it");
         return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
     }
     unsafe { NamedPipeClient::from_raw_handle(handle.0) }

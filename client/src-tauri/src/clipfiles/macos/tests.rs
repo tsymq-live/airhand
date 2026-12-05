@@ -130,7 +130,7 @@ fn crash_recovery_uses_only_the_recorded_stage() {
     fs::write(config.path().join("config.toml"), b"settings").unwrap();
     let other = dest
         .path()
-        .join(".airhand-receive-00000000000000000000000000000000");
+        .join(".airhand-plus-receive-00000000000000000000000000000000");
     fs::create_dir(&other).unwrap();
     fs::write(other.join("keep"), b"keep").unwrap();
     {

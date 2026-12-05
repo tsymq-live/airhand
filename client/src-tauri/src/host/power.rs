@@ -95,7 +95,7 @@ mod imp {
             Reason: REASON_CONTEXT_0 {
                 // `powercfg /requests` 里显示的原因。系统会复制一份
                 SimpleReasonString: PWSTR(
-                    w!("Airhand: a remote session is active").as_ptr() as *mut u16
+                    w!("Airhand Plus: a remote session is active").as_ptr() as *mut u16
                 ),
             },
         };
@@ -143,7 +143,7 @@ mod imp {
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
             Reason: REASON_CONTEXT_0 {
                 SimpleReasonString: PWSTR(
-                    w!("Airhand: a remote terminal is open").as_ptr() as *mut u16
+                    w!("Airhand Plus: a remote terminal is open").as_ptr() as *mut u16
                 ),
             },
         };
@@ -253,7 +253,7 @@ mod imp {
         // 等虚拟显示器补上之后再要来不及
         st.1 = [NO_IDLE_DISPLAY_SLEEP, NO_IDLE_SLEEP, NO_SLEEP]
             .into_iter()
-            .filter_map(|k| create(k, "Airhand: a remote session is active"))
+            .filter_map(|k| create(k, "Airhand Plus: a remote session is active"))
             .collect();
         info!("keeping the display on while controllers are connected");
     }
@@ -283,7 +283,7 @@ mod imp {
             return;
         }
         st.0 = Some(Instant::now());
-        let name = CFString::from_static_str("Airhand: a controller is connected");
+        let name = CFString::from_static_str("Airhand Plus: a controller is connected");
         let r = unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut st.1) };
         if r == SUCCESS {
             debug!("declared user activity to wake the display");
@@ -305,7 +305,7 @@ mod imp {
     pub struct SystemRequest(Option<AssertionId>);
 
     pub fn system_request() -> SystemRequest {
-        SystemRequest(create(NO_IDLE_SLEEP, "Airhand: a remote terminal is open"))
+        SystemRequest(create(NO_IDLE_SLEEP, "Airhand Plus: a remote terminal is open"))
     }
 
     impl Drop for SystemRequest {
@@ -320,7 +320,7 @@ mod imp {
     pub struct Running(Option<AssertionId>);
 
     pub fn keep_running() -> Running {
-        let id = create(NO_SLEEP, "Airhand: a virtual display is in use");
+        let id = create(NO_SLEEP, "Airhand Plus: a virtual display is in use");
         if id.is_some() {
             info!("preventing sleep while the virtual display is in use");
         }
@@ -390,7 +390,7 @@ mod imp {
         if wanted(&st) && !st.watching {
             st.watching = true;
             let spawned = std::thread::Builder::new()
-                .name("airhand-power".into())
+                .name("airhand-plus-power".into())
                 .spawn(watch);
             if let Err(e) = spawned {
                 warn!("can't watch the power source: {e}");
@@ -419,7 +419,7 @@ mod imp {
             // PreventSystemSleep：合上盖子也不睡（见模块说明）
             st.assertions = [NO_IDLE_SLEEP, NO_SLEEP]
                 .into_iter()
-                .filter_map(|k| create(k, "Airhand: Prevent automatic sleeping"))
+                .filter_map(|k| create(k, "Airhand Plus: Prevent automatic sleeping"))
                 .collect();
             if !st.assertions.is_empty() {
                 info!(
@@ -580,7 +580,7 @@ mod tests {
                 .expect("pmset");
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.lines()
-                .filter(|l| l.contains("Airhand"))
+                .filter(|l| l.contains("Airhand Plus"))
                 .map(str::trim)
                 .map(String::from)
                 .collect::<Vec<_>>()

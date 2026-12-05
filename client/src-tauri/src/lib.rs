@@ -311,7 +311,7 @@ fn show_console_window(app: &AppHandle) {
 }
 
 fn console_title() -> String {
-    tr!("Airhand 控制台", "Airhand Console")
+    tr!("Airhand Plus 控制台", "Airhand Plus Console")
 }
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
@@ -537,7 +537,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "start_service" => {
             std::thread::spawn(|| {
                 if let Err(e) = winsvc::start() {
-                    warn!("can't start the Airhand service: {e:#}");
+                    warn!("can't start the Airhand Plus service: {e:#}");
                 }
             });
         }
@@ -612,7 +612,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             if state.service_mode
                 && let Err(e) = winsvc::stop()
             {
-                warn!("can't stop the Airhand service: {e:#}");
+                warn!("can't stop the Airhand Plus service: {e:#}");
             }
             let mut sv = state.services.lock().unwrap();
             sv.host = None;
@@ -698,7 +698,7 @@ async fn devices_save(
                 Ok(())
             }
             _ => Err(Problem::failed(
-                "the Airhand service isn't reachable from this session",
+                "the Airhand Plus service isn't reachable from this session",
             )),
         };
     }
@@ -745,7 +745,7 @@ async fn set_server_config(
                 }
                 _ => {
                     return Err(Problem::failed(
-                        "the Airhand service isn't reachable from this session",
+                        "the Airhand Plus service isn't reachable from this session",
                     ));
                 }
             }
@@ -756,7 +756,7 @@ async fn set_server_config(
             Ok(Ok(_))
         ) {
             return Err(Problem::failed(
-                "the Airhand service didn't apply the new server settings (see its log)",
+                "the Airhand Plus service didn't apply the new server settings (see its log)",
             ));
         }
         return server_config().await;
@@ -936,7 +936,7 @@ async fn set_gpu_preference(
                 }
                 _ => {
                     return Err(Problem::failed(
-                        "the Airhand service isn't reachable from this session",
+                        "the Airhand Plus service isn't reachable from this session",
                     ));
                 }
             }
@@ -946,7 +946,7 @@ async fn set_gpu_preference(
         return match tokio::time::timeout(Duration::from_secs(5), applied).await {
             Ok(Ok(s)) => Ok(s.host.gpu.clone().unwrap_or_default()),
             _ => Err(Problem::failed(
-                "the Airhand service didn't apply the new GPU preference (see its log)",
+                "the Airhand Plus service didn't apply the new GPU preference (see its log)",
             )),
         };
     }
@@ -971,7 +971,7 @@ async fn refresh_gpus(state: tauri::State<'_, AppState>) -> Result<host::gpu::Gp
                 }
                 _ => {
                     return Err(Problem::failed(
-                        "the Airhand service isn't reachable from this session",
+                        "the Airhand Plus service isn't reachable from this session",
                     ));
                 }
             }
@@ -1004,7 +1004,7 @@ async fn persist_account_sessions(
             }
             _ => Err(account::AccountError::new(
                 "service_unreachable",
-                "the Airhand service isn't reachable from this session",
+                "the Airhand Plus service isn't reachable from this session",
             )),
         };
     }
@@ -1035,7 +1035,7 @@ async fn persist_host_binding(
             _ => {
                 return Err(account::AccountError::new(
                     "service_unreachable",
-                    "the Airhand service isn't reachable from this session",
+                    "the Airhand Plus service isn't reachable from this session",
                 ));
             }
         }
@@ -1069,7 +1069,7 @@ async fn clear_persisted_host_binding(
             _ => {
                 return Err(account::AccountError::new(
                     "service_unreachable",
-                    "the Airhand service isn't reachable from this session",
+                    "the Airhand Plus service isn't reachable from this session",
                 ));
             }
         }
@@ -1556,7 +1556,7 @@ fn send_to_service(state: &AppState, msg: winsvc::ipc::ToAgent) -> Result<(), Pr
             Ok(())
         }
         _ => Err(Problem::failed(
-            "the Airhand service isn't reachable from this session",
+            "the Airhand Plus service isn't reachable from this session",
         )),
     }
 }
@@ -2322,7 +2322,7 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
     });
     std::thread::spawn(|| {
         if let Err(e) = winsvc::start() {
-            warn!("can't start the Airhand service: {e:#}");
+            warn!("can't start the Airhand Plus service: {e:#}");
         }
     });
     // 剪贴板里的文件：替服务里的被控端（SYSTEM）放进剪贴板、以登录的用户的身份读文件（见 winsvc::clip）
@@ -2348,7 +2348,7 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
                 break;
             }
         }
-        info!("Airhand got installed for all users, this copy steps aside");
+        info!("Airhand Plus got installed for all users, this copy steps aside");
         EXITING.store(true, Ordering::Release);
         {
             let state = app.state::<AppState>();
@@ -2476,7 +2476,7 @@ fn uninstall_app(app: &AppHandle) {
         exe_name: std::env::current_exe()
             .ok()
             .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "airhand".into()),
+            .unwrap_or_else(|| "airhand-plus".into()),
         config_dir: config::path().and_then(|p| Some(p.parent()?.to_path_buf())),
     };
     let problems = uninstall::run(&plan);

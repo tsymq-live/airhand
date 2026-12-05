@@ -25,8 +25,8 @@ class UpdateCheckTest {
         if (withApk) {
             assets.put(
                 JSONObject()
-                    .put("name", "Airhand_${ver}_android.apk")
-                    .put("browser_download_url", "https://github.com/$repo/releases/download/$tag/Airhand_${ver}_android.apk")
+                    .put("name", "AirhandPlus_${ver}_android.apk")
+                    .put("browser_download_url", "https://github.com/$repo/releases/download/$tag/AirhandPlus_${ver}_android.apk")
                     .put("size", 17_000_000)
                     .put("digest", "sha256:" + "AB".repeat(32)),
             )
@@ -95,7 +95,7 @@ class UpdateCheckTest {
     @Test
     fun apkMustComeFromTheRepo() {
         val r = release("v0.4.1", false)
-        r.getJSONArray("assets").getJSONObject(1).put("browser_download_url", "https://example.com/Airhand.apk")
+        r.getJSONArray("assets").getJSONObject(1).put("browser_download_url", "https://example.com/AirhandPlus.apk")
         assertNull(picked(JSONArray().put(r), UpdateChannel.STABLE, "0.4.0"))
     }
 
@@ -104,7 +104,7 @@ class UpdateCheckTest {
         val r = UpdateCheck.pick(JSONArray().put(release("v0.4.1", false)), UpdateChannel.STABLE, v("0.4.0"), repo)!!
         assertFalse(r.prerelease)
         assertEquals("https://github.com/$repo/releases/tag/v0.4.1", r.page)
-        assertEquals("Airhand_0.4.1_android.apk", r.assetName)
+        assertEquals("AirhandPlus_0.4.1_android.apk", r.assetName)
         assertEquals(17_000_000L, r.size)
         assertEquals("ab".repeat(32), r.sha256)
         assertTrue(r.sums!!.endsWith("/v0.4.1/SHA256SUMS.txt"))
@@ -115,9 +115,9 @@ class UpdateCheckTest {
         assertEquals("ab".repeat(32), UpdateCheck.digest("sha256:" + "AB".repeat(32)))
         assertNull(UpdateCheck.digest("md5:abc"))
         assertNull(UpdateCheck.digest(null))
-        val sums = "${"11".repeat(32)}  Airhand_0.4.1_windows-x64-setup.exe\n${"CD".repeat(32)}  Airhand_0.4.1_android.apk\n"
-        assertEquals("cd".repeat(32), UpdateCheck.sumOf(sums, "Airhand_0.4.1_android.apk"))
-        assertNull(UpdateCheck.sumOf(sums, "Airhand_0.4.1_ios-unsigned.ipa"))
+        val sums = "${"11".repeat(32)}  AirhandPlus_0.4.1_windows-x64-setup.exe\n${"CD".repeat(32)}  AirhandPlus_0.4.1_android.apk\n"
+        assertEquals("cd".repeat(32), UpdateCheck.sumOf(sums, "AirhandPlus_0.4.1_android.apk"))
+        assertNull(UpdateCheck.sumOf(sums, "AirhandPlus_0.4.1_ios-unsigned.ipa"))
     }
 
     @Test

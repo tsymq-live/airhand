@@ -1,8 +1,8 @@
 //! Windows 安装版：被控端作为系统服务运行。
 //!
 //! 安装包（NSIS，钩子见 `windows/hooks.nsh`）可以为所有用户安装，或者仅为当前用户安装（见 [`user`]：没有系统服务，
-//! 被控端在托盘进程里运行）。为所有用户安装时把 airhand.exe 装进 Program Files，然后运行 `airhand.exe --install`
-//! 注册系统服务 `Airhand`。同一个 airhand.exe 按命令行参数扮演不同的角色：
+//! 被控端在托盘进程里运行）。为所有用户安装时把 airhand-plus.exe 装进 Program Files，然后运行 `airhand-plus.exe --install`
+//! 注册系统服务 `AirhandPlus`。同一个 airhand-plus.exe 按命令行参数扮演不同的角色：
 //!
 //! | 参数 | 角色 | 身份 / 会话 |
 //! |---|---|---|
@@ -11,24 +11,24 @@
 //! | `--agent` | 被控端：连接服务器、采集画面和声音、注入键鼠、同步剪贴板（[`agent`]） | SYSTEM，控制台会话 |
 //! | `--install` | 为所有用户安装：复制完文件后注册并启动服务 | 管理员 |
 //! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
-//! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand（服务、托盘），运行的是旧版本 | 安装时的身份 |
+//! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand Plus（服务、托盘），运行的是旧版本 | 安装时的身份 |
 //! | `--uninstall` | 卸载：删除这一份注册的东西，停下它；文件由卸载程序删除 | 安装时的身份 |
 //! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了，2 用户在 Windows 的提示里选了不装，3 已经有别人装的 | 管理员 |
-//! | `--uninstall-vdd` | 删除 Airhand 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
+//! | `--uninstall-vdd` | 删除 Airhand Plus 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
 //! | `--install-usbip` | 安装（升级）内置的最小 usbip-win2 内核驱动（见 `host::usbip`）。退出码：0 装好了，2 用户取消，3 已经有别人装的 | 管理员 |
-//! | `--uninstall-usbip` | 删除 Airhand 装的最小 usbip-win2 内核驱动（不影响用户自行安装的官方版本） | 管理员 |
+//! | `--uninstall-usbip` | 删除 Airhand Plus 装的最小 usbip-win2 内核驱动（不影响用户自行安装的官方版本） | 管理员 |
 //! | `--terminal` | 远程终端的助手：开伪终端、跑用户的 shell，经标准输入输出和被控端说话（见 `host::terminal::helper`） | 控制台会话里登录的用户 |
 //!
-//! `--stop` 和 `--uninstall` 两种安装方式通用，只动属于这个 airhand.exe 的东西（服务运行的是它、记下的安装位置是它）：
+//! `--stop` 和 `--uninstall` 两种安装方式通用，只动属于这个 airhand-plus.exe 的东西（服务运行的是它、记下的安装位置是它）：
 //! 另一份安装的服务和托盘不受影响。托盘在一个命名事件上等着被叫退出（[`watch_quit`]），安装包也靠它判断
 //! 升级前托盘开着没有、装好后要不要重新打开。
 //!
 //! * 被控端以 SYSTEM 身份运行在用户的会话里，才能采集和操作 UAC 确认框、锁屏和登录界面（它们在安全桌面上，
 //!   见 `host::desktop`）。服务跟着"控制台会话"走：切换用户、注销时把被控端挪到新的控制台会话里；
 //! * 托盘经命名管道（[`ipc`]）显示被控端的状态、发送命令（断开控制端、更换控制码、开机自动启动）；
-//! * 托盘和服务同进同退：打开 Airhand 时启动服务，托盘"退出"时停止服务；服务停止（或者被卸载）时托盘也退出；
+//! * 托盘和服务同进同退：打开 Airhand Plus 时启动服务，托盘"退出"时停止服务；服务停止（或者被卸载）时托盘也退出；
 //! * 开机自动启动（`config.toml` 的 `autostart`，托盘里可以切换）= 服务的启动类型为"自动" + 登录时启动托盘
-//!   （`HKLM\...\Run` 里的 `Airhand`）。在任务管理器的"启动应用"里禁用过它的话，托盘里打开时一并恢复
+//!   （`HKLM\...\Run` 里的 `AirhandPlus`）。在任务管理器的"启动应用"里禁用过它的话，托盘里打开时一并恢复
 //!   （见 [`STARTUP_APPROVED_KEY`]）；
 //! * 卸载（`--uninstall`）删除服务和这个启动项，安装目录里的文件（包括 config.toml）由卸载程序删除；
 //! * 服务以 SYSTEM 身份运行安装目录里的程序，所以为所有用户安装时安装包只允许装在 Program Files 里（普通用户改不了）。
@@ -91,11 +91,11 @@ use windows::Win32::System::Threading::{
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// 系统服务的名称
-pub const SERVICE_NAME: &str = "Airhand";
+pub const SERVICE_NAME: &str = "AirhandPlus";
 /// 开机启动托盘的注册表位置（为所有用户安装时在 HKLM 下，仅为当前用户安装时在 HKCU 下）
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 /// 任务管理器的"启动应用"（还有"设置 → 应用 → 启动"）里启用 / 禁用过的启动项记在这里：一项一个值，值名和 [`RUN_KEY`]
-/// 里的一样（`Airhand`），没有这个值就是启用。HKLM 的 Run 项记在 HKLM 下，HKCU 的记在 HKCU 下。
+/// 里的一样（`AirhandPlus`），没有这个值就是启用。HKLM 的 Run 项记在 HKLM 下，HKCU 的记在 HKCU 下。
 /// 删掉 Run 项时系统不会删它：卸载后重新安装，Run 项还被"已禁用"挡着，托盘里勾着自动启动，其实不启动。
 /// 所以用户在托盘里打开自动启动时删掉它（[`choose_autostart`]、[`user::choose_autostart`]），安装包在卸载、
 /// 第一次安装时也删掉它（`windows/hooks.nsh`）；按 config.toml 同步时、升级时不动：那是用户在任务管理器里的选择
@@ -103,15 +103,15 @@ const STARTUP_APPROVED_KEY: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// 让托盘退出的命名事件（见 [`watch_quit`]）。每个会话一个，和单实例的互斥体一样（见 `crate::single_instance`）。
 /// 安装包（`windows/hooks.nsh`）看它在不在，判断升级前托盘开着没有
-const QUIT_EVENT: &str = r"Local\Airhand.Quit";
+const QUIT_EVENT: &str = r"Local\AirhandPlus.Quit";
 /// 服务的访问权限：在系统默认的基础上，允许交互登录的用户（IU）启动（RP）和停止（WP）服务——
-/// 打开 Airhand 时启动被控端、在托盘里"退出"时停止它，都不需要管理员权限
+/// 打开 Airhand Plus 时启动被控端、在托盘里"退出"时停止它，都不需要管理员权限
 const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
 /// `DELETE` 访问权限（删除服务）
 const DELETE: u32 = 0x0001_0000;
 
 /// 安装程序传给旧版本卸载程序的环境变量（见 `windows/hooks.nsh` 开头的说明）
-const INSTALLER_ENV: [&str; 2] = ["AIRHAND_UPGRADE", "AIRHAND_INSTALLER_VERSION"];
+const INSTALLER_ENV: [&str; 2] = ["AIRHAND_PLUS_UPGRADE", "AIRHAND_PLUS_INSTALLER_VERSION"];
 
 /// 去掉从安装程序继承来的 [`INSTALLER_ENV`]，不再传给本进程启动的程序。没有提升权限的安装程序（仅为当前用户安装）
 /// 直接 ShellExecute 打开托盘，托盘继承了它的环境变量；托盘再启动卸载程序的话（[`user::step_aside`]），
@@ -210,7 +210,7 @@ fn init_debug_logging() {
             if self.0.is_empty() {
                 return;
             }
-            let text = format!("Airhand: {}", String::from_utf8_lossy(&self.0));
+            let text = format!("Airhand Plus: {}", String::from_utf8_lossy(&self.0));
             unsafe {
                 windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(&HSTRING::from(text))
             };
@@ -325,7 +325,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// 这个 airhand.exe 是不是为所有用户安装好了（Airhand 服务运行的就是它）。
+/// 这个 airhand-plus.exe 是不是为所有用户安装好了（Airhand Plus 服务运行的就是它）。
 /// 是的话被控端在服务里运行；不是的话（仅为当前用户安装、开发时直接运行的调试构建）被控端在本进程里运行。
 pub fn installed_here() -> bool {
     let check = || -> Result<bool> {
@@ -335,12 +335,12 @@ pub fn installed_here() -> bool {
         Ok(same_file(&service_exe(&svc)?, &std::env::current_exe()?))
     };
     check().unwrap_or_else(|e| {
-        warn!("can't check the Airhand service: {e:#}");
+        warn!("can't check the Airhand Plus service: {e:#}");
         false
     })
 }
 
-/// 这台电脑为所有用户安装了 Airhand：服务在，而且它登记的程序还在（不是卸载失败留下的服务）。
+/// 这台电脑为所有用户安装了 Airhand Plus：服务在，而且它登记的程序还在（不是卸载失败留下的服务）。
 /// 仅为当前用户安装的那一份看到它就不再运行（见 [`user::step_aside`]）
 pub fn service_present() -> bool {
     let check = || -> Result<bool> {
@@ -350,12 +350,12 @@ pub fn service_present() -> bool {
         Ok(service_exe(&svc)?.exists())
     };
     check().unwrap_or_else(|e| {
-        warn!("can't check the Airhand service: {e:#}");
+        warn!("can't check the Airhand Plus service: {e:#}");
         false
     })
 }
 
-/// Airhand 服务属于这个 airhand.exe：服务运行的就是它，或者服务登记的程序已经不在了（残留的服务，顺手清掉）。
+/// Airhand Plus 服务属于这个 airhand-plus.exe：服务运行的就是它，或者服务登记的程序已经不在了（残留的服务，顺手清掉）。
 /// `--stop`、`--uninstall` 只动这样的服务：仅为当前用户安装的那一份不会停掉、删掉为所有用户安装的服务
 fn service_is_mine() -> Result<bool> {
     let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
@@ -367,7 +367,7 @@ fn service_is_mine() -> Result<bool> {
 
 /// 启动服务（已经在运行时什么也不做）
 pub fn start() -> Result<()> {
-    let svc = open_service(SERVICE_START)?.context("the Airhand service isn't installed")?;
+    let svc = open_service(SERVICE_START)?.context("the Airhand Plus service isn't installed")?;
     match unsafe { StartServiceW(svc.0, None) } {
         Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Ok(()),
         r => r.context("StartService"),
@@ -406,8 +406,8 @@ fn stop_and_wait(svc: &Sc, timeout: Duration) -> Result<()> {
 
 /// 开机自动启动：服务的启动类型（自动 / 手动）+ 登录时启动托盘。需要管理员或 SYSTEM 权限
 pub fn apply_autostart(on: bool) -> Result<()> {
-    let svc =
-        open_service(SERVICE_CHANGE_CONFIG)?.context("the Airhand service isn't installed")?;
+    let svc = open_service(SERVICE_CHANGE_CONFIG)?
+        .context("the Airhand Plus service isn't installed")?;
     let start_type = if on {
         SERVICE_AUTO_START
     } else {
@@ -443,7 +443,7 @@ pub fn choose_autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
-/// 删掉 `root`（HKLM / HKCU）下任务管理器对 Airhand 启动项的记录（见 [`STARTUP_APPROVED_KEY`]），启动项又算启用了。
+/// 删掉 `root`（HKLM / HKCU）下任务管理器对 Airhand Plus 启动项的记录（见 [`STARTUP_APPROVED_KEY`]），启动项又算启用了。
 /// 没有这条记录时什么也不做
 fn forget_startup_disabled(root: HKEY) -> Result<()> {
     let r = unsafe {
@@ -497,7 +497,7 @@ fn set_run_key(on: bool) -> Result<()> {
 fn install() -> Result<()> {
     let exe = std::env::current_exe()?;
     let bin = HSTRING::from(format!("\"{}\" --service", exe.display()));
-    let display = HSTRING::from("Airhand");
+    let display = HSTRING::from("Airhand Plus");
     crate::config::ensure_file().context("can't create config.toml")?;
     let autostart = crate::config::settings().autostart;
     let start_type: SERVICE_START_TYPE = if autostart {
@@ -550,7 +550,7 @@ fn install() -> Result<()> {
     };
 
     unsafe {
-        let mut desc: Vec<u16> = "Airhand remote desktop host: lets this computer be controlled remotely, including the sign-in screen and UAC prompts."
+        let mut desc: Vec<u16> = "Airhand Plus remote desktop host: lets this computer be controlled remotely, including the sign-in screen and UAC prompts."
             .encode_utf16()
             .chain([0])
             .collect();
@@ -598,7 +598,7 @@ fn install() -> Result<()> {
         r => r.context("StartService")?,
     }
     info!(
-        "the Airhand service is installed and running ({}, autostart {})",
+        "the Airhand Plus service is installed and running ({}, autostart {})",
         exe.display(),
         if autostart { "on" } else { "off" }
     );
@@ -647,7 +647,7 @@ fn install_usbip() -> i32 {
     }
 }
 
-/// `--uninstall`：删除这一份 Airhand 注册的东西——服务运行的是它的话删除服务和开机启动项（需要管理员权限），
+/// `--uninstall`：删除这一份 Airhand Plus 注册的东西——服务运行的是它的话删除服务和开机启动项（需要管理员权限），
 /// 记下的仅为当前用户安装的位置是它的话删除记录和登录时启动项——然后让它的托盘退出、等它的进程都退出。
 /// 别的安装的东西不动。安装目录里的文件由卸载程序删除
 fn uninstall() -> Result<()> {
@@ -661,7 +661,7 @@ fn uninstall() -> Result<()> {
                 Err(e) if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() => {}
                 r => r.context("DeleteService")?,
             }
-            info!("the Airhand service is removed");
+            info!("the Airhand Plus service is removed");
         }
         set_run_key(false)?;
         // 被控端停下来了：它没来得及恢复的（虚拟显示器启用着、防窥撤下了本机的显示器）这里恢复，之后没人再管了
@@ -673,9 +673,9 @@ fn uninstall() -> Result<()> {
     Ok(())
 }
 
-/// `--stop`：升级时覆盖文件之前停下这一份 Airhand——服务运行的是它的话停止服务（各个会话里的托盘随之退出），
-/// 本会话里它的托盘退出——等它的进程都退出，否则 airhand.exe 正在使用，无法覆盖。别的安装不受影响。
-/// 安装包运行的是旧版本的 airhand.exe；升级完了再由安装包重新打开托盘（见 `windows/hooks.nsh`）
+/// `--stop`：升级时覆盖文件之前停下这一份 Airhand Plus——服务运行的是它的话停止服务（各个会话里的托盘随之退出），
+/// 本会话里它的托盘退出——等它的进程都退出，否则 airhand-plus.exe 正在使用，无法覆盖。别的安装不受影响。
+/// 安装包运行的是旧版本的 airhand-plus.exe；升级完了再由安装包重新打开托盘（见 `windows/hooks.nsh`）
 fn stop_for_upgrade() -> Result<()> {
     let service = service_is_mine()?;
     if service && let Some(svc) = open_service(SERVICE_STOP | SERVICE_QUERY_STATUS)? {
@@ -688,7 +688,7 @@ fn stop_for_upgrade() -> Result<()> {
     Ok(())
 }
 
-/// 托盘：安装包升级、卸载这一份 Airhand 时（`--stop`、`--uninstall`）退出，否则 airhand.exe 正在使用。
+/// 托盘：安装包升级、卸载这一份 Airhand Plus 时（`--stop`、`--uninstall`）退出，否则 airhand-plus.exe 正在使用。
 /// 两种安装方式都等着：仅为当前用户安装时没有服务，托盘不会跟着服务一起退出。
 /// 安装包看这个事件在不在，判断升级前托盘开着没有（开着的话装好后重新打开）
 pub fn watch_quit(on_quit: impl FnOnce() + Send + 'static) {
@@ -705,13 +705,13 @@ pub fn watch_quit(on_quit: impl FnOnce() + Send + 'static) {
     let raw = event.0 as usize;
     std::thread::spawn(move || {
         if unsafe { WaitForSingleObject(HANDLE(raw as _), INFINITE) } == WAIT_OBJECT_0 {
-            info!("the installer asked Airhand to quit");
+            info!("the installer asked Airhand Plus to quit");
             on_quit();
         }
     });
 }
 
-/// 让本会话里这个 airhand.exe 的托盘退出（见 [`watch_quit`]）。事件是整个会话共用的：
+/// 让本会话里这个 airhand-plus.exe 的托盘退出（见 [`watch_quit`]）。事件是整个会话共用的：
 /// 本会话里开着的是另一份安装的托盘时不通知它
 fn ask_tray_to_quit() {
     let Some(session) = session_of(unsafe { GetCurrentProcessId() }) else {
@@ -734,8 +734,8 @@ fn session_of(pid: u32) -> Option<u32> {
     Some(session)
 }
 
-/// 等这个 airhand.exe 的其它进程（各个会话里的托盘、服务里的被控端）退出。
-/// `unknown_too`：看不到路径的 airhand.exe（别的用户、SYSTEM 的进程）也算上，宁可多等一会儿——服务是这一份的时候。
+/// 等这个 airhand-plus.exe 的其它进程（各个会话里的托盘、服务里的被控端）退出。
+/// `unknown_too`：看不到路径的 airhand-plus.exe（别的用户、SYSTEM 的进程）也算上，宁可多等一会儿——服务是这一份的时候。
 /// 不是的话（仅为当前用户安装）不算：要等的只是用户自己的托盘，看不到的是另一份安装的服务
 fn wait_for_other_instances(timeout: Duration, unknown_too: bool) {
     let deadline = Instant::now() + timeout;
@@ -745,14 +745,14 @@ fn wait_for_other_instances(timeout: Duration, unknown_too: bool) {
             return;
         }
         if Instant::now() >= deadline {
-            warn!("{n} other Airhand process(es) are still running");
+            warn!("{n} other Airhand Plus process(es) are still running");
             return;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
 }
 
-/// 同名（airhand.exe）的其它进程里，`count(进程号, 是不是这个 airhand.exe)` 为真的有几个。
+/// 同名（airhand-plus.exe）的其它进程里，`count(进程号, 是不是这个 airhand-plus.exe)` 为真的有几个。
 /// 第二个参数为 `None`：看不到它的路径（别的用户、SYSTEM 的进程）
 fn other_instances(count: impl Fn(u32, Option<bool>) -> bool) -> usize {
     let Ok(me) = std::env::current_exe() else {
@@ -809,11 +809,16 @@ fn process_path(pid: u32) -> Option<PathBuf> {
 pub fn show_not_installed() {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
     let text = HSTRING::from(tr!(
-        "Airhand 需要安装后才能使用：请运行 Airhand 安装程序。\n\n为所有用户安装时，Airhand 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制（需要管理员权限）。没有管理员权限也可以仅为自己安装，只是这些不能控制。",
-        "Airhand needs to be installed: please run the Airhand installer.\n\nInstalled for all users, Airhand runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled remotely too (needs administrator rights). Without administrator rights you can install it just for yourself, only those can't be controlled."
+        "Airhand Plus 需要安装后才能使用：请运行 Airhand Plus 安装程序。\n\n为所有用户安装时，Airhand Plus 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制（需要管理员权限）。没有管理员权限也可以仅为自己安装，只是这些不能控制。",
+        "Airhand Plus needs to be installed: please run the Airhand Plus installer.\n\nInstalled for all users, Airhand Plus runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled remotely too (needs administrator rights). Without administrator rights you can install it just for yourself, only those can't be controlled."
     ));
     unsafe {
-        MessageBoxW(None, &text, w!("Airhand"), MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(
+            None,
+            &text,
+            w!("Airhand Plus"),
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 }
 
@@ -822,16 +827,16 @@ mod tests {
     #[test]
     fn command_exe() {
         assert_eq!(
-            super::command_exe(r#""C:\Program Files\Airhand\airhand.exe" --service"#),
-            r"C:\Program Files\Airhand\airhand.exe"
+            super::command_exe(r#""C:\Program Files\Airhand Plus\airhand-plus.exe" --service"#),
+            r"C:\Program Files\Airhand Plus\airhand-plus.exe"
         );
         assert_eq!(
-            super::command_exe(r"C:\Airhand\airhand.exe --service"),
-            r"C:\Airhand\airhand.exe"
+            super::command_exe(r"C:\AirhandPlus\airhand-plus.exe --service"),
+            r"C:\AirhandPlus\airhand-plus.exe"
         );
         assert_eq!(
-            super::command_exe(r"C:\Airhand\airhand.exe"),
-            r"C:\Airhand\airhand.exe"
+            super::command_exe(r"C:\AirhandPlus\airhand-plus.exe"),
+            r"C:\AirhandPlus\airhand-plus.exe"
         );
     }
 }

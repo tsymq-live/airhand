@@ -120,8 +120,8 @@ async fn setup_wizard_health_and_placeholder() {
     assert_eq!(hdrs.get("x-frame-options").unwrap(), "DENY");
     let html = String::from_utf8(raw).unwrap();
     assert!(
-        html.contains("Airhand Account &amp; Admin")
-            || html.contains("Airhand Account &amp; Relay")
+        html.contains("Airhand Plus Account &amp; Admin")
+            || html.contains("Airhand Plus Account &amp; Relay")
     );
 
     let (st, hdrs, health) = call_json(&app, Method::GET, "/api/health", None, &[]).await;

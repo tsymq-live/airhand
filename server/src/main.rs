@@ -359,7 +359,7 @@ async fn main() -> Result<()> {
             .collect();
         let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
         info!(
-            "Airhand relay node certificate SHA-256 fingerprint: {}",
+            "Airhand Plus relay node certificate SHA-256 fingerprint: {}",
             cert.fingerprint
         );
         return relay_node::run_relay_node(relay_node::RelayNodeConfig {
@@ -507,7 +507,7 @@ async fn main() -> Result<()> {
     .with_context(|| format!("can't listen on {listen}"))?;
     info!(
         mode = %mode.as_str(),
-        "Airhand server started on udp://{listen}, up to {max_sessions} sessions per host"
+        "Airhand Plus server started on udp://{listen}, up to {max_sessions} sessions per host"
     );
 
     let live_settings = broker.settings().snapshot();

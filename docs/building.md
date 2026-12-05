@@ -39,7 +39,7 @@ Set them at build time with the `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` environ
 
 Which GitHub repository's Releases a client checks for [updates](usage.md#updates) is set at build time with the `AIRHAND_UPDATE_REPO` environment variable (`owner/repo`), the same for desktop, Android and iOS. The release workflow (`.github/workflows/release.yml`) sets it to the repository itself, so released clients update from [sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases) (a fork's own releases when run in a fork).
 
-Without it the client doesn't check for updates and has no update options: released packages have the publisher's relay server compiled in, so a client you built for your own server would end up connected to someone else's server after updating from the official releases. To publish updates for your own builds, run the release workflow in your fork (push a tag); clients look for `Airhand_<version>_<platform>` files (see the top of release.yml). A malformed value fails desktop and Android builds (iOS treats it as unset). Android updates must always be signed with the same key, or the system refuses to install them.
+Without it the client doesn't check for updates and has no update options: released packages have the publisher's relay server compiled in, so a client you built for your own server would end up connected to someone else's server after updating from the official releases. To publish updates for your own builds, run the release workflow in your fork (push a tag); clients look for `AirhandPlus_<version>_<platform>` files (see the top of release.yml). A malformed value fails desktop and Android builds (iOS treats it as unset). Android updates must always be signed with the same key, or the system refuses to install them.
 
 ### Build
 
@@ -67,24 +67,24 @@ The output is under `client/src-tauri/target/release/`:
 
 | System | Files |
 |---|---|
-| Windows | `bundle/nsis/Airhand_<version>_x64-setup.exe`: the installer |
-| macOS | `bundle/macos/Airhand.app` (~8 MB), `bundle/dmg/Airhand_<version>_<arch>.dmg` |
-| Linux | `airhand` (single file, ~10 MB), `bundle/deb/Airhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
+| Windows | `bundle/nsis/AirhandPlus_<version>_x64-setup.exe`: the installer |
+| macOS | `bundle/macos/Airhand Plus.app` (~8 MB), `bundle/dmg/AirhandPlus_<version>_<arch>.dmg` |
+| Linux | `airhand-plus` (single file, ~10 MB), `bundle/deb/AirhandPlus_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
 
 ### Windows notes
 
 - The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`
 - The virtual display driver (MttVDD, see [Virtual display](usage.md#virtual-display)) is in `client/src-tauri/windows/vdd/` and is packaged into `vdd\` in the install directory (`resources` in `tauri.windows.conf.json`). The files are taken unchanged from its release and carry its signature, so don't edit them; the `README.md` there explains how to update them
 - The gamepad driver usbip-win2 (see [Gamepads](usage.md#gamepads)) goes into the installer as its own installer (about 25 MB), which isn't in the repository: before bundling, `tauri build` runs `client/scripts/fetch-usbip-win2.mjs` (`beforeBundleCommand` in `tauri.windows.conf.json`), which downloads the pinned release into `client/src-tauri/windows/usbip/` and checks its SHA-256 (only once; later builds reuse it). If the download fails, CI fails, while a local build only warns and produces an installer without usbip-win2 (which then doesn't offer it). The `README.md` there explains how to update it
-- `npm run tauri build -- --no-bundle` only builds `airhand.exe`, but a release build refuses to run until installed
+- `npm run tauri build -- --no-bundle` only builds `airhand-plus.exe`, but a release build refuses to run until installed
 - The C runtime is statically linked, so the VC++ redistributable isn't needed
 - Media Foundation is delay-loaded, so Windows N editions (without the Media Feature Pack) still run and use software encoding
 
 ### macOS notes
 
 - For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
-- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
+- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once first
+- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand Plus in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
 - Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
 
 ## Android (APK)
@@ -127,11 +127,11 @@ export AIRHAND_SERVER_FP=<server certificate fingerprint>
 ./gradlew assembleRelease
 ```
 
-This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.apk` (~12 MB, arm64-v8a / armeabi-v7a / x86_64).
+This produces `android/app/build/outputs/apk/release/AirhandPlus-<version>-release.apk` (~12 MB, arm64-v8a / armeabi-v7a / x86_64).
 
 - One APK for phones and TVs (Android 7.0 or later); `-Pairhand.abis=arm64-v8a` builds just one CPU type, faster and smaller
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
-- `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
+- `./gradlew assembleDebug` builds a debug version (package `app.airhandplus.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)
 
 ## Relay server & admin dashboard (`server/` + `admin/`)

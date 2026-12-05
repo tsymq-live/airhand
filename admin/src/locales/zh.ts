@@ -1,6 +1,6 @@
 export const zh = {
   common: {
-    appName: "Airhand 控制中心",
+    appName: "Airhand Plus 控制中心",
     adminSubtitle: "账号与中转管理后台",
     portalSubtitle: "个人账号门户",
     loading: "正在加载...",
@@ -80,7 +80,7 @@ export const zh = {
     setupTitle: "初始化管理员账号",
     setupSubtitle: "首次部署请创建系统首位管理员（仅可创建一次）。",
     setupSubmit: "创建管理员并进入后台",
-    loginTitle: "登录 Airhand",
+    loginTitle: "登录 Airhand Plus",
     loginSubtitle: "登录管理后台、个人设备门户或授权客户端会话。",
     registerTitle: "注册新账号",
     registerSubtitle: "创建个人账号以同步设备、管理登录凭证与会话。",
@@ -129,12 +129,12 @@ export const zh = {
     registrationDisabled: "当前服务器已关闭公开注册，请联系管理员创建账号。",
     inviteRequiredNotice: "当前服务器需要邀请码才可注册。",
     desktopBannerTitle: "桌面客户端请求登录授权",
-    desktopBannerDesc: "完成登录或一键确认后，Airhand 桌面端将自动获得并保存登录状态。",
+    desktopBannerDesc: "完成登录或一键确认后，Airhand Plus 桌面端将自动获得并保存登录状态。",
     desktopSignedInAs: "当前已登录为：{user}",
     desktopApproveBtn: "确认授权给桌面客户端",
     desktopSwitchBtn: "切换其他账号",
     desktopApprovedTitle: "桌面客户端已授权",
-    desktopApprovedDesc: "授权已生效，您现在可以关闭此浏览器标签页并返回 Airhand 桌面应用。",
+    desktopApprovedDesc: "授权已生效，您现在可以关闭此浏览器标签页并返回 Airhand Plus 桌面应用。",
   },
   overview: {
     title: "运行概览",

@@ -4,7 +4,7 @@ import type { Msg, MsgKey, Params } from "../lib/i18n.ts";
 const plural = (n: Params[string], one: string, many: string) => (Number(n) === 1 ? one : many);
 
 const en: Record<MsgKey, Msg> = {
-  "app.title": "Airhand Console",
+  "app.title": "Airhand Plus Console",
 
   "common.connecting": "Connecting…",
   "common.disconnected": "Disconnected",
@@ -40,7 +40,7 @@ const en: Record<MsgKey, Msg> = {
   "server.short.connected": "Online",
   "server.short.connecting": "Connecting",
   "server.short.offline": "Offline",
-  "server.hint": "Airhand finds remote computers and sets up connections through this server. When the two computers can reach each other directly, the screen doesn't pass through it",
+  "server.hint": "Airhand Plus finds remote computers and sets up connections through this server. When the two computers can reach each other directly, the screen doesn't pass through it",
   "server.address": "Server address",
   "server.retrying": "Retrying automatically…",
   "server.retryLater": "Will retry automatically",
@@ -53,7 +53,7 @@ const en: Record<MsgKey, Msg> = {
   "server.fingerprintPlaceholder": "SHA-256 fingerprint printed in the server log",
   "server.invalidAddress": "Use host:port, e.g. relay.example.com:4433 (put IPv6 addresses in brackets)",
   "server.invalidFingerprint": "The fingerprint must be 64 hex digits (colons and spaces are allowed)",
-  "server.pinnedHint": "Only this certificate is accepted: if the server's certificate doesn't match, Airhand refuses to connect, so nobody can impersonate the server",
+  "server.pinnedHint": "Only this certificate is accepted: if the server's certificate doesn't match, Airhand Plus refuses to connect, so nobody can impersonate the server",
   "server.unpinnedEditHint": "Empty: the server's certificate is remembered on the first connection, and a different one is refused later",
   "server.remembered": "Certificate remembered on the first connection",
   "server.pinRemembered": "Pin it",
@@ -85,10 +85,10 @@ const en: Record<MsgKey, Msg> = {
   "update.badge": "Update available: v{version}",
   "update.idle": "Not checked yet",
   "update.checking": "Checking for updates…",
-  "update.upToDate": "Airhand is up to date",
+  "update.upToDate": "Airhand Plus is up to date",
   "update.available": "v{version} is available",
   "update.downloading": "Downloading v{version}… {pct}%",
-  "update.installing": "Installing v{version}, Airhand reopens when it's done…",
+  "update.installing": "Installing v{version}, Airhand Plus reopens when it's done…",
   "update.failedCheck": "Couldn't check for updates: {reason}",
   "update.failedInstall": "Couldn't update to v{version}: {reason}",
   "update.prereleaseBadge": "Pre-release",
@@ -97,8 +97,8 @@ const en: Record<MsgKey, Msg> = {
   "update.download": "Download",
   "update.retry": "Retry",
   "update.notes": "What's new",
-  "update.restartHint": "Airhand restarts to update, which ends the remote connections in progress",
-  "update.manualHint": "This copy of Airhand can't update itself (it wasn't installed with the installer); download the new version from the release page",
+  "update.restartHint": "Airhand Plus restarts to update, which ends the remote connections in progress",
+  "update.manualHint": "This copy of Airhand Plus can't update itself (it wasn't installed with the installer); download the new version from the release page",
   "update.channel": "Channel",
   "update.channel.stable": "Stable",
   "update.channel.prerelease": "Pre-release",
@@ -109,7 +109,7 @@ const en: Record<MsgKey, Msg> = {
   "update.problem.network": "can't reach GitHub ({detail})",
   "update.problem.corrupted": "the download failed verification and wasn't installed",
   "update.problem.declined": "permission wasn't granted (needs administrator rights)",
-  "update.problem.noPermission": "no permission to replace Airhand; update from an administrator account or download it from the release page",
+  "update.problem.noPermission": "no permission to replace Airhand Plus; update from an administrator account or download it from the release page",
   "update.problem.install": "installation failed ({detail})",
 
   "confirm.close.title": "Close the console?",
@@ -119,7 +119,7 @@ const en: Record<MsgKey, Msg> = {
   "confirm.cancel": "Cancel",
 
   "connect.title": "Connect to a remote computer",
-  "connect.hint": "Open the menu of the Airhand icon on the remote computer (right-click it in the Windows system tray, or click it in the macOS menu bar) to see its 6-digit control code",
+  "connect.hint": "Open the menu of the Airhand Plus icon on the remote computer (right-click it in the Windows system tray, or click it in the macOS menu bar) to see its 6-digit control code",
   "connect.prefer": "Prefers {codec}",
   "connect.busy": "Connecting…",
   "connect.waitServer": "Waiting for the server…",
@@ -128,7 +128,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.quality": "Quality",
   "connect.clear": "Clear",
   "connect.pairing": "Pairing code",
-  "connect.pairingHint": "The 6-digit pairing code shown on the remote device (in the tray menu on a computer, under Share screen in Airhand on a phone). Once paired, it remembers this computer",
+  "connect.pairingHint": "The 6-digit pairing code shown on the remote device (in the tray menu on a computer, under Share screen in Airhand Plus on a phone). Once paired, it remembers this computer",
   "connect.customQuality": "Custom quality",
   "connect.terminal": "Terminal",
   "connect.terminalTip": "Open a command-line terminal on the remote computer, without the screen (for running programs like claude, codex or pi)",
@@ -353,11 +353,11 @@ const en: Record<MsgKey, Msg> = {
   "mic.ready": "Turn on forwarding, then choose {device} as the input in the remote app. Audio is sent while you’re viewing this connection.",
   "mic.live": "Sending. Choose {device} as the input in the remote app.",
   "mic.macPermission": "macOS may ask you to allow the app using this device to record system audio.",
-  "mic.noDriver": "The remote computer needs the driver usbip-win2 (the one gamepads use too): run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",
-  "mic.preparing": "Creating Airhand Microphone on the remote computer. Forwarding will start when it’s ready",
+  "mic.noDriver": "The remote computer needs the driver usbip-win2 (the one gamepads use too): run the Airhand Plus installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand Plus",
+  "mic.preparing": "Creating Airhand Plus Microphone on the remote computer. Forwarding will start when it’s ready",
   // Older Windows hosts, which use Steam Streaming Microphone
   "mic.noDevice": "Turn on forwarding to install the virtual microphone driver included with Steam on the remote computer",
-  "mic.steamMissing": "Install Steam on the remote computer so Airhand can use its microphone driver",
+  "mic.steamMissing": "Install Steam on the remote computer so Airhand Plus can use its microphone driver",
   "mic.setupFailed": "The Steam virtual microphone on the remote computer isn’t ready ({detail}). Turn forwarding off and on to retry after addressing the issue",
   "mic.busy": "Another controller is using the remote microphone. You'll take over when it stops",
   "mic.failed": "The remote computer can’t open {device} and is retrying ({detail})",
@@ -374,7 +374,7 @@ const en: Record<MsgKey, Msg> = {
   "virtual.on": "Active ({w}×{h}), view switched automatically",
   "virtual.onAuto": "Active, view switched automatically",
   "virtual.failed": "Couldn't start virtual display ({detail}). Try again",
-  "virtual.unavailable": "Unavailable on remote host: requires Airhand installed for all users with the virtual display driver",
+  "virtual.unavailable": "Unavailable on remote host: requires Airhand Plus installed for all users with the virtual display driver",
   "virtual.resolution": "Resolution",
   "virtual.auto": "Auto",
   "virtual.width": "Width",
@@ -391,7 +391,7 @@ const en: Record<MsgKey, Msg> = {
   "privacy.starting": "Turning on: switching to the virtual display and locking the local screen",
   "privacy.on": "On: the remote computer's monitors are blank and its keyboard and mouse don't work. Turns off 30 seconds after you disconnect (reconnecting in time keeps it on)",
   "privacy.failed": "Couldn't turn it on ({detail}), the remote screen is back to normal. You can try again",
-  "privacy.unavailable": "Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver",
+  "privacy.unavailable": "Not available on the remote computer: Airhand Plus has to be installed for all users, together with the virtual display driver",
   "privacy.notAllowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
   "privacy.note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
   // The remote computer is a Mac: its displays are blanked and covered, using virtual display + Accessibility
@@ -399,9 +399,9 @@ const en: Record<MsgKey, Msg> = {
   "privacy.startingMac": "Turning on",
   "gamepad.send": "Plug gamepads into the remote computer",
   "gamepad.ready": "Each gamepad connected here shows up on the remote computer as an Xbox 360 controller while you're viewing this connection. Games can make it vibrate",
-  "gamepad.noDriverWindows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",
+  "gamepad.noDriverWindows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand Plus installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand Plus",
   "gamepad.noDriverLinux": "The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there",
-  "gamepad.noPermission": "Airhand on the remote computer can't use /dev/uinput: install Steam's controller rules (steam-devices) or add the udev rule from the Airhand docs",
+  "gamepad.noPermission": "Airhand Plus on the remote computer can't use /dev/uinput: install Steam's controller rules (steam-devices) or add the udev rule from the Airhand Plus docs",
   "gamepad.failed": "The remote computer couldn't plug in a virtual gamepad ({detail}). It tries again when you use the gamepad",
   "gamepad.unsupported": "The remote computer can't take gamepads",
   "gamepad.unsupportedMac": "The remote is a Mac: macOS doesn't allow virtual gamepads",
@@ -439,12 +439,12 @@ const en: Record<MsgKey, Msg> = {
   "notice.audioFailed": "The remote computer can't capture sound, retrying: {detail}",
   "notice.missingPermissions": (p) =>
     p.screen && p.input
-      ? "The remote Mac hasn't allowed Airhand Screen & System Audio Recording and Accessibility, so there's no picture or sound and it can't be controlled. Someone at that Mac needs to allow both in System Settings → Privacy & Security, then reopen Airhand"
+      ? "The remote Mac hasn't allowed Airhand Plus Screen & System Audio Recording and Accessibility, so there's no picture or sound and it can't be controlled. Someone at that Mac needs to allow both in System Settings → Privacy & Security, then reopen Airhand Plus"
       : p.input
-        ? "The remote Mac hasn't allowed Airhand Accessibility, so its keyboard and mouse can't be controlled. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Accessibility"
-        : "The remote Mac hasn't allowed Airhand Screen & System Audio Recording, so there's no picture or sound. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Airhand",
+        ? "The remote Mac hasn't allowed Airhand Plus Accessibility, so its keyboard and mouse can't be controlled. Someone at that Mac needs to allow Airhand Plus in System Settings → Privacy & Security → Accessibility"
+        : "The remote Mac hasn't allowed Airhand Plus Screen & System Audio Recording, so there's no picture or sound. Someone at that Mac needs to allow Airhand Plus in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Airhand Plus",
   "notice.awdl":
-    "The remote Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand's menu bar menu on that Mac",
+    "The remote Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand Plus's menu bar menu on that Mac",
   "notice.windowsToGo":
     "The remote computer's Windows is marked as Windows To Go, so Windows won't let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate and high CPU use. If it doesn't boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in that computer's registry, then restart it",
   "notice.h264Undecodable": "This computer can't decode the H.264 video",
@@ -452,7 +452,7 @@ const en: Record<MsgKey, Msg> = {
   "notice.encoderFallback": "The remote computer couldn't encode {codec} video. Switched to {to}",
   "notice.noOpus": "This computer can't decode Opus, so remote sound can't be played",
   "notice.fileError": "Couldn't transfer “{name}”: {reason}",
-  "notice.filesUnsupported": "The remote Airhand is too old to transfer files through the clipboard",
+  "notice.filesUnsupported": "The remote Airhand Plus is too old to transfer files through the clipboard",
   "notice.gamepadUnavailable": "The gamepad isn't sent to the remote computer: {reason}",
   "notice.unlockSucceeded": "Entered the saved PIN to unlock this computer",
   "notice.unlockFailed": "Auto-unlock failed. Unlock manually on screen or check the saved PIN",
@@ -478,7 +478,7 @@ const en: Record<MsgKey, Msg> = {
   "fileError.closed": "the connection was lost",
   "notice.iosViewOnly": "The remote is an iPhone / iPad: iOS doesn't let other apps control it, so you can only watch",
   "notice.androidNoInput":
-    "Remote control (Airhand's accessibility service) is off on the remote phone, so you can watch but not control it. The phone's owner can turn it on in Airhand → Share screen",
+    "Remote control (Airhand Plus's accessibility service) is off on the remote phone, so you can watch but not control it. The phone's owner can turn it on in Airhand Plus → Share screen",
 
   "web.insecure.title": "Open this page over HTTPS",
   "web.insecure.body":
@@ -493,7 +493,7 @@ const en: Record<MsgKey, Msg> = {
   "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, update the pinned fingerprint in configuration (on the desktop, update config.toml or delete the remembered [server_trust]; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
-      ? "Incompatible with the server: the server is newer, please update Airhand"
+      ? "Incompatible with the server: the server is newer, please update Airhand Plus"
       : "Incompatible with the server: the server is older, please update the server",
   "problem.serverLost": "Lost connection to the server: {detail}",
   "problem.notConnected": "Not connected to the server yet, please try again shortly",
@@ -507,15 +507,15 @@ const en: Record<MsgKey, Msg> = {
   "problem.remoteControlDisabled": "The remote device has disabled remote control",
   "problem.doNotDisturb": "The remote device is currently in Do Not Disturb mode",
   "problem.hostKeyChanged":
-    "The remote device's identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
-  "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone)",
+    "The remote device's identity differs from the last connection: it may have reinstalled Airhand Plus, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
+  "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the Airhand Plus tray menu on a computer, under Share screen in Airhand Plus on a phone)",
   "problem.pairingFailed": "Wrong pairing code, check the one shown on the remote device",
   "problem.pairingUnavailable": "The remote device paused pairing (too many wrong codes): ask its user to pick a new pairing code",
   "problem.peerIncompatible": (p) =>
     Number(p.peer) > Number(p.ours)
-      ? "Incompatible with the remote computer: it's newer, please update Airhand on this computer"
-      : "Incompatible with the remote computer: it's older, ask its user to update Airhand",
-  "problem.terminalUnavailable": "The remote device doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu), or it can't (phones)",
+      ? "Incompatible with the remote computer: it's newer, please update Airhand Plus on this computer"
+      : "Incompatible with the remote computer: it's older, ask its user to update Airhand Plus",
+  "problem.terminalUnavailable": "The remote device doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand Plus tray menu), or it can't (phones)",
   "problem.hostEnded": "The remote computer ended the session",
   "problem.hostUnresponsive": "The remote computer stopped responding",
   "problem.kicked": "The remote user disconnected you",
@@ -524,7 +524,7 @@ const en: Record<MsgKey, Msg> = {
   "problem.noSession": "Session not found",
   "problem.noClipboardText": "No text on the local clipboard",
   "problem.failed": "Error: {detail}",
-  "problem.consoleLost": "Lost connection to the Airhand controller service",
+  "problem.consoleLost": "Lost connection to the Airhand Plus controller service",
   "problem.clipboardBlocked":
     "The browser didn't allow reading the clipboard. Allow clipboard access in the site settings (address bar)",
 
@@ -543,9 +543,9 @@ const en: Record<MsgKey, Msg> = {
   "account.unbound": "Not bound",
   "account.bindHost": "Bind this computer",
   "account.unbindHost": "Unbind",
-  "account.authLoginTitle": "Sign in to Airhand",
+  "account.authLoginTitle": "Sign in to Airhand Plus",
   "account.authLoginSub": "Sync cloud devices & groups and lift guest relay limits",
-  "account.authRegisterTitle": "Create an Airhand account",
+  "account.authRegisterTitle": "Create an Airhand Plus account",
   "account.authRegisterSub": "Sign in automatically after registering to manage your devices",
   "account.authSetupTitle": "Initialize admin account",
   "account.authSetupSub": "This server has not been set up yet. Create the first administrator account to begin.",
@@ -656,7 +656,7 @@ const en: Record<MsgKey, Msg> = {
   "home.nav.devices": "Devices",
   "home.nav.assist": "Remote Assist",
   "home.nav.settings": "Settings",
-  "home.nav.about": "About airhand",
+  "home.nav.about": "About Airhand Plus",
   "home.searchPlaceholder": "Search device name or code…",
   "home.allDevices": "All devices",
   "home.createGroup": "New group",
@@ -683,7 +683,7 @@ const en: Record<MsgKey, Msg> = {
   "home.settingsShortcuts": "Keyboard shortcuts",
   "home.sortHint": "Toggle sort order",
 
-  "appLock.title": "Airhand is locked",
+  "appLock.title": "Airhand Plus is locked",
   "appLock.subtitle": "Enter the app lock password to continue",
   "appLock.placeholder": "Enter lock password",
   "appLock.showPassword": "Show password",
@@ -699,7 +699,7 @@ const en: Record<MsgKey, Msg> = {
   "settings.tab.about": "About & Updates",
 
   "settings.general.autostart": "Start at login",
-  "settings.general.autostartHint": "Launch Airhand automatically after signing in so this computer stays reachable",
+  "settings.general.autostartHint": "Launch Airhand Plus automatically after signing in so this computer stays reachable",
   "settings.general.preventSleep": "Prevent automatic sleep",
   "settings.general.preventSleepHint": "Keep this Mac awake while the host is running so connections don't drop",
   "settings.general.pauseAwdl": "Pause AirDrop (AWDL) during remote control",

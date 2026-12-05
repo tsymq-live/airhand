@@ -9,13 +9,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 
-const PREFIX: &str = ".airhand-receive-";
+const PREFIX: &str = ".airhand-plus-receive-";
 const RECORD_PREFIX: &str = "pending-receive-";
 
 pub(super) fn config_dir() -> io::Result<PathBuf> {
     crate::config::path()
         .and_then(|p| p.parent().map(Path::to_owned))
-        .ok_or_else(|| io::Error::other("cannot locate the Airhand configuration directory"))
+        .ok_or_else(|| io::Error::other("cannot locate the Airhand Plus configuration directory"))
 }
 
 pub(super) struct Stage {
@@ -54,8 +54,8 @@ impl Stage {
             || crate::login_item::bundle().is_some_and(|bundle| dest.starts_with(bundle))
         {
             return Err(io::Error::other(tr!(
-                "请选择 Airhand 程序和配置目录以外的文件夹。",
-                "Choose a folder outside Airhand’s application and configuration directories."
+                "请选择 Airhand Plus 程序和配置目录以外的文件夹。",
+                "Choose a folder outside Airhand Plus’s application and configuration directories."
             )));
         }
         let token = format!("{:032x}", rand::random::<u128>());

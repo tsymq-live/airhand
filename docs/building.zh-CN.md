@@ -39,7 +39,7 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
 
 客户端从哪个 GitHub 仓库的 Releases 检查[更新](usage.zh-CN.md#自动更新)，由构建时的环境变量 `AIRHAND_UPDATE_REPO`（`owner/repo`）决定，桌面版、Android、iOS 都一样。发布流程（`.github/workflows/release.yml`）把它设成仓库自己，所以发布的客户端从 [sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases) 更新（在 fork 里运行就是 fork 自己的发布）。
 
-不设置时不检查更新，也没有更新的选项：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器、自己构建的客户端如果从官方发布更新，就连到别人的服务器上去了。要给自己的构建发布更新，在 fork 里运行发布流程（推一个 tag）就行；客户端按 `Airhand_<版本>_<平台>` 的文件名找安装包（见 release.yml 开头）。格式不对时桌面版、Android 的构建直接报错（iOS 当作没有设置）。Android 的更新要一直用同一个密钥签名，否则系统装不上。
+不设置时不检查更新，也没有更新的选项：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器、自己构建的客户端如果从官方发布更新，就连到别人的服务器上去了。要给自己的构建发布更新，在 fork 里运行发布流程（推一个 tag）就行；客户端按 `AirhandPlus_<版本>_<平台>` 的文件名找安装包（见 release.yml 开头）。格式不对时桌面版、Android 的构建直接报错（iOS 当作没有设置）。Android 的更新要一直用同一个密钥签名，否则系统装不上。
 
 ### 构建
 
@@ -67,24 +67,24 @@ npm run tauri build
 
 | 系统 | 文件 |
 |---|---|
-| Windows | `bundle/nsis/Airhand_<版本>_x64-setup.exe`：安装程序 |
-| macOS | `bundle/macos/Airhand.app`（约 8 MB）、`bundle/dmg/Airhand_<版本>_<架构>.dmg` |
-| Linux | `airhand`（单个文件，约 10 MB）、`bundle/deb/Airhand_<版本>_amd64.deb`（会自动装上托盘、声音、GStreamer 依赖） |
+| Windows | `bundle/nsis/AirhandPlus_<版本>_x64-setup.exe`：安装程序 |
+| macOS | `bundle/macos/Airhand Plus.app`（约 8 MB）、`bundle/dmg/AirhandPlus_<版本>_<架构>.dmg` |
+| Linux | `airhand-plus`（单个文件，约 10 MB）、`bundle/deb/AirhandPlus_<版本>_amd64.deb`（会自动装上托盘、声音、GStreamer 依赖） |
 
 ### Windows 说明
 
 - 安装程序可以为所有用户安装并注册系统服务，也可以仅为当前用户安装（见 [Windows 安装版](usage.zh-CN.md#windows-安装版)），附加步骤在 `client/src-tauri/windows/hooks.nsh`
 - 虚拟显示器驱动（MttVDD，见[虚拟显示器](usage.zh-CN.md#虚拟显示器)）在 `client/src-tauri/windows/vdd/` 里，打包时放进安装目录的 `vdd\`（`tauri.windows.conf.json` 的 `resources`）。这几个文件原样取自它的发布包、带着签名，不要改；更新方法见那里的 `README.md`
 - 手柄驱动 usbip-win2（见[手柄](usage.zh-CN.md#手柄)）是把它自己的安装程序（约 25 MB）打进安装包，不放在仓库里：打包之前 `tauri build` 会运行 `client/scripts/fetch-usbip-win2.mjs`（`tauri.windows.conf.json` 的 `beforeBundleCommand`），把固定版本下载到 `client/src-tauri/windows/usbip/`、核对 SHA-256（只下一次，之后的构建接着用）。下载不了时 CI 报错；本机构建只警告，打出来的安装包不带 usbip-win2（安装时也就不问）。更新方法见那里的 `README.md`
-- `npm run tauri build -- --no-bundle` 只生成 `airhand.exe`，但发布版没有安装时不能运行
+- `npm run tauri build -- --no-bundle` 只生成 `airhand-plus.exe`，但发布版没有安装时不能运行
 - C 运行时是静态链接的，不需要装 VC++ 运行库
 - Media Foundation 是延迟加载的，Windows N 版（没装媒体功能包）也能运行，会改用软件编码
 
 ### macOS 说明
 
 - 只要 .app 时用 `npm run tauri build -- --bundles app`；构建的是本机的架构（Apple 芯片是 arm64）
-- 程序只做了临时签名（ad-hoc），没有经过 Apple 公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`
-- 系统按签名记住授予的权限，而临时签名每次构建都会变：重新构建后要在“系统设置 → 隐私与安全性”里把 Airhand 删掉再重新授权。长期使用的话，在 `client/src-tauri/tauri.macos.conf.json` 里把 `signingIdentity` 换成自己的开发者证书
+- 程序只做了临时签名（ad-hoc），没有经过 Apple 公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`
+- 系统按签名记住授予的权限，而临时签名每次构建都会变：重新构建后要在“系统设置 → 隐私与安全性”里把 Airhand Plus 删掉再重新授权。长期使用的话，在 `client/src-tauri/tauri.macos.conf.json` 里把 `signingIdentity` 换成自己的开发者证书
 - 打包时默认开启 Hardened Runtime，权利（entitlements）写在 `client/src-tauri/Entitlements.plist` 里。少了 `com.apple.security.device.audio-input` 的话，系统会直接拒绝麦克风，也不弹授权框
 
 ## Android（APK）
@@ -127,11 +127,11 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 ./gradlew assembleRelease
 ```
 
-生成 `android/app/build/outputs/apk/release/Airhand-<版本>-release.apk`（约 12 MB，含 arm64-v8a / armeabi-v7a / x86_64）。
+生成 `android/app/build/outputs/apk/release/AirhandPlus-<版本>-release.apk`（约 12 MB，含 arm64-v8a / armeabi-v7a / x86_64）。
 
 - 一个 APK 同时支持手机和电视（Android 7.0 及以上）；只要某一种 CPU 时用 `-Pairhand.abis=arm64-v8a` 可以编得更快、更小
 - **签名**：设置了 `AIRHAND_KEYSTORE`（以及 `AIRHAND_KEYSTORE_PASSWORD`、`AIRHAND_KEY_ALIAS`、`AIRHAND_KEY_PASSWORD`）就用你的密钥签名；没设置时用本机的调试密钥签名，生成的 APK 也能直接安装。要发给别人长期使用（覆盖安装升级），请始终用同一个自己的密钥
-- `./gradlew assembleDebug` 生成调试版（包名 `app.airhand.android.debug`，可以和正式版同时安装）
+- `./gradlew assembleDebug` 生成调试版（包名 `app.airhandplus.android.debug`，可以和正式版同时安装）
 - 指纹写错了构建会直接报错（规则和桌面版相同）
 
 ## 中转服务器与管理后台（`server/` + `admin/`）

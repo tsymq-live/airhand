@@ -437,7 +437,7 @@ async fn index_placeholder(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Airhand Server Control Plane</title>
+<title>Airhand Plus Server Control Plane</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 680px; margin: 48px auto; padding: 0 20px; color: #1f2328; background: #f6f8fa; }}
   .card {{ background: #fff; border: 1px solid #d0d7de; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }}
@@ -450,7 +450,7 @@ async fn index_placeholder(
 </head>
 <body>
   <div class="card">
-    <h1>Airhand Account &amp; Relay Control Plane</h1>
+    <h1>Airhand Plus Account &amp; Relay Control Plane</h1>
     <p>Server API backend is running (Signal protocol v{sig_ver}, registration mode: <code>{mode}</code>).</p>
     {setup_hint}
     <p>Build <code>admin/</code> or set <code>AIRHAND_HTTP_ROOT</code> to serve the Web Admin &amp; Account Portal UI.</p>

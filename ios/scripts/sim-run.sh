@@ -10,6 +10,6 @@ xcodebuild -project Airhand.xcodeproj -scheme Airhand -configuration Debug -sdk 
   -destination "platform=iOS Simulator,name=$SIM" -derivedDataPath build/dd \
   AIRHAND_SERVER="${AIRHAND_SERVER:-127.0.0.1:4433}" build 2>&1 | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
 xcrun simctl boot "$SIM" 2>/dev/null || true
-xcrun simctl terminate "$SIM" app.airhand.ios 2>/dev/null || true
+xcrun simctl terminate "$SIM" app.airhandplus.ios 2>/dev/null || true
 xcrun simctl install "$SIM" build/dd/Build/Products/Debug-iphonesimulator/Airhand.app
-xcrun simctl launch "$SIM" app.airhand.ios "$@"
+xcrun simctl launch "$SIM" app.airhandplus.ios "$@"

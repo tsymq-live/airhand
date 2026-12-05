@@ -280,7 +280,7 @@ private struct BroadcastPicker: UIViewRepresentable {
 
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let v = Picker(frame: .zero)
-        v.preferredExtension = (Bundle.main.object(forInfoDictionaryKey: "AirhandBroadcastExtension") as? String) ?? "app.airhand.ios.broadcast"
+        v.preferredExtension = (Bundle.main.object(forInfoDictionaryKey: "AirhandBroadcastExtension") as? String) ?? "app.airhandplus.ios.broadcast"
         v.showsMicrophoneButton = false
         return v
     }

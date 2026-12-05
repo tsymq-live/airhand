@@ -2,17 +2,17 @@ import Foundation
 import Security
 
 /// App 和屏幕广播扩展共用的存储：都在 App Group 的共享目录里（没有 App Group 时退回 App 自己的目录，
-/// 例如没签名的调试构建；那样扩展读不到，共享本机就用不了）。只有这台设备上 Airhand 自己的两个进程能读，
+/// 例如没签名的调试构建；那样扩展读不到，共享本机就用不了）。只有这台设备上 Airhand Plus 自己的两个进程能读，
 /// 不备份，卸载应用时系统一并删除。
 enum SharedStore {
     static let group: String = (Bundle.main.object(forInfoDictionaryKey: "AirhandAppGroup") as? String)
-        .flatMap { $0.isEmpty ? nil : $0 } ?? "group.app.airhand.ios"
+        .flatMap { $0.isEmpty ? nil : $0 } ?? "group.app.airhandplus.ios"
 
     static let dir: URL = {
         let fm = FileManager.default
         let base = fm.containerURL(forSecurityApplicationGroupIdentifier: group)
             ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let d = base.appendingPathComponent("Airhand", isDirectory: true)
+        let d = base.appendingPathComponent("AirhandPlus", isDirectory: true)
         try? fm.createDirectory(at: d, withIntermediateDirectories: true)
         var u = d
         var v = URLResourceValues()
@@ -306,8 +306,8 @@ enum PairingFile {
 
 /// 进程之间的通知（Darwin notify）：只是“有变化了，去读文件”
 enum IPC {
-    static let hostLive = "app.airhand.ios.host.live"
-    static let hostCommand = "app.airhand.ios.host.command"
+    static let hostLive = "app.airhandplus.ios.host.live"
+    static let hostCommand = "app.airhandplus.ios.host.command"
 
     private final class Box { let f: () -> Void; init(_ f: @escaping () -> Void) { self.f = f } }
     private static var boxes: [String: Box] = [:]

@@ -15,7 +15,7 @@ use crate::status::{AppStatus, ServiceStatus};
 use crate::update::{Channel, UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::{Problem, ServerState};
 
-const TRAY_ID: &str = "airhand";
+const TRAY_ID: &str = "airhand-plus";
 static ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
 
 fn icon_online() -> Image<'static> {
@@ -82,7 +82,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let builder = builder.temp_dir_path(crate::ephemeral::process_dir().join("tray"));
     builder
         .icon(icon_offline())
-        .tooltip("Airhand")
+        .tooltip("Airhand Plus")
         .menu(&build_menu(app, &st)?)
         // macOS 保留左键菜单；Windows 用左键双击打开控制台。
         .show_menu_on_left_click(cfg!(target_os = "macos"))
@@ -143,7 +143,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
     menu.append(&label(
         app,
-        format!("Airhand  v{}", crate::config::VERSION),
+        format!("Airhand Plus  v{}", crate::config::VERSION),
     )?)?;
     // 找到了新版本：紧接着版本号，一眼看得到
     update_banner(app, &menu, &st.update)?;
@@ -242,7 +242,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         menu.append(&item(
             app,
             "uninstall",
-            tr!("卸载 Airhand…", "Uninstall Airhand…"),
+            tr!("卸载 Airhand Plus…", "Uninstall Airhand Plus…"),
         )?)?;
     }
     menu.append(&item(app, "quit", tr!("退出", "Quit"))?)?;
@@ -305,8 +305,8 @@ fn login_item_entry(
     use crate::login_item::State;
     let text = match s {
         State::NotInstalled => tr!(
-            "登录时自动启动（先把 Airhand 拖进“应用程序”文件夹）",
-            "Open at login (move Airhand to the Applications folder first)"
+            "登录时自动启动（先把 Airhand Plus 拖进“应用程序”文件夹）",
+            "Open at login (move Airhand Plus to the Applications folder first)"
         ),
         State::NeedsApproval => tr!(
             "登录时自动启动（要在系统设置里允许，点击打开）",
@@ -571,8 +571,8 @@ fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::
             menu.append(&label(
                 app,
                 tr!(
-                    "正在安装 v{v}，装好后 Airhand 自动重新打开…",
-                    "Installing v{v}, Airhand reopens when it's done…"
+                    "正在安装 v{v}，装好后 Airhand Plus 自动重新打开…",
+                    "Installing v{v}, Airhand Plus reopens when it's done…"
                 ),
             )?)?;
         }
@@ -608,7 +608,7 @@ fn update_menu(app: &AppHandle, u: &UpdateStatus) -> tauri::Result<Submenu<Wry>>
         UpdateState::Checking => Some(tr!("正在检查更新…", "Checking for updates…")),
         UpdateState::UpToDate => Some(tr!(
             "已是最新版本（v{v}）",
-            "Airhand is up to date (v{v})",
+            "Airhand Plus is up to date (v{v})",
             v = u.current
         )),
         UpdateState::Available { release } => Some(tr!(
@@ -685,8 +685,8 @@ fn update_problem(p: &UpdateProblem) -> String {
         UpdateProblem::Corrupted => tr!("下载的文件校验不对", "the download failed verification"),
         UpdateProblem::Declined => tr!("没有得到允许", "permission wasn't granted"),
         UpdateProblem::NoPermission => tr!(
-            "没有权限替换 Airhand，请用管理员账户更新或手动下载",
-            "no permission to replace Airhand, update from an administrator account or download it manually"
+            "没有权限替换 Airhand Plus，请用管理员账户更新或手动下载",
+            "no permission to replace Airhand Plus, update from an administrator account or download it manually"
         ),
         UpdateProblem::Install { .. } => tr!("安装失败", "installation failed"),
     }
@@ -809,8 +809,8 @@ fn server_problem(p: &Problem) -> String {
         Problem::CertMismatch => tr!("服务器：证书指纹不匹配", "Server: certificate mismatch"),
         Problem::Incompatible { server, client } if server > client => {
             tr!(
-                "服务器：版本不兼容，请更新 Airhand",
-                "Server: incompatible, please update Airhand"
+                "服务器：版本不兼容，请更新 Airhand Plus",
+                "Server: incompatible, please update Airhand Plus"
             )
         }
         Problem::Incompatible { .. } => tr!(
@@ -853,30 +853,34 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     let controllers = st.host.controllers.len();
     let tip = match (&st.host.server, st.host.code) {
         _ if !host_known => match st.service {
-            Some(s) if s.running => tr!("Airhand · 被控端", "Airhand · Host"),
+            Some(s) if s.running => tr!("Airhand Plus · 被控端", "Airhand Plus · Host"),
             _ => tr!(
-                "Airhand · 被控端服务未运行",
-                "Airhand · Host service not running"
+                "Airhand Plus · 被控端服务未运行",
+                "Airhand Plus · Host service not running"
             ),
         },
         (ServerState::Connected, Some(code)) if controllers > 0 => {
             format!(
-                "Airhand · {}\n{}",
+                "Airhand Plus · {}\n{}",
                 controlled_by(controllers),
                 code_line(code)
             )
         }
         (ServerState::Connected, Some(code)) => {
-            format!("Airhand · {}\n{}", tr!("被控端", "Host"), code_line(code))
+            format!(
+                "Airhand Plus · {}\n{}",
+                tr!("被控端", "Host"),
+                code_line(code)
+            )
         }
-        (ServerState::Connected, None) => tr!("Airhand · 被控端", "Airhand · Host"),
+        (ServerState::Connected, None) => tr!("Airhand Plus · 被控端", "Airhand Plus · Host"),
         (ServerState::Connecting, _) => tr!(
-            "Airhand · 正在连接服务器…",
-            "Airhand · Connecting to server…"
+            "Airhand Plus · 正在连接服务器…",
+            "Airhand Plus · Connecting to server…"
         ),
         (ServerState::Disconnected { .. }, _) => tr!(
-            "Airhand · 未连接服务器",
-            "Airhand · Not connected to server"
+            "Airhand Plus · 未连接服务器",
+            "Airhand Plus · Not connected to server"
         ),
     };
     // 若关闭远程控制或处于勿扰时段，在提示中明确标出

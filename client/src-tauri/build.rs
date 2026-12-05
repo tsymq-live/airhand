@@ -82,8 +82,8 @@ fn main() {
 fn awdl_helper() {
     let src = "src/awdl/helper.c";
     println!("cargo:rerun-if-changed={src}");
-    let out =
-        std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("airhand-awdl");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"))
+        .join("airhand-plus-awdl");
     let compiler = cc::Build::new()
         .std("gnu11")
         .opt_level(2)

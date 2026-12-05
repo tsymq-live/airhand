@@ -101,7 +101,7 @@ cargo run --release --example headless_host
 cargo run --release --example encode_bench
 # macOS：远程控制时暂停隔空投送的组件（src/awdl/helper.c，以 root 运行）的日志。暂停着的时候 `ifconfig awdl0` 的 flags 里没有 UP
 # （cargo test --lib awdl 以普通用户运行编译进来的组件，只检查协议：不是 root 关不上 awdl0）
-log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug
 ```
 
 测画面流畅度或音画同步时请用 release 构建：被控端回退到 CPU 缩放时，调试构建从 4K 缩到 1080p 每帧可能要约 0.5 秒。
@@ -112,12 +112,12 @@ log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # 为这个 airhand.exe 注册并启动服务（在它旁边生成 config.toml）
-target\release\airhand.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
-target\release\airhand.exe --uninstall     # 删除服务和开机启动项
+target\release\airhand-plus.exe --install       # 为这个 airhand-plus.exe 注册并启动服务（在它旁边生成 config.toml）
+target\release\airhand-plus.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
+target\release\airhand-plus.exe --uninstall     # 删除服务和开机启动项
 ```
 
-服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
 
 ## 网页控制台
 

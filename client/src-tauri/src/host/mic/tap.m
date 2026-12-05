@@ -50,7 +50,7 @@ static int cleanup(const char *uid, const char *uuid, char *error, size_t size) 
         if (!status && id != kAudioObjectUnknown) {
             status = i == 0 ? AudioHardwareDestroyAggregateDevice(id) : AudioHardwareDestroyProcessTap(id);
         }
-        if (status) result = failure(error, size, i == 0 ? "remove Airhand Microphone" : "remove Airhand audio tap", status);
+        if (status) result = failure(error, size, i == 0 ? "remove Airhand Plus Microphone" : "remove Airhand Plus audio tap", status);
     }
     return result;
 }
@@ -117,7 +117,7 @@ static void *openOutput(const char *uid, const char *uuid, const char *name, cha
                 };
                 status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)settings, &output->device);
                 if (!status) return (__bridge_retained void *)output;
-                failure(error, size, "publish Airhand Microphone", status);
+                failure(error, size, "publish Airhand Plus Microphone", status);
             }
         }
     } @catch (NSException *exception) {
@@ -150,6 +150,6 @@ int ah_mic_close(void *handle, char *error, size_t size) API_AVAILABLE(macos(14.
     @autoreleasepool {
         AHMicOutput *output = (__bridge_transfer AHMicOutput *)handle;
         OSStatus status = closeOutput(output);
-        return status ? failure(error, size, "close Airhand Microphone", status) : 0;
+        return status ? failure(error, size, "close Airhand Plus Microphone", status) : 0;
     }
 }

@@ -137,7 +137,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
       <aside className="home-sidebar" data-tauri-drag-region={integratedChrome ? "deep" : undefined}>
         <div className="home-brand" data-tauri-drag-region={integratedChrome ? "deep" : undefined}>
           <Logo size={28} />
-          <span className="home-brand-name">airhand</span>
+          <span className="home-brand-name">Airhand Plus</span>
         </div>
 
         <nav className="home-nav" aria-label={t("app.title")}>

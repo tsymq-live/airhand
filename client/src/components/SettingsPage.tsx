@@ -1530,7 +1530,7 @@ function AboutSettingsTab() {
         <div className="settings-about-card">
           <Logo size={36} />
           <div className="settings-about-meta">
-            <div className="settings-about-name">airhand</div>
+            <div className="settings-about-name">Airhand Plus</div>
             <div className="muted small">
               {t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "0.4.1" })}
             </div>

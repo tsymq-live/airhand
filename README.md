@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand"></p>
+<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand Plus"></p>
 
-<h1 align="center">Airhand</h1>
+<h1 align="center">Airhand Plus</h1>
 
 <p align="center"><b>High-performance, low-latency remote desktop</b><br>QUIC transport · hardware encoding and decoding · up to 120 fps<br>Windows · macOS · Linux · Android · iOS · browser</p>
 
@@ -8,7 +8,7 @@
 
 ---
 
-Airhand is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
+Airhand Plus is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
 
 The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). The two sides meet through a **relay server** that you deploy yourself (single-node or multi-node edge relays). It's small, and Docker Compose deploys it with one command. Enter the other side's 6-digit **control code** to connect, or sign into an account to connect directly to your bound hosts.
 
@@ -45,11 +45,11 @@ See [How it works → Video](docs/architecture.md#video) for details.
 - **Remote terminal**: when you only want to run command-line programs such as `claude`, `codex` or `pi` on the other computer, open just a terminal there instead of the screen (Windows / macOS / Linux hosts, running as the signed-in user), from the desktop app or from a phone (Android / iOS): next to no bandwidth, and after a dropped connection you get the same terminal back with its programs still running. [Details](docs/usage.md#remote-terminal)
 - **Android**: unified light-green UI with native in-app sign-in/registration, host binding, cloud groups and per-device preference sync; control computers and phones from a phone as a trackpad or touchscreen, or share your own screen to get help (a device needs the pairing code shown on the phone the first time, and you're notified whenever one connects); watch on a TV with the remote
 - **iPhone / iPad**: unified light-green UI with native in-app sign-in/registration, host binding, cloud groups and per-device preference sync; full remote control (trackpad / touch gestures, keyboard, mouse with pointer lock on iPad, game controls), or share the screen through the system screen broadcast (view only: iOS doesn't let apps be controlled)
-- **Audio**: the host's system audio plays on the controller (Opus + adaptive jitter buffer), with optional A/V sync for watching videos. The other way, the controller can send its microphone to meeting apps and voice typing on Windows, macOS 14.2+ and Linux (PipeWire) hosts, where it's the recording device **Airhand Microphone**: on Windows a virtual USB microphone plugged through the in-tree `airhand-dock` crate and `usbip-win2`, like gamepads. [Details](docs/usage.md#microphone)
-- **Gamepads**: gamepads on the controller (desktop and web consoles, Android phones and TVs, iPhone / iPad) are plugged into Windows and Linux hosts as wired Xbox 360 controllers through the in-tree `airhand-dock` crate (`crates/airhand-dock`), so every game sees a real gamepad, and games make your gamepad vibrate. Game keys on phones can be an on-screen gamepad too. Windows hosts use the [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver — the Airhand installer offline-bundles the minimal Microsoft WHCP-signed kernel driver files (~241 KB, no VC++ redistributable needed) and offers clean installation and removal. [Details](docs/usage.md#gamepads)
+- **Audio**: the host's system audio plays on the controller (Opus + adaptive jitter buffer), with optional A/V sync for watching videos. The other way, the controller can send its microphone to meeting apps and voice typing on Windows, macOS 14.2+ and Linux (PipeWire) hosts, where it's the recording device **Airhand Plus Microphone**: on Windows a virtual USB microphone plugged through the in-tree `airhand-dock` crate and `usbip-win2`, like gamepads. [Details](docs/usage.md#microphone)
+- **Gamepads**: gamepads on the controller (desktop and web consoles, Android phones and TVs, iPhone / iPad) are plugged into Windows and Linux hosts as wired Xbox 360 controllers through the in-tree `airhand-dock` crate (`crates/airhand-dock`), so every game sees a real gamepad, and games make your gamepad vibrate. Game keys on phones can be an on-screen gamepad too. Windows hosts use the [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver — the Airhand Plus installer offline-bundles the minimal Microsoft WHCP-signed kernel driver files (~241 KB, no VC++ redistributable needed) and offers clean installation and removal. [Details](docs/usage.md#gamepads)
 - **Handy tools**: two-way clipboard sync (text, plus files and folders, sent when you paste), typing the clipboard as keystrokes, system shortcuts (Win, Alt+Tab, Ctrl+Shift+Esc…), multiple monitors (switch between them, show and control several at once, or give each its own window to put on your own screens in full screen), keyboard lock in fullscreen, quality presets
 - **Secure by default**: sessions are end-to-end encrypted, so the relay server can't see the screen or keystrokes; the first connection needs the pairing code from the other computer's tray (it never goes through the server), and its identity is recognized afterwards; TLS 1.3 with certificate pinning, brute-force protection for control codes; the host always sees who is connected and can disconnect them with one click
-- **Leaves nothing behind**: the host is just a tray icon and doesn't start a WebView; everything worth keeping is in one `config.toml`, other runtime files are deleted on exit, and nothing is left after [uninstalling](docs/usage.md#uninstalling) (Windows has an uninstaller, where you choose whether the virtual display and `usbip-win2` drivers go too; macOS has "Uninstall Airhand…" in the menu, Linux takes two commands)
+- **Leaves nothing behind**: the host is just a tray icon and doesn't start a WebView; everything worth keeping is in one `config.toml`, other runtime files are deleted on exit, and nothing is left after [uninstalling](docs/usage.md#uninstalling) (Windows has an uninstaller, where you choose whether the virtual display and `usbip-win2` drivers go too; macOS has "Uninstall Airhand Plus…" in the menu, Linux takes two commands)
 - **Automatic updates**: released builds check GitHub Releases for new versions, on the stable (default) or pre-release channel; computers download, verify and install them with one click (Windows, macOS, Linux), Android hands them to the system installer, iOS opens the download page. [Details](docs/usage.md#updates)
 - **English and Chinese**: follows the system language; notices from the other computer and the server also appear in **your** language
 
@@ -100,7 +100,7 @@ You need:
 git clone https://github.com/tsymq-live/airhand.git
 cd airhand
 docker compose up -d
-docker compose logs airhand | grep fingerprint   # note the certificate's SHA-256 fingerprint
+docker compose logs airhand-plus | grep fingerprint   # note the certificate's SHA-256 fingerprint
 ```
 
 The certificate and the database (`airhand.db`, holding control codes, accounts, cloud devices and node configuration) live in `data/`. **Keep that directory**: with a new certificate, clients you've already built with a pinned fingerprint can no longer connect. On first launch, open `https://<relay-address>:8091` (or `http://`, same port) in your browser to create the initial administrator account. Optional multi-node deployments can set `AIRHAND_MODE=full|control|relay` (configured in `docker-compose.yml` or CLI `--mode`). Server settings are in [Deployment](docs/deploy.md#relay-server).
@@ -133,15 +133,15 @@ The packages are under `client/src-tauri/target/release/bundle/`:
 
 | System | Package |
 |---|---|
-| Windows | `nsis/Airhand_<version>_x64-setup.exe` |
-| macOS | `macos/Airhand.app`, `dmg/Airhand_<version>_<arch>.dmg` |
-| Linux | `deb/Airhand_<version>_amd64.deb` |
+| Windows | `nsis/AirhandPlus_<version>_x64-setup.exe` |
+| macOS | `macos/Airhand Plus.app`, `dmg/AirhandPlus_<version>_<arch>.dmg` |
+| Linux | `deb/AirhandPlus_<version>_amd64.deb` |
 
 The server address and fingerprint are configured at build time (`AIRHAND_SERVER` / `AIRHAND_SERVER_FP`; if `AIRHAND_SERVER_FP` is left empty, clients remember the server's certificate on first connection via TOFU) or on desktop in [`config.toml`](docs/usage.md#configuration-file). For the Android APK, see [Building → Android](docs/building.md#android-apk).
 
 ### 3. Connect
 
-1. Install Airhand on both computers (on Windows run the installer: installing for all users needs administrator rights, installing just for yourself doesn't but can't control the lock screen and UAC prompts; on macOS grant the permissions it asks for the first time)
+1. Install Airhand Plus on both computers (on Windows run the installer: installing for all users needs administrator rights, installing just for yourself doesn't but can't control the lock screen and UAC prompts; on macOS grant the permissions it asks for the first time). Airhand Plus uses an independent application ID, installation directories, service name, and configuration, so it can be installed and run side by side with original Airhand without overwriting it.
 2. On the computer **to be controlled**, right-click the tray icon (on macOS, click the menu bar icon) to see its 6-digit **control code**
 3. On **your** computer, choose **Open console** from the tray menu and enter the code (this computer can still be controlled while the console is open). The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed (or sign into the same account on both ends and bind the host to connect without a pairing code)
 

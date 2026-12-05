@@ -1,16 +1,16 @@
 //! 更新的网络部分（查发布、下载）和各平台怎么装新版本。
 //!
 //! * **Windows**：以被动模式运行安装包（`/P`：有进度条、不问问题）。为所有用户安装的那一份要管理员权限：
-//!   以管理员身份运行（用户账户控制的确认）。安装包先停下这一份 Airhand（旧版本的 `--stop`，托盘也退出），
+//!   以管理员身份运行（用户账户控制的确认）。安装包先停下这一份 Airhand Plus（旧版本的 `--stop`，托盘也退出），
 //!   装完再以登录的用户的身份打开托盘（见 `windows/hooks.nsh`）。所以托盘只管启动安装包，之后被它关掉；
-//! * **macOS**：挂载下载的 dmg，把里面的 Airhand.app 复制到现在这个 App 的旁边，两个换一下名字，
+//! * **macOS**：挂载下载的 dmg，把里面的 Airhand Plus.app 复制到现在这个 App 的旁边，两个换一下名字，
 //!   退出之后由一个小脚本删掉旧的、打开新的。在普通用户写不了的地方（例如标准账户的"应用程序"文件夹）换不了：
 //!   提示用管理员账户更新，或者手动下载。下载的文件没有"隔离"标记（不是浏览器下载的），新的 App 不会被
 //!   门禁（Gatekeeper）拦下；不过它是 ad-hoc 签名的，换了版本系统就不认之前给的"屏幕与系统录音""辅助功能"权限了，
 //!   要重新允许一次（和手动更新一样）。旧的权限记录在系统设置里还显示为打开、其实不管用，不删掉的话新版本加不进去，
 //!   所以退出之后、打开新的之前清除它们（`tccutil reset All <bundle ID>`，和卸载一样），新版本像第一次安装那样请求权限；
 //! * **Linux**：`pkexec apt-get install <deb>`（系统弹出输入管理员密码的对话框），装好后由小脚本等本进程退出再打开新的。
-//!   只在用 deb 装的（`/usr/bin/airhand`）上这样做。
+//!   只在用 deb 装的（`/usr/bin/airhand-plus`）上这样做。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,11 +21,11 @@ use tracing::{debug, warn};
 use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
 
 /// 下载目录的前缀（见 [`download_root`]）
-pub(super) const DIR_PREFIX: &str = "airhand-update-";
+pub(super) const DIR_PREFIX: &str = "airhand-plus-update-";
 /// 安装包不会有这么大：超过了就不是它
 const MAX_SIZE: u64 = 512 << 20;
 
-/// 这一份 Airhand 怎么装新版本
+/// 这一份 Airhand Plus 怎么装新版本
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// 不能自己装（调试构建、不是用安装包装的……）：打开发布页面，手动下载
@@ -39,13 +39,13 @@ pub enum Target {
     /// macOS：换掉这个 App
     #[cfg(target_os = "macos")]
     App(PathBuf),
-    /// Linux：用 deb 装的，这是装好的程序（`/usr/bin/airhand`）
+    /// Linux：用 deb 装的，这是装好的程序（`/usr/bin/airhand-plus`）
     #[cfg(target_os = "linux")]
     Deb(PathBuf),
 }
 
 impl Target {
-    /// 看看这一份 Airhand 是怎么装的。`service_mode` / `user_install`：Windows 为所有用户 / 仅为当前用户安装（见 `crate::winsvc`）
+    /// 看看这一份 Airhand Plus 是怎么装的。`service_mode` / `user_install`：Windows 为所有用户 / 仅为当前用户安装（见 `crate::winsvc`）
     #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn detect(service_mode: bool, user_install: bool) -> Target {
         #[cfg(windows)]
@@ -78,7 +78,7 @@ impl Target {
             let exe = std::env::current_exe().and_then(|p| p.canonicalize());
             match exe {
                 Ok(exe)
-                    if exe == Path::new("/usr/bin/airhand")
+                    if exe == Path::new("/usr/bin/airhand-plus")
                         && Path::new("/usr/bin/dpkg").exists() =>
                 {
                     Target::Deb(exe)
@@ -108,7 +108,7 @@ pub(super) fn agent() -> ureq::Agent {
         .https_only(true)
         .proxy(proxy)
         .user_agent(format!(
-            "Airhand/{} ({})",
+            "AirhandPlus/{} ({})",
             crate::config::VERSION,
             std::env::consts::OS
         ))
@@ -319,7 +319,7 @@ pub(super) enum Done {
 pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProblem> {
     match target {
         Target::Manual => Err(UpdateProblem::Install {
-            detail: "this copy of Airhand can't update itself".into(),
+            detail: "this copy of Airhand Plus can't update itself".into(),
         }),
         #[cfg(windows)]
         Target::WindowsAllUsers => windows::run_installer(file, true),
@@ -500,8 +500,8 @@ mod macos {
     use super::{Done, UpdateProblem, after_exit};
 
     /// 复制过来的新 App、换下来的旧 App（藏起来的名字，在现在的 App 旁边）。没删掉的之后启动时删（见 [`super::sweep`]）
-    pub(super) const STAGED: &str = ".Airhand-update-";
-    pub(super) const OLD: &str = ".Airhand-old-";
+    pub(super) const STAGED: &str = ".AirhandPlus-update-";
+    pub(super) const OLD: &str = ".AirhandPlus-old-";
 
     fn failed(what: &str, e: impl std::fmt::Display) -> UpdateProblem {
         UpdateProblem::Install {
@@ -655,7 +655,7 @@ mod macos {
                 app.join("Contents/Info.plist"),
                 format!(
                     r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.airhand.update-test</string>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.airhandplus.update-test</string>
 <key>CFBundleExecutable</key><string>x</string><key>CFBundleShortVersionString</key><string>{marker}</string></dict></plist>"#
                 ),
             )

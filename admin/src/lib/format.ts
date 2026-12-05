@@ -105,22 +105,22 @@ function shellEscape(val: string): string {
 }
 
 function sanitizeServiceName(raw: string | undefined): string {
-  const clean = (raw ?? "airhand-relay")
+  const clean = (raw ?? "airhand-plus-relay")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return clean || "airhand-relay";
+  return clean || "airhand-plus-relay";
 }
 
 export function buildRelayDockerRun(params: RelayDockerParams): string {
-  const image = (params.image || "ghcr.io/tsymq-live/airhand-server:latest").trim();
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
   const containerName = sanitizeServiceName(params.name);
   const lines = [
     "docker run -d --restart unless-stopped \\",
     `  --name ${containerName} \\`,
     "  -p 4433:4433/udp \\",
-    "  -v airhand-relay-data:/data \\",
+    "  -v airhand-plus-relay-data:/data \\",
     "  -e AIRHAND_MODE=relay \\",
     `  -e AIRHAND_CONTROL_URL=${shellEscape(params.controlUrl.trim())} \\`,
   ];
@@ -143,7 +143,7 @@ export function buildRelayDockerRun(params: RelayDockerParams): string {
 }
 
 export function buildRelayDockerCompose(params: RelayDockerParams): string {
-  const image = (params.image || "ghcr.io/tsymq-live/airhand-server:latest").trim();
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
   const serviceName = sanitizeServiceName(params.name);
   const lines = [
     "services:",
@@ -153,7 +153,7 @@ export function buildRelayDockerCompose(params: RelayDockerParams): string {
     "    ports:",
     '      - "4433:4433/udp"',
     "    volumes:",
-    "      - airhand-relay-data:/data",
+    "      - airhand-plus-relay-data:/data",
     "    environment:",
     "      AIRHAND_MODE: relay",
     `      AIRHAND_CONTROL_URL: ${JSON.stringify(params.controlUrl.trim())}`,
@@ -173,7 +173,7 @@ export function buildRelayDockerCompose(params: RelayDockerParams): string {
     "      AIRHAND_RELAY_KEY: /data/relay-key.pem",
     "",
     "volumes:",
-    "  airhand-relay-data:",
+    "  airhand-plus-relay-data:",
   );
   return lines.join("\n");
 }

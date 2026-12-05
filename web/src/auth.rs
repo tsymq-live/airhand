@@ -99,9 +99,9 @@ fn unauthorized() -> Response {
         StatusCode::UNAUTHORIZED,
         [(
             WWW_AUTHENTICATE,
-            HeaderValue::from_static(r#"Basic realm="Airhand", charset="UTF-8""#),
+            HeaderValue::from_static(r#"Basic realm="Airhand Plus", charset="UTF-8""#),
         )],
-        "Airhand: password required",
+        "Airhand Plus: password required",
     )
         .into_response()
 }

@@ -23,9 +23,9 @@
 ## 安装与卸载方式
 
 - **打包**：由 `client/src-tauri/tauri.windows.conf.json` 直接随 `bundle.resources` 打进安装目录的 `usbip\`，构建时**完全离线、不下载外部文件**。
-- **安装**：在 `windows/hooks.nsh` 中调用 `airhand.exe --install-usbip`（实现见 `src/host/usbip.rs`）：
+- **安装**：在 `windows/hooks.nsh` 中调用 `airhand-plus.exe --install-usbip`（实现见 `src/host/usbip.rs`）：
   1. 若本机已安装官方 `usbip-win2` 或其他程序创建的 `ROOT\USBIP_WIN2\UDE` 设备，保持原样不动；
   2. 通过系统自带 `pnputil.exe /add-driver usbip2_filter.inf /install` 安装上层过滤驱动；
   3. 通过 Windows SetupAPI 创建根设备并调用 `UpdateDriverForPlugAndPlayDevicesW` 安装 `usbip2_ude.inf`；
-  4. 在注册表 `HKLM\SOFTWARE\Airhand\Usbip` 记下 Airhand 安装的设备实例与 OEM INF。
-- **卸载**：卸载 Airhand 时若驱动由 Airhand 安装，可勾选同时移除（调用 `airhand.exe --uninstall-usbip`）；若由用户自行安装的官方 `usbip-win2`，卸载 Airhand 时不会改动。
+  4. 在注册表 `HKLM\SOFTWARE\AirhandPlus\Usbip` 记下 Airhand Plus 安装的设备实例与 OEM INF。
+- **卸载**：卸载 Airhand Plus 时若驱动由 Airhand Plus 安装，可勾选同时移除（调用 `airhand-plus.exe --uninstall-usbip`）；若由用户自行安装的官方 `usbip-win2`，卸载 Airhand Plus 时不会改动。

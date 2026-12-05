@@ -1,10 +1,10 @@
 [package]
-name = "airhand"
-description = "Airhand remote desktop client (controller and host in one program)"
+name = "airhand-plus"
+description = "Airhand Plus remote desktop client (controller and host in one program)"
 version = "0.4.1"
 edition = "2024"
 license = "MIT"
-default-run = "airhand"
+default-run = "airhand-plus"
 
 # 客户端是独立工作区，与服务端工作区互不影响
 [workspace]

@@ -84,7 +84,7 @@ Gamepads connected to the phone (Bluetooth, USB, the built-in controls of a hand
 
 ## Phone: Share screen (be controlled)
 
-On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
+On the "Share screen" tab, tap **Start sharing screen**: Airhand Plus asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
 
 - The **control code** is shown in large digits, with copy and share. Like the Windows installation it is **fixed** (saved in the app's own data directory, and the server keeps it for this phone) until you tap "Change control code"
 - **Account host binding**: when signed in under Settings → Account, the Share card lets you bind this device to your account (synced across all your devices under **My Bound Hosts**, and synced on unbind) and toggle **Allow pairing-free same-account access**
@@ -117,11 +117,11 @@ Settings come in categories, each showing its main settings underneath; tap one 
 
 ## Updates
 
-Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
+Like on computers, Airhand Plus checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
 
 - **Update channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`). Updates only go forward; switching back to stable doesn't downgrade
-- **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
-- **Installing**: tap "Update to vX.Y.Z" to download the APK, which is checked against the SHA-256 GitHub records and handed to the system installer. The system asks once (the first time it also asks you to allow Airhand to "install unknown apps"; from Android 12, it may stop asking once Airhand has updated itself). Installing closes Airhand, ending remote sessions and screen sharing; open it again afterwards
+- **Check automatically** (on by default): when Airhand Plus opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
+- **Installing**: tap "Update to vX.Y.Z" to download the APK, which is checked against the SHA-256 GitHub records and handed to the system installer. The system asks once (the first time it also asks you to allow Airhand Plus to "install unknown apps"; from Android 12, it may stop asking once Airhand Plus has updated itself). Installing closes Airhand Plus, ending remote sessions and screen sharing; open it again afterwards
 - The new APK must be signed with the same key as the installed one (released APKs always are); a copy you built with another key can't be updated over, and you're told to uninstall first and install from the release page. Debug builds (package name ending in `.debug`) don't update themselves and just open the release page
 - Only released APKs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates)
 
@@ -135,4 +135,4 @@ Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://gith
 
 ## Where the data is stored
 
-Settings (`settings.json`), saved devices (`devices.json`), signed-in account session and host binding (`account-store.json`), this phone's control code with the secret to reclaim it (`host.json`), its pairing code with the paired devices (`pairing.json`), the game key layouts (`game.json`) and the crash log (`crashes/`) are only kept in the app's private directory (`/data/data/app.airhand.android/files/`), which other apps can't read. Backup and device transfer are disabled in the manifest, and **uninstalling the app deletes all of it** (the crash log too: copy it out first if you want to report a problem). Runtime logs only go to logcat.
+Settings (`settings.json`), saved devices (`devices.json`), signed-in account session and host binding (`account-store.json`), this phone's control code with the secret to reclaim it (`host.json`), its pairing code with the paired devices (`pairing.json`), the game key layouts (`game.json`) and the crash log (`crashes/`) are only kept in the app's private directory (`/data/data/app.airhandplus.android/files/`), which other apps can't read. Backup and device transfer are disabled in the manifest, and **uninstalling the app deletes all of it** (the crash log too: copy it out first if you want to report a problem). Runtime logs only go to logcat.

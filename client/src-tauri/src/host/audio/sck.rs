@@ -72,7 +72,7 @@ impl Loopback {
             &target,
             &config,
             &[SCStreamOutputType::Screen, SCStreamOutputType::Audio],
-            "app.airhand.audio",
+            "app.airhandplus.audio",
             move |sb, kind| {
                 if kind == SCStreamOutputType::Audio {
                     receive(sb, &rx);

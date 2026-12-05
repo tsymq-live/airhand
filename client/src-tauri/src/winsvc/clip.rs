@@ -45,7 +45,7 @@ const COPIED_WAIT: Duration = Duration::from_secs(35);
 const KEEP_OFFERS: usize = 4;
 
 fn pipe_name(session: u32) -> String {
-    format!(r"\\.\pipe\airhand-clip-{session}")
+    format!(r"\\.\pipe\airhand-plus-clip-{session}")
 }
 
 /// 管道上的消息（见模块说明）

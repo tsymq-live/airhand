@@ -50,7 +50,7 @@ pub fn state() -> Option<State> {
 /// `interactive`：用户点了菜单。要在系统设置里允许时直接打开那个页面（第一次运行时默认打开的那次不打开，免得吓人）
 pub fn set(on: bool, interactive: bool) -> Result<State, String> {
     match state() {
-        None => return Err("Airhand isn't running from an app bundle".into()),
+        None => return Err("Airhand Plus isn't running from an app bundle".into()),
         Some(State::NotInstalled) => return Ok(State::NotInstalled),
         Some(_) => {}
     }
@@ -158,41 +158,41 @@ mod tests {
     fn finds_the_bundle() {
         let p = |s: &str| bundle_of(Path::new(s));
         assert_eq!(
-            p("/Applications/Airhand.app/Contents/MacOS/airhand"),
-            Some(PathBuf::from("/Applications/Airhand.app"))
+            p("/Applications/Airhand Plus.app/Contents/MacOS/airhand-plus"),
+            Some(PathBuf::from("/Applications/Airhand Plus.app"))
         );
         // 开发时直接运行的可执行文件
-        assert_eq!(p("/Users/me/airhand/target/release/airhand"), None);
-        assert_eq!(p("/Applications/Airhand/Contents/MacOS/airhand"), None);
-        assert_eq!(p("/x/Airhand.app/Contents/Resources/airhand"), None);
-        assert_eq!(p("airhand"), None);
+        assert_eq!(p("/Users/me/airhand/target/release/airhand-plus"), None);
+        assert_eq!(p("/Applications/Airhand Plus/Contents/MacOS/airhand-plus"), None);
+        assert_eq!(p("/x/Airhand Plus.app/Contents/Resources/airhand-plus"), None);
+        assert_eq!(p("airhand-plus"), None);
     }
 
     #[test]
     fn only_from_the_applications_folder() {
         let home = Some(Path::new("/Users/me"));
-        assert!(installed(Path::new("/Applications/Airhand.app"), home));
+        assert!(installed(Path::new("/Applications/Airhand Plus.app"), home));
         assert!(installed(
-            Path::new("/Applications/Tools/Airhand.app"),
+            Path::new("/Applications/Tools/Airhand Plus.app"),
             home
         ));
         assert!(installed(
-            Path::new("/Users/me/Applications/Airhand.app"),
+            Path::new("/Users/me/Applications/Airhand Plus.app"),
             home
         ));
         // 下载目录、磁盘映像、系统挪到临时位置运行的
         assert!(!installed(
-            Path::new("/Users/me/Downloads/Airhand.app"),
+            Path::new("/Users/me/Downloads/Airhand Plus.app"),
             home
         ));
-        assert!(!installed(Path::new("/Volumes/Airhand/Airhand.app"), home));
+        assert!(!installed(Path::new("/Volumes/Airhand Plus/Airhand Plus.app"), home));
         assert!(!installed(
-            Path::new("/private/var/folders/ab/T/AppTranslocation/X/d/Airhand.app"),
+            Path::new("/private/var/folders/ab/T/AppTranslocation/X/d/Airhand Plus.app"),
             home
         ));
-        assert!(!installed(Path::new("/ApplicationsX/Airhand.app"), home));
+        assert!(!installed(Path::new("/ApplicationsX/Airhand Plus.app"), home));
         assert!(!installed(
-            Path::new("/Users/me/Applications/Airhand.app"),
+            Path::new("/Users/me/Applications/Airhand Plus.app"),
             None
         ));
     }

@@ -152,7 +152,7 @@ sealed interface UpdateState {
 
 /** 选版本（纯函数，单元测试见 UpdateCheckTest） */
 object UpdateCheck {
-    /** 发布里的 APK 叫 `Airhand_<版本>_android.apk`（见 release.yml） */
+    /** 发布里的 APK 叫 `AirhandPlus_<版本>_android.apk`（见 release.yml） */
     const val ASSET_SUFFIX = "android.apk"
 
     /** `sha256:<64 位十六进制>` → 小写十六进制 */
@@ -176,7 +176,7 @@ object UpdateCheck {
             val pre = r.optBoolean("prerelease") || v.prerelease
             if ((channel == UpdateChannel.STABLE && pre) || v <= current) continue
             if (best != null && v <= best.first) continue
-            val name = "Airhand_${v}_$suffix"
+            val name = "AirhandPlus_${v}_$suffix"
             val assets = r.optJSONArray("assets") ?: JSONArray()
             fun asset(n: String): JSONObject? = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
                 .firstOrNull { it.optString("name") == n && it.optString("browser_download_url").startsWith(download) }
@@ -272,7 +272,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
         job = scope.launch {
             try {
                 val found = UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
-                Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand is up to date (${channel.id})")
+                Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand Plus is up to date (${channel.id})")
                 // 检查期间换了通道：按新的通道再查一次
                 if (settings.value.updateChannel != channel) {
                     _state.value = before
@@ -352,7 +352,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
         // 一分钟收不到数据算断了（下载不限总时长）
         c.readTimeout = 60_000
         c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
+        c.setRequestProperty("User-Agent", "AirhandPlus/${BuildConfig.VERSION_NAME} (android)")
         accept?.let { c.setRequestProperty("Accept", it) }
         return c
     }
@@ -513,9 +513,9 @@ class Updater(context: Context, private val settings: SettingsStore) {
         private const val TAG = "airhand"
 
         /** 发布版的包名（调试版多了 .debug） */
-        const val RELEASE_PACKAGE = "app.airhand.android"
+        const val RELEASE_PACKAGE = "app.airhandplus.android"
 
-        const val ACTION_INSTALL_RESULT = "app.airhand.android.UPDATE_INSTALLED"
+        const val ACTION_INSTALL_RESULT = "app.airhandplus.android.UPDATE_INSTALLED"
         private const val AUTO_EVERY_MS = 6 * 3600 * 1000L
 
         /** APK 不会有这么大：超过了就不是它 */

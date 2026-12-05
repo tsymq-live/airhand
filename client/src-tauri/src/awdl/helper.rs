@@ -1,15 +1,15 @@
 //! 和 root 助手（`helper.c`）打交道：装上、拿掉、连上去"拿着"它。
 //!
 //! 装在哪里（都属于 root，普通用户改不了）：
-//! * `/Library/PrivilegedHelperTools/app.airhand.awdl`：助手本身，编译进了 Airhand（[`BINARY`]）；
-//! * `/Library/LaunchDaemons/app.airhand.awdl.plist`：launchd 的配置。launchd 开机时替它监听 [`SOCKET`]，
+//! * `/Library/PrivilegedHelperTools/app.airhandplus.awdl`：助手本身，编译进了 Airhand Plus（[`BINARY`]）；
+//! * `/Library/LaunchDaemons/app.airhandplus.awdl.plist`：launchd 的配置。launchd 开机时替它监听 [`SOCKET`]，
 //!   有连接来了才以 root 身份启动它（没人用的时候不运行）。
 //!
 //! 安装、移除各要一次管理员密码：用 `osascript` 的 `do shell script … with administrator privileges`，
 //! 由系统弹出输入密码（或者触控 ID）的对话框。脚本整个作为参数交给它，助手的内容以 base64 写在脚本里，
 //! 中间不经过普通用户写得了的临时文件（不然别的程序可以在 root 复制之前把它换掉）。
 //!
-//! Airhand 是 ad-hoc 签名的，用不了 `SMAppService.daemon`（系统只给有开发者签名的 App 注册守护进程），
+//! Airhand Plus 是 ad-hoc 签名的，用不了 `SMAppService.daemon`（系统只给有开发者签名的 App 注册守护进程），
 //! 所以按传统的做法装进 /Library/LaunchDaemons；macOS 13 起"系统设置 → 通用 → 登录项与扩展"里的
 //! "允许在后台"会列出它，在那里关掉的话它就不运行了。
 
@@ -22,20 +22,20 @@ use std::time::Duration;
 use base64::Engine;
 
 /// launchd 里的名字
-pub const LABEL: &str = "app.airhand.awdl";
+pub const LABEL: &str = "app.airhandplus.awdl";
 /// 助手所在的目录（很多 Mac 上本来没有，安装时建、卸载时空了就删）
 const TOOLS: &str = "/Library/PrivilegedHelperTools";
-pub const PROGRAM: &str = "/Library/PrivilegedHelperTools/app.airhand.awdl";
-pub const PLIST: &str = "/Library/LaunchDaemons/app.airhand.awdl.plist";
+pub const PROGRAM: &str = "/Library/PrivilegedHelperTools/app.airhandplus.awdl";
+pub const PLIST: &str = "/Library/LaunchDaemons/app.airhandplus.awdl.plist";
 /// launchd 替助手监听的地方（谁都能连：能做的只有"远程控制期间暂停 AWDL"这一件事）
-pub const SOCKET: &str = "/var/run/app.airhand.awdl.sock";
+pub const SOCKET: &str = "/var/run/app.airhandplus.awdl.sock";
 /// 助手的版本，和 `helper.c` 的 `GREETING` 一致（测试里检查）
 pub const VERSION: u32 = 1;
-/// 助手的开场白：`airhand-awdl <版本>\n`
-const GREETING: &str = "airhand-awdl ";
+/// 助手的开场白：`airhand-plus-awdl <版本>\n`
+const GREETING: &str = "airhand-plus-awdl ";
 
 /// 编译好的助手（见 build.rs 的 `awdl_helper`）
-pub static BINARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/airhand-awdl"));
+pub static BINARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/airhand-plus-awdl"));
 
 /// 等助手回话最多这么久（launchd 要先启动它）
 const ANSWER: Duration = Duration::from_secs(3);
@@ -55,7 +55,7 @@ pub fn installed() -> Installed {
     }
     match std::fs::read(PROGRAM) {
         Ok(bytes) if bytes == BINARY => Installed::Yes,
-        // 别的构建（另一台机器编译的同一个版本）、更新的 Airhand 装的：看版本
+        // 别的构建（另一台机器编译的同一个版本）、更新的 Airhand Plus 装的：看版本
         Ok(bytes) => match version_in(&bytes) {
             Some(v) if v >= VERSION => Installed::Yes,
             _ => Installed::Outdated,
@@ -306,8 +306,8 @@ mod tests {
     fn embedded_helper_has_this_version() {
         assert!(BINARY.len() > 1000 && BINARY.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]));
         assert_eq!(version_in(BINARY), Some(VERSION));
-        assert_eq!(version_in(b"xx airhand-awdl 12\n"), Some(12));
-        assert_eq!(version_in(b"airhand-awdl x"), None);
+        assert_eq!(version_in(b"xx airhand-plus-awdl 12\n"), Some(12));
+        assert_eq!(version_in(b"airhand-plus-awdl x"), None);
     }
 
     /// 脚本：解出来的就是助手本身，plist 是合法的
@@ -330,7 +330,7 @@ mod tests {
         );
         assert!(
             script.contains(
-                "launchctl bootstrap system /Library/LaunchDaemons/app.airhand.awdl.plist"
+                "launchctl bootstrap system /Library/LaunchDaemons/app.airhandplus.awdl.plist"
             )
         );
         let dir = tempfile::tempdir().unwrap();
@@ -441,17 +441,18 @@ mod tests {
             let before = tree(&root);
             run(install_script(b"helper"));
             assert_eq!(
-                std::fs::read(root.join("Library/PrivilegedHelperTools/app.airhand.awdl")).unwrap(),
+                std::fs::read(root.join("Library/PrivilegedHelperTools/app.airhandplus.awdl"))
+                    .unwrap(),
                 b"helper"
             );
             assert!(
-                root.join("Library/LaunchDaemons/app.airhand.awdl.plist")
+                root.join("Library/LaunchDaemons/app.airhandplus.awdl.plist")
                     .is_file()
             );
             // launchd 里开着的套接字（替身不会建，模拟一下）、装到一半留下的临时文件
-            std::fs::write(root.join("var/run/app.airhand.awdl.sock"), b"").unwrap();
+            std::fs::write(root.join("var/run/app.airhandplus.awdl.sock"), b"").unwrap();
             std::fs::write(
-                root.join("Library/PrivilegedHelperTools/.app.airhand.awdl.123"),
+                root.join("Library/PrivilegedHelperTools/.app.airhandplus.awdl.123"),
                 b"",
             )
             .unwrap();
@@ -461,7 +462,7 @@ mod tests {
             assert!(!calls.contains("enable"), "{calls}");
             assert!(
                 calls.contains("bootstrap system")
-                    && calls.contains("bootout system/app.airhand.awdl")
+                    && calls.contains("bootout system/app.airhandplus.awdl")
             );
         }
     }

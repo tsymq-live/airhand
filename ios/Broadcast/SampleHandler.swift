@@ -6,7 +6,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         runner.onFail = { [weak self] message in
-            self?.finishBroadcastWithError(NSError(domain: "app.airhand", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
+            self?.finishBroadcastWithError(NSError(domain: "app.airhandplus", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
         }
         runner.start()
     }

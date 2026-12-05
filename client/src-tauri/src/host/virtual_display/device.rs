@@ -1,16 +1,16 @@
 //! 虚拟显示器的设备：MttVDD（Virtual Display Driver，<https://github.com/VirtualDrivers/Virtual-Display-Driver>，MIT 许可）。
 //!
 //! 驱动随安装包带着（`windows/vdd/`，见那里的 README），为所有用户安装时安装程序问用户要不要装，
-//! 装的时候运行 `airhand.exe --install-vdd`，卸载时可以选择一起删除（`--uninstall-vdd`，见 `crate::winsvc`）。
+//! 装的时候运行 `airhand-plus.exe --install-vdd`，卸载时可以选择一起删除（`--uninstall-vdd`，见 `crate::winsvc`）。
 //!
-//! * 设备是 Airhand 自己建的一个根设备 [`INSTANCE`]，硬件 ID 是驱动的 INF 认的 [`HARDWARE_ID`]。平时**停用**着：
+//! * 设备是 Airhand Plus 自己建的一个根设备 [`INSTANCE`]，硬件 ID 是驱动的 INF 认的 [`HARDWARE_ID`]。平时**停用**着：
 //!   MttVDD 启用着就至少有一个虚拟显示器（个数写 0 也当成 1），会多出一块看不见的扩展屏，鼠标、窗口都会跑过去。
 //!   要用的时候启用、用完停用（[`set_enabled`]，要管理员权限：被控端以 SYSTEM 身份运行）。停用是持久的：
 //!   重启之后还停用着；
 //! * 驱动启用时读设置文件 `vdd_settings.xml`，所在的目录在注册表 [`DRIVER_KEY`] 的 `VDDPATH` 里（不设置时是
 //!   `C:\VirtualDisplayDriver`）。安装时设成 [`settings_dir`]，被控端每次启用之前重写它（[`write_settings`]）：
 //!   一个显示器，想要的分辨率排第一（驱动把第一个当作首选，第一次见到它的 Windows 就用这个）；
-//! * 安装时在 [`RECORD`] 记下这是 Airhand 装的设备。这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 用的）时不装、
+//! * 安装时在 [`RECORD`] 记下这是 Airhand Plus 装的设备。这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 或原版 Airhand 用的）时不装、
 //!   也不用它：同一个驱动的两个设备会抢同一个设置文件和命名管道，启用、停用也会打断别人的虚拟显示器；
 //! * 驱动的签名是 SignPath Foundation 的代码签名证书（不是微软的）：安装时 Windows 会问用户要不要安装这个发布者的
 //!   设备软件（所以由安装程序在前台装，不由服务在后台悄悄装）。Windows 11 的 ARM64 版只认微软签名的驱动，装不上。
@@ -41,20 +41,22 @@ use super::Mode;
 
 /// 驱动的 INF 认的硬件 ID
 pub const HARDWARE_ID: &str = r"Root\MttVDD";
-/// Airhand 建的设备（固定的实例 ID：重装、升级都是同一个设备，Windows 记着的显示设置也接着用）
-pub const INSTANCE: &str = r"ROOT\AIRHANDVIRTUALDISPLAY\0000";
-/// Airhand 记下的安装信息：`Instance`（是 Airhand 装的）、`Isolated`（防窥撤下了本机的显示器，还没恢复）。
+/// Airhand Plus 建的设备（固定的实例 ID：重装、升级都是同一个设备，Windows 记着的显示设置也接着用）
+pub const INSTANCE: &str = r"ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000";
+/// Airhand Plus 记下的安装信息：`Instance`（是 Airhand Plus 装的）、`Isolated`（防窥撤下了本机的显示器，还没恢复）。
 /// 安装程序还在这里记 `Asked`（问过用户要不要装了，见 `windows/hooks.nsh`）
-pub const RECORD: &str = r"SOFTWARE\Airhand\VirtualDisplay";
+pub const RECORD: &str = r"SOFTWARE\AirhandPlus\VirtualDisplay";
 /// 驱动读的注册表：`VDDPATH` 是设置文件所在的目录
 const DRIVER_KEY: &str = r"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
 /// 设置文件所在的目录：SYSTEM 和管理员能改，别人（包括运行驱动的 LOCAL SERVICE）只能读
 const SETTINGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)";
 
-/// 设置文件所在的目录：`%ProgramData%\Airhand\VirtualDisplay`
+/// 设置文件所在的目录：`%ProgramData%\AirhandPlus\VirtualDisplay`
 pub fn settings_dir() -> PathBuf {
     let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    PathBuf::from(data).join("Airhand").join("VirtualDisplay")
+    PathBuf::from(data)
+        .join("AirhandPlus")
+        .join("VirtualDisplay")
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -261,7 +263,7 @@ pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>)
         .unwrap_or_else(|| "default".to_string());
     let mut out = format!(
         "<?xml version='1.0' encoding='utf-8'?>\n\
-         <!-- Written by Airhand before it enables its virtual display: edits are overwritten. -->\n\
+         <!-- Written by Airhand Plus before it enables its virtual display: edits are overwritten. -->\n\
          <vdd_settings>\n    <monitors>\n        <count>{count}</count>\n    </monitors>\n\
          \x20   <gpu>\n        <friendlyname>{gpu}</friendlyname>\n    </gpu>\n    <resolutions>\n",
     );
@@ -382,7 +384,7 @@ fn instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// 这台电脑上有别的（不是 Airhand 建的）MttVDD 设备
+/// 这台电脑上有别的（不是 Airhand Plus 建的）MttVDD 设备
 fn foreign_device() -> Result<bool> {
     unsafe {
         let set = Owned::new(SetupDiGetClassDevsW(
@@ -537,11 +539,11 @@ pub fn install(inf: &Path) -> Result<Installed> {
     Ok(Installed::Done)
 }
 
-/// `--uninstall-vdd`：删掉 Airhand 装的设备、驱动和设置（卸载时用户勾选了的话）。不是 Airhand 装的什么也不动
+/// `--uninstall-vdd`：删掉 Airhand Plus 装的设备、驱动和设置（卸载时用户勾选了的话）。不是 Airhand Plus 装的什么也不动
 pub fn uninstall() -> Result<()> {
     ensure!(elevated(), "administrator rights are needed");
     if !recorded() {
-        info!("Airhand didn't install a virtual display driver, nothing to remove");
+        info!("Airhand Plus didn't install a virtual display driver, nothing to remove");
         return Ok(());
     }
     super::recover();

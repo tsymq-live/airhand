@@ -31,19 +31,19 @@
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | 剪贴板传文件时，一次粘贴经中转最多传多少（可以写 `512KiB`、`2GiB` 或字节数；`0`：中转不传文件；`unlimited`：不限）。两端直连通着时不经中转，不受它限制。服务器只看得到密文，按单条流兜底，这是资源上的限制，不是安全边界 |
 | `RUST_LOG` | `info` | 日志级别 |
 
-镜像（`ghcr.io/sqlpxc/airhand-server`，见[镜像与升级](#镜像与升级)）基于 distroless，约 28 MB，容器里以 root 运行：挂载进来的 `data/` 不管属于谁都写得进去（目录不存在时 Docker 会替你建一个属于 root 的）。Linux 宿主机上用 rootful Docker 时，服务在里面生成的文件属于 root，读取、备份、删除要用 sudo。
+镜像（`ghcr.io/tsymq-live/airhand-plus-server`，见[镜像与升级](#镜像与升级)）基于 distroless，约 28 MB，容器里以 root 运行：挂载进来的 `data/` 不管属于谁都写得进去（目录不存在时 Docker 会替你建一个属于 root 的）。Linux 宿主机上用 rootful Docker 时，服务在里面生成的文件属于 root，读取、备份、删除要用 sudo。
 
 **UDP 缓冲区**：服务器把 socket 的收发缓冲区设成 8 MiB（系统默认只有约 208 KB，几十 Mbps 的画面一个突发就能把它填满、整批丢包，表现为卡顿和延迟尖峰）。Linux 内核会把超过 `net.core.rmem_max` / `wmem_max` 的部分悄悄截掉（容器里改不了，要在宿主机上改），被截掉时服务器启动时会在日志里警告：
 
 ```bash
 sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 # 重启后仍然有效：
-echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand.conf
+echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand-plus.conf
 ```
 
 ## 网页控制台（Docker）
 
-控制端也可以跑在容器里：用 Docker Compose 启动，浏览器打开一个端口就是控制台，操作的电脑上不用安装或构建任何东西。界面和桌面版的控制台完全一样（多会话、多屏总览、画质、声音、剪贴板……）；被控的电脑仍然运行 Airhand 客户端。
+控制端也可以跑在容器里：用 Docker Compose 启动，浏览器打开一个端口就是控制台，操作的电脑上不用安装或构建任何东西。界面和桌面版的控制台完全一样（多会话、多屏总览、画质、声音、剪贴板……）；被控的电脑仍然运行 Airhand Plus 客户端。
 
 ```bash
 cd web
@@ -65,7 +65,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 | `AIRHAND_SERVER` | （必填） | 中转服务器地址 `host:port` |
 | `AIRHAND_API_URL` | 空（自动从信令读取） | 当客户端仅通过 Web 控制台接入时，显式覆盖中转控制面 HTTP/HTTPS URL（用于账号登录、设备绑定与云端设备列表代理） |
 | `AIRHAND_SERVER_FP` | 空 | 中转服务器的证书指纹。留空则第一次连上时记住服务器的证书（`data/server-trust.txt`），之后证书变了就拒绝连接；服务器确实换了证书时删掉这个文件 |
-| `AIRHAND_NAME` | `Airhand Web` | 被控端托盘里“谁在控制”显示的名称 |
+| `AIRHAND_NAME` | `Airhand Plus Web` | 被控端托盘里“谁在控制”显示的名称 |
 | `AIRHAND_WEB_IDENTITY` | `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`（镜像里是 `/data/controller-key.txt`） | 网页控制台的端到端加密身份（所有标签页共用的一把私钥，文件权限 600）。和网页控制台配对过的电脑靠它认出网页控制台；没有地方保存时只在内存里，每次重启都要重新配对。账号登录与设备列表按浏览器的 `HttpOnly` 会话 Cookie 隔离，并由同源 `X-Airhand-Web: 1` 头防 CSRF。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |
 | `AIRHAND_WEB_PASSWORD` | 空 | 访问密码：浏览器弹出登录框，用户名随意。留空则任何能访问这个端口的人都能使用控制台（连接每台电脑仍然需要它的控制码） |
 | `AIRHAND_WEB_PORT` | `8090` | 映射到宿主机的端口 |
@@ -79,7 +79,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 - 剪贴板用的是浏览器的剪贴板：对方复制的文本写进本机剪贴板（页面在前台时）；本机复制的文本在回到这个页面时发给对方，需要浏览器允许读取剪贴板（Chrome / Edge 第一次会询问）。Firefox 不允许网页自动读取剪贴板，只能从对方同步过来
 - 不全屏时，Ctrl+W、Ctrl+T 等快捷键会被浏览器拦截；全屏时 Chrome / Edge 会锁定键盘，Win、Alt+Tab 等也发给远端
 - 放在反向代理后面（例如用自己的域名和证书）：代理到容器的 `http://…:8080`，需要转发 WebSocket（`/ws`）并保留 `Host` 头（或设置 `X-Forwarded-Host`），否则会被当成跨站请求拒绝。可以放在子路径下
-- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。除了到中转服务器的出站 UDP 和入站的这一个 TCP 端口外，启用账号功能时还需要到中转控制面（默认 TCP 8091 或 `AIRHAND_API_URL`）的出站 HTTP/HTTPS TCP 连接
+- 镜像（`ghcr.io/tsymq-live/airhand-plus-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。除了到中转服务器的出站 UDP 和入站的这一个 TCP 端口外，启用账号功能时还需要到中转控制面（默认 TCP 8091 或 `AIRHAND_API_URL`）的出站 HTTP/HTTPS TCP 连接
 
 ## 镜像与升级
 
@@ -87,8 +87,8 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 
 | 镜像 | 用途 |
 |---|---|
-| `ghcr.io/sqlpxc/airhand-server` | 中转服务器（`docker-compose.yml`） |
-| `ghcr.io/sqlpxc/airhand-web` | 网页控制台（`web/docker-compose.yml`） |
+| `ghcr.io/tsymq-live/airhand-plus-server` | 中转服务器（`docker-compose.yml`） |
+| `ghcr.io/tsymq-live/airhand-plus-web` | 网页控制台（`web/docker-compose.yml`） |
 
 每个版本都有版本号标签（`0.4.2`，预发布版是 `0.4.2-rc.1`）；正式版还会更新 `0.4` 这样的次版本标签和 `latest`。
 
@@ -107,6 +107,6 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 - 不用 Compose 也可以直接运行，例如中转服务器（环境变量用 `-e` 传入）：
 
   ```bash
-  docker run -d --name airhand-server --restart unless-stopped \
-    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+  docker run -d --name airhand-plus-server --restart unless-stopped \
+    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest
   ```

@@ -70,7 +70,7 @@ void *ah_vd_create(uint32_t width, uint32_t height, int hidpi, double hz, double
             static dispatch_queue_t queue;
             static dispatch_once_t once;
             dispatch_once(&once, ^{
-                queue = dispatch_queue_create("app.airhand.virtual-display", DISPATCH_QUEUE_SERIAL);
+                queue = dispatch_queue_create("app.airhandplus.virtual-display", DISPATCH_QUEUE_SERIAL);
             });
             uint32_t scale = hidpi ? 2 : 1;
             CGVirtualDisplayDescriptor *descriptor = [[descriptorClass() alloc] init];

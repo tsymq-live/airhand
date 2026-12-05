@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Airhand</string>
+    <string name="app_name" translatable="false">Airhand Plus</string>
 
     <!-- Common -->
     <string name="cancel">Cancel</string>
@@ -45,7 +45,7 @@
 
     <!-- Remote tab -->
     <string name="connect_title">Connect to a device</string>
-    <string name="connect_hint">Enter the 6-digit control code shown in Airhand on the other device</string>
+    <string name="connect_hint">Enter the 6-digit control code shown in Airhand Plus on the other device</string>
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
@@ -61,13 +61,13 @@
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
     <string name="share_intro_title">Let someone help you remotely</string>
-    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in Airhand (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
+    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in Airhand Plus (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
     <string name="share_start">Start sharing screen</string>
     <string name="share_cancelled">Cancelled, sharing didn\'t start</string>
     <string name="share_your_code">Your control code</string>
     <string name="share_ready">Waiting for someone to connect</string>
-    <string name="share_code_message">Connect to my phone with Airhand, control code: %1$s</string>
-    <string name="share_codes_message">Connect to my phone with Airhand, control code: %1$s, pairing code (only needed the first time): %2$s</string>
+    <string name="share_code_message">Connect to my phone with Airhand Plus, control code: %1$s</string>
+    <string name="share_codes_message">Connect to my phone with Airhand Plus, control code: %1$s, pairing code (only needed the first time): %2$s</string>
     <string name="share_pairing">Pairing code</string>
     <string name="share_pairing_desc">A device connecting for the first time also needs this code. Once paired, the control code alone is enough</string>
     <string name="share_pairing_locked">Pairing is paused after too many wrong codes. Pick a new pairing code to allow pairing again</string>
@@ -117,13 +117,13 @@
     <string name="session_safety">Safety code %1$s</string>
     <string name="pairing_title">Enter the pairing code</string>
     <string name="pairing_label">Pairing code</string>
-    <string name="pairing_hint">The 6-digit pairing code shown on the other device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone). It remembers this phone once paired</string>
+    <string name="pairing_hint">The 6-digit pairing code shown on the other device (in the Airhand Plus tray menu on a computer, under Share screen in Airhand Plus on a phone). It remembers this phone once paired</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>
-    <string name="a11y_guide_steps">1. Tap “Open settings” and find “Airhand remote control” under Accessibility (maybe under “Downloaded apps” or “Installed services”)\n2. Turn it on and confirm\n3. Come back to Airhand</string>
+    <string name="a11y_guide_steps">1. Tap “Open settings” and find “Airhand Plus remote control” under Accessibility (maybe under “Downloaded apps” or “Installed services”)\n2. Turn it on and confirm\n3. Come back to Airhand Plus</string>
     <string name="a11y_guide_restricted">If the switch is greyed out with “Restricted setting”: tap “App info”, then ⋮ at the top right → “Allow restricted settings”, and try again.</string>
-    <string name="accessibility_label">Airhand remote control</string>
+    <string name="accessibility_label">Airhand Plus remote control</string>
 
     <!-- 剪贴板里的文件（core/ClipFiles.kt） -->
     <string name="share_label">Send to the other device</string>
@@ -131,13 +131,13 @@
     <string name="clip_files_title">The other device copied %1$d item(s)</string>
     <string name="clip_files_text">%1$s\nPaste them in an app, or save them to Downloads</string>
     <string name="clip_files_save">Save to Downloads</string>
-    <string name="clip_files_saved">Saved to Downloads/Airhand</string>
+    <string name="clip_files_saved">Saved to Downloads/Airhand Plus</string>
     <string name="clip_files_saved_app">Saved to %1$s</string>
     <string name="clip_files_failed">Couldn\'t save %1$s</string>
     <string name="clip_files_offered">Put on the other device\'s clipboard: paste over there</string>
     <string name="clip_files_no_target">Not connected to any device</string>
     <string name="accessibility_summary">Lets devices watching this phone operate it</string>
-    <string name="accessibility_description">When this is on, devices connected to this phone through Airhand can tap, swipe, go back and type text on it. Airhand doesn\'t read what\'s on the screen; it only performs actions while someone is controlling the phone remotely. It only works while you share the screen, and you can turn it off at any time.</string>
+    <string name="accessibility_description">When this is on, devices connected to this phone through Airhand Plus can tap, swipe, go back and type text on it. Airhand Plus doesn\'t read what\'s on the screen; it only performs actions while someone is controlling the phone remotely. It only works while you share the screen, and you can turn it off at any time.</string>
 
     <!-- Notification -->
     <string name="notification_channel">Screen sharing</string>
@@ -226,9 +226,9 @@
         <item quantity="one">%1$d record · last one %2$s</item>
         <item quantity="other">%1$d records · last one %2$s</item>
     </plurals>
-    <string name="crash_log_text">Recorded when Airhand crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. It stays in the app\'s private folder and is deleted when you uninstall.</string>
+    <string name="crash_log_text">Recorded when Airhand Plus crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. It stays in the app\'s private folder and is deleted when you uninstall.</string>
     <string name="crash_log_cleared">Crash log cleared</string>
-    <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About &amp; data</string>
+    <string name="crash_log_notice">Airhand Plus closed unexpectedly. To report it, copy the crash log in Settings → About &amp; data</string>
     <string name="crash_log_view">View</string>
 
     <!-- Updates (see core/Update.kt) -->
@@ -236,20 +236,20 @@
     <string name="update_check">Check for updates</string>
     <string name="update_idle">Not checked yet</string>
     <string name="update_checking">Checking for updates…</string>
-    <string name="update_up_to_date">Airhand is up to date (%1$s)</string>
+    <string name="update_up_to_date">Airhand Plus is up to date (%1$s)</string>
     <string name="update_available">Version %1$s is available</string>
     <string name="update_available_pre">Pre-release %1$s is available</string>
     <string name="update_install">Update to %1$s</string>
     <string name="update_download">Download %1$s from the release page</string>
     <string name="update_downloading">Downloading %1$s… %2$d%%</string>
-    <string name="update_installing">Installing %1$s: confirm in the system dialog, then reopen Airhand</string>
+    <string name="update_installing">Installing %1$s: confirm in the system dialog, then reopen Airhand Plus</string>
     <string name="update_continue">Continue installing</string>
     <string name="update_failed_check">Couldn\'t check for updates: %1$s</string>
     <string name="update_failed_install">Couldn\'t update to %1$s: %2$s</string>
     <string name="update_retry">Tap to retry</string>
     <string name="update_notes">What\'s new</string>
     <string name="update_notes_desc">Open the release page in the browser</string>
-    <string name="update_restart_note">Installing closes Airhand: remote sessions and screen sharing end</string>
+    <string name="update_restart_note">Installing closes Airhand Plus: remote sessions and screen sharing end</string>
     <string name="update_debug_note">Debug builds don\'t update themselves: download the new version from the release page.</string>
     <string name="update_channel">Update channel</string>
     <string name="update_channel_stable">Stable</string>
@@ -257,13 +257,13 @@
     <string name="update_channel_prerelease">Pre-release</string>
     <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
     <string name="update_auto">Check automatically</string>
-    <string name="update_auto_desc">When Airhand opens, at most every 6 hours. Nothing is installed until you tap Update</string>
-    <string name="update_found">Airhand %1$s is available</string>
+    <string name="update_auto_desc">When Airhand Plus opens, at most every 6 hours. Nothing is installed until you tap Update</string>
+    <string name="update_found">Airhand Plus %1$s is available</string>
     <string name="update_now">Update</string>
     <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
     <string name="update_problem_corrupted">the download failed verification</string>
     <string name="update_problem_declined">installation was cancelled</string>
-    <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand first, then install it from the release page</string>
+    <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand Plus first, then install it from the release page</string>
     <string name="update_problem_install">installation failed (%1$s)</string>
 
     <!-- Quality presets (same as the desktop console) -->
@@ -382,8 +382,8 @@
     <string name="privacy_starting_mac">Turning on</string>
     <string name="privacy_on">On: the remote monitors are blank and its keyboard and mouse don\'t work. Turns off after you disconnect; if the connection drops it waits 30 seconds for you to reconnect and stays on if you do</string>
     <string name="privacy_failed">Couldn\'t turn on privacy mode (%1$s), the remote screen is back to normal. You can try again</string>
-    <string name="privacy_unavailable">Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver</string>
-    <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
+    <string name="privacy_unavailable">Not available on the remote computer: Airhand Plus has to be installed for all users, together with the virtual display driver</string>
+    <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand Plus in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
     <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
 
@@ -391,9 +391,9 @@
     <string name="gamepads">Gamepads</string>
     <string name="gamepad_toggle">Plug gamepads into the remote computer</string>
     <string name="gamepad_ready">Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate</string>
-    <string name="gamepad_no_driver_windows">The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand</string>
+    <string name="gamepad_no_driver_windows">The remote computer needs the gamepad driver usbip-win2: run the Airhand Plus installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand Plus</string>
     <string name="gamepad_no_driver_linux">The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there</string>
-    <string name="gamepad_no_permission">Airhand on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand docs</string>
+    <string name="gamepad_no_permission">Airhand Plus on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand Plus docs</string>
     <string name="gamepad_failed">The remote computer couldn\'t plug in a virtual gamepad (%1$s). It tries again when you use the gamepad</string>
     <string name="gamepad_unsupported">The remote computer can\'t take gamepads</string>
     <string name="gamepad_unsupported_mac">The remote is a Mac: macOS doesn\'t allow virtual gamepads</string>
@@ -404,7 +404,7 @@
     <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
     <string name="gamepad_screen">On-screen gamepad (game keys)</string>
     <string name="gamepad_screen_off">The on-screen gamepad isn\'t sent: Gamepads is turned off in the menu (Keyboard &amp; input)</string>
-    <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
+    <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand Plus on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
     <string name="game_show">Show on the screen</string>
@@ -581,16 +581,16 @@
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>
-    <string name="notice_mac_no_screen_input">The other Mac hasn\'t allowed Airhand “Screen &amp; System Audio Recording” and “Accessibility”: no picture, no sound and no control</string>
-    <string name="notice_mac_no_input">The other Mac hasn\'t allowed Airhand “Accessibility”, so the keyboard and mouse can\'t be controlled</string>
-    <string name="notice_mac_awdl">The other Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand\'s menu bar menu on that Mac</string>
+    <string name="notice_mac_no_screen_input">The other Mac hasn\'t allowed Airhand Plus “Screen &amp; System Audio Recording” and “Accessibility”: no picture, no sound and no control</string>
+    <string name="notice_mac_no_input">The other Mac hasn\'t allowed Airhand Plus “Accessibility”, so the keyboard and mouse can\'t be controlled</string>
+    <string name="notice_mac_awdl">The other Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand Plus\'s menu bar menu on that Mac</string>
     <string name="notice_windows_to_go">The other computer\'s Windows is marked as Windows To Go, so Windows won\'t let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate. If it doesn\'t boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in its registry, then restart it</string>
-    <string name="notice_mac_no_screen">The other Mac hasn\'t allowed Airhand “Screen &amp; System Audio Recording”: no picture and no sound</string>
+    <string name="notice_mac_no_screen">The other Mac hasn\'t allowed Airhand Plus “Screen &amp; System Audio Recording”: no picture and no sound</string>
 
     <!-- Problems (types, see problem.rs in Rust) -->
     <string name="problem_server_unreachable">Can\'t connect to the server: %1$s</string>
     <string name="problem_cert_mismatch">The server certificate doesn\'t match the fingerprint in Settings (or the one remembered on the first connection); the connection may be intercepted. If the server really got a new certificate, save the fingerprint in Settings again</string>
-    <string name="problem_incompatible_update_app">Incompatible with the server: the server is newer, please update Airhand</string>
+    <string name="problem_incompatible_update_app">Incompatible with the server: the server is newer, please update Airhand Plus</string>
     <string name="problem_incompatible_update_server">Incompatible with the server: the server is older, please update the server</string>
     <string name="problem_server_lost">Lost the connection to the server: %1$s</string>
     <string name="problem_not_connected">Not connected to the server yet, please try again in a moment</string>
@@ -601,13 +601,13 @@
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
     <string name="problem_guest_relay_disabled">This server does not allow connections when neither device is signed in — please sign in first</string>
-    <string name="problem_host_key_changed">The other device\'s identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you\'ve confirmed it was reinstalled, enter its current pairing code to pair again</string>
-    <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown in the Airhand tray menu on a computer or under Share screen in Airhand on a phone</string>
+    <string name="problem_host_key_changed">The other device\'s identity differs from the last connection: it may have reinstalled Airhand Plus, or someone may be impersonating it. Once you\'ve confirmed it was reinstalled, enter its current pairing code to pair again</string>
+    <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown in the Airhand Plus tray menu on a computer or under Share screen in Airhand Plus on a phone</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
-    <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand on this phone</string>
-    <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand</string>
-    <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu), or it can\'t (phones)</string>
+    <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand Plus on this phone</string>
+    <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand Plus</string>
+    <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand Plus tray menu), or it can\'t (phones)</string>
     <string name="problem_remote_control_disabled">The other device currently has remote control turned off</string>
     <string name="problem_do_not_disturb">The other device is currently in Do Not Disturb mode</string>
     <string name="problem_host_ended">The other side ended the session</string>
@@ -645,7 +645,7 @@
     <string name="account_oauth_github">Continue with GitHub</string>
     <string name="account_oauth_wechat">Continue with WeChat</string>
     <string name="account_browser_waiting">Waiting for browser sign-in…</string>
-    <string name="account_browser_hint">Complete sign-in in your browser, then return to Airhand.</string>
+    <string name="account_browser_hint">Complete sign-in in your browser, then return to Airhand Plus.</string>
     <string name="account_username">Username</string>
     <string name="account_password">Password</string>
     <string name="account_role_admin">Administrator</string>
@@ -665,9 +665,9 @@
     <string name="account_sign_in_now">Sign in now</string>
     <string name="account_sign_in_or_register">Sign in / Register</string>
     <string name="account_register_now">Create account</string>
-    <string name="account_login_title">Sign in to Airhand</string>
+    <string name="account_login_title">Sign in to Airhand Plus</string>
     <string name="account_login_sub">Sync your cloud devices, groups, and remove guest relay limits</string>
-    <string name="account_register_title">Create Airhand account</string>
+    <string name="account_register_title">Create Airhand Plus account</string>
     <string name="account_register_sub">Auto sign in after creating your account to manage remote devices</string>
     <string name="account_setup_title">Create admin account</string>
     <string name="account_setup_sub">First-time server deployment: create the initial administrator account</string>

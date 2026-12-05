@@ -107,14 +107,14 @@ pub(crate) mod tests {
 
     #[test]
     fn names_with_a_number_from_windows_match() {
-        let name = "Airhand Microphone";
-        assert!(same_name("Airhand Microphone", name));
-        assert!(same_name("2- Airhand Microphone", name));
-        assert!(same_name("12- Airhand Microphone", name));
-        assert!(!same_name("- Airhand Microphone", name));
-        assert!(!same_name("My Airhand Microphone", name));
-        assert!(!same_name("x- Airhand Microphone", name));
-        assert!(!same_name("Airhand Microphone 2", name));
+        let name = "Airhand Plus Microphone";
+        assert!(same_name("Airhand Plus Microphone", name));
+        assert!(same_name("2- Airhand Plus Microphone", name));
+        assert!(same_name("12- Airhand Plus Microphone", name));
+        assert!(!same_name("- Airhand Plus Microphone", name));
+        assert!(!same_name("My Airhand Plus Microphone", name));
+        assert!(!same_name("x- Airhand Plus Microphone", name));
+        assert!(!same_name("Airhand Plus Microphone 2", name));
     }
 
     /// 从虚拟麦克风的录音设备录音（共享模式，系统换成 48 kHz 单声道 float），像本机的程序那样

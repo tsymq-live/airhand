@@ -959,7 +959,7 @@ mod win_watch {
                 .ok()
                 .map(|m| HINSTANCE(m.0))
                 .unwrap_or_default();
-            let class = w!("AirhandClipboardListener");
+            let class = w!("AirhandPlusClipboardListener");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance,

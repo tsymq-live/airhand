@@ -77,7 +77,7 @@ function toSmtpForm(cfg?: MaskedSmtpConfig): SmtpFormState {
     hasPassword: cfg?.hasPassword ?? false,
     passwordHint: cfg?.passwordHint ?? "",
     fromEmail: cfg?.fromEmail ?? "",
-    fromName: cfg?.fromName ?? "Airhand",
+    fromName: cfg?.fromName ?? "Airhand Plus",
   };
 }
 
@@ -1119,7 +1119,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: SettingsPageProps) {
                         id="set-smtp-name"
                         className="input"
                         value={smtp.fromName}
-                        placeholder="Airhand"
+                        placeholder="Airhand Plus"
                         maxLength={64}
                         onChange={(e) =>
                           setSmtp((prev) => ({ ...prev, fromName: e.target.value }))

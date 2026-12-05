@@ -1332,7 +1332,7 @@ pub async fn export_audit_logs(
         })?;
         return Ok(download_response(
             "application/json; charset=utf-8",
-            &format!("airhand-audit-logs-{ts}.json"),
+            &format!("airhand-plus-audit-logs-{ts}.json"),
             payload,
         ));
     }
@@ -1354,7 +1354,7 @@ pub async fn export_audit_logs(
     }
     Ok(download_response(
         "text/csv; charset=utf-8",
-        &format!("airhand-audit-logs-{ts}.csv"),
+        &format!("airhand-plus-audit-logs-{ts}.csv"),
         csv.into_bytes(),
     ))
 }
@@ -1459,7 +1459,7 @@ pub async fn export_connection_logs(
         })?;
         return Ok(download_response(
             "application/json; charset=utf-8",
-            &format!("airhand-connection-logs-{ts}.json"),
+            &format!("airhand-plus-connection-logs-{ts}.json"),
             payload,
         ));
     }
@@ -1492,7 +1492,7 @@ pub async fn export_connection_logs(
     }
     Ok(download_response(
         "text/csv; charset=utf-8",
-        &format!("airhand-connection-logs-{ts}.csv"),
+        &format!("airhand-plus-connection-logs-{ts}.csv"),
         csv.into_bytes(),
     ))
 }
@@ -1598,7 +1598,7 @@ pub async fn export_email_logs(
         })?;
         return Ok(download_response(
             "application/json; charset=utf-8",
-            &format!("airhand-email-logs-{ts}.json"),
+            &format!("airhand-plus-email-logs-{ts}.json"),
             payload,
         ));
     }
@@ -1626,7 +1626,7 @@ pub async fn export_email_logs(
     }
     Ok(download_response(
         "text/csv; charset=utf-8",
-        &format!("airhand-email-logs-{ts}.csv"),
+        &format!("airhand-plus-email-logs-{ts}.csv"),
         csv.into_bytes(),
     ))
 }
