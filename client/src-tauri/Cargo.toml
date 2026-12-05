@@ -189,6 +189,9 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
 
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 tempfile = "3"
 

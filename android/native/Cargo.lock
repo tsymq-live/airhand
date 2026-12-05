@@ -79,6 +79,7 @@ dependencies = [
  "ring",
  "rustls",
  "serde",
+ "serde_json",
  "sha2",
  "snow",
  "socket2",

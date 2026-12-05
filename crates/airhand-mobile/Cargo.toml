@@ -28,3 +28,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_log-sys = "0.3"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }

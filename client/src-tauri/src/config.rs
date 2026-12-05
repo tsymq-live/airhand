@@ -2071,27 +2071,35 @@ pub fn clear_host_binding(server: Option<&str>) -> Result<()> {
 
 pub fn current_server_fingerprint() -> Option<[u8; 32]> {
     let l = link();
-    match l.trust {
-        Trust::Pinned(fp) => Some(fp),
-        Trust::FirstUse(_) => {
-            let text = read_text()?;
-            let doc = text.parse::<DocumentMut>().ok()?;
-            let fp = doc
-                .get("server_trust")?
-                .as_table_like()?
-                .get(&l.server)?
-                .as_str()?
-                .trim();
-            if fp.is_empty() {
-                return None;
-            }
-            LinkConfig::new(&l.server, fp, &l.name, &l.os)
-                .ok()
-                .and_then(|cfg| match cfg.trust {
-                    Trust::Pinned(bytes) => Some(bytes),
-                    Trust::FirstUse(_) => None,
-                })
-        }
+    match &l.trust {
+        Trust::Pinned(fp) => Some(*fp),
+        Trust::FirstUse(store) => store.load(&l.server),
+    }
+}
+
+pub fn current_server_tls_trust(server: &str) -> airhand_link::account::TlsTrust {
+    let l = link();
+    if l.server != server {
+        return airhand_link::account::TlsTrust::Pinned([0; 32]);
+    }
+    match &l.trust {
+        Trust::Pinned(fp) => airhand_link::account::TlsTrust::Pinned(*fp),
+        Trust::FirstUse(store) => store.load(&l.server).map_or(
+            airhand_link::account::TlsTrust::FirstUse,
+            airhand_link::account::TlsTrust::Pinned,
+        ),
+    }
+}
+
+pub fn remember_server_fingerprint(server: &str, fp: [u8; 32]) {
+    let l = link();
+    if l.server != server {
+        return;
+    }
+    if let Trust::FirstUse(store) = &l.trust
+        && store.load(&l.server).is_none()
+    {
+        store.save(&l.server, fp);
     }
 }
 
@@ -2369,6 +2377,34 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(saved_trust(&again, "other:4433"), Some([1; 32]));
         assert!(parse(&again).is_ok());
+    }
+
+    #[test]
+    fn file_trust_persists_and_loads_server_trust() {
+        let root = std::env::temp_dir().join(format!(
+            "airhand-trust-test-{:016x}",
+            rand::random::<u64>()
+        ));
+        let file = root.join(FILE_NAME);
+        struct Reset(std::path::PathBuf);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_PATH.with(|p| *p.borrow_mut() = None);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _reset = Reset(root);
+        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        ensure_file().unwrap();
+
+        let store = FileTrust::default();
+        assert_eq!(store.load("airhand.rw2.cc:4433"), None);
+        store.save("airhand.rw2.cc:4433", [0x5a; 32]);
+        let fresh_store = FileTrust::default();
+        assert_eq!(fresh_store.load("airhand.rw2.cc:4433"), Some([0x5a; 32]));
+        assert_eq!(fresh_store.load("other.example.com:4433"), None);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved_trust(&text, "airhand.rw2.cc:4433"), Some([0x5a; 32]));
     }
 
     #[test]

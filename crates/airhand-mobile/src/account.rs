@@ -1,6 +1,6 @@
 use std::fmt;
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub use airhand_link::account::{
     AccountError, AccountUser, DeviceGroup, EmailAuthStatus, LoginChallenge, OAuthProviders,
@@ -9,21 +9,21 @@ pub use airhand_link::account::{
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
     GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse, PollTicketResponse,
-    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, candidate_api_urls,
-    deserialize_double_option, error_from_status, pinned_tls_config,
-    validate_path_segment as validate_id,
+    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, TlsTrust,
+    candidate_api_urls, deserialize_double_option, error_from_status, looks_like_api_response,
+    pinned_tls_config, tofu_tls_config, url_matches_relay_host, validate_path_segment as validate_id,
 };
-use airhand_link::net::parse_fingerprint;
+use airhand_link::net::{format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, unhex32};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, TcpConnector,
-    Transport, TransportAdapter,
+    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, RustlsConnector,
+    TcpConnector, Transport, TransportAdapter,
 };
 use ureq::{Agent, Error as UreqError};
 
@@ -194,31 +194,59 @@ pub enum AccountOp {
     },
 }
 
-fn effective_fingerprint(req: &AccountCall) -> Option<[u8; 32]> {
+fn effective_tls_trust(req: &AccountCall) -> Result<TlsTrust, AccountError> {
     if !req.fingerprint.trim().is_empty() {
-        return parse_fingerprint(&req.fingerprint).ok().flatten();
+        return match parse_fingerprint(&req.fingerprint) {
+            Ok(Some(fp)) => Ok(TlsTrust::Pinned(fp)),
+            Ok(None) => Ok(TlsTrust::FirstUse),
+            Err(e) => Err(AccountError::new("tls_error", format!("{e:#}"))),
+        };
     }
-    let learned = req.trust.as_ref()?;
-    if learned.server.trim() != req.server.trim() {
-        return None;
+    if let Some(learned) = req.trust.as_ref()
+        && learned.server.trim() == req.server.trim()
+        && !learned.fp.trim().is_empty()
+    {
+        return match parse_fingerprint(&learned.fp) {
+            Ok(Some(fp)) => Ok(TlsTrust::Pinned(fp)),
+            Ok(None) => Ok(TlsTrust::FirstUse),
+            Err(e) => Err(AccountError::new("tls_error", format!("{e:#}"))),
+        };
     }
-    parse_fingerprint(&learned.fp).ok().flatten()
+    Ok(TlsTrust::FirstUse)
+}
+
+fn is_ureq_tls_error(err: &UreqError) -> bool {
+    match err {
+        UreqError::Tls(_) | UreqError::Rustls(_) => true,
+        UreqError::Io(e) => e
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            .is_some(),
+        _ => false,
+    }
 }
 
 struct PinnedRustlsConnector {
     config: Arc<ClientConfig>,
+    target_host: String,
+    target_port: u16,
 }
 
 impl fmt::Debug for PinnedRustlsConnector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedRustlsConnector").finish()
+        f.debug_struct("PinnedRustlsConnector")
+            .field("target_host", &self.target_host)
+            .field("target_port", &self.target_port)
+            .finish()
     }
 }
 
 impl PinnedRustlsConnector {
-    fn new(expected: [u8; 32]) -> Self {
+    fn new(config: Arc<ClientConfig>, target_host: String, target_port: u16) -> Self {
         Self {
-            config: pinned_tls_config(expected),
+            config,
+            target_host,
+            target_port,
         }
     }
 }
@@ -287,6 +315,10 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
             .host()
             .trim_start_matches('[')
             .trim_end_matches(']');
+        let port = authority.port_u16().unwrap_or(443);
+        if !host.eq_ignore_ascii_case(&self.target_host) || port != self.target_port {
+            return Ok(Some(Either::A(transport)));
+        }
         let name_borrowed: ServerName<'_> = host
             .try_into()
             .map_err(|_| UreqError::Tls("invalid TLS server name"))?;
@@ -313,6 +345,37 @@ fn base_config() -> ureq::config::Config {
         .http_status_as_error(false)
         .timeout_global(Some(HTTP_TIMEOUT))
         .build()
+}
+
+fn build_custom_agent(
+    tls_config: Arc<ClientConfig>,
+    target_url: &str,
+) -> Result<Agent, AccountError> {
+    let uri: ureq::http::Uri = target_url
+        .parse()
+        .map_err(|e| AccountError::new("invalid_url", format!("{e}")))?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| AccountError::new("invalid_url", "missing URI authority"))?;
+    let target_host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let target_port = authority.port_u16().unwrap_or(443);
+    let connector = ()
+        .chain(TcpConnector::default())
+        .chain(PinnedRustlsConnector::new(
+            tls_config,
+            target_host,
+            target_port,
+        ))
+        .chain(RustlsConnector::default());
+    Ok(Agent::with_parts(
+        base_config(),
+        connector,
+        DefaultResolver::default(),
+    ))
 }
 
 fn call_once(
@@ -345,9 +408,12 @@ fn call_once(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn request_raw(
+    relay_server: &str,
     base_urls: &[String],
-    fp: Option<[u8; 32]>,
+    trust: TlsTrust,
+    learned_fp: &mut Option<[u8; 32]>,
     method: Method,
     path: &str,
     token: Option<&str>,
@@ -365,6 +431,7 @@ fn request_raw(
     let mut last_err: Option<AccountError> = None;
     for base in base_urls {
         let url = format!("{}{path}", base.trim_end_matches('/'));
+        let mut tofu_seen: Option<Arc<Mutex<Option<[u8; 32]>>>> = None;
         let res = match call_once(
             &default_agent,
             &url,
@@ -374,20 +441,33 @@ fn request_raw(
             body_bytes.as_deref(),
         ) {
             Ok(r) => Ok(r),
-            Err(UreqError::Tls(_)) if fp.is_some() => {
-                let connector =
-                    TcpConnector::default().chain(PinnedRustlsConnector::new(fp.unwrap()));
-                let pinned =
-                    Agent::with_parts(base_config(), connector, DefaultResolver::default());
-                call_once(
-                    &pinned,
-                    &url,
-                    &method,
-                    token,
-                    extra_header,
-                    body_bytes.as_deref(),
-                )
-            }
+            Err(e) if is_ureq_tls_error(&e) => match trust {
+                TlsTrust::Pinned(fp) => {
+                    let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
+                    call_once(
+                        &custom,
+                        &url,
+                        &method,
+                        token,
+                        extra_header,
+                        body_bytes.as_deref(),
+                    )
+                }
+                TlsTrust::FirstUse if url_matches_relay_host(&url, relay_server) => {
+                    let (cfg, seen) = tofu_tls_config();
+                    tofu_seen = Some(seen);
+                    let custom = build_custom_agent(cfg, &url)?;
+                    call_once(
+                        &custom,
+                        &url,
+                        &method,
+                        token,
+                        extra_header,
+                        body_bytes.as_deref(),
+                    )
+                }
+                TlsTrust::FirstUse => Err(e),
+            },
             Err(e) => Err(e),
         };
         match res {
@@ -397,14 +477,24 @@ fn request_raw(
                     .body_mut()
                     .read_to_vec()
                     .map_err(|e| AccountError::new("network_error", e.to_string()))?;
+                let parsed = if status >= 400 {
+                    serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok()
+                } else {
+                    None
+                };
+                if let Some(seen) = tofu_seen
+                    && looks_like_api_response(status, &bytes, parsed.as_ref())
+                    && let Some(fp) = *seen.lock().unwrap()
+                {
+                    *learned_fp = Some(fp);
+                }
                 if status >= 400 {
-                    let parsed = serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok();
                     return Err(error_from_status(status, parsed.as_ref()));
                 }
                 return Ok((status, bytes));
             }
-            Err(UreqError::Tls(msg)) => {
-                last_err = Some(AccountError::new("tls_error", msg.to_string()));
+            Err(e) if is_ureq_tls_error(&e) => {
+                last_err = Some(AccountError::new("tls_error", e.to_string()));
             }
             Err(e) => {
                 last_err = Some(AccountError::new("network_error", e.to_string()));
@@ -414,16 +504,29 @@ fn request_raw(
     Err(last_err.unwrap_or_else(|| AccountError::new("network_error", "request failed")))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn request_json<R: DeserializeOwned>(
+    relay_server: &str,
     base_urls: &[String],
-    fp: Option<[u8; 32]>,
+    trust: TlsTrust,
+    learned_fp: &mut Option<[u8; 32]>,
     method: Method,
     path: &str,
     token: Option<&str>,
     extra_header: Option<(&str, &str)>,
     body: Option<&serde_json::Value>,
 ) -> Result<R, AccountError> {
-    let (_status, bytes) = request_raw(base_urls, fp, method, path, token, extra_header, body)?;
+    let (_status, bytes) = request_raw(
+        relay_server,
+        base_urls,
+        trust,
+        learned_fp,
+        method,
+        path,
+        token,
+        extra_header,
+        body,
+    )?;
     let payload = if bytes.is_empty() {
         b"{}".as_slice()
     } else {
@@ -472,28 +575,46 @@ fn build_patch_body(
     serde_json::Value::Object(map)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn authed_json<R: DeserializeOwned>(
+    relay_server: &str,
     urls: &[String],
-    fp: Option<[u8; 32]>,
+    trust: TlsTrust,
+    learned_fp: &mut Option<[u8; 32]>,
     tok: &str,
     method: Method,
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<R, AccountError> {
-    request_json(urls, fp, method, path, Some(tok), None, body)
+    request_json(
+        relay_server,
+        urls,
+        trust,
+        learned_fp,
+        method,
+        path,
+        Some(tok),
+        None,
+        body,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn authed_delete_id(
+    relay_server: &str,
     urls: &[String],
-    fp: Option<[u8; 32]>,
+    trust: TlsTrust,
+    learned_fp: &mut Option<[u8; 32]>,
     tok: &str,
     prefix: &str,
     id: &str,
 ) -> Result<serde_json::Value, AccountError> {
     let id = validate_id(id)?;
     let _ = request_raw(
+        relay_server,
         urls,
-        fp,
+        trust,
+        learned_fp,
         Method::DELETE,
         &format!("{prefix}{id}"),
         Some(tok),
@@ -503,8 +624,11 @@ fn authed_delete_id(
     Ok(serde_json::Value::Null)
 }
 
-fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
-    let fp = effective_fingerprint(&req);
+fn dispatch_inner(
+    req: AccountCall,
+    learned_fp: &mut Option<[u8; 32]>,
+) -> Result<serde_json::Value, AccountError> {
+    let trust = effective_tls_trust(&req)?;
     let AccountCall {
         server,
         api_url,
@@ -527,13 +651,30 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::json!({ "hostKey": hex(Identity::from_private(key).public()) }))
         }
         AccountOp::ServerInfo => {
-            let info: ServerAuthInfo =
-                request_json(&urls()?, fp, Method::GET, "/api/health", None, None, None)?;
+            let info: ServerAuthInfo = request_json(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                Method::GET,
+                "/api/health",
+                None,
+                None,
+                None,
+            )?;
             Ok(serde_json::to_value(info).unwrap())
         }
         AccountOp::Me => {
-            let me: MeResponse =
-                authed_json(&urls()?, fp, tok()?, Method::GET, "/api/auth/me", None)?;
+            let me: MeResponse = authed_json(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                tok()?,
+                Method::GET,
+                "/api/auth/me",
+                None,
+            )?;
             Ok(serde_json::json!({ "user": me.user }))
         }
         AccountOp::LoginPassword {
@@ -551,8 +692,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             });
             put_nonempty(&mut body, &[("lang", lang.as_deref())]);
             let raw: serde_json::Value = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/login",
                 None,
@@ -590,8 +733,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 ],
             );
             let resp: SendEmailCodeResult = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/email/send-code",
                 None,
@@ -611,8 +756,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             });
             put_nonempty(&mut body, &[("email", email.as_deref())]);
             let resp: LoginResponse = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/login/verify",
                 None,
@@ -632,8 +779,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 "newPassword": new_password,
             });
             request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/password-reset/confirm",
                 None,
@@ -667,8 +816,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 ],
             );
             let resp: LoginResponse = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/register",
                 None,
@@ -688,8 +839,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             });
             put_nonempty(&mut body, &[("displayName", display_name.as_deref())]);
             let resp: LoginResponse = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/setup",
                 None,
@@ -701,8 +854,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
         AccountOp::StartBrowserLogin { client_name } => {
             let body = serde_json::json!({ "clientName": client_name.unwrap_or_default() });
             let ticket: TicketResponse = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::POST,
                 "/api/auth/ticket",
                 None,
@@ -723,8 +878,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
         } => {
             let tid = validate_id(&ticket_id)?;
             let resp: PollTicketResponse = request_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 Method::GET,
                 &format!("/api/auth/ticket/{tid}"),
                 None,
@@ -738,7 +895,17 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 urls(),
             ) {
-                let _ = request_raw(&u, fp, Method::POST, "/api/auth/logout", Some(t), None, None);
+                let _ = request_raw(
+                    &server,
+                    &u,
+                    trust,
+                    learned_fp,
+                    Method::POST,
+                    "/api/auth/logout",
+                    Some(t),
+                    None,
+                    None,
+                );
             }
             Ok(serde_json::Value::Null)
         }
@@ -773,8 +940,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 "hostKey": resolved_key,
             });
             let resp: BindDeviceResponse = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::POST,
                 "/api/devices/bind",
@@ -783,8 +952,16 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp).unwrap())
         }
         AccountOp::ListDevices => {
-            let snap: CloudDevicesSnapshot =
-                authed_json(&urls()?, fp, tok()?, Method::GET, "/api/devices", None)?;
+            let snap: CloudDevicesSnapshot = authed_json(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                tok()?,
+                Method::GET,
+                "/api/devices",
+                None,
+            )?;
             Ok(serde_json::to_value(snap).unwrap())
         }
         AccountOp::UpdateOwned {
@@ -796,8 +973,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             let id = validate_id(&id)?;
             let body = build_patch_body(alias, group_id, prefs);
             let resp: DeviceWrapper = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::PATCH,
                 &format!("/api/devices/owned/{id}"),
@@ -806,7 +985,15 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp.device).unwrap())
         }
         AccountOp::UnbindOwned { id } => {
-            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/owned/", &id)
+            authed_delete_id(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                tok()?,
+                "/api/devices/owned/",
+                &id,
+            )
         }
         AccountOp::UpsertSaved {
             group_id,
@@ -835,8 +1022,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 body["prefs"] = p;
             }
             let resp: SavedWrapper = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::POST,
                 "/api/devices/saved",
@@ -853,8 +1042,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             let id = validate_id(&id)?;
             let body = build_patch_body(alias, group_id, prefs);
             let resp: SavedWrapper = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::PATCH,
                 &format!("/api/devices/saved/{id}"),
@@ -863,13 +1054,23 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp.device).unwrap())
         }
         AccountOp::DeleteSaved { id } => {
-            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/saved/", &id)
+            authed_delete_id(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                tok()?,
+                "/api/devices/saved/",
+                &id,
+            )
         }
         AccountOp::CreateGroup { name, sort_order } => {
             let body = serde_json::json!({ "name": name, "sortOrder": sort_order });
             let resp: GroupWrapper = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::POST,
                 "/api/devices/groups",
@@ -885,8 +1086,10 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             let id = validate_id(&id)?;
             let body = serde_json::json!({ "name": name, "sortOrder": sort_order });
             let resp: GroupWrapper = authed_json(
+                &server,
                 &urls()?,
-                fp,
+                trust,
+                learned_fp,
                 tok()?,
                 Method::PATCH,
                 &format!("/api/devices/groups/{id}"),
@@ -895,9 +1098,30 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp.group).unwrap())
         }
         AccountOp::DeleteGroup { id } => {
-            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/groups/", &id)
+            authed_delete_id(
+                &server,
+                &urls()?,
+                trust,
+                learned_fp,
+                tok()?,
+                "/api/devices/groups/",
+                &id,
+            )
         }
     }
+}
+
+fn dispatch(
+    req: AccountCall,
+) -> (
+    Result<serde_json::Value, AccountError>,
+    Option<(String, [u8; 32])>,
+) {
+    let server_key = req.server.trim().to_string();
+    let mut learned_fp: Option<[u8; 32]> = None;
+    let res = dispatch_inner(req, &mut learned_fp);
+    let learned = learned_fp.map(|fp| (server_key, fp));
+    (res, learned)
 }
 
 pub fn call(req_json: &str) -> String {
@@ -910,10 +1134,18 @@ pub fn call(req_json: &str) -> String {
             .to_string();
         }
     };
-    match dispatch(req) {
-        Ok(ok) => serde_json::json!({ "ok": ok }).to_string(),
-        Err(err) => serde_json::json!({ "err": err }).to_string(),
+    let (res, learned) = dispatch(req);
+    let mut obj = match res {
+        Ok(ok) => serde_json::json!({ "ok": ok }),
+        Err(err) => serde_json::json!({ "err": err }),
+    };
+    if let Some((srv, fp)) = learned {
+        obj["learnedTrust"] = serde_json::json!({
+            "server": srv,
+            "fp": format_fingerprint(&fp),
+        });
     }
+    obj.to_string()
 }
 
 #[cfg(test)]
@@ -1439,5 +1671,170 @@ mod tests {
         assert_eq!(rst["ok"]["ok"], true);
 
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn self_signed_https_pinned_mismatch_and_tofu_flows() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ck = rcgen::generate_simple_self_signed(vec!["airhand".into(), "localhost".into()])
+            .unwrap();
+        let der = CertificateDer::from(ck.cert.der().to_vec());
+        let fp: [u8; 32] = Sha256::digest(der.as_ref()).into();
+        let fp_hex = format_fingerprint(&fp);
+        let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+        let srv_cfg = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)
+                .unwrap(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                let Ok((sock, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                    continue;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, sock);
+                let mut buf = [0u8; 2048];
+                if stream.read(&mut buf).is_err() {
+                    continue;
+                }
+                let payload = serde_json::json!({
+                    "needsSetup": false,
+                    "registrationMode": "admin_only",
+                    "guestRelayKbps": 1000,
+                    "publicApiUrl": null,
+                    "oauth": { "google": false, "github": false, "wechat": false }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        struct StopGuard(Arc<AtomicBool>, std::net::SocketAddr, Option<std::thread::JoinHandle<()>>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let _guard = StopGuard(stop, addr, Some(srv));
+
+        let api_url = format!("https://{addr}");
+
+        // 1. Pinned fingerprint matches -> succeeds
+        let pinned_ok: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "fingerprint": fp_hex,
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(pinned_ok["ok"]["registrationMode"], "admin_only");
+        assert!(pinned_ok.get("learnedTrust").is_none());
+
+        // 2. Learned trust matches -> succeeds
+        let trust_ok: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "trust": { "server": "127.0.0.1:4433", "fp": fp_hex },
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(trust_ok["ok"]["registrationMode"], "admin_only");
+
+        // 3. Mismatched fingerprint -> tls_error
+        let wrong_fp = "00".repeat(32);
+        let pinned_bad: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "fingerprint": wrong_fp,
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(pinned_bad["err"]["code"], "tls_error");
+
+        // 4. Mismatched learned trust -> tls_error
+        let trust_bad: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "trust": { "server": "127.0.0.1:4433", "fp": wrong_fp },
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(trust_bad["err"]["code"], "tls_error");
+
+        // 5. Empty fingerprint & no trust, same host -> TOFU succeeds and returns learnedTrust
+        let tofu_ok: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(tofu_ok["ok"]["registrationMode"], "admin_only");
+        assert_eq!(tofu_ok["learnedTrust"]["server"], "127.0.0.1:4433");
+        assert_eq!(tofu_ok["learnedTrust"]["fp"], fp_hex);
+
+        // 6. Empty fingerprint & no trust, cross-host API URL -> rejected with tls_error, no learnedTrust
+        let cross_host: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "other.example.com:4433",
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(cross_host["err"]["code"], "tls_error");
+        assert!(cross_host.get("learnedTrust").is_none());
+
+        // 7. Malformed fingerprint -> fail closed with tls_error
+        let malformed: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "fingerprint": "not-hex",
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(malformed["err"]["code"], "tls_error");
     }
 }

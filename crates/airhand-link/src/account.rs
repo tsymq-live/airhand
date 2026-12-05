@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -364,40 +364,70 @@ pub fn validate_path_segment(id: &str) -> Result<&str, AccountError> {
     Ok(s)
 }
 
-pub fn is_valid_http_base(url: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsTrust {
+    Pinned([u8; 32]),
+    FirstUse,
+}
+
+fn extract_http_host(url: &str) -> Option<&str> {
     if url.is_empty() || url.chars().any(|c| c.is_ascii_control() || c.is_whitespace()) {
-        return false;
+        return None;
     }
     let rest = if url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
         &url[7..]
     } else if url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
         &url[8..]
     } else {
-        return false;
+        return None;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
-        return false;
+        return None;
     }
     if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((host, tail)) = after_open.split_once(']') else {
-            return false;
-        };
-        !host.is_empty()
-            && (tail.is_empty()
-                || tail
-                    .strip_prefix(':')
-                    .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok()))
+        let (host, tail) = after_open.split_once(']')?;
+        let port_ok = tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok());
+        (!host.is_empty() && port_ok).then_some(host)
     } else {
         match authority.split_once(':') {
-            Some((host, port)) => {
-                !host.is_empty()
-                    && !host.contains(['[', ']'])
-                    && !port.is_empty()
-                    && port.parse::<u16>().is_ok()
-            }
-            None => !authority.contains(['[', ']']),
+            Some((host, port)) => (!host.is_empty()
+                && !host.contains(['[', ']'])
+                && !port.is_empty()
+                && port.parse::<u16>().is_ok())
+            .then_some(host),
+            None => (!authority.contains(['[', ']'])).then_some(authority),
         }
+    }
+}
+
+pub fn is_valid_http_base(url: &str) -> bool {
+    extract_http_host(url).is_some()
+}
+
+pub fn url_matches_relay_host(url: &str, relay_server: &str) -> bool {
+    let Some(url_host) = extract_http_host(url) else {
+        return false;
+    };
+    let Some((relay_host, _)) = extract_relay_host(relay_server) else {
+        return false;
+    };
+    let bare_relay = relay_host.trim_start_matches('[').trim_end_matches(']');
+    !bare_relay.is_empty() && url_host.eq_ignore_ascii_case(bare_relay)
+}
+
+pub fn looks_like_api_response(
+    status: u16,
+    bytes: &[u8],
+    parsed_err: Option<&ServerApiErrorBody>,
+) -> bool {
+    if status >= 400 {
+        parsed_err.is_some_and(|e| !e.error.is_empty())
+    } else {
+        bytes.is_empty() || serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
     }
 }
 
@@ -540,6 +570,72 @@ pub fn pinned_tls_config(expected: [u8; 32]) -> Arc<ClientConfig> {
     )
 }
 
+#[derive(Debug)]
+pub struct TofuVerifier {
+    seen: Arc<Mutex<Option<[u8; 32]>>>,
+    algs: WebPkiSupportedAlgorithms,
+}
+
+impl TofuVerifier {
+    pub fn new(seen: Arc<Mutex<Option<[u8; 32]>>>) -> Self {
+        Self {
+            seen,
+            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }
+    }
+}
+
+impl ServerCertVerifier for TofuVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        *self.seen.lock().unwrap() = Some(digest);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+}
+
+pub fn tofu_tls_config() -> (Arc<ClientConfig>, Arc<Mutex<Option<[u8; 32]>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = Arc::new(
+        ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(ALL_VERSIONS)
+            .expect("all TLS versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(TofuVerifier::new(Arc::clone(&seen))))
+            .with_no_client_auth(),
+    );
+    (cfg, seen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,7 +672,49 @@ mod tests {
     }
 
     #[test]
-    fn pinned_verifier_checks_sha256() {
+    fn relay_host_matching_and_api_response_checks() {
+        assert!(url_matches_relay_host(
+            "https://airhand.rw2.cc:8091",
+            "airhand.rw2.cc:4433"
+        ));
+        assert!(url_matches_relay_host(
+            "https://AIRHAND.RW2.CC:8443/api/health",
+            "airhand.rw2.cc:4433"
+        ));
+        assert!(url_matches_relay_host(
+            "https://127.0.0.1:8091",
+            "127.0.0.1:4433"
+        ));
+        assert!(url_matches_relay_host(
+            "https://[::1]:8091",
+            "[::1]:4433"
+        ));
+        assert!(!url_matches_relay_host(
+            "https://evil.airhand.rw2.cc:8091",
+            "airhand.rw2.cc:4433"
+        ));
+        assert!(!url_matches_relay_host(
+            "https://other.example.com:8091",
+            "airhand.rw2.cc:4433"
+        ));
+        assert!(!url_matches_relay_host(
+            "https://user@airhand.rw2.cc:8091",
+            "airhand.rw2.cc:4433"
+        ));
+
+        let api_err = ServerApiErrorBody {
+            error: "invalid_credentials".into(),
+            message: "bad password".into(),
+        };
+        assert!(looks_like_api_response(200, b"{\"ok\":true}", None));
+        assert!(looks_like_api_response(204, b"", None));
+        assert!(!looks_like_api_response(200, b"<html>hi</html>", None));
+        assert!(looks_like_api_response(401, b"{}", Some(&api_err)));
+        assert!(!looks_like_api_response(404, b"<html>404</html>", None));
+    }
+
+    #[test]
+    fn pinned_and_tofu_verifiers_handle_sha256() {
         let cert_bytes = b"shared-account-test-cert";
         let expected: [u8; 32] = Sha256::digest(cert_bytes).into();
         let verifier = PinnedVerifier::new(expected);
@@ -586,6 +724,11 @@ mod tests {
         assert!(verifier.verify_server_cert(&cert, &[], &name, &[], now).is_ok());
         let wrong = CertificateDer::from(b"tampered".as_slice());
         assert!(verifier.verify_server_cert(&wrong, &[], &name, &[], now).is_err());
+
+        let seen = Arc::new(Mutex::new(None));
+        let tofu = TofuVerifier::new(Arc::clone(&seen));
+        assert!(tofu.verify_server_cert(&cert, &[], &name, &[], now).is_ok());
+        assert_eq!(*seen.lock().unwrap(), Some(expected));
     }
 
     #[test]

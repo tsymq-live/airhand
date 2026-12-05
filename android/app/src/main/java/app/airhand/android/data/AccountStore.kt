@@ -501,6 +501,14 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         val raw = Native.accountCall(req.toString())
         val parsed = runCatching { JSONTokener(raw).nextValue() as? JSONObject }.getOrNull()
             ?: throw AccountException("invalid_response", "Invalid native account response")
+        parsed.optJSONObject("learnedTrust")?.let { lt ->
+            val srv = lt.optString("server", "").trim()
+            val fp = lt.optString("fp", "").trim()
+            val cur = settings.value
+            if (srv.isNotEmpty() && fp.isNotEmpty() && cur.server.trim() == srv && cur.fingerprint.isBlank() && cur.learnedFp == null) {
+                settings.learnTrust(srv, fp)
+            }
+        }
         if (parsed.has("err") && !parsed.isNull("err")) {
             val err = parsed.optJSONObject("err")
             throw AccountException(

@@ -9,8 +9,9 @@ pub use airhand_link::account::{
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
     GroupWrapper, LoginResponse, MeResponse, PollTicketResponse,
-    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, candidate_api_urls,
-    error_from_status, pinned_tls_config,
+    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, TlsTrust,
+    candidate_api_urls, error_from_status, looks_like_api_response, pinned_tls_config,
+    tofu_tls_config, url_matches_relay_host,
 };
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
@@ -55,6 +56,17 @@ pub struct BrowserLoginStart {
     pub expires_in_secs: u64,
 }
 
+fn is_ureq_tls_error(err: &UreqError) -> bool {
+    match err {
+        UreqError::Tls(_) | UreqError::Rustls(_) => true,
+        UreqError::Io(e) => e
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            .is_some(),
+        _ => false,
+    }
+}
+
 struct PinnedRustlsConnector {
     config: Arc<ClientConfig>,
     target_host: String,
@@ -71,9 +83,9 @@ impl fmt::Debug for PinnedRustlsConnector {
 }
 
 impl PinnedRustlsConnector {
-    fn new(expected: [u8; 32], target_host: String, target_port: u16) -> Self {
+    fn new(config: Arc<ClientConfig>, target_host: String, target_port: u16) -> Self {
         Self {
-            config: pinned_tls_config(expected),
+            config,
             target_host,
             target_port,
         }
@@ -171,6 +183,7 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
 #[derive(Clone)]
 pub struct ApiClient;
 
+#[derive(Debug)]
 enum HttpCallError {
     Status { status: u16, err: AccountError },
     Other(AccountError),
@@ -205,7 +218,10 @@ impl ApiClient {
         Ok(Agent::new_with_config(Self::base_config(target_url)?))
     }
 
-    fn build_pinned_agent(fp: [u8; 32], target_url: &str) -> Result<Agent, HttpCallError> {
+    fn build_custom_agent(
+        tls_config: Arc<ClientConfig>,
+        target_url: &str,
+    ) -> Result<Agent, HttpCallError> {
         let uri: ureq::http::Uri = target_url.parse().map_err(|e| {
             HttpCallError::Other(AccountError::new("invalid_url", format!("{e}")))
         })?;
@@ -222,7 +238,11 @@ impl ApiClient {
             .chain(SocksConnector::default())
             .chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
-            .chain(PinnedRustlsConnector::new(fp, target_host, target_port))
+            .chain(PinnedRustlsConnector::new(
+                tls_config,
+                target_host,
+                target_port,
+            ))
             .chain(RustlsConnector::default());
         Ok(Agent::with_parts(
             Self::base_config(target_url)?,
@@ -261,16 +281,20 @@ impl ApiClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_raw(
         &self,
+        relay_server: &str,
         base_urls: &[String],
-        fp: Option<[u8; 32]>,
+        trust: TlsTrust,
+        learned_fp: &mut Option<[u8; 32]>,
         method: Method,
         path: &str,
         token: Option<&str>,
         extra_header: Option<(&str, &str)>,
         body: Option<&serde_json::Value>,
     ) -> Result<(u16, Vec<u8>), HttpCallError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let body_bytes = match body {
             Some(v) => Some(serde_json::to_vec(v).map_err(|e| {
                 HttpCallError::Other(AccountError::new("encode_error", e.to_string()))
@@ -281,6 +305,7 @@ impl ApiClient {
         for base in base_urls {
             let url = format!("{}{path}", base.trim_end_matches('/'));
             let default_agent = Self::build_default_agent(&url)?;
+            let mut tofu_seen: Option<Arc<Mutex<Option<[u8; 32]>>>> = None;
             let res = match Self::call_once(
                 &default_agent,
                 &url,
@@ -290,17 +315,33 @@ impl ApiClient {
                 body_bytes.as_deref(),
             ) {
                 Ok(r) => Ok(r),
-                Err(UreqError::Tls(_)) if fp.is_some() => {
-                    let pinned = Self::build_pinned_agent(fp.unwrap(), &url)?;
-                    Self::call_once(
-                        &pinned,
-                        &url,
-                        &method,
-                        token,
-                        extra_header,
-                        body_bytes.as_deref(),
-                    )
-                }
+                Err(e) if is_ureq_tls_error(&e) => match trust {
+                    TlsTrust::Pinned(fp) => {
+                        let custom = Self::build_custom_agent(pinned_tls_config(fp), &url)?;
+                        Self::call_once(
+                            &custom,
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                        )
+                    }
+                    TlsTrust::FirstUse if url_matches_relay_host(&url, relay_server) => {
+                        let (cfg, seen) = tofu_tls_config();
+                        tofu_seen = Some(seen);
+                        let custom = Self::build_custom_agent(cfg, &url)?;
+                        Self::call_once(
+                            &custom,
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                        )
+                    }
+                    TlsTrust::FirstUse => Err(e),
+                },
                 Err(e) => Err(e),
             };
             match res {
@@ -309,8 +350,18 @@ impl ApiClient {
                     let bytes = resp.body_mut().read_to_vec().map_err(|e| {
                         HttpCallError::Other(AccountError::new("network_error", e.to_string()))
                     })?;
+                    let parsed = if status >= 400 {
+                        serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok()
+                    } else {
+                        None
+                    };
+                    if let Some(seen) = tofu_seen
+                        && looks_like_api_response(status, &bytes, parsed.as_ref())
+                        && let Some(fp) = *seen.lock().unwrap()
+                    {
+                        *learned_fp = Some(fp);
+                    }
                     if status >= 400 {
-                        let parsed = serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok();
                         return Err(HttpCallError::Status {
                             status,
                             err: error_from_status(status, parsed.as_ref()),
@@ -318,8 +369,8 @@ impl ApiClient {
                     }
                     return Ok((status, bytes));
                 }
-                Err(UreqError::Tls(msg)) => {
-                    last_err = Some(AccountError::new("tls_error", msg.to_string()));
+                Err(e) if is_ureq_tls_error(&e) => {
+                    last_err = Some(AccountError::new("tls_error", e.to_string()));
                 }
                 Err(e) => {
                     last_err = Some(AccountError::new("network_error", e.to_string()));
@@ -331,18 +382,30 @@ impl ApiClient {
         })))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_json<R: DeserializeOwned>(
         &self,
+        relay_server: &str,
         base_urls: &[String],
-        fp: Option<[u8; 32]>,
+        trust: TlsTrust,
+        learned_fp: &mut Option<[u8; 32]>,
         method: Method,
         path: &str,
         token: Option<&str>,
         extra_header: Option<(&str, &str)>,
         body: Option<&serde_json::Value>,
     ) -> Result<R, HttpCallError> {
-        let (_status, bytes) =
-            self.request_raw(base_urls, fp, method, path, token, extra_header, body)?;
+        let (_status, bytes) = self.request_raw(
+            relay_server,
+            base_urls,
+            trust,
+            learned_fp,
+            method,
+            path,
+            token,
+            extra_header,
+            body,
+        )?;
         let payload = if bytes.is_empty() {
             b"{}".as_slice()
         } else {
@@ -500,19 +563,17 @@ impl AccountManager {
             .filter(|s| !s.is_empty())
     }
 
-    fn base_urls_and_fp(&self) -> Result<(String, Vec<String>, Option<[u8; 32]>), AccountError> {
+    fn base_urls_and_trust(&self) -> Result<(String, Vec<String>, TlsTrust), AccountError> {
         let (server, advertised) = {
             let g = self.inner.lock().unwrap();
             (g.server.clone(), g.advertised_api_url.clone())
         };
         let urls = candidate_api_urls(advertised.as_deref(), &server)?;
-        let fp = config::current_server_fingerprint();
-        Ok((server, urls, fp))
+        let trust = config::current_server_tls_trust(&server);
+        Ok((server, urls, trust))
     }
 
-    fn auth_context(
-        &self,
-    ) -> Result<(String, Vec<String>, Option<[u8; 32]>, String), AccountError> {
+    fn auth_context(&self) -> Result<(String, Vec<String>, TlsTrust, String), AccountError> {
         let (server, advertised, token) = {
             let g = self.inner.lock().unwrap();
             let token = g
@@ -523,8 +584,68 @@ impl AccountManager {
             (g.server.clone(), g.advertised_api_url.clone(), token)
         };
         let urls = candidate_api_urls(advertised.as_deref(), &server)?;
-        let fp = config::current_server_fingerprint();
-        Ok((server, urls, fp, token))
+        let trust = config::current_server_tls_trust(&server);
+        Ok((server, urls, trust, token))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_raw(
+        &self,
+        server: &str,
+        urls: &[String],
+        trust: TlsTrust,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, Vec<u8>), HttpCallError> {
+        let mut learned_fp = None;
+        let res = self.client.request_raw(
+            server,
+            urls,
+            trust,
+            &mut learned_fp,
+            method,
+            path,
+            token,
+            extra_header,
+            body,
+        );
+        if let Some(fp) = learned_fp {
+            config::remember_server_fingerprint(server, fp);
+        }
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_json<R: DeserializeOwned>(
+        &self,
+        server: &str,
+        urls: &[String],
+        trust: TlsTrust,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<R, HttpCallError> {
+        let mut learned_fp = None;
+        let res = self.client.request_json(
+            server,
+            urls,
+            trust,
+            &mut learned_fp,
+            method,
+            path,
+            token,
+            extra_header,
+            body,
+        );
+        if let Some(fp) = learned_fp {
+            config::remember_server_fingerprint(server, fp);
+        }
+        res
     }
 
     pub fn prepare_session_update(
@@ -567,10 +688,11 @@ impl AccountManager {
         ),
         AccountError,
     > {
-        let (server, urls, fp, token) = self.auth_context()?;
-        match self.client.request_json::<MeResponse>(
+        let (server, urls, trust, token) = self.auth_context()?;
+        match self.call_json::<MeResponse>(
+            &server,
             &urls,
-            fp,
+            trust,
             Method::GET,
             "/api/auth/me",
             Some(&token),
@@ -604,10 +726,9 @@ impl AccountManager {
     }
 
     pub fn server_info(&self) -> Result<ServerAuthInfo, AccountError> {
-        let (_server, urls, fp) = self.base_urls_and_fp()?;
+        let (server, urls, trust) = self.base_urls_and_trust()?;
         let info: ServerAuthInfo =
-            self.client
-                .request_json(&urls, fp, Method::GET, "/api/health", None, None, None)?;
+            self.call_json(&server, &urls, trust, Method::GET, "/api/health", None, None, None)?;
         if let Some(public_url) = info.public_api_url.clone() {
             self.set_advertised_api_url(Some(public_url));
         }
@@ -639,10 +760,8 @@ impl AccountManager {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<(String, R), AccountError> {
-        let (server, urls, fp) = self.base_urls_and_fp()?;
-        let res = self
-            .client
-            .request_json(&urls, fp, Method::POST, path, None, None, Some(body))?;
+        let (server, urls, trust) = self.base_urls_and_trust()?;
+        let res = self.call_json(&server, &urls, trust, Method::POST, path, None, None, Some(body))?;
         Ok((server, res))
     }
 
@@ -652,18 +771,32 @@ impl AccountManager {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<(String, R), AccountError> {
-        let (server, urls, fp, token) = self.auth_context()?;
-        let res = self
-            .client
-            .request_json(&urls, fp, method, path, Some(&token), None, body)?;
+        let (server, urls, trust, token) = self.auth_context()?;
+        let res = self.call_json(
+            &server,
+            &urls,
+            trust,
+            method,
+            path,
+            Some(&token),
+            None,
+            body,
+        )?;
         Ok((server, res))
     }
 
     fn authed_delete(&self, path: &str) -> Result<String, AccountError> {
-        let (server, urls, fp, token) = self.auth_context()?;
-        let _ = self
-            .client
-            .request_raw(&urls, fp, Method::DELETE, path, Some(&token), None, None)?;
+        let (server, urls, trust, token) = self.auth_context()?;
+        let _ = self.call_raw(
+            &server,
+            &urls,
+            trust,
+            Method::DELETE,
+            path,
+            Some(&token),
+            None,
+            None,
+        )?;
         Ok(server)
     }
 
@@ -838,7 +971,7 @@ impl AccountManager {
             .pending_ticket
             .clone()
             .ok_or_else(|| AccountError::new("no_pending_ticket", "no pending browser login"))?;
-        let (server, urls, fp) = self.base_urls_and_fp()?;
+        let (server, urls, trust) = self.base_urls_and_trust()?;
         if ticket.server != server {
             self.cancel_browser_login();
             return Err(AccountError::new(
@@ -847,9 +980,10 @@ impl AccountManager {
             ));
         }
         let path = format!("/api/auth/ticket/{}", ticket.ticket_id);
-        match self.client.request_json::<PollTicketResponse>(
+        match self.call_json::<PollTicketResponse>(
+            &server,
             &urls,
-            fp,
+            trust,
             Method::GET,
             &path,
             None,
@@ -921,10 +1055,11 @@ impl AccountManager {
             (server, advertised, token)
         };
         if let (Ok(urls), Some(tok)) = (candidate_api_urls(advertised.as_deref(), &server), token) {
-            let fp = config::current_server_fingerprint();
-            let _ = self.client.request_raw(
+            let trust = config::current_server_tls_trust(&server);
+            let _ = self.call_raw(
+                &server,
                 &urls,
-                fp,
+                trust,
                 Method::POST,
                 "/api/auth/logout",
                 Some(&tok),
@@ -1120,5 +1255,146 @@ mod tests {
                 .verify_server_cert(&wrong, &[], &name, &[], now)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn self_signed_https_pinned_mismatch_and_tofu_flows() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ck = rcgen::generate_simple_self_signed(vec!["airhand".into(), "localhost".into()])
+            .unwrap();
+        let der = CertificateDer::from(ck.cert.der().to_vec());
+        let fp: [u8; 32] = Sha256::digest(der.as_ref()).into();
+        let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+        let srv_cfg = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)
+                .unwrap(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                let Ok((sock, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                    continue;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, sock);
+                let mut buf = [0u8; 2048];
+                if stream.read(&mut buf).is_err() {
+                    continue;
+                }
+                let payload = serde_json::json!({
+                    "needsSetup": false,
+                    "registrationMode": "admin_only",
+                    "guestRelayKbps": 1000,
+                    "publicApiUrl": null,
+                    "oauth": { "google": false, "github": false, "wechat": false }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        struct StopGuard(Arc<AtomicBool>, std::net::SocketAddr, Option<std::thread::JoinHandle<()>>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let _guard = StopGuard(stop, addr, Some(srv));
+
+        let client = ApiClient::new();
+        let urls = vec![format!("https://{addr}")];
+
+        // 1. Pinned fingerprint matches -> Ok and no learned_fp
+        let mut learned = None;
+        let ok = client.request_raw(
+            "127.0.0.1:4433",
+            &urls,
+            TlsTrust::Pinned(fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        assert!(ok.is_ok(), "expected pinned request to succeed");
+        assert_eq!(learned, None);
+
+        // 2. Pinned fingerprint mismatches -> tls_error
+        let mut learned = None;
+        let bad = client.request_raw(
+            "127.0.0.1:4433",
+            &urls,
+            TlsTrust::Pinned([0u8; 32]),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        match bad {
+            Err(HttpCallError::Other(err)) => assert_eq!(err.code, "tls_error"),
+            other => panic!("expected tls_error, got {:?}", other.map(|(s, _)| s)),
+        }
+
+        // 3. FirstUse on same host -> Ok and captures learned_fp
+        let mut learned = None;
+        let tofu = client.request_raw(
+            "127.0.0.1:4433",
+            &urls,
+            TlsTrust::FirstUse,
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        assert!(tofu.is_ok(), "expected same-host TOFU to succeed");
+        assert_eq!(learned, Some(fp));
+
+        // 4. FirstUse on different host -> tls_error and no learned_fp
+        let mut learned = None;
+        let cross = client.request_raw(
+            "other.example.com:4433",
+            &urls,
+            TlsTrust::FirstUse,
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        match cross {
+            Err(HttpCallError::Other(err)) => assert_eq!(err.code, "tls_error"),
+            other => panic!("expected tls_error, got {:?}", other.map(|(s, _)| s)),
+        }
+        assert_eq!(learned, None);
     }
 }

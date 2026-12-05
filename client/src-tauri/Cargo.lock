@@ -129,6 +129,7 @@ dependencies = [
  "pkg-config",
  "quinn",
  "rand 0.9.5",
+ "rcgen",
  "rustls",
  "semver",
  "serde",
