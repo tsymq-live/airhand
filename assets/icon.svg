@@ -1,35 +1,58 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Airhand 图标：渐变圆角方块 + 远程光标 + "空中"信号波 -->
+  <!-- Airhand icon: teal-to-mint folded-ribbon "A" -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7B5CFF"/>
-      <stop offset="0.52" stop-color="#4C7DFF"/>
-      <stop offset="1" stop-color="#12D3EE"/>
+    <linearGradient id="right-leg" x1="540" y1="220" x2="825" y2="815" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#04A37A"/>
+      <stop offset="0.32" stop-color="#22B98C"/>
+      <stop offset="0.68" stop-color="#6DD8AC"/>
+      <stop offset="1" stop-color="#B4EDC9"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.22" cy="0.12" r="0.9">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="cursor" x1="0" y1="0" x2="0.6" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E4EEFF"/>
+
+    <linearGradient id="right-fold-shadow" x1="510" y1="365" x2="625" y2="425" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00553D" stop-opacity="0.42"/>
+      <stop offset="0.55" stop-color="#00664A" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#00664A" stop-opacity="0"/>
     </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#160F5C" flood-opacity="0.38"/>
-    </filter>
+
+    <linearGradient id="crossbar" x1="395" y1="694" x2="620" y2="694" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#19BE9C"/>
+      <stop offset="0.45" stop-color="#45CE9F"/>
+      <stop offset="1" stop-color="#9BE7C1"/>
+    </linearGradient>
+
+    <linearGradient id="crossbar-shadow" x1="392" y1="694" x2="452" y2="694" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#006B58" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#006B58" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="left-leg" x1="560" y1="205" x2="225" y2="810" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#11CACD"/>
+      <stop offset="0.55" stop-color="#07BECA"/>
+      <stop offset="1" stop-color="#02B2C4"/>
+    </linearGradient>
+
+    <clipPath id="right-leg-clip">
+      <path d="M 457 325 A 92 92 0 0 1 620 245 L 849 704 A 92 92 0 0 1 683 785 Z"/>
+    </clipPath>
+
+    <clipPath id="crossbar-clip">
+      <path d="M 320 627 L 552 627 A 67 67 0 0 1 552 761 L 320 761 Z"/>
+    </clipPath>
   </defs>
 
-  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)"/>
-  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#glow)"/>
-  <rect x="34" y="34" width="956" height="956" rx="222" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4"/>
+  <!-- Right leg (back layer; tucked completely under the cyan top arch) -->
+  <path fill="url(#right-leg)"
+        d="M 457 325 A 92 92 0 0 1 620 245 L 849 704 A 92 92 0 0 1 683 785 Z"/>
+  <path clip-path="url(#right-leg-clip)" fill="url(#right-fold-shadow)"
+        d="M 624 235 L 492 486 L 598 542 L 716 286 Z"/>
 
-  <!-- 信号波：以光标尖端为圆心 -->
-  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" filter="url(#shadow)">
-    <path d="M 330 409 A 154 154 0 0 1 484 255" stroke-width="54" stroke-opacity="0.95"/>
-    <path d="M 226 409 A 258 258 0 0 1 484 151" stroke-width="54" stroke-opacity="0.6"/>
-  </g>
+  <!-- Crossbar (middle layer) -->
+  <path fill="url(#crossbar)"
+        d="M 320 627 L 552 627 A 67 67 0 0 1 552 761 L 320 761 Z"/>
+  <path clip-path="url(#crossbar-clip)" fill="url(#crossbar-shadow)"
+        d="M 418 610 L 348 776 L 444 776 L 508 610 Z"/>
 
-  <!-- 光标 -->
-  <path filter="url(#shadow)" fill="url(#cursor)" stroke="url(#cursor)" stroke-width="44" stroke-linejoin="round"
-        d="M 484 409 L 484 783 L 583 700 L 645 846 L 708 820 L 645 674 L 770 674 Z"/>
+  <!-- Left leg with G1-smooth top crown (front layer) -->
+  <path fill="url(#left-leg)"
+        d="M 426 240 C 446 204 472 186 520 186 C 580 186 644 253 615 305 L 346 785 A 98 98 0 0 1 172 694 Z"/>
 </svg>
