@@ -1824,6 +1824,8 @@ pub(crate) mod secret {
     const ENTROPY: &[u8] = b"airhand control code secret v1";
     #[cfg(windows)]
     const DEVICE_ENTROPY: &[u8] = b"airhand saved device code v1";
+    #[cfg(windows)]
+    const DEVICE_UNLOCK_PIN_ENTROPY: &[u8] = b"airhand saved device unlock pin v1";
 
     /// 端到端加密用到的密文：各用各的 DPAPI 熵，不能互相冒充
     #[derive(Debug, Clone, Copy)]
@@ -1916,6 +1918,36 @@ pub(crate) mod secret {
         #[cfg(not(windows))]
         {
             bail!("{text:?} isn't a control code")
+        }
+    }
+
+    /// "我的设备"里的自动解锁 PIN 写进文件之前（Windows：当前用户 DPAPI；macOS / Linux：原样，文件权限为 600）
+    pub fn seal_device_unlock_pin(pin: &str) -> Result<String> {
+        #[cfg(windows)]
+        {
+            Ok(STANDARD.encode(dpapi(
+                pin.as_bytes(),
+                DEVICE_UNLOCK_PIN_ENTROPY,
+                true,
+            )?))
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(pin.to_string())
+        }
+    }
+
+    /// 解开加密过的自动解锁 PIN（绝不在错误日志中回显原文或密文）
+    pub fn open_device_unlock_pin(text: &str) -> Result<String> {
+        #[cfg(windows)]
+        {
+            let raw = dpapi(&STANDARD.decode(text.trim())?, DEVICE_UNLOCK_PIN_ENTROPY, false)?;
+            Ok(String::from_utf8(raw)?)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = text;
+            bail!("stored unlock PIN isn't valid digits")
         }
     }
 
@@ -2235,6 +2267,7 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            unlock_pin: None,
             host_key: None,
             prefs: None,
         }

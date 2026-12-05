@@ -313,6 +313,12 @@ pub enum SessionEvent {
         height: u32,
         detail: Option<String>,
     },
+    /// Windows 自动解锁结果
+    Unlock {
+        state: airhand_proto::session::UnlockState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
     Gamepad {
@@ -867,6 +873,14 @@ pub(super) async fn run(
                         height,
                         detail,
                     });
+                }
+                HostMsg::Unlock { state, detail } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        airhand_proto::session::UnlockState::Unsupported
+                    };
+                    let _ = out.event(SessionEvent::Unlock { state, detail });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -1471,6 +1485,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&c).unwrap(),
             json!({ "type": "closed", "reason": { "kind": "codeChanged" }, "retry": false })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Unlock {
+                state: airhand_proto::session::UnlockState::Unlocked,
+                detail: None,
+            })
+            .unwrap(),
+            json!({ "type": "unlock", "state": "unlocked" })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Unlock {
+                state: airhand_proto::session::UnlockState::Blocked,
+                detail: Some("UAC prompt active".into()),
+            })
+            .unwrap(),
+            json!({ "type": "unlock", "state": "blocked", "detail": "UAC prompt active" })
         );
     }
 }

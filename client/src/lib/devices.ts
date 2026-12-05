@@ -45,15 +45,57 @@ export function remember(
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
     prefs: seen.prefs !== undefined ? seen.prefs : (old?.prefs ?? null),
+    unlockPin: old?.unlockPin ?? null,
   };
   return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
+}
+
+/** Windows Hello 纯数字 PIN 允许的长度范围（与 airhand_proto::session 保持一致） */
+export const UNLOCK_PIN_MIN_LEN = 4;
+export const UNLOCK_PIN_MAX_LEN = 64;
+
+/** 校验 Windows Hello 纯数字 PIN：4 到 64 位 ASCII 数字 */
+export function isValidUnlockPin(pin: string): boolean {
+  if (pin.length < UNLOCK_PIN_MIN_LEN || pin.length > UNLOCK_PIN_MAX_LEN) return false;
+  for (let i = 0; i < pin.length; i++) {
+    const c = pin.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+/** 更新或写入本机设备的自动解锁 PIN（仅保存在控制端本机，绝不同步云端；传入 null 表示清除） */
+export function upsertUnlockPin(
+  list: SavedDevice[],
+  target: { code: string; name?: string; os?: string; hostKey?: string | null },
+  pin: string | null,
+  now = Date.now(),
+): SavedDevice[] {
+  if (pin !== null && !isValidUnlockPin(pin)) return list;
+  const existing = list.find((d) => d.code === target.code);
+  if (existing) {
+    return list.map((d) => (d.code === target.code ? { ...d, unlockPin: pin } : d));
+  }
+  if (pin === null) return list;
+  const created: SavedDevice = {
+    code: target.code,
+    alias: null,
+    name: (target.name ?? "").trim(),
+    os: (target.os ?? "").trim(),
+    resume: null,
+    lastUsed: now,
+    quality: null,
+    hostKey: target.hostKey ?? null,
+    unlockPin: pin,
+  };
+  return sortDevices([...list, created]).slice(0, MAX_DEVICES);
 }
 
 /** 更新设备名或会话偏好（列表里没有就什么也不变） */
 export function patchDevice(
   list: SavedDevice[],
   code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "prefs">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "prefs" | "unlockPin">>,
 ) {
   if (!list.some((d) => d.code === code)) return list;
   return list.map((d) => (d.code === code ? { ...d, ...patch } : d));

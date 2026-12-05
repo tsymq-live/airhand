@@ -769,3 +769,28 @@ fn virtual_display_layout() {
     let decoded: ControllerIntro = framing::decode_known(&wire_some).unwrap();
     assert_eq!(decoded, intro_some);
 }
+
+#[test]
+fn unlock_layout() {
+    golden(
+        HostMsg::Unlock {
+            state: UnlockState::Unlocked,
+            detail: None,
+        },
+        "82138100",
+    );
+    golden(
+        HostMsg::Unlock {
+            state: UnlockState::Blocked,
+            detail: Some("x".into()),
+        },
+        "821382036178",
+    );
+    golden(
+        ControllerMsg::UnlockPin {
+            pin: "1234".into(),
+        },
+        "8210816431323334",
+    );
+}
+

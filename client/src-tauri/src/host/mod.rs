@@ -23,6 +23,7 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+pub(crate) mod unlock;
 #[cfg(any(windows, test))]
 pub mod usbip;
 pub mod virtual_display;

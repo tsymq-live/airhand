@@ -226,6 +226,13 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "terminalClose", "sid": 3, "term": 1 }),
             Command::TerminalClose { sid: 3, term: 1 },
         ),
+        (
+            json!({ "cmd": "unlockPin", "sid": 3, "pin": "123456" }),
+            Command::UnlockPin {
+                sid: 3,
+                pin: "123456".into(),
+            },
+        ),
     ]
 }
 

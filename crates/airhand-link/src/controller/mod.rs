@@ -199,7 +199,7 @@ pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 
 /// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
 /// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     /// 输入事件（同一批里相邻的鼠标移动会合并）
@@ -253,6 +253,11 @@ pub enum Command {
         width: u32,
         #[serde(default)]
         height: u32,
+    },
+    /// 自动解锁被控端锁屏（Windows Hello 纯数字 PIN）
+    UnlockPin {
+        sid: u32,
+        pin: String,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -315,6 +320,126 @@ pub enum Command {
     },
 }
 
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input { sid, events } => f
+                .debug_struct("Input")
+                .field("sid", sid)
+                .field("events", events)
+                .finish(),
+            Self::Settings { sid, settings } => f
+                .debug_struct("Settings")
+                .field("sid", sid)
+                .field("settings", settings)
+                .finish(),
+            Self::Keyframe { sid, stream } => f
+                .debug_struct("Keyframe")
+                .field("sid", sid)
+                .field("stream", stream)
+                .finish(),
+            Self::Display { sid, index } => f
+                .debug_struct("Display")
+                .field("sid", sid)
+                .field("index", index)
+                .finish(),
+            Self::View { sid, streams } => f
+                .debug_struct("View")
+                .field("sid", sid)
+                .field("streams", streams)
+                .finish(),
+            Self::Audio { sid, enabled } => f
+                .debug_struct("Audio")
+                .field("sid", sid)
+                .field("enabled", enabled)
+                .finish(),
+            Self::Mic { sid, enabled } => f
+                .debug_struct("Mic")
+                .field("sid", sid)
+                .field("enabled", enabled)
+                .finish(),
+            Self::Privacy { sid, on } => f
+                .debug_struct("Privacy")
+                .field("sid", sid)
+                .field("on", on)
+                .finish(),
+            Self::VirtualDisplay {
+                sid,
+                on,
+                width,
+                height,
+            } => f
+                .debug_struct("VirtualDisplay")
+                .field("sid", sid)
+                .field("on", on)
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+            Self::UnlockPin { sid, .. } => f
+                .debug_struct("UnlockPin")
+                .field("sid", sid)
+                .field("pin", &"[REDACTED]")
+                .finish(),
+            Self::Clipboard { sid, text } => f
+                .debug_struct("Clipboard")
+                .field("sid", sid)
+                .field("text_len", &text.len())
+                .finish(),
+            Self::ClipboardSync { sid, enabled } => f
+                .debug_struct("ClipboardSync")
+                .field("sid", sid)
+                .field("enabled", enabled)
+                .finish(),
+            Self::ClipboardCleared { sid } => f
+                .debug_struct("ClipboardCleared")
+                .field("sid", sid)
+                .finish(),
+            Self::Ack { sid, seq, stream } => f
+                .debug_struct("Ack")
+                .field("sid", sid)
+                .field("seq", seq)
+                .field("stream", stream)
+                .finish(),
+            Self::Disconnect { sid } => f.debug_struct("Disconnect").field("sid", sid).finish(),
+            Self::TerminalOpen {
+                sid,
+                term,
+                size,
+                resume,
+            } => f
+                .debug_struct("TerminalOpen")
+                .field("sid", sid)
+                .field("term", term)
+                .field("size", size)
+                .field("resume", resume)
+                .finish(),
+            Self::TerminalInput { sid, term, data } => f
+                .debug_struct("TerminalInput")
+                .field("sid", sid)
+                .field("term", term)
+                .field("data_len", &data.len())
+                .finish(),
+            Self::TerminalResize { sid, term, size } => f
+                .debug_struct("TerminalResize")
+                .field("sid", sid)
+                .field("term", term)
+                .field("size", size)
+                .finish(),
+            Self::TerminalAck { sid, term, offset } => f
+                .debug_struct("TerminalAck")
+                .field("sid", sid)
+                .field("term", term)
+                .field("offset", offset)
+                .finish(),
+            Self::TerminalClose { sid, term } => f
+                .debug_struct("TerminalClose")
+                .field("sid", sid)
+                .field("term", term)
+                .finish(),
+        }
+    }
+}
+
 /// 接回断线前的终端（[`Command::TerminalOpen`]）：`token` 是 [`SessionEvent::TerminalOpened`] 给的，
 /// `offset` 是界面收到了哪里
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -340,6 +465,7 @@ impl Command {
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::VirtualDisplay { sid, .. }
+            | Command::UnlockPin { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -797,6 +923,13 @@ impl ControllerService {
                 width,
                 height,
             } => (sid, ControllerMsg::VirtualDisplay { on, width, height }),
+            Command::UnlockPin { sid, pin } => {
+                if !airhand_proto::session::valid_unlock_pin(&pin) {
+                    warn!(sid, len = pin.len(), "ignoring an invalid unlock PIN");
+                    return Ok(());
+                }
+                (sid, ControllerMsg::UnlockPin { pin })
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
