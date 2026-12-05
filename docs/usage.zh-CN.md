@@ -11,26 +11,18 @@
 
 ## Windows 安装版
 
-| | 为所有用户安装（推荐） | 仅为我安装 |
-|---|---|---|
-| 管理员权限 | 需要 | 不需要 |
-| 安装目录 | `C:\Program Files\Airhand Plus` | `%LOCALAPPDATA%\Programs\Airhand Plus` |
-| 被控端 | `AirhandPlus` SYSTEM 服务（可控 UAC/锁屏/登录） | 托盘进程内（仅当前用户权限） |
-| 自动启动 | 开机启动 | 登录启动 |
+Windows 安装包统一以**管理员权限**为所有用户安装：
+- **安装目录**：`C:\Program Files\Airhand Plus`
+- **被控端**：`AirhandPlus` SYSTEM 服务（可控锁屏、登录界面与 UAC 确认框）
+- **自动启动**：开机启动
+- **默认免确认安装**：双击安装程序不再额外弹出欢迎页、路径选择页与驱动确认框，默认安装主程序/系统服务、虚拟显示器驱动 **MttVDD**（x64）与手柄/麦克风驱动 **usbip-win2**（Windows 10 1903+ x64），完成后直接展示各组件安装结果页。
+- **命令行可选开关**：`/P`（被动自动更新，若此前未安装 MttVDD 则不触发其系统签名弹窗）、`/S`（静默安装）、`/VDD`（`/P` 或 `/S` 时强制安装 MttVDD）、`/NOVDD`（跳过 MttVDD）、`/NOUSBIP`（跳过 usbip-win2）。
 
-升级保留原有方式、`config.toml` 与托盘开启状态；切换方式需先卸载。
-
-### 为所有用户安装
-
-托盘控制 `AirhandPlus` 服务，**退出**会停服务；`config.toml` 在安装目录需管理员编辑。覆盖或勾选“先卸载旧版本”升级均保留 `config.toml`。
-
-### 仅为我安装
-
-菜单顶行注明“仅为当前用户安装”；若有人安装全用户版，单用户版会自动退让。
+托盘控制 `AirhandPlus` 服务，**退出**会停服务；`config.toml` 在安装目录需管理员编辑。升级自动保留原有安装位置、`config.toml` 与托盘开启状态；若系统里此前保留有旧版单用户安装，服务启动后单用户版会自动退让。
 
 ### 虚拟显示器
 
-全用户版可随安装包安装 **MttVDD**（x64；事后可管理员运行 `airhand-plus.exe --install-vdd`；已装 Sunshine 等 VDD 时跳过）：
+随安装包内置 **MttVDD**（x64；默认自动安装，也可事后管理员运行 `airhand-plus.exe --install-vdd`；已装 Sunshine 等其他 VDD 时跳过）：
 - **熄屏被控**：无物理显示器时自动启用虚拟屏，物理屏恢复 2 秒或断开 30 秒后关闭。
 - **防窥模式**：物理屏黑屏并屏蔽本机键鼠（[防窥模式](#防窥模式)）。
 - 配置存 `%ProgramData%\AirhandPlus\VirtualDisplay`；笔记本合盖使用需将系统合盖设为“不采取任何操作”。
@@ -120,7 +112,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 手柄
 
-最多转发 4 个手柄（含手机[游戏按键](android.zh-CN.md#游戏按键)）为有线 Xbox 360 手柄并回传震动，支持 Windows（安装器带 `usbip-win2`，静默安装可传 `/USBIP`）和 Linux（`vhci-hcd` 或 `/dev/uinput` udev 规则 `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`），断线保活 30 秒。
+最多转发 4 个手柄（含手机[游戏按键](android.zh-CN.md#游戏按键)）为有线 Xbox 360 手柄并回传震动，支持 Windows（安装包默认附装 `usbip-win2`，可用 `/NOUSBIP` 跳过）和 Linux（`vhci-hcd` 或 `/dev/uinput` udev 规则 `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`），断线保活 30 秒。
 
 ### 远程终端
 

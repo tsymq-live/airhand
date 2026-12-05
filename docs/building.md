@@ -48,7 +48,7 @@ Artifacts in `client/src-tauri/target/release/`:
 
 ### Windows notes
 
-- Installer supports all-users service or per-user install ([Windows installation](usage.md#windows-installation); `client/src-tauri/windows/hooks.nsh`).
+- Installer requires administrator rights (`perMachine`), installs the system service and bundled drivers by default without confirmation prompts, and displays the installation result summary ([Windows installation](usage.md#windows-installation); `client/src-tauri/windows/hooks.nsh`).
 - Bundles MttVDD (`client/src-tauri/windows/vdd/`, keep unmodified for signature) and usbip-win2 minimal drivers (`client/src-tauri/windows/usbip/`, offline bundled; see [Virtual display](usage.md#virtual-display), [Gamepads](usage.md#gamepads)).
 - Release `.exe` requires installation; CRT is statically linked (no VC++ redist needed); Media Foundation is delay-loaded (Windows N falls back to software encode).
 

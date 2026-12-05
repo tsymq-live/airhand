@@ -48,9 +48,6 @@ function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
     minimize: () => w.minimize(),
-    toggleMaximize: () => w.toggleMaximize(),
-    isMaximized: () => w.isMaximized(),
-    onResized: (cb) => unlistenLater(w.onResized(() => cb())),
     close: () => w.close(),
     destroy: () => w.destroy(),
     onCloseRequested: (cb) =>

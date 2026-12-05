@@ -15,6 +15,7 @@ import {
   initAccount,
   initSettings,
   loadDevices,
+  refreshSettings,
   syncKeyboardLock,
 } from "./lib/actions";
 import { api } from "./lib/api";
@@ -39,6 +40,8 @@ function Console() {
   const immersive = useStore((s) => s.immersive);
   const appLocked = useStore((s) => s.appLocked);
   const keyboardSettings = useStore((s) => s.settings?.keyboard);
+  const serverState = useStore((s) => s.server.state);
+  const hasHostCode = useStore((s) => Boolean(s.settings?.host.code));
   const appLockEnabled = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const autoLockMinutes = useStore((s) => s.settings?.security.autoLockMinutes ?? 0);
 
@@ -101,6 +104,12 @@ function Console() {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (api.kind !== "web" && serverState === "connected" && !hasHostCode) {
+      void refreshSettings();
+    }
+  }, [serverState, hasHostCode]);
 
   const wasImmersive = useRef(immersive);
   useEffect(() => {

@@ -1,126 +1,112 @@
 ; Airhand Plus 安装包的附加步骤：Tauri NSIS 模板的钩子（tauri.conf.json → bundle.windows.nsis.installerHooks）。
 ;
-; 两种安装方式（tauri.conf.json 的 installMode 是 both，用 NSIS 的 MultiUser.nsh，结果在 $MultiUser.InstallMode）：
-; * 为所有用户安装（AllUsers）：需要管理员权限，只能装在 Program Files 里（.onVerifyInstDir）。被控端作为系统服务运行，
-;   锁屏、登录界面和 UAC 确认框也能控制（src/winsvc/mod.rs）；
-; * 仅为我安装（CurrentUser）：不需要管理员权限，默认装到 %LOCALAPPDATA%\Programs，不能装在 Program Files、Windows 里。
-;   没有系统服务，被控端在托盘进程里运行（src/winsvc/user.rs）。
+; 安装方式（tauri.conf.json 的 installMode 为 perMachine）：
+; * 统一以管理员身份（RequestExecutionLevel admin）为所有用户安装到 Program Files，并安装/更新：
+;   1. Airhand Plus 系统服务（--install，SYSTEM 权限，支持锁屏、登录界面与 UAC 界面控制）；
+;   2. 虚拟显示器驱动 MttVDD（--install-vdd，SignPath 签名，x64 系统默认安装）；
+;   3. 手柄与麦克风驱动 usbip-win2（--install-usbip，微软 WHCP 签名，Win10 1903+ x64 默认安装）。
+; * 交互安装采用默认一键流程：不在安装前弹出确认对话框（不显示欢迎页、安装目录页和驱动询问弹窗），
+;   直接按默认配置完成安装并自动跳转到完成页，展示各项组件及驱动的实际安装结果；
+; * 支持命令行参数：
+;   /P        被动安装（用于应用内自动更新；安装完成后自动关闭，若未曾安装 MttVDD 则不触发签名弹窗）
+;   /S        静默安装
+;   /VDD      即使在 /P 或 /S 模式下也强制尝试安装 MttVDD
+;   /NOVDD    跳过 MttVDD 安装或更新
+;   /NOUSBIP  跳过 usbip-win2 安装或更新
 ;
-; 选择安装方式（AirhandChooseMode）：
-; * 已经装过：按原来的方式升级，不再询问（要换安装方式先卸载）。为所有用户装过、这次却没有管理员权限时，
-;   说明一下，以管理员身份重新运行安装程序（普通账户要输入管理员密码）；
-; * 没装过：管理员账户（MultiUser 让安装程序一启动就提升了权限）在安装方式页面上选，默认为所有用户安装；
-;   普通账户看不到那个页面（MultiUser 直接按仅为我安装），先问一句：要为所有用户安装就以管理员身份重新运行。
-; 卸载程序按自己所在的位置找出属于哪一份安装（un.AirhandBindUninstall），不信 MultiUser 按注册表猜的
-; （普通账户卸载为所有用户安装的那份时它会猜成仅为我安装）；为所有用户安装的那份需要管理员权限，没有就以管理员身份重新运行。
+; 升级时保留 config.toml（control code、服务器配置、设备列表等）：
+; * 覆盖升级或在同版本重装时（PageReinstall 触发旧版本 uninstall.exe /P），安装程序通过环境变量
+;   AIRHAND_PLUS_UPGRADE=1 让旧版卸载程序保留 config.toml；开始复制文件（PREINSTALL）时立即清除，
+;   防止之后启动的 Airhand Plus 进程继承。
 ;
-; airhand-plus.exe 的命令行（src/winsvc/mod.rs）：
-; * 安装：复制完文件后运行 `--install`（注册并启动系统服务，按 config.toml 设置开机自动启动）或 `--install-user`
-;   （记下安装位置，按 config.toml 设置登录时自动启动）；config.toml 不存在时新建；
-; * 升级：复制文件之前运行旧版本的 `--stop`：停下这一份 Airhand Plus（它的服务、托盘），否则 airhand-plus.exe 正在使用，无法覆盖。
-;   升级前本会话里开着托盘的话（它等着的命名事件 Local\AirhandPlus.Quit 在），装好后以登录的用户的身份重新打开：
-;   远程帮别人升级时，连接随之恢复；
-; * 卸载：运行 `--uninstall`：删除这一份注册的服务、启动项、安装位置记录，让它的托盘退出。
-; 卸载（不是升级）时还删除安装目录里程序运行时生成的文件（config.toml）、安装程序和 Tauri 记下的注册表项和应用数据目录
-; （不管有没有勾选"删除应用程序数据"）、防火墙里为 airhand-plus.exe 添加的规则、任务管理器"启动应用"里对它的启用 / 禁用记录
-; （删掉 Run 项时系统不删它，留着的话重新安装后 Run 项还被"已禁用"挡着，见 src/winsvc/mod.rs 的 STARTUP_APPROVED_KEY）。
-; 第一次安装（不是升级）时也删一次这条记录：以前的版本卸载时没删。升级时保留，那是用户在任务管理器里的选择。
-;
-; 升级时如果选择"先卸载旧版本"，旧版本的卸载程序由新的安装程序启动：安装程序启动时设置环境变量 AIRHAND_PLUS_UPGRADE，
-; 卸载程序继承了它，就保留 config.toml（控制码、服务器设置、控制台的"我的设备"）。直接卸载时没有这个变量，配置文件一起删除。
-; 重新运行同一个版本的安装程序、在里面选"卸载 Airhand Plus"是真的卸载：安装程序还把自己的版本放进 AIRHAND_PLUS_INSTALLER_VERSION，
-; 卸载程序看到和自己的版本一样，就照样全部删除。被动安装（/P）遇到同一个版本时会自动先卸载再装，那是重装，不传版本、保留配置。
-; 这两个变量只给旧版本的卸载程序用（"已安装旧版本"页面上，复制文件之前），开始复制文件时（PREINSTALL）就清掉：
-; 没有提升权限时 RunAsUser 直接 ShellExecute，之后由安装程序打开的 Airhand Plus 会继承它们，它再启动卸载程序的话
-; （仅为我安装的那份给为所有用户安装的那份让开时，见 src/winsvc/user.rs 的 step_aside），卸载就被当成了升级。
-; airhand-plus.exe 启动时也会去掉它们（src/winsvc/mod.rs 的 forget_installer_env）。
-; 删除配置文件时服务已经停了（PREUNINSTALL），服务里"配置文件被删掉就重新生成"的检查不会再把它写回来。
-;
-; 虚拟显示器驱动（MttVDD，随包带在安装目录的 vdd\ 里，见 windows/vdd/README.md 和 src/host/virtual_display/）：
-; 显示器关了电源也能远程控制、防窥模式都靠它。只在为所有用户安装时有用（被控端是 SYSTEM，才能启用、停用它）：
-; * 安装：Airhand Plus 装过它（注册表里有记录）就升级；没装过、也没问过就问一次（不管答什么都记下问过了，升级时不再问）。
-;   静默、被动安装不问、不装。装的时候 Windows 可能弹出"要安装这个设备软件吗"（驱动不是微软签名的），
-;   所以用 ExecWait 在前台运行 `--install-vdd`（nsExec 会把窗口藏起来），在启动服务之前；
-; * 卸载：确认页之前多一页（un.AirhandVddPage），勾选"同时删除虚拟显示器驱动"（默认不勾）。
-;   Airhand Plus 装的才问；静默、被动卸载和升级（AIRHAND_PLUS_UPGRADE）时不问、留着。不管删不删，`--uninstall` 都先把它停用、
-;   防窥撤下的显示器放回去。模板自己的确认页上加不了勾选框（它的 un.ConfirmShow 画了"删除应用程序数据"），
-;   这个文件又在模板声明页面之前引入，所以这一页排在确认页前面。
-;
-; 手柄和麦克风的驱动 usbip-win2（最小已签名内核驱动包，约 241 KB，随包带在安装目录的 usbip\ 里，见 windows/usbip/README.md）：
-; 控制端的手柄、麦克风插到这台电脑上要用它（src/host/gamepad.rs、src/host/mic/usb.rs）。两种安装方式都能用（装好之后不要管理员权限）：
-; * Airhand Plus 之前装过（HKLM\SOFTWARE\AirhandPlus\Usbip 有记录）且当前有管理员权限：升级时自动更新驱动；
-; * 这台电脑没装（既没有 Airhand Plus 记录、原版 Airhand 记录也没有官方 usbip-win2 卸载项）、是 x64 的 Windows 10 1903 以上：交互安装时问一次
-;   （不记住答案：当时没装的话，重新运行安装程序还会问）。静默、被动安装（自动更新）不问不装，命令行里有 /USBIP 就不问直接装；
-; * 安装通过 airhand-plus.exe --install-usbip 完成（pnputil 安装 usbip2_filter.inf + SetupAPI 安装 usbip2_ude.inf）；
-;   安装程序没有提升权限时（普通账户仅为我安装）通过 ShellExecuteExW(runas) 弹出 UAC 确认并等待结果；
-; * 本机已有官方 usbip-win2 或其他程序（含原版 Airhand）安装的设备时不动它；Airhand Plus 自己装的在卸载时可勾选一并删除（--uninstall-usbip）。
-;
-; 这个文件在模板的大部分定义之前引入：模板的 ${UNINSTKEY} 这些还没定义、语言还没加载，$MultiUser.InstallMode 也还没声明。
-; 所以这里的函数用不了它们（插在安装、卸载步骤里的 NSIS_HOOK_* 宏展开得晚，可以用），LangString 直接用语言 ID
-; （2052 简体中文、1033 英语，和 tauri.conf.json 的 languages 对应）。
+; 注意：本文件在 Tauri 模板插入语言与大部分页面之前引入：
+; * LangString 直接写语言 ID（2052 简体中文、1033 英语，与 tauri.conf.json 的 languages 对应）；
+; * 不能使用 !define MUI_PAGE_CUSTOMFUNCTION_* 期望绑定到结束页（会绑到最前的欢迎页），
+;   需通过 MUI_FINISHPAGE_TITLE / MUI_FINISHPAGE_TEXT 变量在运行期注入结束页文案。
 
-; 和模板的 UNINSTKEY 一样（${PRODUCTNAME} 是 Airhand Plus）
 !define AIRHAND_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Airhand Plus"
 !define AIRHAND_RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
-; 和 src/winsvc/user.rs 一样：仅为当前用户安装时记下安装位置的地方。不分大小写的话它也是模板的 ${MANUKEY}，只删自己的值
-!define AIRHAND_USERKEY "Software\AirhandPlus"
-; 和 src/winsvc/mod.rs 的 STARTUP_APPROVED_KEY 一样：任务管理器"启动应用"里对 Run 项的启用 / 禁用记录，值名和 Run 里的一样。
-; HKLM 的 Run 项记在 HKLM 下，HKCU 的记在 HKCU 下，所以和 Run 项一样按 SHCTX 删
 !define AIRHAND_STARTUPKEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-; 和 src/host/virtual_display/device.rs 的 RECORD 一样：Airhand Plus 装的虚拟显示器驱动（Instance）、问过用户了（Asked，只有安装包用）
 !define AIRHAND_VDDKEY "Software\AirhandPlus\VirtualDisplay"
-; 和 src/host/usbip.rs 的 RECORD 一样：Airhand Plus 装的最小 usbip-win2 内核驱动（Instance、Version、FilterInf、UdeInf）
 !define AIRHAND_USBIPKEY "Software\AirhandPlus\Usbip"
-; 原版 Airhand 安装的 usbip-win2 记录（只读检查，若已安装则不重复提示安装，也不在卸载时删除）
 !define AIRHAND_LEGACY_USBIPKEY "Software\Airhand\Usbip"
+!define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
 !include nsDialogs.nsh
 !include WinVer.nsh
 
-; 官方 usbip-win2 的卸载信息（Inno Setup AppId）：已有的话视作本机已装，不再重复安装
-!define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
-
-; 1：有管理员权限（安装 / 卸载程序已经提升了权限）
+; 1：当前具备管理员权限
 Var AirhandAdmin
-; 已经装过的那一份（卸载时：卸载程序所属的那一份）：AllUsers / CurrentUser / 空
+; "AllUsers"（HKLM 已装有历史安装）或 ""
 Var AirhandExisting
-; 1：升级前本会话里开着托盘，装好后重新打开
+; 1：升级前本会话里开着托盘，安装完成后重新拉起
 Var AirhandRelaunch
+; 1：命令行显式传入了 /P（应用内自动更新，保持全自动关闭、不展示结束页）
+Var AirhandCmdPassive
+; 1：由默认交互流程内部拉起的免确认子进程（仍需在结束页展示安装结果）
+Var AirhandInteractive
+; 1：至少有一个核心或默认驱动组件安装失败
+Var AirhandHasFailure
+; 完成页各组件结果文案与摘要
+Var AirhandServiceStatus
+Var AirhandVddStatus
+Var AirhandUsbipStatus
+Var AirhandFinishTitle
+Var AirhandInstallSummary
 
-; 安装方式页面（MultiUser.nsh）上的说明：写清楚两种方式的区别
-LangString AirhandModeTop 2052 "为所有用户安装：Airhand Plus 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制，开机后不用登录就能连上。$\r$\n$\r$\n仅为我安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。"
-LangString AirhandModeTop 1033 "For all users: Airhand Plus runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too, even before anyone signs in.$\r$\n$\r$\nJust for me: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed."
-LangString AirhandModeAllUsers 2052 "为所有用户安装（推荐）"
-LangString AirhandModeAllUsers 1033 "Install for all users (recommended)"
-LangString AirhandModeCurrentUser 2052 "仅为我安装"
-LangString AirhandModeCurrentUser 1033 "Install just for me"
-!define MULTIUSER_INSTALLMODEPAGE_TEXT_TOP "$(AirhandModeTop)"
-!define MULTIUSER_INSTALLMODEPAGE_TEXT_ALLUSERS "$(AirhandModeAllUsers)"
-!define MULTIUSER_INSTALLMODEPAGE_TEXT_CURRENTUSER "$(AirhandModeCurrentUser)"
-!define MULTIUSER_PAGE_CUSTOMFUNCTION_PRE AirhandModePagePre
+; 结束页标题与摘要绑定到动态变量，在 Finish 页展示时读取 NSIS_HOOK_POSTINSTALL 的实际结果
+!define MUI_FINISHPAGE_TITLE "$AirhandFinishTitle"
+!define MUI_FINISHPAGE_TEXT "$AirhandInstallSummary"
+!define MUI_FINISHPAGE_TEXT_LARGE
 
-; 普通账户、没装过：问要不要为所有用户安装
-LangString AirhandAskAllUsers 2052 "要为所有用户安装 Airhand Plus 吗？$\r$\n$\r$\n为所有用户安装（推荐）：Airhand Plus 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制。需要输入管理员密码。$\r$\n$\r$\n仅为你安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。$\r$\n$\r$\n选“是”为所有用户安装，选“否”仅为你安装。"
-LangString AirhandAskAllUsers 1033 "Install Airhand Plus for all users?$\r$\n$\r$\nFor all users (recommended): Airhand Plus runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too. Needs an administrator password.$\r$\n$\r$\nJust for you: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed.$\r$\n$\r$\nChoose Yes to install for all users, No to install just for you."
-; 普通账户、为所有用户装过
-LangString AirhandUpgradeNeedsAdmin 2052 "这台电脑已经为所有用户安装了 Airhand Plus，升级或重新安装需要管理员权限。$\r$\n$\r$\n点“确定”后按提示输入管理员密码。"
-LangString AirhandUpgradeNeedsAdmin 1033 "Airhand Plus is installed for all users on this computer, so upgrading or reinstalling it needs administrator rights.$\r$\n$\r$\nClick OK, then enter an administrator password when asked."
-LangString AirhandNoAdmin 2052 "没有获得管理员权限，安装程序将退出。"
-LangString AirhandNoAdmin 1033 "Didn't get administrator rights, Setup will exit."
-LangString AirhandUninstallNeedsAdmin 2052 "卸载为所有用户安装的 Airhand Plus 需要管理员权限。"
-LangString AirhandUninstallNeedsAdmin 1033 "Uninstalling Airhand Plus installed for all users needs administrator rights."
-LangString AirhandUserFailed 2052 "无法完成 Airhand Plus 的安装（$0），Airhand Plus 不能运行。"
-LangString AirhandUserFailed 1033 "Can't finish installing Airhand Plus ($0), it won't run."
-LangString AirhandServiceFailed 2052 "无法安装 Airhand Plus 系统服务（$0），本机将不能被远程控制。"
-LangString AirhandServiceFailed 1033 "Can't install the Airhand Plus system service ($0), this computer can't be controlled remotely."
+; 语言文案（2052 简体中文、1033 英语）
+LangString AirhandDirTop 2052 "Airhand Plus 作为系统服务运行，只能安装在 Program Files 目录内。"
+LangString AirhandDirTop 1033 "Airhand Plus runs as a system service and must be installed inside Program Files."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(AirhandDirTop)"
 
-; 虚拟显示器驱动（见文件开头）
-LangString AirhandAskVdd 2052 "要安装虚拟显示器驱动吗？$\r$\n$\r$\n装上之后：$\r$\n• 这台电脑的显示器关了电源（或者没接显示器）也能被远程控制；$\r$\n• 控制端可以打开防窥模式：这台电脑的显示器全部黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。$\r$\n$\r$\n驱动来自开源项目 Virtual Display Driver（MIT 许可），平时停用着，不显示任何东西。Windows 可能会问是否安装发布者为$\"SignPath Foundation$\"的设备软件，请选择安装。$\r$\n$\r$\n以后也可以以管理员身份运行 airhand-plus.exe --install-vdd 安装；卸载 Airhand Plus 时可以选择一起删除。"
-LangString AirhandAskVdd 1033 "Install the virtual display driver?$\r$\n$\r$\nWith it:$\r$\n• this computer can be controlled remotely even when its monitor is switched off (or there's no monitor);$\r$\n• controllers can turn on privacy mode: this computer's monitors go blank and its keyboard and mouse stop working, so only the controller can see and control it.$\r$\n$\r$\nThe driver comes from the open-source Virtual Display Driver project (MIT license) and stays disabled, showing nothing, until it's needed. Windows may ask whether to install device software from $\"SignPath Foundation$\": choose Install.$\r$\n$\r$\nYou can also install it later by running airhand-plus.exe --install-vdd as administrator, and remove it when uninstalling Airhand Plus."
-LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器关了电源时不能远程控制，也不能使用防窥模式。$\r$\n$\r$\n以后可以以管理员身份运行 airhand-plus.exe --install-vdd 重试。"
-LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: this computer can't be controlled while its monitor is off, and privacy mode isn't available.$\r$\n$\r$\nYou can retry later by running airhand-plus.exe --install-vdd as administrator."
-LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand Plus 不改动它，所以不能使用防窥模式，显示器关了电源时也不能远程控制。"
-LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand Plus leaves it alone, so privacy mode isn't available and this computer can't be controlled while its monitor is off."
+LangString AirhandNoAdmin 2052 "安装 Airhand Plus（包含系统服务与虚拟设备驱动）需要管理员权限，安装程序将退出。"
+LangString AirhandNoAdmin 1033 "Installing Airhand Plus (system service and virtual device drivers) requires administrator rights. Setup will exit."
+LangString AirhandUninstallNeedsAdmin 2052 "卸载 Airhand Plus 需要管理员权限。"
+LangString AirhandUninstallNeedsAdmin 1033 "Uninstalling Airhand Plus requires administrator rights."
+LangString AirhandBadInstDir 2052 "Airhand Plus 必须安装在 Program Files 目录内（当前路径：$INSTDIR）。"
+LangString AirhandBadInstDir 1033 "Airhand Plus must be installed inside Program Files (selected path: $INSTDIR)."
+
+LangString AirhandFinishTitleOk 2052 "Airhand Plus 安装完成"
+LangString AirhandFinishTitleOk 1033 "Airhand Plus is installed"
+LangString AirhandFinishTitleWarn 2052 "Airhand Plus 安装完成（部分组件失败）"
+LangString AirhandFinishTitleWarn 1033 "Installed with some issues"
+
+LangString AirhandSummaryService 2052 "• 系统服务："
+LangString AirhandSummaryService 1033 "• System service: "
+LangString AirhandSummaryVdd 2052 "• 虚拟显示器："
+LangString AirhandSummaryVdd 1033 "• Virtual display: "
+LangString AirhandSummaryUsbip 2052 "• USB/IP 驱动："
+LangString AirhandSummaryUsbip 1033 "• USB/IP driver: "
+LangString AirhandSummaryDir 2052 "安装目录："
+LangString AirhandSummaryDir 1033 "Install folder: "
+
+LangString AirhandStatusServiceOk 2052 "已安装并运行"
+LangString AirhandStatusServiceOk 1033 "Installed and running"
+LangString AirhandStatusInstalled 2052 "已安装"
+LangString AirhandStatusInstalled 1033 "Installed"
+LangString AirhandStatusUpdated 2052 "已更新"
+LangString AirhandStatusUpdated 1033 "Updated"
+LangString AirhandStatusDeclined 2052 "未安装（用户取消或未受信任）"
+LangString AirhandStatusDeclined 1033 "Not installed (declined)"
+LangString AirhandStatusForeignVdd 2052 "未安装（已存在其他虚拟显示驱动）"
+LangString AirhandStatusForeignVdd 1033 "Skipped (other VDD exists)"
+LangString AirhandStatusExistingUsbip 2052 "已存在（沿用现有驱动）"
+LangString AirhandStatusExistingUsbip 1033 "Already installed (kept)"
+LangString AirhandStatusSkipped 2052 "已跳过"
+LangString AirhandStatusSkipped 1033 "Skipped"
+LangString AirhandStatusUnsupportedArch 2052 "未安装（仅支持 x64 系统）"
+LangString AirhandStatusUnsupportedArch 1033 "Unsupported (x64 only)"
+LangString AirhandStatusUnsupportedUsbip 2052 "未安装（需 Windows 10 1903+ x64）"
+LangString AirhandStatusUnsupportedUsbip 1033 "Needs Win10 1903+ x64"
+LangString AirhandStatusFailCode 2052 "安装失败（代码 $0）"
+LangString AirhandStatusFailCode 1033 "Failed (code $0)"
+
+; 卸载页文案（勾选同时卸载的虚拟设备驱动）
 LangString AirhandVddPageTitle 2052 "虚拟显示器驱动"
 LangString AirhandVddPageTitle 1033 "Virtual display driver"
 LangString AirhandVddPageSubtitle 2052 "选择是否一起删除"
@@ -129,14 +115,6 @@ LangString AirhandVddPageText 2052 "安装 Airhand Plus 时装了虚拟显示器
 LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand Plus: remote control while the monitor is off and privacy mode use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand Plus later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
 LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
-
-; 手柄和麦克风的驱动 usbip-win2（见文件开头）
-LangString AirhandAskUsbip 2052 "要安装手柄和麦克风的驱动 usbip-win2 吗？$\r$\n$\r$\n装上之后，控制端接着的手柄（电脑、手机、平板上的）和手机屏幕上的虚拟手柄可以作为 Xbox 360 手柄插到这台电脑上玩游戏，游戏也能让手柄震动；控制端的麦克风也能作为录音设备 Airhand Plus Microphone 插到这台电脑上，供会议软件和语音输入使用。$\r$\n$\r$\n驱动来自开源项目 usbip-win2（BSD 许可，有微软签名），仅内置最小内核驱动，卸载 Airhand Plus 时可以选择一起删除。安装时这台电脑的 USB 设备（键盘、鼠标等）可能会断开一两秒再恢复。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand Plus 的安装程序或以管理员身份运行 airhand-plus.exe --install-usbip 即可安装。"
-LangString AirhandAskUsbip 1033 "Install the gamepad and microphone driver usbip-win2?$\r$\n$\r$\nWith it, gamepads on the controller's side (on a computer, phone or tablet) and the on-screen gamepad of the phone app are plugged into this computer as Xbox 360 controllers for games, and games can make them vibrate; the controller's microphone is plugged in as the recording device Airhand Plus Microphone, for meeting apps and voice typing.$\r$\n$\r$\nThe minimal signed kernel driver comes from the open-source usbip-win2 project (BSD license, signed by Microsoft) and can be removed when uninstalling Airhand Plus. While it installs, this computer's USB devices (keyboard, mouse…) may disconnect for a second or two.$\r$\n$\r$\nIf you skip it now, you can run the Airhand Plus installer again or run airhand-plus.exe --install-usbip as administrator later."
-LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
-LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
-LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2 内核驱动（$0），这台电脑暂时不能接控制端的手柄和麦克风。$\r$\n$\r$\n以后可以重新运行 Airhand Plus 的安装程序，或者以管理员身份运行 airhand-plus.exe --install-usbip 重试。"
-LangString AirhandUsbipFailed 1033 "Couldn't install the usbip-win2 kernel driver ($0), so this computer can't take the controller's gamepads and microphone for now.$\r$\n$\r$\nYou can run the Airhand Plus installer again later, or run airhand-plus.exe --install-usbip as administrator to retry."
 LangString AirhandUsbipRemove 2052 "同时删除手柄和麦克风驱动（usbip-win2）"
 LangString AirhandUsbipRemove 1033 "Also remove the gamepad and microphone driver (usbip-win2)"
 LangString AirhandDriversPageTitle 2052 "虚拟设备驱动"
@@ -144,37 +122,16 @@ LangString AirhandDriversPageTitle 1033 "Virtual device drivers"
 LangString AirhandDriversPageText 2052 "安装 Airhand Plus 时一并安装了下列虚拟设备驱动。保留它们的话，以后重新安装 Airhand Plus 时无需重新安装驱动；如果不再需要，可以在下面勾选一并卸载。"
 LangString AirhandDriversPageText 1033 "The following virtual device drivers were installed with Airhand Plus. Keeping them avoids reinstalling drivers if you install Airhand Plus again; check any you want to remove now."
 
-; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
-LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand Plus 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
-LangString AirhandDirTop 1033 "For all users, Airhand Plus must be in Program Files: it runs as a system service, and elsewhere ordinary users might be able to change it. Just for you, it can't be in Program Files or the Windows folder: its settings are saved next to it."
-!define MUI_DIRECTORYPAGE_TEXT_TOP "$(AirhandDirTop)"
+; ───────────────────────────── 公共工具宏与函数 ─────────────────────────────
 
-; ───────────────────────────── 安装程序 ─────────────────────────────
-
-; 安装程序的界面初始化时（在安装方式页面、"已安装旧版本"页面之前）调用
-!define MUI_CUSTOMFUNCTION_GUIINIT AirhandGuiInit
-Function AirhandGuiInit
-  System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_UPGRADE", w "1")'
-  Push $0
-  ClearErrors
-  ${GetOptions} $CMDLINE "/P" $0
-  ${If} ${Errors}
-    Call AirhandShareVersion
-    Call AirhandChooseMode
+!macro AIRHAND_RESTORE_REGVIEW
+  ${If} ${RunningX64}
+    SetRegView 64
   ${Else}
-    ; 被动安装（/P）：不问用户，需要管理员权限而没有时失败
-    Call AirhandBindInstall
-    ${If} $AirhandExisting == "AllUsers"
-    ${AndIf} $AirhandAdmin != 1
-      SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
-      Quit
-    ${EndIf}
+    SetRegView 32
   ${EndIf}
-  Call AirhandCheckRunning
-  Pop $0
-FunctionEnd
+!macroend
 
-; 有没有管理员权限（和 MultiUser.nsh 的判断一样）
 !macro AIRHAND_CHECK_ADMIN UN
 Function ${UN}AirhandCheckAdmin
   Push $0
@@ -191,75 +148,71 @@ FunctionEnd
 !insertmacro AIRHAND_CHECK_ADMIN ""
 !insertmacro AIRHAND_CHECK_ADMIN "un."
 
-; 找已经装过的那一份，按它的方式安装（升级）。为所有用户装过而没有管理员权限时不切换，由调用的地方处理
-Function AirhandBindInstall
+; ───────────────────────────── 安装程序 ─────────────────────────────
+
+!define MUI_CUSTOMFUNCTION_GUIINIT AirhandGuiInit
+Function AirhandGuiInit
+  System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_UPGRADE", w "1")'
   Push $0
-  Call AirhandCheckAdmin
-  StrCpy $AirhandExisting ""
-  ReadRegStr $0 HKLM "${AIRHAND_UNINSTKEY}" "UninstallString"
-  ${If} $0 != ""
-    StrCpy $AirhandExisting "AllUsers"
-    ${If} $AirhandAdmin == 1
-      Call MultiUser.InstallMode.AllUsers
-    ${EndIf}
-  ${Else}
-    ReadRegStr $0 HKCU "${AIRHAND_UNINSTKEY}" "UninstallString"
-    ${If} $0 != ""
-      StrCpy $AirhandExisting "CurrentUser"
-      Call MultiUser.InstallMode.CurrentUser
+  Push $1
+  StrCpy $AirhandInteractive 0
+  ClearErrors
+  ${GetOptions} $CMDLINE "/AIRHAND_INTERACTIVE" $0
+  ${IfNot} ${Errors}
+    StrCpy $AirhandInteractive 1
+  ${EndIf}
+
+  StrCpy $AirhandCmdPassive 0
+  ${If} $AirhandInteractive != 1
+    ClearErrors
+    ${GetOptions} $CMDLINE "/P" $0
+    ${IfNot} ${Errors}
+      StrCpy $AirhandCmdPassive 1
     ${EndIf}
   ${EndIf}
+
+  Call AirhandCheckAdmin
+  ${If} $AirhandAdmin != 1
+    ${IfNot} ${Silent}
+    ${AndIf} $AirhandCmdPassive != 1
+      MessageBox MB_ICONSTOP "$(AirhandNoAdmin)"
+    ${EndIf}
+    Pop $1
+    Pop $0
+    SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
+    Quit
+  ${EndIf}
+
+  ; 默认交互安装不弹出欢迎页/路径页/覆盖提示页：在已提权进程内带着 /P 与内部标记直接进入安装，最后展示结果页
+  ${If} $AirhandInteractive != 1
+  ${AndIf} $AirhandCmdPassive != 1
+  ${AndIfNot} ${Silent}
+    ${GetParameters} $0
+    HideWindow
+    ClearErrors
+    ExecWait '"$EXEPATH" /P /AIRHAND_INTERACTIVE $0' $1
+    ${IfNot} ${Errors}
+      SetErrorLevel $1
+      Pop $1
+      Pop $0
+      Quit
+    ${EndIf}
+    ShowWindow $HWNDPARENT ${SW_SHOW}
+  ${EndIf}
+
+  Call AirhandDetectExisting
+  Call AirhandCheckRunning
+  Pop $1
   Pop $0
 FunctionEnd
 
-; 交互安装时选择安装方式（见文件开头）
-Function AirhandChooseMode
-  Call AirhandBindInstall
-  ${If} $AirhandExisting == "AllUsers"
-    ${If} $AirhandAdmin != 1
-      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(AirhandUpgradeNeedsAdmin)" IDOK airhand_upgrade_elevate
-      Quit
-      airhand_upgrade_elevate:
-      Call AirhandRelaunchElevated
-    ${EndIf}
-  ${ElseIf} $AirhandExisting == ""
-  ${AndIf} $AirhandAdmin != 1
-    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "$(AirhandAskAllUsers)" IDYES airhand_all_users IDNO airhand_just_me
-    Quit
-    airhand_all_users:
-    Call AirhandRelaunchElevated
-    airhand_just_me:
-  ${EndIf}
-FunctionEnd
-
-; 以管理员身份重新运行安装程序（普通账户要输入管理员密码），为所有用户安装；这个安装程序随即退出
-Function AirhandRelaunchElevated
-  ${GetParameters} $0
-  ClearErrors
-  ExecShell "runas" "$EXEPATH" "$0 /AllUsers"
-  ${If} ${Errors}
-    MessageBox MB_ICONEXCLAMATION "$(AirhandNoAdmin)"
-  ${EndIf}
-  Quit
-FunctionEnd
-
-; 安装方式页面：已经装过（按原来的方式升级），或者命令行里指定了方式（例如以管理员身份重新运行时）就不再询问
-Function AirhandModePagePre
-  ${If} $AirhandExisting != ""
-    Abort
-  ${EndIf}
+Function AirhandDetectExisting
   Push $0
-  ClearErrors
-  ${GetOptions} $CMDLINE "/AllUsers" $0
-  ${IfNot} ${Errors}
-    Pop $0
-    Abort
-  ${EndIf}
-  ClearErrors
-  ${GetOptions} $CMDLINE "/CurrentUser" $0
-  ${IfNot} ${Errors}
-    Pop $0
-    Abort
+  StrCpy $AirhandExisting ""
+  !insertmacro AIRHAND_RESTORE_REGVIEW
+  ReadRegStr $0 HKLM "${AIRHAND_UNINSTKEY}" "UninstallString"
+  ${If} $0 != ""
+    StrCpy $AirhandExisting "AllUsers"
   ${EndIf}
   Pop $0
 FunctionEnd
@@ -275,35 +228,18 @@ FunctionEnd
   Pop $R1
   Pop $R0
 !macroend
-; 安装目录合不合适，结果在 $0（1：合适）：
-; * 为所有用户安装：只能在 Program Files 里。服务以 SYSTEM 身份运行这里的程序，别的位置（例如 D:\ 下新建的文件夹）
-;   普通用户可能改得了它，等于把 SYSTEM 权限送给了他们；
-; * 仅为我安装：不能在 Program Files、Windows 里。托盘要在程序旁边写 config.toml，那里没有写权限。
-; 这里用不了 $MultiUser.InstallMode（见文件开头）：为所有用户安装时 MultiUser 把 shell 变量切换成所有用户的，
-; $APPDATA 就和环境变量 APPDATA 不一样了
+
+; perMachine 安装只能在 Program Files 内，避免系统服务运行在普通用户可写的路径下
 Function AirhandCheckInstDir
   Push $1
-  ReadEnvStr $1 APPDATA
-  ${If} $1 != $APPDATA
-    StrCpy $0 0
-    !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES64
-    ${IfThen} $1 == 1 ${|} StrCpy $0 1 ${|}
-    !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES32
-    ${IfThen} $1 == 1 ${|} StrCpy $0 1 ${|}
-  ${Else}
-    StrCpy $0 1
-    !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES64
-    ${IfThen} $1 == 1 ${|} StrCpy $0 0 ${|}
-    !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES32
-    ${IfThen} $1 == 1 ${|} StrCpy $0 0 ${|}
-    !insertmacro AIRHAND_UNDER $1 $WINDIR
-    ${IfThen} $1 == 1 ${|} StrCpy $0 0 ${|}
-  ${EndIf}
+  StrCpy $0 0
+  !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES64
+  ${IfThen} $1 == 1 ${|} StrCpy $0 1 ${|}
+  !insertmacro AIRHAND_UNDER $1 $PROGRAMFILES32
+  ${IfThen} $1 == 1 ${|} StrCpy $0 1 ${|}
   Pop $1
 FunctionEnd
 
-
-; 选择安装目录的页面上每改一次目录就检查一次，不合适时"下一步"不能点
 Function .onVerifyInstDir
   Push $0
   Call AirhandCheckInstDir
@@ -314,8 +250,7 @@ Function .onVerifyInstDir
   Pop $0
 FunctionEnd
 
-; 本会话里有没有开着的托盘：它等着命名事件 Local\AirhandPlus.Quit（见 src/winsvc/mod.rs 的 watch_quit）。
-; 按已有的安装选好了方式之后再看：一台电脑上只有一份 Airhand Plus 在运行，开着的就是要升级的这一份
+; 本会话里有没有开着的托盘：它等着命名事件 Local\AirhandPlus.Quit（见 src/winsvc/mod.rs 的 watch_quit）
 Function AirhandCheckRunning
   Push $0
   System::Call 'kernel32::OpenEventW(i 0x00100000, i 0, w "Local\AirhandPlus.Quit") p .r0'
@@ -326,51 +261,8 @@ Function AirhandCheckRunning
   Pop $0
 FunctionEnd
 
-; 把本安装程序的版本放进环境变量 AIRHAND_PLUS_INSTALLER_VERSION。版本取自安装程序版本信息里的 ProductVersion
-; （Tauri 模板里写的就是 ${VERSION}）：这个文件比模板里的 !define VERSION 更早被引入，这里用不了 ${VERSION}，只能运行时读。
-; 读不到时不设置，卸载程序就按升级处理（保留配置），和以前一样
-Function AirhandShareVersion
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  StrCpy $4 ""
-  System::Call 'version::GetFileVersionInfoSizeW(w "$EXEPATH", p 0) i .r0'
-  ${If} $0 > 0
-    System::Alloc $0
-    Pop $1
-    System::Call 'version::GetFileVersionInfoW(w "$EXEPATH", i 0, i r0, p r1) i .r2'
-    ${If} $2 <> 0
-      ; 版本信息里的语言和代码页（NSIS 只写一组）
-      System::Call 'version::VerQueryValueW(p r1, w "\VarFileInfo\Translation", *p .r2, *i .r3) i .r0'
-      ${If} $0 <> 0
-      ${AndIf} $3 >= 4
-        System::Call '*$2(&i2 .r0, &i2 .r3)'
-        IntFmt $0 "%04x" $0
-        IntFmt $3 "%04x" $3
-        System::Call 'version::VerQueryValueW(p r1, w "\StringFileInfo\$0$3\ProductVersion", *p .r2, *i .r3) i .r0'
-        ${If} $0 <> 0
-        ${AndIf} $3 > 0
-          System::Call '*$2(&w$3 .r4)'
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-    System::Free $1
-  ${EndIf}
-  ${If} $4 != ""
-    System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_INSTALLER_VERSION", w r4)'
-  ${EndIf}
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-FunctionEnd
-
-; 要不要提 usbip-win2（见文件开头），结果在 $0（1：这台电脑装得了、还没装）。内核驱动只支持 x64 的 Windows 10 1903
-; （build 18362）以上；装没装同时检查 Airhand Plus 自己的记录、原版 Airhand 的记录和官方 Inno Setup 卸载信息
-Function AirhandUsbipMissing
+; 检查系统是否满足且尚未安装 usbip-win2（返回 $0：1 可安装，2 本机已有外部安装，0 系统不支持）
+Function AirhandUsbipCheck
   Push $1
   StrCpy $0 0
   ${If} ${IsNativeAMD64}
@@ -387,86 +279,54 @@ Function AirhandUsbipMissing
     ${If} $1 == ""
       ReadRegStr $1 HKLM "${AIRHAND_USBIP_UNINSTKEY}" "UninstallString"
     ${EndIf}
-    SetRegView default
+    !insertmacro AIRHAND_RESTORE_REGVIEW
     ${If} $1 == ""
       StrCpy $0 1
-    ${EndIf}
-  ${EndIf}
-  Pop $1
-FunctionEnd
-
-; 运行 `"$INSTDIR\${MAINBINARYNAME}.exe" --install-usbip` 并把退出码放在 $0（0 成功，2 取消，3 已有其他安装）
-; 当前未提升权限时（仅为我安装）通过 ShellExecuteExW(runas) 弹 UAC 并等待退出码
-Function AirhandRunUsbipInstall
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  Push $5
-  StrCpy $1 "$INSTDIR\${MAINBINARYNAME}.exe"
-  ${If} $AirhandAdmin == 1
-    ClearErrors
-    ExecWait '"$1" --install-usbip' $0
-    ${If} ${Errors}
-      StrCpy $0 1
-    ${EndIf}
-  ${Else}
-    ; 32 位 NSIS 下 SHELLEXECUTEINFOW 为 60 字节，fMask = SEE_MASK_NOCLOSEPROCESS (0x40)
-    System::Call '*(i 60, i 0x40, p $HWNDPARENT, w "runas", w r1, w "--install-usbip", p 0, i 0, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p .r2'
-    System::Call 'shell32::ShellExecuteExW(p r2) i .r3 ?e'
-    Pop $4
-    ${If} $3 == 0
-      ${If} $4 == 1223
-        StrCpy $0 2
-      ${Else}
-        StrCpy $0 $4
-      ${EndIf}
     ${Else}
-      System::Call '*$2(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .r5)'
-      ${If} $5 P<> 0
-        System::Call 'kernel32::WaitForSingleObject(p r5, i -1)'
-        System::Call 'kernel32::GetExitCodeProcess(p r5, *i .r0)'
-        System::Call 'kernel32::CloseHandle(p r5)'
-      ${Else}
-        StrCpy $0 1
-      ${EndIf}
+      StrCpy $0 2
     ${EndIf}
-    System::Free $2
   ${EndIf}
-  Pop $5
-  Pop $4
-  Pop $3
-  Pop $2
   Pop $1
 FunctionEnd
 
-; 静默安装在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
+; 在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
 Function AirhandQuitBeforeInstall
   SetOutPath $TEMP
   RMDir $INSTDIR
   Quit
 FunctionEnd
+
 !macro NSIS_HOOK_PREINSTALL
-  ; 旧版本的卸载程序已经运行完了：清掉只给它用的环境变量，之后打开的 Airhand Plus 不再继承（见文件开头）
+  ; 旧版本卸载程序（若有）已执行完毕，立即清理环境标记，防止后续进程继承
   System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_UPGRADE", p 0)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_INSTALLER_VERSION", p 0)'
-  ; 静默安装（/S）没有界面初始化：在这里按已有的安装选择方式、检查安装目录。不能问用户，需要管理员权限而没有、
-  ; 或者目录不合适（/D= 指定的）时失败
+
+  Call AirhandCheckAdmin
+  ${If} $AirhandAdmin != 1
+    ${IfNot} ${Silent}
+    ${AndIf} $AirhandCmdPassive != 1
+      MessageBox MB_ICONSTOP "$(AirhandNoAdmin)"
+    ${EndIf}
+    SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
+    Call AirhandQuitBeforeInstall
+  ${EndIf}
+
+  Call AirhandCheckInstDir
+  ${If} $0 != 1
+    ${IfNot} ${Silent}
+    ${AndIf} $AirhandCmdPassive != 1
+      MessageBox MB_ICONSTOP "$(AirhandBadInstDir)"
+    ${EndIf}
+    SetErrorLevel 267 ; ERROR_DIRECTORY
+    Call AirhandQuitBeforeInstall
+  ${EndIf}
+
   ${If} ${Silent}
-    Call AirhandBindInstall
-    ${If} $AirhandExisting == "AllUsers"
-    ${AndIf} $AirhandAdmin != 1
-      SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
-      Call AirhandQuitBeforeInstall
-    ${EndIf}
-    Call AirhandCheckInstDir
-    ${If} $0 != 1
-      SetErrorLevel 267 ; ERROR_DIRECTORY
-      Call AirhandQuitBeforeInstall
-    ${EndIf}
+    Call AirhandDetectExisting
     SetOutPath $INSTDIR
     Call AirhandCheckRunning
   ${EndIf}
+
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     DetailPrint "Stopping Airhand Plus…"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --stop'
@@ -475,103 +335,187 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; 第一次安装：删掉以前卸载时留下的任务管理器"已禁用"记录，不然登录时启动的 Run 项还被它挡着（见文件开头）
+  StrCpy $AirhandHasFailure 0
+  StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
+  StrCpy $AirhandUsbipStatus "$(AirhandStatusSkipped)"
+  StrCpy $AirhandServiceStatus "$(AirhandStatusSkipped)"
+
+  !insertmacro AIRHAND_RESTORE_REGVIEW
+
+  ; 首次安装时删除历史遗留的"任务管理器启动项已禁用"记录，避免开机启动被旧记录拦截
   ${If} $AirhandExisting == ""
-    DeleteRegValue SHCTX "${AIRHAND_STARTUPKEY}" "AirhandPlus"
+    DeleteRegValue HKLM "${AIRHAND_STARTUPKEY}" "AirhandPlus"
   ${EndIf}
-  ; 虚拟显示器驱动（见文件开头）：启动服务之前装好、停用好
-  ${If} $MultiUser.InstallMode == "AllUsers"
-    ReadRegStr $0 HKLM "${AIRHAND_VDDKEY}" "Instance"
-    ${If} $0 != ""
-      DetailPrint "Updating the virtual display driver…"
-      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
-    ${Else}
-      ReadRegDWORD $1 HKLM "${AIRHAND_VDDKEY}" "Asked"
-      ${If} $1 <> 1
-      ${AndIfNot} ${Silent}
-      ${AndIf} $PassiveMode <> 1
-        WriteRegDWORD HKLM "${AIRHAND_VDDKEY}" "Asked" 1
-        MessageBox MB_YESNO|MB_ICONQUESTION "$(AirhandAskVdd)" IDNO airhand_vdd_done
-        DetailPrint "Installing the virtual display driver…"
-        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
-        ; 2：用户在 Windows 的提示里选了不装，不用再说
-        ${If} $0 == 1
-          MessageBox MB_ICONEXCLAMATION "$(AirhandVddFailed)"
-        ${ElseIf} $0 == 3
-          MessageBox MB_ICONINFORMATION "$(AirhandVddForeign)"
-        ${EndIf}
-        airhand_vdd_done:
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ; 手柄和麦克风的驱动 usbip-win2（最小已签名内核驱动包，见文件开头）：在启动服务、托盘之前装好
-  SetRegView 64
-  ReadRegStr $0 HKLM "${AIRHAND_USBIPKEY}" "Instance"
-  SetRegView default
-  ${If} $0 != ""
-    ${If} $AirhandAdmin == 1
-      DetailPrint "Updating the usbip-win2 kernel driver…"
-      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-usbip' $0
-    ${EndIf}
+
+  ; ── 1. 虚拟显示器驱动 MttVDD（默认安装/更新，不额外弹确认窗） ──
+  ClearErrors
+  ${GetOptions} $CMDLINE "/NOVDD" $1
+  ${IfNot} ${Errors}
+    StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
+    DetailPrint "MttVDD virtual display driver skipped (/NOVDD)"
   ${Else}
-    Call AirhandUsbipMissing
-    ${If} $0 == 1
-      StrCpy $1 0
+    ReadRegStr $2 HKLM "${AIRHAND_VDDKEY}" "Instance"
+    ${If} $2 != ""
+      DetailPrint "Updating MttVDD virtual display driver…"
       ClearErrors
-      ${GetOptions} $CMDLINE "/USBIP" $2
-      ${IfNot} ${Errors}
-        StrCpy $1 1
-      ${ElseIfNot} ${Silent}
-      ${AndIf} $PassiveMode <> 1
-        StrCpy $2 "$(AirhandAskUsbip)"
-        ${If} $AirhandAdmin != 1
-          StrCpy $2 "$2$\r$\n$\r$\n$(AirhandUsbipNeedsAdmin)"
-        ${EndIf}
-        MessageBox MB_YESNO|MB_ICONQUESTION "$2" IDNO airhand_usbip_asked
-        StrCpy $1 1
-        airhand_usbip_asked:
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
+      ${If} ${Errors}
+        StrCpy $0 1
       ${EndIf}
-      ${If} $1 == 1
-        DetailPrint "Installing usbip-win2 minimal kernel driver (gamepad and microphone)…"
-        Call AirhandRunUsbipInstall
+      ${If} $0 == 0
+        StrCpy $AirhandVddStatus "$(AirhandStatusUpdated)"
+        DetailPrint "MttVDD virtual display driver updated"
+      ${ElseIf} $0 == 2
+        StrCpy $AirhandVddStatus "$(AirhandStatusDeclined)"
+        DetailPrint "MttVDD virtual display driver update declined"
+      ${ElseIf} $0 == 3
+        StrCpy $AirhandVddStatus "$(AirhandStatusForeignVdd)"
+        DetailPrint "Another virtual display driver is present; skipping MttVDD"
+      ${Else}
+        StrCpy $AirhandVddStatus "$(AirhandStatusFailCode)"
+        StrCpy $AirhandHasFailure 1
+        DetailPrint "MttVDD virtual display driver update failed ($0)"
+      ${EndIf}
+    ${ElseIf} ${IsNativeAMD64}
+      StrCpy $3 0
+      ${If} $AirhandCmdPassive != 1
+      ${AndIfNot} ${Silent}
+        StrCpy $3 1
+      ${Else}
+        ClearErrors
+        ${GetOptions} $CMDLINE "/VDD" $1
+        ${IfNot} ${Errors}
+          StrCpy $3 1
+        ${EndIf}
+      ${EndIf}
+      ${If} $3 == 1
+        DetailPrint "Installing MttVDD virtual display driver…"
+        ClearErrors
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
+        ${If} ${Errors}
+          StrCpy $0 1
+        ${EndIf}
         ${If} $0 == 0
-          DetailPrint "usbip-win2 kernel driver is installed"
+          StrCpy $AirhandVddStatus "$(AirhandStatusInstalled)"
+          DetailPrint "MttVDD virtual display driver installed"
         ${ElseIf} $0 == 2
-          DetailPrint "usbip-win2 wasn't installed (cancelled)"
+          StrCpy $AirhandVddStatus "$(AirhandStatusDeclined)"
+          DetailPrint "MttVDD virtual display driver declined by user/Windows trust prompt"
         ${ElseIf} $0 == 3
-          DetailPrint "Existing usbip-win2 installation detected, leaving it untouched"
+          StrCpy $AirhandVddStatus "$(AirhandStatusForeignVdd)"
+          DetailPrint "Another virtual display driver is present; skipping MttVDD"
         ${Else}
-          DetailPrint "usbip-win2 couldn't be installed ($0)"
-          MessageBox MB_ICONEXCLAMATION "$(AirhandUsbipFailed)" /SD IDOK
+          StrCpy $AirhandVddStatus "$(AirhandStatusFailCode)"
+          StrCpy $AirhandHasFailure 1
+          DetailPrint "MttVDD virtual display driver failed ($0)"
         ${EndIf}
+      ${Else}
+        StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
+        DetailPrint "MttVDD virtual display driver skipped in unattended mode"
+      ${EndIf}
+    ${Else}
+      StrCpy $AirhandVddStatus "$(AirhandStatusUnsupportedArch)"
+      DetailPrint "MttVDD virtual display driver skipped (x64 only)"
+    ${EndIf}
+  ${EndIf}
+
+  ; ── 2. 手柄与麦克风驱动 usbip-win2（微软签名，默认安装/更新，不额外弹确认窗） ──
+  ClearErrors
+  ${GetOptions} $CMDLINE "/NOUSBIP" $1
+  ${IfNot} ${Errors}
+    StrCpy $AirhandUsbipStatus "$(AirhandStatusSkipped)"
+    DetailPrint "usbip-win2 kernel driver skipped (/NOUSBIP)"
+  ${Else}
+    ReadRegStr $2 HKLM "${AIRHAND_USBIPKEY}" "Instance"
+    ${If} $2 != ""
+      DetailPrint "Updating usbip-win2 kernel driver…"
+      ClearErrors
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-usbip' $0
+      ${If} ${Errors}
+        StrCpy $0 1
+      ${EndIf}
+      ${If} $0 == 0
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusUpdated)"
+        DetailPrint "usbip-win2 kernel driver updated"
+      ${ElseIf} $0 == 2
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusDeclined)"
+        DetailPrint "usbip-win2 kernel driver update declined"
+      ${ElseIf} $0 == 3
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusExistingUsbip)"
+        DetailPrint "Existing usbip-win2 installation detected; leaving it untouched"
+      ${Else}
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusFailCode)"
+        StrCpy $AirhandHasFailure 1
+        DetailPrint "usbip-win2 kernel driver update failed ($0)"
+      ${EndIf}
+    ${Else}
+      Call AirhandUsbipCheck
+      ${If} $0 == 1
+        DetailPrint "Installing usbip-win2 minimal kernel driver (gamepad and microphone)…"
+        ClearErrors
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-usbip' $0
+        ${If} ${Errors}
+          StrCpy $0 1
+        ${EndIf}
+        ${If} $0 == 0
+          StrCpy $AirhandUsbipStatus "$(AirhandStatusInstalled)"
+          DetailPrint "usbip-win2 kernel driver installed"
+        ${ElseIf} $0 == 2
+          StrCpy $AirhandUsbipStatus "$(AirhandStatusDeclined)"
+          DetailPrint "usbip-win2 kernel driver declined"
+        ${ElseIf} $0 == 3
+          StrCpy $AirhandUsbipStatus "$(AirhandStatusExistingUsbip)"
+          DetailPrint "Existing usbip-win2 installation detected; leaving it untouched"
+        ${Else}
+          StrCpy $AirhandUsbipStatus "$(AirhandStatusFailCode)"
+          StrCpy $AirhandHasFailure 1
+          DetailPrint "usbip-win2 kernel driver failed ($0)"
+        ${EndIf}
+      ${ElseIf} $0 == 2
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusExistingUsbip)"
+        DetailPrint "Existing usbip-win2 installation detected; leaving it untouched"
+      ${Else}
+        StrCpy $AirhandUsbipStatus "$(AirhandStatusUnsupportedUsbip)"
+        DetailPrint "usbip-win2 kernel driver skipped (requires Windows 10 1903+ x64)"
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ${If} $MultiUser.InstallMode == "CurrentUser"
-    DetailPrint "Setting up Airhand Plus for this user…"
-    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install-user'
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "$(AirhandUserFailed)" /SD IDOK
-    ${EndIf}
+
+  ; ── 3. 注册并启动 Airhand Plus 系统服务 ──
+  DetailPrint "Installing the Airhand Plus system service…"
+  nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install'
+  Pop $0
+  ${If} $0 == 0
+    StrCpy $AirhandServiceStatus "$(AirhandStatusServiceOk)"
+    DetailPrint "Airhand Plus system service installed and running"
   ${Else}
-    DetailPrint "Installing the Airhand Plus service…"
-    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install'
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "$(AirhandServiceFailed)" /SD IDOK
-    ${EndIf}
+    StrCpy $AirhandServiceStatus "$(AirhandStatusFailCode)"
+    StrCpy $AirhandHasFailure 1
+    DetailPrint "Airhand Plus system service failed ($0)"
   ${EndIf}
-  ; 升级前本会话里开着托盘：以登录的用户的身份重新打开（不是提升了权限的安装程序的身份）。
-  ; 完成页上勾着"运行 Airhand Plus"的话还会再打开一次，单实例只留一个
-  ${If} $AirhandRelaunch = 1
+
+  ; ── 4. 升级前本会话开着托盘时恢复托盘进程 ──
+  ${If} $AirhandRelaunch == 1
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  ${EndIf}
+
+  ; ── 5. 组装完成页结果摘要；交互安装自动跳过进度页直接停留在结果页 ──
+  ${If} $AirhandHasFailure == 1
+    StrCpy $AirhandFinishTitle "$(AirhandFinishTitleWarn)"
+  ${Else}
+    StrCpy $AirhandFinishTitle "$(AirhandFinishTitleOk)"
+  ${EndIf}
+  StrCpy $AirhandInstallSummary "$(AirhandSummaryService)$AirhandServiceStatus$\r$\n$(AirhandSummaryVdd)$AirhandVddStatus$\r$\n$(AirhandSummaryUsbip)$AirhandUsbipStatus$\r$\n$(AirhandSummaryDir)$INSTDIR"
+
+  ${If} $AirhandCmdPassive != 1
+  ${AndIfNot} ${Silent}
+    StrCpy $PassiveMode 0
+    SetAutoClose true
   ${EndIf}
 !macroend
 
 ; ───────────────────────────── 卸载程序 ─────────────────────────────
 
-; 卸载时要不要一起删除由 Airhand Plus 安装的驱动（虚拟显示器 / usbip-win2）：1 是要
 Var AirhandRemoveVdd
 Var AirhandVddCheckbox
 Var AirhandRemoveUsbip
@@ -613,14 +557,10 @@ Function un.AirhandVddPage
     Pop $0
     Abort
   ${EndIf}
-  ; 不是 Airhand Plus 装的（或者没装）：不关我们的事
-  SetRegView 64
+  ; 不是 Airhand Plus 装的（或者没装）：跳过此页
+  !insertmacro AIRHAND_RESTORE_REGVIEW
   ReadRegStr $0 HKLM "${AIRHAND_VDDKEY}" "Instance"
-  StrCpy $1 ""
-  ${If} $AirhandAdmin == 1
-    ReadRegStr $1 HKLM "${AIRHAND_USBIPKEY}" "Instance"
-  ${EndIf}
-  SetRegView default
+  ReadRegStr $1 HKLM "${AIRHAND_USBIPKEY}" "Instance"
   ${If} $0 == ""
   ${AndIf} $1 == ""
     Pop $2
@@ -674,47 +614,19 @@ FunctionEnd
 
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.AirhandGuiInit
 Function un.AirhandGuiInit
-  Call un.AirhandBindUninstall
-  ${If} $AirhandExisting == "AllUsers"
-  ${AndIf} $AirhandAdmin != 1
-    ; 普通账户卸载为所有用户安装的那份（例如从"设置 → 应用"）：以管理员身份重新运行卸载程序，这个随即退出
-    ClearErrors
-    ExecShell "runas" "$INSTDIR\uninstall.exe"
-    ${If} ${Errors}
-      MessageBox MB_ICONEXCLAMATION "$(AirhandUninstallNeedsAdmin)"
+  Call un.AirhandCheckAdmin
+  ${If} $AirhandAdmin != 1
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "$(AirhandUninstallNeedsAdmin)"
     ${EndIf}
+    SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
     Quit
   ${EndIf}
 FunctionEnd
 
-; 卸载程序属于哪一份安装：按所在的位置找（卸载信息里的 InstallLocation，带引号），切换到那种方式。
-; MultiUser 是按注册表猜的：普通账户卸载为所有用户安装的那份时，它猜成仅为我安装，就会在当前用户的注册表、
-; 开始菜单里删东西，真正的服务、文件都还在
-Function un.AirhandBindUninstall
-  Push $0
-  Call un.AirhandCheckAdmin
-  StrCpy $AirhandExisting ""
-  ReadRegStr $0 HKLM "${AIRHAND_UNINSTKEY}" "InstallLocation"
-  ${If} $0 == '"$INSTDIR"'
-    StrCpy $AirhandExisting "AllUsers"
-    ${If} $AirhandAdmin == 1
-      Call un.MultiUser.InstallMode.AllUsers
-    ${EndIf}
-  ${Else}
-    ReadRegStr $0 HKCU "${AIRHAND_UNINSTKEY}" "InstallLocation"
-    ${If} $0 == '"$INSTDIR"'
-      StrCpy $AirhandExisting "CurrentUser"
-      Call un.MultiUser.InstallMode.CurrentUser
-    ${EndIf}
-  ${EndIf}
-  Pop $0
-FunctionEnd
-
 !macro NSIS_HOOK_PREUNINSTALL
-  ; 静默卸载（/S）没有界面初始化：在这里找出属于哪一份安装。为所有用户安装的那份需要管理员权限，没有就失败
-  Call un.AirhandBindUninstall
-  ${If} $AirhandExisting == "AllUsers"
-  ${AndIf} $AirhandAdmin != 1
+  Call un.AirhandCheckAdmin
+  ${If} $AirhandAdmin != 1
     SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
     Quit
   ${EndIf}
@@ -722,18 +634,13 @@ FunctionEnd
   nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
   Pop $0
   ${If} $0 != 0
-    ; airhand-plus.exe 运行失败（例如已经损坏）：直接删除它注册的东西
-    ${If} $MultiUser.InstallMode == "AllUsers"
-      nsExec::ExecToLog '"$SYSDIR\sc.exe" stop AirhandPlus'
-      Pop $0
-      Sleep 3000
-      nsExec::ExecToLog '"$SYSDIR\sc.exe" delete AirhandPlus'
-      Pop $0
-      DeleteRegValue HKLM "${AIRHAND_RUNKEY}" "AirhandPlus"
-    ${Else}
-      DeleteRegValue HKCU "${AIRHAND_RUNKEY}" "AirhandPlus"
-      DeleteRegValue HKCU "${AIRHAND_USERKEY}" "UserInstall"
-    ${EndIf}
+    ; airhand-plus.exe 运行失败（例如已经损坏）：直接删除注册的服务与开机项
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" stop AirhandPlus'
+    Pop $0
+    Sleep 3000
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" delete AirhandPlus'
+    Pop $0
+    DeleteRegValue HKLM "${AIRHAND_RUNKEY}" "AirhandPlus"
   ${EndIf}
   ; 勾选了一起删除虚拟显示器驱动 / usbip-win2 驱动（un.AirhandVddPage）：服务已经停了，要在删文件之前运行
   ${If} $AirhandRemoveVdd == ${BST_CHECKED}
@@ -750,39 +657,26 @@ FunctionEnd
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ReadEnvStr $0 AIRHAND_PLUS_UPGRADE
-  ; 同一个版本的安装程序里选"卸载 Airhand Plus"：不是升级，是真的卸载
-  ReadEnvStr $1 AIRHAND_PLUS_INSTALLER_VERSION
-  ${If} $1 == "${VERSION}"
-    StrCpy $0 ""
-  ${EndIf}
   ${If} $UpdateMode <> 1
   ${AndIf} $0 != "1"
+    !insertmacro AIRHAND_RESTORE_REGVIEW
     Delete "$INSTDIR\config.toml"
     Delete "$INSTDIR\config.toml.tmp"
     RMDir "$INSTDIR"
-    ; 安装程序记下的安装位置和语言（Tauri 只在勾选"删除应用程序数据"时删除）
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegKey HKLM "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKLM "${MANUKEY}"
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
-    ; 仅为我安装时记下的安装位置：PREUNINSTALL 的 --uninstall 已经删了值，键空了的话这里删掉（不依赖它和 MANUKEY 同名）
-    DeleteRegKey /ifempty HKCU "${AIRHAND_USERKEY}"
-    ; 任务管理器"启动应用"里对 Run 项的启用 / 禁用记录（见文件开头）：为所有用户安装时在 HKLM，仅为我安装时在 HKCU
-    DeleteRegValue SHCTX "${AIRHAND_STARTUPKEY}" "AirhandPlus"
-    ; 没装虚拟显示器驱动（问过、没要）：问过的记录也删掉，重新安装时再问。装着的话记录留着（重新安装时认得它）；
-    ; 删掉了的话 --uninstall-vdd 已经整个删掉了。它在 MANUKEY 下面（上面删 MANUKEY 时还不是空的）：删完再试一次
+    DeleteRegValue HKLM "${AIRHAND_STARTUPKEY}" "AirhandPlus"
     ReadRegStr $2 HKLM "${AIRHAND_VDDKEY}" "Instance"
     ${If} $2 == ""
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（Tauri 同样只在勾选"删除应用程序数据"时删除；Airhand Plus 不用它们，以防万一）。
-    ; 要在上面按 SHCTX 删完之后再切换到当前用户
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"
     RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
-    ; 用户在 Windows 防火墙的提示里允许 airhand-plus.exe 时系统添加的规则（仅为我安装、没有管理员权限的话删不掉）
     nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all program="$INSTDIR\${MAINBINARYNAME}.exe"'
     Pop $0
   ${EndIf}

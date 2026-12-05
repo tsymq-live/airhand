@@ -48,7 +48,7 @@ npm run tauri build
 
 ### Windows 说明
 
-- 安装包支持全用户服务安装与单用户安装（[Windows 安装版](usage.zh-CN.md#windows-安装版)，脚本见 `client/src-tauri/windows/hooks.nsh`）。
+- 安装包固定以管理员权限全用户安装系统服务并默认安装虚拟设备驱动，无需前置确认即展示安装结果（[Windows 安装版](usage.zh-CN.md#windows-安装版)，脚本见 `client/src-tauri/windows/hooks.nsh`）。
 - 离线打包 MttVDD（`client/src-tauri/windows/vdd/`，勿改动以保留签名）与最小签名版 usbip-win2 驱动（`client/src-tauri/windows/usbip/`；见[虚拟显示器](usage.zh-CN.md#虚拟显示器)、[手柄](usage.zh-CN.md#手柄)）。
 - 发布版需安装后运行；静态链接 CRT（免 VC++ 运行库）；延迟加载 Media Foundation（Windows N 自动回退软件编码）。
 

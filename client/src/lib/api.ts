@@ -751,9 +751,6 @@ export interface AccountBackend {
 
 export interface WindowFrame {
   minimize(): Promise<void>;
-  toggleMaximize(): Promise<void>;
-  isMaximized(): Promise<boolean>;
-  onResized(cb: () => void): () => void;
   close(): Promise<void>;
   destroy(): Promise<void>;
   onCloseRequested(cb: () => boolean): () => void;

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "控制台窗口的权限（无边框窗口：拖动、最小化、最大化、关闭由界面处理）",
+  "description": "控制台窗口的权限（无边框窗口：拖动、最小化、关闭由界面处理，禁止最大化）",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,7 +9,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-unminimize",
-    "core:window:allow-toggle-maximize",
+    "core:window:deny-internal-toggle-maximize",
     "core:window:allow-set-focus",
     "core:window:allow-close",
     "core:window:allow-destroy"

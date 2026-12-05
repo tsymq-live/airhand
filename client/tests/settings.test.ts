@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { test } from "node:test";
+import vm from "node:vm";
+
+function loadLib(file: string, sandbox: object, exports: string[]) {
+  const source = fs
+    .readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "")
+    .replace(/^export \{[^}]+\} from "[^"]+";\r?\n/gm, "");
+  const js =
+    stripTypeScriptTypes(source)
+      .replace(/\bexport\s+/g, "")
+      .replace(/import\.meta\.env\.DEV/g, "false") +
+    exports.map((e) => `\nglobalThis.${e} = ${e};`).join("");
+  vm.runInNewContext(js, sandbox);
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record<string, unknown> = {}) {
+  return {
+    display: { enhance: "off", localCursor: true, scrollStyle: "auto" },
+    keyboard: {},
+    security: {
+      allowRemoteControl: true,
+      pairingRefresh: "never",
+      allowClipboardSync: true,
+      dndEnabled: false,
+      dndStart: "23:00",
+      dndEnd: "07:00",
+      dndActive: false,
+      appLockEnabled: false,
+      autoLockMinutes: 0,
+      appLockOnOpen: false,
+      hasLockPassword: false,
+      lockOnEnd: false,
+      remoteTerminal: true,
+      privacyMode: false,
+      pairingUpdatedAt: 0,
+      ...securityOver,
+    },
+    proxy: {
+      mode: "none",
+      host: "",
+      port: 0,
+      username: "",
+      hasPassword: false,
+      noProxy: "",
+    },
+    host: {
+      code: null,
+      pairing: null,
+      pairingLocked: false,
+      paired: 0,
+      activeControllers: 0,
+      serviceMode: false,
+      autostart: null,
+      preventSleep: null,
+      pauseAwdl: null,
+      supportsPrivacyMode: false,
+      ...hostOver,
+    },
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function settingsHarness() {
+  const lsMap = new Map<string, string>();
+  const hostActionCalls: { action: string; value?: boolean }[] = [];
+  let onChangedCb: ((s: any) => void) | null = null;
+  let getImpl: () => Promise<any> = async () => mkSnapshot({ code: 123456, pairing: "654321" });
+  let hostActionImpl: (action: string, value?: boolean) => Promise<any> = async (action) =>
+    mkSnapshot({
+      code: action === "newCode" ? 234567 : 123456,
+      pairing: action === "newPairingCode" ? "998877" : "654321",
+    });
+
+  const sandbox: any = {
+    console,
+    JSON,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Date,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+    },
+    useCallback: (fn: unknown) => fn,
+    useSyncExternalStore: () => null,
+    fmtCode: (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`,
+    ENHANCE_LEVELS: ["off", "low", "medium", "high"],
+    SCROLL_STYLES: ["auto", "edge"],
+    DEFAULT_PRESET: "balanced",
+    OS: "windows",
+    sessionHotkeys: {},
+    devices: {},
+    api: {
+      kind: "desktop",
+      settings: {
+        get: () => getImpl(),
+        onChanged: (cb: (s: any) => void) => {
+          onChangedCb = cb;
+          return () => {
+            onChangedCb = null;
+          };
+        },
+        hostAction: (action: string, value?: boolean) => {
+          hostActionCalls.push({ action, value });
+          return hostActionImpl(action, value);
+        },
+      },
+    },
+    toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
+  };
+
+  loadLib("store.ts", sandbox, ["store", "emptyDraft", "isDesktop"]);
+  loadLib("actions.ts", sandbox, ["initSettings", "refreshSettings", "runHostSettingsAction"]);
+
+  return {
+    sandbox,
+    hostActionCalls,
+    emitChanged: (snap: any) => onChangedCb?.(snap),
+    setGetImpl: (fn: () => Promise<any>) => {
+      getImpl = fn;
+    },
+    setHostActionImpl: (fn: (action: string, value?: boolean) => Promise<any>) => {
+      hostActionImpl = fn;
+    },
+  };
+}
+
+test("initSettings 加载并同步本机控制码与配对码", async () => {
+  const h = settingsHarness();
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  assert.equal(h.sandbox.store.get().settings.host.code, 123456);
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "654321");
+
+  h.emitChanged(mkSnapshot({ code: 778899, pairing: "112233" }));
+  assert.equal(h.sandbox.store.get().settings.host.code, 778899);
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "112233");
+
+  unlisten();
+});
+
+test("initSettings 中较晚返回的初始 get() 不会覆盖已收到的 settings-changed 控制码", async () => {
+  const h = settingsHarness();
+  const initialGet = deferred<any>();
+  h.setGetImpl(() => initialGet.promise);
+
+  const unlisten = h.sandbox.initSettings();
+  h.emitChanged(mkSnapshot({ code: 654321, pairing: "246810" }));
+  assert.equal(h.sandbox.store.get().settings.host.code, 654321);
+
+  initialGet.resolve(mkSnapshot({ code: null, pairing: null }));
+  await tick();
+
+  assert.equal(h.sandbox.store.get().settings.host.code, 654321);
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "246810");
+
+  unlisten();
+});
+
+test("refreshSettings 获取最新控制码并在并发 settings-changed 时避免被旧结果覆盖", async () => {
+  const h = settingsHarness();
+  h.setGetImpl(async () => mkSnapshot({ code: null, pairing: null }));
+
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+  assert.equal(h.sandbox.store.get().settings.host.code, null);
+
+  h.setGetImpl(async () => mkSnapshot({ code: 345678, pairing: "135790" }));
+  const refreshed = await h.sandbox.refreshSettings();
+  assert.equal(refreshed.host.code, 345678);
+  assert.equal(h.sandbox.store.get().settings.host.code, 345678);
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "135790");
+
+  const staleRefresh = deferred<any>();
+  h.setGetImpl(() => staleRefresh.promise);
+  const refreshPromise = h.sandbox.refreshSettings();
+  h.emitChanged(mkSnapshot({ code: 888999, pairing: "000111" }));
+  staleRefresh.resolve(mkSnapshot({ code: 111222, pairing: "222333" }));
+  await refreshPromise;
+
+  assert.equal(h.sandbox.store.get().settings.host.code, 888999);
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "000111");
+
+  unlisten();
+});
+
+test("runHostSettingsAction 调用 hostAction 更换控制码与配对码并更新 store", async () => {
+  const h = settingsHarness();
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  const afterCode = await h.sandbox.runHostSettingsAction("newCode");
+  assert.equal(afterCode.host.code, 234567);
+  assert.equal(h.sandbox.store.get().settings.host.code, 234567);
+
+  const afterPairing = await h.sandbox.runHostSettingsAction("newPairingCode");
+  assert.equal(afterPairing.host.pairing, "998877");
+  assert.equal(h.sandbox.store.get().settings.host.pairing, "998877");
+
+  assert.deepEqual(h.hostActionCalls, [
+    { action: "newCode", value: undefined },
+    { action: "newPairingCode", value: undefined },
+  ]);
+
+  unlisten();
+});
