@@ -70,21 +70,29 @@ impl AsyncUdpSocket for PunchSocket {
     }
 }
 
-/// 从连中转的那个 socket 发打洞包
+/// 从连中转的那个 socket 发打洞包；通过代理连接时为 `None`（不做原生 UDP 打洞）
 #[derive(Clone, Debug)]
-pub struct Punch(Arc<PunchSocket>);
+pub struct Punch(Option<Arc<PunchSocket>>);
 
 impl Punch {
+    /// 不发任何打洞包（例如经过 SOCKS5 UDP 代理时）
+    pub(crate) fn noop() -> Self {
+        Self(None)
+    }
+
     /// 往 `to` 发一个打洞包（打开本端 NAT 上通往它的映射）。发不出去就算了：过一会儿还会再发
     pub(crate) fn send(&self, to: SocketAddr) {
+        let Some(sock) = &self.0 else {
+            return;
+        };
         // 双栈的 socket 只认 IPv6 的地址（IPv4 写成映射地址），quinn 自己发的包也是这样
-        let to = match (to, self.0.local_addr()) {
+        let to = match (to, sock.local_addr()) {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
                 SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
             }
             _ => to,
         };
-        let _ = self.0.try_send(&Transmit {
+        let _ = sock.try_send(&Transmit {
             destination: to,
             ecn: None,
             contents: &PUNCH,
@@ -97,7 +105,9 @@ impl Punch {
     /// 让被控端只能和中转说话，就模拟出直连突然断了
     #[cfg(feature = "test-hooks")]
     pub fn only_to(&self, addr: Option<SocketAddr>) {
-        *self.0.only_to.lock().unwrap() = addr;
+        if let Some(sock) = &self.0 {
+            *sock.only_to.lock().unwrap() = addr;
+        }
     }
 }
 
@@ -121,5 +131,5 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
     });
-    Ok((socket.clone(), Punch(socket), runtime))
+    Ok((socket.clone(), Punch(Some(socket)), runtime))
 }

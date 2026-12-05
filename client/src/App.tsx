@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
+import { AppLockOverlay } from "./components/AppLockOverlay";
 import { AuthDialog } from "./components/AuthDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
@@ -7,7 +8,15 @@ import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, initAccount, loadDevices, reopenLast } from "./lib/actions";
+import {
+  allowClose,
+  applyFullscreen,
+  handleConsoleShortcut,
+  initAccount,
+  initSettings,
+  loadDevices,
+  syncKeyboardLock,
+} from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
@@ -27,34 +36,14 @@ export function App() {
   return unsupported ? <WebUnsupported reason={unsupported} /> : <Console />;
 }
 
-/**
- * 标签页的快捷键（桌面版；网页版里浏览器自己要用这些键）。
- * 正在看一台连着的电脑时一律不处理：键盘归对方（远程画面有焦点时按键根本到不了这里）。
- */
-function shortcut(e: KeyboardEvent): boolean {
-  if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
-  const st = store.get();
-  if (st.confirm || st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
-  const key = e.key.toLowerCase();
-  if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
-    store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
-  } else if (key === "t") {
-    if (e.shiftKey) reopenLast();
-    else store.newTab();
-  } else if (key === "w" && !e.shiftKey) {
-    closeTab(st.view);
-  } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
-    store.selectTab(Number(e.code.slice(5)));
-  } else {
-    return false;
-  }
-  return true;
-}
-
 function Console() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const appLocked = useStore((s) => s.appLocked);
+  const keyboardSettings = useStore((s) => s.settings?.keyboard);
+  const appLockEnabled = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
+  const autoLockMinutes = useStore((s) => s.settings?.security.autoLockMinutes ?? 0);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -66,6 +55,7 @@ function Console() {
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
+    const unSettings = initSettings();
     void loadDevices();
     const unAccount = initAccount();
     void supportedDecoders().then(store.setDecoders);
@@ -74,10 +64,11 @@ function Console() {
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {
+      if (store.get().appLocked) return;
       // 屏蔽 WebView 自带的刷新/查找/打印等快捷键，避免误触
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
-      } else if (shortcut(e)) {
+      } else if (handleConsoleShortcut(e, false)) {
         e.preventDefault();
       }
     };
@@ -101,6 +92,7 @@ function Console() {
     document.addEventListener("fullscreenchange", onFullscreenChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
+      unSettings();
       unAccount();
       unStatus();
       unOnline();
@@ -121,6 +113,28 @@ function Console() {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
     wasImmersive.current = immersive;
   }, [immersive]);
+
+  useEffect(() => {
+    if (immersive) void syncKeyboardLock(true);
+  }, [immersive, keyboardSettings]);
+
+  // 无操作自动锁屏计时器（capture 监听确保远程控制画面的操作也会刷新空闲时间）
+  useEffect(() => {
+    if (!appLockEnabled || autoLockMinutes <= 0 || appLocked) return;
+    const ms = autoLockMinutes * 60_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => store.setAppLocked(true), ms);
+    };
+    reset();
+    const events = ["pointerdown", "keydown", "wheel", "mousemove"] as const;
+    for (const ev of events) window.addEventListener(ev, reset, { passive: true, capture: true });
+    return () => {
+      clearTimeout(timer);
+      for (const ev of events) window.removeEventListener(ev, reset, true);
+    };
+  }, [appLockEnabled, autoLockMinutes, appLocked]);
 
   const active = sessions.find((s) => s.id === view);
   const homeOnly = !immersive && !active && !(view === "grid" && sessions.some(isDesktop)) && sessions.length === 0;
@@ -143,6 +157,7 @@ function Console() {
       </main>
       <ConfirmDialog />
       <AuthDialog />
+      <AppLockOverlay />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />
     </div>

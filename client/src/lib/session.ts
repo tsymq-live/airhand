@@ -52,7 +52,14 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { RemoteInput } from "./input";
+import { RemoteInput, physicalCode } from "./input";
+import {
+  DEFAULT_MAC_KEYMAP,
+  buildModifierMap,
+  classifyHotkey,
+  defaultKeyboardSettings,
+} from "./keyboard-settings";
+import { OS } from "./platform";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -121,6 +128,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  */
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
+  "remoteControlDisabled", "doNotDisturb",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
@@ -130,6 +138,14 @@ const VIRTUAL_MIN_W = 640;
 const VIRTUAL_MAX_W = 7680;
 const VIRTUAL_MIN_H = 480;
 const VIRTUAL_MAX_H = 4320;
+
+export const sessionHotkeys: {
+  onConsoleShortcut: ((e: KeyboardEvent) => void) | null;
+  onToggleFullscreen: (() => void) | null;
+} = {
+  onConsoleShortcut: null,
+  onToggleFullscreen: null,
+};
 
 function clampVirtualRes(width?: number, height?: number): { width: number; height: number } {
   if (
@@ -362,6 +378,7 @@ export class RemoteSession implements GamepadTarget {
 
   // 输入
   private interactive = false;
+  private appLocked = store.get().appLocked;
   private visible = true;
   private readonly input: RemoteInput;
   /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
@@ -419,7 +436,7 @@ export class RemoteSession implements GamepadTarget {
     this.avSync = p?.avSync ?? false;
     this.micPref = p?.mic ?? false;
     this.micEnabled = this.micPref;
-    this.clipboardSync = p?.clipboardSync ?? true;
+    this.clipboardSync = p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
     this.gamepadEnabled = p?.gamepad ?? true;
     this.scaleMode = p?.scaleMode === "native" ? "native" : "fit";
     this.zoom =
@@ -622,7 +639,7 @@ export class RemoteSession implements GamepadTarget {
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
     const input = new RemoteInput(
       screen,
-      () => this.sid !== null && !this.disposed,
+      () => this.sid !== null && !this.disposed && !this.appLocked,
       (events) => {
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
@@ -634,6 +651,31 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.resolveKeyMap = () =>
+      buildModifierMap({
+        localIsMac: OS === "mac",
+        remotePlatform: this.hostPlatform,
+        mac: store.get().settings?.keyboard.mac ?? DEFAULT_MAC_KEYMAP,
+        legacySwapCtrlCmd: this.swapCtrlCommand,
+      });
+    input.classifyHotkey = (e) =>
+      classifyHotkey(
+        {
+          code: physicalCode(e),
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          repeat: e.repeat,
+        },
+        store.get().settings?.keyboard ?? defaultKeyboardSettings(),
+        {
+          isDesktopApp: api.kind === "desktop",
+          isMacLocal: OS === "mac",
+        },
+      );
+    input.onLocalConsoleShortcut = (e) => sessionHotkeys.onConsoleShortcut?.(e);
+    input.onLocalFullscreen = () => sessionHotkeys.onToggleFullscreen?.();
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
       if (this.gamepadClaimed) gamepads.resync(this);
@@ -671,7 +713,7 @@ export class RemoteSession implements GamepadTarget {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed;
+    const live = this.state === "live" && !this.disposed && !this.appLocked;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -1977,10 +2019,21 @@ export class RemoteSession implements GamepadTarget {
 
   setInteractive(v: boolean) {
     this.interactive = v;
-    this.input.interactive = v;
-    if (!v) this.releaseAll();
+    this.input.interactive = v && !this.appLocked;
+    if (!v || this.appLocked) this.releaseAll();
     this.syncGamepads();
     this.layout();
+  }
+
+  setAppLocked(locked: boolean) {
+    if (this.appLocked === locked) return;
+    this.appLocked = locked;
+    this.input.interactive = this.interactive && !locked;
+    const live = this.state === "live" && !this.disposed && !locked;
+    for (const d of this.popouts.values()) d.input.interactive = live;
+    if (locked) {
+      for (const inp of this.inputs) inp.releaseAll();
+    }
   }
 
   updateSettings(s: QualitySettings, fromUser = true) {

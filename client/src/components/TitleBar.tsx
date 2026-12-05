@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, openVirtualScreen } from "../lib/actions";
+import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, lockApp, openVirtualScreen } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
@@ -19,6 +19,7 @@ import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
+  IconLock,
   IconMonitor,
   IconMonitorPlus,
   IconPlus,
@@ -33,6 +34,8 @@ import {
 import { Logo } from "./Logo";
 
 export function TitleBar() {
+  const t = useT();
+  const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   return (
     <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       {/* 只是标识，不能点（也是拖动窗口的地方）；macOS 这里是红绿灯 */}
@@ -45,6 +48,18 @@ export function TitleBar() {
       <div className="title-actions">
         <ServerIndicator />
         <AccountButton />
+        {canLock && (
+          <button
+            type="button"
+            className="title-btn"
+            title={t("settings.security.lockNow")}
+            aria-label={t("settings.security.lockNow")}
+            onMouseDown={keepFocus}
+            onClick={lockApp}
+          >
+            <IconLock size={15} />
+          </button>
+        )}
         <SettingsButton />
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}

@@ -803,20 +803,27 @@ impl ControllerService {
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
-        // 直连：等被控端发来候选地址
-        let (offers_tx, offers) = mpsc::channel(4);
+        // 直连：等被控端发来候选地址（走 SOCKS5 代理时不做直连打洞）
+        let (offers_tx, mut offers) = mpsc::channel(4);
         let answer = tx.clone();
-        let direct = direct::controller::run(direct::controller::Session {
-            endpoint: live.endpoint.clone(),
-            session_id: grant.session_id,
-            observed: grant.observed,
-            paths: link.paths.clone(),
-            feed: link.feed,
-            offers,
-            answer: Box::new(move |offer| {
-                let _ = answer.send(ControllerMsg::Direct(offer));
-            }),
-        });
+        let direct: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            if self.inner.cfg.socks5_proxy.is_some() {
+                Box::pin(async move {
+                    while offers.recv().await.is_some() {}
+                })
+            } else {
+                Box::pin(direct::controller::run(direct::controller::Session {
+                    endpoint: live.endpoint.clone(),
+                    session_id: grant.session_id,
+                    observed: grant.observed,
+                    paths: link.paths.clone(),
+                    feed: link.feed,
+                    offers,
+                    answer: Box::new(move |offer| {
+                        let _ = answer.send(ControllerMsg::Direct(offer));
+                    }),
+                }))
+            };
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
                 let enabled = Arc::new(AtomicBool::new(sync));
@@ -840,7 +847,7 @@ impl ControllerService {
             paths: link.paths,
             direct: session::Direct {
                 offers: offers_tx,
-                task: Box::pin(direct),
+                task: direct,
             },
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
@@ -1216,9 +1223,14 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     report(ServerState::Connected);
     info!("controller connected to the server");
 
+    let allow_probe = cfg.socks5_proxy.is_none();
     let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
     let tx_probe = tx.clone();
     let _probe_task = OwnedTask(tokio::spawn(async move {
+        if !allow_probe {
+            while probe_rx.recv().await.is_some() {}
+            return;
+        }
         let mut nodes = Vec::new();
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1243,7 +1255,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
             }
         }
     }));
-    if !sig.relay_nodes.is_empty() {
+    if allow_probe && !sig.relay_nodes.is_empty() {
         let _ = probe_tx.try_send(sig.relay_nodes);
     }
 

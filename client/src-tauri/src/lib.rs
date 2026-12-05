@@ -20,6 +20,7 @@ mod i18n;
 mod account;
 #[cfg(target_os = "macos")]
 mod awdl;
+mod client_settings;
 mod clipboard;
 mod clipfiles;
 mod config;
@@ -1293,6 +1294,505 @@ async fn cloud_delete_group(
         .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
 }
 
+// ───────────────────────────── 客户端设置 ─────────────────────────────
+
+fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
+    let display = config::display_settings();
+    let keyboard = config::keyboard_settings();
+    let stored = config::security_config();
+    let proxy = config::proxy_config().view();
+    let st = state.hub.borrow().clone();
+
+    let lock_on_end = st
+        .host
+        .lock_on_end
+        .unwrap_or_else(host::ending::lock_on_end);
+    let remote_terminal = st
+        .host
+        .remote_terminal
+        .unwrap_or_else(host::terminal::allowed);
+    let privacy_mode = st
+        .host
+        .privacy_mode
+        .unwrap_or_else(host::virtual_display::allowed);
+    let allow_remote_control = st
+        .host
+        .allow_remote_control
+        .unwrap_or(stored.allow_remote_control);
+    let allow_clipboard_sync = st
+        .host
+        .allow_clipboard_sync
+        .unwrap_or(stored.allow_clipboard_sync);
+    let dnd_active = if state.service_mode && st.service.is_some_and(|s| s.connected) {
+        st.host.dnd_active
+    } else {
+        stored.dnd_enabled && client_settings::is_dnd_active_now()
+    };
+    let pairing_updated_at = st.host.pairing_updated_at.max(config::pairing_updated_at());
+
+    let autostart = {
+        #[cfg(windows)]
+        {
+            st.user_autostart.or(st.service.map(|s| s.autostart))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            st.login_item.and_then(|s| match s {
+                login_item::State::On => Some(true),
+                login_item::State::Off | login_item::State::NeedsApproval => Some(false),
+                login_item::State::NotInstalled => None,
+            })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            None
+        }
+    };
+
+    let pause_awdl = {
+        #[cfg(target_os = "macos")]
+        {
+            Some(awdl::enabled())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    };
+
+    client_settings::AllSettingsSnapshot {
+        display,
+        keyboard,
+        security: client_settings::SecuritySettingsView {
+            allow_remote_control,
+            pairing_refresh: stored.pairing_refresh,
+            allow_clipboard_sync,
+            dnd_enabled: stored.dnd_enabled,
+            dnd_start: stored.dnd_start,
+            dnd_end: stored.dnd_end,
+            dnd_active,
+            app_lock_enabled: stored.app_lock_enabled,
+            auto_lock_minutes: stored.auto_lock_minutes,
+            app_lock_on_open: stored.app_lock_on_open,
+            has_lock_password: stored.app_lock_password_hash.is_some(),
+            lock_on_end,
+            remote_terminal,
+            privacy_mode,
+            pairing_updated_at,
+        },
+        proxy,
+        host: client_settings::HostRuntimeView {
+            code: st.host.code,
+            pairing: st.host.pairing,
+            pairing_locked: st.host.pairing_locked,
+            paired: st.host.paired,
+            active_controllers: st.host.controllers.len(),
+            service_mode: state.service_mode,
+            autostart,
+            prevent_sleep: st.host.prevent_sleep,
+            pause_awdl,
+            supports_privacy_mode: host::virtual_display::supports_privacy(),
+        },
+    }
+}
+
+fn emit_settings_changed(app: &AppHandle, state: &AppState) {
+    let snap = snapshot_settings(state);
+    let _ = app.emit_to(CONSOLE, "settings-changed", &snap);
+}
+
+#[cfg(windows)]
+fn send_to_service(state: &AppState, msg: winsvc::ipc::ToAgent) -> Result<(), Problem> {
+    let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::Service(link)) if connected => {
+            link.send(msg);
+            Ok(())
+        }
+        _ => Err(Problem::failed(
+            "the Airhand service isn't reachable from this session",
+        )),
+    }
+}
+
+#[tauri::command]
+fn settings_get(state: tauri::State<'_, AppState>) -> client_settings::AllSettingsSnapshot {
+    snapshot_settings(&state)
+}
+
+#[tauri::command]
+async fn settings_set_display(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    display: client_settings::DisplaySettings,
+) -> Result<client_settings::DisplaySettings, Problem> {
+    let clean = display.sanitized();
+    #[cfg(windows)]
+    if state.service_mode {
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveDisplay {
+                display: clean.clone(),
+            },
+        )?;
+        config::apply_display(&clean);
+        emit_settings_changed(&app, &state);
+        return Ok(clean);
+    }
+    let to_save = clean.clone();
+    tauri::async_runtime::spawn_blocking(move || config::save_display(&to_save))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    emit_settings_changed(&app, &state);
+    Ok(clean)
+}
+
+#[tauri::command]
+async fn settings_set_keyboard(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    keyboard: client_settings::KeyboardSettings,
+) -> Result<client_settings::KeyboardSettings, Problem> {
+    let clean = keyboard.sanitized();
+    #[cfg(windows)]
+    if state.service_mode {
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveKeyboard {
+                keyboard: clean.clone(),
+            },
+        )?;
+        config::apply_keyboard(&clean);
+        emit_settings_changed(&app, &state);
+        return Ok(clean);
+    }
+    let to_save = clean.clone();
+    tauri::async_runtime::spawn_blocking(move || config::save_keyboard(&to_save))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    emit_settings_changed(&app, &state);
+    Ok(clean)
+}
+
+#[tauri::command]
+async fn settings_set_security(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    patch: client_settings::SecuritySettingsPatch,
+) -> Result<client_settings::SecuritySettingsView, Problem> {
+    let mut next = config::security_config();
+    next.allow_remote_control = patch.allow_remote_control;
+    next.pairing_refresh = patch.pairing_refresh;
+    next.allow_clipboard_sync = patch.allow_clipboard_sync;
+    next.dnd_enabled = patch.dnd_enabled;
+    next.dnd_start = patch.dnd_start;
+    next.dnd_end = patch.dnd_end;
+    next.app_lock_enabled = patch.app_lock_enabled;
+    next.auto_lock_minutes = patch.auto_lock_minutes;
+    next.app_lock_on_open = patch.app_lock_on_open;
+    let clean = next.sanitized();
+
+    let lock_on_end = patch.lock_on_end;
+    let remote_terminal = patch.remote_terminal;
+    let privacy_mode = patch.privacy_mode;
+
+    #[cfg(windows)]
+    if state.service_mode {
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveSecurity {
+                security: clean.clone(),
+                lock_on_end,
+                remote_terminal,
+                privacy_mode,
+            },
+        )?;
+        config::apply_security(&clean);
+        client_settings::apply_runtime_security(&clean);
+        let dnd_active = clean.dnd_enabled && client_settings::is_dnd_active_now();
+        state.hub.send_modify(|s| {
+            s.host.allow_remote_control = Some(clean.allow_remote_control);
+            s.host.allow_clipboard_sync = Some(clean.allow_clipboard_sync);
+            s.host.lock_on_end = Some(lock_on_end);
+            s.host.remote_terminal = Some(remote_terminal);
+            s.host.privacy_mode = Some(privacy_mode);
+            s.host.dnd_active = dnd_active;
+        });
+        emit_settings_changed(&app, &state);
+        return Ok(snapshot_settings(&state).security);
+    }
+
+    let sec_save = clean.clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        config::save_security(&sec_save)?;
+        config::save_lock_on_end(lock_on_end)?;
+        config::save_remote_terminal(remote_terminal)?;
+        config::save_privacy_mode(privacy_mode)?;
+        Ok(())
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    let host_cmds = {
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::InProcess(h)) => Some(h.commands()),
+            #[cfg(windows)]
+            Some(Hosting::Service(_)) => None,
+            None => None,
+        }
+    };
+    if let Some(cmds) = host_cmds {
+        host::apply_security_settings(
+            &state.hub,
+            &cmds,
+            &clean,
+            lock_on_end,
+            remote_terminal,
+            privacy_mode,
+        );
+    } else {
+        client_settings::apply_runtime_security(&clean);
+        host::ending::set_lock_on_end(lock_on_end);
+        host::terminal::set_allowed(remote_terminal);
+        host::virtual_display::set_allowed(privacy_mode);
+        let dnd_active = clean.dnd_enabled && client_settings::is_dnd_active_now();
+        state.hub.send_modify(|s| {
+            s.host.allow_remote_control = Some(clean.allow_remote_control);
+            s.host.allow_clipboard_sync = Some(clean.allow_clipboard_sync);
+            s.host.lock_on_end = Some(lock_on_end);
+            s.host.remote_terminal = Some(remote_terminal);
+            s.host.privacy_mode = Some(privacy_mode);
+            s.host.dnd_active = dnd_active;
+        });
+    }
+
+    emit_settings_changed(&app, &state);
+    Ok(snapshot_settings(&state).security)
+}
+
+#[tauri::command]
+async fn settings_set_lock_password(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    current_password: Option<String>,
+    new_password: Option<String>,
+) -> Result<client_settings::SecuritySettingsView, Problem> {
+    let existing_hash = config::security_config().app_lock_password_hash;
+    if let Some(ref existing) = existing_hash {
+        let cur = current_password.unwrap_or_default();
+        let existing_clone = existing.clone();
+        let check = tauri::async_runtime::spawn_blocking(move || {
+            client_settings::verify_lock_attempt(&cur, Some(&existing_clone))
+        })
+        .await
+        .map_err(Problem::failed)?;
+        if !check.ok {
+            if check.retry_after_secs > 0 {
+                return Err(Problem::failed(format!(
+                    "too many failed attempts, retry in {}s",
+                    check.retry_after_secs
+                )));
+            }
+            return Err(Problem::failed("current app lock password is incorrect"));
+        }
+    }
+
+    let next_hash = match new_password {
+        Some(pw) => {
+            let hash = tauri::async_runtime::spawn_blocking(move || {
+                client_settings::hash_lock_password(&pw)
+            })
+            .await
+            .map_err(Problem::failed)?
+            .map_err(|e| Problem::failed(format!("{e:#}")))?;
+            Some(hash)
+        }
+        None => None,
+    };
+
+    #[cfg(windows)]
+    if state.service_mode {
+        let mut next = config::security_config();
+        next.app_lock_password_hash = next_hash.clone();
+        if next.app_lock_password_hash.is_none() {
+            next.app_lock_enabled = false;
+            next.app_lock_on_open = false;
+        }
+        let clean = next.sanitized();
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveLockPasswordHash { hash: next_hash },
+        )?;
+        config::apply_security(&clean);
+        client_settings::apply_runtime_security(&clean);
+        emit_settings_changed(&app, &state);
+        return Ok(snapshot_settings(&state).security);
+    }
+
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        config::save_lock_password_hash(next_hash.as_deref())
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    client_settings::apply_runtime_security(&updated);
+    emit_settings_changed(&app, &state);
+    Ok(snapshot_settings(&state).security)
+}
+
+#[tauri::command]
+async fn settings_verify_lock_password(
+    password: String,
+) -> client_settings::LockVerifyResult {
+    let hash = config::security_config().app_lock_password_hash;
+    tauri::async_runtime::spawn_blocking(move || {
+        client_settings::verify_lock_attempt(&password, hash.as_deref())
+    })
+    .await
+    .unwrap_or(client_settings::LockVerifyResult {
+        ok: false,
+        retry_after_secs: 0,
+    })
+}
+
+#[tauri::command]
+async fn settings_set_proxy(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    input: client_settings::ProxySettingsInput,
+) -> Result<client_settings::ProxySettingsView, Problem> {
+    let current = config::proxy_config();
+    let next = client_settings::ProxyConfig::from_input(&input, &current.password)
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    #[cfg(windows)]
+    if state.service_mode {
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveProxy {
+                proxy: next.clone(),
+            },
+        )?;
+        config::apply_proxy(&next);
+        emit_settings_changed(&app, &state);
+        return Ok(next.view());
+    }
+
+    let to_save = next.clone();
+    tauri::async_runtime::spawn_blocking(move || config::set_proxy(&to_save))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    emit_settings_changed(&app, &state);
+    Ok(next.view())
+}
+
+#[tauri::command]
+async fn settings_test_proxy(
+    input: client_settings::ProxySettingsInput,
+) -> client_settings::ProxyTestResult {
+    let current = config::proxy_config();
+    match client_settings::ProxyConfig::from_input(&input, &current.password) {
+        Ok(cfg) => client_settings::test_proxy_async(&cfg).await,
+        Err(e) => client_settings::ProxyTestResult {
+            ok: false,
+            rtt_ms: None,
+            udp_supported: None,
+            message: format!("{e:#}"),
+        },
+    }
+}
+
+#[tauri::command]
+async fn settings_host_action(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    action: String,
+    value: Option<bool>,
+) -> Result<client_settings::AllSettingsSnapshot, Problem> {
+    match action.as_str() {
+        "kickAll" => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.send(HostCmd::KickAll);
+            }
+        }
+        "newCode" => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.send(HostCmd::NewCode);
+            }
+        }
+        "newPairingCode" => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.pairing(PairingCmd::NewCode);
+            }
+        }
+        "forgetPaired" => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.pairing(PairingCmd::Forget);
+            }
+        }
+        "setPreventSleep" => {
+            let on = value.unwrap_or(false);
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_prevent_sleep(&state.hub, on);
+            }
+        }
+        "setPauseAwdl" => {
+            #[cfg(target_os = "macos")]
+            {
+                let want = value.unwrap_or(!awdl::enabled());
+                if awdl::enabled() != want {
+                    awdl::toggle(&app);
+                }
+            }
+        }
+        "repairAwdl" => {
+            #[cfg(target_os = "macos")]
+            awdl::repair(&app);
+        }
+        "setAutostart" => {
+            #[cfg(any(windows, target_os = "macos"))]
+            let on = value.unwrap_or(true);
+            #[cfg(windows)]
+            {
+                let is_user = state.hub.borrow().user_autostart.is_some();
+                if is_user {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        config::save_autostart(on).and_then(|()| winsvc::user::choose_autostart(on))
+                    })
+                    .await
+                    .map_err(Problem::failed)?
+                    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+                    state.hub.send_modify(|s| s.user_autostart = Some(on));
+                } else if state.service_mode {
+                    send_to_service(&state, winsvc::ipc::ToAgent::SetAutostart { on })?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let res = tauri::async_runtime::spawn_blocking(move || login_item::set(on, true))
+                    .await
+                    .map_err(Problem::failed)?;
+                match res {
+                    Ok(s) => {
+                        record_login_item(s);
+                        state.hub.send_modify(|st| st.login_item = Some(s));
+                    }
+                    Err(e) => return Err(Problem::failed(format!("{e:#}"))),
+                }
+            }
+        }
+        other => return Err(Problem::failed(format!("unknown host action: {other}"))),
+    }
+    emit_settings_changed(&app, &state);
+    Ok(snapshot_settings(&state))
+}
+
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
@@ -1378,6 +1878,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
+    client_settings::init_runtime_security(&config::security_config());
     let hub = status::new_hub();
     let initial_link = config::link();
     let initial_session = config::account_session(&initial_link.server);
@@ -1462,6 +1963,15 @@ pub fn run() {
             cloud_create_group,
             cloud_update_group,
             cloud_delete_group,
+            settings_get,
+            settings_set_display,
+            settings_set_keyboard,
+            settings_set_security,
+            settings_set_lock_password,
+            settings_verify_lock_password,
+            settings_set_proxy,
+            settings_test_proxy,
+            settings_host_action,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1535,6 +2045,7 @@ pub fn run() {
                 let mut update = None;
                 let mut api_url: Option<String> = None;
                 let mut bound_account: Option<status::BoundAccount> = None;
+                let mut settings_snap: Option<client_settings::AllSettingsSnapshot> = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -1558,6 +2069,13 @@ pub fn run() {
                     if bound_account != st.host.bound_account {
                         bound_account = st.host.bound_account.clone();
                         acct_status.set_host_bound(bound_account.clone());
+                    }
+                    let cur_settings = snapshot_settings(&handle.state::<AppState>());
+                    if settings_snap.as_ref() != Some(&cur_settings) {
+                        if settings_snap.is_some() {
+                            let _ = handle.emit_to(CONSOLE, "settings-changed", &cur_settings);
+                        }
+                        settings_snap = Some(cur_settings);
                     }
                     if rx.changed().await.is_err() {
                         break;

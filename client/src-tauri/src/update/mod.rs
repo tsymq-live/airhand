@@ -439,7 +439,6 @@ pub fn start(
         repo,
         target,
         restart: Box::new(restart),
-        agent: install::agent(),
     };
     let spawned = std::thread::Builder::new()
         .name("airhand-update".into())
@@ -456,7 +455,6 @@ struct Worker {
     repo: &'static str,
     target: Target,
     restart: Box<dyn Fn() + Send>,
-    agent: ureq::Agent,
 }
 
 impl Worker {
@@ -527,7 +525,8 @@ impl Worker {
         let channel = self.hub.borrow().update.channel;
         self.set(UpdateState::Checking);
         let current = Version::parse(crate::config::VERSION).expect("CARGO_PKG_VERSION is semver");
-        match install::releases(&self.agent, self.repo, channel) {
+        let agent = install::agent();
+        match install::releases(&agent, self.repo, channel) {
             Ok(list) => {
                 let found = pick(list, channel, &current, self.repo, ASSET_SUFFIX);
                 match &found {
@@ -605,7 +604,8 @@ impl Worker {
                 release: Some(release.clone()),
             });
         };
-        let file = match install::download(&self.agent, &release.asset, progress) {
+        let agent = install::agent();
+        let file = match install::download(&agent, &release.asset, progress) {
             Ok(f) => f,
             Err(p) => return failed(p),
         };

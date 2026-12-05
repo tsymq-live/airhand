@@ -48,7 +48,7 @@ fast_image_resize = "6"
 opus = "0.4"
 # 自动更新（见 src/update/）：从 GitHub Releases 查新版本、下载安装包。HTTPS 用 rustls（ring，和 QUIC 同一套），
 # 证书按系统的信任列表校验（公司网络里的 HTTPS 代理装在系统里的根证书也认），Windows 上还按系统的代理设置走
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "socks-proxy"] }
 semver = "1"
 sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

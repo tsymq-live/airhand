@@ -37,12 +37,16 @@ impl PairingStore for ConfigStore {
 fn publish(hub: &StatusHub, state: &PairingState) {
     let pairing = Some(state.code.clone());
     let (locked, paired) = (state.locked, state.paired.len());
+    let updated_at = config::pairing_updated_at();
     hub.send_if_modified(|s| {
-        let changed =
-            s.host.pairing != pairing || s.host.pairing_locked != locked || s.host.paired != paired;
+        let changed = s.host.pairing != pairing
+            || s.host.pairing_locked != locked
+            || s.host.paired != paired
+            || s.host.pairing_updated_at != updated_at;
         s.host.pairing = pairing;
         s.host.pairing_locked = locked;
         s.host.paired = paired;
+        s.host.pairing_updated_at = updated_at;
         changed
     });
 }
@@ -139,6 +143,11 @@ impl Gate for DesktopGate {
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
+    }
+
+    /// 是否允许远程控制本机与勿扰时段策略（见 `client_settings`）
+    fn incoming_policy(&self) -> airhand_link::host::IncomingPolicy {
+        crate::client_settings::current_incoming_policy()
     }
 }
 

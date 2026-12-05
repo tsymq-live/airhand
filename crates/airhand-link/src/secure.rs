@@ -702,6 +702,12 @@ impl Initiator {
             Some(Refusal::TerminalUnavailable) => {
                 return Err(Problem::TerminalUnavailable.into());
             }
+            Some(Refusal::RemoteControlDisabled) => {
+                return Err(Problem::RemoteControlDisabled.into());
+            }
+            Some(Refusal::DoNotDisturb) => {
+                return Err(Problem::DoNotDisturb.into());
+            }
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
@@ -724,6 +730,8 @@ fn handshake_problem(e: HandshakeError, pattern: Pattern) -> Problem {
         HandshakeError::UnknownKey if pattern == Pattern::Known => Problem::HostKeyChanged,
         HandshakeError::PairingFailed => Problem::PairingFailed,
         HandshakeError::PairingUnavailable => Problem::PairingUnavailable,
+        HandshakeError::RemoteControlDisabled => Problem::RemoteControlDisabled,
+        HandshakeError::DoNotDisturb => Problem::DoNotDisturb,
         e => Problem::failed(format!("end-to-end handshake failed: {e:?}")),
     }
 }
@@ -734,6 +742,17 @@ pub trait PairingAttempt: Send {
     fn code(&self) -> &str;
     /// 在本机同一把锁下检查代际并记住控制端，成功才返回 true。
     fn complete(self: Box<Self>, key: PublicKey, name: &str) -> bool;
+}
+
+/// 被控端当前对新入站连接的安全策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingPolicy {
+    /// 允许正常握手与认证
+    Allow,
+    /// 已关闭"允许远程控制本机"
+    Disabled,
+    /// 当前处于勿扰时段
+    DoNotDisturb,
 }
 
 /// 被控端：自己是谁，认得哪些控制端，配对尝试的本机预算（见 [`crate::host::pairing`]，各平台自己保存）。
@@ -756,6 +775,10 @@ pub trait Gate: Send + Sync + 'static {
     /// 默认不提供
     fn terminal(&self) -> bool {
         false
+    }
+    /// 新入站连接策略（是否允许远程控制、是否处于勿扰时段）。默认允许。
+    fn incoming_policy(&self) -> IncomingPolicy {
+        IncomingPolicy::Allow
     }
 }
 
@@ -822,6 +845,18 @@ where
     if !pattern.is_known() {
         fail(send, HandshakeError::Unsupported).await;
         bail!("unsupported end-to-end handshake pattern {pattern:?}");
+    }
+    // 在预留配对名额与 Noise 握手之前先检查被控端策略（是否允许远控 / 勿扰时段），避免拒绝连接时消耗配对尝试预算
+    match p.gate.incoming_policy() {
+        IncomingPolicy::Allow => {}
+        IncomingPolicy::Disabled => {
+            fail(send, HandshakeError::RemoteControlDisabled).await;
+            bail!("remote control is disabled on this host");
+        }
+        IncomingPolicy::DoNotDisturb => {
+            fail(send, HandshakeError::DoNotDisturb).await;
+            bail!("host is in Do Not Disturb mode");
+        }
     }
     let me = p.gate.identity();
     let mut reply = HandshakeReply::default();
@@ -1009,6 +1044,7 @@ mod tests {
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
         same_account: std::sync::atomic::AtomicBool,
+        policy: Mutex<IncomingPolicy>,
     }
 
     impl TestGate {
@@ -1020,6 +1056,7 @@ mod tests {
                 known: Mutex::default(),
                 terminal: Default::default(),
                 same_account: Default::default(),
+                policy: Mutex::new(IncomingPolicy::Allow),
             }
         }
     }
@@ -1043,6 +1080,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn incoming_policy(&self) -> IncomingPolicy {
+            *self.policy.lock().unwrap()
         }
     }
 
@@ -1603,5 +1643,30 @@ mod tests {
         .await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().admission, Admission::SameAccount);
+    }
+
+    #[tokio::test]
+    async fn incoming_policy_rejects_before_pairing_budget() {
+        let gate = TestGate::new(Some("654321"));
+        let me = Identity::generate();
+
+        *gate.policy.lock().unwrap() = IncomingPolicy::Disabled;
+        let (c, h) = run(&gate, &me, None, Some("654321")).await;
+        assert_eq!(problem(c), Problem::RemoteControlDisabled);
+        assert!(h.is_err());
+        assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+        assert!(!gate.known.lock().unwrap().contains(me.public()));
+
+        *gate.policy.lock().unwrap() = IncomingPolicy::DoNotDisturb;
+        let (c, h) = run(&gate, &me, None, Some("654321")).await;
+        assert_eq!(problem(c), Problem::DoNotDisturb);
+        assert!(h.is_err());
+        assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+        assert!(!gate.known.lock().unwrap().contains(me.public()));
+
+        *gate.policy.lock().unwrap() = IncomingPolicy::Allow;
+        let (c, h) = run(&gate, &me, None, Some("654321")).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().admission, Admission::Paired);
     }
 }

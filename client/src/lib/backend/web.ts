@@ -8,19 +8,25 @@ import type {
   AccountBackend,
   AccountError,
   AccountState,
+  AllSettingsSnapshot,
   AppInfo,
   Backend,
   BrowserLoginPoll,
   BrowserLoginStart,
+  ClientSettingsBackend,
   CloudDevicesSnapshot,
   CloudSavedDevice,
   Command,
   ConfirmPasswordResetInput,
   ConnectOptions,
   DeviceGroup,
+  DisplaySettings,
+  LockVerifyResult,
   LoginOutcome,
   OwnedDevice,
   Problem,
+  SecuritySettingsPatch,
+  SecuritySettingsView,
   SendEmailCodeInput,
   SendEmailCodeResult,
   ServerAuthInfo,
@@ -31,7 +37,10 @@ import type {
   VerifyLoginEmailInput,
 } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
+import { ENHANCE_LEVELS } from "../enhance";
 import { getLang } from "../i18n";
+import { defaultKeyboardSettings, sanitizeKeyboardSettings, type KeyboardSettings } from "../keyboard-settings";
+import { SCROLL_STYLES } from "../scroll-style";
 
 /** 一个会话的剪贴板同步 */
 interface Clip {
@@ -46,6 +55,184 @@ interface Clip {
 /** 与 airhand_proto::session::MAX_CLIPBOARD_TEXT 相同（按字符数粗略限制，服务端还会按字节检查） */
 const MAX_CLIPBOARD = 1 << 20;
 const CLIPBOARD_POLL_MS = 1000;
+
+const WEB_DISPLAY_KEY = "airhand.display.v1";
+const WEB_KEYBOARD_KEY = "airhand.keyboard.v1";
+const WEB_SECURITY_KEY = "airhand.webSecurity.v1";
+const WEB_LOCK_MAX_FAILS = 5;
+const WEB_LOCK_COOLDOWN_MS = 30_000;
+
+interface StoredWebSecurity {
+  allowClipboardSync: boolean;
+  appLockEnabled: boolean;
+  autoLockMinutes: number;
+  appLockOnOpen: boolean;
+  appLockPasswordHash: string | null;
+}
+
+function readJsonStorage<T>(key: string): Partial<T> | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? (parsed as Partial<T>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // 忽略浏览器存储受限时的写入失败
+  }
+}
+
+function loadWebDisplay(): DisplaySettings {
+  const saved = readJsonStorage<DisplaySettings>(WEB_DISPLAY_KEY);
+  let rawEnhance: unknown = saved?.enhance;
+  let rawCursor: unknown = saved?.localCursor;
+  let rawScroll: unknown = saved?.scrollStyle;
+  try {
+    if (rawEnhance === undefined) rawEnhance = globalThis.localStorage?.getItem("airhand.enhance");
+    if (rawCursor === undefined) {
+      const legacy = globalThis.localStorage?.getItem("airhand.localCursor");
+      if (legacy !== null && legacy !== undefined) rawCursor = legacy !== "0";
+    }
+    if (rawScroll === undefined) rawScroll = globalThis.localStorage?.getItem("airhand.scrollStyle");
+  } catch {
+    // 忽略读取异常
+  }
+  return {
+    enhance: ENHANCE_LEVELS.find((l) => l === rawEnhance) ?? "off",
+    localCursor: typeof rawCursor === "boolean" ? rawCursor : true,
+    scrollStyle: SCROLL_STYLES.find((s) => s === rawScroll) ?? "auto",
+  };
+}
+
+function loadWebKeyboard(): KeyboardSettings {
+  return sanitizeKeyboardSettings(readJsonStorage<KeyboardSettings>(WEB_KEYBOARD_KEY));
+}
+
+function loadWebSecurity(): StoredWebSecurity {
+  const raw = readJsonStorage<StoredWebSecurity>(WEB_SECURITY_KEY);
+  const hash = typeof raw?.appLockPasswordHash === "string" && raw.appLockPasswordHash.trim()
+    ? raw.appLockPasswordHash.trim()
+    : null;
+  return {
+    allowClipboardSync: typeof raw?.allowClipboardSync === "boolean" ? raw.allowClipboardSync : true,
+    appLockEnabled: Boolean(raw?.appLockEnabled && hash),
+    autoLockMinutes:
+      typeof raw?.autoLockMinutes === "number" && Number.isFinite(raw.autoLockMinutes)
+        ? Math.max(0, Math.min(1440, Math.floor(raw.autoLockMinutes)))
+        : 0,
+    appLockOnOpen: Boolean(raw?.appLockOnOpen && hash),
+    appLockPasswordHash: hash,
+  };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function derivePbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error("WebCrypto SubtleCrypto unavailable");
+  const key = await subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const saltBuf = new Uint8Array(salt.length);
+  saltBuf.set(salt);
+  const bits = await subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: saltBuf, iterations },
+    key,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+async function hashWebLockPassword(password: string): Promise<string> {
+  if ([...password].length < 4) throw new Error("lock password must be at least 4 characters");
+  const salt = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(salt);
+  const dk = await derivePbkdf2(password, salt, 100_000);
+  return `pbkdf2-sha256$100000$${toBase64(salt)}$${toBase64(dk)}`;
+}
+
+async function verifyWebLockPassword(password: string, encoded: string): Promise<boolean> {
+  const parts = encoded.trim().split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2-sha256") return false;
+  const iters = Number(parts[1]);
+  if (!Number.isInteger(iters) || iters <= 0 || iters > 1_000_000) return false;
+  try {
+    const salt = fromBase64(parts[2]);
+    const expected = fromBase64(parts[3]);
+    if (expected.length !== 32) return false;
+    const actual = await derivePbkdf2(password, salt, iters);
+    let diff = 0;
+    for (let i = 0; i < 32; i++) diff |= actual[i] ^ expected[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+function webSecurityView(sec: StoredWebSecurity): SecuritySettingsView {
+  return {
+    allowRemoteControl: false,
+    pairingRefresh: "never",
+    allowClipboardSync: sec.allowClipboardSync,
+    dndEnabled: false,
+    dndStart: "22:00",
+    dndEnd: "08:00",
+    dndActive: false,
+    appLockEnabled: sec.appLockEnabled,
+    autoLockMinutes: sec.autoLockMinutes,
+    appLockOnOpen: sec.appLockOnOpen,
+    hasLockPassword: sec.appLockPasswordHash !== null,
+    lockOnEnd: false,
+    remoteTerminal: false,
+    privacyMode: false,
+    pairingUpdatedAt: 0,
+  };
+}
+
+function buildWebSnapshot(): AllSettingsSnapshot {
+  const sec = loadWebSecurity();
+  return {
+    display: loadWebDisplay(),
+    keyboard: loadWebKeyboard(),
+    security: webSecurityView(sec),
+    proxy: {
+      mode: "none",
+      host: "",
+      port: 0,
+      username: "",
+      hasPassword: false,
+      noProxy: "",
+    },
+    host: {
+      code: null,
+      pairing: null,
+      pairingLocked: false,
+      paired: 0,
+      activeControllers: 0,
+      serviceMode: false,
+      autostart: null,
+      preventSleep: null,
+      pauseAwdl: null,
+      supportsPrivacyMode: false,
+    },
+  };
+}
 
 /** 同一个地址（也可能在反向代理的子路径下）的 `ws` */
 function consoleUrl(): string {
@@ -111,6 +298,103 @@ class WebConsole extends ConsoleLink implements Backend {
   private lastAccountState: AccountState | null = null;
   private accountChannel: BroadcastChannel | null =
     typeof BroadcastChannel === "function" ? new BroadcastChannel("airhand-account") : null;
+  private settingsListeners = new Set<(s: AllSettingsSnapshot) => void>();
+  private webLockFailures = 0;
+  private webLockCooldownUntil = 0;
+
+  private notifySettings() {
+    const snap = buildWebSnapshot();
+    for (const cb of this.settingsListeners) cb(snap);
+  }
+
+  private async verifyStoredWebLock(password: string, hash: string | null): Promise<LockVerifyResult> {
+    const now = Date.now();
+    if (this.webLockCooldownUntil > now) {
+      return { ok: false, retryAfterSecs: Math.max(1, Math.ceil((this.webLockCooldownUntil - now) / 1000)) };
+    }
+    this.webLockCooldownUntil = 0;
+    if (!hash) {
+      this.webLockFailures = 0;
+      return { ok: true, retryAfterSecs: 0 };
+    }
+    if (await verifyWebLockPassword(password, hash)) {
+      this.webLockFailures = 0;
+      return { ok: true, retryAfterSecs: 0 };
+    }
+    this.webLockFailures += 1;
+    if (this.webLockFailures >= WEB_LOCK_MAX_FAILS) {
+      this.webLockCooldownUntil = now + WEB_LOCK_COOLDOWN_MS;
+      return { ok: false, retryAfterSecs: WEB_LOCK_COOLDOWN_MS / 1000 };
+    }
+    return { ok: false, retryAfterSecs: 0 };
+  }
+
+  readonly settings: ClientSettingsBackend = {
+    get: async () => buildWebSnapshot(),
+    onChanged: (cb) => {
+      this.settingsListeners.add(cb);
+      return () => {
+        this.settingsListeners.delete(cb);
+      };
+    },
+    setDisplay: async (display) => {
+      const clean = {
+        enhance: ENHANCE_LEVELS.find((l) => l === display.enhance) ?? "off",
+        localCursor: Boolean(display.localCursor),
+        scrollStyle: SCROLL_STYLES.find((s) => s === display.scrollStyle) ?? "auto",
+      };
+      writeJsonStorage(WEB_DISPLAY_KEY, clean);
+      this.notifySettings();
+      return clean;
+    },
+    setKeyboard: async (keyboard) => {
+      const clean = sanitizeKeyboardSettings(keyboard ?? defaultKeyboardSettings());
+      writeJsonStorage(WEB_KEYBOARD_KEY, clean);
+      this.notifySettings();
+      return clean;
+    },
+    setSecurity: async (patch: SecuritySettingsPatch) => {
+      const cur = loadWebSecurity();
+      const hasHash = cur.appLockPasswordHash !== null;
+      const next: StoredWebSecurity = {
+        allowClipboardSync: Boolean(patch.allowClipboardSync),
+        appLockEnabled: Boolean(patch.appLockEnabled && hasHash),
+        autoLockMinutes: Math.max(0, Math.min(1440, Math.floor(patch.autoLockMinutes || 0))),
+        appLockOnOpen: Boolean(patch.appLockOnOpen && hasHash),
+        appLockPasswordHash: cur.appLockPasswordHash,
+      };
+      writeJsonStorage(WEB_SECURITY_KEY, next);
+      this.notifySettings();
+      return webSecurityView(next);
+    },
+    setLockPassword: async (currentPassword, newPassword) => {
+      const cur = loadWebSecurity();
+      if (cur.appLockPasswordHash) {
+        const res = await this.verifyStoredWebLock(currentPassword ?? "", cur.appLockPasswordHash);
+        if (!res.ok) {
+          throw new Error(
+            res.retryAfterSecs > 0
+              ? `too many failed attempts, retry in ${res.retryAfterSecs}s`
+              : "current app lock password is incorrect",
+          );
+        }
+      }
+      const nextHash = newPassword === null ? null : await hashWebLockPassword(newPassword);
+      const next: StoredWebSecurity = {
+        ...cur,
+        appLockEnabled: nextHash ? cur.appLockEnabled : false,
+        appLockOnOpen: nextHash ? cur.appLockOnOpen : false,
+        appLockPasswordHash: nextHash,
+      };
+      writeJsonStorage(WEB_SECURITY_KEY, next);
+      this.notifySettings();
+      return webSecurityView(next);
+    },
+    verifyLockPassword: async (password) => {
+      const cur = loadWebSecurity();
+      return this.verifyStoredWebLock(password, cur.appLockPasswordHash);
+    },
+  };
 
   readonly account: AccountBackend = {
     state: async (refresh) => {

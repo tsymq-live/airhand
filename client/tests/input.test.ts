@@ -507,3 +507,91 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("resolveKeyMap 与 classifyHotkey 正确拦截本机热键并映射组合键", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const events: any[] = [];
+  let prevented = 0;
+  let stopped = 0;
+  let consoleCalls = 0;
+  let fullscreenCalls = 0;
+  const handlers = new Map<string, (e: any) => void>();
+  const customCanvas: any = {
+    ...canvas,
+    addEventListener(name: string, fn: (e: any) => void) {
+      handlers.set(name, fn);
+      canvas.addEventListener(name, fn);
+    },
+  };
+  const send = (batch: any[]) => events.push(...batch);
+  const input = new RemoteInput(customCanvas, () => true, send);
+  input.interactive = true;
+
+  let activeMap: ReadonlyMap<string, string> = new Map([
+    ["AltLeft", "MetaLeft"],
+    ["CapsLock", "ControlLeft"],
+  ]);
+  input.resolveKeyMap = () => activeMap;
+  input.classifyHotkey = (e) => {
+    if (e.code === "Tab" && e.altKey) return "local-system";
+    if (e.code === "KeyT" && e.ctrlKey) return "local-console";
+    if (e.code === "F11") return "local-fullscreen";
+    return "passthrough";
+  };
+  input.onLocalConsoleShortcut = () => { consoleCalls++; };
+  input.onLocalFullscreen = () => { fullscreenCalls++; };
+
+  const dispatch = (name: string, e: any) => {
+    handlers.get(name)!({
+      repeat: false,
+      preventDefault() { prevented++; },
+      stopPropagation() { stopped++; },
+      ...e,
+    });
+  };
+
+  // Remap chord stays consistent even if activeMap changes mid-chord
+  dispatch("keydown", { code: "CapsLock" });
+  activeMap = new Map();
+  dispatch("keyup", { code: "CapsLock" });
+  await Promise.resolve();
+  assert.deepEqual(events.splice(0), [
+    { type: "key", code: "ControlLeft", down: true },
+    { type: "key", code: "ControlLeft", down: false },
+  ]);
+
+  // local-system must NOT call preventDefault, must release remote held keys, and ignore keyup
+  dispatch("keydown", { code: "AltLeft" });
+  prevented = 0;
+  dispatch("keydown", { code: "Tab", altKey: true });
+  dispatch("keyup", { code: "Tab", altKey: true });
+  await Promise.resolve();
+  assert.equal(prevented, 0);
+  assert.ok(events.some((e) => e.type === "releaseAll"));
+  assert.equal(events.some((e) => e.code === "Tab"), false);
+  events.length = 0;
+
+  // local-console prevents default and triggers callback
+  prevented = 0;
+  dispatch("keydown", { code: "KeyT", ctrlKey: true });
+  dispatch("keyup", { code: "KeyT", ctrlKey: true });
+  await Promise.resolve();
+  assert.equal(prevented, 1);
+  assert.equal(consoleCalls, 1);
+  assert.ok(events.some((e) => e.type === "releaseAll"));
+  events.length = 0;
+
+  // local-fullscreen prevents default and triggers callback
+  prevented = 0;
+  dispatch("keydown", { code: "F11" });
+  dispatch("keyup", { code: "F11" });
+  await Promise.resolve();
+  assert.equal(prevented, 1);
+  assert.equal(fullscreenCalls, 1);
+  assert.ok(events.some((e) => e.type === "releaseAll"));
+
+  input.dispose();
+  void fire;
+  void stopped;
+});
+

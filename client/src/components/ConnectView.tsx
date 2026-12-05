@@ -9,14 +9,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CloudSavedDevice, Codec, DeviceGroup, OwnedDevice, SavedDevice } from "../lib/api";
 import { api } from "../lib/api";
 import {
-  bindCurrentHost,
   createCloudGroup,
   deleteCloudGroup,
   fmtCode,
   forgetDevice,
   loadCloudDevices,
   loadDevices,
-  logoutAccount,
+  lockApp,
   moveCloudSavedGroup,
   moveOwnedDeviceGroup,
   openSession,
@@ -30,21 +29,18 @@ import {
   restoreDevice,
   setDeviceUnlockPin,
   toAccountError,
-  unbindCurrentHost,
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import { UNLOCK_PIN_MAX_LEN, deviceTitle, isValidUnlockPin, relativeTime } from "../lib/devices";
-import { ENHANCE_LEVELS } from "../lib/enhance";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
-import { SCROLL_STYLES } from "../lib/scroll-style";
 import type { RemoteSession } from "../lib/session";
-import { isDesktop, serverStatus, store, useSession, useStore, type Draft } from "../lib/store";
+import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
-import { breakablePath, CopyButton, LangSwitch, ServerIndicator, UpdateGroup } from "./AppMenu";
+import { ServerIndicator } from "./AppMenu";
 import {
   DeviceOsIcon,
   IconAssist,
@@ -57,28 +53,24 @@ import {
   IconFolder,
   IconGridFilled,
   IconInfo,
-  IconLink,
   IconLock,
-  IconLogout,
   IconMonitor,
   IconMoreVertical,
   IconPencil,
   IconPlay,
   IconRefresh,
   IconSearch,
-  IconServer,
   IconSettings,
   IconSort,
   IconTerminal,
   IconUser,
-  IconUserPlus,
   IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
+import { SettingsPage } from "./SettingsPage";
 import { WindowButtons } from "./TitleBar";
 
-type HomeTab = "devices" | "assist" | "settings";
 type SortMode = "default" | "name" | "status";
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
@@ -113,13 +105,18 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   const t = useT();
   const draft = useStore((s) => s.draft);
   const app = useStore((s) => s.app);
+  const tab = useStore((s) => s.homeTab);
+  const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const updateAvailable = useStore((s) => s.update?.enabled && s.update.state === "available");
-  // 若正在输入控制码、或有连接错误/配对码，直接落在“远程协助”页，避免打断当前操作
-  const [tab, setTab] = useState<HomeTab>(() => {
-    const d = store.get().draft;
-    if (d && (d.digits.some(Boolean) || d.error || d.pairing.length > 0)) return "assist";
-    return "devices";
-  });
+
+  // 若首次进入首页时正在输入控制码、或有连接错误/配对码，直接落在“远程协助”页，避免打断当前操作
+  useEffect(() => {
+    const st = store.get();
+    const d = st.draft;
+    if (st.homeTab === "devices" && d && (d.digits.some(Boolean) || d.error || d.pairing.length > 0)) {
+      store.setHomeTab("assist");
+    }
+  }, []);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
   useEffect(() => {
@@ -129,7 +126,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   // 有配对或连接错误时自动切到远程协助页，让用户立刻看到提示与输入框
   const draftError = draft?.error ?? null;
   useEffect(() => {
-    if (draftError) setTab("assist");
+    if (draftError) store.setHomeTab("assist");
   }, [draftError]);
 
   if (!draft) return null;
@@ -148,7 +145,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
             type="button"
             className={`home-nav-item ${tab === "devices" ? "active" : ""}`}
             aria-current={tab === "devices" ? "page" : undefined}
-            onClick={() => setTab("devices")}
+            onClick={() => store.setHomeTab("devices")}
           >
             <IconMonitor size={18} />
             <span>{t("home.nav.devices")}</span>
@@ -157,7 +154,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
             type="button"
             className={`home-nav-item ${tab === "assist" ? "active" : ""}`}
             aria-current={tab === "assist" ? "page" : undefined}
-            onClick={() => setTab("assist")}
+            onClick={() => store.setHomeTab("assist")}
           >
             <IconAssist size={18} />
             <span>{t("home.nav.assist")}</span>
@@ -166,7 +163,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
             type="button"
             className={`home-nav-item ${tab === "settings" ? "active" : ""}`}
             aria-current={tab === "settings" ? "page" : undefined}
-            onClick={() => setTab("settings")}
+            onClick={() => store.setHomeTab("settings")}
           >
             <IconSettings size={18} />
             <span>{t("home.nav.settings")}</span>
@@ -174,13 +171,23 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
           </button>
         </nav>
 
-        <button type="button" className="home-about" onClick={() => setTab("settings")}>
-          <IconInfo size={16} />
-          <span className="home-about-text">
-            <span className="home-about-title">{t("home.nav.about")}</span>
-            <span className="home-about-ver">v{app?.version ?? "0.4.1"}</span>
-          </span>
-        </button>
+        <div className="home-sidebar-foot">
+          {canLock && !integratedChrome && (
+            <button type="button" className="home-about" onClick={lockApp}>
+              <IconLock size={16} />
+              <span className="home-about-text">
+                <span className="home-about-title">{t("settings.security.lockNow")}</span>
+              </span>
+            </button>
+          )}
+          <button type="button" className="home-about" onClick={() => store.openSettings("about")}>
+            <IconInfo size={16} />
+            <span className="home-about-text">
+              <span className="home-about-title">{t("home.nav.about")}</span>
+              <span className="home-about-ver">v{app?.version ?? "0.4.1"}</span>
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* 右侧纯白主工作区 */}
@@ -190,6 +197,17 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
             <div className="home-topbar-actions">
               <ServerIndicator />
               <AccountButton />
+              {canLock && (
+                <button
+                  type="button"
+                  className="title-btn"
+                  title={t("settings.security.lockNow")}
+                  aria-label={t("settings.security.lockNow")}
+                  onClick={lockApp}
+                >
+                  <IconLock size={15} />
+                </button>
+              )}
             </div>
             {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
           </header>
@@ -197,11 +215,11 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
 
         <div className="home-content">
           {tab === "devices" ? (
-            <DeviceListPage onGoAssist={() => setTab("assist")} />
+            <DeviceListPage onGoAssist={() => store.setHomeTab("assist")} />
           ) : tab === "assist" ? (
             <RemoteAssistPage />
           ) : (
-            <AdvancedSettingsPage />
+            <SettingsPage />
           )}
         </div>
       </div>
@@ -1386,264 +1404,6 @@ function RemoteAssistPage() {
           </button>
         </div>
       </section>
-    </div>
-  );
-}
-
-// ───────────────────────── 3. 高级设置（Google 极简卡片式设置页） ─────────────────────────
-
-function AdvancedSettingsPage() {
-  const t = useT();
-  const app = useStore((s) => s.app);
-  const account = useStore((s) => s.account);
-  const status = useStore(serverStatus);
-  const server = useStore((s) => s.server);
-  const enhance = useStore((s) => s.enhance);
-  const localCursor = useStore((s) => s.localCursor);
-  const scrollStyle = useStore((s) => s.scrollStyle);
-  const [acctBusy, setAcctBusy] = useState(false);
-  const [acctError, setAcctError] = useState<string | null>(null);
-  const cursorId = useId();
-  const web = api.kind === "web";
-  const signedIn = Boolean(account?.signedIn && account.user);
-  const user = account?.user ?? null;
-  const hostBound = account?.hostBound ?? null;
-  const canBindHost = Boolean(api.account?.bindHost && api.account?.unbindHost);
-
-  const handleBind = async () => {
-    if (acctBusy) return;
-    setAcctBusy(true);
-    setAcctError(null);
-    try {
-      if (hostBound) await unbindCurrentHost();
-      else await bindCurrentHost();
-    } catch (err) {
-      setAcctError(toAccountError(err).message);
-    } finally {
-      setAcctBusy(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    if (acctBusy) return;
-    setAcctBusy(true);
-    setAcctError(null);
-    try {
-      await logoutAccount();
-    } catch (err) {
-      setAcctError(toAccountError(err).message);
-    } finally {
-      setAcctBusy(false);
-    }
-  };
-
-  return (
-    <div className="settings-page">
-      <div className="dl-header">
-        <span className="dl-header-icon">
-          <IconSettings size={24} />
-        </span>
-        <h1>{t("home.nav.settings")}</h1>
-      </div>
-
-      <div className="settings-grid">
-        {/* 账号与登录 */}
-        {api.account && (
-          <section className="settings-card">
-            <div className="settings-card-title">{t("account.title")}</div>
-            <div className="am-group">
-              {signedIn && user ? (
-                <>
-                  <div className="am-row settings-account-row">
-                    <div className="settings-account-info">
-                      <div className="account-avatar settings-avatar">
-                        {(user.displayName || user.username).slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="settings-account-meta">
-                        <div className="am-value">{user.displayName || user.username}</div>
-                        <div className="muted small">
-                          @{user.username}
-                          {user.role ? ` · ${user.role}` : ""}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      disabled={acctBusy}
-                      onClick={() => void handleLogout()}
-                    >
-                      <IconLogout size={13} />
-                      <span>{t("account.logout")}</span>
-                    </button>
-                  </div>
-                  {canBindHost && (
-                    <div className="am-row">
-                      <span className="am-label">
-                        <IconLink size={14} />
-                        <span>{t("account.hostBinding")}</span>
-                      </span>
-                      <span className="sp-tools">
-                        <span className="muted small">
-                          {hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}
-                        </span>
-                        <button
-                          type="button"
-                          className={hostBound ? "chip-btn" : "chip-btn accent"}
-                          disabled={acctBusy}
-                          onClick={() => void handleBind()}
-                        >
-                          {hostBound ? t("account.unbindHost") : t("account.bindHost")}
-                        </button>
-                      </span>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="am-row settings-account-row">
-                  <div className="settings-account-info">
-                    <span className="settings-account-badge">
-                      <IconUser size={18} />
-                    </span>
-                    <div className="settings-account-meta">
-                      <div className="am-value">{t("account.notSignedIn")}</div>
-                      <div className="muted small">{t("account.notSignedInHint")}</div>
-                    </div>
-                  </div>
-                  <div className="settings-account-actions">
-                    <button type="button" className="chip-btn accent" onClick={() => store.openAuth("login")}>
-                      {t("account.signInNow")}
-                    </button>
-                    <button type="button" className="chip-btn" onClick={() => store.openAuth("register")}>
-                      <IconUserPlus size={12} />
-                      <span>{t("account.registerNow")}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-              {acctError && (
-                <div className="am-row">
-                  <span className="sp-invalid">{acctError}</span>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* 常规设置 */}
-        <section className="settings-card">
-          <div className="settings-card-title">{t("home.settingsGeneral")}</div>
-          <div className="am-group">
-            <div className="am-row">
-              <span className="am-label">{t("menu.name")}</span>
-              <span className="am-value">{app?.hostname || t("common.thisComputer")}</span>
-            </div>
-            <div className="am-row">
-              <span className="am-label">{t("menu.language")}</span>
-              <LangSwitch />
-            </div>
-            {app?.configPath && (
-              <div className="am-row am-stack">
-                <div className="am-row-line">
-                  <span className="am-label">{t("menu.config")}</span>
-                  <CopyButton text={app.configPath} />
-                </div>
-                <div className="am-path">{breakablePath(app.configPath)}</div>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* 中转服务器 */}
-        <section className="settings-card">
-          <div className="settings-card-title">{t("home.settingsServer")}</div>
-          <div className="am-group">
-            <div className="am-row">
-              <span className="am-label">
-                <IconServer size={14} />
-                <span>{t("server.title")}</span>
-              </span>
-              <span className={`sp-state ${status}`} style={{ marginTop: 0 }}>
-                <span className="dot" />
-                {t(`server.${server.state}`)}
-              </span>
-            </div>
-            <div className="am-row">
-              <span className="am-hint">{t("server.hint")}</span>
-            </div>
-          </div>
-        </section>
-
-        {/* 画面与控制偏好 */}
-        <section className="settings-card">
-          <div className="settings-card-title">{t("home.settingsDisplay")}</div>
-          <div className="am-group">
-            <div className="am-row">
-              <span className="am-label">{t("quality.enhance")}</span>
-              <div className="segmented lang-switch" role="group" aria-label={t("quality.enhance")}>
-                {ENHANCE_LEVELS.map((l) => (
-                  <button key={l} type="button" className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>
-                    {t(`quality.enhance.${l}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="am-row">
-              <label className="am-label" htmlFor={cursorId}>
-                {t("mouse.localCursor")}
-              </label>
-              <input
-                id={cursorId}
-                type="checkbox"
-                className="switch"
-                checked={localCursor}
-                onChange={(e) => store.setLocalCursor(e.target.checked)}
-              />
-            </div>
-            <div className="am-row">
-              <span className="am-label">{t("scale.scrollStyle")}</span>
-              <div className="segmented lang-switch" role="group" aria-label={t("scale.scrollStyle")}>
-                {SCROLL_STYLES.map((m) => (
-                  <button key={m} type="button" className={scrollStyle === m ? "active" : ""} onClick={() => store.setScrollStyle(m)}>
-                    {t(`scroll.${m}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 自动更新（桌面版启用时显示） */}
-        <UpdateGroup />
-
-        {/* 快捷键（桌面版） */}
-        {!web && (
-          <section className="settings-card">
-            <div className="settings-card-title">{t("home.settingsShortcuts")}</div>
-            <div className="am-keys settings-keys">
-              <span className="keys"><kbd>Ctrl</kbd><kbd>T</kbd></span><span>{t("shortcut.newTab")}</span>
-              <span className="keys"><kbd>Ctrl</kbd><kbd>W</kbd></span><span>{t("shortcut.closeTab")}</span>
-              <span className="keys"><kbd>Ctrl</kbd><kbd>Tab</kbd></span><span>{t("shortcut.nextTab")}</span>
-              <span className="keys"><kbd>Ctrl</kbd><kbd>1~9</kbd></span><span>{t("shortcut.nthTab")}</span>
-              <span className="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd></span><span>{t("shortcut.reopen")}</span>
-            </div>
-          </section>
-        )}
-
-        {/* 关于 */}
-        <section className="settings-card">
-          <div className="settings-card-title">{t("home.nav.about")}</div>
-          <div className="settings-about-card">
-            <Logo size={36} />
-            <div className="settings-about-meta">
-              <div className="settings-about-name">airhand</div>
-              <div className="muted small">
-                {t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "0.4.1" })}
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
     </div>
   );
 }

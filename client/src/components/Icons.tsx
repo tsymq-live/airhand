@@ -516,3 +516,33 @@ export const IconMail = (p: P) =>
       <path d="m21 7-9 6-9-6" />
     </>,
   );
+
+/** 网络代理 / 全球网络图标 */
+export const IconGlobe = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.5 9h17M3.5 15h17" />
+      <ellipse cx="12" cy="12" rx="4" ry="9" />
+    </>,
+  );
+
+/** 勿扰时段 / 月亮图标 */
+export const IconMoon = (p: P) =>
+  base(
+    p,
+    <path d="M20.2 14.4A8.2 8.2 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6z" />,
+  );
+
+/** 删除 / 垃圾桶图标 */
+export const IconTrash = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 7h16" />
+      <path d="M9 7V4.8c0-.5.4-.8.8-.8h4.4c.4 0 .8.3.8.8V7" />
+      <path d="M6.8 7l.8 11.4a1.6 1.6 0 0 0 1.6 1.6h5.6a1.6 1.6 0 0 0 1.6-1.6L17.2 7" />
+      <path d="M10 11v5M14 11v5" />
+    </>,
+  );

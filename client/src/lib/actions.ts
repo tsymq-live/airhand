@@ -4,17 +4,26 @@ import {
   toProblem,
   type AccountError,
   type AccountState,
+  type AllSettingsSnapshot,
   type BrowserLoginPoll,
   type BrowserLoginStart,
   type CloudDevicesSnapshot,
   type CloudSavedDevice,
   type ConfirmPasswordResetInput,
+  type DisplaySettings,
+  type HostSettingsAction,
+  type LockVerifyResult,
   type LoginOutcome,
   type OwnedDevice,
+  type ProxySettingsInput,
+  type ProxySettingsView,
+  type ProxyTestResult,
   type QualitySettings,
   type RegisterPasswordInput,
   type ResumeToken,
   type SavedDevice,
+  type SecuritySettingsPatch,
+  type SecuritySettingsView,
   type SendEmailCodeInput,
   type SendEmailCodeResult,
   type ServerAuthInfo,
@@ -34,8 +43,9 @@ import {
   type DevicePrefs,
 } from "./device-prefs";
 import * as devices from "./devices";
+import { defaultKeyboardSettings, keyboardLockCodes, type KeyboardSettings } from "./keyboard-settings";
 import { OS } from "./platform";
-import { RemoteSession } from "./session";
+import { RemoteSession, sessionHotkeys } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
 
@@ -749,7 +759,7 @@ export async function quit() {
 
 // ── 全屏 ──
 
-// Keyboard Lock API：全屏时捕获 Win、Alt+Tab 等系统快捷键并发送给远端
+// Keyboard Lock API：全屏时按热键穿透设置锁定对应键位并发送给远端
 type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
 const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
 
@@ -757,14 +767,30 @@ const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock })
 // 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
+export async function syncKeyboardLock(fullscreen: boolean) {
+  if (!WEB_FULLSCREEN) return;
+  const kb = keyboardApi();
+  if (!kb) return;
+  if (!fullscreen) {
+    kb.unlock?.();
+    return;
+  }
+  const codes = keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings());
+  if (codes.length === 0) {
+    kb.unlock?.();
+    return;
+  }
+  await kb.lock?.(codes).catch(() => {});
+}
+
 /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。可以重复调用 */
 export async function applyFullscreen(on: boolean) {
   if (WEB_FULLSCREEN && on) {
     // 先进入网页全屏（Keyboard Lock 的前提），再让窗口全屏
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    await keyboardApi()?.lock?.().catch(() => {});
+    await syncKeyboardLock(true);
   } else if (WEB_FULLSCREEN) {
-    keyboardApi()?.unlock?.();
+    await syncKeyboardLock(false);
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
   }
   await api.setWindowFullscreen(on).catch(() => {});
@@ -774,6 +800,28 @@ export async function toggleFullscreen() {
   const next = !store.get().immersive;
   store.setImmersive(next);
   await applyFullscreen(next);
+}
+
+/** 处理桌面端控制台标签切换与管理快捷键 */
+export function handleConsoleShortcut(e: KeyboardEvent, allowDuringLive = false): boolean {
+  if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
+  const st = store.get();
+  if (st.confirm || st.appLocked) return false;
+  if (!allowDuringLive && st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
+  const key = e.key.toLowerCase();
+  if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
+    store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
+  } else if (key === "t") {
+    if (e.shiftKey) reopenLast();
+    else store.newTab();
+  } else if (key === "w" && !e.shiftKey) {
+    closeTab(st.view);
+  } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
+    store.selectTab(Number(e.code.slice(5)));
+  } else {
+    return false;
+  }
+  return true;
 }
 
 // ── 账号与云端设备 ──
@@ -1057,4 +1105,123 @@ export async function deleteCloudGroup(id: string): Promise<void> {
   }
 }
 
+// ── 客户端统一设置（常规 / 键盘 / 安全 / 锁屏 / 代理） ──
+
+export function initSettings(): () => void {
+  sessionHotkeys.onConsoleShortcut = (e) => {
+    handleConsoleShortcut(e, true);
+  };
+  sessionHotkeys.onToggleFullscreen = () => {
+    void toggleFullscreen();
+  };
+  const sb = api.settings;
+  if (!sb) return () => {};
+  let checkedInitialLock = false;
+  const applySnap = (snap: AllSettingsSnapshot) => {
+    store.setSettings(snap);
+    if (!checkedInitialLock) {
+      checkedInitialLock = true;
+      if (snap.security.appLockEnabled && snap.security.appLockOnOpen && snap.security.hasLockPassword) {
+        store.setAppLocked(true);
+      }
+    }
+    if (!snap.security.allowClipboardSync) {
+      for (const s of store.get().sessions.filter(isDesktop)) {
+        if (s.clipboardSync) s.setClipboardSync(false);
+      }
+    }
+    if (store.get().immersive) {
+      void syncKeyboardLock(true);
+    }
+  };
+  const unChanged = sb.onChanged(applySnap);
+  void sb
+    .get()
+    .then(applySnap)
+    .catch((e) => console.warn("can't load client settings", e));
+  return unChanged;
+}
+
+export async function saveDisplaySettings(display: DisplaySettings): Promise<DisplaySettings | null> {
+  if (!api.settings) return null;
+  const saved = await api.settings.setDisplay(display);
+  const cur = store.get().settings;
+  if (cur) store.setSettings({ ...cur, display: saved });
+  return saved;
+}
+
+export async function saveKeyboardSettings(keyboard: KeyboardSettings): Promise<KeyboardSettings | null> {
+  if (!api.settings) return null;
+  const saved = await api.settings.setKeyboard(keyboard);
+  const cur = store.get().settings;
+  if (cur) store.setSettings({ ...cur, keyboard: saved });
+  if (store.get().immersive) {
+    await syncKeyboardLock(true);
+  }
+  return saved;
+}
+
+export async function saveSecuritySettings(patch: SecuritySettingsPatch): Promise<SecuritySettingsView | null> {
+  if (!api.settings?.setSecurity) return null;
+  const saved = await api.settings.setSecurity(patch);
+  const cur = store.get().settings;
+  if (cur) store.setSettings({ ...cur, security: saved });
+  if (!saved.allowClipboardSync) {
+    for (const s of store.get().sessions.filter(isDesktop)) {
+      if (s.clipboardSync) s.setClipboardSync(false);
+    }
+  }
+  return saved;
+}
+
+export async function setAppLockPassword(
+  currentPassword: string | null,
+  newPassword: string | null,
+): Promise<SecuritySettingsView> {
+  if (!api.settings) throw new Error("settings backend unavailable");
+  const saved = await api.settings.setLockPassword(currentPassword, newPassword);
+  const cur = store.get().settings;
+  if (cur) store.setSettings({ ...cur, security: saved });
+  if (!saved.hasLockPassword || !saved.appLockEnabled) {
+    store.setAppLocked(false);
+  }
+  return saved;
+}
+
+export async function verifyAppLockPassword(password: string): Promise<LockVerifyResult> {
+  if (!api.settings) return { ok: true, retryAfterSecs: 0 };
+  const res = await api.settings.verifyLockPassword(password);
+  if (res.ok) store.setAppLocked(false);
+  return res;
+}
+
+export function lockApp() {
+  const sec = store.get().settings?.security;
+  if (sec?.hasLockPassword) store.setAppLocked(true);
+}
+
+export async function saveProxySettings(input: ProxySettingsInput): Promise<ProxySettingsView | null> {
+  if (!api.settings?.setProxy) return null;
+  const saved = await api.settings.setProxy(input);
+  const cur = store.get().settings;
+  if (cur) store.setSettings({ ...cur, proxy: saved });
+  return saved;
+}
+
+export async function testProxySettings(input: ProxySettingsInput): Promise<ProxyTestResult> {
+  if (!api.settings?.testProxy) {
+    return { ok: false, rttMs: null, udpSupported: null, message: "proxy testing is only available in desktop app" };
+  }
+  return api.settings.testProxy(input);
+}
+
+export async function runHostSettingsAction(
+  action: HostSettingsAction,
+  value?: boolean,
+): Promise<AllSettingsSnapshot | null> {
+  if (!api.settings?.hostAction) return null;
+  const snap = await api.settings.hostAction(action, value);
+  store.setSettings(snap);
+  return snap;
+}
 

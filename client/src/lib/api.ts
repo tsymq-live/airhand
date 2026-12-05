@@ -15,8 +15,11 @@ import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { DevicePrefs } from "./device-prefs";
+import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { KeyboardSettings } from "./keyboard-settings";
+import type { ScrollStyle } from "./scroll-style";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -91,6 +94,8 @@ export type Problem =
   /** 重连时对方不在线（服务器确认过是之前连上的那台）：对方重新上线时会收到 onHostOnline */
   | { kind: "hostOffline" }
   | { kind: "guestRelayDisabled" }
+  | { kind: "remoteControlDisabled" }
+  | { kind: "doNotDisturb" }
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   /** 对方的身份（公钥）和记下的不一样：不自动重连，用户确认是对方重装之后输入配对码重新配对 */
   | { kind: "hostKeyChanged" }
@@ -628,10 +633,129 @@ export interface Backend {
   readonly serverSettings?: ServerSettings;
   /** 账号与云端设备（桌面版与网页控制台） */
   readonly account?: AccountBackend;
+  /** 客户端设置（常规显示、热键与键盘映射、安全与锁屏、网络代理、被控端运行控制） */
+  readonly settings?: ClientSettingsBackend;
   /** 云端已绑定被控端上下线状态推送 */
   onDeviceStatus(cb: (u: DeviceStatusUpdate) => void): () => void;
   /** 信令握手 / 认证响应中服务器宣告的元信息（apiUrl 与账号） */
   onServerMeta(cb: (m: ServerMeta) => void): () => void;
+}
+
+export interface DisplaySettings {
+  enhance: EnhanceLevel;
+  localCursor: boolean;
+  scrollStyle: ScrollStyle;
+}
+
+export type PairingRefresh = "never" | "afterSession" | "hourly" | "daily" | "weekly";
+
+export interface SecuritySettingsView {
+  allowRemoteControl: boolean;
+  pairingRefresh: PairingRefresh;
+  allowClipboardSync: boolean;
+  dndEnabled: boolean;
+  dndStart: string;
+  dndEnd: string;
+  dndActive: boolean;
+  appLockEnabled: boolean;
+  autoLockMinutes: number;
+  appLockOnOpen: boolean;
+  hasLockPassword: boolean;
+  lockOnEnd: boolean;
+  remoteTerminal: boolean;
+  privacyMode: boolean;
+  pairingUpdatedAt: number;
+}
+
+export interface SecuritySettingsPatch {
+  allowRemoteControl: boolean;
+  pairingRefresh: PairingRefresh;
+  allowClipboardSync: boolean;
+  dndEnabled: boolean;
+  dndStart: string;
+  dndEnd: string;
+  appLockEnabled: boolean;
+  autoLockMinutes: number;
+  appLockOnOpen: boolean;
+  lockOnEnd: boolean;
+  remoteTerminal: boolean;
+  privacyMode: boolean;
+}
+
+export interface LockVerifyResult {
+  ok: boolean;
+  retryAfterSecs: number;
+}
+
+export type ProxyMode = "none" | "system" | "http" | "https" | "socks5";
+
+export interface ProxySettingsView {
+  mode: ProxyMode;
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  noProxy: string;
+}
+
+export interface ProxySettingsInput {
+  mode: ProxyMode;
+  host: string;
+  port: number;
+  username: string;
+  password?: string | null;
+  noProxy: string;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  rttMs: number | null;
+  udpSupported: boolean | null;
+  message: string;
+}
+
+export interface HostRuntimeView {
+  code: number | null;
+  pairing: string | null;
+  pairingLocked: boolean;
+  paired: number;
+  activeControllers: number;
+  serviceMode: boolean;
+  autostart: boolean | null;
+  preventSleep: boolean | null;
+  pauseAwdl: boolean | null;
+  supportsPrivacyMode: boolean;
+}
+
+export interface AllSettingsSnapshot {
+  display: DisplaySettings;
+  keyboard: KeyboardSettings;
+  security: SecuritySettingsView;
+  proxy: ProxySettingsView;
+  host: HostRuntimeView;
+}
+
+export type HostSettingsAction =
+  | "kickAll"
+  | "newCode"
+  | "newPairingCode"
+  | "forgetPaired"
+  | "setAutostart"
+  | "setPreventSleep"
+  | "setPauseAwdl"
+  | "repairAwdl";
+
+export interface ClientSettingsBackend {
+  get(): Promise<AllSettingsSnapshot>;
+  onChanged(cb: (s: AllSettingsSnapshot) => void): () => void;
+  setDisplay(display: DisplaySettings): Promise<DisplaySettings>;
+  setKeyboard(keyboard: KeyboardSettings): Promise<KeyboardSettings>;
+  setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
+  setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
+  verifyLockPassword(password: string): Promise<LockVerifyResult>;
+  setProxy?(input: ProxySettingsInput): Promise<ProxySettingsView>;
+  testProxy?(input: ProxySettingsInput): Promise<ProxyTestResult>;
+  hostAction?(action: HostSettingsAction, value?: boolean): Promise<AllSettingsSnapshot>;
 }
 
 export interface DeviceStatusUpdate {

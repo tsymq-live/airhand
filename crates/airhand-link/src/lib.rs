@@ -54,6 +54,8 @@ pub mod probe;
 #[cfg(feature = "client")]
 mod problem;
 #[cfg(feature = "client")]
+pub mod proxy;
+#[cfg(feature = "client")]
 mod queue;
 #[cfg(feature = "client")]
 pub mod refs;
@@ -70,6 +72,8 @@ pub mod wire;
 
 #[cfg(feature = "client")]
 pub use net::{LinkConfig, ServerState};
+#[cfg(feature = "client")]
+pub use proxy::Socks5Proxy;
 
 #[cfg(all(test, feature = "client"))]
 mod tests {

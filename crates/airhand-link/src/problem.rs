@@ -66,6 +66,10 @@ pub enum Problem {
     PeerIncompatible { peer: u16, ours: u16 },
     /// 要开远程终端，对方不提供：那台设备不支持（手机），或者对方的用户关掉了"允许远程终端"。不自动重连
     TerminalUnavailable,
+    /// 对方的用户关闭了"允许远程控制本机"。不自动重连
+    RemoteControlDisabled,
+    /// 对方现在处于勿扰时段（不接受新的远程控制请求）。不自动重连
+    DoNotDisturb,
 
     // ── 会话 ──
     /// 被控端结束了会话（会话流关闭）
@@ -125,6 +129,8 @@ impl Problem {
                 | Problem::PairingUnavailable
                 | Problem::PeerIncompatible { .. }
                 | Problem::TerminalUnavailable
+                | Problem::RemoteControlDisabled
+                | Problem::DoNotDisturb
         )
     }
 }
@@ -170,6 +176,10 @@ impl fmt::Display for Problem {
             Problem::TerminalUnavailable => {
                 f.write_str("the host doesn't offer a remote terminal (unsupported or turned off)")
             }
+            Problem::RemoteControlDisabled => {
+                f.write_str("the host has disabled remote control")
+            }
+            Problem::DoNotDisturb => f.write_str("the host is in Do Not Disturb mode"),
             Problem::HostEnded => f.write_str("the host ended the session"),
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),
             Problem::Kicked => f.write_str("the user at the host disconnected all controllers"),

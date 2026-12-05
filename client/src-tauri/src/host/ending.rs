@@ -237,6 +237,14 @@ pub fn local_input() {
     }
 }
 
+static ENDED_TX: LazyLock<tokio::sync::broadcast::Sender<()>> =
+    LazyLock::new(|| tokio::sync::broadcast::channel(8).0);
+
+/// 订阅“所有远程控制会话已彻底结束”的通知（供验证码按次轮换使用）
+pub fn subscribe_ended() -> tokio::sync::broadcast::Receiver<()> {
+    ENDED_TX.subscribe()
+}
+
 /// 做 `action`：要等的、要锁屏的（锁屏之后要等锁屏界面出来）放在自己的线程上，不挡会话的任务
 fn run(action: Action) {
     match action {
@@ -249,6 +257,7 @@ fn run(action: Action) {
         }),
         Action::End => spawn(|| {
             info!("the remote control ended");
+            let _ = ENDED_TX.send(());
             lock();
             virtual_display::release_privacy();
         }),

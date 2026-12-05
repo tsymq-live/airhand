@@ -9,17 +9,24 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountBackend,
   AccountState,
+  AllSettingsSnapshot,
   Backend,
   BrowserLoginPoll,
   BrowserLoginStart,
+  ClientSettingsBackend,
   CloudDevicesSnapshot,
   CloudSavedDevice,
   ConfirmPasswordResetInput,
   DeviceGroup,
+  DisplaySettings,
+  LockVerifyResult,
   LoginOutcome,
   OwnedDevice,
   PopoutFrames,
+  ProxySettingsView,
+  ProxyTestResult,
   SavedDevice,
+  SecuritySettingsView,
   SendEmailCodeInput,
   SendEmailCodeResult,
   ServerAuthInfo,
@@ -34,6 +41,7 @@ import type {
 } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
+import type { KeyboardSettings } from "../keyboard-settings";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -84,6 +92,20 @@ const updates: Updates = {
 const serverSettings: ServerSettings = {
   get: () => invoke<ServerConfig>("server_config"),
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
+};
+
+const clientSettings: ClientSettingsBackend = {
+  get: () => invoke<AllSettingsSnapshot>("settings_get"),
+  onChanged: (cb) => unlistenLater(listen<AllSettingsSnapshot>("settings-changed", (e) => cb(e.payload))),
+  setDisplay: (display) => invoke<DisplaySettings>("settings_set_display", { display }),
+  setKeyboard: (keyboard) => invoke<KeyboardSettings>("settings_set_keyboard", { keyboard }),
+  setSecurity: (patch) => invoke<SecuritySettingsView>("settings_set_security", { patch }),
+  setLockPassword: (currentPassword, newPassword) =>
+    invoke<SecuritySettingsView>("settings_set_lock_password", { currentPassword, newPassword }),
+  verifyLockPassword: (password) => invoke<LockVerifyResult>("settings_verify_lock_password", { password }),
+  setProxy: (input) => invoke<ProxySettingsView>("settings_set_proxy", { input }),
+  testProxy: (input) => invoke<ProxyTestResult>("settings_test_proxy", { input }),
+  hostAction: (action, value) => invoke<AllSettingsSnapshot>("settings_host_action", { action, value }),
 };
 
 const account: AccountBackend = {
@@ -151,6 +173,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly account = account;
+  readonly settings = clientSettings;
 
   constructor() {
     super(() => invoke<string>("console_url"));

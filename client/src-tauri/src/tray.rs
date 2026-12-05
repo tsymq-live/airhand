@@ -789,6 +789,17 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
             "Airhand · Not connected to server"
         ),
     };
+    // 若关闭远程控制或处于勿扰时段，在提示中明确标出
+    let tip = if st.host.allow_remote_control == Some(false) {
+        format!(
+            "{tip}\n{}",
+            tr!("已关闭远程控制本机", "Remote control disabled")
+        )
+    } else if st.host.dnd_active {
+        format!("{tip}\n{}", tr!("勿扰时段中（拒绝新连接）", "Do Not Disturb active"))
+    } else {
+        tip
+    };
     // 找到了新版本：鼠标停在图标上就看得到
     let tip = match &st.update.state {
         UpdateState::Available { release } if st.update.enabled => {
