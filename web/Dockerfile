@@ -3,8 +3,11 @@
 # ── 控制台界面（React，与桌面版同一份）──────────────────
 FROM node:22-bookworm-slim AS ui
 WORKDIR /ui
+ARG NPM_REGISTRY=
 COPY client/package.json client/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+RUN --mount=type=cache,id=airhand-npm,target=/root/.npm \
+    if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
+ && npm ci --no-audit --no-fund
 COPY client/index.html client/vite.config.ts client/tsconfig.json ./
 COPY client/public ./public
 COPY client/src ./src
@@ -14,18 +17,26 @@ RUN npm run build
 # web/ 是独立的 Cargo 工作区，只用到 crates/ 里的两个库，不需要根目录的工作区和中转服务器
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /src/web
+ARG TARGETARCH
+ARG CARGO_PROFILE_RELEASE_LTO=fat
+ARG CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+ARG CARGO_MIRROR_INDEX=
 COPY crates /src/crates
 COPY web/Cargo.toml web/Cargo.lock ./
 COPY web/src ./src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/web/target \
-    cargo build --release --locked \
+RUN --mount=type=cache,id=airhand-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=airhand-web-target-${TARGETARCH},target=/src/web/target,sharing=locked \
+    set -- cargo build --release --locked; \
+    if [ -n "$CARGO_MIRROR_INDEX" ]; then \
+      set -- "$@" --config 'source.crates-io.replace-with="mirror"' --config "source.mirror.registry=\"$CARGO_MIRROR_INDEX\""; \
+    fi; \
+    "$@" \
  && cp target/release/airhand-web /airhand-web
 
-# ── 运行（distroless，无 shell，以 root 运行）────────────
-# 以 root 运行（不用 :nonroot 标签、不设 USER）：挂载进来的 /data 不管属于谁都写得进去。目录不存在时 Docker 替你建的属于 root，
-# 自己 mkdir 的属于你的用户，nonroot（65532）都写不进去，服务会因为写不了证书而退出。代价：data/ 里生成的文件在宿主机上属于 root。
-FROM gcr.io/distroless/cc-debian12
+# ── 运行（debian:bookworm-slim，以 root 运行）──────────────
+# 以 root 运行（不设 USER）：挂载进来的 /data 不管属于谁都写得进去。目录不存在时 Docker 替你建的属于 root，
+# 自己 mkdir 的属于你的用户，非 root 用户都写不进去，服务会因为写不了证书而退出。代价：data/ 里生成的文件在宿主机上属于 root。
+FROM debian:bookworm-slim
 COPY --from=builder /airhand-web /usr/local/bin/airhand-web
 COPY --from=ui /ui/dist /usr/share/airhand/www
 ENV AIRHAND_WEB_LISTEN=0.0.0.0:8080 \
