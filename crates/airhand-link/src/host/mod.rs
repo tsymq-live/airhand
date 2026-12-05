@@ -37,7 +37,9 @@ use std::time::Duration;
 use airhand_proto::MAX_SIGNAL_MSG;
 use airhand_proto::Role;
 use airhand_proto::session::ByeReason;
-use airhand_proto::signal::{ClientMsg, Peer, Reclaim, ServerMsg};
+use airhand_proto::signal::{
+    ClientMsg, NodeLatency, Peer, Reclaim, RelayAssignment, RelayNodeSummary, ServerMsg,
+};
 use anyhow::{Result, anyhow, bail};
 use quinn::Connection;
 use tokio::sync::{mpsc, watch};
@@ -136,6 +138,10 @@ pub struct Incoming {
     pub file_limit: Option<u64>,
     /// 服务器确认发起会话的控制端与本被控端登录于同一账号
     pub same_account: bool,
+    /// 与信令连接共享本地 UDP 端口的 QUIC Endpoint（用于边缘节点建连）。
+    pub endpoint: quinn::Endpoint,
+    /// 中心调度的有序边缘/中心中继候选列表。
+    pub relays: Vec<RelayAssignment>,
 }
 
 /// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
@@ -261,6 +267,37 @@ where
         .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
         .ok();
 
+    let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
+    let (lat_tx, mut lat_rx) = mpsc::channel::<Vec<NodeLatency>>(4);
+    let _probe_task = OwnedTask(tokio::spawn(async move {
+        let mut nodes = Vec::new();
+        let mut interval = tokio::time::interval(Duration::from_secs(300));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                msg = probe_rx.recv() => {
+                    let Some(next) = msg else { break };
+                    nodes = next;
+                }
+                _ = interval.tick() => {
+                    if nodes.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            if !nodes.is_empty() {
+                let latencies = crate::probe::probe_nodes(&nodes).await;
+                if !latencies.is_empty() && lat_tx.send(latencies).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }));
+    if !sig.relay_nodes.is_empty() {
+        let _ = probe_tx.try_send(sig.relay_nodes);
+    }
+
     let mut sessions: JoinSet<u64> = JoinSet::new();
     // 每次发送都会让所有会话向控制端发送 Bye（带上这个原因）并结束
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
@@ -268,6 +305,9 @@ where
     let mut rekey_again = false;
     loop {
         tokio::select! {
+            Some(latencies) = lat_rx.recv() => {
+                write_msg(&mut sig.send, &ClientMsg::ReportLatency { latencies }).await?;
+            }
             msg = rx.recv() => match msg {
                 Some(ServerMsg::Incoming {
                     session_id,
@@ -276,8 +316,9 @@ where
                     init,
                     file_limit,
                     same_account,
+                    relays,
                 }) => {
-                    info!(session_id, name = %peer.name, ip = %peer.ip, same_account, "controller wants to connect");
+                    info!(session_id, name = %peer.name, ip = %peer.ip, same_account, relays = relays.len(), "controller wants to connect");
                     let run = session(Incoming {
                         conn: sig.conn.clone(),
                         router: router.clone(),
@@ -292,11 +333,16 @@ where
                         }),
                         file_limit,
                         same_account,
+                        endpoint: sig.endpoint.clone(),
+                        relays,
                     });
                     sessions.spawn(async move {
                         run.await;
                         session_id
                     });
+                }
+                Some(ServerMsg::RelayNodes { nodes }) => {
+                    let _ = probe_tx.try_send(nodes);
                 }
                 // 服务器换了取回控制码的密钥（断开所有控制端之后，见 HostCmd::KickAll）：保存下来，下次取回用它
                 Some(ServerMsg::Rekeyed { secret }) => {

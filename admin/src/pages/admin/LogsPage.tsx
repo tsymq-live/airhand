@@ -13,6 +13,7 @@ import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type {
   AdminAuditLogsQuery,
   AdminConnectionLogsQuery,
+  AdminRelayNode,
   AuditLogEntry,
   ConnectionLogEntry,
 } from "../../lib/types";
@@ -39,6 +40,7 @@ export function LogsPage() {
   const locale = lang === "zh" ? "zh-CN" : "en-US";
 
   const [tab, setTab] = useState<"audit" | "connections">("audit");
+  const [nodes, setNodes] = useState<AdminRelayNode[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditLimit, setAuditLimit] = useState(50);
@@ -75,12 +77,17 @@ export function LogsPage() {
     hostCode: "",
     ip: "",
   });
+  const [connNodeId, setConnNodeId] = useState("all");
   const [connEndReason, setConnEndReason] = useState("all");
   const [connRange, setConnRange] = useState<TimeRangeKey>("all");
 
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void api.adminListNodes().then((r) => setNodes(r.nodes)).catch(() => {});
+  }, []);
 
   const buildAuditQuery = useCallback(
     (withPagination: boolean): AdminAuditLogsQuery => ({
@@ -100,11 +107,12 @@ export function LogsPage() {
       user: connApplied.user || undefined,
       hostCode: connApplied.hostCode || undefined,
       ip: connApplied.ip || undefined,
+      nodeId: connNodeId === "all" ? undefined : connNodeId,
       endReason: connEndReason === "all" ? undefined : connEndReason,
       fromTs: timeRangeFromTs(connRange),
       ...(withPagination ? { limit: connLimit, offset: connOffset } : {}),
     }),
-    [connApplied, connEndReason, connRange, connLimit, connOffset]
+    [connApplied, connNodeId, connEndReason, connRange, connLimit, connOffset]
   );
 
   const loadAudit = useCallback(async () => {
@@ -175,6 +183,7 @@ export function LogsPage() {
     const empty = { q: "", user: "", hostCode: "", ip: "" };
     setConnDraft(empty);
     setConnApplied(empty);
+    setConnNodeId("all");
     setConnEndReason("all");
     setConnRange("all");
     setConnOffset(0);
@@ -351,6 +360,22 @@ export function LogsPage() {
             />
             <select
               className="select select-sm"
+              value={connNodeId}
+              onChange={(e) => {
+                setConnNodeId(e.target.value);
+                setConnOffset(0);
+              }}
+            >
+              <option value="all">{t.logs.nodeAll}</option>
+              <option value="__center__">{t.nodes.centerNode}</option>
+              {nodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select select-sm"
               value={connEndReason}
               onChange={(e) => {
                 setConnEndReason(e.target.value);
@@ -418,6 +443,7 @@ export function LogsPage() {
                   <th>{t.logs.colTime}</th>
                   <th>{t.logs.colHost}</th>
                   <th>{t.logs.colController}</th>
+                  <th>{t.logs.colNode}</th>
                   <th>{t.logs.colFlags}</th>
                   <th>{t.logs.colTraffic}</th>
                   <th>{t.logs.colEndReason}</th>
@@ -440,6 +466,14 @@ export function LogsPage() {
                       <div className="mono small muted">
                         {row.controllerIp || "—"}
                       </div>
+                    </td>
+                    <td>
+                      <span className="badge badge-neutral">
+                        {row.relayNodeName ||
+                          (row.relayNodeId === "__center__" || !row.relayNodeId
+                            ? t.nodes.centerNode
+                            : row.relayNodeId)}
+                      </span>
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>

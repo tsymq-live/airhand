@@ -241,6 +241,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            preferred_node: None,
         },
     )
 }

@@ -23,6 +23,7 @@ import { MyDevicesPage } from "./pages/account/MyDevicesPage";
 import { DevicesPage } from "./pages/admin/DevicesPage";
 import { InvitesPage } from "./pages/admin/InvitesPage";
 import { LogsPage } from "./pages/admin/LogsPage";
+import { NodesPage } from "./pages/admin/NodesPage";
 import { OverviewPage } from "./pages/admin/OverviewPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { SettingsPage } from "./pages/admin/SettingsPage";
@@ -294,7 +295,9 @@ function AppInner({
 
     switch (route.path) {
       case "/admin":
-        return <OverviewPage health={health} />;
+        return <OverviewPage health={health} navigate={navigate} />;
+      case "/admin/nodes":
+        return <NodesPage />;
       case "/admin/users":
         return <UsersPage currentUser={user} />;
       case "/admin/invites":
@@ -322,7 +325,7 @@ function AppInner({
         return <MyConnectionsPage />;
       default:
         return user.role === "admin" ? (
-          <OverviewPage health={health} />
+          <OverviewPage health={health} navigate={navigate} />
         ) : (
           <MyDevicesPage />
         );

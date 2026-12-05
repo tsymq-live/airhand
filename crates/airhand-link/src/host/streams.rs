@@ -75,6 +75,8 @@ pub struct HostStreams {
     started: Arc<Notify>,
     /// 在中转连接上的登记：会话结束时注销
     _registration: crate::lanes::Registration,
+    /// 边缘中继 QUIC 连接生命周期保护句柄（走中心通道时为 `None`）
+    _relay_guard: Option<crate::relay_conn::EdgeRelayGuard>,
 }
 
 /// 控制端的请求，交给会话的主循环（Ping、确认已经在读任务里处理掉了，见模块说明）。
@@ -352,8 +354,16 @@ impl HostStreams {
         gate: &dyn Gate,
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
-        let conn = &inc.conn;
-        let (mut inbox, registration) = inc.router.register(session_id);
+        let relay = crate::relay_conn::select_relay(
+            &inc.endpoint,
+            &inc.conn,
+            &inc.router,
+            session_id,
+            &inc.relays,
+        )
+        .await?;
+        let conn = &relay.conn;
+        let (mut inbox, registration) = relay.router.register(session_id);
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
         let mut send = open_lane(conn, session_id, SessionLane::Control).await?;
         let (r, control_in) = secure::respond(
@@ -484,6 +494,7 @@ impl HostStreams {
                 _files_task: Some(files_task),
                 started,
                 _registration: registration,
+                _relay_guard: relay.guard,
             },
             admitted,
         ))
@@ -509,6 +520,7 @@ impl HostStreams {
             _files_task,
             started: _,
             _registration,
+            _relay_guard,
         } = self;
         // 剪贴板里的文件手里也有一个 Outbox：停下给到一半的、取到一半的，放开它
         if let Some(f) = files {

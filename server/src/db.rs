@@ -1,6 +1,6 @@
-//! SQLite 数据库打开与 Schema 迁移（v1~v5）。
+//! SQLite 数据库打开与 Schema 迁移（v1~v6）。
 //!
-//! 固定控制码（`fixed_codes` / `retired_codes`）和账号系统（用户、OAuth 绑定、会话、设备、系统配置、
+//! 固定控制码（`fixed_codes` / `retired_codes`）和账号系统（用户、OAuth 绑定、会话、设备、中继节点、系统配置、
 //! 审计与连接日志）共用同一个 SQLite 数据库（WAL 模式）。
 
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// 打开（或创建）磁盘数据库并迁移到最新 Schema。
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
@@ -217,6 +217,36 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             CREATE INDEX IF NOT EXISTS connection_logs_reason_started ON connection_logs (end_reason, started_at DESC);
             CREATE INDEX IF NOT EXISTS users_role_disabled_created ON users (role, disabled, created_at DESC);
             PRAGMA user_version = 5;
+            COMMIT;",
+        )?;
+    }
+    if version < 6 {
+        // 6：多节点中继注册表、设备首选节点锁定与连接日志归属节点字段
+        db.execute_batch(
+            "BEGIN;
+            CREATE TABLE relay_nodes (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                region TEXT NOT NULL DEFAULT '',
+                public_addr TEXT NOT NULL DEFAULT '',
+                cert_fp TEXT NOT NULL DEFAULT '',
+                token_hash BLOB NOT NULL UNIQUE,
+                weight INTEGER NOT NULL DEFAULT 100,
+                max_bandwidth_mbps INTEGER NOT NULL DEFAULT 0,
+                max_sessions INTEGER NOT NULL DEFAULT 500,
+                draining INTEGER NOT NULL DEFAULT 0,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'offline',
+                version TEXT NOT NULL DEFAULT '',
+                last_heartbeat_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+            ALTER TABLE account_devices ADD COLUMN preferred_node_id TEXT REFERENCES relay_nodes(id) ON DELETE SET NULL;
+            ALTER TABLE saved_devices ADD COLUMN preferred_node_id TEXT REFERENCES relay_nodes(id) ON DELETE SET NULL;
+            ALTER TABLE connection_logs ADD COLUMN relay_node_id TEXT;
+            ALTER TABLE connection_logs ADD COLUMN relay_node_name TEXT NOT NULL DEFAULT '';
+            CREATE INDEX IF NOT EXISTS connection_logs_node_started ON connection_logs (relay_node_id, started_at DESC);
+            PRAGMA user_version = 6;
             COMMIT;",
         )?;
     }

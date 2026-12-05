@@ -79,6 +79,7 @@ pub struct BindDeviceRequest {
     code: Option<u32>,
     prefs: Option<serde_json::Value>,
     group_id: Option<String>,
+    preferred_node_id: Option<String>,
 }
 
 pub async fn bind_device(
@@ -97,6 +98,7 @@ pub async fn bind_device(
             code: req.code,
             prefs: req.prefs,
             group_id: req.group_id,
+            preferred_node_id: req.preferred_node_id,
         })
         .await?;
 
@@ -117,6 +119,8 @@ pub struct UpdateOwnedDeviceRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     group_id: Option<Option<String>>,
     prefs: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    preferred_node_id: Option<Option<String>>,
 }
 
 pub async fn update_owned(
@@ -127,8 +131,18 @@ pub async fn update_owned(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let device = state
         .store
-        .update_owned_device(&user.user_id, &id, req.alias, req.group_id, req.prefs)
+        .update_owned_device(
+            &user.user_id,
+            &id,
+            req.alias,
+            req.group_id,
+            req.prefs,
+            req.preferred_node_id,
+        )
         .await?;
+    state
+        .broker
+        .update_device_preferred_node(&id, device.preferred_node_id.clone());
     Ok(Json(serde_json::json!({ "device": device })))
 }
 
@@ -160,6 +174,7 @@ pub struct UpsertSavedDeviceRequest {
     host_key: String,
     resume_token: Option<Vec<u8>>,
     prefs: Option<serde_json::Value>,
+    preferred_node_id: Option<String>,
 }
 
 pub async fn upsert_saved(
@@ -179,6 +194,7 @@ pub async fn upsert_saved(
             host_key: req.host_key,
             resume_token: req.resume_token,
             prefs: req.prefs,
+            preferred_node_id: req.preferred_node_id,
         })
         .await?;
     Ok(Json(serde_json::json!({ "device": device })))
@@ -191,6 +207,8 @@ pub struct UpdateSavedDeviceRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     group_id: Option<Option<String>>,
     prefs: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    preferred_node_id: Option<Option<String>>,
 }
 
 pub async fn update_saved(
@@ -201,7 +219,14 @@ pub async fn update_saved(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let device = state
         .store
-        .update_saved_device(&user.user_id, &id, req.alias, req.group_id, req.prefs)
+        .update_saved_device(
+            &user.user_id,
+            &id,
+            req.alias,
+            req.group_id,
+            req.prefs,
+            req.preferred_node_id,
+        )
         .await?;
     Ok(Json(serde_json::json!({ "device": device })))
 }

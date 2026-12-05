@@ -98,7 +98,9 @@ use airhand_proto::media;
 use airhand_proto::session::{
     ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
-use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use airhand_proto::signal::{
+    ClientMsg, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant, connect_outcome,
+};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
@@ -112,7 +114,7 @@ use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
-pub use link::{Established, establish};
+pub use link::{Established, establish, establish_with_relays};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 
@@ -373,6 +375,9 @@ pub struct ConnectOptions {
     /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
+    /// 可选锁定/优先尝试的边缘中继节点 ID（传给中心调度器）。
+    #[serde(default)]
+    pub preferred_node: Option<String>,
 }
 
 #[derive(Clone)]
@@ -610,6 +615,7 @@ impl ControllerService {
                 code,
                 resume,
                 init,
+                preferred_node: opts.preferred_node,
             })
             .map_err(|_| server_gone())?;
         let grant = match tokio::time::timeout(Duration::from_secs(10), orx).await {
@@ -622,10 +628,17 @@ impl ControllerService {
             }
         };
 
-        // 在控制通道上做完握手：确认对方的身份、让对方确认本机
-        let link = establish(&live.router, &live.conn, grant.session_id, initiator)
-            .await
-            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        // 在选定中继节点（或中心）的通道上做完握手：确认对方的身份、让对方确认本机
+        let link = establish_with_relays(
+            &live.endpoint,
+            &live.router,
+            &live.conn,
+            grant.session_id,
+            &grant.relays,
+            initiator,
+        )
+        .await
+        .map_err(|e| Problem::from_error(e, Problem::failed))?;
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 
@@ -693,14 +706,16 @@ impl ControllerService {
             remote: remote.clone(),
         };
         let registration = link.registration;
+        let relay_guard = link.relay_guard;
         let inner = self.inner.clone();
         let tx2 = tx.clone();
         // Hold the registry lock until insertion; a fast EOF must not remove a
         // not-yet-inserted entry and leave a dead handle behind.
         let mut sessions = self.inner.sessions.lock().unwrap();
         let handle = self.inner.rt.spawn(async move {
-            // 会话结束或者被中止时随之注销
+            // 会话结束或者被中止时随之注销并关闭边缘中继连接
             let _registration = registration;
+            let _relay_guard = relay_guard;
             session::run(sid, io, tx2, rx).await;
             inner.sessions.lock().unwrap().remove(&sid);
         });
@@ -1041,11 +1056,42 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
         router,
-        tx,
+        tx: tx.clone(),
         pending: pending.clone(),
     });
     report(ServerState::Connected);
     info!("controller connected to the server");
+
+    let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
+    let tx_probe = tx.clone();
+    let _probe_task = OwnedTask(tokio::spawn(async move {
+        let mut nodes = Vec::new();
+        let mut interval = tokio::time::interval(Duration::from_secs(300));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                msg = probe_rx.recv() => {
+                    let Some(next) = msg else { break };
+                    nodes = next;
+                }
+                _ = interval.tick() => {
+                    if nodes.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            if !nodes.is_empty() {
+                let latencies = crate::probe::probe_nodes(&nodes).await;
+                if !latencies.is_empty() {
+                    let _ = tx_probe.try_send(ClientMsg::ReportLatency { latencies });
+                }
+            }
+        }
+    }));
+    if !sig.relay_nodes.is_empty() {
+        let _ = probe_tx.try_send(sig.relay_nodes);
+    }
 
     let mut send = sig.send;
     let mut recv = sig.recv;
@@ -1072,6 +1118,9 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
+                }
+                ServerMsg::RelayNodes { nodes } => {
+                    let _ = probe_tx.try_send(nodes);
                 }
                 ServerMsg::AuthResult { account } => {
                     *inner.account.lock().unwrap() = account.clone();
