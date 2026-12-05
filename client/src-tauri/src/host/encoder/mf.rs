@@ -98,30 +98,137 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     }
 }
 
-pub fn has_hardware(codec: Codec) -> bool {
-    !enum_hardware(codec).is_empty()
+const PROBE_DIM: u32 = 256;
+const NORMAL_ENCODE_TIMEOUT: Duration = Duration::from_millis(1_500);
+const PROBE_ENCODE_TIMEOUT: Duration = Duration::from_millis(1_000);
+#[cfg(not(test))]
+const PROBE_CHILD_TIMEOUT: Duration = Duration::from_millis(2_500);
+#[cfg(not(test))]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn probe_codec_in_process(codec: Codec) -> Result<String> {
+    ensure_init()?;
+    let mut last_err = anyhow!("no hardware encoder available");
+    for activate in enum_hardware(codec) {
+        let name = friendly_name(&activate);
+        match unsafe {
+            MfEncoder::open(
+                activate.clone(),
+                &name,
+                codec,
+                PROBE_DIM,
+                PROBE_DIM,
+                30,
+                2000,
+                None,
+                None,
+                false,
+                PROBE_ENCODE_TIMEOUT,
+            )
+        } {
+            Ok(enc) => {
+                drop(enc);
+                return Ok(name);
+            }
+            Err(e) => {
+                unsafe {
+                    let _ = activate.ShutdownObject();
+                }
+                last_err = e.context(name);
+            }
+        }
+    }
+    Err(last_err)
 }
 
-/// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
-/// mfplat 这时一个硬件编码器也不列出来（`MFTEnumEx`、`MFTEnum2` 都是 0 个，注册表里的硬件 MFT 都是完整的）。
-/// 它只看这个值，不管系统是不是真的从移动硬盘启动：不是 Windows To Go 的电脑上这个值多半是装机工具、克隆系统、
-/// “优化”软件留下的，改成 0 再重启就好了（issue #43）。只读注册表，不碰 Media Foundation
-pub fn windows_to_go() -> bool {
-    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
-    let mut value = 0u32;
-    let mut len = size_of::<u32>() as u32;
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            windows::core::w!(r"SYSTEM\CurrentControlSet\Control"),
-            windows::core::w!("PortableOperatingSystem"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut value).cast()),
-            Some(&mut len),
-        )
+/// 独立探测子进程入口（`airhand --probe-encoders <h265|av1>`）。
+pub fn probe_cli(args: &[String]) -> i32 {
+    use std::io::Write as _;
+    crate::host::capture::ignore_gpu_preference();
+    let Some(codec) = args
+        .first()
+        .and_then(|s| super::codec_from_probe_token(s))
+    else {
+        eprintln!("missing or unknown codec argument");
+        return 2;
     };
-    r.is_ok() && value != 0
+    let Some(token) = super::codec_probe_token(codec) else {
+        eprintln!("unsupported probe codec: {codec:?}");
+        return 2;
+    };
+    match probe_codec_in_process(codec) {
+        Ok(name) => {
+            println!("OK {token}");
+            let _ = std::io::stdout().flush();
+            eprintln!("probed {token}: {name}");
+            0
+        }
+        Err(e) => {
+            eprintln!("probe {token} failed: {e:#}");
+            1
+        }
+    }
+}
+
+pub fn has_hardware(codec: Codec) -> bool {
+    if enum_hardware(codec).is_empty() {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        match probe_codec_in_process(codec) {
+            Ok(name) => {
+                tracing::info!(?codec, encoder = %name, "Windows hardware encoder verified");
+                true
+            }
+            Err(e) => {
+                tracing::warn!(?codec, "Windows hardware encoder probe failed: {e:#}");
+                false
+            }
+        }
+    }
+    #[cfg(not(test))]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let Some(token) = super::codec_probe_token(codec) else {
+            return false;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return probe_codec_in_process(codec).is_ok();
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args([super::PROBE_ARG, token])
+            .creation_flags(CREATE_NO_WINDOW);
+        match super::run_probe_command(cmd, PROBE_CHILD_TIMEOUT) {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let ok = out.status.success() && super::parse_probe_output(&stdout, codec);
+                if ok {
+                    tracing::info!(
+                        ?codec,
+                        detail = %stderr.trim(),
+                        "Windows hardware encoder verified in probe subprocess"
+                    );
+                } else {
+                    tracing::warn!(
+                        ?codec,
+                        status = %out.status,
+                        detail = %stderr.trim(),
+                        "Windows hardware encoder rejected by probe subprocess"
+                    );
+                }
+                ok
+            }
+            Err(e) => {
+                tracing::warn!(
+                    ?codec,
+                    "Windows hardware encoder probe subprocess failed: {e:#}"
+                );
+                false
+            }
+        }
+    }
 }
 
 fn friendly_name(a: &IMFActivate) -> String {
@@ -438,6 +545,8 @@ pub struct MfEncoder {
     ltr_slots: u8,
     /// 下一帧的长期参考帧控制
     next_ltr: LtrControl,
+    /// 单帧编码超时（常规编码与子进程探测使用不同阈值）
+    encode_timeout: Duration,
 }
 
 impl MfEncoder {
@@ -489,8 +598,21 @@ impl MfEncoder {
                 // 视频处理器不行，换哪个编码器都一样
                 Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
             };
-            match unsafe { Self::open(activate.clone(), &name, codec, w, h, fps, kbps, input, gpu) }
-            {
+            match unsafe {
+                Self::open(
+                    activate.clone(),
+                    &name,
+                    codec,
+                    w,
+                    h,
+                    fps,
+                    kbps,
+                    input,
+                    gpu,
+                    true,
+                    NORMAL_ENCODE_TIMEOUT,
+                )
+            } {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     unsafe {
@@ -514,6 +636,8 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<GpuInput>,
         first: Option<&GpuFrame>,
+        run_ltr_probe: bool,
+        encode_timeout: Duration,
     ) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate.ActivateObject().context("ActivateObject")?;
@@ -564,7 +688,8 @@ impl MfEncoder {
                 // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
                 // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
                 // 只用在信得过的地方（见 ltr_trusted）
-                ltr_slots = if ltr_trusted(codec, name)
+                ltr_slots = if run_ltr_probe
+                    && ltr_trusted(codec, name)
                     && set(
                         &CODECAPI_AVEncVideoLTRBufferControl,
                         VARIANT::from(LTR_SLOTS as u32 | 1 << 16),
@@ -653,10 +778,11 @@ impl MfEncoder {
                 fps,
                 epoch: Instant::now(),
                 gpu,
-                ltr_slots,
+                ltr_slots: if run_ltr_probe { ltr_slots } else { 0 },
                 next_ltr: LtrControl::default(),
+                encode_timeout,
             };
-            // 冒烟测试：编码一帧（GPU 零拷贝时就用第一帧画面，整条路都走一遍），确保这个编码器在当前参数下真的能工作
+            // 冒烟测试：至少编出 1 帧非空且带完整参数集的合法关键帧（最多喂 3 帧，GPU 零拷贝时就用第一帧画面）
             let gpu_first = first.filter(|_| enc.gpu.is_some());
             let black = vec![
                 0u8;
@@ -670,10 +796,23 @@ impl MfEncoder {
                 Some(g) => enc.encode_gpu(g, key),
                 None => enc.encode(&black, key),
             };
-            test(&mut enc, true).context("test encode failed")?;
+            let mut smoke_ok = false;
+            for _ in 0..3 {
+                if let Some(frame) = test(&mut enc, true).context("test encode failed")?
+                    && !frame.data.is_empty()
+                    && frame.key
+                    && super::is_sync_keyframe_with_headers(codec, &frame.data)
+                {
+                    smoke_ok = true;
+                    break;
+                }
+            }
+            if !smoke_ok {
+                bail!("test encode produced no valid keyframe");
+            }
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
-            if enc.ltr_slots > 0 {
+            if run_ltr_probe && enc.ltr_slots > 0 {
                 let slot = enc.ltr_slots - 1;
                 let probe = |enc: &mut Self, ctl| {
                     enc.set_ltr(ctl);
@@ -848,7 +987,7 @@ impl MfEncoder {
             return self.pull();
         }
 
-        let deadline = Instant::now() + Duration::from_millis(1500);
+        let deadline = Instant::now() + self.encode_timeout;
         while self.need_input == 0 {
             self.pump(deadline)?;
         }
@@ -935,13 +1074,22 @@ impl MfEncoder {
                 Codec::H265 => {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
-                Codec::AV1 | Codec::Unknown(_) => clean,
+                Codec::AV1 => super::av1_is_key_frame_with_sequence_header(&data),
+                Codec::Unknown(_) => clean,
             };
             // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
                 let has_ps = match self.info.codec {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
-                    Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
+                    Codec::H265 => {
+                        let (mut vps, mut sps, mut pps) = (false, false, false);
+                        for t in annexb_nal_types(&data, true) {
+                            vps |= t == 32;
+                            sps |= t == 33;
+                            pps |= t == 34;
+                        }
+                        vps && sps && pps
+                    }
                     // AV1 编码器会在关键帧中自带 Sequence Header OBU
                     Codec::AV1 | Codec::Unknown(_) => true,
                 };
@@ -1200,7 +1348,19 @@ mod tests {
             for activate in enum_hardware(codec) {
                 let name = friendly_name(&activate);
                 let mut e = match unsafe {
-                    MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 2000, None, None)
+                    MfEncoder::open(
+                        activate.clone(),
+                        &name,
+                        codec,
+                        w,
+                        h,
+                        30,
+                        2000,
+                        None,
+                        None,
+                        true,
+                        NORMAL_ENCODE_TIMEOUT,
+                    )
                 } {
                     Ok(e) => e,
                     Err(err) => {
@@ -1313,7 +1473,19 @@ mod tests {
         for (codec, activate) in encoders {
             let name = format!("{} ({codec:?})", friendly_name(&activate));
             let Ok(mut e) = (unsafe {
-                MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 3000, None, None)
+                MfEncoder::open(
+                    activate.clone(),
+                    &name,
+                    codec,
+                    w,
+                    h,
+                    30,
+                    3000,
+                    None,
+                    None,
+                    true,
+                    NORMAL_ENCODE_TIMEOUT,
+                )
             }) else {
                 continue;
             };

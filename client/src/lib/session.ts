@@ -100,6 +100,8 @@ export interface EncoderState {
 }
 
 const BACKGROUND_FPS = 5;
+const CODEC_SWITCH_TIMEOUT_MS = 4000;
+const HOST_FALLBACK_SETTLE_MS = 1200;
 /** 一个会话最多同时看几个显示器（airhand_proto::MAX_STREAMS） */
 const MAX_STREAMS = 4;
 /** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
@@ -298,6 +300,11 @@ export class RemoteSession implements GamepadTarget {
   private readonly attempt = new ConnectionAttempt();
   private disposed = false;
   private retryTimer: number | undefined;
+  private codecWatchTimer: ReturnType<typeof setTimeout> | undefined;
+  private codecWatchTarget: Codec | null = null;
+  private codecFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private codecWatchTimeoutMs = CODEC_SWITCH_TIMEOUT_MS;
+  private hostFallbackSettleMs = HOST_FALLBACK_SETTLE_MS;
   /** 控制码（数字），用来认出 hostOnline 通知 */
   private readonly codeNum: number;
   /** 重连凭证：连上过就有，重连时带上（对方换了控制码就作废） */
@@ -437,7 +444,8 @@ export class RemoteSession implements GamepadTarget {
       },
       cursor: (pkt) => this.onCursor(pkt),
       undecodable: (codec) => this.onUndecodable(codec),
-      recovered: () => {
+      recovered: (codec) => {
+        if ((this.codecWatchTarget ?? null) === codec) this.clearCodecWatch();
         if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
       },
       stats: (decodeMs, sync) => {
@@ -824,6 +832,7 @@ export class RemoteSession implements GamepadTarget {
    */
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
+    this.clearCodecWatch();
     this.sid = null;
     this.syncAudio();
     this.syncMic();
@@ -901,6 +910,7 @@ export class RemoteSession implements GamepadTarget {
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
+    this.clearCodecWatch();
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -939,6 +949,10 @@ export class RemoteSession implements GamepadTarget {
         this.setShown(ev.displays, ev.current, ev.shown);
         this.hostCodecs = ev.codecs;
         this.fitCodec();
+        if (this.settings.codec === "h264") this.clearCodecWatch();
+        else if (this.encoder?.codec !== this.settings.codec && (this.codecWatchTarget ?? null) !== this.settings.codec) {
+          this.armCodecWatch(this.settings.codec);
+        }
         this.layout();
         this.updateView();
         break;
@@ -966,6 +980,7 @@ export class RemoteSession implements GamepadTarget {
         // 工具栏、画质面板显示的是第 0 路画面的编码器（各路的画质设置一样）
         if ((ev.stream ?? 0) !== 0) return;
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
+        this.onEncoderChanged(ev.codec);
         break;
       case "mic":
         this.micState = ev.state;
@@ -1062,6 +1077,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
+        this.clearCodecWatch();
         for (const input of this.inputs) input.reset();
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
@@ -1095,12 +1111,65 @@ export class RemoteSession implements GamepadTarget {
     return this.syncOn;
   }
 
+  private clearCodecWatch() {
+    clearTimeout(this.codecWatchTimer);
+    this.codecWatchTimer = undefined;
+    clearTimeout(this.codecFallbackTimer);
+    this.codecFallbackTimer = undefined;
+    this.codecWatchTarget = null;
+  }
+
+  private armCodecWatch(codec: Codec) {
+    this.clearCodecWatch();
+    if (codec === "h264" || this.sid === null || this.state !== "live" || this.disposed) return;
+    this.codecWatchTarget = codec;
+    this.codecWatchTimer = setTimeout(() => {
+      this.codecWatchTimer = undefined;
+      if (!this.disposed && (this.codecWatchTarget ?? null) === codec && this.settings.codec === codec) {
+        this.onHostCodecFailed(codec);
+      }
+    }, this.codecWatchTimeoutMs ?? CODEC_SWITCH_TIMEOUT_MS);
+  }
+
+  private onEncoderChanged(codec: Codec) {
+    const target = this.codecWatchTarget ?? null;
+    if (!target) return;
+    if (codec === target) {
+      clearTimeout(this.codecFallbackTimer);
+      this.codecFallbackTimer = undefined;
+      return;
+    }
+    if (this.settings.codec !== target || this.codecFallbackTimer !== undefined) return;
+    this.codecFallbackTimer = setTimeout(() => {
+      this.codecFallbackTimer = undefined;
+      if (
+        !this.disposed &&
+        (this.codecWatchTarget ?? null) === target &&
+        this.settings.codec === target &&
+        this.encoder?.codec !== target
+      ) {
+        this.onHostCodecFailed(target);
+      }
+    }, this.hostFallbackSettleMs ?? HOST_FALLBACK_SETTLE_MS);
+  }
+
+  private onHostCodecFailed(codec: Codec) {
+    this.clearCodecWatch();
+    if (codec === "h264" || this.disposed) return;
+    this.hostCodecs = this.hostCodecs.filter((c) => c !== codec);
+    const to = bestCodec(store.get().decoders, this.hostCodecs);
+    console.warn(`remote host failed to encode ${codec}, switching to ${to}`);
+    this.pushToast({ kind: "encoderFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] });
+    this.updateSettings({ ...this.settings, codec: to }, false);
+  }
+
   /**
    * 本机实际无法解码这种格式（探测时说支持，但一帧也解不出来）：
    * H.264 改用 AVC 格式重试；其它格式从可用列表里去掉，并让被控端按优先级改用下一个能用的格式。
    * 关键帧 Worker 已经要了。
    */
   private onUndecodable(codec: Codec) {
+    this.clearCodecWatch();
     if (codec === "h264") {
       this.blockingNotice = { kind: "h264Undecodable" };
       this.emit();
@@ -1857,8 +1926,13 @@ export class RemoteSession implements GamepadTarget {
   }
 
   updateSettings(s: QualitySettings, fromUser = true) {
+    const prevCodec = this.settings.codec;
     this.settings = s;
     this.pushSettings();
+    if (s.codec !== prevCodec) {
+      if (s.codec === "h264") this.clearCodecWatch();
+      else this.armCodecWatch(s.codec);
+    }
     this.emit();
     if (fromUser) {
       this.onSettingsChange?.(this);

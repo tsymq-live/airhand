@@ -149,3 +149,99 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("首帧未解出时 decodeQueueSize 堆积不陷入重置死锁，等待首帧超时后触发 unsupported", async () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  const unsupported: string[] = [];
+  let keys = 0;
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 9;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() { keys++; },
+    unsupported(c) { unsupported.push(c); },
+    recovered() {},
+    resized() {},
+    firstFrameTimeoutMs: 25,
+  });
+  try {
+    player.push({ seq: 1, key: true, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(4));
+    player.push({ seq: 2, key: false, codec: "av1", width: 1280, height: 720, captureUs: 16000 }, new Uint8Array(4));
+    player.push({ seq: 3, key: false, codec: "av1", width: 1280, height: 720, captureUs: 32000 }, new Uint8Array(4));
+    assert.deepEqual(unsupported, []);
+    assert.equal(decoders.length, 1);
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["av1"]);
+    assert.ok(keys >= 1);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("静止画面仅有一帧时解码超时触发 unsupported，正常出帧则取消超时并传递 recovered codec", async () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  const unsupported: string[] = [];
+  const recovered: string[] = [];
+  let decodeCalls = 0;
+  let keys = 0;
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() { decodeCalls++; }
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() { keys++; },
+    unsupported(c) { unsupported.push(c); },
+    recovered(c) { recovered.push(c); },
+    resized() {},
+    firstFrameTimeoutMs: 25,
+  });
+  try {
+    // 切换期间残留的旧格式增量帧不能喂给当前解码器
+    player.push({ seq: 1, key: true, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(4));
+    player.push({ seq: 2, key: false, codec: "h264", width: 1280, height: 720, captureUs: 16000 }, new Uint8Array(4));
+    assert.equal(decodeCalls, 1);
+    assert.ok(keys >= 1);
+
+    // 只有这一帧（模拟静止画面）超时不产出画面 -> 触发 unsupported("av1")
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["av1"]);
+
+    // 换回 h265 并正常出帧 -> recovered("h265")，取消超时不触发 unsupported
+    player.push({ seq: 3, key: true, codec: "h265", width: 1280, height: 720, captureUs: 32000 }, new Uint8Array(4));
+    decoders.at(-1).callbacks.output({
+      timestamp: 3000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(recovered, ["h265"]);
+    assert.deepEqual(unsupported, ["av1"]);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});

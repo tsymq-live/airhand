@@ -30,7 +30,11 @@ use gstreamer_video as gst_video;
 use tracing::{debug, info, warn};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
-use super::{EncodedFrame, VideoEncoder, annexb_nal_types};
+use super::{
+    EncodedFrame, VideoEncoder, ensure_av1_temporal_delimiter, is_sync_keyframe_with_headers,
+};
+#[cfg(test)]
+use super::{annexb_nal_types, av1_has_sequence_header};
 use crate::config::{self, HwEncoderPref};
 
 /// PCI vendor IDs
@@ -73,9 +77,6 @@ const STEADY_FRAME_TIMEOUT: Duration = Duration::from_millis(500);
 /// Drop 时关闭管线的超时，防止驱动卡死拖住采集/编码线程。超时的 factory 在本进程里不再使用，
 /// 所以不能太紧：机器忙的时候销毁 CUDA 上下文 / VA 上下文也可能要几百毫秒
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// AV1 2 字节 Temporal Delimiter OBU（`obu_type=2`, `has_size=1`, `size=0`）
-const AV1_TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0x00];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Backend {
@@ -838,141 +839,6 @@ fn probe_cache() -> &'static ProbeCache {
 
 pub fn has_hardware(codec: Codec) -> bool {
     probe_cache().has(codec)
-}
-
-// ───────────────────────────── 码流检查与打包 ─────────────────────────────
-
-/// 读取单个 AV1 OBU 头与长度，返回 `(obu_type, payload_len, next_offset)`。
-fn parse_av1_obu(data: &[u8], offset: usize) -> Option<(u8, usize, usize)> {
-    let mut i = offset;
-    let hdr = *data.get(i)?;
-    i += 1;
-    // AV1 spec §5.3.2: obu_forbidden_bit (MSB) 必须为 0
-    if hdr & 0x80 != 0 {
-        return None;
-    }
-    let obu_type = (hdr >> 3) & 0x0f;
-    let has_ext = (hdr >> 2) & 1 != 0;
-    let has_size = (hdr >> 1) & 1 != 0;
-    if has_ext {
-        if i >= data.len() {
-            return None;
-        }
-        i += 1;
-    }
-    if !has_size {
-        return Some((obu_type, data.len() - i, data.len()));
-    }
-    // AV1 spec §4.10.5: leb128() 最多 8 字节，使用 u64 累加并限制在 u32::MAX 内
-    let mut size = 0u64;
-    let mut shift = 0u32;
-    let mut done = false;
-    while i < data.len() && shift < 56 {
-        let b = data[i];
-        i += 1;
-        size |= u64::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            done = true;
-            break;
-        }
-        shift += 7;
-    }
-    if !done || size > u64::from(u32::MAX) {
-        return None;
-    }
-    let size = usize::try_from(size).ok()?;
-    if size > data.len().saturating_sub(i) {
-        return None;
-    }
-    Some((obu_type, size, i + size))
-}
-
-/// AV1 OBU 码流中是否包含完整且合法的 Sequence Header OBU（`obu_type == 1`）。
-#[cfg(test)]
-pub(crate) fn av1_has_sequence_header(data: &[u8]) -> bool {
-    let mut i = 0usize;
-    while i < data.len() {
-        let Some((obu_type, size, next)) = parse_av1_obu(data, i) else {
-            return false;
-        };
-        if obu_type == 1 && size > 0 {
-            return true;
-        }
-        i = next;
-    }
-    false
-}
-
-/// AV1 访问单元是否是带序列头的关键帧：先有非空 Sequence Header OBU（`obu_type == 1`），
-/// 之后第一个帧 / 帧头 OBU（`obu_type == 6 | 3`）是 `KEY_FRAME`（不是 `show_existing_frame`）。
-/// 只看有没有序列头和帧不够：编码器可以在每一帧前都重复序列头，帧本身却是帧间帧。
-fn av1_is_key_frame_with_sequence_header(data: &[u8]) -> bool {
-    let mut i = 0usize;
-    // Sequence Header 的 `reduced_still_picture_header`：为 1 时帧头里没有 frame_type，所有帧都是关键帧
-    let mut reduced_still = None;
-    while i < data.len() {
-        let Some((obu_type, size, next)) = parse_av1_obu(data, i) else {
-            return false;
-        };
-        let payload = &data[next - size..next];
-        match obu_type {
-            // seq_profile f(3)、still_picture f(1)、reduced_still_picture_header f(1)
-            1 if size > 0 => reduced_still = Some(payload[0] & 0x08 != 0),
-            3 | 6 if size > 0 => {
-                // 帧在序列头之前：这个访问单元解码不了
-                let Some(reduced) = reduced_still else {
-                    return false;
-                };
-                // uncompressed_header()：show_existing_frame f(1)、frame_type f(2)（KEY_FRAME = 0）
-                return reduced || (payload[0] & 0x80 == 0 && (payload[0] >> 5) & 0x03 == 0);
-            }
-            _ => {}
-        }
-        i = next;
-    }
-    false
-}
-
-/// 确保 AV1 帧以合法的 Temporal Delimiter OBU（`obu_type == 2`, `size == 0`）开头，
-/// 兼容带多字节 LEB128 零长度编码的硬件编码器，不重复插入 TD OBU（已经有的话原样返回，不复制）。
-pub(crate) fn ensure_av1_temporal_delimiter(data: Vec<u8>) -> Vec<u8> {
-    if let Some((2, 0, _)) = parse_av1_obu(&data, 0) {
-        return data;
-    }
-    let mut out = Vec::with_capacity(AV1_TEMPORAL_DELIMITER.len() + data.len());
-    out.extend_from_slice(&AV1_TEMPORAL_DELIMITER);
-    out.extend_from_slice(&data);
-    out
-}
-
-/// 纯码流关键帧判断（不信任 `GstBufferFlags::DELTA_UNIT`，因 `vah265enc` / `vaav1enc` 在关键帧上也会保留该标志）。
-///
-/// 只有同时包含随机访问点（IDR / IRAP / Sequence Header + 编码帧）与完整带内参数集时才返回 `true`，
-/// 确保 `pipeline.rs` 标记为关键帧的访问单元可以作为独立解码恢复点。
-pub(crate) fn is_sync_keyframe_with_headers(codec: Codec, data: &[u8]) -> bool {
-    match codec {
-        Codec::H264 => {
-            let (mut idr, mut sps, mut pps) = (false, false, false);
-            for t in annexb_nal_types(data, false) {
-                idr |= t == 5;
-                sps |= t == 7;
-                pps |= t == 8;
-            }
-            idr && sps && pps
-        }
-        Codec::H265 => {
-            let (mut irap, mut vps, mut sps, mut pps) = (false, false, false, false);
-            for t in annexb_nal_types(data, true) {
-                irap |= (16..=21).contains(&t);
-                vps |= t == 32;
-                sps |= t == 33;
-                pps |= t == 34;
-            }
-            irap && vps && sps && pps
-        }
-        Codec::AV1 => av1_is_key_frame_with_sequence_header(data),
-        Codec::Unknown(_) => false,
-    }
 }
 
 // ───────────────────────────── 码率计算与滞回状态机 ─────────────────────────────

@@ -62,7 +62,7 @@ export type FromWorker =
   /** 第 stream 路画面的大小变了 */
   | { t: "size"; id: number; stream: number; w: number; h: number }
   | { t: "undecodable"; id: number; codec: Codec }
-  | { t: "recovered"; id: number }
+  | { t: "recovered"; id: number; codec: Codec }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
   /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
@@ -140,7 +140,7 @@ class View {
       sync: this.sync,
       requestKeyframe: () => this.requestKeyframe(stream),
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
-      recovered: () => post({ t: "recovered", id }),
+      recovered: (codec) => post({ t: "recovered", id, codec }),
       resized: (w, h) => post({ t: "size", id, stream, w, h }),
     });
     this.screens.set(stream, { video, keyAt: -Infinity, seen: false });

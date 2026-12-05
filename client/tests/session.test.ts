@@ -1073,9 +1073,12 @@ function createRealSession(saved?: any, extra?: { os?: string; codecs?: string[]
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
     devicePixelRatio: 1,
-    codecUsable: () => true,
-    bestCodec: () => "h264",
-    store: { get: () => ({ enhance: "off", decoders: codecs, scrollStyle: "bar" }), setDecoders() {} },
+    codecUsable: (c: any, d: any, h: any) => c === "h264" || (d.includes(c) && (h?.includes(c) ?? true)),
+    bestCodec: (d: any, h: any) => ["av1", "h265", "h264"].find((c) => c === "h264" || (d.includes(c) && (h?.includes(c) ?? true))) ?? "h264",
+    store: {
+      get: () => ({ enhance: "off", decoders: [...decoders], scrollStyle: "bar" }),
+      setDecoders(next: string[]) { decoders = [...next]; },
+    },
     MAX_PADS: 4,
     gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
     document: { createElement: () => fakeEl() },
@@ -1120,15 +1123,17 @@ function createRealSession(saved?: any, extra?: { os?: string; codecs?: string[]
     },
     window: { setTimeout },
   };
+  let decoders = [...codecs];
   vm.runInNewContext(js, sandbox);
   const q = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h264" as const };
   const s = new sandbox.RemoteSession("482913", q, saved);
   return {
     session: s,
     commands,
+    getDecoders: () => [...decoders],
     emit: (ev: any) => onEv(ev),
     triggerUndecodable: (codec: string) => onUndecodableCb?.(codec),
-    triggerRecovered: () => onRecoveredCb?.(),
+    triggerRecovered: (codec = "h264") => onRecoveredCb?.(codec),
   };
 }
 
@@ -1319,12 +1324,63 @@ test("第 4 层阻塞提示与解码回退：noDisplays、captureFailed、h264Un
   await h264Only.session.start();
   h264Only.triggerUndecodable("h264");
   assert.equal(h264Only.session.blockingNotice?.kind, "h264Undecodable");
-  h264Only.triggerRecovered();
+  h264Only.triggerRecovered("h264");
   assert.equal(h264Only.session.blockingNotice, null);
   h264Only.triggerUndecodable("h264");
   assert.equal(h264Only.session.blockingNotice?.kind, "h264Undecodable");
   h264Only.session.dismissBlockingNotice();
   assert.equal(h264Only.session.blockingNotice, null);
+  s.dispose();
+  h264Only.session.dispose();
+});
+
+test("被控端编码器回退与双向看门狗：主机切回 H.264 时清理 hostCodecs，或切换超时自动回退；正常 recovered 则取消超时", async () => {
+  const r = createRealSession(undefined, { codecs: ["h264", "h265", "av1"] });
+  const s = r.session;
+  (s as any).codecWatchTimeoutMs = 60;
+  (s as any).hostFallbackSettleMs = 20;
+  try {
+    await s.start();
+    r.emit({
+      type: "hello",
+      hostname: "Box",
+      os: "Windows 11",
+      platform: "windows",
+      actions: [],
+      version: "0.4.1",
+      maxStreams: 1,
+      displays: [{ index: 0, name: "Screen", x: 0, y: 0, width: 1920, height: 1080, primary: true }],
+      current: 0,
+      shown: [0],
+      codecs: ["h264", "h265", "av1"],
+    });
+
+    // 场景 1：切到 AV1，但被控端实际建成了 H.264，稳定窗口过后从 hostCodecs 移除 av1 并切到 h265，不误伤本机 decoders
+    s.updateSettings({ ...s.settings, codec: "av1" });
+    r.emit({ type: "encoder", stream: 0, codec: "h264", name: "H264 HW", hardware: true, width: 1920, height: 1080 });
+    await new Promise((res) => setTimeout(res, 40));
+    assert.equal(s.settings.codec, "h265");
+    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265"]);
+    assert.equal(s.toastNotice?.notice.kind, "encoderFallback");
+    assert.deepEqual(r.getDecoders(), ["h264", "h265", "av1"]);
+
+    // 场景 2：切入 h265 后在超时前收到 encoder(h265) + recovered("h265")，取消超时并保留 h265
+    r.emit({ type: "encoder", stream: 0, codec: "h265", name: "HEVC HW", hardware: true, width: 1920, height: 1080 });
+    r.triggerRecovered("h265");
+    await new Promise((res) => setTimeout(res, 80));
+    assert.equal(s.settings.codec, "h265");
+    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265"]);
+
+    // 场景 3：切到无响应的编码格式，超过 codecWatchTimeoutMs 后自动回退到可用格式（h264）
+    s.hostCodecs = ["h264", "av1"];
+    s.updateSettings({ ...s.settings, codec: "av1" });
+    await new Promise((res) => setTimeout(res, 80));
+    assert.equal(s.settings.codec, "h264");
+    assert.deepEqual(plain(s.hostCodecs), ["h264"]);
+    assert.equal(s.toastNotice?.notice.kind, "encoderFallback");
+  } finally {
+    s.dispose();
+  }
 });
 
 test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防窥保留虚拟屏、关虚拟屏自动关防窥，以及自定义分辨率与多开选项", async () => {

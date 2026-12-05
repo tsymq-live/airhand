@@ -15,7 +15,33 @@ function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Arra
 
 const hex2 = (v: number) => v.toString(16).padStart(2, "0");
 
-/** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余使用足够高的 level） */
+export interface DecoderProfile {
+  codec: string;
+  optimizeForLatency: boolean;
+}
+
+const PROBE_CANDIDATES: Record<Codec, { codec: string; hw: HardwareAcceleration; latency: boolean }[]> = {
+  h264: [{ codec: "avc1.640033", hw: "no-preference", latency: true }],
+  h265: [
+    { codec: "hvc1.1.6.L153.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hvc1.1.6.L123.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hev1.1.6.L153.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hev1.1.6.L123.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hvc1.1.6.L153.B0", hw: "prefer-hardware", latency: false },
+    { codec: "hvc1.1.6.L123.B0", hw: "prefer-hardware", latency: false },
+    { codec: "hev1.1.6.L123.B0", hw: "prefer-hardware", latency: false },
+  ],
+  av1: [
+    { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: true },
+    { codec: "av01.0.08M.08", hw: "prefer-hardware", latency: true },
+    { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: false },
+    { codec: "av01.0.08M.08", hw: "prefer-hardware", latency: false },
+  ],
+};
+
+let matchedProfile: Partial<Record<Codec, DecoderProfile>> = {};
+
+/** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余优先使用探测到的匹配配置） */
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
   switch (codec) {
     case "h264": {
@@ -24,17 +50,15 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
       return "avc1.640033"; // High@5.1
     }
     case "h265":
-      return "hvc1.1.6.L153.B0"; // Main@5.1
+      return matchedProfile.h265?.codec ?? "hvc1.1.6.L153.B0"; // Main@5.1
     case "av1":
-      return "av01.0.13M.08"; // Main@5.1, 8bit
+      return matchedProfile.av1?.codec ?? "av01.0.13M.08"; // Main@5.1, 8bit
   }
 }
 
-const PROBE: Record<Codec, string> = {
-  h264: "avc1.640033",
-  h265: "hvc1.1.6.L153.B0",
-  av1: "av01.0.13M.08",
-};
+export function decoderOptimizeForLatency(codec: Codec): boolean {
+  return matchedProfile[codec]?.optimizeForLatency ?? true;
+}
 
 // ───────────────────── Annex-B → AVC（长度前缀）─────────────────────
 //
@@ -133,25 +157,37 @@ export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
 
 let probeCache: Promise<Codec[]> | null = null;
 
+export function resetDecoderProbeForTest() {
+  probeCache = null;
+  matchedProfile = {};
+}
+
 /** 探测本机可以（最好是硬件）解码的格式，H.264 必定可用 */
 export function supportedDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
     for (const c of ["h264", "h265", "av1"] as Codec[]) {
-      try {
-        const r = await VideoDecoder.isConfigSupported({
-          codec: PROBE[c],
-          codedWidth: 1920,
-          codedHeight: 1080,
-          hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
-          optimizeForLatency: true,
-        });
-        if (r.supported) out.push(c);
-      } catch {
-        /* 不支持 */
+      for (const cand of PROBE_CANDIDATES[c]) {
+        try {
+          const r = await VideoDecoder.isConfigSupported({
+            codec: cand.codec,
+            codedWidth: 1920,
+            codedHeight: 1080,
+            hardwareAcceleration: cand.hw,
+            ...(cand.latency ? { optimizeForLatency: true } : {}),
+          });
+          if (r.supported) {
+            matchedProfile[c] = { codec: cand.codec, optimizeForLatency: cand.latency };
+            out.push(c);
+            break;
+          }
+        } catch {
+          /* 继续试下一个候选配置 */
+        }
       }
     }
     if (!out.includes("h264")) out.unshift("h264");
+    console.info("supported video decoders:", out, matchedProfile);
     return out;
   })();
   return probeCache;

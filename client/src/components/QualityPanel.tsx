@@ -148,15 +148,15 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               const ok = codecOk(c);
               const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
               return (
-                <button
-                  key={c}
-                  className={activeCodec === c ? "active" : ""}
-                  disabled={!ok}
-                  onClick={() => apply({ codec: c })}
-                  title={ok ? codecHint(c) : why}
-                >
-                  {CODEC_LABEL[c]}
-                </button>
+                <span key={c} className="segmented-item" title={ok ? codecHint(c) : why}>
+                  <button
+                    className={activeCodec === c ? "active" : ""}
+                    disabled={!ok}
+                    onClick={() => apply({ codec: c })}
+                  >
+                    {CODEC_LABEL[c]}
+                  </button>
+                </span>
               );
             })}
           </div>

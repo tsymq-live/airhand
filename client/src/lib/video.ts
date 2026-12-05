@@ -5,7 +5,7 @@
 // 在显卡上放大、锐化之后画上去（见 enhance.ts）。最后一帧留着：显示区域变了、开关增强时画面静止也能马上重画。
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
-import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
+import { annexBToAvc, avcC, codecString, decoderOptimizeForLatency, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
 import type { VideoHeader } from "./media.ts";
 
@@ -25,14 +25,17 @@ interface VideoOptions {
   sync: AvSync;
   requestKeyframe(): void;
   unsupported(codec: Codec): void;
-  recovered(): void;
+  recovered(codec: Codec): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
+  /** 首帧解码超时（毫秒，默认 2500） */
+  firstFrameTimeoutMs?: number;
 }
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
+const FIRST_FRAME_TIMEOUT_MS = 2500;
 export class VideoPlayer {
   decodeAvg = 0;
   private options: VideoOptions;
@@ -44,6 +47,7 @@ export class VideoPlayer {
   private chunks = 0;
   private decoded = 0;
   private configuredAt = 0;
+  private firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
   private pending = new Map<number, number>();
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
@@ -69,6 +73,8 @@ export class VideoPlayer {
     this.pending.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
+    clearTimeout(this.firstFrameTimer);
+    this.firstFrameTimer = undefined;
     this.queue = [];
     this.queuedBytes = 0;
   }
@@ -143,6 +149,16 @@ export class VideoPlayer {
     this.options.requestKeyframe();
   }
 
+  private armFirstFrameTimer(decoder: VideoDecoder) {
+    if (this.decoded !== 0 || this.firstFrameTimer !== undefined) return;
+    const timeout = this.options.firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS;
+    const codec = this.codec;
+    this.firstFrameTimer = setTimeout(() => {
+      this.firstFrameTimer = undefined;
+      if (this.decoder === decoder && this.decoded === 0) this.unsupported(codec);
+    }, timeout);
+  }
+
   private decode(v: PendingVideo) {
     let data = v.data;
     if (v.key) {
@@ -158,7 +174,7 @@ export class VideoPlayer {
       if (!this.decoder || this.decoder.state === "closed" || key !== this.configKey) {
         if (!this.configure(v.codec, codec, v.width, v.height, key, description)) return;
       }
-    } else if (this.waitKey || !this.decoder || this.decoder.state === "closed") {
+    } else if (this.waitKey || !this.decoder || this.decoder.state === "closed" || v.codec !== this.codec) {
       this.waitKey = true;
       this.options.requestKeyframe();
       return;
@@ -168,13 +184,23 @@ export class VideoPlayer {
       this.unsupported(this.codec);
       return;
     }
-    if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
+    if (decoder.decodeQueueSize > 8) {
+      if (this.decoded === 0) {
+        if (performance.now() - this.configuredAt > 2000) this.unsupported(this.codec);
+        else this.armFirstFrameTimer(decoder);
+        return;
+      }
+      this.reset();
+      this.options.requestKeyframe();
+      return;
+    }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     this.chunks++;
     const timestamp = v.seq * 1000;
     this.pending.set(timestamp, performance.now());
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
+      this.armFirstFrameTimer(decoder);
     } catch {
       this.reset();
       this.options.requestKeyframe();
@@ -185,6 +211,8 @@ export class VideoPlayer {
     const old = this.decoder;
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
+    clearTimeout(this.firstFrameTimer);
+    this.firstFrameTimer = undefined;
     this.pending.clear();
     this.codec = kind;
     this.avc = description !== undefined;
@@ -195,7 +223,9 @@ export class VideoPlayer {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
-          if (this.decoded++ === 0) this.options.recovered();
+          clearTimeout(this.firstFrameTimer);
+          this.firstFrameTimer = undefined;
+          if (this.decoded++ === 0) this.options.recovered(kind);
           this.draw(frame);
         },
         error: (e) => {
@@ -206,8 +236,14 @@ export class VideoPlayer {
         },
       });
       this.decoder = decoder;
-      decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
-        hardwareAcceleration: "no-preference", ...(description ? { description } : {}) });
+      decoder.configure({
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        ...(decoderOptimizeForLatency(kind) ? { optimizeForLatency: true } : {}),
+        hardwareAcceleration: "no-preference",
+        ...(description ? { description } : {}),
+      });
       this.configKey = key;
       this.waitKey = false;
       return true;

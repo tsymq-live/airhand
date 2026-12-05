@@ -1,7 +1,17 @@
 // H.264 Annex-B → AVC 转换（WebKitGTK 只能解码 AVC 格式）：`npm test`
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { annexBToAvc, avcC, bestCodec, codecUsable, splitAnnexB } from "../src/lib/codec.ts";
+import {
+  annexBToAvc,
+  avcC,
+  bestCodec,
+  codecString,
+  codecUsable,
+  decoderOptimizeForLatency,
+  resetDecoderProbeForTest,
+  splitAnnexB,
+  supportedDecoders,
+} from "../src/lib/codec.ts";
 
 const SPS = [0x67, 0x42, 0xc0, 0x28, 0xda, 0x01];
 const PPS = [0x68, 0xce, 0x3c, 0x80];
@@ -50,4 +60,29 @@ test("编码格式优先级：AV1 > HEVC > H.264，取双方都支持的里最�
   assert.ok(codecUsable("h264", [], []));
   assert.ok(!codecUsable("av1", ["h264", "av1"], ["h264", "h265"]));
   assert.ok(codecUsable("h265", ["h264", "h265"], ["h264", "h265"]));
+});
+
+test("supportedDecoders：放宽 H.265 探测顺序，记住命中的 codec 与 optimizeForLatency", async () => {
+  const prev = (globalThis as any).VideoDecoder;
+  const tried: any[] = [];
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      tried.push({ codec: cfg.codec, latency: cfg.optimizeForLatency, hw: cfg.hardwareAcceleration });
+      if (cfg.codec.startsWith("avc1.")) return { supported: true };
+      if (cfg.codec === "hev1.1.6.L123.B0" && !cfg.optimizeForLatency) return { supported: true };
+      return { supported: false };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    const out = await supportedDecoders();
+    assert.deepEqual(out, ["h264", "h265"]);
+    assert.equal(codecString("h265", new Uint8Array(0)), "hev1.1.6.L123.B0");
+    assert.equal(decoderOptimizeForLatency("h265"), false);
+    assert.equal(decoderOptimizeForLatency("h264"), true);
+    assert.ok(tried.some((t) => t.codec === "hvc1.1.6.L153.B0" && t.latency === true));
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
 });

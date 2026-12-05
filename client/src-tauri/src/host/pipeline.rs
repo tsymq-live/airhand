@@ -21,7 +21,7 @@ use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
 use airhand_link::refs::Plan;
 use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{HostMsg, Notice, QualitySettings};
+use airhand_proto::session::{Codec, HostMsg, Notice, QualitySettings};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -37,6 +37,45 @@ const REFINE_FRAMES: u8 = 8;
 const REFINE_AFTER: Duration = Duration::from_millis(200);
 /// 补的这一帧不到这么大，说明已经没什么可补的了
 const REFINE_DONE_BYTES: usize = 512;
+
+/// 编码器连续输出空帧（`Ok(None)`）时是否应判定为失效：
+/// 强制关键帧连续 3 次无输出，或常规连续 5 次无输出。
+pub(crate) fn empty_output_failed(empty_outputs: u32, force_key: bool) -> bool {
+    (force_key && empty_outputs >= 3) || empty_outputs >= 5
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureAction {
+    RetryOnCpu,
+    BlacklistCodec(Codec),
+    Recreate,
+    CountH264Failure,
+    RecreateSoftware,
+}
+
+pub(crate) fn classify_encoder_failure(
+    codec: Codec,
+    hardware: bool,
+    uses_gpu: bool,
+    never_output: bool,
+    non_h264_failures: &mut u32,
+) -> FailureAction {
+    if uses_gpu {
+        return FailureAction::RetryOnCpu;
+    }
+    if hardware && codec != Codec::H264 {
+        *non_h264_failures += 1;
+        if never_output || *non_h264_failures >= 2 {
+            *non_h264_failures = 0;
+            return FailureAction::BlacklistCodec(codec);
+        }
+        return FailureAction::Recreate;
+    }
+    if hardware {
+        return FailureAction::CountH264Failure;
+    }
+    FailureAction::RecreateSoftware
+}
 
 pub struct Pipeline {
     ctrl: Arc<Ctrl>,
@@ -193,9 +232,14 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut draw = settings.draw_cursor;
     let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
-    // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
+    // H.264 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面；
+    // 非 H.264（H.265 / AV1）硬件编码失败按格式拉黑，不累扣 H.264 硬件的失败额度
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
+    let mut non_h264_failures = 0u32;
+    let mut empty_outputs = 0u32;
+    let mut encoded_any_for_current = false;
+    let mut local_blacklisted: Vec<Codec> = Vec::new();
     let (mut frame_seq, mut cursor_seq, mut shape_seq) = (0u64, 0u64, 0u64);
     // 光标有变化还没发出去（大块通道的队列满了）：下一轮再发最新的
     let mut cursor_pending = false;
@@ -219,7 +263,13 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         if v != ver {
             ver = v;
             let prev_short = settings.max_short;
+            let prev_codec = settings.codec;
             settings = *ctrl.settings.lock().unwrap();
+            if settings.codec != prev_codec {
+                non_h264_failures = 0;
+                empty_outputs = 0;
+                gpu_failures = 0;
+            }
             // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
             if resized || settings.draw_cursor != draw {
@@ -357,17 +407,24 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         pacer.done(if fresh { frame.captured } else { started });
 
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
+        let mut effective_settings = settings;
+        if local_blacklisted.contains(&effective_settings.codec) {
+            effective_settings.codec = Codec::H264;
+        }
         if !enc
             .as_ref()
-            .is_some_and(|e| e.compatible(&frame, &settings))
+            .is_some_and(|e| e.compatible(&frame, &effective_settings))
         {
             drop_encoder(&mut enc);
+            empty_outputs = 0;
+            encoded_any_for_current = false;
             match Encoder::new(
                 &frame,
-                &settings,
+                &effective_settings,
                 ctrl.flow.bitrate_kbps(),
                 hw_failures < 3,
                 gpu_failures < 2,
+                stream == 0,
             ) {
                 Ok(e) => {
                     let mut info = e.info().clone();
@@ -416,6 +473,11 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         }
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
+                empty_outputs = 0;
+                encoded_any_for_current = true;
+                if e.info().codec != Codec::H264 {
+                    non_h264_failures = 0;
+                }
                 if ctrl.stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -462,21 +524,79 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
             }
             Ok(None) => {
+                empty_outputs += 1;
                 if force {
+                    ctrl.force_key.store(true, Ordering::Release);
+                }
+                if empty_output_failed(empty_outputs, force) {
+                    let failed_codec = e.info().codec;
+                    let uses_gpu = e.uses_gpu();
+                    let hardware = e.info().hardware;
+                    warn!(
+                        ?failed_codec,
+                        gpu = uses_gpu,
+                        empty_outputs,
+                        force,
+                        "encoder repeatedly returned empty output, recreating the encoder"
+                    );
+                    match classify_encoder_failure(
+                        failed_codec,
+                        hardware,
+                        uses_gpu,
+                        !encoded_any_for_current,
+                        &mut non_h264_failures,
+                    ) {
+                        FailureAction::RetryOnCpu => gpu_failures += 1,
+                        FailureAction::BlacklistCodec(c) => {
+                            if !local_blacklisted.contains(&c) {
+                                local_blacklisted.push(c);
+                            }
+                            if stream == 0 {
+                                super::encoder::blacklist_codec(c);
+                            }
+                            gpu_failures = 0;
+                        }
+                        FailureAction::CountH264Failure => hw_failures += 1,
+                        FailureAction::Recreate | FailureAction::RecreateSoftware => {}
+                    }
+                    drop_encoder(&mut enc);
+                    empty_outputs = 0;
+                    encoded_any_for_current = false;
                     ctrl.force_key.store(true, Ordering::Release);
                 }
             }
             Err(err) => {
+                let failed_codec = e.info().codec;
+                let uses_gpu = e.uses_gpu();
+                let hardware = e.info().hardware;
                 warn!(
-                    gpu = e.uses_gpu(),
+                    ?failed_codec,
+                    gpu = uses_gpu,
                     "encoding failed, recreating the encoder: {err:#}"
                 );
-                if e.uses_gpu() {
-                    gpu_failures += 1;
-                } else if e.info().hardware {
-                    hw_failures += 1;
+                match classify_encoder_failure(
+                    failed_codec,
+                    hardware,
+                    uses_gpu,
+                    !encoded_any_for_current,
+                    &mut non_h264_failures,
+                ) {
+                    FailureAction::RetryOnCpu => gpu_failures += 1,
+                    FailureAction::BlacklistCodec(c) => {
+                        if !local_blacklisted.contains(&c) {
+                            local_blacklisted.push(c);
+                        }
+                        if stream == 0 {
+                            super::encoder::blacklist_codec(c);
+                        }
+                        gpu_failures = 0;
+                    }
+                    FailureAction::CountH264Failure => hw_failures += 1,
+                    FailureAction::Recreate | FailureAction::RecreateSoftware => {}
                 }
                 drop_encoder(&mut enc);
+                empty_outputs = 0;
+                encoded_any_for_current = false;
                 ctrl.force_key.store(true, Ordering::Release);
             }
         }
@@ -527,5 +647,54 @@ mod tests {
         drop(control);
         stop.store(false, Ordering::Release);
         assert!(!send_msg_cancellable(&out, &stop, &HostMsg::Notice(None)));
+    }
+
+    #[test]
+    fn empty_output_triggers_failure_at_thresholds() {
+        assert!(!empty_output_failed(1, true));
+        assert!(!empty_output_failed(2, true));
+        assert!(empty_output_failed(3, true));
+        assert!(!empty_output_failed(4, false));
+        assert!(empty_output_failed(5, false));
+    }
+
+    #[test]
+    fn encoder_failure_isolation_between_codecs() {
+        let mut non_h264 = 0;
+        // GPU path always falls back to CPU memory first
+        assert_eq!(
+            classify_encoder_failure(Codec::AV1, true, true, true, &mut non_h264),
+            FailureAction::RetryOnCpu
+        );
+        assert_eq!(non_h264, 0);
+
+        // Non-H264 hardware encoder that never produced a frame is blacklisted immediately
+        assert_eq!(
+            classify_encoder_failure(Codec::AV1, true, false, true, &mut non_h264),
+            FailureAction::BlacklistCodec(Codec::AV1)
+        );
+        assert_eq!(non_h264, 0);
+
+        // Non-H264 hardware encoder that worked before tolerates 1 transient error, blacklists on 2nd
+        assert_eq!(
+            classify_encoder_failure(Codec::H265, true, false, false, &mut non_h264),
+            FailureAction::Recreate
+        );
+        assert_eq!(non_h264, 1);
+        assert_eq!(
+            classify_encoder_failure(Codec::H265, true, false, false, &mut non_h264),
+            FailureAction::BlacklistCodec(Codec::H265)
+        );
+        assert_eq!(non_h264, 0);
+
+        // H.264 hardware failure counts toward H.264 hardware retry budget instead of blacklisting
+        assert_eq!(
+            classify_encoder_failure(Codec::H264, true, false, true, &mut non_h264),
+            FailureAction::CountH264Failure
+        );
+        assert_eq!(
+            classify_encoder_failure(Codec::H264, false, false, false, &mut non_h264),
+            FailureAction::RecreateSoftware
+        );
     }
 }

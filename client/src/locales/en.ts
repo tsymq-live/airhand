@@ -432,6 +432,7 @@ const en: Record<MsgKey, Msg> = {
     "The remote computer's Windows is marked as Windows To Go, so Windows won't let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate and high CPU use. If it doesn't boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in that computer's registry, then restart it",
   "notice.h264Undecodable": "This computer can't decode the H.264 video",
   "notice.codecFallback": "This computer can't decode {codec} video. Switched to {to}",
+  "notice.encoderFallback": "The remote computer couldn't encode {codec} video. Switched to {to}",
   "notice.noOpus": "This computer can't decode Opus, so remote sound can't be played",
   "notice.fileError": "Couldn't transfer “{name}”: {reason}",
   "notice.filesUnsupported": "The remote Airhand is too old to transfer files through the clipboard",
