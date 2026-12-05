@@ -14,10 +14,14 @@ import type {
   BrowserLoginStart,
   CloudDevicesSnapshot,
   CloudSavedDevice,
+  ConfirmPasswordResetInput,
   DeviceGroup,
+  LoginOutcome,
   OwnedDevice,
   PopoutFrames,
   SavedDevice,
+  SendEmailCodeInput,
+  SendEmailCodeResult,
   ServerAuthInfo,
   ServerConfig,
   ServerSettings,
@@ -25,6 +29,7 @@ import type {
   UpdateStatus,
   Updates,
   UpsertSavedDeviceInput,
+  VerifyLoginEmailInput,
   WindowFrame,
 } from "../api";
 import { ConsoleLink } from "../console";
@@ -85,13 +90,35 @@ const account: AccountBackend = {
   state: (refresh) => invoke<AccountState>("account_state", refresh !== undefined ? { refresh } : {}),
   onChanged: (cb) => unlistenLater(listen<AccountState>("account-changed", (e) => cb(e.payload))),
   serverInfo: () => invoke<ServerAuthInfo>("account_server_info"),
-  loginPassword: (username, password) => invoke<AccountState>("account_login_password", { username, password }),
+  loginPassword: (username, password, lang) =>
+    invoke<LoginOutcome>("account_login_password", { username, password, lang }),
+  sendEmailCode: (input: SendEmailCodeInput) =>
+    invoke<SendEmailCodeResult>("account_send_email_code", {
+      purpose: input.purpose,
+      email: input.email,
+      challengeToken: input.challengeToken,
+      lang: input.lang,
+    }),
+  verifyLoginEmail: (input: VerifyLoginEmailInput) =>
+    invoke<AccountState>("account_verify_login_email", {
+      challengeToken: input.challengeToken,
+      code: input.code,
+      email: input.email,
+    }),
+  confirmPasswordReset: (input: ConfirmPasswordResetInput) =>
+    invoke<void>("account_confirm_password_reset", {
+      email: input.email,
+      code: input.code,
+      newPassword: input.newPassword,
+    }),
   registerPassword: (input) =>
     invoke<AccountState>("account_register_password", {
       username: input.username,
       password: input.password,
       displayName: input.displayName,
       inviteCode: input.inviteCode,
+      email: input.email,
+      emailCode: input.emailCode,
     }),
   completeSetup: (input) =>
     invoke<AccountState>("account_complete_setup", {

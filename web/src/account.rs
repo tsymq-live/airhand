@@ -68,7 +68,37 @@ pub struct AccountUser {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
     pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAuthStatus {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub verify_on_register: bool,
+    #[serde(default)]
+    pub verify_on_login: bool,
+    #[serde(default)]
+    pub password_reset_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginChallenge {
+    pub requires_email_verification: bool,
+    pub challenge_token: String,
+    #[serde(default)]
+    pub masked_email: String,
+    #[serde(default)]
+    pub needs_email_binding: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +137,8 @@ pub struct ServerAuthInfo {
     pub public_api_url: Option<String>,
     #[serde(default = "default_oauth_providers")]
     pub oauth: OAuthProviders,
+    #[serde(default)]
+    pub email: EmailAuthStatus,
 }
 
 fn default_oauth_providers() -> OAuthProviders {
@@ -1022,6 +1054,8 @@ struct StateQuery {
 struct LoginPayload {
     username: String,
     password: String,
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1033,6 +1067,39 @@ struct RegisterPayload {
     display_name: Option<String>,
     #[serde(default)]
     invite_code: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    email_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendEmailCodePayload {
+    purpose: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    challenge_token: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyLoginEmailPayload {
+    challenge_token: String,
+    code: String,
+    #[serde(default)]
+    email: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmPasswordResetPayload {
+    email: String,
+    code: String,
+    new_password: String,
 }
 
 #[derive(Deserialize)]
@@ -1049,7 +1116,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/state", get(get_state))
         .route("/server-info", get(get_server_info))
         .route("/login", post(post_login))
+        .route("/login/verify", post(post_verify_login_email))
         .route("/register", post(post_register))
+        .route("/email/send-code", post(post_send_email_code))
+        .route("/password-reset/confirm", post(post_confirm_password_reset))
         .route("/setup", post(post_setup))
         .route("/browser-login/start", post(post_browser_start))
         .route("/browser-login/poll", post(post_browser_poll))
@@ -1165,21 +1235,179 @@ async fn post_login(
     req_conn: Option<axum::Extension<Conn>>,
     Json(body): Json<LoginPayload>,
 ) -> Result<Response, ApiRejection> {
-    let payload = serde_json::json!({
+    verify_mutation_csrf(&headers)?;
+    let mut payload = serde_json::json!({
         "username": body.username.trim(),
         "password": body.password,
         "clientType": "web",
         "clientName": app.link.name,
     });
+    if let Some(lang) = body
+        .lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("lang".into(), serde_json::Value::String(lang.to_string()));
+    }
+    let urls = app.account.candidate_urls()?;
+    let fp = app.account.current_fingerprint();
+    let raw: serde_json::Value = request_json(
+        &urls,
+        fp,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        None,
+        Some(&payload),
+    )
+    .await?;
+    if raw
+        .get("requiresEmailVerification")
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        let challenge: LoginChallenge = serde_json::from_value(raw).map_err(|e| {
+            ApiRejection::from(HttpCallError::Other(AccountError::new(
+                "decode_error",
+                format!("invalid server JSON: {e}"),
+            )))
+        })?;
+        return Ok(Json(challenge).into_response());
+    }
+    let resp: LoginResponse = serde_json::from_value(raw).map_err(|e| {
+        ApiRejection::from(HttpCallError::Other(AccountError::new(
+            "decode_error",
+            format!("invalid server JSON: {e}"),
+        )))
+    })?;
+    let (session, new_cookie) = match req_sid.as_ref().map(|e| &e.0) {
+        Some(sid) if is_valid_sid(&sid.0) => (app.account.get_or_create_session(&sid.0), None),
+        _ => {
+            let sid = generate_sid();
+            let s = app.account.get_or_create_session(&sid);
+            (s, Some(sid))
+        }
+    };
+    session.set_auth(resp.session_token, resp.user);
+    let mut res = Json(app.account.state_for(&session)).into_response();
+    if let Some(sid) = new_cookie {
+        let secure = req_conn.is_some_and(|c| c.tls);
+        res.headers_mut()
+            .append(SET_COOKIE, build_sid_cookie(&sid, secure));
+    }
+    Ok(res)
+}
+
+async fn post_verify_login_email(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_sid: Option<axum::Extension<WebSid>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    Json(body): Json<VerifyLoginEmailPayload>,
+) -> Result<Response, ApiRejection> {
+    let mut payload = serde_json::json!({
+        "challengeToken": body.challenge_token.trim(),
+        "code": body.code.trim(),
+    });
+    if let Some(email) = body
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("email".into(), serde_json::Value::String(email.to_string()));
+    }
     forward_auth_session(
         &app,
         &headers,
         req_sid.as_ref().map(|e| &e.0),
         req_conn.as_ref().map(|e| &e.0),
-        "/api/auth/login",
+        "/api/auth/login/verify",
         payload,
     )
     .await
+}
+
+async fn post_send_email_code(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(body): Json<SendEmailCodePayload>,
+) -> Result<Json<serde_json::Value>, ApiRejection> {
+    verify_mutation_csrf(&headers)?;
+    let mut payload = serde_json::json!({
+        "purpose": body.purpose.trim(),
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(email) = body
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("email".into(), serde_json::Value::String(email.to_string()));
+        }
+        if let Some(tok) = body
+            .challenge_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "challengeToken".into(),
+                serde_json::Value::String(tok.to_string()),
+            );
+        }
+        if let Some(lang) = body
+            .lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("lang".into(), serde_json::Value::String(lang.to_string()));
+        }
+    }
+    let urls = app.account.candidate_urls()?;
+    let fp = app.account.current_fingerprint();
+    let res: serde_json::Value = request_json(
+        &urls,
+        fp,
+        Method::POST,
+        "/api/auth/email/send-code",
+        None,
+        None,
+        Some(&payload),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn post_confirm_password_reset(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(body): Json<ConfirmPasswordResetPayload>,
+) -> Result<Json<serde_json::Value>, ApiRejection> {
+    verify_mutation_csrf(&headers)?;
+    let payload = serde_json::json!({
+        "email": body.email.trim(),
+        "code": body.code.trim(),
+        "newPassword": body.new_password,
+    });
+    let urls = app.account.candidate_urls()?;
+    let fp = app.account.current_fingerprint();
+    let res: serde_json::Value = request_json(
+        &urls,
+        fp,
+        Method::POST,
+        "/api/auth/password-reset/confirm",
+        None,
+        None,
+        Some(&payload),
+    )
+    .await?;
+    Ok(Json(res))
 }
 
 async fn post_register(
@@ -1215,6 +1443,28 @@ async fn post_register(
         {
             obj.insert(
                 "inviteCode".into(),
+                serde_json::Value::String(code.to_string()),
+            );
+        }
+        if let Some(email) = body
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "email".into(),
+                serde_json::Value::String(email.to_string()),
+            );
+        }
+        if let Some(code) = body
+            .email_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "emailCode".into(),
                 serde_json::Value::String(code.to_string()),
             );
         }
@@ -1634,6 +1884,7 @@ mod tests {
                 username: "alice".into(),
                 display_name: "Alice".into(),
                 email: String::new(),
+                email_verified: false,
                 role: "user".into(),
             },
         );
@@ -1950,6 +2201,245 @@ mod tests {
             .unwrap();
         assert_eq!(ok_setup.status(), StatusCode::OK);
         assert_eq!(rx.borrow().as_deref(), Some("ahs_setup_789"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn web_account_email_challenge_reset_and_register_proxy() {
+        let upstream = Router::new()
+            .route(
+                "/api/health",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "needsSetup": false,
+                        "registrationMode": "open",
+                        "guestRelayKbps": 1000,
+                        "email": {
+                            "configured": true,
+                            "verifyOnRegister": true,
+                            "verifyOnLogin": true,
+                            "passwordResetEnabled": true
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/auth/email/send-code",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["purpose"], "register");
+                    assert_eq!(body["email"], "bob@example.com");
+                    assert_eq!(body["lang"], "zh");
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "expiresInSecs": 600,
+                        "cooldownSecs": 60
+                    }))
+                }),
+            )
+            .route(
+                "/api/auth/register",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["email"], "bob@example.com");
+                    assert_eq!(body["emailCode"], "123456");
+                    Json(serde_json::json!({
+                        "user": {
+                            "id": "u_bob",
+                            "username": "bob",
+                            "displayName": "Bob",
+                            "email": "bob@example.com",
+                            "emailVerified": true,
+                            "role": "user"
+                        },
+                        "sessionToken": "ahs_reg_email"
+                    }))
+                }),
+            )
+            .route(
+                "/api/auth/login",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["lang"], "en");
+                    Json(serde_json::json!({
+                        "requiresEmailVerification": true,
+                        "challengeToken": "chal_abc",
+                        "maskedEmail": "b***@example.com",
+                        "needsEmailBinding": false,
+                        "expiresInSecs": 600,
+                        "cooldownSecs": 60
+                    }))
+                }),
+            )
+            .route(
+                "/api/auth/login/verify",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["challengeToken"], "chal_abc");
+                    assert_eq!(body["code"], "654321");
+                    Json(serde_json::json!({
+                        "user": {
+                            "id": "u_bob",
+                            "username": "bob",
+                            "displayName": "Bob",
+                            "email": "bob@example.com",
+                            "emailVerified": true,
+                            "role": "user"
+                        },
+                        "sessionToken": "ahs_login_email"
+                    }))
+                }),
+            )
+            .route(
+                "/api/auth/password-reset/confirm",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["email"], "bob@example.com");
+                    assert_eq!(body["code"], "111222");
+                    assert_eq!(body["newPassword"], "newpass1234");
+                    Json(serde_json::json!({ "ok": true }))
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let link = Arc::new(LinkConfig::new("127.0.0.1:4433", "", "Airhand Web", "linux").unwrap());
+        let hub = Arc::new(AccountHub::new(
+            link.clone(),
+            Some(format!("http://{addr}")),
+        ));
+        let app = Arc::new(App {
+            link,
+            auth: None,
+            identity: airhand_link::secure::Identity::generate(),
+            account: hub,
+        });
+        let tmp = std::env::temp_dir().join(format!("airhand-web-email-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let router = crate::http::router(app.clone(), &tmp);
+
+        let info_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/account/server-info")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info_res.status(), StatusCode::OK);
+        let info_body = axum::body::to_bytes(info_res.into_body(), 16384).await.unwrap();
+        let info_json: serde_json::Value = serde_json::from_slice(&info_body).unwrap();
+        assert_eq!(info_json["email"]["configured"], true);
+        assert_eq!(info_json["email"]["verifyOnRegister"], true);
+        assert_eq!(info_json["email"]["verifyOnLogin"], true);
+        assert_eq!(info_json["email"]["passwordResetEnabled"], true);
+
+        let send_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/email/send-code")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"purpose":"register","email":"bob@example.com","lang":"zh"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(send_res.status(), StatusCode::OK);
+
+        let reg_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/register")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"username":"bob","password":"password123","email":"bob@example.com","emailCode":"123456"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_res.status(), StatusCode::OK);
+
+        let chal_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"username":"bob","password":"password123","lang":"en"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chal_res.status(), StatusCode::OK);
+        assert!(chal_res.headers().get(SET_COOKIE).is_none());
+        let chal_body = axum::body::to_bytes(chal_res.into_body(), 16384).await.unwrap();
+        let chal_json: serde_json::Value = serde_json::from_slice(&chal_body).unwrap();
+        assert_eq!(chal_json["requiresEmailVerification"], true);
+        assert_eq!(chal_json["challengeToken"], "chal_abc");
+
+        let ver_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/login/verify")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"challengeToken":"chal_abc","code":"654321"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ver_res.status(), StatusCode::OK);
+        let set_cookie = ver_res
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let sid = set_cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
+            .unwrap()
+            .to_string();
+        let rx = app.account.get_or_create_session(&sid).subscribe_token();
+        assert_eq!(rx.borrow().as_deref(), Some("ahs_login_email"));
+
+        let reset_res = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/password-reset/confirm")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"email":"bob@example.com","code":"111222","newPassword":"newpass1234"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset_res.status(), StatusCode::OK);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

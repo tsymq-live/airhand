@@ -2,6 +2,13 @@ export type RegistrationMode = "open" | "invite" | "admin_only";
 export type OAuthProviderName = "google" | "github" | "wechat";
 export type ServerMode = "full" | "control" | "relay";
 
+export interface EmailStatus {
+  configured: boolean;
+  verifyOnRegister: boolean;
+  verifyOnLogin: boolean;
+  passwordResetEnabled: boolean;
+}
+
 export interface HealthInfo {
   ok: boolean;
   version: string;
@@ -18,6 +25,7 @@ export interface HealthInfo {
     github: boolean;
     wechat: boolean;
   };
+  email?: EmailStatus;
 }
 
 export interface UserRecord {
@@ -25,6 +33,7 @@ export interface UserRecord {
   username: string;
   displayName: string;
   email: string;
+  emailVerified?: boolean;
   role: string;
   disabled: boolean;
   hasPassword: boolean;
@@ -186,6 +195,31 @@ export interface MaskedOAuthProviderConfig {
   clientSecretHint: string;
 }
 
+export type SmtpSecurity = "tls" | "starttls" | "none";
+
+export interface MaskedSmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  hasPassword: boolean;
+  passwordHint: string;
+  fromEmail: string;
+  fromName: string;
+}
+
+export interface SmtpConfigUpdate {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  password?: string;
+  fromEmail: string;
+  fromName: string;
+}
+
 export interface MaskedSettings {
   registrationMode: RegistrationMode;
   guestRelayKbps: number;
@@ -194,6 +228,10 @@ export interface MaskedSettings {
   publicApiUrl: string | null;
   auditLogRetentionDays: number;
   connectionLogRetentionDays: number;
+  emailLogRetentionDays: number;
+  emailVerifyRegister: boolean;
+  emailVerifyLogin: boolean;
+  smtp: MaskedSmtpConfig;
   oauthGoogle: MaskedOAuthProviderConfig;
   oauthGithub: MaskedOAuthProviderConfig;
   oauthWechat: MaskedOAuthProviderConfig;
@@ -213,6 +251,10 @@ export interface SettingsUpdate {
   publicApiUrl?: string | null;
   auditLogRetentionDays?: number;
   connectionLogRetentionDays?: number;
+  emailLogRetentionDays?: number;
+  emailVerifyRegister?: boolean;
+  emailVerifyLogin?: boolean;
+  smtp?: SmtpConfigUpdate;
   oauthGoogle?: OAuthProviderUpdate;
   oauthGithub?: OAuthProviderUpdate;
   oauthWechat?: OAuthProviderUpdate;
@@ -434,6 +476,7 @@ export interface AdminHostDetail {
 export interface PurgeLogsResult {
   deletedAudit: number;
   deletedConnections: number;
+  deletedEmail?: number;
 }
 
 export interface StorageStats {
@@ -441,6 +484,7 @@ export interface StorageStats {
   walBytes: number;
   auditLogCount: number;
   connectionLogCount: number;
+  emailLogCount?: number;
 }
 
 export interface AdminUsersQuery {
@@ -491,4 +535,82 @@ export interface AdminConnectionLogsQuery {
   toTs?: number;
   limit?: number;
   offset?: number;
+}
+
+export interface LoginChallengeResponse {
+  requiresEmailVerification: true;
+  challengeToken: string;
+  maskedEmail: string;
+  needsEmailBinding: boolean;
+  expiresInSecs: number;
+  cooldownSecs: number;
+}
+
+export type LoginResponse = AuthSessionResponse | LoginChallengeResponse;
+
+export function isLoginChallenge(
+  resp: LoginResponse,
+): resp is LoginChallengeResponse {
+  return (
+    "requiresEmailVerification" in resp &&
+    resp.requiresEmailVerification === true
+  );
+}
+
+export type EmailPurpose =
+  | "register"
+  | "login"
+  | "reset_password"
+  | "verify_email"
+  | "test";
+
+export interface EmailLogEntry {
+  id: number;
+  createdAt: number;
+  purpose: EmailPurpose | string;
+  toEmail: string;
+  fromEmail: string;
+  subject: string;
+  status: "sent" | "failed" | string;
+  errorMessage: string;
+  userId: string | null;
+  username: string;
+  ip: string;
+  smtpHost: string;
+  durationMs: number;
+}
+
+export interface EmailLogSummary {
+  totalSent: number;
+  totalFailed: number;
+}
+
+export interface EmailLogsResponse {
+  logs: EmailLogEntry[];
+  total: number;
+  summary: EmailLogSummary;
+}
+
+export interface AdminEmailLogsQuery {
+  q?: string;
+  toEmail?: string;
+  purpose?: string;
+  status?: string;
+  fromTs?: number;
+  toTs?: number;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SendEmailCodeResponse {
+  ok: boolean;
+  expiresInSecs: number;
+  cooldownSecs: number;
+}
+
+export interface TestSmtpResponse {
+  ok: boolean;
+  log?: EmailLogEntry;
+  error?: string;
+  message?: string;
 }

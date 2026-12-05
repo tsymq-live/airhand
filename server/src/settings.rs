@@ -15,6 +15,7 @@ pub const DEFAULT_GUEST_FILE_LIMIT: u64 = 10 << 20;
 pub const UNLIMITED_FILE_LIMIT: u64 = u64::MAX;
 pub const DEFAULT_AUDIT_LOG_RETENTION_DAYS: u64 = 90;
 pub const DEFAULT_CONNECTION_LOG_RETENTION_DAYS: u64 = 90;
+pub const DEFAULT_EMAIL_LOG_RETENTION_DAYS: u64 = 90;
 pub const MAX_LOG_RETENTION_DAYS: u64 = 3650;
 
 pub const KEY_REGISTRATION_MODE: &str = "registration_mode";
@@ -27,6 +28,10 @@ pub const KEY_OAUTH_GITHUB: &str = "oauth_github";
 pub const KEY_OAUTH_WECHAT: &str = "oauth_wechat";
 pub const KEY_AUDIT_LOG_RETENTION_DAYS: &str = "audit_log_retention_days";
 pub const KEY_CONNECTION_LOG_RETENTION_DAYS: &str = "connection_log_retention_days";
+pub const KEY_EMAIL_VERIFY_REGISTER: &str = "email_verify_register";
+pub const KEY_EMAIL_VERIFY_LOGIN: &str = "email_verify_login";
+pub const KEY_SMTP_CONFIG: &str = "smtp_config";
+pub const KEY_EMAIL_LOG_RETENTION_DAYS: &str = "email_log_retention_days";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +61,175 @@ impl RegistrationMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SmtpSecurity {
+    #[default]
+    Tls,
+    Starttls,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmtpConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub security: SmtpSecurity,
+    pub username: String,
+    pub password: String,
+    pub from_email: String,
+    pub from_name: String,
+}
+
+impl Default for SmtpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 465,
+            security: SmtpSecurity::Tls,
+            username: String::new(),
+            password: String::new(),
+            from_email: String::new(),
+            from_name: "Airhand".to_string(),
+        }
+    }
+}
+
+fn secret_hint(secret: &str) -> String {
+    if secret.is_empty() {
+        String::new()
+    } else {
+        let tail: String = secret
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        format!("****{tail}")
+    }
+}
+
+impl SmtpConfig {
+    pub fn is_configured(&self) -> bool {
+        self.enabled
+            && !self.host.trim().is_empty()
+            && self.port > 0
+            && !self.from_email.trim().is_empty()
+            && crate::auth::validate_email(&self.from_email).is_ok()
+    }
+
+    pub fn masked(&self) -> MaskedSmtpConfig {
+        MaskedSmtpConfig {
+            enabled: self.enabled,
+            host: self.host.clone(),
+            port: self.port,
+            security: self.security,
+            username: self.username.clone(),
+            has_password: !self.password.is_empty(),
+            password_hint: secret_hint(&self.password),
+            from_email: self.from_email.clone(),
+            from_name: self.from_name.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskedSmtpConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub security: SmtpSecurity,
+    pub username: String,
+    pub has_password: bool,
+    pub password_hint: String,
+    pub from_email: String,
+    pub from_name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmtpConfigUpdate {
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub security: SmtpSecurity,
+    #[serde(default)]
+    pub username: String,
+    /// `None` 或 `"********"` 保留已保存的密码；`Some("")` 清除密码；其余更新。
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub from_email: String,
+    #[serde(default)]
+    pub from_name: String,
+}
+
+pub fn merge_smtp(cur: &SmtpConfig, upd: SmtpConfigUpdate) -> Result<SmtpConfig, &'static str> {
+    let has_crlf = |s: &str| s.contains('\r') || s.contains('\n') || s.contains('\0');
+    if has_crlf(&upd.host)
+        || has_crlf(&upd.username)
+        || has_crlf(&upd.from_email)
+        || has_crlf(&upd.from_name)
+    {
+        return Err("SMTP settings must not contain control or newline characters");
+    }
+    let host = upd.host.trim().to_string();
+    let username = upd.username.trim().to_string();
+    let from_email = upd.from_email.trim().to_string();
+    let from_name = upd.from_name.trim().chars().take(64).collect::<String>();
+    let password = match upd.password.as_deref() {
+        None | Some("********") => cur.password.clone(),
+        Some(s) => {
+            if has_crlf(s) {
+                return Err("SMTP password must not contain control or newline characters");
+            }
+            s.to_string()
+        }
+    };
+
+    if !host.is_empty() && host.chars().any(char::is_whitespace) {
+        return Err("SMTP host must not contain whitespace");
+    }
+    if !from_email.is_empty() && crate::auth::validate_email(&from_email).is_err() {
+        return Err("invalid SMTP sender email address");
+    }
+    if upd.enabled {
+        if host.is_empty() {
+            return Err("enabled SMTP requires non-empty host");
+        }
+        if upd.port == 0 {
+            return Err("enabled SMTP requires port between 1 and 65535");
+        }
+        if from_email.is_empty() {
+            return Err("enabled SMTP requires valid fromEmail");
+        }
+    }
+
+    Ok(SmtpConfig {
+        enabled: upd.enabled,
+        host,
+        port: if upd.port == 0 { cur.port.max(1) } else { upd.port },
+        security: upd.security,
+        username,
+        password,
+        from_email,
+        from_name: if from_name.is_empty() {
+            "Airhand".to_string()
+        } else {
+            from_name
+        },
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthProviderConfig {
@@ -70,25 +244,11 @@ impl OAuthProviderConfig {
     }
 
     pub fn masked(&self) -> MaskedOAuthProviderConfig {
-        let hint = if self.client_secret.is_empty() {
-            String::new()
-        } else {
-            let tail: String = self
-                .client_secret
-                .chars()
-                .rev()
-                .take(4)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            format!("****{tail}")
-        };
         MaskedOAuthProviderConfig {
             enabled: self.enabled,
             client_id: self.client_id.clone(),
             has_client_secret: !self.client_secret.is_empty(),
-            client_secret_hint: hint,
+            client_secret_hint: secret_hint(&self.client_secret),
         }
     }
 }
@@ -123,6 +283,9 @@ pub struct SettingsDefaults {
     pub public_api_url: Option<String>,
     pub audit_log_retention_days: u64,
     pub connection_log_retention_days: u64,
+    pub email_log_retention_days: u64,
+    pub email_verify_register: bool,
+    pub email_verify_login: bool,
 }
 
 impl Default for SettingsDefaults {
@@ -135,6 +298,9 @@ impl Default for SettingsDefaults {
             public_api_url: None,
             audit_log_retention_days: DEFAULT_AUDIT_LOG_RETENTION_DAYS,
             connection_log_retention_days: DEFAULT_CONNECTION_LOG_RETENTION_DAYS,
+            email_log_retention_days: DEFAULT_EMAIL_LOG_RETENTION_DAYS,
+            email_verify_register: false,
+            email_verify_login: false,
         }
     }
 }
@@ -152,6 +318,10 @@ pub struct Settings {
     pub oauth_wechat: OAuthProviderConfig,
     pub audit_log_retention_days: u64,
     pub connection_log_retention_days: u64,
+    pub email_log_retention_days: u64,
+    pub email_verify_register: bool,
+    pub email_verify_login: bool,
+    pub smtp: SmtpConfig,
 }
 
 impl Settings {
@@ -169,6 +339,10 @@ impl Settings {
             connection_log_retention_days: d
                 .connection_log_retention_days
                 .min(MAX_LOG_RETENTION_DAYS),
+            email_log_retention_days: d.email_log_retention_days.min(MAX_LOG_RETENTION_DAYS),
+            email_verify_register: d.email_verify_register,
+            email_verify_login: d.email_verify_login,
+            smtp: SmtpConfig::default(),
         }
     }
 
@@ -220,6 +394,22 @@ impl Settings {
         {
             self.connection_log_retention_days = n.min(MAX_LOG_RETENTION_DAYS);
         }
+        if let Some(v) = rows.get(KEY_EMAIL_LOG_RETENTION_DAYS)
+            && let Ok(n) = v.trim().parse::<u64>()
+        {
+            self.email_log_retention_days = n.min(MAX_LOG_RETENTION_DAYS);
+        }
+        if let Some(v) = rows.get(KEY_EMAIL_VERIFY_REGISTER) {
+            self.email_verify_register = parse_bool(v);
+        }
+        if let Some(v) = rows.get(KEY_EMAIL_VERIFY_LOGIN) {
+            self.email_verify_login = parse_bool(v);
+        }
+        if let Some(v) = rows.get(KEY_SMTP_CONFIG)
+            && let Ok(cfg) = serde_json::from_str::<SmtpConfig>(v)
+        {
+            self.smtp = cfg;
+        }
     }
 
     pub fn to_db_pairs(&self) -> anyhow::Result<Vec<(&'static str, String)>> {
@@ -252,6 +442,29 @@ impl Settings {
                 KEY_CONNECTION_LOG_RETENTION_DAYS,
                 self.connection_log_retention_days.to_string(),
             ),
+            (
+                KEY_EMAIL_LOG_RETENTION_DAYS,
+                self.email_log_retention_days.to_string(),
+            ),
+            (
+                KEY_EMAIL_VERIFY_REGISTER,
+                if self.email_verify_register {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
+            (
+                KEY_EMAIL_VERIFY_LOGIN,
+                if self.email_verify_login {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
+            (KEY_SMTP_CONFIG, serde_json::to_string(&self.smtp)?),
         ])
     }
 
@@ -267,6 +480,10 @@ impl Settings {
             oauth_wechat: self.oauth_wechat.masked(),
             audit_log_retention_days: self.audit_log_retention_days,
             connection_log_retention_days: self.connection_log_retention_days,
+            email_log_retention_days: self.email_log_retention_days,
+            email_verify_register: self.email_verify_register,
+            email_verify_login: self.email_verify_login,
+            smtp: self.smtp.masked(),
         }
     }
 
@@ -309,8 +526,33 @@ impl Settings {
             }
             self.connection_log_retention_days = days;
         }
+        if let Some(days) = upd.email_log_retention_days {
+            if days > MAX_LOG_RETENTION_DAYS {
+                return Err("emailLogRetentionDays must be between 0 and 3650");
+            }
+            self.email_log_retention_days = days;
+        }
+        if let Some(smtp_upd) = upd.smtp {
+            self.smtp = merge_smtp(&self.smtp, smtp_upd)?;
+        }
+        if let Some(v) = upd.email_verify_register {
+            self.email_verify_register = v;
+        }
+        if let Some(v) = upd.email_verify_login {
+            self.email_verify_login = v;
+        }
+        if (self.email_verify_register || self.email_verify_login) && !self.smtp.is_configured() {
+            return Err("SMTP must be enabled and configured before enabling email verification");
+        }
         Ok(())
     }
+}
+
+fn parse_bool(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 fn merge_oauth(
@@ -361,6 +603,10 @@ pub struct MaskedSettings {
     pub oauth_wechat: MaskedOAuthProviderConfig,
     pub audit_log_retention_days: u64,
     pub connection_log_retention_days: u64,
+    pub email_log_retention_days: u64,
+    pub email_verify_register: bool,
+    pub email_verify_login: bool,
+    pub smtp: MaskedSmtpConfig,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -380,6 +626,10 @@ pub struct SettingsUpdate {
     pub oauth_wechat: Option<OAuthProviderUpdate>,
     pub audit_log_retention_days: Option<u64>,
     pub connection_log_retention_days: Option<u64>,
+    pub email_log_retention_days: Option<u64>,
+    pub email_verify_register: Option<bool>,
+    pub email_verify_login: Option<bool>,
+    pub smtp: Option<SmtpConfigUpdate>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -451,6 +701,22 @@ impl RuntimeSettings {
 
     pub fn connection_log_retention_days(&self) -> u64 {
         self.inner.read().unwrap().connection_log_retention_days
+    }
+
+    pub fn email_log_retention_days(&self) -> u64 {
+        self.inner.read().unwrap().email_log_retention_days
+    }
+
+    pub fn email_verify_register(&self) -> bool {
+        self.inner.read().unwrap().email_verify_register
+    }
+
+    pub fn email_verify_login(&self) -> bool {
+        self.inner.read().unwrap().email_verify_login
+    }
+
+    pub fn smtp(&self) -> SmtpConfig {
+        self.inner.read().unwrap().smtp.clone()
     }
 
     pub fn guest_relay_kbps(&self) -> u64 {

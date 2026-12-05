@@ -44,6 +44,8 @@ data class AccountUser(
     val role: String,
     val disabled: Boolean = false,
     val hasPassword: Boolean = true,
+    val email: String = "",
+    val emailVerified: Boolean = false,
 ) {
     val label: String get() = displayName.takeIf { it.isNotBlank() } ?: username
 
@@ -54,6 +56,8 @@ data class AccountUser(
         .put("role", role)
         .put("disabled", disabled)
         .put("hasPassword", hasPassword)
+        .put("email", email)
+        .put("emailVerified", emailVerified)
 
     companion object {
         fun parse(o: JSONObject): AccountUser = AccountUser(
@@ -63,6 +67,8 @@ data class AccountUser(
             role = o.optStr("role").ifBlank { "user" },
             disabled = o.optBoolean("disabled", false),
             hasPassword = o.optBoolean("hasPassword", true),
+            email = o.optStr("email"),
+            emailVerified = o.optBoolean("emailVerified", false),
         )
     }
 }
@@ -140,12 +146,68 @@ data class OAuthProviders(
     }
 }
 
+data class EmailAuthStatus(
+    val configured: Boolean = false,
+    val verifyOnRegister: Boolean = false,
+    val verifyOnLogin: Boolean = false,
+    val passwordResetEnabled: Boolean = false,
+) {
+    companion object {
+        fun parse(o: JSONObject?): EmailAuthStatus = if (o == null) EmailAuthStatus() else EmailAuthStatus(
+            configured = o.optBoolean("configured", false),
+            verifyOnRegister = o.optBoolean("verifyOnRegister", false),
+            verifyOnLogin = o.optBoolean("verifyOnLogin", false),
+            passwordResetEnabled = o.optBoolean("passwordResetEnabled", false),
+        )
+    }
+}
+
+data class LoginChallenge(
+    val requiresEmailVerification: Boolean,
+    val challengeToken: String,
+    val maskedEmail: String = "",
+    val needsEmailBinding: Boolean = false,
+    val expiresInSecs: Long = 600L,
+    val cooldownSecs: Long = 60L,
+) {
+    companion object {
+        fun parse(o: JSONObject): LoginChallenge = LoginChallenge(
+            requiresEmailVerification = o.optBoolean("requiresEmailVerification", false),
+            challengeToken = o.optStr("challengeToken"),
+            maskedEmail = o.optStr("maskedEmail"),
+            needsEmailBinding = o.optBoolean("needsEmailBinding", false),
+            expiresInSecs = o.optLong("expiresInSecs", 600L),
+            cooldownSecs = o.optLong("cooldownSecs", 60L),
+        )
+    }
+}
+
+sealed class LoginResult {
+    data class SignedIn(val session: AccountSession) : LoginResult()
+    data class Challenge(val challenge: LoginChallenge) : LoginResult()
+}
+
+data class SendEmailCodeResult(
+    val ok: Boolean = true,
+    val expiresInSecs: Long = 600L,
+    val cooldownSecs: Long = 60L,
+) {
+    companion object {
+        fun parse(o: JSONObject): SendEmailCodeResult = SendEmailCodeResult(
+            ok = o.optBoolean("ok", true),
+            expiresInSecs = o.optLong("expiresInSecs", 600L),
+            cooldownSecs = o.optLong("cooldownSecs", 60L),
+        )
+    }
+}
+
 data class ServerInfo(
     val needsSetup: Boolean = false,
     val registrationMode: String = "open",
     val guestRelayKbps: Long = 0L,
     val publicApiUrl: String? = null,
     val oauth: OAuthProviders = OAuthProviders(),
+    val email: EmailAuthStatus = EmailAuthStatus(),
 ) {
     companion object {
         fun parse(o: JSONObject): ServerInfo = ServerInfo(
@@ -154,6 +216,7 @@ data class ServerInfo(
             guestRelayKbps = o.optLong("guestRelayKbps", 0L),
             publicApiUrl = o.optStrOrNull("publicApiUrl"),
             oauth = OAuthProviders.parse(o.optJSONObject("oauth")),
+            email = EmailAuthStatus.parse(o.optJSONObject("email")),
         )
     }
 }
@@ -350,10 +413,16 @@ class AccountException(val code: String, override val message: String) : Excepti
 
 object AccountAuthRules {
     val USERNAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$")
+    val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
     const val MIN_PASSWORD_LEN = 8
     const val MAX_PASSWORD_LEN = 128
 
     fun isValidUsername(username: String): Boolean = USERNAME_REGEX.matches(username.trim())
+
+    fun isValidEmail(email: String): Boolean {
+        val trimmed = email.trim()
+        return trimmed.length in 3..128 && EMAIL_REGEX.matches(trimmed)
+    }
 
     fun isValidPassword(password: String): Boolean = password.length in MIN_PASSWORD_LEN..MAX_PASSWORD_LEN
 
@@ -580,20 +649,85 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         return _state.value.session!!
     }
 
-    suspend fun loginPassword(username: String, password: String): AccountSession {
+    suspend fun loginPassword(
+        username: String,
+        password: String,
+        lang: String? = null,
+    ): LoginResult {
         cancelBrowserLogin()
         _state.update { it.copy(loading = true, error = null) }
         return try {
-            val res = rpcObj(
-                "loginPassword",
-                JSONObject()
-                    .put("username", username.trim())
-                    .put("password", password)
-                    .put("clientType", "android")
-                    .put("clientName", settings.deviceName()),
-                token = null,
-            )
+            val body = JSONObject()
+                .put("username", username.trim())
+                .put("password", password)
+                .put("clientType", "android")
+                .put("clientName", settings.deviceName())
+            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("lang", it) }
+            val res = rpcObj("loginPassword", body, token = null)
+            if (res.optBoolean("requiresEmailVerification", false)) {
+                _state.update { it.copy(loading = false, error = null) }
+                LoginResult.Challenge(LoginChallenge.parse(res))
+            } else {
+                LoginResult.SignedIn(finishAuthResponse(res))
+            }
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun sendEmailCode(
+        purpose: String,
+        email: String? = null,
+        challengeToken: String? = null,
+        lang: String? = null,
+    ): SendEmailCodeResult {
+        _state.update { it.copy(error = null) }
+        return try {
+            val body = JSONObject().put("purpose", purpose.trim())
+            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
+            challengeToken?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("challengeToken", it) }
+            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("lang", it) }
+            SendEmailCodeResult.parse(rpcObj("sendEmailCode", body, token = null))
+        } catch (e: AccountException) {
+            _state.update { it.copy(error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun verifyLoginEmail(
+        challengeToken: String,
+        code: String,
+        email: String? = null,
+    ): AccountSession {
+        cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        return try {
+            val body = JSONObject()
+                .put("challengeToken", challengeToken.trim())
+                .put("code", code.trim())
+            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
+            val res = rpcObj("verifyLoginEmail", body, token = null)
             finishAuthResponse(res)
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun confirmPasswordReset(
+        email: String,
+        code: String,
+        newPassword: String,
+    ) {
+        _state.update { it.copy(loading = true, error = null) }
+        try {
+            val body = JSONObject()
+                .put("email", email.trim())
+                .put("code", code.trim())
+                .put("newPassword", newPassword)
+            rpcObj("confirmPasswordReset", body, token = null)
+            _state.update { it.copy(loading = false, error = null) }
         } catch (e: AccountException) {
             _state.update { it.copy(loading = false, error = e.message) }
             throw e
@@ -605,6 +739,8 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         password: String,
         displayName: String? = null,
         inviteCode: String? = null,
+        email: String? = null,
+        emailCode: String? = null,
     ): AccountSession {
         cancelBrowserLogin()
         _state.update { it.copy(loading = true, error = null) }
@@ -616,6 +752,8 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                 .put("clientName", settings.deviceName())
             displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("displayName", it) }
             inviteCode?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("inviteCode", it) }
+            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
+            emailCode?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("emailCode", it) }
             val res = rpcObj("registerPassword", body, token = null)
             finishAuthResponse(res)
         } catch (e: AccountException) {

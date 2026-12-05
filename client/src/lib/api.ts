@@ -639,6 +639,7 @@ export interface AccountUser {
   username: string;
   displayName: string;
   email: string;
+  emailVerified?: boolean;
   role: string;
 }
 
@@ -664,12 +665,60 @@ export interface OAuthProviders {
   wechat: boolean;
 }
 
+export interface EmailAuthStatus {
+  configured: boolean;
+  verifyOnRegister: boolean;
+  verifyOnLogin: boolean;
+  passwordResetEnabled: boolean;
+}
+
 export interface ServerAuthInfo {
   needsSetup: boolean;
   registrationMode: string;
   guestRelayKbps: number;
   publicApiUrl: string | null;
   oauth: OAuthProviders;
+  email?: EmailAuthStatus;
+}
+
+export interface LoginChallenge {
+  requiresEmailVerification: true;
+  challengeToken: string;
+  maskedEmail: string;
+  needsEmailBinding: boolean;
+  expiresInSecs: number;
+  cooldownSecs: number;
+}
+
+export type LoginOutcome = AccountState | LoginChallenge;
+
+export function isLoginChallenge(outcome: LoginOutcome): outcome is LoginChallenge {
+  return "requiresEmailVerification" in outcome && outcome.requiresEmailVerification === true;
+}
+
+export interface SendEmailCodeInput {
+  purpose: "register" | "login" | "reset_password";
+  email?: string;
+  challengeToken?: string;
+  lang?: string;
+}
+
+export interface SendEmailCodeResult {
+  ok: boolean;
+  expiresInSecs: number;
+  cooldownSecs: number;
+}
+
+export interface VerifyLoginEmailInput {
+  challengeToken: string;
+  code: string;
+  email?: string;
+}
+
+export interface ConfirmPasswordResetInput {
+  email: string;
+  code: string;
+  newPassword: string;
 }
 
 export interface BrowserLoginStart {
@@ -756,6 +805,8 @@ export interface RegisterPasswordInput {
   password: string;
   displayName?: string;
   inviteCode?: string;
+  email?: string;
+  emailCode?: string;
 }
 
 export interface SetupAccountInput {
@@ -768,7 +819,10 @@ export interface AccountBackend {
   state(refresh?: boolean): Promise<AccountState>;
   onChanged(cb: (s: AccountState) => void): () => void;
   serverInfo(): Promise<ServerAuthInfo>;
-  loginPassword(username: string, password: string): Promise<AccountState>;
+  loginPassword(username: string, password: string, lang?: string): Promise<LoginOutcome>;
+  sendEmailCode(input: SendEmailCodeInput): Promise<SendEmailCodeResult>;
+  verifyLoginEmail(input: VerifyLoginEmailInput): Promise<AccountState>;
+  confirmPasswordReset(input: ConfirmPasswordResetInput): Promise<void>;
   registerPassword(input: RegisterPasswordInput): Promise<AccountState>;
   completeSetup(input: SetupAccountInput): Promise<AccountState>;
   startBrowserLogin(): Promise<BrowserLoginStart>;

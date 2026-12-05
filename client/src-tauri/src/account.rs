@@ -63,7 +63,54 @@ pub struct AccountUser {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
     pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAuthStatus {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub verify_on_register: bool,
+    #[serde(default)]
+    pub verify_on_login: bool,
+    #[serde(default)]
+    pub password_reset_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginChallenge {
+    pub requires_email_verification: bool,
+    pub challenge_token: String,
+    #[serde(default)]
+    pub masked_email: String,
+    #[serde(default)]
+    pub needs_email_binding: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendEmailCodeResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum LoginOutcome {
+    Challenge(LoginChallenge),
+    SignedIn(AccountState),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +149,8 @@ pub struct ServerAuthInfo {
     pub public_api_url: Option<String>,
     #[serde(default = "default_oauth_providers")]
     pub oauth: OAuthProviders,
+    #[serde(default)]
+    pub email: EmailAuthStatus,
 }
 
 fn default_oauth_providers() -> OAuthProviders {
@@ -801,6 +850,7 @@ impl AccountManager {
             username: s.username.clone(),
             display_name: s.display_name.clone(),
             email: String::new(),
+            email_verified: false,
             role: s.role.clone(),
         });
         AccountState {
@@ -1021,16 +1071,22 @@ impl AccountManager {
         &self,
         username: String,
         password: String,
-    ) -> Result<(AccountState, String, Vec<String>), AccountError> {
+        lang: Option<String>,
+    ) -> Result<(LoginOutcome, Option<(String, Vec<String>)>), AccountError> {
         let (server, urls, fp) = self.base_urls_and_fp()?;
         let (host_name, _) = crate::sysinfo::host_identity();
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "username": username.trim(),
             "password": password,
             "clientType": "desktop",
             "clientName": host_name,
         });
-        let resp: LoginResponse = self.client.request_json(
+        if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("lang".into(), serde_json::Value::String(l.to_string()));
+        }
+        let raw: serde_json::Value = self.client.request_json(
             &urls,
             fp,
             Method::POST,
@@ -1039,7 +1095,113 @@ impl AccountManager {
             None,
             Some(&body),
         )?;
+        if raw
+            .get("requiresEmailVerification")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            let challenge: LoginChallenge = serde_json::from_value(raw).map_err(|e| {
+                AccountError::new("decode_error", format!("invalid login challenge JSON: {e}"))
+            })?;
+            return Ok((LoginOutcome::Challenge(challenge), None));
+        }
+        let resp: LoginResponse = serde_json::from_value(raw).map_err(|e| {
+            AccountError::new("decode_error", format!("invalid login response JSON: {e}"))
+        })?;
+        let (state, server_out, entries) = self.finish_auth_session(server, resp)?;
+        Ok((LoginOutcome::SignedIn(state), Some((server_out, entries))))
+    }
+
+    pub fn verify_login_email(
+        &self,
+        challenge_token: String,
+        code: String,
+        email: Option<String>,
+    ) -> Result<(AccountState, String, Vec<String>), AccountError> {
+        let (server, urls, fp) = self.base_urls_and_fp()?;
+        let mut body = serde_json::json!({
+            "challengeToken": challenge_token.trim(),
+            "code": code.trim(),
+        });
+        if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("email".into(), serde_json::Value::String(em.to_string()));
+        }
+        let resp: LoginResponse = self.client.request_json(
+            &urls,
+            fp,
+            Method::POST,
+            "/api/auth/login/verify",
+            None,
+            None,
+            Some(&body),
+        )?;
         self.finish_auth_session(server, resp)
+    }
+
+    pub fn send_email_code(
+        &self,
+        purpose: String,
+        email: Option<String>,
+        challenge_token: Option<String>,
+        lang: Option<String>,
+    ) -> Result<SendEmailCodeResult, AccountError> {
+        let (_server, urls, fp) = self.base_urls_and_fp()?;
+        let mut body = serde_json::json!({
+            "purpose": purpose.trim(),
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("email".into(), serde_json::Value::String(em.to_string()));
+            }
+            if let Some(tok) = challenge_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "challengeToken".into(),
+                    serde_json::Value::String(tok.to_string()),
+                );
+            }
+            if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("lang".into(), serde_json::Value::String(l.to_string()));
+            }
+        }
+        self.client.request_json(
+            &urls,
+            fp,
+            Method::POST,
+            "/api/auth/email/send-code",
+            None,
+            None,
+            Some(&body),
+        )
+    }
+
+    pub fn confirm_password_reset(
+        &self,
+        email: String,
+        code: String,
+        new_password: String,
+    ) -> Result<(), AccountError> {
+        let (_server, urls, fp) = self.base_urls_and_fp()?;
+        let body = serde_json::json!({
+            "email": email.trim(),
+            "code": code.trim(),
+            "newPassword": new_password,
+        });
+        let _: serde_json::Value = self.client.request_json(
+            &urls,
+            fp,
+            Method::POST,
+            "/api/auth/password-reset/confirm",
+            None,
+            None,
+            Some(&body),
+        )?;
+        Ok(())
     }
 
     pub fn register_password(
@@ -1048,6 +1210,8 @@ impl AccountManager {
         password: String,
         display_name: Option<String>,
         invite_code: Option<String>,
+        email: Option<String>,
+        email_code: Option<String>,
     ) -> Result<(AccountState, String, Vec<String>), AccountError> {
         let (server, urls, fp) = self.base_urls_and_fp()?;
         let (host_name, _) = crate::sysinfo::host_identity();
@@ -1075,6 +1239,19 @@ impl AccountManager {
             {
                 obj.insert(
                     "inviteCode".into(),
+                    serde_json::Value::String(code.to_string()),
+                );
+            }
+            if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("email".into(), serde_json::Value::String(em.to_string()));
+            }
+            if let Some(code) = email_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "emailCode".into(),
                     serde_json::Value::String(code.to_string()),
                 );
             }

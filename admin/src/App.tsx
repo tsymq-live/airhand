@@ -28,6 +28,7 @@ import { OverviewPage } from "./pages/admin/OverviewPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { SettingsPage } from "./pages/admin/SettingsPage";
 import { UsersPage } from "./pages/admin/UsersPage";
+import { ForgotPasswordPage } from "./pages/auth/ForgotPasswordPage";
 import { LoginPage } from "./pages/auth/LoginPage";
 import { RegisterPage } from "./pages/auth/RegisterPage";
 import { SetupPage } from "./pages/auth/SetupPage";
@@ -49,6 +50,8 @@ function safeRedirectTarget(raw: string | null): string | null {
     raw.startsWith("/login?") ||
     raw === "/register" ||
     raw.startsWith("/register?") ||
+    raw === "/forgot-password" ||
+    raw.startsWith("/forgot-password?") ||
     raw === "/setup" ||
     raw.startsWith("/setup?")
   ) {
@@ -133,7 +136,11 @@ function AppInner({
     }
 
     if (!user) {
-      if (route.path !== "/login" && route.path !== "/register") {
+      if (
+        route.path !== "/login" &&
+        route.path !== "/register" &&
+        route.path !== "/forgot-password"
+      ) {
         const dest = `${route.path}${route.search}`;
         navigate(`/login?redirect=${encodeURIComponent(dest)}`, {
           replace: true,
@@ -270,6 +277,17 @@ function AppInner({
     );
   }
 
+  if (route.path === "/forgot-password" && !user) {
+    return (
+      <ForgotPasswordPage
+        health={health}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        navigate={navigate}
+      />
+    );
+  }
+
   if (!user) {
     return (
       <LoginPage
@@ -307,9 +325,17 @@ function AppInner({
       case "/admin/sessions":
         return <SessionsPage />;
       case "/admin/settings":
-        return <SettingsPage onHealthRefresh={refreshHealth} />;
-      case "/admin/logs":
-        return <LogsPage />;
+        return <SettingsPage onHealthRefresh={refreshHealth} navigate={navigate} />;
+      case "/admin/logs": {
+        const tabParam = route.params.get("tab");
+        const initialTab =
+          tabParam === "email"
+            ? "email"
+            : tabParam === "connections"
+              ? "connections"
+              : "audit";
+        return <LogsPage initialTab={initialTab} />;
+      }
       case "/account/devices":
         return <MyDevicesPage />;
       case "/account/security":

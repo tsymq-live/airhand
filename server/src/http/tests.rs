@@ -674,7 +674,7 @@ async fn oauth_start_urls_and_account_linking_invariants() {
     // Store-level security invariants: never auto-merge by email, and guard last login method
     let existing = state
         .store
-        .register_password_user("emailowner".into(), "password123".into(), None, None)
+        .register_password_user("emailowner".into(), "password123".into(), None, None, None, None)
         .await
         .unwrap();
     state
@@ -2033,4 +2033,851 @@ async fn admin_nodes_crud_lifecycle_and_filters() {
     let csv_text = String::from_utf8(csv_bytes).unwrap();
     assert!(csv_text.contains("relayNodeId,relayNodeName"));
     assert!(csv_text.contains("HK Edge"));
+}
+
+#[derive(Clone, Debug)]
+struct CapturedSmtpEmail {
+    from: String,
+    to: String,
+    subject_header: String,
+    text_body: String,
+}
+
+fn extract_plain_text_from_mime(raw_mime: &str) -> String {
+    use base64::Engine as _;
+    let lines: Vec<&str> = raw_mime.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        if lines[i].to_ascii_lowercase().contains("content-type: text/plain") {
+            while i < lines.len() && !lines[i].is_empty() {
+                i += 1;
+            }
+            i += 1;
+            let mut b64 = String::new();
+            while i < lines.len() && !lines[i].starts_with("--") {
+                b64.push_str(lines[i].trim());
+                i += 1;
+            }
+            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+                return String::from_utf8_lossy(&decoded).into_owned();
+            }
+        }
+        i += 1;
+    }
+    String::new()
+}
+
+fn extract_six_digit_code(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()))
+        .find(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+}
+
+async fn spawn_http_test_smtp(
+    reject_rcpt: bool,
+) -> (u16, Arc<std::sync::Mutex<Vec<CapturedSmtpEmail>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured_conn = Arc::clone(&captured_bg);
+            tokio::spawn(async move {
+                let mut r = BufReader::new(stream);
+                let _ = r.get_mut().write_all(b"220 mock.smtp ESMTP\r\n").await;
+                let mut line = String::new();
+                let mut from = String::new();
+                let mut to = String::new();
+                let mut in_data = false;
+                let mut data_buf = String::new();
+                loop {
+                    line.clear();
+                    let Ok(n) = r.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if in_data {
+                        if trimmed == "." {
+                            in_data = false;
+                            let subject_header = data_buf
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("subject:"))
+                                .unwrap_or("")
+                                .to_string();
+                            let text_body = extract_plain_text_from_mime(&data_buf);
+                            captured_conn.lock().unwrap().push(CapturedSmtpEmail {
+                                from: from.clone(),
+                                to: to.clone(),
+                                subject_header,
+                                text_body,
+                            });
+                            let _ = r.get_mut().write_all(b"250 2.0.0 OK\r\n").await;
+                        } else {
+                            let unstuffed = trimmed.strip_prefix('.').unwrap_or(trimmed);
+                            data_buf.push_str(unstuffed);
+                            data_buf.push('\n');
+                        }
+                        continue;
+                    }
+
+                    let upper = trimmed.to_ascii_uppercase();
+                    if upper.starts_with("EHLO ") {
+                        let _ = r
+                            .get_mut()
+                            .write_all(b"250-mock.smtp\r\n250 AUTH PLAIN LOGIN\r\n")
+                            .await;
+                    } else if upper.starts_with("AUTH PLAIN ") {
+                        let _ = r.get_mut().write_all(b"235 2.7.0 OK\r\n").await;
+                    } else if upper.starts_with("MAIL FROM:") {
+                        from = trimmed[10..]
+                            .trim()
+                            .trim_matches(|c| c == '<' || c == '>')
+                            .to_string();
+                        let _ = r.get_mut().write_all(b"250 2.1.0 OK\r\n").await;
+                    } else if upper.starts_with("RCPT TO:") {
+                        to = trimmed[8..]
+                            .trim()
+                            .trim_matches(|c| c == '<' || c == '>')
+                            .to_string();
+                        if reject_rcpt {
+                            let _ = r
+                                .get_mut()
+                                .write_all(b"550 5.1.1 Mailbox unavailable\r\n")
+                                .await;
+                        } else {
+                            let _ = r.get_mut().write_all(b"250 2.1.5 OK\r\n").await;
+                        }
+                    } else if upper == "DATA" {
+                        in_data = true;
+                        data_buf.clear();
+                        let _ = r.get_mut().write_all(b"354 End data\r\n").await;
+                    } else if upper == "QUIT" {
+                        let _ = r.get_mut().write_all(b"221 Bye\r\n").await;
+                        break;
+                    } else {
+                        let _ = r.get_mut().write_all(b"500 Unknown\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    (port, captured)
+}
+
+#[tokio::test]
+async fn email_verification_smtp_settings_and_logs_e2e() {
+    let (app, state, _broker) = setup_router();
+    let (admin_tok, _) = setup_admin(&app).await;
+    let admin_auth = format!("Bearer {admin_tok}");
+
+    let (smtp_port, captured) = spawn_http_test_smtp(false).await;
+    let (fail_smtp_port, _fail_captured) = spawn_http_test_smtp(true).await;
+
+    // 1. Cannot enable email verification toggles without configured SMTP
+    let (st, _, h0) = call_json(&app, Method::GET, "/api/health", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h0["email"]["configured"], false);
+    assert_eq!(h0["email"]["verifyOnRegister"], false);
+    assert_eq!(h0["email"]["verifyOnLogin"], false);
+    assert_eq!(h0["email"]["passwordResetEnabled"], false);
+
+    let (st, _, err_body) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "emailVerifyRegister": true })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_body["error"], "invalid_settings");
+
+    let (st, _, err_body) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "emailVerifyLogin": true })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_body["error"], "invalid_settings");
+
+    // 2. Save SMTP settings -> password is masked, preserved on omit/"********", cleared on ""
+    let (st, _, saved) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({
+            "registrationMode": "open",
+            "smtp": {
+                "enabled": true,
+                "host": "127.0.0.1",
+                "port": smtp_port,
+                "security": "none",
+                "username": "mailer@example.com",
+                "password": "smtp-secret-1234",
+                "fromEmail": "noreply@example.com",
+                "fromName": "Airhand Test"
+            }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "save smtp failed: {saved}");
+    assert_eq!(saved["settings"]["smtp"]["enabled"], true);
+    assert_eq!(saved["settings"]["smtp"]["hasPassword"], true);
+    assert_eq!(saved["settings"]["smtp"]["passwordHint"], "****1234");
+    assert!(saved["settings"]["smtp"]["password"].is_null());
+
+    let (st, _, kept) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({
+            "smtp": {
+                "enabled": true,
+                "host": "127.0.0.1",
+                "port": smtp_port,
+                "security": "none",
+                "username": "mailer@example.com",
+                "password": "********",
+                "fromEmail": "noreply@example.com",
+                "fromName": "Airhand Test"
+            }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kept["settings"]["smtp"]["hasPassword"], true);
+    assert_eq!(kept["settings"]["smtp"]["passwordHint"], "****1234");
+
+    let (st, _, cleared) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({
+            "smtp": {
+                "enabled": true,
+                "host": "127.0.0.1",
+                "port": smtp_port,
+                "security": "none",
+                "username": "mailer@example.com",
+                "password": "",
+                "fromEmail": "noreply@example.com",
+                "fromName": "Airhand Test"
+            }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cleared["settings"]["smtp"]["hasPassword"], false);
+
+    // Re-apply password + verify health
+    let (st, _, _) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({
+            "emailVerifyRegister": true,
+            "smtp": {
+                "enabled": true,
+                "host": "127.0.0.1",
+                "port": smtp_port,
+                "security": "none",
+                "username": "mailer@example.com",
+                "password": "smtp-secret-1234",
+                "fromEmail": "noreply@example.com",
+                "fromName": "Airhand Test"
+            }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, h1) = call_json(&app, Method::GET, "/api/health", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h1["email"]["configured"], true);
+    assert_eq!(h1["email"]["verifyOnRegister"], true);
+    assert_eq!(h1["email"]["verifyOnLogin"], false);
+    assert_eq!(h1["email"]["passwordResetEnabled"], true);
+
+    // 3. Test SMTP endpoint (success + failure)
+    let (st, _, test_ok) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/settings/smtp/test",
+        Some(json!({ "toEmail": "ops@example.com", "lang": "en" })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "test_smtp failed: {test_ok}");
+    assert_eq!(test_ok["ok"], true);
+    assert_eq!(test_ok["log"]["status"], "sent");
+    assert_eq!(test_ok["log"]["purpose"], "test");
+
+    let (st, _, test_fail) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/settings/smtp/test",
+        Some(json!({
+            "toEmail": "bounce@example.com",
+            "smtp": {
+                "enabled": true,
+                "host": "127.0.0.1",
+                "port": fail_smtp_port,
+                "security": "none",
+                "fromEmail": "noreply@example.com"
+            }
+        })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(test_fail["ok"], false);
+    assert_eq!(test_fail["error"], "smtp_test_failed");
+    assert_eq!(test_fail["log"]["status"], "failed");
+
+    // 4. Registration verification: missing email / missing code / send / brute-force / valid / reuse / dup email
+    let (st, _, b) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({ "username": "alice", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(b["error"], "email_required");
+
+    let (st, _, b) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({ "username": "alice", "password": "password123", "email": "alice@example.com" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(b["error"], "email_code_required");
+
+    let (st, _, send_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "register", "email": "Alice@Example.com", "lang": "zh-CN" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "send register code failed: {send_res}");
+    assert_eq!(send_res["ok"], true);
+    assert!(send_res["cooldownSecs"].as_u64().unwrap() > 0);
+
+    // Rate limiter 60s cooldown check
+    let (st, _, cool) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "register", "email": "alice@example.com" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(cool["error"], "email_cooldown");
+
+    let sent_mail = captured.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent_mail.from, "noreply@example.com");
+    assert_eq!(sent_mail.to, "alice@example.com");
+    let reg_code = extract_six_digit_code(&sent_mail.text_body).expect("6-digit code in text");
+    assert!(!sent_mail.subject_header.contains(&reg_code));
+
+    // 5 wrong attempts lock the code
+    let wrong_code = if reg_code == "000000" { "999999" } else { "000000" };
+    for _ in 0..5 {
+        let (st, _, w) = call_json(
+            &app,
+            Method::POST,
+            "/api/auth/register",
+            Some(json!({
+                "username": "alice",
+                "password": "password123",
+                "email": "alice@example.com",
+                "emailCode": wrong_code
+            })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(w["error"], "email_code_invalid");
+    }
+    let (st, _, locked) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({
+            "username": "alice",
+            "password": "password123",
+            "email": "alice@example.com",
+            "emailCode": reg_code
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(locked["error"], "email_code_too_many_attempts");
+
+    // Release cooldown and send a fresh code -> complete registration
+    state
+        .email_limiter
+        .release_email_cooldown("register", "alice@example.com");
+    state.auth_limiter.reset("127.0.0.1".parse().unwrap());
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "register", "email": "alice@example.com", "lang": "en" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let fresh_mail = captured.lock().unwrap().last().unwrap().clone();
+    let fresh_reg_code = extract_six_digit_code(&fresh_mail.text_body).unwrap();
+
+    let (st, _, reg_ok) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({
+            "username": "alice",
+            "password": "password123",
+            "email": "Alice@Example.com",
+            "emailCode": fresh_reg_code
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "register failed: {reg_ok}");
+    assert_eq!(reg_ok["user"]["email"], "alice@example.com");
+    assert_eq!(reg_ok["user"]["emailVerified"], true);
+    let alice_tok = reg_ok["sessionToken"].as_str().unwrap().to_string();
+
+    // Reuse same code or duplicate email rejected
+    let (st, _, dup_send) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "register", "email": "alice@example.com" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(dup_send["error"], "email_taken");
+
+    let (st, _, reuse) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({
+            "username": "bob",
+            "password": "password123",
+            "email": "bob@example.com",
+            "emailCode": fresh_reg_code
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(reuse["error"], "email_code_invalid");
+
+    // Turn off register verification -> charlie can register without email
+    let (st, _, _) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "emailVerifyRegister": false, "emailVerifyLogin": true })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, charlie_reg) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        Some(json!({ "username": "charlie", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(charlie_reg["user"]["email"], "");
+    assert_eq!(charlie_reg["user"]["emailVerified"], false);
+
+    // 5. Login email verification:
+    // 5a. Admin without email bypasses challenge (anti-lockout)
+    let (st, _, admin_login) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "admin", "password": "adminpassword123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(admin_login["sessionToken"].is_string());
+    assert!(admin_login["requiresEmailVerification"].is_null());
+
+    // 5b. Alice logs in by email with desktop ticketId -> gets challenge, ticket stays pending until verify
+    let (st, _, tk) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/ticket",
+        Some(json!({ "clientName": "Test Desktop" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ticket_id = tk["ticketId"].as_str().unwrap().to_string();
+    let poll_secret = tk["pollSecret"].as_str().unwrap().to_string();
+
+    let (st, _, challenge) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({
+            "username": "ALICE@EXAMPLE.COM",
+            "password": "password123",
+            "ticketId": ticket_id,
+            "lang": "en"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(challenge["requiresEmailVerification"], true);
+    assert_eq!(challenge["needsEmailBinding"], false);
+    assert_eq!(challenge["maskedEmail"], "a***e@example.com");
+    let challenge_token = challenge["challengeToken"].as_str().unwrap().to_string();
+
+    let (st, _, poll_pending) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/auth/ticket/{ticket_id}"),
+        None,
+        &[("x-poll-secret", &poll_secret)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(poll_pending["status"], "pending");
+
+    let login_mail = captured.lock().unwrap().last().unwrap().clone();
+    assert_eq!(login_mail.to, "alice@example.com");
+    let login_code = extract_six_digit_code(&login_mail.text_body).unwrap();
+    assert!(!login_mail.subject_header.contains(&login_code));
+
+    let (st, _, verified_login) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login/verify",
+        Some(json!({
+            "challengeToken": challenge_token,
+            "code": login_code
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "verify login failed: {verified_login}");
+    assert!(verified_login["sessionToken"].is_string());
+    assert_eq!(verified_login["user"]["username"], "alice");
+
+    let (st, _, poll_approved) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/auth/ticket/{ticket_id}"),
+        None,
+        &[("x-poll-secret", &poll_secret)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(poll_approved["status"], "approved");
+
+    // 5c. Non-admin without email receives needsEmailBinding=true -> send code -> bind & verify
+    let (st, _, ch_charlie) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "charlie", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ch_charlie["requiresEmailVerification"], true);
+    assert_eq!(ch_charlie["needsEmailBinding"], true);
+    let ch_token = ch_charlie["challengeToken"].as_str().unwrap().to_string();
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({
+            "purpose": "login",
+            "challengeToken": ch_token,
+            "email": "charlie@example.com"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let charlie_mail = captured.lock().unwrap().last().unwrap().clone();
+    let charlie_code = extract_six_digit_code(&charlie_mail.text_body).unwrap();
+
+    let (st, _, charlie_verified) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login/verify",
+        Some(json!({
+            "challengeToken": ch_token,
+            "code": charlie_code
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "charlie verify failed: {charlie_verified}");
+    assert_eq!(charlie_verified["user"]["email"], "charlie@example.com");
+    assert_eq!(charlie_verified["user"]["emailVerified"], true);
+    let charlie_tok = charlie_verified["sessionToken"].as_str().unwrap().to_string();
+
+    // 6. Password reset via email (anti-enumeration + session revocation + audit)
+    let before_count = captured.lock().unwrap().len();
+    let (st, _, anon_reset) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "reset_password", "email": "nobody@example.com" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(anon_reset["ok"], true);
+    assert_eq!(captured.lock().unwrap().len(), before_count);
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/email/send-code",
+        Some(json!({ "purpose": "reset_password", "email": "charlie@example.com" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reset_mail = captured.lock().unwrap().last().unwrap().clone();
+    let reset_code = extract_six_digit_code(&reset_mail.text_body).unwrap();
+    assert!(!reset_mail.subject_header.contains(&reset_code));
+
+    let (st, _, reset_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/password-reset/confirm",
+        Some(json!({
+            "email": "charlie@example.com",
+            "code": reset_code,
+            "newPassword": "newpassword456"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reset_res["ok"], true);
+
+    // Charlie's previous session was revoked
+    let (st, _, _) = call_json(
+        &app,
+        Method::GET,
+        "/api/auth/me",
+        None,
+        &[("authorization", &format!("Bearer {charlie_tok}"))],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Disable email_verify_login and verify old/new passwords
+    let (st, _, _) = call_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "emailVerifyLogin": false })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "charlie", "password": "password123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _, new_pw_login) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "charlie", "password": "newpassword456" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(new_pw_login["sessionToken"].is_string());
+
+    // 7. Self-service account email change resets emailVerified, then account/email/verify restores it
+    let alice_auth = format!("Bearer {alice_tok}");
+    let (st, _, prof_upd) = call_json(
+        &app,
+        Method::PATCH,
+        "/api/account/profile",
+        Some(json!({ "email": "alice.new@example.com" })),
+        &[("authorization", &alice_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(prof_upd["user"]["email"], "alice.new@example.com");
+    assert_eq!(prof_upd["user"]["emailVerified"], false);
+
+    let (st, _, _) = call_json(
+        &app,
+        Method::POST,
+        "/api/account/email/send-code",
+        Some(json!({})),
+        &[("authorization", &alice_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let self_mail = captured.lock().unwrap().last().unwrap().clone();
+    assert_eq!(self_mail.to, "alice.new@example.com");
+    let self_code = extract_six_digit_code(&self_mail.text_body).unwrap();
+
+    let (st, _, self_ver) = call_json(
+        &app,
+        Method::POST,
+        "/api/account/email/verify",
+        Some(json!({ "code": self_code })),
+        &[("authorization", &alice_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(self_ver["user"]["emailVerified"], true);
+
+    // 8. Admin email logs query, filter, CSV/JSON export, storage stats & purge
+    let (st, _, all_email_logs) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/email",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(all_email_logs["total"].as_u64().unwrap() >= 7);
+    assert!(all_email_logs["summary"]["totalSent"].as_u64().unwrap() >= 6);
+    assert_eq!(all_email_logs["summary"]["totalFailed"], 1);
+
+    let (st, _, failed_logs) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/email?status=failed&purpose=test",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(failed_logs["total"], 1);
+    assert_eq!(failed_logs["logs"][0]["toEmail"], "bounce@example.com");
+
+    let (st, _, reset_audits) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/logs/audit?action=password_reset_email",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reset_audits["total"], 1);
+
+    // CSV export contains BOM + column headers + never leaks codes
+    let (st, _, csv_raw) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/logs/email/export?format=csv")
+            .header("authorization", &admin_auth)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let csv_text = String::from_utf8(csv_raw).unwrap();
+    assert!(csv_text.starts_with('\u{FEFF}'));
+    assert!(csv_text.contains("id,createdAt,purpose,status,toEmail"));
+    assert!(!csv_text.contains(&fresh_reg_code));
+    assert!(!csv_text.contains(&login_code));
+    assert!(!csv_text.contains(&reset_code));
+
+    // JSON export + storage stats + purge
+    let (st, _, json_raw) = call_raw(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/logs/email/export?status=sent&format=json")
+            .header("authorization", &admin_auth)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let exported: serde_json::Value = serde_json::from_slice(&json_raw).unwrap();
+    assert_eq!(exported["summary"]["totalFailed"], 0);
+    assert!(exported["logs"].as_array().unwrap().len() >= 6);
+
+    let (st, _, st_stats) = call_json(
+        &app,
+        Method::GET,
+        "/api/admin/storage-stats",
+        None,
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let email_count = st_stats["emailLogCount"].as_u64().unwrap();
+    assert!(email_count >= 7);
+
+    let (st, _, purged) = call_json(
+        &app,
+        Method::POST,
+        "/api/admin/logs/purge",
+        Some(json!({ "target": "email", "olderThanDays": 0 })),
+        &[("authorization", &admin_auth)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(purged["deletedEmail"], email_count);
+    assert_eq!(purged["deletedAudit"], 0);
 }

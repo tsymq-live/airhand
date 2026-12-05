@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{
-    USER_SESSION_TTL_SECS, generate_device_token, generate_invite_code, generate_relay_node_token,
-    generate_user_token, hash_password, hash_token, validate_password, validate_username,
-    verify_password,
+    EMAIL_CODE_MAX_ATTEMPTS, USER_SESSION_TTL_SECS, ct_eq, generate_device_token,
+    generate_invite_code, generate_relay_node_token, generate_user_token, hash_email_code,
+    hash_password, hash_token, normalize_email, validate_email, validate_password,
+    validate_username, verify_password,
 };
 use crate::db;
 use crate::oauth::{OAuthProfile, OAuthProvider};
@@ -59,6 +60,7 @@ pub struct UserRecord {
     pub username: String,
     pub display_name: String,
     pub email: String,
+    pub email_verified: bool,
     pub role: String,
     pub disabled: bool,
     pub has_password: bool,
@@ -388,11 +390,64 @@ pub struct ConnectionLogFilter {
     pub offset: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct NewEmailLog {
+    pub purpose: String,
+    pub to_email: String,
+    pub from_email: String,
+    pub subject: String,
+    pub status: String,
+    pub error_message: String,
+    pub user_id: Option<String>,
+    pub username: String,
+    pub ip: String,
+    pub smtp_host: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailLogEntry {
+    pub id: i64,
+    pub created_at: i64,
+    pub purpose: String,
+    pub to_email: String,
+    pub from_email: String,
+    pub subject: String,
+    pub status: String,
+    pub error_message: String,
+    pub user_id: Option<String>,
+    pub username: String,
+    pub ip: String,
+    pub smtp_host: String,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EmailLogFilter {
+    pub query: Option<String>,
+    pub to_email: Option<String>,
+    pub purpose: Option<String>,
+    pub status: Option<String>,
+    pub from_ts: Option<i64>,
+    pub to_ts: Option<i64>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailLogSummary {
+    pub total_sent: usize,
+    pub total_failed: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgeLogsResult {
     pub deleted_audit: usize,
     pub deleted_connections: usize,
+    pub deleted_email: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,6 +457,7 @@ pub struct StorageStats {
     pub wal_bytes: u64,
     pub audit_log_count: i64,
     pub connection_log_count: i64,
+    pub email_log_count: i64,
 }
 
 pub struct Store {
@@ -517,6 +573,7 @@ impl Store {
                 &username,
                 &display_name,
                 "",
+                false,
                 Some(&hash),
                 "admin",
                 false,
@@ -554,7 +611,8 @@ impl Store {
         if user_exists_by_username(&tx, username)? {
             anyhow::bail!("username '{username}' already exists");
         }
-        insert_user(&tx, username, "", "", Some(&hash), "admin", false).map_err(store_to_anyhow)?;
+        insert_user(&tx, username, "", "", false, Some(&hash), "admin", false)
+            .map_err(store_to_anyhow)?;
         tx.commit()?;
         Ok(())
     }
@@ -596,6 +654,8 @@ impl Store {
         password: String,
         display_name: Option<String>,
         invite_code: Option<String>,
+        email: Option<String>,
+        email_code: Option<String>,
     ) -> StoreResult<UserRecord> {
         let mode = self.settings.registration_mode();
         match mode {
@@ -628,6 +688,37 @@ impl Store {
             .map_err(|m| StoreError::BadRequest("invalid_password", m.into()))?;
         let display_name = display_name.unwrap_or_default().trim().to_string();
         let invite_code = invite_code.map(|c| c.trim().to_string());
+        let email_norm = validate_and_normalize_optional_email(email)?;
+
+        let verify_email = self.settings.email_verify_register();
+        let verified_code_id = if verify_email {
+            if email_norm.is_empty() {
+                return Err(StoreError::BadRequest(
+                    "email_required",
+                    "email address is required for registration".into(),
+                ));
+            }
+            if self.email_exists(&email_norm, None).await? {
+                return Err(StoreError::Conflict(
+                    "email_taken",
+                    "email address is already registered".into(),
+                ));
+            }
+            let code = email_code.as_deref().map(str::trim).unwrap_or("");
+            if code.is_empty() {
+                return Err(StoreError::BadRequest(
+                    "email_code_required",
+                    "email verification code is required".into(),
+                ));
+            }
+            Some(
+                self.verify_email_code_step("register", &email_norm, code, None)
+                    .await?,
+            )
+        } else {
+            None
+        };
+
         let hash = tokio::task::spawn_blocking(move || hash_password(&password))
             .await
             .map_err(|e| StoreError::Internal(e.into()))??;
@@ -642,15 +733,35 @@ impl Store {
                     "public registration is disabled on this server".into(),
                 ));
             }
+            if settings.email_verify_register() && verified_code_id.is_none() {
+                return Err(StoreError::BadRequest(
+                    "email_code_required",
+                    "email verification code is required".into(),
+                ));
+            }
+            let now = now_secs();
+            let email_verified = if let Some(cid) = verified_code_id.as_deref() {
+                consume_verified_code_tx(&tx, cid, now)?;
+                true
+            } else {
+                false
+            };
             if mode == crate::settings::RegistrationMode::Invite {
                 let code = invite_code.as_deref().unwrap_or("");
                 consume_invite(&tx, code)?;
+            }
+            if !email_norm.is_empty() && email_in_use(&tx, &email_norm, None)? {
+                return Err(StoreError::Conflict(
+                    "email_taken",
+                    "email address is already registered".into(),
+                ));
             }
             let user = insert_user(
                 &tx,
                 &username,
                 &display_name,
-                "",
+                &email_norm,
+                email_verified,
                 Some(&hash),
                 "user",
                 false,
@@ -663,11 +774,12 @@ impl Store {
 
     pub async fn authenticate_password(
         &self,
-        username: String,
+        identifier: String,
         password: String,
+        touch_last_login: bool,
     ) -> StoreResult<UserRecord> {
-        let username = username.trim().to_string();
-        if username.is_empty() || password.is_empty() {
+        let identifier = identifier.trim().to_string();
+        if identifier.is_empty() || password.is_empty() {
             return Err(StoreError::Unauthorized(
                 "invalid_credentials",
                 "invalid username or password".into(),
@@ -676,33 +788,36 @@ impl Store {
 
         let row = self
             .db_task(move |conn| {
-                let r: Option<(UserRecord, Option<String>)> = conn
+                let by_username: Option<(UserRecord, Option<String>)> = conn
                     .query_row(
-                        "SELECT id, username, display_name, email, role, disabled, password_hash,
-                                created_at, updated_at, last_login_at
+                        "SELECT id, username, display_name, email, email_verified, role, disabled,
+                                password_hash, created_at, updated_at, last_login_at
                          FROM users WHERE username = ?1 COLLATE NOCASE",
-                        [&username],
-                        |r| {
-                            let hash: Option<String> = r.get(6)?;
-                            Ok((
-                                UserRecord {
-                                    id: r.get(0)?,
-                                    username: r.get(1)?,
-                                    display_name: r.get(2)?,
-                                    email: r.get(3)?,
-                                    role: r.get(4)?,
-                                    disabled: r.get::<_, i64>(5)? != 0,
-                                    has_password: hash.is_some(),
-                                    created_at: r.get(7)?,
-                                    updated_at: r.get(8)?,
-                                    last_login_at: r.get(9)?,
-                                },
-                                hash,
-                            ))
-                        },
+                        [&identifier],
+                        map_user_with_hash,
                     )
                     .optional()?;
-                Ok(r)
+                if by_username.is_some() {
+                    return Ok(by_username);
+                }
+                if identifier.contains('@') {
+                    let mut stmt = conn.prepare(
+                        "SELECT id, username, display_name, email, email_verified, role, disabled,
+                                password_hash, created_at, updated_at, last_login_at
+                         FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2",
+                    )?;
+                    let mut rows = stmt
+                        .query_map([&identifier], map_user_with_hash)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    if rows.len() > 1 {
+                        return Err(StoreError::Conflict(
+                            "ambiguous_email",
+                            "multiple accounts share this email; sign in with your username".into(),
+                        ));
+                    }
+                    return Ok(rows.pop());
+                }
+                Ok(None)
             })
             .await?;
 
@@ -728,18 +843,24 @@ impl Store {
                 "this account has been disabled".into(),
             ));
         }
+        if touch_last_login {
+            let now = self.touch_user_last_login(&user.id).await?;
+            user.last_login_at = Some(now);
+        }
+        Ok(user)
+    }
+
+    pub async fn touch_user_last_login(&self, user_id: &str) -> StoreResult<i64> {
         let now = now_secs();
-        let uid = user.id.clone();
+        let uid = user_id.to_string();
         self.db_task(move |conn| {
             conn.execute(
                 "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
                 params![now, uid],
             )?;
-            Ok(())
+            Ok(now)
         })
-        .await?;
-        user.last_login_at = Some(now);
-        Ok(user)
+        .await
     }
 
     pub async fn get_user(&self, user_id: &str) -> StoreResult<Option<UserRecord>> {
@@ -755,6 +876,9 @@ impl Store {
         email: Option<String>,
     ) -> StoreResult<UserRecord> {
         let user_id = user_id.to_string();
+        let next_email = email
+            .map(|e| validate_and_normalize_optional_email(Some(e)))
+            .transpose()?;
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur = get_user_by_id(&tx, &user_id)?
@@ -762,13 +886,27 @@ impl Store {
             let dn = display_name
                 .map(|s| s.trim().chars().take(64).collect())
                 .unwrap_or(cur.display_name);
-            let em = email
-                .map(|s| s.trim().chars().take(128).collect())
-                .unwrap_or(cur.email);
+            let (em, email_verified) = match next_email {
+                Some(em) => {
+                    if !em.is_empty() && email_in_use(&tx, &em, Some(&user_id))? {
+                        return Err(StoreError::Conflict(
+                            "email_taken",
+                            "email address is already registered".into(),
+                        ));
+                    }
+                    let verified = if em.eq_ignore_ascii_case(&cur.email) && !em.is_empty() {
+                        cur.email_verified
+                    } else {
+                        false
+                    };
+                    (em, verified)
+                }
+                None => (cur.email, cur.email_verified),
+            };
             let now = now_secs();
             tx.execute(
-                "UPDATE users SET display_name = ?1, email = ?2, updated_at = ?3 WHERE id = ?4",
-                params![dn, em, now, user_id],
+                "UPDATE users SET display_name = ?1, email = ?2, email_verified = ?3, updated_at = ?4 WHERE id = ?5",
+                params![dn, em, i64::from(email_verified), now, user_id],
             )?;
             let updated = get_user_by_id(&tx, &user_id)?.expect("user exists");
             tx.commit()?;
@@ -823,6 +961,314 @@ impl Store {
                 params![new_hash, now, uid],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    // ───────────────────────────── Email Codes & Password Reset ─────────────────────────────
+
+    pub async fn find_user_by_email(&self, email: &str) -> StoreResult<Option<UserRecord>> {
+        let email_norm = normalize_email(email);
+        if email_norm.is_empty() {
+            return Ok(None);
+        }
+        self.db_task(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, username, display_name, email, email_verified, role, disabled,
+                        password_hash IS NOT NULL, created_at, updated_at, last_login_at
+                 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2",
+            )?;
+            let mut rows = stmt
+                .query_map([&email_norm], map_user_record)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if rows.len() > 1 {
+                return Err(StoreError::Conflict(
+                    "ambiguous_email",
+                    "multiple accounts share this email".into(),
+                ));
+            }
+            Ok(rows.pop())
+        })
+        .await
+    }
+
+    pub async fn email_exists(
+        &self,
+        email: &str,
+        exclude_user_id: Option<&str>,
+    ) -> StoreResult<bool> {
+        let email_norm = normalize_email(email);
+        if email_norm.is_empty() {
+            return Ok(false);
+        }
+        let excl = exclude_user_id.map(str::to_string);
+        self.db_task(move |conn| Ok(email_in_use(conn, &email_norm, excl.as_deref())?))
+            .await
+    }
+
+    pub async fn create_email_code(
+        &self,
+        purpose: &str,
+        email: &str,
+        user_id: Option<String>,
+        code: &str,
+        ip: &str,
+        ttl_secs: i64,
+    ) -> StoreResult<String> {
+        let purpose = purpose.to_string();
+        let email_norm = normalize_email(email);
+        let code_hash = hash_email_code(&purpose, &email_norm, code);
+        let ip: String = ip.trim().chars().take(64).collect();
+        let id = Uuid::new_v4().to_string();
+        let now = now_secs();
+        let expires_at = now + ttl_secs.max(60);
+        let id_ret = id.clone();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE email_verification_codes
+                 SET used_at = ?1
+                 WHERE purpose = ?2 AND email = ?3 COLLATE NOCASE AND used_at IS NULL",
+                params![now, &purpose, &email_norm],
+            )?;
+            tx.execute(
+                "INSERT INTO email_verification_codes
+                 (id, purpose, email, user_id, code_hash, attempts, ip, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8)",
+                params![id, purpose, email_norm, user_id, code_hash, ip, now, expires_at],
+            )?;
+            tx.commit()?;
+            Ok(id_ret)
+        })
+        .await
+    }
+
+    pub async fn verify_email_code_step(
+        &self,
+        purpose: &str,
+        email: &str,
+        code: &str,
+        expected_user_id: Option<&str>,
+    ) -> StoreResult<String> {
+        let purpose = purpose.to_string();
+        let email_norm = normalize_email(email);
+        let code = code.trim().to_string();
+        if code.is_empty() {
+            return Err(StoreError::BadRequest(
+                "email_code_required",
+                "email verification code is required".into(),
+            ));
+        }
+        let expected_hash = hash_email_code(&purpose, &email_norm, &code);
+        let expected_uid = expected_user_id.map(str::to_string);
+        let now = now_secs();
+
+        self.db_task(move |conn| {
+            let row: Option<(String, Option<String>, Vec<u8>, i64, i64)> = conn
+                .query_row(
+                    "SELECT id, user_id, code_hash, attempts, expires_at
+                     FROM email_verification_codes
+                     WHERE purpose = ?1 AND email = ?2 COLLATE NOCASE AND used_at IS NULL
+                     ORDER BY created_at DESC LIMIT 1",
+                    params![&purpose, &email_norm],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let Some((code_id, row_uid, stored_hash, attempts, expires_at)) = row else {
+                return Err(StoreError::BadRequest(
+                    "email_code_invalid",
+                    "verification code is invalid or expired".into(),
+                ));
+            };
+            if let Some(exp_uid) = expected_uid.as_deref()
+                && row_uid.as_deref() != Some(exp_uid)
+            {
+                return Err(StoreError::BadRequest(
+                    "email_code_invalid",
+                    "verification code does not match this account".into(),
+                ));
+            }
+            if expires_at <= now {
+                return Err(StoreError::BadRequest(
+                    "email_code_expired",
+                    "verification code has expired; please request a new one".into(),
+                ));
+            }
+            if attempts >= EMAIL_CODE_MAX_ATTEMPTS {
+                return Err(StoreError::BadRequest(
+                    "email_code_too_many_attempts",
+                    "too many incorrect attempts; please request a new verification code".into(),
+                ));
+            }
+            if !ct_eq(&stored_hash, &expected_hash) {
+                conn.execute(
+                    "UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?1",
+                    [&code_id],
+                )?;
+                return Err(StoreError::BadRequest(
+                    "email_code_invalid",
+                    "verification code is incorrect".into(),
+                ));
+            }
+            Ok(code_id)
+        })
+        .await
+    }
+
+    pub async fn complete_login_email_verification(
+        &self,
+        code_id: &str,
+        user_id: &str,
+        bind_email: Option<String>,
+    ) -> StoreResult<UserRecord> {
+        let code_id = code_id.to_string();
+        let user_id = user_id.to_string();
+        let bind_email = bind_email
+            .map(|e| validate_and_normalize_optional_email(Some(e)))
+            .transpose()?;
+        let now = now_secs();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            consume_verified_code_tx(&tx, &code_id, now)?;
+            let user = get_user_by_id(&tx, &user_id)?
+                .ok_or_else(|| StoreError::NotFound("user_not_found", "user not found".into()))?;
+            if user.disabled {
+                return Err(StoreError::Forbidden(
+                    "account_disabled",
+                    "this account has been disabled".into(),
+                ));
+            }
+            if let Some(em) = bind_email.filter(|s| !s.is_empty()) {
+                if email_in_use(&tx, &em, Some(&user_id))? {
+                    return Err(StoreError::Conflict(
+                        "email_taken",
+                        "email address is already registered".into(),
+                    ));
+                }
+                tx.execute(
+                    "UPDATE users SET email = ?1, email_verified = 1, updated_at = ?2, last_login_at = ?2 WHERE id = ?3",
+                    params![em, now, &user_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE users SET email_verified = 1, last_login_at = ?1 WHERE id = ?2",
+                    params![now, &user_id],
+                )?;
+            }
+            let updated = get_user_by_id(&tx, &user_id)?.expect("user exists");
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn complete_account_email_verification(
+        &self,
+        code_id: &str,
+        user_id: &str,
+        email: &str,
+    ) -> StoreResult<UserRecord> {
+        let code_id = code_id.to_string();
+        let user_id = user_id.to_string();
+        let email_norm = normalize_email(email);
+        validate_email(&email_norm)
+            .map_err(|m| StoreError::BadRequest("invalid_email", m.into()))?;
+        let now = now_secs();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            consume_verified_code_tx(&tx, &code_id, now)?;
+            if get_user_by_id(&tx, &user_id)?.is_none() {
+                return Err(StoreError::NotFound("user_not_found", "user not found".into()));
+            }
+            if email_in_use(&tx, &email_norm, Some(&user_id))? {
+                return Err(StoreError::Conflict(
+                    "email_taken",
+                    "email address is already registered".into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE users SET email = ?1, email_verified = 1, updated_at = ?2 WHERE id = ?3",
+                params![email_norm, now, &user_id],
+            )?;
+            let updated = get_user_by_id(&tx, &user_id)?.expect("user exists");
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn confirm_password_reset_by_email(
+        &self,
+        email: String,
+        code: String,
+        new_password: String,
+    ) -> StoreResult<UserRecord> {
+        let email_norm = normalize_email(&email);
+        validate_email(&email_norm)
+            .map_err(|m| StoreError::BadRequest("invalid_email", m.into()))?;
+        validate_password(&new_password)
+            .map_err(|m| StoreError::BadRequest("invalid_password", m.into()))?;
+        let code_id = self
+            .verify_email_code_step("reset_password", &email_norm, &code, None)
+            .await?;
+        let new_hash = tokio::task::spawn_blocking(move || hash_password(&new_password))
+            .await
+            .map_err(|e| StoreError::Internal(e.into()))??;
+        let now = now_secs();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            consume_verified_code_tx(&tx, &code_id, now)?;
+            let mut stmt = tx.prepare(
+                "SELECT id, username, display_name, email, email_verified, role, disabled,
+                        password_hash IS NOT NULL, created_at, updated_at, last_login_at
+                 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2",
+            )?;
+            let mut rows = stmt
+                .query_map([&email_norm], map_user_record)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            if rows.len() > 1 {
+                return Err(StoreError::Conflict(
+                    "ambiguous_email",
+                    "multiple accounts share this email; contact an administrator".into(),
+                ));
+            }
+            let Some(user) = rows.pop() else {
+                return Err(StoreError::NotFound(
+                    "user_not_found",
+                    "no account found for this email address".into(),
+                ));
+            };
+            if user.disabled {
+                return Err(StoreError::Forbidden(
+                    "account_disabled",
+                    "this account has been disabled".into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE users SET password_hash = ?1, email_verified = 1, updated_at = ?2 WHERE id = ?3",
+                params![new_hash, now, &user.id],
+            )?;
+            tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&user.id])?;
+            let updated = get_user_by_id(&tx, &user.id)?.expect("user exists");
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn cleanup_expired_email_codes(&self) -> StoreResult<usize> {
+        let cutoff = now_secs().saturating_sub(3600);
+        self.db_task(move |conn| {
+            let n = conn.execute(
+                "DELETE FROM email_verification_codes WHERE expires_at <= ?1 OR used_at IS NOT NULL AND used_at <= ?1",
+                [cutoff],
+            )?;
+            Ok(n)
         })
         .await
     }
@@ -1092,11 +1538,21 @@ impl Store {
             } else {
                 username.clone()
             };
+            let raw_email = profile.email.trim();
+            let user_email = if !raw_email.is_empty()
+                && validate_email(raw_email).is_ok()
+                && !email_in_use(&tx, &normalize_email(raw_email), None)?
+            {
+                normalize_email(raw_email)
+            } else {
+                String::new()
+            };
             let mut user = insert_user(
                 &tx,
                 &username,
                 &display_name,
-                profile.email.trim(),
+                &user_email,
+                false,
                 None,
                 "user",
                 false,
@@ -1386,7 +1842,7 @@ impl Store {
             .filter(|q| !q.is_empty());
         self.db_task(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT u.id, u.username, u.display_name, u.email, u.role, u.disabled,
+                "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.role, u.disabled,
                         u.password_hash IS NOT NULL, u.created_at, u.updated_at, u.last_login_at,
                         (SELECT COUNT(*) FROM account_devices d WHERE d.user_id = u.id) AS device_count
                  FROM users u
@@ -1400,14 +1856,15 @@ impl Store {
                         username: r.get(1)?,
                         display_name: r.get(2)?,
                         email: r.get(3)?,
-                        role: r.get(4)?,
-                        disabled: r.get::<_, i64>(5)? != 0,
-                        has_password: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
-                        last_login_at: r.get(9)?,
+                        email_verified: r.get::<_, i64>(4)? != 0,
+                        role: r.get(5)?,
+                        disabled: r.get::<_, i64>(6)? != 0,
+                        has_password: r.get(7)?,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
+                        last_login_at: r.get(10)?,
                     },
-                    r.get::<_, i64>(10)?,
+                    r.get::<_, i64>(11)?,
                 ))
             })?;
             for item in mapped {
@@ -1444,6 +1901,19 @@ impl Store {
         email: Option<String>,
         role: Option<String>,
     ) -> StoreResult<UserRecord> {
+        self.admin_create_user_with_verified(username, password, display_name, email, role, None)
+            .await
+    }
+
+    pub async fn admin_create_user_with_verified(
+        &self,
+        username: String,
+        password: String,
+        display_name: Option<String>,
+        email: Option<String>,
+        role: Option<String>,
+        email_verified: Option<bool>,
+    ) -> StoreResult<UserRecord> {
         let username = username.trim().to_string();
         validate_username(&username)
             .map_err(|m| StoreError::BadRequest("invalid_username", m.into()))?;
@@ -1456,23 +1926,30 @@ impl Store {
             .chars()
             .take(64)
             .collect::<String>();
-        let email = email
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(128)
-            .collect::<String>();
+        let email = validate_and_normalize_optional_email(email)?;
+        let email_verified = if email.is_empty() {
+            false
+        } else {
+            email_verified.unwrap_or(false)
+        };
         let hash = tokio::task::spawn_blocking(move || hash_password(&password))
             .await
             .map_err(|e| StoreError::Internal(e.into()))??;
 
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !email.is_empty() && email_in_use(&tx, &email, None)? {
+                return Err(StoreError::Conflict(
+                    "email_taken",
+                    "email address is already registered".into(),
+                ));
+            }
             let user = insert_user(
                 &tx,
                 &username,
                 &display_name,
                 &email,
+                email_verified,
                 Some(&hash),
                 role,
                 false,
@@ -1491,12 +1968,16 @@ impl Store {
         display_name: Option<String>,
         email: Option<String>,
         password: Option<String>,
+        email_verified: Option<bool>,
     ) -> StoreResult<(UserRecord, bool /* disabled_now */)> {
         let next_role = role
             .as_deref()
             .map(normalize_role)
             .transpose()?
             .map(str::to_string);
+        let next_email = email
+            .map(|e| validate_and_normalize_optional_email(Some(e)))
+            .transpose()?;
         let new_hash = match password.filter(|p| !p.is_empty()) {
             Some(p) => {
                 validate_password(&p)
@@ -1519,9 +2000,27 @@ impl Store {
             let final_dn = display_name
                 .map(|s| s.trim().chars().take(64).collect())
                 .unwrap_or_else(|| cur.display_name.clone());
-            let final_email = email
-                .map(|s| s.trim().chars().take(128).collect())
-                .unwrap_or_else(|| cur.email.clone());
+            let final_email = match next_email {
+                Some(em) => {
+                    if !em.is_empty() && email_in_use(&tx, &em, Some(&user_id))? {
+                        return Err(StoreError::Conflict(
+                            "email_taken",
+                            "email address is already registered".into(),
+                        ));
+                    }
+                    em
+                }
+                None => cur.email.clone(),
+            };
+            let final_email_verified = if final_email.is_empty() {
+                false
+            } else if let Some(ev) = email_verified {
+                ev
+            } else if final_email.eq_ignore_ascii_case(&cur.email) {
+                cur.email_verified
+            } else {
+                false
+            };
 
             let was_enabled_admin = cur.role == "admin" && !cur.disabled;
             let still_enabled_admin = final_role == "admin" && !final_disabled;
@@ -1537,8 +2036,16 @@ impl Store {
 
             let now = now_secs();
             tx.execute(
-                "UPDATE users SET role = ?1, disabled = ?2, display_name = ?3, email = ?4, updated_at = ?5 WHERE id = ?6",
-                params![final_role, i64::from(final_disabled), final_dn, final_email, now, &user_id],
+                "UPDATE users SET role = ?1, disabled = ?2, display_name = ?3, email = ?4, email_verified = ?5, updated_at = ?6 WHERE id = ?7",
+                params![
+                    final_role,
+                    i64::from(final_disabled),
+                    final_dn,
+                    final_email,
+                    i64::from(final_email_verified),
+                    now,
+                    &user_id
+                ],
             )?;
             if let Some(h) = new_hash {
                 tx.execute(
@@ -2571,7 +3078,7 @@ impl Store {
                 })?;
 
             let mut sql = format!(
-                "SELECT u.id, u.username, u.display_name, u.email, u.role, u.disabled,
+                "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.role, u.disabled,
                         u.password_hash IS NOT NULL, u.created_at, u.updated_at, u.last_login_at,
                         (SELECT COUNT(*) FROM account_devices d WHERE d.user_id = u.id) AS device_count
                  FROM users u
@@ -2594,14 +3101,15 @@ impl Store {
                         username: r.get(1)?,
                         display_name: r.get(2)?,
                         email: r.get(3)?,
-                        role: r.get(4)?,
-                        disabled: r.get::<_, i64>(5)? != 0,
-                        has_password: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
-                        last_login_at: r.get(9)?,
+                        email_verified: r.get::<_, i64>(4)? != 0,
+                        role: r.get(5)?,
+                        disabled: r.get::<_, i64>(6)? != 0,
+                        has_password: r.get(7)?,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
+                        last_login_at: r.get(10)?,
                     },
-                    r.get::<_, i64>(10)?,
+                    r.get::<_, i64>(11)?,
                 ))
             })?;
 
@@ -3134,9 +3642,181 @@ impl Store {
         .await
     }
 
+    pub async fn write_email_log(&self, entry: NewEmailLog) -> StoreResult<EmailLogEntry> {
+        let now = now_secs();
+        let purpose: String = entry.purpose.trim().chars().take(32).collect();
+        let to_email: String = entry.to_email.trim().chars().take(128).collect();
+        let from_email: String = entry.from_email.trim().chars().take(128).collect();
+        let subject: String = entry.subject.trim().chars().take(256).collect();
+        let status: String = entry.status.trim().chars().take(16).collect();
+        let error_message: String = entry.error_message.trim().chars().take(500).collect();
+        let user_id = entry.user_id;
+        let username: String = entry.username.trim().chars().take(64).collect();
+        let ip: String = entry.ip.trim().chars().take(64).collect();
+        let smtp_host: String = entry.smtp_host.trim().chars().take(128).collect();
+        let duration_ms = entry.duration_ms.min(i64::MAX as u64) as i64;
+
+        self.db_task(move |conn| {
+            conn.execute(
+                "INSERT INTO email_logs
+                 (created_at, purpose, to_email, from_email, subject, status, error_message, user_id, username, ip, smtp_host, duration_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    now,
+                    purpose,
+                    to_email,
+                    from_email,
+                    subject,
+                    status,
+                    error_message,
+                    user_id,
+                    username,
+                    ip,
+                    smtp_host,
+                    duration_ms
+                ],
+            )?;
+            let id = conn.last_insert_rowid();
+            Ok(EmailLogEntry {
+                id,
+                created_at: now,
+                purpose,
+                to_email,
+                from_email,
+                subject,
+                status,
+                error_message,
+                user_id,
+                username,
+                ip,
+                smtp_host,
+                duration_ms,
+            })
+        })
+        .await
+    }
+
+    pub async fn list_email_logs_filtered(
+        &self,
+        filter: EmailLogFilter,
+    ) -> StoreResult<(Vec<EmailLogEntry>, usize, EmailLogSummary)> {
+        let limit = filter.limit.clamp(1, 50_000) as i64;
+        let offset = filter.offset as i64;
+        self.db_task(move |conn| {
+            let mut clauses = Vec::new();
+            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = like_pattern(q);
+                let i1 = bind.len() + 1;
+                let i2 = bind.len() + 2;
+                let i3 = bind.len() + 3;
+                let i4 = bind.len() + 4;
+                let i5 = bind.len() + 5;
+                let i6 = bind.len() + 6;
+                clauses.push(format!(
+                    "(LOWER(to_email) LIKE ?{i1} ESCAPE '\\' \
+                     OR LOWER(from_email) LIKE ?{i2} ESCAPE '\\' \
+                     OR LOWER(subject) LIKE ?{i3} ESCAPE '\\' \
+                     OR LOWER(username) LIKE ?{i4} ESCAPE '\\' \
+                     OR LOWER(smtp_host) LIKE ?{i5} ESCAPE '\\' \
+                     OR LOWER(error_message) LIKE ?{i6} ESCAPE '\\')"
+                ));
+                for _ in 0..6 {
+                    bind.push(pat.clone().into());
+                }
+            }
+            if let Some(to_email) = filter
+                .to_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("LOWER(to_email) LIKE ?{idx} ESCAPE '\\'"));
+                bind.push(like_pattern(to_email).into());
+            }
+            if let Some(purpose) = filter
+                .purpose
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("purpose = ?{idx}"));
+                bind.push(purpose.to_string().into());
+            }
+            if let Some(status) = filter
+                .status
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                clauses.push(format!("status = ?{idx}"));
+                bind.push(status.to_string().into());
+            }
+            if let Some(from_ts) = filter.from_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("created_at >= ?{idx}"));
+                bind.push(from_ts.into());
+            }
+            if let Some(to_ts) = filter.to_ts {
+                let idx = bind.len() + 1;
+                clauses.push(format!("created_at <= ?{idx}"));
+                bind.push(to_ts.into());
+            }
+
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", clauses.join(" AND "))
+            };
+
+            let summary_sql = format!(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
+                 FROM email_logs {where_sql}"
+            );
+            let (total, total_sent, total_failed): (i64, i64, i64) =
+                conn.query_row(&summary_sql, rusqlite::params_from_iter(bind.iter()), |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+
+            let lim_idx = bind.len() + 1;
+            let off_idx = bind.len() + 2;
+            bind.push(limit.into());
+            bind.push(offset.into());
+
+            let sql = format!(
+                "SELECT id, created_at, purpose, to_email, from_email, subject, status,
+                        error_message, user_id, username, ip, smtp_host, duration_ms
+                 FROM email_logs
+                 {where_sql}
+                 ORDER BY id DESC
+                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(bind.iter()), map_email_log)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((
+                rows,
+                total.max(0) as usize,
+                EmailLogSummary {
+                    total_sent: total_sent.max(0) as usize,
+                    total_failed: total_failed.max(0) as usize,
+                },
+            ))
+        })
+        .await
+    }
+
     pub async fn purge_expired_logs(&self) -> StoreResult<PurgeLogsResult> {
         let audit_days = self.settings.audit_log_retention_days();
         let conn_days = self.settings.connection_log_retention_days();
+        let email_days = self.settings.email_log_retention_days();
         self.purge_logs_inner(
             true,
             audit_days > 0,
@@ -3144,6 +3824,9 @@ impl Store {
             true,
             conn_days > 0,
             conn_days,
+            true,
+            email_days > 0,
+            email_days,
             false,
         )
         .await
@@ -3156,31 +3839,34 @@ impl Store {
     ) -> StoreResult<PurgeLogsResult> {
         let do_audit = matches!(target, "audit" | "all");
         let do_conn = matches!(target, "connections" | "all");
-        if !do_audit && !do_conn {
+        let do_email = matches!(target, "email" | "all");
+        if !do_audit && !do_conn && !do_email {
             return Err(StoreError::BadRequest(
                 "invalid_target",
-                "target must be audit, connections, or all".into(),
+                "target must be audit, connections, email, or all".into(),
             ));
         }
-        let (audit_active, audit_days, conn_active, conn_days) = match older_than_days {
-            Some(days) => {
-                if days > crate::settings::MAX_LOG_RETENTION_DAYS {
-                    return Err(StoreError::BadRequest(
-                        "invalid_days",
-                        format!(
-                            "olderThanDays must be between 0 and {}",
-                            crate::settings::MAX_LOG_RETENTION_DAYS
-                        ),
-                    ));
+        let (audit_active, audit_days, conn_active, conn_days, email_active, email_days) =
+            match older_than_days {
+                Some(days) => {
+                    if days > crate::settings::MAX_LOG_RETENTION_DAYS {
+                        return Err(StoreError::BadRequest(
+                            "invalid_days",
+                            format!(
+                                "olderThanDays must be between 0 and {}",
+                                crate::settings::MAX_LOG_RETENTION_DAYS
+                            ),
+                        ));
+                    }
+                    (true, days, true, days, true, days)
                 }
-                (true, days, true, days)
-            }
-            None => {
-                let a = self.settings.audit_log_retention_days();
-                let c = self.settings.connection_log_retention_days();
-                (a > 0, a, c > 0, c)
-            }
-        };
+                None => {
+                    let a = self.settings.audit_log_retention_days();
+                    let c = self.settings.connection_log_retention_days();
+                    let e = self.settings.email_log_retention_days();
+                    (a > 0, a, c > 0, c, e > 0, e)
+                }
+            };
         self.purge_logs_inner(
             do_audit,
             audit_active,
@@ -3188,11 +3874,15 @@ impl Store {
             do_conn,
             conn_active,
             conn_days,
+            do_email,
+            email_active,
+            email_days,
             true,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn purge_logs_inner(
         &self,
         do_audit: bool,
@@ -3201,6 +3891,9 @@ impl Store {
         do_conn: bool,
         conn_active: bool,
         conn_days: u64,
+        do_email: bool,
+        email_active: bool,
+        email_days: u64,
         force_optimize: bool,
     ) -> StoreResult<PurgeLogsResult> {
         let now = now_secs();
@@ -3243,13 +3936,31 @@ impl Store {
                 }
             }
 
-            if force_optimize || deleted_audit + deleted_connections >= 1000 {
+            let mut deleted_email = 0usize;
+            if do_email && email_active {
+                let cutoff = now.saturating_sub((email_days as i64).saturating_mul(86_400));
+                loop {
+                    let n = conn.execute(
+                        "DELETE FROM email_logs WHERE id IN (
+                            SELECT id FROM email_logs WHERE created_at <= ?1 LIMIT 5000
+                        )",
+                        [cutoff],
+                    )?;
+                    deleted_email += n;
+                    if n < 5000 {
+                        break;
+                    }
+                }
+            }
+
+            if force_optimize || deleted_audit + deleted_connections + deleted_email >= 1000 {
                 let _ = conn.execute_batch("PRAGMA optimize;");
             }
 
             Ok(PurgeLogsResult {
                 deleted_audit,
                 deleted_connections,
+                deleted_email,
             })
         })
         .await
@@ -3261,6 +3972,8 @@ impl Store {
                 conn.query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))?;
             let connection_log_count: i64 =
                 conn.query_row("SELECT COUNT(*) FROM connection_logs", [], |r| r.get(0))?;
+            let email_log_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM email_logs", [], |r| r.get(0))?;
 
             let mut main_file = String::new();
             let mut stmt = conn.prepare("PRAGMA database_list")?;
@@ -3287,6 +4000,7 @@ impl Store {
                 wal_bytes,
                 audit_log_count,
                 connection_log_count,
+                email_log_count,
             })
         })
         .await
@@ -3505,11 +4219,120 @@ fn normalize_role(role: &str) -> StoreResult<&'static str> {
     }
 }
 
+fn email_in_use(
+    conn: &Connection,
+    email_lower: &str,
+    exclude_user_id: Option<&str>,
+) -> rusqlite::Result<bool> {
+    if email_lower.is_empty() {
+        return Ok(false);
+    }
+    let found: Option<i64> = match exclude_user_id {
+        Some(excl) => conn
+            .query_row(
+                "SELECT 1 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE AND id != ?2 LIMIT 1",
+                params![email_lower, excl],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => conn
+            .query_row(
+                "SELECT 1 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 1",
+                [email_lower],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
+    Ok(found.is_some())
+}
+
+fn validate_and_normalize_optional_email(email: Option<String>) -> StoreResult<String> {
+    let raw = email.unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    validate_email(trimmed).map_err(|m| StoreError::BadRequest("invalid_email", m.into()))?;
+    Ok(normalize_email(trimmed))
+}
+
+fn consume_verified_code_tx(conn: &Connection, code_id: &str, now: i64) -> StoreResult<()> {
+    let n = conn.execute(
+        "UPDATE email_verification_codes
+         SET used_at = ?1
+         WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1",
+        params![now, code_id],
+    )?;
+    if n == 0 {
+        return Err(StoreError::BadRequest(
+            "email_code_invalid",
+            "verification code is invalid or expired".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn map_user_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
+    Ok(UserRecord {
+        id: r.get(0)?,
+        username: r.get(1)?,
+        display_name: r.get(2)?,
+        email: r.get(3)?,
+        email_verified: r.get::<_, i64>(4)? != 0,
+        role: r.get(5)?,
+        disabled: r.get::<_, i64>(6)? != 0,
+        has_password: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        last_login_at: r.get(10)?,
+    })
+}
+
+fn map_user_with_hash(r: &rusqlite::Row<'_>) -> rusqlite::Result<(UserRecord, Option<String>)> {
+    let hash: Option<String> = r.get(7)?;
+    Ok((
+        UserRecord {
+            id: r.get(0)?,
+            username: r.get(1)?,
+            display_name: r.get(2)?,
+            email: r.get(3)?,
+            email_verified: r.get::<_, i64>(4)? != 0,
+            role: r.get(5)?,
+            disabled: r.get::<_, i64>(6)? != 0,
+            has_password: hash.is_some(),
+            created_at: r.get(8)?,
+            updated_at: r.get(9)?,
+            last_login_at: r.get(10)?,
+        },
+        hash,
+    ))
+}
+
+fn map_email_log(r: &rusqlite::Row<'_>) -> rusqlite::Result<EmailLogEntry> {
+    Ok(EmailLogEntry {
+        id: r.get(0)?,
+        created_at: r.get(1)?,
+        purpose: r.get(2)?,
+        to_email: r.get(3)?,
+        from_email: r.get(4)?,
+        subject: r.get(5)?,
+        status: r.get(6)?,
+        error_message: r.get(7)?,
+        user_id: r.get(8)?,
+        username: r.get(9)?,
+        ip: r.get(10)?,
+        smtp_host: r.get(11)?,
+        duration_ms: r.get(12)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn insert_user(
     conn: &Connection,
     username: &str,
     display_name: &str,
     email: &str,
+    email_verified: bool,
     password_hash: Option<&str>,
     role: &str,
     disabled: bool,
@@ -3523,13 +4346,14 @@ fn insert_user(
     let id = Uuid::new_v4().to_string();
     let now = now_secs();
     conn.execute(
-        "INSERT INTO users (id, username, display_name, email, password_hash, role, disabled, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO users (id, username, display_name, email, email_verified, password_hash, role, disabled, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             &id,
             username,
             display_name,
             email,
+            i64::from(email_verified),
             password_hash,
             role,
             i64::from(disabled),
@@ -3542,6 +4366,7 @@ fn insert_user(
         username: username.to_string(),
         display_name: display_name.to_string(),
         email: email.to_string(),
+        email_verified,
         role: role.to_string(),
         disabled,
         has_password: password_hash.is_some(),
@@ -3554,24 +4379,11 @@ fn insert_user(
 fn get_user_by_id(conn: &Connection, user_id: &str) -> StoreResult<Option<UserRecord>> {
     Ok(conn
         .query_row(
-            "SELECT id, username, display_name, email, role, disabled,
+            "SELECT id, username, display_name, email, email_verified, role, disabled,
                     password_hash IS NOT NULL, created_at, updated_at, last_login_at
              FROM users WHERE id = ?1",
             [user_id],
-            |r| {
-                Ok(UserRecord {
-                    id: r.get(0)?,
-                    username: r.get(1)?,
-                    display_name: r.get(2)?,
-                    email: r.get(3)?,
-                    role: r.get(4)?,
-                    disabled: r.get::<_, i64>(5)? != 0,
-                    has_password: r.get(6)?,
-                    created_at: r.get(7)?,
-                    updated_at: r.get(8)?,
-                    last_login_at: r.get(9)?,
-                })
-            },
+            map_user_record,
         )
         .optional()?)
 }

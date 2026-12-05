@@ -55,8 +55,8 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台会断开所有会话 */
 export type Confirm = null | { kind: "close"; sessions: number };
 
-/** 原生登录 / 注册弹窗模式 */
-export type AuthModalMode = "login" | "register";
+/** 原生登录 / 注册 / 找回密码弹窗模式 */
+export type AuthModalMode = "login" | "register" | "forgot";
 
 interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */

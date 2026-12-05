@@ -4,6 +4,7 @@ import type {
   AdminBoundDeviceView,
   AdminConnectionLogsQuery,
   AdminDevicesQuery,
+  AdminEmailLogsQuery,
   AdminHostDetail,
   AdminOverview,
   AdminRelayNode,
@@ -20,8 +21,10 @@ import type {
   CreateNodeResponse,
   DeviceGroupRecord,
   DevicesResponse,
+  EmailLogsResponse,
   HealthInfo,
   InviteCodeView,
+  LoginResponse,
   MaskedSettings,
   NodeDetailResponse,
   NodesListResponse,
@@ -31,8 +34,11 @@ import type {
   OwnedDeviceView,
   PurgeLogsResult,
   SavedDeviceRecord,
+  SendEmailCodeResponse,
   SettingsUpdate,
+  SmtpConfigUpdate,
   StorageStats,
+  TestSmtpResponse,
   UpdateNodePayload,
   UserRecord,
   UserSessionView,
@@ -88,11 +94,16 @@ export function buildQueryString(
 }
 
 export function adminExportLogsUrl(
-  kind: "audit" | "connections",
-  params: AdminAuditLogsQuery | AdminConnectionLogsQuery,
+  kind: "audit" | "connections" | "email",
+  params: AdminAuditLogsQuery | AdminConnectionLogsQuery | AdminEmailLogsQuery,
   format: "csv" | "json",
 ): string {
-  const base = kind === "audit" ? "/api/admin/logs/audit/export" : "/api/admin/logs/connections/export";
+  const base =
+    kind === "audit"
+      ? "/api/admin/logs/audit/export"
+      : kind === "connections"
+        ? "/api/admin/logs/connections/export"
+        : "/api/admin/logs/email/export";
   const qs = buildQueryString({
     ...(params as Record<string, string | number | undefined | null>),
     limit: undefined,
@@ -201,10 +212,22 @@ export const api = {
     password: string;
     displayName?: string;
     inviteCode?: string;
+    email?: string;
+    emailCode?: string;
     ticketId?: string;
   }) => request<AuthSessionResponse>("POST", "/api/auth/register", data),
-  login: (data: { username: string; password: string; ticketId?: string }) =>
-    request<AuthSessionResponse>("POST", "/api/auth/login", data),
+  login: (data: { username: string; password: string; ticketId?: string; lang?: string }) =>
+    request<LoginResponse>("POST", "/api/auth/login", data),
+  sendEmailCode: (data: {
+    purpose: "register" | "login" | "reset_password";
+    email?: string;
+    challengeToken?: string;
+    lang?: string;
+  }) => request<SendEmailCodeResponse>("POST", "/api/auth/email/send-code", data),
+  verifyLoginEmail: (data: { challengeToken: string; code: string; email?: string }) =>
+    request<AuthSessionResponse>("POST", "/api/auth/login/verify", data),
+  confirmPasswordReset: (data: { email: string; code: string; newPassword: string }) =>
+    request<{ ok: boolean }>("POST", "/api/auth/password-reset/confirm", data),
   logout: () => request<{ ok: boolean }>("POST", "/api/auth/logout"),
   me: () => request<{ user: UserRecord }>("GET", "/api/auth/me"),
   approveTicket: (ticketId: string, clientName?: string) =>
@@ -217,6 +240,10 @@ export const api = {
   // Personal Account Portal
   updateProfile: (data: { displayName?: string; email?: string }) =>
     request<{ user: UserRecord }>("PATCH", "/api/account/profile", data),
+  accountSendEmailCode: (data: { email?: string; lang?: string }) =>
+    request<SendEmailCodeResponse>("POST", "/api/account/email/send-code", data),
+  accountVerifyEmail: (data: { email?: string; code: string }) =>
+    request<{ user: UserRecord }>("POST", "/api/account/email/verify", data),
   changePassword: (data: { currentPassword?: string; newPassword: string }) =>
     request<{ ok: boolean }>("POST", "/api/account/password", data),
   listOAuth: () => request<{ identities: OAuthIdentityView[] }>("GET", "/api/account/oauth"),
@@ -284,6 +311,7 @@ export const api = {
     displayName?: string;
     email?: string;
     role?: "admin" | "user";
+    emailVerified?: boolean;
   }) => request<{ user: UserRecord }>("POST", "/api/admin/users", data),
   adminUpdateUser: (
     id: string,
@@ -293,6 +321,7 @@ export const api = {
       displayName?: string;
       email?: string;
       password?: string;
+      emailVerified?: boolean;
     },
   ) => request<{ user: UserRecord }>("PATCH", `/api/admin/users/${encodeURIComponent(id)}`, data),
   adminDeleteUser: (id: string) =>
@@ -371,6 +400,8 @@ export const api = {
   adminGetSettings: () => request<{ settings: MaskedSettings }>("GET", "/api/admin/settings"),
   adminUpdateSettings: (upd: SettingsUpdate) =>
     request<{ settings: MaskedSettings }>("PUT", "/api/admin/settings", upd),
+  adminTestSmtp: (data: { toEmail: string; smtp?: SmtpConfigUpdate; lang?: string }) =>
+    request<TestSmtpResponse>("POST", "/api/admin/settings/smtp/test", data),
   adminAuditLogs: (params?: AdminAuditLogsQuery) =>
     request<{ logs: AuditLogEntry[]; total: number }>(
       "GET",
@@ -381,8 +412,15 @@ export const api = {
       "GET",
       `/api/admin/logs/connections${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
     ),
-  adminPurgeLogs: (data: { target: "audit" | "connections" | "all"; olderThanDays?: number }) =>
-    request<PurgeLogsResult>("POST", "/api/admin/logs/purge", data),
+  adminEmailLogs: (params?: AdminEmailLogsQuery) =>
+    request<EmailLogsResponse>(
+      "GET",
+      `/api/admin/logs/email${buildQueryString((params ?? {}) as Record<string, string | number | undefined | null>)}`,
+    ),
+  adminPurgeLogs: (data: {
+    target: "audit" | "connections" | "email" | "all";
+    olderThanDays?: number;
+  }) => request<PurgeLogsResult>("POST", "/api/admin/logs/purge", data),
   adminStorageStats: () => request<StorageStats>("GET", "/api/admin/storage-stats"),
   adminListNodes: () => request<NodesListResponse>("GET", "/api/admin/nodes"),
   adminCreateNode: (data: CreateNodePayload) =>

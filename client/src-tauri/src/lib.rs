@@ -975,14 +975,66 @@ async fn account_login_password(
     state: tauri::State<'_, AppState>,
     username: String,
     password: String,
+    lang: Option<String>,
+) -> Result<account::LoginOutcome, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (outcome, session_update) = tauri::async_runtime::spawn_blocking(move || {
+        acct.login_password(username, password, lang)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    if let Some((_server, entries)) = session_update {
+        persist_account_sessions(&state, entries).await?;
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+async fn account_send_email_code(
+    state: tauri::State<'_, AppState>,
+    purpose: String,
+    email: Option<String>,
+    challenge_token: Option<String>,
+    lang: Option<String>,
+) -> Result<account::SendEmailCodeResult, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || {
+        acct.send_email_code(purpose, email, challenge_token, lang)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+#[tauri::command]
+async fn account_verify_login_email(
+    state: tauri::State<'_, AppState>,
+    challenge_token: String,
+    code: String,
+    email: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
     let acct = Arc::clone(&state.account);
-    let (st, _server, entries) =
-        tauri::async_runtime::spawn_blocking(move || acct.login_password(username, password))
-            .await
-            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+        acct.verify_login_email(challenge_token, code, email)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
     persist_account_sessions(&state, entries).await?;
     Ok(st)
+}
+
+#[tauri::command]
+async fn account_confirm_password_reset(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    code: String,
+    new_password: String,
+) -> Result<(), account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || {
+        acct.confirm_password_reset(email, code, new_password)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
 }
 
 #[tauri::command]
@@ -992,10 +1044,12 @@ async fn account_register_password(
     password: String,
     display_name: Option<String>,
     invite_code: Option<String>,
+    email: Option<String>,
+    email_code: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
     let acct = Arc::clone(&state.account);
     let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
-        acct.register_password(username, password, display_name, invite_code)
+        acct.register_password(username, password, display_name, invite_code, email, email_code)
     })
     .await
     .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
@@ -1387,6 +1441,9 @@ pub fn run() {
             account_state,
             account_server_info,
             account_login_password,
+            account_send_email_code,
+            account_verify_login_email,
+            account_confirm_password_reset,
             account_register_password,
             account_complete_setup,
             account_start_browser_login,

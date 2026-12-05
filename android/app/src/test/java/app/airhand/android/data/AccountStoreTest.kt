@@ -177,5 +177,56 @@ class AccountStoreTest {
         assertEquals("admin_only", AccountAuthRules.normalizeRegistrationMode("closed"))
         assertEquals("open", AccountAuthRules.normalizeRegistrationMode("open"))
         assertEquals("open", AccountAuthRules.normalizeRegistrationMode(null))
+
+        assertTrue(AccountAuthRules.isValidEmail("alice@example.com"))
+        assertFalse(AccountAuthRules.isValidEmail("invalid"))
+        assertFalse(AccountAuthRules.isValidEmail("a@b"))
+        assertFalse(AccountAuthRules.isValidEmail("a b@example.com"))
+    }
+
+    @Test
+    fun parseServerInfoEmailAndLoginChallenge() {
+        val info = ServerInfo.parse(
+            JSONObject()
+                .put("needsSetup", false)
+                .put("registrationMode", "open")
+                .put(
+                    "email",
+                    JSONObject()
+                        .put("configured", true)
+                        .put("verifyOnRegister", true)
+                        .put("verifyOnLogin", true)
+                        .put("passwordResetEnabled", true),
+                ),
+        )
+        assertTrue(info.email.configured)
+        assertTrue(info.email.verifyOnRegister)
+        assertTrue(info.email.verifyOnLogin)
+        assertTrue(info.email.passwordResetEnabled)
+
+        val challenge = LoginChallenge.parse(
+            JSONObject()
+                .put("requiresEmailVerification", true)
+                .put("challengeToken", "chal_123")
+                .put("maskedEmail", "a***@example.com")
+                .put("needsEmailBinding", false)
+                .put("expiresInSecs", 600L)
+                .put("cooldownSecs", 60L),
+        )
+        assertTrue(challenge.requiresEmailVerification)
+        assertEquals("chal_123", challenge.challengeToken)
+        assertEquals("a***@example.com", challenge.maskedEmail)
+        assertFalse(challenge.needsEmailBinding)
+        assertEquals(60L, challenge.cooldownSecs)
+
+        val user = AccountUser.parse(
+            JSONObject()
+                .put("id", "u9")
+                .put("username", "mia")
+                .put("email", "mia@example.com")
+                .put("emailVerified", true),
+        )
+        assertEquals("mia@example.com", user.email)
+        assertTrue(user.emailVerified)
     }
 }

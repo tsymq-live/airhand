@@ -506,3 +506,13 @@ export const IconUserPlus = (p: P) =>
       <path d="M18.5 8v5M16 10.5h5" />
     </>,
   );
+
+/** 邮箱图标 */
+export const IconMail = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m21 7-9 6-9-6" />
+    </>,
+  );

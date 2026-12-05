@@ -46,6 +46,11 @@ export function AccountSecurityPage({
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
 
+  const [emailCode, setEmailCode] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
+
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -61,6 +66,14 @@ export function AccountSecurityPage({
     setDisplayName(user.displayName);
     setEmail(user.email);
   }, [user]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
 
   useEffect(() => {
     if (!initialErrorCode) {
@@ -110,6 +123,46 @@ export function AccountSecurityPage({
       setProfileError(apiErrorMessage(err, t));
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSendVerifyCode = async () => {
+    setProfileError(null);
+    const trimmed = email.trim();
+    if (!trimmed || !trimmed.includes("@")) {
+      setProfileError(t.auth.enterEmailFirst);
+      return;
+    }
+    setSendingCode(true);
+    try {
+      const res = await api.accountSendEmailCode({
+        email: trimmed,
+        lang,
+      });
+      setCooldown(res.cooldownSecs > 0 ? res.cooldownSecs : 60);
+      toast(t.auth.codeSentToast, "good");
+    } catch (err) {
+      setProfileError(apiErrorMessage(err, t));
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
+  const handleVerifyEmail = async () => {
+    setProfileError(null);
+    setVerifyingEmail(true);
+    try {
+      const res = await api.accountVerifyEmail({
+        email: email.trim() || undefined,
+        code: emailCode.trim(),
+      });
+      setEmailCode("");
+      onUserUpdated(res.user);
+      toast(t.security.emailVerifiedToast, "good");
+    } catch (err) {
+      setProfileError(apiErrorMessage(err, t));
+    } finally {
+      setVerifyingEmail(false);
     }
   };
 
@@ -216,9 +269,26 @@ export function AccountSecurityPage({
             </div>
 
             <div className="field">
-              <label className="field-label" htmlFor="prof-email">
-                {t.users.email}
-              </label>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "8px",
+                }}
+              >
+                <label className="field-label" htmlFor="prof-email">
+                  {t.users.email}
+                </label>
+                {email.trim() ? (
+                  user.emailVerified &&
+                  email.trim().toLowerCase() === user.email.trim().toLowerCase() ? (
+                    <span className="badge badge-good">{t.security.emailVerifiedBadge}</span>
+                  ) : (
+                    <span className="badge badge-warn">{t.security.emailUnverifiedBadge}</span>
+                  )
+                ) : null}
+              </div>
               <input
                 id="prof-email"
                 type="email"
@@ -238,6 +308,66 @@ export function AccountSecurityPage({
               </button>
             </div>
           </form>
+
+          {health.email?.configured &&
+          email.trim().includes("@") &&
+          !(
+            user.emailVerified &&
+            email.trim().toLowerCase() === user.email.trim().toLowerCase()
+          ) ? (
+            <div
+              style={{
+                marginTop: "16px",
+                paddingTop: "16px",
+                borderTop: "1px solid var(--border)",
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: "13px", marginBottom: "4px" }}>
+                {t.security.verifyEmailTitle}
+              </div>
+              <p className="small muted" style={{ margin: "0 0 10px" }}>
+                {t.security.verifyEmailDesc}
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={sendingCode || cooldown > 0}
+                  onClick={() => void handleSendVerifyCode()}
+                >
+                  {sendingCode
+                    ? t.common.loading
+                    : cooldown > 0
+                      ? t.auth.resendIn.replace("{secs}", String(cooldown))
+                      : t.auth.sendCode}
+                </button>
+                <input
+                  className="input mono"
+                  style={{ width: "140px" }}
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder={t.auth.emailCodePlaceholder}
+                  value={emailCode}
+                  onChange={(e) => setEmailCode(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={verifyingEmail || emailCode.trim().length < 6}
+                  onClick={() => void handleVerifyEmail()}
+                >
+                  {verifyingEmail ? t.common.loading : t.security.verifyEmailSubmit}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="card">

@@ -175,6 +175,14 @@ test("buildQueryString and adminExportLogsUrl omit blank params and target expor
     ),
     "/api/admin/logs/connections/export?hostCode=123456&endReason=admin_kick&format=json"
   );
+  assert.equal(
+    adminExportLogsUrl(
+      "email",
+      { q: "alice", purpose: "register", status: "sent", limit: 50, offset: 0 },
+      "csv"
+    ),
+    "/api/admin/logs/email/export?q=alice&purpose=register&status=sent&format=csv"
+  );
 });
 
 test("relay docker command builders and utilization helper format accurately", async () => {

@@ -15,15 +15,20 @@ import type {
   CloudDevicesSnapshot,
   CloudSavedDevice,
   Command,
+  ConfirmPasswordResetInput,
   ConnectOptions,
   DeviceGroup,
+  LoginOutcome,
   OwnedDevice,
   Problem,
+  SendEmailCodeInput,
+  SendEmailCodeResult,
   ServerAuthInfo,
   SessionEvent,
   SessionInfo,
   UpdateDevicePatch,
   UpsertSavedDeviceInput,
+  VerifyLoginEmailInput,
 } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
@@ -121,13 +126,36 @@ class WebConsole extends ConsoleLink implements Backend {
       };
     },
     serverInfo: () => accountFetch<ServerAuthInfo>("server-info"),
-    loginPassword: async (username, password) => {
-      const st = await accountFetch<AccountState>("login", {
+    loginPassword: async (username, password, lang) => {
+      const payload = lang ? { username, password, lang } : { username, password };
+      const res = await accountFetch<LoginOutcome>("login", {
         method: "POST",
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(payload),
+      });
+      if ("requiresEmailVerification" in res) {
+        return res;
+      }
+      this.notifyAccount(res, true);
+      return res;
+    },
+    sendEmailCode: (input: SendEmailCodeInput) =>
+      accountFetch<SendEmailCodeResult>("email/send-code", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    verifyLoginEmail: async (input: VerifyLoginEmailInput) => {
+      const st = await accountFetch<AccountState>("login/verify", {
+        method: "POST",
+        body: JSON.stringify(input),
       });
       this.notifyAccount(st, true);
       return st;
+    },
+    confirmPasswordReset: async (input: ConfirmPasswordResetInput) => {
+      await accountFetch<{ ok: boolean }>("password-reset/confirm", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
     },
     registerPassword: async (input) => {
       const st = await accountFetch<AccountState>("register", {

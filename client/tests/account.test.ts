@@ -214,6 +214,47 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
             pendingTicket: false,
           };
         },
+        loginPassword: async (username: string, password: string, lang?: string) => {
+          calls.push({ method: "loginPassword", args: [username, password, lang] });
+          if (username === "challenge-user") {
+            return {
+              requiresEmailVerification: true,
+              challengeToken: "chal-1",
+              maskedEmail: "c***@example.com",
+              needsEmailBinding: false,
+              expiresInSecs: 600,
+              cooldownSecs: 60,
+            };
+          }
+          return {
+            server: "relay.example.com:4433",
+            apiUrl: "https://relay.example.com:8443",
+            resolvedApiUrl: "https://relay.example.com:8443",
+            signedIn: true,
+            user: { id: "u1", username, displayName: username, email: "", role: "user" },
+            hostBound: null,
+            pendingTicket: false,
+          };
+        },
+        sendEmailCode: async (input: any) => {
+          calls.push({ method: "sendEmailCode", args: [plain(input)] });
+          return { ok: true, expiresInSecs: 600, cooldownSecs: 60 };
+        },
+        verifyLoginEmail: async (input: any) => {
+          calls.push({ method: "verifyLoginEmail", args: [plain(input)] });
+          return {
+            server: "relay.example.com:4433",
+            apiUrl: "https://relay.example.com:8443",
+            resolvedApiUrl: "https://relay.example.com:8443",
+            signedIn: true,
+            user: { id: "u1", username: "challenge-user", displayName: "Challenge", email: "c@example.com", emailVerified: true, role: "user" },
+            hostBound: null,
+            pendingTicket: false,
+          };
+        },
+        confirmPasswordReset: async (input: any) => {
+          calls.push({ method: "confirmPasswordReset", args: [plain(input)] });
+        },
         registerPassword: async (input: any) => {
           calls.push({ method: "registerPassword", args: [plain(input)] });
           return {
@@ -221,7 +262,7 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
             apiUrl: "https://relay.example.com:8443",
             resolvedApiUrl: "https://relay.example.com:8443",
             signedIn: true,
-            user: { id: "u2", username: input.username, displayName: input.displayName ?? input.username, email: "", role: "user" },
+            user: { id: "u2", username: input.username, displayName: input.displayName ?? input.username, email: input.email ?? "", emailVerified: Boolean(input.emailCode), role: "user" },
             hostBound: null,
             pendingTicket: false,
           };
@@ -591,6 +632,50 @@ test("registerWithPassword 与 completeServerSetup 登录后自动关闭 authMod
   assert.equal(h.sandbox.store.get().account.signedIn, true);
   assert.equal(h.sandbox.store.get().account.user.role, "admin");
   assert.equal(h.sandbox.store.get().authModal, null);
+
+  stop();
+});
+
+test("邮箱验证码登录挑战、注册验证码与密码重置操作联动正确", async () => {
+  const h = accountHarness({ signedIn: false });
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  h.sandbox.store.openAuth("login");
+  h.calls.length = 0;
+
+  // 触发邮箱二次验证时，保持未登录状态与弹窗开启
+  const chal = await h.sandbox.loginWithPassword("challenge-user", "password123", "zh");
+  assert.equal(chal.requiresEmailVerification, true);
+  assert.equal(h.sandbox.store.get().account.signedIn, false);
+  assert.equal(h.sandbox.store.get().authModal, "login");
+  assert.ok(!h.calls.some((c) => c.method === "listDevices"));
+
+  // 验证登录码后自动写入会话并加载云端设备
+  await h.sandbox.verifyLoginEmail({ challengeToken: chal.challengeToken, code: "123456" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.signedIn, true);
+  assert.equal(h.sandbox.store.get().account.user.emailVerified, true);
+  assert.equal(h.sandbox.store.get().authModal, null);
+  assert.ok(h.calls.some((c) => c.method === "listDevices"));
+
+  // 发送验证码与重置密码透传参数
+  const sent = await h.sandbox.sendEmailCode({ purpose: "reset_password", email: "c@example.com", lang: "en" });
+  assert.equal(sent.ok, true);
+  await h.sandbox.confirmPasswordReset({ email: "c@example.com", code: "654321", newPassword: "newpassword123" });
+  assert.ok(h.calls.some((c) => c.method === "confirmPasswordReset"));
+
+  // 带邮箱验证码注册透传 email 和 emailCode
+  await h.sandbox.logoutAccount();
+  await h.sandbox.registerWithPassword({
+    username: "carol",
+    password: "password123",
+    email: "carol@example.com",
+    emailCode: "222333",
+  });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.user.email, "carol@example.com");
+  assert.equal(h.sandbox.store.get().account.user.emailVerified, true);
 
   stop();
 });

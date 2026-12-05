@@ -3,16 +3,19 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   cancelBrowserLogin,
   completeServerSetup,
+  confirmPasswordReset,
   fetchServerAuthInfo,
   loginWithPassword,
   openAccountPortal,
   pollBrowserLogin,
   registerWithPassword,
+  sendEmailCode,
   startBrowserLogin,
   toAccountError,
+  verifyLoginEmail,
 } from "../lib/actions";
-import { api, type ServerAuthInfo } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { api, isLoginChallenge, type LoginChallenge, type ServerAuthInfo } from "../lib/api";
+import { getLang, useT } from "../lib/i18n";
 import { store, useStore, type AuthModalMode } from "../lib/store";
 import {
   IconClose,
@@ -22,6 +25,7 @@ import {
   IconInfo,
   IconKey,
   IconLock,
+  IconMail,
   IconUser,
   IconUserPlus,
   IconWarn,
@@ -57,6 +61,30 @@ function mapAuthError(t: ReturnType<typeof useT>, err: unknown): string {
       return t("account.errRateLimited");
     case "setup_completed":
       return t("account.errSetupCompleted");
+    case "email_required":
+      return t("account.errEmailRequired");
+    case "invalid_email":
+      return t("account.errInvalidEmail");
+    case "email_taken":
+      return t("account.errEmailTaken");
+    case "email_code_required":
+      return t("account.errEmailCodeRequired");
+    case "email_code_invalid":
+      return t("account.errEmailCodeInvalid");
+    case "email_code_expired":
+      return t("account.errEmailCodeExpired");
+    case "email_code_too_many_attempts":
+      return t("account.errEmailCodeTooManyAttempts");
+    case "email_cooldown":
+      return t("account.errEmailCooldown");
+    case "email_send_failed":
+      return t("account.errEmailSendFailed");
+    case "smtp_not_configured":
+      return t("account.errSmtpNotConfigured");
+    case "invalid_login_challenge":
+      return t("account.errInvalidLoginChallenge");
+    case "ambiguous_email":
+      return t("account.errAmbiguousEmail");
     case "network_error":
     case "tls_error":
     case "invalid_server":
@@ -76,13 +104,28 @@ export function AuthDialog() {
   const [serverInfo, setServerInfo] = useState<ServerAuthInfo | null>(null);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailCode, setEmailCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
+  const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
+  const [resetDone, setResetDone] = useState(false);
   const [showPwd, setShowPwd] = useState(false);
   const [showConfirmPwd, setShowConfirmPwd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
 
   // 后台持续轮询浏览器授权票据（关闭弹窗或切换页面后仍可完成登录）
   useEffect(() => {
@@ -141,6 +184,8 @@ export function AuthDialog() {
 
   const isSetup = Boolean(serverInfo?.needsSetup);
   const regMode = serverInfo?.registrationMode ?? "open";
+  const verifyEmailOnRegister = Boolean(serverInfo?.email?.verifyOnRegister);
+  const passwordResetEnabled = Boolean(serverInfo?.email?.passwordResetEnabled);
   const effectiveMode: "setup" | AuthModalMode = isSetup ? "setup" : mode;
 
   const providers: string[] = [];
@@ -148,17 +193,27 @@ export function AuthDialog() {
   if (serverInfo?.oauth.github) providers.push("GitHub");
   if (serverInfo?.oauth.wechat) providers.push(t("account.providerWechat"));
 
+  const resetEmailState = () => {
+    setEmailCode("");
+    setCooldown(0);
+    setCodeSent(false);
+    setChallenge(null);
+    setResetDone(false);
+  };
+
   const switchMode = (next: AuthModalMode) => {
     setError(null);
     setConfirmPassword("");
     setShowPwd(false);
     setShowConfirmPwd(false);
+    resetEmailState();
     store.openAuth(next);
   };
 
   const handleClose = () => {
     if (busy) return;
     setError(null);
+    resetEmailState();
     store.closeAuth();
   };
 
@@ -168,8 +223,107 @@ export function AuthDialog() {
     setBusy(true);
     setError(null);
     try {
-      await loginWithPassword(username.trim(), password);
+      const res = await loginWithPassword(username.trim(), password, getLang());
+      if (isLoginChallenge(res)) {
+        setChallenge(res);
+        setEmail("");
+        setEmailCode("");
+        setCodeSent(!res.needsEmailBinding);
+        setCooldown(res.cooldownSecs > 0 ? res.cooldownSecs : 0);
+        return;
+      }
       setPassword("");
+      resetEmailState();
+    } catch (err) {
+      setError(mapAuthError(t, err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSendCode = async (purpose: "register" | "login" | "reset_password") => {
+    if (sendingCode || cooldown > 0) return;
+    setError(null);
+    const trimmedEmail = email.trim();
+    const needsAddress =
+      purpose !== "login" || Boolean(challenge?.needsEmailBinding);
+    if (needsAddress && (!trimmedEmail || !trimmedEmail.includes("@"))) {
+      setError(t("account.errInvalidEmail"));
+      return;
+    }
+    setSendingCode(true);
+    try {
+      const res = await sendEmailCode({
+        purpose,
+        email: needsAddress ? trimmedEmail : undefined,
+        challengeToken: purpose === "login" ? challenge?.challengeToken : undefined,
+        lang: getLang(),
+      });
+      setCodeSent(true);
+      setCooldown(res.cooldownSecs > 0 ? res.cooldownSecs : 60);
+    } catch (err) {
+      setError(mapAuthError(t, err));
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
+  const onSubmitChallenge = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!challenge || busy || !emailCode.trim()) return;
+    if (challenge.needsEmailBinding && (!email.trim() || !email.trim().includes("@"))) {
+      setError(t("account.errInvalidEmail"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await verifyLoginEmail({
+        challengeToken: challenge.challengeToken,
+        code: emailCode.trim(),
+        email: challenge.needsEmailBinding ? email.trim() : undefined,
+      });
+      setPassword("");
+      resetEmailState();
+    } catch (err) {
+      setError(mapAuthError(t, err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSubmitForgot = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
+      setError(t("account.errInvalidEmail"));
+      return;
+    }
+    if (!emailCode.trim()) {
+      setError(t("account.errEmailCodeRequired"));
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      setError(t("account.errPasswordLength"));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError(t("account.errPasswordMismatch"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await confirmPasswordReset({
+        email: trimmedEmail,
+        code: emailCode.trim(),
+        newPassword: password,
+      });
+      setPassword("");
+      setConfirmPassword("");
+      setEmailCode("");
+      setResetDone(true);
     } catch (err) {
       setError(mapAuthError(t, err));
     } finally {
@@ -184,6 +338,16 @@ export function AuthDialog() {
     if (!USERNAME_RE.test(u)) {
       setError(t("account.errUsernameRule"));
       return;
+    }
+    if (verifyEmailOnRegister) {
+      if (!email.trim() || !email.trim().includes("@")) {
+        setError(t("account.errEmailRequired"));
+        return;
+      }
+      if (!emailCode.trim()) {
+        setError(t("account.errEmailCodeRequired"));
+        return;
+      }
     }
     if (password.length < 8 || password.length > 128) {
       setError(t("account.errPasswordLength"));
@@ -205,9 +369,12 @@ export function AuthDialog() {
         password,
         displayName: displayName.trim() || undefined,
         inviteCode: inviteCode.trim() || undefined,
+        email: email.trim() || undefined,
+        emailCode: verifyEmailOnRegister ? emailCode.trim() : undefined,
       });
       setPassword("");
       setConfirmPassword("");
+      resetEmailState();
     } catch (err) {
       setError(mapAuthError(t, err));
     } finally {
@@ -282,15 +449,25 @@ export function AuthDialog() {
   const title =
     effectiveMode === "setup"
       ? t("account.authSetupTitle")
-      : effectiveMode === "register"
-        ? t("account.authRegisterTitle")
-        : t("account.authLoginTitle");
+      : effectiveMode === "forgot"
+        ? t("account.authForgotTitle")
+        : effectiveMode === "register"
+          ? t("account.authRegisterTitle")
+          : challenge
+            ? t("account.verifyLoginTitle")
+            : t("account.authLoginTitle");
   const subtitle =
     effectiveMode === "setup"
       ? t("account.authSetupSub")
-      : effectiveMode === "register"
-        ? t("account.authRegisterSub")
-        : t("account.authLoginSub");
+      : effectiveMode === "forgot"
+        ? t("account.authForgotSub")
+        : effectiveMode === "register"
+          ? t("account.authRegisterSub")
+          : challenge
+            ? challenge.needsEmailBinding
+              ? t("account.verifyLoginBindSub")
+              : t("account.verifyLoginSentSub", { email: challenge.maskedEmail })
+            : t("account.authLoginSub");
 
   const registerDisabled = effectiveMode === "register" && regMode === "admin_only";
 
@@ -320,7 +497,7 @@ export function AuthDialog() {
           <p className="muted small">{subtitle}</p>
         </div>
 
-        {effectiveMode !== "setup" && !pendingTicket && (
+        {effectiveMode !== "setup" && effectiveMode !== "forgot" && !pendingTicket && !challenge && (
           <div className="segmented auth-tabs" role="tablist" aria-label={t("account.title")}>
             <button
               type="button"
@@ -445,6 +622,246 @@ export function AuthDialog() {
               <span>{busy ? t("account.submitting") : t("account.submitSetup")}</span>
             </button>
           </form>
+        ) : effectiveMode === "forgot" ? (
+          !passwordResetEnabled ? (
+            <div className="auth-disabled-card">
+              <div className="auth-disabled-icon">
+                <IconInfo size={20} />
+              </div>
+              <p className="muted small">{t("account.forgotDisabledHint")}</p>
+              <div className="auth-disabled-actions">
+                <button type="button" className="secondary-btn" onClick={() => switchMode("login")}>
+                  {t("account.backToLogin")}
+                </button>
+              </div>
+            </div>
+          ) : resetDone ? (
+            <div className="auth-form">
+              <div className="auth-success-banner">{t("account.forgotSuccess")}</div>
+              <button
+                type="button"
+                className="primary-btn auth-submit"
+                onClick={() => switchMode("login")}
+              >
+                {t("account.backToLogin")}
+              </button>
+            </div>
+          ) : (
+            <>
+              <form className="auth-form" onSubmit={(e) => void onSubmitForgot(e)}>
+                <label className="auth-field">
+                  <span className="auth-label">{t("account.email")}</span>
+                  <div className="auth-code-row">
+                    <div className="auth-input-wrap">
+                      <IconMail size={16} className="auth-input-icon" />
+                      <input
+                        type="email"
+                        autoFocus
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder={t("account.emailPlaceholder")}
+                        autoComplete="email"
+                        disabled={busy}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="auth-code-btn"
+                      disabled={busy || sendingCode || cooldown > 0}
+                      onClick={() => void onSendCode("reset_password")}
+                    >
+                      {sendingCode
+                        ? t("account.submitting")
+                        : cooldown > 0
+                          ? t("account.resendIn", { secs: cooldown })
+                          : codeSent
+                            ? t("account.resendCode")
+                            : t("account.sendCode")}
+                    </button>
+                  </div>
+                </label>
+
+                {codeSent && (
+                  <div className="auth-hint-banner">
+                    <IconInfo size={15} />
+                    <span>{t("account.forgotSentBanner")}</span>
+                  </div>
+                )}
+
+                <label className="auth-field">
+                  <span className="auth-label">{t("account.emailCode")}</span>
+                  <div className="auth-input-wrap">
+                    <IconKey size={16} className="auth-input-icon" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={emailCode}
+                      onChange={(e) => setEmailCode(e.target.value)}
+                      placeholder={t("account.emailCodePlaceholder")}
+                      autoComplete="one-time-code"
+                      disabled={busy}
+                    />
+                  </div>
+                </label>
+
+                <label className="auth-field">
+                  <span className="auth-label">{t("account.newPassword")}</span>
+                  <div className="auth-input-wrap">
+                    <IconLock size={16} className="auth-input-icon" />
+                    <input
+                      type={showPwd ? "text" : "password"}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={t("account.passwordHint")}
+                      autoComplete="new-password"
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showPwd ? t("account.hidePassword") : t("account.showPassword")}
+                      onClick={() => setShowPwd((v) => !v)}
+                    >
+                      {showPwd ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="auth-field">
+                  <span className="auth-label">{t("account.confirmPassword")}</span>
+                  <div className="auth-input-wrap">
+                    <IconLock size={16} className="auth-input-icon" />
+                    <input
+                      type={showConfirmPwd ? "text" : "password"}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder={t("account.confirmPasswordPlaceholder")}
+                      autoComplete="new-password"
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showConfirmPwd ? t("account.hidePassword") : t("account.showPassword")}
+                      onClick={() => setShowConfirmPwd((v) => !v)}
+                    >
+                      {showConfirmPwd ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                    </button>
+                  </div>
+                </label>
+
+                <button
+                  type="submit"
+                  className="primary-btn auth-submit"
+                  disabled={busy || !email.trim() || !emailCode.trim() || !password || !confirmPassword}
+                >
+                  {busy && <span className="spinner" />}
+                  <span>{busy ? t("account.submitting") : t("account.submitResetPassword")}</span>
+                </button>
+              </form>
+
+              <div className="auth-footer">
+                <button type="button" className="text-btn small" onClick={() => switchMode("login")}>
+                  {t("account.backToLogin")}
+                </button>
+                <button type="button" className="am-link" onClick={() => void onOpenPortal()}>
+                  {t("account.openPortal")}
+                </button>
+              </div>
+            </>
+          )
+        ) : effectiveMode === "login" && challenge ? (
+          <form className="auth-form" onSubmit={(e) => void onSubmitChallenge(e)}>
+            {challenge.needsEmailBinding ? (
+              <label className="auth-field">
+                <span className="auth-label">{t("account.email")}</span>
+                <div className="auth-code-row">
+                  <div className="auth-input-wrap">
+                    <IconMail size={16} className="auth-input-icon" />
+                    <input
+                      type="email"
+                      autoFocus
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t("account.emailPlaceholder")}
+                      autoComplete="email"
+                      disabled={busy}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="auth-code-btn"
+                    disabled={busy || sendingCode || cooldown > 0}
+                    onClick={() => void onSendCode("login")}
+                  >
+                    {sendingCode
+                      ? t("account.submitting")
+                      : cooldown > 0
+                        ? t("account.resendIn", { secs: cooldown })
+                        : codeSent
+                          ? t("account.resendCode")
+                          : t("account.sendCode")}
+                  </button>
+                </div>
+              </label>
+            ) : (
+              <div className="auth-hint-banner" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <span>{challenge.maskedEmail}</span>
+                <button
+                  type="button"
+                  className="auth-link-btn"
+                  disabled={busy || sendingCode || cooldown > 0}
+                  onClick={() => void onSendCode("login")}
+                >
+                  {sendingCode
+                    ? t("account.submitting")
+                    : cooldown > 0
+                      ? t("account.resendIn", { secs: cooldown })
+                      : t("account.resendCode")}
+                </button>
+              </div>
+            )}
+
+            <label className="auth-field">
+              <span className="auth-label">{t("account.emailCode")}</span>
+              <div className="auth-input-wrap">
+                <IconKey size={16} className="auth-input-icon" />
+                <input
+                  type="text"
+                  autoFocus={!challenge.needsEmailBinding}
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={emailCode}
+                  onChange={(e) => setEmailCode(e.target.value)}
+                  placeholder={t("account.emailCodePlaceholder")}
+                  autoComplete="one-time-code"
+                  disabled={busy}
+                />
+              </div>
+            </label>
+
+            <button
+              type="submit"
+              className="primary-btn auth-submit"
+              disabled={busy || !emailCode.trim() || (challenge.needsEmailBinding && !email.trim())}
+            >
+              {busy && <span className="spinner" />}
+              <span>{busy ? t("account.submitting") : t("account.submitVerifyLogin")}</span>
+            </button>
+
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={busy}
+              onClick={() => {
+                setError(null);
+                resetEmailState();
+              }}
+            >
+              {t("account.backToLogin")}
+            </button>
+          </form>
         ) : effectiveMode === "login" ? (
           <>
             <form className="auth-form" onSubmit={(e) => void onSubmitLogin(e)}>
@@ -465,7 +882,19 @@ export function AuthDialog() {
               </label>
 
               <label className="auth-field">
-                <span className="auth-label">{t("account.password")}</span>
+                <div className="auth-label-row">
+                  <span className="auth-label">{t("account.password")}</span>
+                  {passwordResetEnabled && (
+                    <button
+                      type="button"
+                      className="auth-link-btn"
+                      disabled={busy}
+                      onClick={() => switchMode("forgot")}
+                    >
+                      {t("account.forgotPassword")}
+                    </button>
+                  )}
+                </div>
                 <div className="auth-input-wrap">
                   <IconLock size={16} className="auth-input-icon" />
                   <input
@@ -580,6 +1009,72 @@ export function AuthDialog() {
               </label>
 
               <label className="auth-field">
+                <span className="auth-label">
+                  {verifyEmailOnRegister ? t("account.email") : t("account.emailOptional")}
+                </span>
+                {verifyEmailOnRegister ? (
+                  <div className="auth-code-row">
+                    <div className="auth-input-wrap">
+                      <IconMail size={16} className="auth-input-icon" />
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder={t("account.emailPlaceholder")}
+                        autoComplete="email"
+                        disabled={busy}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="auth-code-btn"
+                      disabled={busy || sendingCode || cooldown > 0}
+                      onClick={() => void onSendCode("register")}
+                    >
+                      {sendingCode
+                        ? t("account.submitting")
+                        : cooldown > 0
+                          ? t("account.resendIn", { secs: cooldown })
+                          : codeSent
+                            ? t("account.resendCode")
+                            : t("account.sendCode")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="auth-input-wrap">
+                    <IconMail size={16} className="auth-input-icon" />
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t("account.emailPlaceholder")}
+                      autoComplete="email"
+                      disabled={busy}
+                    />
+                  </div>
+                )}
+              </label>
+
+              {verifyEmailOnRegister && (
+                <label className="auth-field">
+                  <span className="auth-label">{t("account.emailCode")}</span>
+                  <div className="auth-input-wrap">
+                    <IconKey size={16} className="auth-input-icon" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={emailCode}
+                      onChange={(e) => setEmailCode(e.target.value)}
+                      placeholder={t("account.emailCodePlaceholder")}
+                      autoComplete="one-time-code"
+                      disabled={busy}
+                    />
+                  </div>
+                </label>
+              )}
+
+              <label className="auth-field">
                 <span className="auth-label">{t("account.password")}</span>
                 <div className="auth-input-wrap">
                   <IconLock size={16} className="auth-input-icon" />
@@ -650,6 +1145,7 @@ export function AuthDialog() {
                   !username.trim() ||
                   !password ||
                   !confirmPassword ||
+                  (verifyEmailOnRegister && (!email.trim() || !emailCode.trim())) ||
                   (regMode === "invite" && !inviteCode.trim())
                 }
               >

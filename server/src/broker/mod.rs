@@ -350,6 +350,7 @@ impl Broker {
             }
             if now >= next_db_cleanup {
                 let _ = self.store.cleanup_expired_sessions().await;
+                let _ = self.store.cleanup_expired_email_codes().await;
                 next_db_cleanup = now + Duration::from_secs(60);
             }
             if now >= next_expiry {

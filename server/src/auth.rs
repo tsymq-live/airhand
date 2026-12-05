@@ -21,6 +21,12 @@ const AUTH_LIMIT_WINDOW: Duration = Duration::from_secs(300);
 const AUTH_LIMIT_MAX_FAILS: usize = 10;
 
 pub const USER_SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
+pub const EMAIL_CODE_TTL_SECS: i64 = 600;
+pub const EMAIL_CODE_MAX_ATTEMPTS: i64 = 5;
+pub const EMAIL_CODE_COOLDOWN_SECS: u64 = 60;
+const LOGIN_CHALLENGE_TTL: Duration = Duration::from_secs(600);
+const EMAIL_IP_LIMIT_WINDOW: Duration = Duration::from_secs(600);
+const EMAIL_IP_LIMIT_MAX_SENDS: usize = 15;
 
 /// 用户名校验：3~32 位 ASCII 字母/数字/`_`/`-`/`.`，首字符须为字母或数字。
 pub fn validate_username(username: &str) -> Result<(), &'static str> {
@@ -49,6 +55,90 @@ pub fn validate_password(password: &str) -> Result<(), &'static str> {
         return Err("password must be 8 to 128 characters");
     }
     Ok(())
+}
+
+/// 邮箱格式校验：去空白后 3~128 字节，禁止控制字符/空白/`\r`/`\n`，单 `@` 且含合法域名后缀。
+pub fn validate_email(email: &str) -> Result<(), &'static str> {
+    let trimmed = email.trim();
+    if trimmed.len() < 3 || trimmed.len() > 128 {
+        return Err("email must be 3 to 128 characters");
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';'))
+    {
+        return Err("email contains invalid characters");
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return Err("invalid email address");
+    };
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.contains('@') {
+        return Err("invalid email address");
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return Err("invalid email address");
+    }
+    if !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return Err("invalid email domain");
+    }
+    if !domain
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return Err("invalid email domain");
+    }
+    if domain
+        .split('.')
+        .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return Err("invalid email domain");
+    }
+    Ok(())
+}
+
+pub fn normalize_email(email: &str) -> String {
+    email.trim().to_ascii_lowercase()
+}
+
+pub fn mask_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return "***".to_string();
+    };
+    let chars: Vec<char> = local.chars().collect();
+    let masked_local = match chars.len() {
+        0 => "*".to_string(),
+        1 => format!("{}*", chars[0]),
+        2 => format!("{}*", chars[0]),
+        _ => format!("{}***{}", chars[0], chars[chars.len() - 1]),
+    };
+    format!("{masked_local}@{domain}")
+}
+
+/// 生成 6 位纯数字邮箱验证码（拒绝采样避免模偏差）。
+pub fn generate_email_code() -> String {
+    const BOUND: u32 = (u32::MAX / 1_000_000) * 1_000_000;
+    loop {
+        let v: u32 = rand::random();
+        if v < BOUND {
+            return format!("{:06}", v % 1_000_000);
+        }
+    }
+}
+
+pub fn hash_email_code(purpose: &str, email_lower: &str, code: &str) -> Vec<u8> {
+    let mut h = Sha256::new();
+    h.update(b"airhand email code v1\0");
+    h.update(purpose.as_bytes());
+    h.update(b"\0");
+    h.update(email_lower.as_bytes());
+    h.update(b"\0");
+    h.update(code.trim().as_bytes());
+    h.finalize().to_vec()
 }
 
 /// 使用 Argon2id 计算密码哈希（同步 CPU 密集型，异步 handler 中请配合 `spawn_blocking`）。
@@ -237,6 +327,78 @@ impl LoginTicketStore {
     }
 }
 
+// ───────────────────────────── 登录邮箱二次验证 Challenge ─────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct LoginChallenge {
+    pub user_id: String,
+    pub username: String,
+    pub email: String,
+    pub pending_email: Option<String>,
+    pub needs_email_binding: bool,
+    pub client_type: String,
+    pub client_name: String,
+    pub ticket_id: Option<String>,
+    pub created_at: Instant,
+}
+
+#[derive(Default)]
+pub struct LoginChallengeStore {
+    entries: Mutex<HashMap<String, LoginChallenge>>,
+}
+
+impl LoginChallengeStore {
+    pub fn create(&self, mut challenge: LoginChallenge) -> String {
+        let token = format!("lch_{}", generate_secret());
+        let now = Instant::now();
+        challenge.created_at = now;
+        let mut map = self.entries.lock().unwrap();
+        map.retain(|_, v| now - v.created_at < LOGIN_CHALLENGE_TTL);
+        map.insert(token.clone(), challenge);
+        token
+    }
+
+    pub fn get(&self, token: &str) -> Option<LoginChallenge> {
+        let mut map = self.entries.lock().unwrap();
+        let now = Instant::now();
+        if let Some(entry) = map.get(token) {
+            if now - entry.created_at >= LOGIN_CHALLENGE_TTL {
+                map.remove(token);
+                return None;
+            }
+            return Some(entry.clone());
+        }
+        None
+    }
+
+    pub fn set_pending_email(&self, token: &str, email: String) -> Option<LoginChallenge> {
+        let mut map = self.entries.lock().unwrap();
+        let now = Instant::now();
+        let entry = map.get_mut(token)?;
+        if now - entry.created_at >= LOGIN_CHALLENGE_TTL {
+            map.remove(token);
+            return None;
+        }
+        entry.pending_email = Some(email);
+        Some(entry.clone())
+    }
+
+    pub fn take(&self, token: &str) -> Option<LoginChallenge> {
+        let mut map = self.entries.lock().unwrap();
+        let now = Instant::now();
+        map.remove(token)
+            .filter(|v| now - v.created_at < LOGIN_CHALLENGE_TTL)
+    }
+
+    pub fn cleanup(&self) {
+        let now = Instant::now();
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|_, v| now - v.created_at < LOGIN_CHALLENGE_TTL);
+    }
+}
+
 // ───────────────────────────── OAuth CSRF State ─────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -341,6 +503,94 @@ impl AuthRateLimiter {
         let now = Instant::now();
         self.fails.lock().unwrap().retain(|_, q| {
             while q.front().is_some_and(|t| now - *t >= AUTH_LIMIT_WINDOW) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+    }
+}
+
+// ───────────────────────────── 邮件验证码发送限频 ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailRateLimitError {
+    Cooldown(u64),
+    IpLimited,
+}
+
+#[derive(Default)]
+struct EmailLimiterInner {
+    per_target: HashMap<(String, String), Instant>,
+    per_ip: HashMap<IpAddr, VecDeque<Instant>>,
+}
+
+#[derive(Default)]
+pub struct EmailSendRateLimiter {
+    inner: Mutex<EmailLimiterInner>,
+}
+
+impl EmailSendRateLimiter {
+    pub fn check_and_reserve(
+        &self,
+        ip: IpAddr,
+        purpose: &str,
+        email_lower: &str,
+    ) -> Result<(), EmailRateLimitError> {
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(EMAIL_CODE_COOLDOWN_SECS);
+        let target_key = (purpose.to_string(), email_lower.to_string());
+        let ip_key = rate_key(ip);
+        let mut g = self.inner.lock().unwrap();
+
+        if let Some(last) = g.per_target.get(&target_key).copied() {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed < cooldown {
+                let rem = EMAIL_CODE_COOLDOWN_SECS.saturating_sub(elapsed.as_secs()).max(1);
+                return Err(EmailRateLimitError::Cooldown(rem));
+            }
+        }
+
+        let q = g.per_ip.entry(ip_key).or_default();
+        while q.front().is_some_and(|t| now - *t >= EMAIL_IP_LIMIT_WINDOW) {
+            q.pop_front();
+        }
+        if q.len() >= EMAIL_IP_LIMIT_MAX_SENDS {
+            return Err(EmailRateLimitError::IpLimited);
+        }
+
+        q.push_back(now);
+        g.per_target.insert(target_key, now);
+        Ok(())
+    }
+
+    pub fn remaining_cooldown(&self, purpose: &str, email_lower: &str) -> Option<u64> {
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(EMAIL_CODE_COOLDOWN_SECS);
+        let key = (purpose.to_string(), email_lower.to_string());
+        let mut g = self.inner.lock().unwrap();
+        let last = g.per_target.get(&key).copied()?;
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed < cooldown {
+            Some(EMAIL_CODE_COOLDOWN_SECS.saturating_sub(elapsed.as_secs()).max(1))
+        } else {
+            g.per_target.remove(&key);
+            None
+        }
+    }
+
+    pub fn release_email_cooldown(&self, purpose: &str, email_lower: &str) {
+        let key = (purpose.to_string(), email_lower.to_string());
+        self.inner.lock().unwrap().per_target.remove(&key);
+    }
+
+    pub fn cleanup(&self) {
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(EMAIL_CODE_COOLDOWN_SECS);
+        let mut g = self.inner.lock().unwrap();
+        g.per_target
+            .retain(|_, t| now.saturating_duration_since(*t) < cooldown);
+        g.per_ip.retain(|_, q| {
+            while q.front().is_some_and(|t| now - *t >= EMAIL_IP_LIMIT_WINDOW) {
                 q.pop_front();
             }
             !q.is_empty()
