@@ -151,7 +151,7 @@ cd web
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> docker compose up -d
 ```
 
-Open `http://localhost:8080` on that machine, or `https://<its address>:8080` from other computers. For the access password, optional `AIRHAND_API_URL`, HTTPS certificate and reverse proxies, see [Deployment → Web console](docs/deploy.md#web-console-docker).
+Open `http://localhost:8090` on that machine, or `https://<its address>:8090` from other computers. For the access password, optional `AIRHAND_API_URL`, HTTPS certificate and reverse proxies, see [Deployment → Web console](docs/deploy.md#web-console-docker).
 
 ## Documentation
 

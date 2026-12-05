@@ -53,8 +53,8 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<relay certificate finge
 
 Then open it in a browser:
 
-- On the computer running the container: `http://localhost:8080`
-- From other computers: `https://<this computer's address>:8080`
+- On the computer running the container: `http://localhost:8090`
+- From other computers: `https://<this computer's address>:8090`
 
 The same port speaks both HTTP and HTTPS. Browsers only offer WebCodecs video decoding on secure pages (HTTPS or localhost), so use https:// from other computers (opened over http://, the page links you to the https address). The certificate is a self-signed one generated on first start and kept in `web/data/` (a bind mount; keep that directory so the browser doesn't warn again); the first time, the browser warns about it, and you continue to the site. Needs Chrome / Edge, Safari 16.4+ or Firefox 130+.
 
@@ -68,7 +68,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 | `AIRHAND_NAME` | `Airhand Web` | The name shown in the host's tray under who is controlling it |
 | `AIRHAND_WEB_IDENTITY` | `controller-key.txt` next to `AIRHAND_WEB_CERT` (`/data/controller-key.txt` in the image) | The web console's end-to-end identity (one private key shared by all tabs, file mode 600). Computers paired with the web console recognize it by this key; without a place to keep it the key lives in memory and every restart needs pairing again. Account sessions and cloud device lists are isolated per browser via `HttpOnly` session cookies and protected against CSRF by a same-origin `X-Airhand-Web: 1` header. End-to-end encryption ends at the web console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |
 | `AIRHAND_WEB_PASSWORD` | empty | Access password: the browser shows a login prompt, any user name works. Empty means anyone who can reach the port can use the console (connecting to a computer still needs its control code) |
-| `AIRHAND_WEB_PORT` | `8080` | Port published on the Docker host |
+| `AIRHAND_WEB_PORT` | `8090` | Port published on the Docker host |
 | `AIRHAND_VERSION` | `latest` | Image version to run (see [Images and upgrades](#images-and-upgrades)) |
 | `AIRHAND_WEB_CERT_NAMES` | `localhost` | Names / IPs written into the generated HTTPS certificate (comma-separated). List the address you actually use if you want the OS to trust the certificate |
 | `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY` | `/data/cert.pem` / `/data/key.pem` | HTTPS certificate paths; to use your own certificate, put it in `web/data/` (or change these paths) |

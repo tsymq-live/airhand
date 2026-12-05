@@ -53,8 +53,8 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 
 然后用浏览器打开：
 
-- 运行容器的这台电脑：`http://localhost:8080`
-- 其它电脑：`https://<这台电脑的地址>:8080`
+- 运行容器的这台电脑：`http://localhost:8090`
+- 其它电脑：`https://<这台电脑的地址>:8090`
 
 同一个端口同时支持 HTTP 和 HTTPS。浏览器只在安全的页面（HTTPS 或 localhost）上提供 WebCodecs 视频解码，所以从其它电脑访问要用 https://（用 http:// 打开时页面会给出 https 的链接）。证书是第一次启动时生成的自签名证书，保存在 `web/data/` 里（绑定挂载，保留这个目录，浏览器就不会再次提示），浏览器第一次会提示不安全，确认继续即可。需要 Chrome / Edge、Safari 16.4+ 或 Firefox 130+。
 
@@ -68,7 +68,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 | `AIRHAND_NAME` | `Airhand Web` | 被控端托盘里“谁在控制”显示的名称 |
 | `AIRHAND_WEB_IDENTITY` | `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`（镜像里是 `/data/controller-key.txt`） | 网页控制台的端到端加密身份（所有标签页共用的一把私钥，文件权限 600）。和网页控制台配对过的电脑靠它认出网页控制台；没有地方保存时只在内存里，每次重启都要重新配对。账号登录与设备列表按浏览器的 `HttpOnly` 会话 Cookie 隔离，并由同源 `X-Airhand-Web: 1` 头防 CSRF。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |
 | `AIRHAND_WEB_PASSWORD` | 空 | 访问密码：浏览器弹出登录框，用户名随意。留空则任何能访问这个端口的人都能使用控制台（连接每台电脑仍然需要它的控制码） |
-| `AIRHAND_WEB_PORT` | `8080` | 映射到宿主机的端口 |
+| `AIRHAND_WEB_PORT` | `8090` | 映射到宿主机的端口 |
 | `AIRHAND_VERSION` | `latest` | 使用的镜像版本（见[镜像与升级](#镜像与升级)） |
 | `AIRHAND_WEB_CERT_NAMES` | `localhost` | 自动生成 HTTPS 证书时写入的域名 / IP（逗号分隔）。想把证书导入系统信任时，填上实际访问用的地址 |
 | `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY` | `/data/cert.pem` / `/data/key.pem` | HTTPS 证书路径。用自己的证书时放进 `web/data/`（或者改这两个路径） |

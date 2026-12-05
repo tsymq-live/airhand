@@ -151,7 +151,7 @@ cd web
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose up -d
 ```
 
-在这台机器上打开 `http://localhost:8080`，从其它电脑打开 `https://<这台机器的地址>:8080`。访问密码、可选 `AIRHAND_API_URL`、HTTPS 证书、反向代理等见[部署 → 网页控制台](docs/deploy.zh-CN.md#网页控制台docker)。
+在这台机器上打开 `http://localhost:8090`，从其它电脑打开 `https://<这台机器的地址>:8090`。访问密码、可选 `AIRHAND_API_URL`、HTTPS 证书、反向代理等见[部署 → 网页控制台](docs/deploy.zh-CN.md#网页控制台docker)。
 
 ## 文档
 
