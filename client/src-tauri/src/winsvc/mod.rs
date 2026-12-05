@@ -15,6 +15,8 @@
 //! | `--uninstall` | 卸载：删除这一份注册的东西，停下它；文件由卸载程序删除 | 安装时的身份 |
 //! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了，2 用户在 Windows 的提示里选了不装，3 已经有别人装的 | 管理员 |
 //! | `--uninstall-vdd` | 删除 Airhand 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
+//! | `--install-usbip` | 安装（升级）内置的最小 usbip-win2 内核驱动（见 `host::usbip`）。退出码：0 装好了，2 用户取消，3 已经有别人装的 | 管理员 |
+//! | `--uninstall-usbip` | 删除 Airhand 装的最小 usbip-win2 内核驱动（不影响用户自行安装的官方版本） | 管理员 |
 //! | `--terminal` | 远程终端的助手：开伪终端、跑用户的 shell，经标准输入输出和被控端说话（见 `host::terminal::helper`） | 控制台会话里登录的用户 |
 //!
 //! `--stop` 和 `--uninstall` 两种安装方式通用，只动属于这个 airhand.exe 的东西（服务运行的是它、记下的安装位置是它）：
@@ -156,6 +158,14 @@ pub fn cli() -> Option<i32> {
         "--uninstall-vdd" => {
             init_console_logging();
             crate::host::virtual_display::device::uninstall()
+        }
+        "--install-usbip" => {
+            init_console_logging();
+            return Some(install_usbip());
+        }
+        "--uninstall-usbip" => {
+            init_console_logging();
+            crate::host::usbip::uninstall()
         }
         // 标准输出是终端的输出：日志只写到 Windows 调试输出
         "--terminal" => {
@@ -611,6 +621,27 @@ fn install_vdd() -> i32 {
         Ok(Installed::Foreign) => 3,
         Err(e) => {
             eprintln!("--install-vdd failed: {e:#}");
+            1
+        }
+    }
+}
+
+/// `--install-usbip`：装上安装目录 `usbip\` 中内置的最小已签名 usbip-win2 内核驱动。退出码与 `--install-vdd` 相同
+fn install_usbip() -> i32 {
+    use crate::host::usbip::{Installed, install};
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("usbip")));
+    let Some(dir) = dir else {
+        eprintln!("--install-usbip failed: can't find the installation directory");
+        return 1;
+    };
+    match install(&dir) {
+        Ok(Installed::Done) => 0,
+        Ok(Installed::Declined) => 2,
+        Ok(Installed::Foreign) => 3,
+        Err(e) => {
+            eprintln!("--install-usbip failed: {e:#}");
             1
         }
     }

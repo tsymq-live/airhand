@@ -4,6 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/airhand-proto", "crates/airhand-link", "crates/airhand-mobile", "server"]
+exclude = ["crates/airhand-dock"]
 
 [workspace.package]
 version = "0.4.1"

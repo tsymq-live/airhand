@@ -1,41 +1,31 @@
-# 手柄和麦克风的驱动（usbip-win2）
+# 手柄和麦克风的最小内核驱动包（usbip-win2）
 
-控制端的手柄、麦克风插到 Windows 被控端上要用到 usbip-win2 的驱动（见 `src/host/gamepad.rs`、`src/host/mic/usb.rs` 和
-[airhand-dock](https://github.com/sqlpxc/airhand-dock)）。Windows 安装包带着它的安装程序，安装时问用户要不要装
-（见 `windows/hooks.nsh`），用户不用自己去下载。
+控制端的手柄、麦克风插到 Windows 被控端上需要用到 usbip-win2 的内核驱动（见 `src/host/gamepad.rs`、`src/host/mic/usb.rs` 与本地化的 `crates/airhand-dock/`）。
 
-| 文件 | 说明 |
-|---|---|
-| `usbip-win2-setup.exe` | usbip-win2 的安装程序，原样取自发布包。**不提交**：打包前由 `client/scripts/fetch-usbip-win2.mjs` 下载、核对 SHA-256（`tauri.windows.conf.json` 的 `beforeBundleCommand`，`npm run tauri build` 时自动运行） |
-| `usbip-win2.nsh` | 同一个脚本生成，告诉 `hooks.nsh` 带的是哪个版本。**不提交** |
-| `LICENSE.txt` | usbip-win2 的许可证（BSD 2-Clause），装在安装目录的 `usbip\` 里 |
+与原先直接打包 ~25 MB 官方完整 Inno Setup 安装包（里面含约 18.7 MB `vc_redist.x64.exe` 以及 GUI、SDK、PDB 调试符号）不同，这里**只提取并离线内置最小必需的 6 个微软 WHCP 已签名内核驱动文件（总计约 241 KB，压缩后约 90 KB）**；`airhand-dock` 直接通过设备接口 IOCTL 与 `usbip2_ude` 内核驱动通信，不依赖 `usbip.exe` 或 VC++ 运行库。
+
+## 文件清单与校验（来源：`USBip-0.9.8.1-x64.exe`）
 
 - 项目：usbip-win2，<https://github.com/vadimgrn/usbip-win2>，BSD 2-Clause 许可
-- 版本：0.9.8.1 发布里的 `USBip-0.9.8.1-x64.exe`（Inno Setup 安装程序，约 25 MB，里面带着 VC++ 运行库）
-- SHA-256：`38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a`
-- 签名：安装程序是 OSSign 签的（Cloudyne Systems (Scheibling Consulting AB)），里面的驱动有微软的签名（WHLK / attestation），
-  安装时 Windows 不会问是否信任发布者。只带 x64 的：Airhand 的 Windows 版只有 x64
+- 上游发布包：`v.0.9.8.1` / `USBip-0.9.8.1-x64.exe`（SHA-256：`38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a`）
+- 签名：`.cat` / `.sys` 均带 **Microsoft Windows Hardware Compatibility Publisher** 内核签名（x64，Windows 10 1903 / build 18362 及以上）。
 
-## 安装包怎么用它
+| 文件 | 大小 | SHA-256 | 说明 |
+|---|---:|---|---|
+| `usbip2_filter.cat` | 11,425 B | `f259d60bdb5ad9d7a976418bfc9156b788dfcec9b67c8d05d036eb03fb18ffe1` | 上层过滤驱动签名目录 |
+| `usbip2_filter.inf` | 2,051 B | `b7fe01b04793d2f83cf3407601f2c835f1a10c2618e32a52c8fdef1da6b79bff` | `USB\ROOT_HUB30` 扩展 INF |
+| `usbip2_filter.sys` | 61,928 B | `b93a5fc3c23d56f9b49634742374e32f269e53f764caa2d5fcb43e3259f7eced` | USBHUB3 上层过滤内核驱动 |
+| `usbip2_ude.cat` | 11,404 B | `84dd6cc5985857adf1514a9ee202210ff3ee1384c9be40fd49d6810e23e25f3a` | 虚拟主机控制器签名目录 |
+| `usbip2_ude.inf` | 2,964 B | `1ae9e8dc497929de1a6be1291ae1dca6a19e7fd6c0351e8c266f65dd91f15073` | `ROOT\USBIP_WIN2\UDE` 驱动 INF |
+| `usbip2_ude.sys` | 157,200 B | `abd4fc43dce40e027e4acc884cbfe92433e026206f6565c5ee5284a39441169a` | 虚拟 USB 3.x 主机控制器内核驱动 |
+| `LICENSE.txt` | 1,332 B | — | BSD 2-Clause 许可证 |
 
-- 这台电脑没装 usbip-win2（看它的卸载信息，`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1`）、
-  是 x64 的 Windows 10 1903（build 18362）以上：交互安装时问一次要不要装（两种安装方式都问；仅为我安装时装它要管理员权限，
-  Windows 会弹出确认）。静默（`/S`）、被动（`/P`，自动更新用的）安装不问、不装，命令行里加了 `/USBIP` 就不问直接装
-- 装的时候把它解压到临时目录，运行
-  `usbip-win2-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /COMPONENTS=main,client`：
-  只装驱动和命令行工具（不装图形界面、SDK、调试符号），不重启。它装的时候所有 USB 设备会断开一下再恢复；
-  它自己说装完要重启，Airhand 不替用户重启
-- 已经装了（不管是谁装的、哪个版本）就不动它。卸载 Airhand 时也不动：它是单独的程序，在"设置 → 应用"里卸载
-- 打包时没有 `usbip-win2-setup.exe`（例如本机构建时下载不了）：安装包不带它，安装时也不问
+## 安装与卸载方式
 
-## 更新
-
-1. 在 [Releases](https://github.com/vadimgrn/usbip-win2/releases) 里找到新版本的 `USBip-<版本>-x64.exe`，
-   记下 GitHub 显示的 SHA-256（或者下载下来 `Get-FileHash`），确认签名：
-   ```powershell
-   Get-AuthenticodeSignature .\USBip-<版本>-x64.exe | Format-List Status, SignerCertificate
-   ```
-2. 改 `client/scripts/fetch-usbip-win2.mjs` 里的 `VERSION` 和 `SHA256`，运行一次 `node scripts/fetch-usbip-win2.mjs`（在 `client/` 里）
-3. 看一下新版本的 `userspace/innosetup/setup.iss`：组件名（`main`、`client`）、命令行参数、AppId（卸载信息的键名）变了的话
-   跟着改 `hooks.nsh`；许可证变了的话替换 `LICENSE.txt`
-4. airhand-dock 要认得新版本的驱动接口（它的 README 里有支持的版本；认不得时会退回调用 `usbip.exe`）
+- **打包**：由 `client/src-tauri/tauri.windows.conf.json` 直接随 `bundle.resources` 打进安装目录的 `usbip\`，构建时**完全离线、不下载外部文件**。
+- **安装**：在 `windows/hooks.nsh` 中调用 `airhand.exe --install-usbip`（实现见 `src/host/usbip.rs`）：
+  1. 若本机已安装官方 `usbip-win2` 或其他程序创建的 `ROOT\USBIP_WIN2\UDE` 设备，保持原样不动；
+  2. 通过系统自带 `pnputil.exe /add-driver usbip2_filter.inf /install` 安装上层过滤驱动；
+  3. 通过 Windows SetupAPI 创建根设备并调用 `UpdateDriverForPlugAndPlayDevicesW` 安装 `usbip2_ude.inf`；
+  4. 在注册表 `HKLM\SOFTWARE\Airhand\Usbip` 记下 Airhand 安装的设备实例与 OEM INF。
+- **卸载**：卸载 Airhand 时若驱动由 Airhand 安装，可勾选同时移除（调用 `airhand.exe --uninstall-usbip`）；若由用户自行安装的官方 `usbip-win2`，卸载 Airhand 时不会改动。

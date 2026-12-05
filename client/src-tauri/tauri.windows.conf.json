@@ -1,14 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "build": {
-    "beforeBundleCommand": "node scripts/fetch-usbip-win2.mjs"
-  },
   "bundle": {
     "resources": {
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",
       "windows/vdd/LICENSE.txt": "vdd/LICENSE.txt",
+      "windows/usbip/usbip2_filter.inf": "usbip/usbip2_filter.inf",
+      "windows/usbip/usbip2_filter.cat": "usbip/usbip2_filter.cat",
+      "windows/usbip/usbip2_filter.sys": "usbip/usbip2_filter.sys",
+      "windows/usbip/usbip2_ude.inf": "usbip/usbip2_ude.inf",
+      "windows/usbip/usbip2_ude.cat": "usbip/usbip2_ude.cat",
+      "windows/usbip/usbip2_ude.sys": "usbip/usbip2_ude.sys",
       "windows/usbip/LICENSE.txt": "usbip/LICENSE.txt"
     }
   }

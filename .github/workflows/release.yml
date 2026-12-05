@@ -158,8 +158,8 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # 打包之前 tauri build 会下载手柄驱动 usbip-win2 的安装程序、核对 SHA-256，打进安装包（tauri.windows.conf.json 的
-      # beforeBundleCommand，见 client/src-tauri/windows/usbip/README.md）；CI 里下载不了就失败
+      # Windows 安装包已离线内置最小签名版 usbip-win2 内核驱动（约 241 KB，见 client/src-tauri/windows/usbip/README.md）
+      # 与虚拟显示器驱动 MttVDD，打包阶段无需再联网下载外部安装程序
       - name: Build
         working-directory: client
         run: |

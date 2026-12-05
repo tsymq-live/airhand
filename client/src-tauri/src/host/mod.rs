@@ -23,6 +23,8 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(any(windows, test))]
+pub mod usbip;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
