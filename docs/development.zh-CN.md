@@ -185,10 +185,10 @@ ci: build all platforms when a tag is pushed
 
 有两个版本号（`crates/airhand-proto/src/lib.rs`），分别精确校验，不做版本区间或协议能力位协商：
 
-- `SIGNAL_VERSION`（11）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。信令 v11 新增可选账号/绑定令牌、`api_url` 与服务端账号元信息下发、`DeviceStatus` / `DeviceUnbound` 推送、`RefreshAuth` 令牌刷新以及游客带宽策略。版本不同就不处理后续请求。
-- `SESSION_VERSION`（1）：被控端和控制端在端到端握手里校验，中转不看。不匹配就不建立会话。
+- `SIGNAL_VERSION`（12）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。信令 v11 新增可选账号/绑定令牌、`api_url` 与服务端账号元信息下发、`DeviceStatus` / `DeviceUnbound` 推送、`RefreshAuth` 令牌刷新以及游客带宽策略；v12 在此基础上新增多节点中继发现、UDP 测速探测与 Ed25519 中继票据下发。版本不同就不处理后续请求。
+- `SESSION_VERSION`（2）：被控端和控制端在端到端握手里校验，中转不看。会话 v2 新增自定义虚拟显示器管理与统一防窥设置，不匹配就不建立会话。
 
-v11 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转、桌面、Android、iOS 和网页服务，不要混用旧版本构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
+v12 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转 / 边缘节点、桌面、Android、iOS 和网页服务，不要混用旧版本构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
 
 中转延迟基准（本机回环，真实 QUIC，不包含编解码）：
 
@@ -198,7 +198,7 @@ cargo test --release -p airhand-server relay_video_bench -- --ignored --nocaptur
 
 ### 一份协议，四份实现
 
-`crates/airhand-proto/tests/v11.rs` 固定当前 v11 的握手、流头、控制消息和媒体包头的线上字节。
+`crates/airhand-proto/tests/v12.rs` 固定当前 v12/v2 的握手、流头、控制消息和媒体包头的线上字节。
 
 Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同一套格式：媒体包（`crates/airhand-proto/src/media.rs`）、输入事件、界面命令、连接选项（`airhand_link::controller::Command`、`ConnectOptions`）。界面和 Rust 之间的 JSON 全都是 camelCase：字段名、枚举值（`"h264"`、`"android"`、`"quickSettings"`），带字段的联合类型用一个字段标明是哪一种（命令 `cmd`、事件和输入 `type`、问题和提示 `kind`）。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的样例；`npm test`（`tests/protocol.test.ts`）、`./gradlew testDebugUnitTest`（`ProtocolTest`）和 iOS 的 `xcodebuild test`（`ios/Tests/ProtocolTests.swift`）用同一个文件检查各自的解析和拼装。改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外三边的测试通过。
 
@@ -216,4 +216,9 @@ Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同�
 
 ### 图标
 
-源文件是 `assets/icon.svg`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.svg -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+PNG 主图是 `assets/logo.png`（1024×1024 透明底 RGBA），`README` 使用的矢量版本是 `assets/icon.svg`。更新 `assets/logo.png` 后：
+
+- 桌面客户端 Tauri 图标：在 `client/` 下运行 `npx tauri icon ../assets/logo.png -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+- 网页与前端 Logo：同步更新 `client/public/icon.png`（192×192）、`client/src/assets/logo.png`（256×256）和 `admin/public/icon.png`（192×192）。
+- Android：运行 `python3 android/scripts/gen_icons.py`（自适应单色图标与通知栏矢量图标位于 `android/app/src/main/res/drawable/ic_launcher_monochrome.xml` 与 `ic_stat_airhand.xml`）。
+- iOS：更新 `ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png`（1024×1024 不透明）与 `Logo.imageset/Logo.png`（256×256 RGBA）。
