@@ -11,9 +11,9 @@
 # 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt、ios/Airhand/Core/Updater.swift）。
 # Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
 #
-# 需要在仓库 Settings → Secrets and variables → Actions 里配置：
-#   Variables（必需）：AIRHAND_SERVER     中转服务器地址，如 relay.example.com:4433
-#                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
+# 可以在仓库 Settings → Secrets and variables → Actions 里配置：
+#   Variables（可选）：AIRHAND_SERVER     中转服务器地址（未设置时默认 airhand.rw2.cc:4433）
+#                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（留空则首次连接自动信任）
 #   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
@@ -57,7 +57,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
+  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER || 'airhand.rw2.cc:4433' }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
   # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
@@ -98,12 +98,13 @@ jobs:
             echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
             exit 1
           fi
-          # 与客户端编译时的检查相同：64 位十六进制，允许 ':' 和空白
+          # 与客户端编译时的检查相同：留空则首次连接信任，非空时必须是 64 位十六进制，允许 ':' 和空白
           fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
-          if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Repository variable AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
+          if [ -n "$fp_digits" ] && [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+            echo "::error::Repository variable AIRHAND_SERVER_FP must be empty or the server certificate's SHA-256 fingerprint (64 hex digits)"
             exit 1
           fi
+          if [ -n "$fp_digits" ]; then fp_mode="pinned"; else fp_mode="trust on first use (empty)"; fi
 
           src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
           if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
@@ -120,6 +121,7 @@ jobs:
             echo "### Airhand $version"
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
+            echo "- Fingerprint: $fp_mode"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
             echo "- Docker images: \`$registry/airhand-server\`, \`$registry/airhand-web\`"
           } >> "$GITHUB_STEP_SUMMARY"
