@@ -43,7 +43,7 @@ import { SCROLL_STYLES } from "../lib/scroll-style";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, serverStatus, store, useSession, useStore, type Draft } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
-import { breakablePath, CopyButton, LangSwitch, ServerForm, ServerIndicator, UpdateGroup } from "./AppMenu";
+import { breakablePath, CopyButton, LangSwitch, ServerIndicator, UpdateGroup } from "./AppMenu";
 import {
   DeviceOsIcon,
   IconAssist,
@@ -1257,7 +1257,6 @@ function AdvancedSettingsPage() {
   const enhance = useStore((s) => s.enhance);
   const localCursor = useStore((s) => s.localCursor);
   const scrollStyle = useStore((s) => s.scrollStyle);
-  const [editingServer, setEditingServer] = useState(false);
   const [acctBusy, setAcctBusy] = useState(false);
   const [acctError, setAcctError] = useState<string | null>(null);
   const cursorId = useId();
@@ -1425,36 +1424,9 @@ function AdvancedSettingsPage() {
                 {t(`server.${server.state}`)}
               </span>
             </div>
-            {app && editingServer && api.serverSettings ? (
-              <div className="am-row am-stack">
-                <ServerForm
-                  onCancel={() => setEditingServer(false)}
-                  onSaved={(cfg, changed) => {
-                    setEditingServer(false);
-                    if (changed) store.serverSwitched();
-                    store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
-                  }}
-                />
-              </div>
-            ) : (
-              app && (
-                <div className="am-row am-stack">
-                  <div className="am-row-line">
-                    <span className="am-label">{t("server.address")}</span>
-                    <span className="sp-tools">
-                      {!app.pinned && <span className="badge warn">{t("server.unpinned")}</span>}
-                      {api.serverSettings && (
-                        <button type="button" className="chip-btn" onClick={() => setEditingServer(true)}>
-                          <IconPencil size={12} />
-                          <span>{t("server.edit")}</span>
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                  <div className="sp-addr mono">{app.server}</div>
-                </div>
-              )
-            )}
+            <div className="am-row">
+              <span className="am-hint">{t("server.hint")}</span>
+            </div>
           </div>
         </section>
 

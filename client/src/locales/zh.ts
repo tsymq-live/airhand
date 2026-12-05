@@ -453,7 +453,7 @@ export default {
 
   // 问题（类型，见 Rust 的 problem.rs）：与中转服务器的连接
   "problem.serverUnreachable": "无法连接服务器：{detail}",
-  "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，填上新证书的指纹（桌面版点标签栏右侧的服务器状态修改，或者删掉 config.toml 里记住的 [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
+  "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，请更新配置文件中固定的证书指纹（桌面版修改 config.toml 或删掉其中记住的 [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",

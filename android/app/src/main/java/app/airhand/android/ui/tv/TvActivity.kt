@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -64,8 +63,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,7 +80,6 @@ import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.ServerPill
-import app.airhand.android.ui.phone.validServer
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
@@ -605,12 +601,8 @@ private fun TvSettings(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val s = app.settings.value
     val acct by app.account.state.collectAsState()
-    var server by remember { mutableStateOf(s.server) }
-    var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
     var tvAuthMode by remember { mutableStateOf<AuthModalMode?>(null) }
-    val serverOk = validServer(server)
-    val fpError = Native.checkFingerprint(fp)
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     BackHandler(onBack = onBack)
@@ -625,46 +617,19 @@ private fun TvSettings(onBack: () -> Unit) {
         Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text(stringResource(R.string.server_address)) },
-            isError = !serverOk,
-            supportingText = { Text(if (serverOk) stringResource(R.string.server_address_hint) else stringResource(R.string.server_address_invalid)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth().focusRequester(first),
-        )
-        OutlinedTextField(
-            value = fp,
-            onValueChange = { fp = it },
-            label = { Text(stringResource(R.string.server_fingerprint)) },
-            isError = fpError != null,
-            supportingText = { Text(if (fpError != null) stringResource(R.string.fingerprint_invalid) else stringResource(R.string.fingerprint_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
             value = name,
             onValueChange = { name = it },
             label = { Text(stringResource(R.string.device_name)) },
             placeholder = { Text(app.settings.deviceName()) },
             supportingText = { Text(stringResource(R.string.device_name_hint)) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(first),
         )
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            TvKey(stringResource(R.string.save), accent = true, enabled = serverOk && fpError == null, wide = true) {
+            TvKey(stringResource(R.string.save), accent = true, wide = true) {
                 app.updateSettings {
-                    // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
-                    val reset = fp.trim() != it.fingerprint
-                    it.copy(
-                        server = server.trim(),
-                        fingerprint = fp.trim(),
-                        deviceName = name.trim(),
-                        trustedServer = if (reset) "" else it.trustedServer,
-                        trustedFp = if (reset) "" else it.trustedFp,
-                    )
+                    it.copy(deviceName = name.trim())
                 }
                 onBack()
             }

@@ -22,7 +22,6 @@ import {
   IconInfo,
   IconKey,
   IconLock,
-  IconServer,
   IconUser,
   IconUserPlus,
   IconWarn,
@@ -294,7 +293,6 @@ export function AuthDialog() {
         : t("account.authLoginSub");
 
   const registerDisabled = effectiveMode === "register" && regMode === "admin_only";
-  const serverHost = account?.resolvedApiUrl || account?.server;
 
   return (
     <div
@@ -320,12 +318,6 @@ export function AuthDialog() {
           {effectiveMode === "setup" && <span className="auth-setup-badge">{t("account.setupBadge")}</span>}
           <h2 id="auth-dialog-title">{title}</h2>
           <p className="muted small">{subtitle}</p>
-          {serverHost && (
-            <span className="auth-server-pill" title={serverHost}>
-              <IconServer size={12} />
-              <span className="ellipsis">{serverHost}</span>
-            </span>
-          )}
         </div>
 
         {effectiveMode !== "setup" && !pendingTicket && (

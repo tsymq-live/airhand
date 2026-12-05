@@ -438,7 +438,7 @@ const en: Record<MsgKey, Msg> = {
     "The console needs WebCodecs video decoding. Please use a recent version of Chrome, Edge, Safari or Firefox.",
 
   "problem.serverUnreachable": "Can't connect to the server: {detail}",
-  "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, enter its new fingerprint (on the desktop, click the server status on the right of the tab bar, or delete the remembered [server_trust] in config.toml; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
+  "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, update the pinned fingerprint in configuration (on the desktop, update config.toml or delete the remembered [server_trust]; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
       ? "Incompatible with the server: the server is newer, please update Airhand"

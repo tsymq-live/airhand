@@ -31,9 +31,6 @@ struct ConnectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     header
-                    if app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
-                        setupCard
-                    }
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         liveCard(s)
                     }
@@ -241,16 +238,6 @@ struct ConnectView: View {
             .buttonStyle(.plain)
         }
         .padding(.top, 12)
-    }
-
-    private var setupCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(L.t("setup_server_title"), systemImage: "server.rack").font(.headline.weight(.medium)).foregroundStyle(Theme.text)
-                Text(L.t("setup_server_body")).font(.subheadline).foregroundStyle(Theme.sub)
-                Button(L.t("go_settings")) { app.tab = .settings }.buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-            }
-        }
     }
 
     private func liveCard(_ s: RemoteSession) -> some View {
