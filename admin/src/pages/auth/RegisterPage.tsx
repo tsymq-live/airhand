@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   IconGitHub,
   IconGlobe,
@@ -8,6 +8,7 @@ import {
   IconWeChat,
 } from "../../components/Icons";
 import type { ThemeMode } from "../../components/Layout";
+import { useToast } from "../../components/Toast";
 import { api, oauthStartUrl } from "../../lib/api";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { HealthInfo, UserRecord } from "../../lib/types";
@@ -32,23 +33,62 @@ export function RegisterPage({
   navigate,
 }: RegisterPageProps) {
   const { lang, setLang, t } = useI18n();
+  const { toast } = useToast();
 
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailCode, setEmailCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [approved, setApproved] = useState(false);
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
   const isDisabled = health.registrationMode === "admin_only";
   const needsInvite = health.registrationMode === "invite";
+  const verifyEmail = Boolean(health.email?.verifyOnRegister);
   const anyOAuth = health.oauth.google || health.oauth.github || health.oauth.wechat;
 
   const loginHref = ticketId
     ? `/login?ticketId=${encodeURIComponent(ticketId)}`
     : "/login";
+
+  const handleSendCode = async () => {
+    setError(null);
+    const trimmed = email.trim();
+    if (!trimmed || !trimmed.includes("@")) {
+      setError(t.auth.enterEmailFirst);
+      return;
+    }
+    setSendingCode(true);
+    try {
+      const res = await api.sendEmailCode({
+        purpose: "register",
+        email: trimmed,
+        lang,
+      });
+      setCodeSent(true);
+      setCooldown(res.cooldownSecs > 0 ? res.cooldownSecs : 60);
+      toast(t.auth.codeSentToast, "good");
+    } catch (err) {
+      setError(apiErrorMessage(err, t));
+    } finally {
+      setSendingCode(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -65,6 +105,8 @@ export function RegisterPage({
         password,
         displayName: displayName.trim() || undefined,
         inviteCode: needsInvite ? inviteCode.trim() : undefined,
+        email: email.trim() || undefined,
+        emailCode: verifyEmail ? emailCode.trim() || undefined : undefined,
         ticketId: ticketId ?? undefined,
       });
       if (ticketId) {
@@ -196,6 +238,71 @@ export function RegisterPage({
                   maxLength={64}
                 />
               </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="reg-email">
+                  {verifyEmail ? t.auth.email : t.auth.emailOptional}
+                </label>
+                {verifyEmail ? (
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      id="reg-email"
+                      type="email"
+                      className="input"
+                      style={{ flex: 1 }}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ whiteSpace: "nowrap" }}
+                      disabled={sendingCode || cooldown > 0}
+                      onClick={() => void handleSendCode()}
+                    >
+                      {sendingCode
+                        ? t.common.loading
+                        : cooldown > 0
+                          ? t.auth.resendIn.replace("{secs}", String(cooldown))
+                          : codeSent
+                            ? t.auth.resendCode
+                            : t.auth.sendCode}
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    id="reg-email"
+                    type="email"
+                    className="input"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                  />
+                )}
+                {verifyEmail ? (
+                  <span className="field-hint">{t.auth.emailRequiredHint}</span>
+                ) : null}
+              </div>
+
+              {verifyEmail ? (
+                <div className="field">
+                  <label className="field-label" htmlFor="reg-email-code">
+                    {t.auth.emailCode}
+                  </label>
+                  <input
+                    id="reg-email-code"
+                    className="input mono"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder={t.auth.emailCodePlaceholder}
+                    value={emailCode}
+                    onChange={(e) => setEmailCode(e.target.value)}
+                    required
+                  />
+                </div>
+              ) : null}
 
               <div className="field">
                 <label className="field-label" htmlFor="reg-password">

@@ -59,6 +59,7 @@ final class AppModel {
     enum AuthModalMode: String, Identifiable {
         case login
         case register
+        case forgot
         var id: String { rawValue }
     }
 

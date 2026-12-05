@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// 打开（或创建）磁盘数据库并迁移到最新 Schema。
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
@@ -247,6 +247,52 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             ALTER TABLE connection_logs ADD COLUMN relay_node_name TEXT NOT NULL DEFAULT '';
             CREATE INDEX IF NOT EXISTS connection_logs_node_started ON connection_logs (relay_node_id, started_at DESC);
             PRAGMA user_version = 6;
+            COMMIT;",
+        )?;
+    }
+    if version < 7 {
+        // 7：邮箱验证状态、邮箱验证码表及管理员发信记录表
+        db.execute_batch(
+            "BEGIN;
+            ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS users_email ON users (email COLLATE NOCASE);
+
+            CREATE TABLE email_verification_codes (
+                id TEXT PRIMARY KEY,
+                purpose TEXT NOT NULL,
+                email TEXT NOT NULL COLLATE NOCASE,
+                user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+                code_hash BLOB NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                ip TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                used_at INTEGER
+            );
+            CREATE INDEX email_codes_lookup ON email_verification_codes (purpose, email COLLATE NOCASE, created_at DESC);
+            CREATE INDEX email_codes_expires ON email_verification_codes (expires_at);
+
+            CREATE TABLE email_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                purpose TEXT NOT NULL,
+                to_email TEXT NOT NULL,
+                from_email TEXT NOT NULL DEFAULT '',
+                subject TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                error_message TEXT NOT NULL DEFAULT '',
+                user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                username TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                smtp_host TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX email_logs_created ON email_logs (created_at DESC);
+            CREATE INDEX email_logs_status_created ON email_logs (status, created_at DESC);
+            CREATE INDEX email_logs_purpose_created ON email_logs (purpose, created_at DESC);
+            CREATE INDEX email_logs_to_created ON email_logs (to_email COLLATE NOCASE, created_at DESC);
+
+            PRAGMA user_version = 7;
             COMMIT;",
         )?;
     }

@@ -59,7 +59,47 @@ pub struct AccountUser {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
     pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAuthStatus {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub verify_on_register: bool,
+    #[serde(default)]
+    pub verify_on_login: bool,
+    #[serde(default)]
+    pub password_reset_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginChallenge {
+    pub requires_email_verification: bool,
+    pub challenge_token: String,
+    #[serde(default)]
+    pub masked_email: String,
+    #[serde(default)]
+    pub needs_email_binding: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendEmailCodeResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,6 +126,8 @@ pub struct ServerAuthInfo {
     pub public_api_url: Option<String>,
     #[serde(default = "default_oauth_providers")]
     pub oauth: OAuthProviders,
+    #[serde(default)]
+    pub email: EmailAuthStatus,
 }
 
 fn default_oauth_providers() -> OAuthProviders {
@@ -218,6 +260,28 @@ pub enum AccountOp {
         client_type: Option<String>,
         #[serde(default)]
         client_name: Option<String>,
+        #[serde(default)]
+        lang: Option<String>,
+    },
+    SendEmailCode {
+        purpose: String,
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        challenge_token: Option<String>,
+        #[serde(default)]
+        lang: Option<String>,
+    },
+    VerifyLoginEmail {
+        challenge_token: String,
+        code: String,
+        #[serde(default)]
+        email: Option<String>,
+    },
+    ConfirmPasswordReset {
+        email: String,
+        code: String,
+        new_password: String,
     },
     RegisterPassword {
         username: String,
@@ -226,6 +290,10 @@ pub enum AccountOp {
         display_name: Option<String>,
         #[serde(default)]
         invite_code: Option<String>,
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        email_code: Option<String>,
         #[serde(default)]
         client_type: Option<String>,
         #[serde(default)]
@@ -879,15 +947,21 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             password,
             client_type,
             client_name,
+            lang,
         } => {
             let urls = urls()?;
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "username": username.trim(),
                 "password": password,
                 "clientType": client_type.unwrap_or_else(|| "mobile".into()),
                 "clientName": client_name.unwrap_or_default(),
             });
-            let resp: LoginResponse = request_json(
+            if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert("lang".into(), serde_json::Value::String(l.into()));
+            }
+            let raw: serde_json::Value = request_json(
                 &urls,
                 fp,
                 Method::POST,
@@ -896,13 +970,115 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 None,
                 Some(&body),
             )?;
+            if raw
+                .get("requiresEmailVerification")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                let challenge: LoginChallenge = serde_json::from_value(raw).map_err(|e| {
+                    AccountError::new(
+                        "decode_error",
+                        format!("invalid login challenge JSON: {e}"),
+                    )
+                })?;
+                return Ok(serde_json::to_value(challenge).unwrap());
+            }
+            let resp: LoginResponse = serde_json::from_value(raw).map_err(|e| {
+                AccountError::new("decode_error", format!("invalid login response JSON: {e}"))
+            })?;
             Ok(serde_json::to_value(resp).unwrap())
+        }
+        AccountOp::SendEmailCode {
+            purpose,
+            email,
+            challenge_token,
+            lang,
+        } => {
+            let urls = urls()?;
+            let mut body = serde_json::json!({
+                "purpose": purpose.trim(),
+            });
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    obj.insert("email".into(), serde_json::Value::String(em.into()));
+                }
+                if let Some(tok) = challenge_token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("challengeToken".into(), serde_json::Value::String(tok.into()));
+                }
+                if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    obj.insert("lang".into(), serde_json::Value::String(l.into()));
+                }
+            }
+            let resp: SendEmailCodeResult = request_json(
+                &urls,
+                fp,
+                Method::POST,
+                "/api/auth/email/send-code",
+                None,
+                None,
+                Some(&body),
+            )?;
+            Ok(serde_json::to_value(resp).unwrap())
+        }
+        AccountOp::VerifyLoginEmail {
+            challenge_token,
+            code,
+            email,
+        } => {
+            let urls = urls()?;
+            let mut body = serde_json::json!({
+                "challengeToken": challenge_token.trim(),
+                "code": code.trim(),
+            });
+            if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert("email".into(), serde_json::Value::String(em.into()));
+            }
+            let resp: LoginResponse = request_json(
+                &urls,
+                fp,
+                Method::POST,
+                "/api/auth/login/verify",
+                None,
+                None,
+                Some(&body),
+            )?;
+            Ok(serde_json::to_value(resp).unwrap())
+        }
+        AccountOp::ConfirmPasswordReset {
+            email,
+            code,
+            new_password,
+        } => {
+            let urls = urls()?;
+            let body = serde_json::json!({
+                "email": email.trim(),
+                "code": code.trim(),
+                "newPassword": new_password,
+            });
+            let resp: serde_json::Value = request_json(
+                &urls,
+                fp,
+                Method::POST,
+                "/api/auth/password-reset/confirm",
+                None,
+                None,
+                Some(&body),
+            )?;
+            Ok(resp)
         }
         AccountOp::RegisterPassword {
             username,
             password,
             display_name,
             invite_code,
+            email,
+            email_code,
             client_type,
             client_name,
         } => {
@@ -927,6 +1103,16 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                     .filter(|s| !s.is_empty())
                 {
                     obj.insert("inviteCode".into(), serde_json::Value::String(code.into()));
+                }
+                if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    obj.insert("email".into(), serde_json::Value::String(em.into()));
+                }
+                if let Some(code) = email_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("emailCode".into(), serde_json::Value::String(code.into()));
                 }
             }
             let resp: LoginResponse = request_json(
@@ -1609,6 +1795,161 @@ mod tests {
         .unwrap();
         assert_eq!(setup["ok"]["sessionToken"], "ahs_setup_mobile");
         assert_eq!(setup["ok"]["user"]["role"], "admin");
+
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn mock_http_roundtrip_covers_email_verification_and_reset() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let req_body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let payload = if req_line.starts_with("POST /api/auth/email/send-code ") {
+                    assert_eq!(req_body["purpose"], "register");
+                    assert_eq!(req_body["email"], "m@example.com");
+                    assert_eq!(req_body["lang"], "zh");
+                    serde_json::json!({ "ok": true, "expiresInSecs": 600, "cooldownSecs": 60 })
+                        .to_string()
+                } else if req_line.starts_with("POST /api/auth/register ") {
+                    assert_eq!(req_body["email"], "m@example.com");
+                    assert_eq!(req_body["emailCode"], "123456");
+                    serde_json::json!({
+                        "user": { "id": "u3", "username": "mia", "displayName": "Mia", "email": "m@example.com", "emailVerified": true, "role": "user" },
+                        "sessionToken": "ahs_reg_email"
+                    })
+                    .to_string()
+                } else if req_line.starts_with("POST /api/auth/login ") {
+                    assert_eq!(req_body["lang"], "en");
+                    serde_json::json!({
+                        "requiresEmailVerification": true,
+                        "challengeToken": "chal_mob",
+                        "maskedEmail": "m***@example.com",
+                        "needsEmailBinding": false,
+                        "expiresInSecs": 600,
+                        "cooldownSecs": 60
+                    })
+                    .to_string()
+                } else if req_line.starts_with("POST /api/auth/login/verify ") {
+                    assert_eq!(req_body["challengeToken"], "chal_mob");
+                    assert_eq!(req_body["code"], "654321");
+                    serde_json::json!({
+                        "user": { "id": "u3", "username": "mia", "displayName": "Mia", "email": "m@example.com", "emailVerified": true, "role": "user" },
+                        "sessionToken": "ahs_login_email"
+                    })
+                    .to_string()
+                } else if req_line.starts_with("POST /api/auth/password-reset/confirm ") {
+                    assert_eq!(req_body["email"], "m@example.com");
+                    assert_eq!(req_body["code"], "111222");
+                    assert_eq!(req_body["newPassword"], "newpass1234");
+                    serde_json::json!({ "ok": true }).to_string()
+                } else {
+                    panic!("unexpected request line: {req_line}");
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let api_url = format!("http://{addr}");
+        let sent: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "sendEmailCode",
+                "purpose": "register",
+                "email": "m@example.com",
+                "lang": "zh"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(sent["ok"]["ok"], true);
+        assert_eq!(sent["ok"]["cooldownSecs"], 60);
+
+        let reg: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "registerPassword",
+                "username": "mia",
+                "password": "password123",
+                "email": "m@example.com",
+                "emailCode": "123456"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(reg["ok"]["sessionToken"], "ahs_reg_email");
+        assert_eq!(reg["ok"]["user"]["emailVerified"], true);
+
+        let chal: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "loginPassword",
+                "username": "mia",
+                "password": "password123",
+                "lang": "en"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(chal["ok"]["requiresEmailVerification"], true);
+        assert_eq!(chal["ok"]["challengeToken"], "chal_mob");
+
+        let ver: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "verifyLoginEmail",
+                "challengeToken": "chal_mob",
+                "code": "654321"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(ver["ok"]["sessionToken"], "ahs_login_email");
+
+        let rst: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "confirmPasswordReset",
+                "email": "m@example.com",
+                "code": "111222",
+                "newPassword": "newpass1234"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(rst["ok"]["ok"], true);
 
         srv.join().unwrap();
     }

@@ -4466,6 +4466,86 @@ input[type="range"]::-webkit-slider-thumb:hover {
   font-size: 12.5px;
 }
 
+.auth-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auth-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent, #2e7d5b);
+  cursor: pointer;
+}
+
+.auth-link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.auth-code-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.auth-code-row .auth-input-wrap {
+  flex: 1;
+}
+
+.auth-code-btn {
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #dce5df;
+  background: #f6faf7;
+  color: #1f2328;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.auth-code-btn:hover:not(:disabled) {
+  background: #ecf5ef;
+  border-color: #b7d2c2;
+}
+
+.auth-code-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.auth-hint-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f3f8f5;
+  border: 1px solid #dce9e1;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #2f4338;
+}
+
+.auth-success-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #eef8f1;
+  border: 1px solid #b9dfc5;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #1e5b3a;
+}
+
 /* ───────── 虚拟屏幕与防窥二合一面板、标签徽章与右键菜单 ───────── */
 .vp-menu {
   width: 316px;

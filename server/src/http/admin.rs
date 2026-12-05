@@ -2,13 +2,17 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::header::{self, ACCEPT_LANGUAGE};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::settings::SettingsUpdate;
+use crate::auth::validate_email;
+use crate::mailer::{self, EmailPurpose};
+use crate::settings::{SettingsUpdate, SmtpConfigUpdate, merge_smtp};
 use crate::store::{
-    AuditLogFilter, BatchUsersAction, ConnectionLogFilter, OwnedDeviceRecord, UserFilter,
+    AuditLogFilter, BatchUsersAction, ConnectionLogFilter, EmailLogFilter, OwnedDeviceRecord,
+    UserFilter,
 };
 
 use super::{AdminUser, ApiError, ClientCtx, HttpState};
@@ -211,6 +215,7 @@ pub struct AdminCreateUserRequest {
     display_name: Option<String>,
     email: Option<String>,
     role: Option<String>,
+    email_verified: Option<bool>,
 }
 
 pub async fn create_user(
@@ -221,12 +226,13 @@ pub async fn create_user(
 ) -> Result<Response, ApiError> {
     let user = state
         .store
-        .admin_create_user(
+        .admin_create_user_with_verified(
             req.username,
             req.password,
             req.display_name,
             req.email,
             req.role,
+            req.email_verified,
         )
         .await?;
 
@@ -257,6 +263,7 @@ pub struct AdminUpdateUserRequest {
     display_name: Option<String>,
     email: Option<String>,
     password: Option<String>,
+    email_verified: Option<bool>,
 }
 
 pub async fn update_user(
@@ -276,6 +283,7 @@ pub async fn update_user(
             req.display_name,
             req.email,
             req.password,
+            req.email_verified,
         )
         .await?;
 
@@ -1082,13 +1090,17 @@ pub async fn update_settings(
         .map_err(|msg| ApiError::bad_request("invalid_settings", msg))?;
 
     let audit_detail = format!(
-        "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, auditRetentionDays={}, connectionRetentionDays={}, oauth=[google:{}, github:{}, wechat:{}]",
+        "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, auditRetentionDays={}, connectionRetentionDays={}, emailRetentionDays={}, emailVerifyRegister={}, emailVerifyLogin={}, smtpEnabled={}, oauth=[google:{}, github:{}, wechat:{}]",
         next.registration_mode.as_str(),
         next.guest_relay_kbps,
         next.file_limit_bytes,
         next.guest_file_limit_bytes,
         next.audit_log_retention_days,
         next.connection_log_retention_days,
+        next.email_log_retention_days,
+        next.email_verify_register,
+        next.email_verify_login,
+        next.smtp.enabled,
         next.oauth_google.enabled,
         next.oauth_github.enabled,
         next.oauth_wechat.enabled,
@@ -1111,6 +1123,115 @@ pub async fn update_settings(
     Ok(Json(serde_json::json!({
         "settings": state.settings.snapshot().masked(),
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSmtpRequest {
+    to_email: String,
+    smtp: Option<SmtpConfigUpdate>,
+    lang: Option<String>,
+}
+
+pub async fn test_smtp(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    headers: HeaderMap,
+    Json(req): Json<TestSmtpRequest>,
+) -> Result<Response, ApiError> {
+    let to_email = req.to_email.trim().to_string();
+    validate_email(&to_email).map_err(|m| ApiError::bad_request("invalid_email", m))?;
+
+    let cur_smtp = state.settings.snapshot().smtp;
+    let cfg = match req.smtp {
+        Some(mut upd) => {
+            upd.enabled = true;
+            merge_smtp(&cur_smtp, upd)
+                .map_err(|msg| ApiError::bad_request("invalid_settings", msg))?
+        }
+        None => {
+            if !cur_smtp.is_configured() {
+                return Err(ApiError::bad_request(
+                    "smtp_not_configured",
+                    "outgoing email (SMTP) is not configured",
+                ));
+            }
+            cur_smtp
+        }
+    };
+
+    let lang = req
+        .lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get(ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+
+    let (subject, text_body, html_body) = mailer::build_test_email(&cfg, lang.as_deref());
+    let result = mailer::send_and_log(
+        &state.store,
+        &cfg,
+        EmailPurpose::Test,
+        &to_email,
+        &subject,
+        &text_body,
+        &html_body,
+        Some(admin.user_id.clone()),
+        admin.username.clone(),
+        ctx.ip.to_string(),
+    )
+    .await;
+
+    match result {
+        Ok(log) => {
+            let _ = state
+                .store
+                .write_audit(
+                    Some(admin.user_id),
+                    admin.username,
+                    "admin_test_smtp".into(),
+                    to_email,
+                    ctx.ip.to_string(),
+                    "sent".into(),
+                )
+                .await;
+            Ok(Json(serde_json::json!({ "ok": true, "log": log })).into_response())
+        }
+        Err((log, err)) => {
+            let err_msg = format!("{err:#}");
+            let _ = state
+                .store
+                .write_audit(
+                    Some(admin.user_id),
+                    admin.username,
+                    "admin_test_smtp".into(),
+                    to_email,
+                    ctx.ip.to_string(),
+                    format!("failed: {err_msg}"),
+                )
+                .await;
+            Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "smtp_test_failed",
+                    "message": err_msg,
+                    "log": log,
+                })),
+            )
+                .into_response())
+        }
+    }
 }
 
 const EXPORT_MAX_ROWS: usize = 50_000;
@@ -1378,6 +1499,140 @@ pub async fn export_connection_logs(
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct EmailLogsQuery {
+    q: Option<String>,
+    to_email: Option<String>,
+    purpose: Option<String>,
+    status: Option<String>,
+    from_ts: Option<String>,
+    to_ts: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
+    format: Option<String>,
+}
+
+impl EmailLogsQuery {
+    fn into_filter(
+        self,
+        default_limit: usize,
+        max_limit: usize,
+    ) -> Result<EmailLogFilter, ApiError> {
+        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+            .unwrap_or(default_limit)
+            .clamp(1, max_limit);
+        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        Ok(EmailLogFilter {
+            query: clean_opt(self.q),
+            to_email: clean_opt(self.to_email),
+            purpose: clean_opt(self.purpose).filter(|p| p != "all"),
+            status: clean_opt(self.status).filter(|s| s != "all"),
+            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            limit,
+            offset,
+        })
+    }
+}
+
+pub async fn list_email_logs(
+    State(state): State<HttpState>,
+    AdminUser(_admin): AdminUser,
+    Query(q): Query<EmailLogsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let filter = q.into_filter(50, 200)?;
+    let (logs, total, summary) = state.store.list_email_logs_filtered(filter).await?;
+    Ok(Json(serde_json::json!({
+        "logs": logs,
+        "total": total,
+        "summary": summary,
+    })))
+}
+
+pub async fn export_email_logs(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Query(mut q): Query<EmailLogsQuery>,
+) -> Result<Response, ApiError> {
+    let fmt = clean_opt(q.format.take())
+        .unwrap_or_else(|| "csv".to_string())
+        .to_ascii_lowercase();
+    if fmt != "csv" && fmt != "json" {
+        return Err(ApiError::bad_request(
+            "invalid_format",
+            "format must be csv or json",
+        ));
+    }
+    q.limit = Some(EXPORT_MAX_ROWS.to_string());
+    q.offset = Some("0".to_string());
+    let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
+    let (logs, total, summary) = state.store.list_email_logs_filtered(filter).await?;
+
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id),
+            admin.username,
+            "admin_export_email_logs".into(),
+            fmt.clone(),
+            ctx.ip.to_string(),
+            format!("exported {} of {total} email logs ({fmt})", logs.len()),
+        )
+        .await;
+
+    let ts = crate::store::now_secs();
+    if fmt == "json" {
+        let payload = serde_json::to_vec_pretty(&serde_json::json!({
+            "exportedAt": ts,
+            "total": total,
+            "summary": summary,
+            "truncated": total > logs.len(),
+            "logs": logs,
+        }))
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            )
+        })?;
+        return Ok(download_response(
+            "application/json; charset=utf-8",
+            &format!("airhand-email-logs-{ts}.json"),
+            payload,
+        ));
+    }
+
+    let mut csv = String::from(
+        "\u{FEFF}id,createdAt,purpose,status,toEmail,fromEmail,subject,userId,username,ip,smtpHost,durationMs,errorMessage\r\n",
+    );
+    for row in &logs {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
+            csv_cell(&row.id.to_string()),
+            csv_cell(&row.created_at.to_string()),
+            csv_cell(&row.purpose),
+            csv_cell(&row.status),
+            csv_cell(&row.to_email),
+            csv_cell(&row.from_email),
+            csv_cell(&row.subject),
+            csv_cell(row.user_id.as_deref().unwrap_or("")),
+            csv_cell(&row.username),
+            csv_cell(&row.ip),
+            csv_cell(&row.smtp_host),
+            csv_cell(&row.duration_ms.to_string()),
+            csv_cell(&row.error_message),
+        ));
+    }
+    Ok(download_response(
+        "text/csv; charset=utf-8",
+        &format!("airhand-email-logs-{ts}.csv"),
+        csv.into_bytes(),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct PurgeLogsRequest {
     target: Option<String>,
     older_than_days: Option<u64>,
@@ -1402,8 +1657,8 @@ pub async fn purge_logs(
             target,
             ctx.ip.to_string(),
             format!(
-                "olderThanDays={:?}, deletedAudit={}, deletedConnections={}",
-                req.older_than_days, res.deleted_audit, res.deleted_connections
+                "olderThanDays={:?}, deletedAudit={}, deletedConnections={}, deletedEmail={}",
+                req.older_than_days, res.deleted_audit, res.deleted_connections, res.deleted_email
             ),
         )
         .await;

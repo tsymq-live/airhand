@@ -54,6 +54,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
   const [createPassword, setCreatePassword] = useState("");
   const [createDisplayName, setCreateDisplayName] = useState("");
   const [createEmail, setCreateEmail] = useState("");
+  const [createEmailVerified, setCreateEmailVerified] = useState(false);
   const [createRole, setCreateRole] = useState<"user" | "admin">("user");
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -62,6 +63,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
   const [editRole, setEditRole] = useState<"user" | "admin">("user");
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editEmailVerified, setEditEmailVerified] = useState(false);
   const [editPassword, setEditPassword] = useState("");
   const [editDisabled, setEditDisabled] = useState(false);
 
@@ -212,6 +214,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
     setCreatePassword("");
     setCreateDisplayName("");
     setCreateEmail("");
+    setCreateEmailVerified(false);
     setCreateRole("user");
     setModalError(null);
     setCreateOpen(true);
@@ -228,6 +231,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
         displayName: createDisplayName.trim() || undefined,
         email: createEmail.trim() || undefined,
         role: createRole,
+        ...(createEmail.trim() ? { emailVerified: createEmailVerified } : {}),
       });
       setCreateOpen(false);
       toast(t.users.createdToast, "good");
@@ -244,6 +248,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
     setEditRole(user.role === "admin" ? "admin" : "user");
     setEditDisplayName(user.displayName);
     setEditEmail(user.email);
+    setEditEmailVerified(Boolean(user.emailVerified));
     setEditPassword("");
     setEditDisabled(user.disabled);
     setModalError(null);
@@ -259,6 +264,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
         role: editRole,
         displayName: editDisplayName.trim(),
         email: editEmail.trim(),
+        emailVerified: editEmail.trim() ? editEmailVerified : false,
         disabled: editDisabled,
         ...(editPassword ? { password: editPassword } : {}),
       });
@@ -450,9 +456,22 @@ export function UsersPage({ currentUser }: UsersPageProps) {
                       >
                         {u.displayName || u.username}
                       </button>
-                      <div className="small muted mono">
-                        @{u.username}
-                        {u.email ? ` · ${u.email}` : ""}
+                      <div className="small muted mono" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span>@{u.username}</span>
+                        {u.email ? (
+                          <>
+                            <span>· {u.email}</span>
+                            <span
+                              className={`badge ${
+                                u.emailVerified ? "badge-good" : "badge-warn"
+                              }`}
+                            >
+                              {u.emailVerified
+                                ? t.users.emailVerifiedTrue
+                                : t.users.emailVerifiedFalse}
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                     </td>
                     <td>
@@ -616,7 +635,20 @@ export function UsersPage({ currentUser }: UsersPageProps) {
                 </div>
                 <div className="drawer-kv-item">
                   <div className="drawer-kv-label">{t.users.email}</div>
-                  <div className="drawer-kv-value">{detailData.user.email || "—"}</div>
+                  <div className="drawer-kv-value" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span>{detailData.user.email || "—"}</span>
+                    {detailData.user.email ? (
+                      <span
+                        className={`badge ${
+                          detailData.user.emailVerified ? "badge-good" : "badge-warn"
+                        }`}
+                      >
+                        {detailData.user.emailVerified
+                          ? t.users.emailVerifiedTrue
+                          : t.users.emailVerifiedFalse}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="drawer-kv-item">
                   <div className="drawer-kv-label">{t.users.role}</div>
@@ -953,6 +985,19 @@ export function UsersPage({ currentUser }: UsersPageProps) {
               onChange={(e) => setCreateEmail(e.target.value)}
             />
           </div>
+          {createEmail.trim() ? (
+            <div className="switch-row">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={createEmailVerified}
+                className={`switch${createEmailVerified ? " on" : ""}`}
+                onClick={() => setCreateEmailVerified((v) => !v)}
+                aria-label={t.users.markEmailVerified}
+              />
+              <span className="small">{t.users.markEmailVerified}</span>
+            </div>
+          ) : null}
         </form>
       </Modal>
 
@@ -1033,6 +1078,19 @@ export function UsersPage({ currentUser }: UsersPageProps) {
               onChange={(e) => setEditEmail(e.target.value)}
             />
           </div>
+          {editEmail.trim() ? (
+            <div className="switch-row">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={editEmailVerified}
+                className={`switch${editEmailVerified ? " on" : ""}`}
+                onClick={() => setEditEmailVerified((v) => !v)}
+                aria-label={t.users.markEmailVerified}
+              />
+              <span className="small">{t.users.markEmailVerified}</span>
+            </div>
+          ) : null}
           <div className="field">
             <label className="field-label" htmlFor="eu-pass">
               {t.users.newPasswordOptional}

@@ -10,9 +10,16 @@ struct AuthSheet: View {
     @State private var mode: AppModel.AuthModalMode
     @State private var username = ""
     @State private var displayName = ""
+    @State private var email = ""
+    @State private var emailCode = ""
     @State private var password = ""
     @State private var confirmPassword = ""
     @State private var inviteCode = ""
+    @State private var cooldown = 0
+    @State private var sendingCode = false
+    @State private var codeSent = false
+    @State private var challenge: LoginChallenge?
+    @State private var resetDone = false
     @State private var showPwd = false
     @State private var showConfirmPwd = false
     @State private var busy = false
@@ -27,14 +34,17 @@ struct AuthSheet: View {
     private var acct: AccountManager { app.account }
     private var isSetup: Bool { acct.serverInfo?.needsSetup == true }
     private var regMode: String { AccountManager.normalizedRegistrationMode(acct.serverInfo?.registrationMode) }
+    private var verifyEmailOnRegister: Bool { acct.serverInfo?.email.verifyOnRegister == true }
+    private var passwordResetEnabled: Bool { acct.serverInfo?.email.passwordResetEnabled == true }
     private var portalUrl: String? { acct.apiUrl ?? acct.serverInfo?.publicApiUrl }
+    private var langTag: String { L.zh ? "zh" : "en" }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     header
-                    if !isSetup && !acct.browserLoginPending {
+                    if !isSetup && !acct.browserLoginPending && mode != .forgot && challenge == nil {
                         modeTabs
                     }
                     if let error {
@@ -44,6 +54,14 @@ struct AuthSheet: View {
                         browserPendingCard
                     } else if isSetup {
                         setupForm
+                    } else if challenge != nil {
+                        loginChallengeForm
+                    } else if mode == .forgot && !passwordResetEnabled {
+                        forgotDisabledCard
+                    } else if mode == .forgot && resetDone {
+                        forgotDoneCard
+                    } else if mode == .forgot {
+                        forgotForm
                     } else if mode == .register && regMode == "admin_only" {
                         registerDisabledCard
                     } else if mode == .register {
@@ -51,7 +69,7 @@ struct AuthSheet: View {
                     } else {
                         loginForm
                     }
-                    if !isSetup && !acct.browserLoginPending {
+                    if !isSetup && !acct.browserLoginPending && challenge == nil {
                         footerBar
                     }
                 }
@@ -72,6 +90,12 @@ struct AuthSheet: View {
         .tint(Theme.accent)
         .task {
             _ = try? await acct.refreshServerInfo()
+        }
+        .task(id: cooldown) {
+            guard cooldown > 0 else { return }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, cooldown > 0 else { return }
+            cooldown -= 1
         }
         .onChange(of: acct.signedIn) { _, signedIn in
             if signedIn { dismiss() }
@@ -117,11 +141,20 @@ struct AuthSheet: View {
 
     private var titleText: String {
         if isSetup { return L.t("account_setup_title") }
+        if challenge != nil { return L.t("account_verify_login_title") }
+        if mode == .forgot { return L.t("account_forgot_title") }
         return mode == .register ? L.t("account_register_title") : L.t("account_login_title")
     }
 
     private var subtitleText: String {
         if isSetup { return L.t("account_setup_sub") }
+        if let ch = challenge {
+            if ch.needsEmailBinding {
+                return L.t("account_verify_login_bind_sub")
+            }
+            return L.t("account_verify_login_sent_sub", ch.maskedEmail)
+        }
+        if mode == .forgot { return L.t("account_forgot_sub") }
         return mode == .register ? L.t("account_register_sub") : L.t("account_login_sub")
     }
 
@@ -149,11 +182,20 @@ struct AuthSheet: View {
         .buttonStyle(.plain)
     }
 
+    private func resetEmailState() {
+        emailCode = ""
+        cooldown = 0
+        codeSent = false
+        challenge = nil
+        resetDone = false
+    }
+
     private func switchMode(_ next: AppModel.AuthModalMode) {
         error = nil
         confirmPassword = ""
         showPwd = false
         showConfirmPwd = false
+        resetEmailState()
         mode = next
     }
 
@@ -173,6 +215,22 @@ struct AuthSheet: View {
         .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private func infoBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .font(.footnote)
+                .padding(.top, 2)
+            Text(message)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     // MARK: - Forms
 
     private var loginForm: some View {
@@ -182,15 +240,25 @@ struct AuthSheet: View {
                 placeholder: L.t("account_username_or_email"),
                 icon: "person",
                 text: $username,
-                contentType: .username,
+                contentType: .username
             )
             passwordField(
                 label: L.t("account_password"),
                 placeholder: L.t("account_password"),
                 text: $password,
                 visible: $showPwd,
-                contentType: .password,
+                contentType: .password
             )
+            if passwordResetEnabled {
+                HStack {
+                    Spacer()
+                    Button(L.t("account_forgot_password")) {
+                        switchMode(.forgot)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(busy)
+                }
+            }
             Button {
                 submitLogin()
             } label: {
@@ -214,14 +282,162 @@ struct AuthSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var loginChallengeForm: some View {
+        if let ch = challenge {
+            let needAddress = ch.needsEmailBinding
+            let canSend = !busy
+                && !sendingCode
+                && cooldown == 0
+                && (!needAddress || AccountManager.isValidEmail(email))
+            let canVerify = !busy
+                && !emailCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (!needAddress || AccountManager.isValidEmail(email))
+            VStack(spacing: 12) {
+                if needAddress {
+                    inputField(
+                        label: L.t("account_email"),
+                        placeholder: L.t("account_email_hint"),
+                        icon: "envelope",
+                        text: $email,
+                        contentType: .emailAddress,
+                        keyboard: .emailAddress
+                    )
+                }
+                emailCodeField(purpose: "login", canSend: canSend)
+                Button {
+                    submitChallenge()
+                } label: {
+                    HStack(spacing: 8) {
+                        if busy { ProgressView().tint(.white) }
+                        Text(L.t("account_verify_login_submit"))
+                    }
+                }
+                .buttonStyle(PrimaryButtonStyle(enabled: canVerify))
+                .disabled(!canVerify)
+                .padding(.top, 2)
+
+                Button(L.t("account_back_to_login")) {
+                    error = nil
+                    password = ""
+                    resetEmailState()
+                }
+                .font(.footnote.weight(.medium))
+                .disabled(busy)
+            }
+        }
+    }
+
+    private var forgotDisabledCard: some View {
+        Card(padding: 18) {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(Theme.warnSoft).frame(width: 44, height: 44)
+                    Image(systemName: "info.circle").font(.title3).foregroundStyle(Theme.warn)
+                }
+                Text(L.t("account_forgot_disabled"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.sub)
+                    .multilineTextAlignment(.center)
+                Button(L.t("account_back_to_login")) { switchMode(.login) }
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var forgotDoneCard: some View {
+        Card(padding: 18) {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(Theme.accentSoft).frame(width: 44, height: 44)
+                    Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(Theme.accent)
+                }
+                Text(L.t("account_forgot_success"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                Button(L.t("account_back_to_login")) { switchMode(.login) }
+                    .buttonStyle(PrimaryButtonStyle(enabled: true))
+                    .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var forgotForm: some View {
+        let canSend = !busy
+            && !sendingCode
+            && cooldown == 0
+            && AccountManager.isValidEmail(email)
+        let canSubmit = !busy
+            && AccountManager.isValidEmail(email)
+            && !emailCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+            && !confirmPassword.isEmpty
+        return VStack(spacing: 11) {
+            inputField(
+                label: L.t("account_email"),
+                placeholder: L.t("account_email_hint"),
+                icon: "envelope",
+                text: $email,
+                contentType: .emailAddress,
+                keyboard: .emailAddress
+            )
+            emailCodeField(purpose: "reset_password", canSend: canSend)
+            if codeSent {
+                infoBanner(L.t("account_forgot_sent_banner"))
+            }
+            passwordField(
+                label: L.t("account_new_password"),
+                placeholder: L.t("account_password_hint"),
+                text: $password,
+                visible: $showPwd,
+                contentType: .newPassword
+            )
+            passwordField(
+                label: L.t("account_confirm_password"),
+                placeholder: L.t("account_confirm_password_hint"),
+                text: $confirmPassword,
+                visible: $showConfirmPwd,
+                contentType: .newPassword
+            )
+            Button {
+                submitForgot()
+            } label: {
+                HStack(spacing: 8) {
+                    if busy { ProgressView().tint(.white) }
+                    Text(L.t("account_forgot_submit"))
+                }
+            }
+            .buttonStyle(PrimaryButtonStyle(enabled: canSubmit))
+            .disabled(!canSubmit)
+            .padding(.top, 4)
+        }
+    }
+
     private var registerForm: some View {
-        VStack(spacing: 11) {
+        let canSend = !busy
+            && !sendingCode
+            && cooldown == 0
+            && AccountManager.isValidEmail(email)
+        let canSubmit = !busy
+            && !username.trimmingCharacters(in: .whitespaces).isEmpty
+            && !password.isEmpty
+            && !confirmPassword.isEmpty
+            && (regMode != "invite" || !inviteCode.trimmingCharacters(in: .whitespaces).isEmpty)
+            && (!verifyEmailOnRegister || (
+                AccountManager.isValidEmail(email)
+                    && !emailCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ))
+        return VStack(spacing: 11) {
             inputField(
                 label: L.t("account_username"),
                 placeholder: L.t("account_username_hint"),
                 icon: "person",
                 text: $username,
-                contentType: .username,
+                contentType: .username
             )
             inputField(
                 label: L.t("account_display_name"),
@@ -229,21 +445,32 @@ struct AuthSheet: View {
                 icon: "person.text.rectangle",
                 text: $displayName,
                 contentType: .name,
-                autocap: .words,
+                autocap: .words
             )
+            inputField(
+                label: L.t(verifyEmailOnRegister ? "account_email" : "account_email_optional"),
+                placeholder: L.t("account_email_hint"),
+                icon: "envelope",
+                text: $email,
+                contentType: .emailAddress,
+                keyboard: .emailAddress
+            )
+            if verifyEmailOnRegister {
+                emailCodeField(purpose: "register", canSend: canSend)
+            }
             passwordField(
                 label: L.t("account_password"),
                 placeholder: L.t("account_password_hint"),
                 text: $password,
                 visible: $showPwd,
-                contentType: .newPassword,
+                contentType: .newPassword
             )
             passwordField(
                 label: L.t("account_confirm_password"),
                 placeholder: L.t("account_confirm_password_hint"),
                 text: $confirmPassword,
                 visible: $showConfirmPwd,
-                contentType: .newPassword,
+                contentType: .newPassword
             )
             if regMode == "invite" {
                 inputField(
@@ -251,14 +478,9 @@ struct AuthSheet: View {
                     placeholder: L.t("account_invite_code_hint"),
                     icon: "key",
                     text: $inviteCode,
-                    contentType: nil,
+                    contentType: nil
                 )
             }
-            let canSubmit = !busy
-                && !username.trimmingCharacters(in: .whitespaces).isEmpty
-                && !password.isEmpty
-                && !confirmPassword.isEmpty
-                && (regMode != "invite" || !inviteCode.trimmingCharacters(in: .whitespaces).isEmpty)
             Button {
                 submitRegister()
             } label: {
@@ -417,6 +639,9 @@ struct AuthSheet: View {
                         Button(L.t("account_switch_to_register")) { switchMode(.register) }
                             .font(.footnote.weight(.medium))
                     }
+                } else if mode == .forgot {
+                    Button(L.t("account_back_to_login")) { switchMode(.login) }
+                        .font(.footnote.weight(.medium))
                 } else {
                     HStack(spacing: 4) {
                         Text(L.t("account_has_account")).font(.footnote).foregroundStyle(Theme.sub)
@@ -437,6 +662,48 @@ struct AuthSheet: View {
 
     // MARK: - Field Helpers
 
+    private func emailCodeField(purpose: String, canSend: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L.t("account_email_code")).font(.caption).foregroundStyle(Theme.sub)
+            HStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "key").font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+                    TextField(L.t("account_email_code_hint"), text: $emailCode)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textContentType(.oneTimeCode)
+                        .keyboardType(.numberPad)
+                        .disabled(busy)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.text)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+
+                Button {
+                    sendCode(purpose: purpose)
+                } label: {
+                    Text(
+                        cooldown > 0
+                            ? L.t("account_resend_in", cooldown)
+                            : (codeSent ? L.t("account_resend_code") : L.t("account_send_code"))
+                    )
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .foregroundStyle(canSend ? Theme.accent : Theme.faint)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+            }
+        }
+    }
+
     private func inputField(
         label: String,
         placeholder: String,
@@ -444,6 +711,7 @@ struct AuthSheet: View {
         text: Binding<String>,
         contentType: UITextContentType?,
         autocap: TextInputAutocapitalization = .never,
+        keyboard: UIKeyboardType = .default
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption).foregroundStyle(Theme.sub)
@@ -453,6 +721,7 @@ struct AuthSheet: View {
                     .textInputAutocapitalization(autocap)
                     .autocorrectionDisabled()
                     .textContentType(contentType)
+                    .keyboardType(keyboard)
                     .disabled(busy)
                     .font(.subheadline)
                     .foregroundStyle(Theme.text)
@@ -516,10 +785,120 @@ struct AuthSheet: View {
         error = nil
         Task {
             do {
-                try await acct.loginPassword(username: u, password: password)
+                let res = try await acct.loginPassword(username: u, password: password, lang: langTag)
+                switch res {
+                case .challenge(let ch):
+                    challenge = ch
+                    email = ""
+                    emailCode = ""
+                    codeSent = !ch.needsEmailBinding
+                    cooldown = max(0, ch.cooldownSecs)
+                    busy = false
+                case .signedIn:
+                    password = ""
+                    resetEmailState()
+                    busy = false
+                    dismiss()
+                }
+            } catch {
+                self.error = mapError(error)
+                busy = false
+            }
+        }
+    }
+
+    private func sendCode(purpose: String) {
+        guard !sendingCode, cooldown == 0 else { return }
+        let curChallenge = challenge
+        let needsAddress = purpose != "login" || (curChallenge?.needsEmailBinding == true)
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if needsAddress && !AccountManager.isValidEmail(trimmedEmail) {
+            error = L.t("account_err_invalid_email")
+            return
+        }
+        error = nil
+        sendingCode = true
+        Task {
+            do {
+                let res = try await acct.sendEmailCode(
+                    purpose: purpose,
+                    email: needsAddress ? trimmedEmail : nil,
+                    challengeToken: purpose == "login" ? curChallenge?.challengeToken : nil,
+                    lang: langTag
+                )
+                codeSent = true
+                cooldown = res.cooldownSecs > 0 ? res.cooldownSecs : 60
+                sendingCode = false
+            } catch {
+                self.error = mapError(error)
+                sendingCode = false
+            }
+        }
+    }
+
+    private func submitChallenge() {
+        guard let cur = challenge, !busy else { return }
+        let trimmedCode = emailCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCode.isEmpty else { return }
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cur.needsEmailBinding && !AccountManager.isValidEmail(trimmedEmail) {
+            error = L.t("account_err_invalid_email")
+            return
+        }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await acct.verifyLoginEmail(
+                    challengeToken: cur.challengeToken,
+                    code: trimmedCode,
+                    email: cur.needsEmailBinding ? trimmedEmail : nil
+                )
                 password = ""
+                resetEmailState()
                 busy = false
                 dismiss()
+            } catch {
+                self.error = mapError(error)
+                busy = false
+            }
+        }
+    }
+
+    private func submitForgot() {
+        guard !busy else { return }
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AccountManager.isValidEmail(trimmedEmail) else {
+            error = L.t("account_err_invalid_email")
+            return
+        }
+        let trimmedCode = emailCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCode.isEmpty else {
+            error = L.t("account_err_email_code_required")
+            return
+        }
+        guard AccountManager.isValidPassword(password) else {
+            error = L.t("account_err_password_length")
+            return
+        }
+        guard password == confirmPassword else {
+            error = L.t("account_err_password_mismatch")
+            return
+        }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await acct.confirmPasswordReset(
+                    email: trimmedEmail,
+                    code: trimmedCode,
+                    newPassword: password
+                )
+                password = ""
+                confirmPassword = ""
+                emailCode = ""
+                resetDone = true
+                busy = false
             } catch {
                 self.error = mapError(error)
                 busy = false
@@ -533,6 +912,17 @@ struct AuthSheet: View {
         guard AccountManager.isValidUsername(u) else {
             error = L.t("account_err_username_rule")
             return
+        }
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if verifyEmailOnRegister {
+            guard AccountManager.isValidEmail(trimmedEmail) else {
+                error = L.t("account_err_email_required")
+                return
+            }
+            guard !emailCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                error = L.t("account_err_email_code_required")
+                return
+            }
         }
         guard AccountManager.isValidPassword(password) else {
             error = L.t("account_err_password_length")
@@ -555,9 +945,12 @@ struct AuthSheet: View {
                     password: password,
                     displayName: displayName,
                     inviteCode: inviteCode,
+                    email: trimmedEmail.isEmpty ? nil : trimmedEmail,
+                    emailCode: verifyEmailOnRegister ? emailCode.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                 )
                 password = ""
                 confirmPassword = ""
+                resetEmailState()
                 busy = false
                 dismiss()
             } catch {
@@ -639,6 +1032,18 @@ struct AuthSheet: View {
         case "account_disabled": return L.t("account_err_account_disabled")
         case "rate_limited": return L.t("account_err_rate_limited")
         case "setup_completed": return L.t("account_err_setup_completed")
+        case "email_required": return L.t("account_err_email_required")
+        case "invalid_email": return L.t("account_err_invalid_email")
+        case "email_taken": return L.t("account_err_email_taken")
+        case "email_code_required": return L.t("account_err_email_code_required")
+        case "email_code_invalid": return L.t("account_err_email_code_invalid")
+        case "email_code_expired": return L.t("account_err_email_code_expired")
+        case "email_code_too_many_attempts": return L.t("account_err_email_code_too_many")
+        case "email_cooldown": return L.t("account_err_email_cooldown")
+        case "email_send_failed": return L.t("account_err_email_send_failed")
+        case "smtp_not_configured": return L.t("account_err_smtp_not_configured")
+        case "invalid_login_challenge": return L.t("account_err_invalid_login_challenge")
+        case "ambiguous_email": return L.t("account_err_ambiguous_email")
         case "network_error", "tls_error", "invalid_server": return L.t("account_err_network")
         default: return ae.message
         }

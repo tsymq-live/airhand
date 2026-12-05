@@ -163,11 +163,49 @@ struct AccountUser: Codable, Equatable {
     var id: String
     var username: String
     var displayName: String
+    var email: String = ""
+    var emailVerified: Bool = false
     var role: String
     var disabled: Bool = false
     var hasPassword: Bool = true
 
     var label: String { displayName.isEmpty ? username : displayName }
+
+    enum CodingKeys: String, CodingKey {
+        case id, username, displayName, email, emailVerified, role, disabled, hasPassword
+    }
+
+    init(
+        id: String,
+        username: String,
+        displayName: String,
+        email: String = "",
+        emailVerified: Bool = false,
+        role: String,
+        disabled: Bool = false,
+        hasPassword: Bool = true
+    ) {
+        self.id = id
+        self.username = username
+        self.displayName = displayName
+        self.email = email
+        self.emailVerified = emailVerified
+        self.role = role
+        self.disabled = disabled
+        self.hasPassword = hasPassword
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        username = try c.decode(String.self, forKey: .username)
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        emailVerified = try c.decodeIfPresent(Bool.self, forKey: .emailVerified) ?? false
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "user"
+        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? true
+    }
 }
 
 struct AccountSession: Codable, Equatable {

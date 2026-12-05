@@ -14,12 +14,67 @@ struct OAuthProviders: Equatable {
     }
 }
 
+struct EmailAuthStatus: Equatable {
+    var configured = false
+    var verifyOnRegister = false
+    var verifyOnLogin = false
+    var passwordResetEnabled = false
+
+    static func parse(_ o: JSON?) -> EmailAuthStatus {
+        guard let o else { return EmailAuthStatus() }
+        return EmailAuthStatus(
+            configured: o.bool("configured"),
+            verifyOnRegister: o.bool("verifyOnRegister"),
+            verifyOnLogin: o.bool("verifyOnLogin"),
+            passwordResetEnabled: o.bool("passwordResetEnabled")
+        )
+    }
+}
+
+struct LoginChallenge: Equatable {
+    var challengeToken: String
+    var maskedEmail: String
+    var needsEmailBinding: Bool
+    var expiresInSecs: Int
+    var cooldownSecs: Int
+
+    static func parse(_ o: JSON) -> LoginChallenge {
+        LoginChallenge(
+            challengeToken: o.str("challengeToken") ?? "",
+            maskedEmail: o.str("maskedEmail") ?? "",
+            needsEmailBinding: o.bool("needsEmailBinding"),
+            expiresInSecs: o.int("expiresInSecs") ?? 600,
+            cooldownSecs: o.int("cooldownSecs") ?? 60
+        )
+    }
+}
+
+enum LoginResult: Equatable {
+    case signedIn
+    case challenge(LoginChallenge)
+}
+
+struct SendEmailCodeResult: Equatable {
+    var ok = false
+    var expiresInSecs: Int = 600
+    var cooldownSecs: Int = 60
+
+    static func parse(_ o: JSON) -> SendEmailCodeResult {
+        SendEmailCodeResult(
+            ok: o.bool("ok"),
+            expiresInSecs: o.int("expiresInSecs") ?? 600,
+            cooldownSecs: o.int("cooldownSecs") ?? 60
+        )
+    }
+}
+
 struct ServerInfo: Equatable {
     var needsSetup = false
     var registrationMode = "open"
     var guestRelayKbps: Int = 0
     var publicApiUrl: String?
     var oauth = OAuthProviders()
+    var email = EmailAuthStatus()
 
     static func parse(_ o: JSON) -> ServerInfo {
         ServerInfo(
@@ -28,6 +83,7 @@ struct ServerInfo: Equatable {
             guestRelayKbps: o.int("guestRelayKbps") ?? 0,
             publicApiUrl: o.str("publicApiUrl").flatMap { $0.isEmpty ? nil : $0 },
             oauth: OAuthProviders.parse(o.obj("oauth")),
+            email: EmailAuthStatus.parse(o.obj("email"))
         )
     }
 }
@@ -209,9 +265,11 @@ private func parseUser(_ o: JSON) -> AccountUser {
         id: o.str("id") ?? "",
         username: o.str("username") ?? "",
         displayName: o.str("displayName") ?? "",
+        email: o.str("email") ?? "",
+        emailVerified: o.bool("emailVerified"),
         role: o.str("role").flatMap { $0.isEmpty ? nil : $0 } ?? "user",
         disabled: o.bool("disabled"),
-        hasPassword: (o["hasPassword"] as? Bool) ?? true,
+        hasPassword: (o["hasPassword"] as? Bool) ?? true
     )
 }
 
@@ -440,6 +498,18 @@ final class AccountManager {
         value.count >= 8 && value.count <= 128
     }
 
+    static func isValidEmail(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 254 else { return false }
+        if trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { return false }
+        let parts = trimmed.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty, !domain.isEmpty else { return false }
+        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
+    }
+
     static func normalizedRegistrationMode(_ raw: String?) -> String {
         switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "invite", "invite_only": return "invite"
@@ -460,21 +530,80 @@ final class AccountManager {
     }
 
     @MainActor
-    func loginPassword(username: String, password: String) async throws {
+    func loginPassword(username: String, password: String, lang: String? = nil) async throws -> LoginResult {
         cancelBrowserLogin()
         loading = true
         error = nil
         do {
+            var params: JSON = [
+                "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+                "password": password,
+                "clientType": "ios",
+                "clientName": AppModel.deviceName(settings()),
+            ]
+            if let lang = lang?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
+                params["lang"] = lang
+            }
             let res = try await rpcObj(
                 "loginPassword",
-                params: [
-                    "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "password": password,
-                    "clientType": "ios",
-                    "clientName": AppModel.deviceName(settings()),
-                ],
-                explicitToken: true,
+                params: params,
+                explicitToken: true
             )
+            if res.bool("requiresEmailVerification") {
+                loading = false
+                return .challenge(LoginChallenge.parse(res))
+            }
+            try await finishAuthResponse(res)
+            return .signedIn
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func sendEmailCode(
+        purpose: String,
+        email: String? = nil,
+        challengeToken: String? = nil,
+        lang: String? = nil
+    ) async throws -> SendEmailCodeResult {
+        error = nil
+        do {
+            var params: JSON = [
+                "purpose": purpose.trimmingCharacters(in: .whitespacesAndNewlines),
+            ]
+            if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                params["email"] = email
+            }
+            if let token = challengeToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                params["challengeToken"] = token
+            }
+            if let lang = lang?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
+                params["lang"] = lang
+            }
+            let res = try await rpcObj("sendEmailCode", params: params, explicitToken: true)
+            return SendEmailCodeResult.parse(res)
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func verifyLoginEmail(challengeToken: String, code: String, email: String? = nil) async throws {
+        cancelBrowserLogin()
+        loading = true
+        error = nil
+        do {
+            var params: JSON = [
+                "challengeToken": challengeToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                "code": code.trimmingCharacters(in: .whitespacesAndNewlines),
+            ]
+            if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                params["email"] = email
+            }
+            let res = try await rpcObj("verifyLoginEmail", params: params, explicitToken: true)
             try await finishAuthResponse(res)
         } catch {
             handleError(error, clearOnUnauthorized: false)
@@ -483,7 +612,32 @@ final class AccountManager {
     }
 
     @MainActor
-    func registerPassword(username: String, password: String, displayName: String? = nil, inviteCode: String? = nil) async throws {
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        loading = true
+        error = nil
+        do {
+            let params: JSON = [
+                "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+                "code": code.trimmingCharacters(in: .whitespacesAndNewlines),
+                "newPassword": newPassword,
+            ]
+            _ = try await rpcObj("confirmPasswordReset", params: params, explicitToken: true)
+            loading = false
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func registerPassword(
+        username: String,
+        password: String,
+        displayName: String? = nil,
+        inviteCode: String? = nil,
+        email: String? = nil,
+        emailCode: String? = nil
+    ) async throws {
         cancelBrowserLogin()
         loading = true
         error = nil
@@ -499,6 +653,12 @@ final class AccountManager {
             }
             if let code = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
                 params["inviteCode"] = code
+            }
+            if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                params["email"] = email
+            }
+            if let emailCode = emailCode?.trimmingCharacters(in: .whitespacesAndNewlines), !emailCode.isEmpty {
+                params["emailCode"] = emailCode
             }
             let res = try await rpcObj("registerPassword", params: params, explicitToken: true)
             try await finishAuthResponse(res)

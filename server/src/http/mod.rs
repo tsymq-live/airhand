@@ -28,7 +28,10 @@ use serde::Serialize;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
-use crate::auth::{AuthRateLimiter, LoginTicketStore, OAuthStateStore, USER_SESSION_TTL_SECS};
+use crate::auth::{
+    AuthRateLimiter, EmailSendRateLimiter, LoginChallengeStore, LoginTicketStore, OAuthStateStore,
+    USER_SESSION_TTL_SECS,
+};
 use crate::broker::Broker;
 use crate::settings::RuntimeSettings;
 use crate::store::{Store, StoreError, VerifiedUser};
@@ -43,8 +46,10 @@ pub struct HttpState {
     pub store: Arc<Store>,
     pub settings: Arc<RuntimeSettings>,
     pub tickets: Arc<LoginTicketStore>,
+    pub login_challenges: Arc<LoginChallengeStore>,
     pub oauth_states: Arc<OAuthStateStore>,
     pub auth_limiter: Arc<AuthRateLimiter>,
+    pub email_limiter: Arc<EmailSendRateLimiter>,
     pub http_client: reqwest::Client,
 }
 
@@ -55,16 +60,20 @@ impl HttpState {
             settings: broker.settings().clone(),
             broker,
             tickets: Arc::new(LoginTicketStore::default()),
+            login_challenges: Arc::new(LoginChallengeStore::default()),
             oauth_states: Arc::new(OAuthStateStore::default()),
             auth_limiter: Arc::new(AuthRateLimiter::default()),
+            email_limiter: Arc::new(EmailSendRateLimiter::default()),
             http_client: crate::oauth::build_http_client()?,
         })
     }
 
     pub fn cleanup_transient(&self) {
         self.tickets.cleanup();
+        self.login_challenges.cleanup();
         self.oauth_states.cleanup();
         self.auth_limiter.cleanup();
+        self.email_limiter.cleanup();
     }
 }
 
@@ -470,9 +479,15 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route("/api/health", get(auth::health))
         .route("/api/setup/status", get(auth::setup_status))
         .route("/api/setup", post(auth::complete_setup))
-        // 认证、桌面 Ticket、OAuth2 与个人门户
+        // 认证、邮箱验证、密码找回、桌面 Ticket、OAuth2 与个人门户
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/login/verify", post(auth::verify_login_email))
+        .route("/api/auth/email/send-code", post(auth::send_email_code))
+        .route(
+            "/api/auth/password-reset/confirm",
+            post(auth::confirm_password_reset),
+        )
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/ticket", post(auth::create_ticket))
@@ -484,6 +499,8 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             get(auth::oauth_callback),
         )
         .route("/api/account/profile", patch(auth::update_profile))
+        .route("/api/account/email/send-code", post(auth::account_send_email_code))
+        .route("/api/account/email/verify", post(auth::account_verify_email))
         .route("/api/account/password", post(auth::change_password))
         .route("/api/account/oauth", get(auth::list_oauth))
         .route("/api/account/oauth/{provider}", delete(auth::unlink_oauth))
@@ -557,6 +574,7 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/admin/settings",
             get(admin::get_settings).put(admin::update_settings),
         )
+        .route("/api/admin/settings/smtp/test", post(admin::test_smtp))
         .route("/api/admin/audit-logs", get(admin::list_audit_logs))
         .route("/api/admin/logs/audit", get(admin::list_audit_logs))
         .route(
@@ -574,6 +592,12 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route(
             "/api/admin/logs/connections/export",
             get(admin::export_connection_logs),
+        )
+        .route("/api/admin/email-logs", get(admin::list_email_logs))
+        .route("/api/admin/logs/email", get(admin::list_email_logs))
+        .route(
+            "/api/admin/logs/email/export",
+            get(admin::export_email_logs),
         )
         .route("/api/admin/logs/purge", post(admin::purge_logs))
         .route("/api/admin/storage-stats", get(admin::storage_stats))

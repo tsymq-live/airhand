@@ -8,13 +8,18 @@ import {
   type BrowserLoginStart,
   type CloudDevicesSnapshot,
   type CloudSavedDevice,
+  type ConfirmPasswordResetInput,
+  type LoginOutcome,
   type OwnedDevice,
   type QualitySettings,
   type RegisterPasswordInput,
   type ResumeToken,
   type SavedDevice,
+  type SendEmailCodeInput,
+  type SendEmailCodeResult,
   type ServerAuthInfo,
   type SetupAccountInput,
+  type VerifyLoginEmailInput,
 } from "./api";
 import {
   deleteLocalDevicePrefs,
@@ -827,12 +832,37 @@ export async function fetchServerAuthInfo(): Promise<ServerAuthInfo> {
   return api.account.serverInfo();
 }
 
-export async function loginWithPassword(username: string, password: string): Promise<AccountState> {
+export async function loginWithPassword(
+  username: string,
+  password: string,
+  lang?: string,
+): Promise<LoginOutcome> {
   if (!api.account) throw new Error("account backend unavailable");
-  const st = await api.account.loginPassword(username, password);
+  const res = await api.account.loginPassword(username, password, lang);
+  if ("requiresEmailVerification" in res) {
+    return res;
+  }
+  store.setAccount(res);
+  if (res.signedIn) void loadCloudDevices();
+  return res;
+}
+
+export async function sendEmailCode(input: SendEmailCodeInput): Promise<SendEmailCodeResult> {
+  if (!api.account) throw new Error("account backend unavailable");
+  return api.account.sendEmailCode(input);
+}
+
+export async function verifyLoginEmail(input: VerifyLoginEmailInput): Promise<AccountState> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const st = await api.account.verifyLoginEmail(input);
   store.setAccount(st);
   if (st.signedIn) void loadCloudDevices();
   return st;
+}
+
+export async function confirmPasswordReset(input: ConfirmPasswordResetInput): Promise<void> {
+  if (!api.account) throw new Error("account backend unavailable");
+  await api.account.confirmPasswordReset(input);
 }
 
 export async function registerWithPassword(input: RegisterPasswordInput): Promise<AccountState> {

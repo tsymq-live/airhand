@@ -39,6 +39,7 @@ mod broker;
 mod codes;
 mod db;
 mod http;
+mod mailer;
 #[cfg(test)]
 mod multinode_tests;
 mod nodes;
