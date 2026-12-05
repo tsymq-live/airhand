@@ -108,7 +108,7 @@ export function Layout({
 
       <aside className={`sidebar${drawerOpen ? " open" : ""}`}>
         <div className="brand-bar">
-          <img src="/icon.svg" alt="" className="brand-logo" />
+          <img src="/icon.png" alt="" className="brand-logo" draggable={false} />
           <div className="brand-title">
             <span className="brand-name">{t.common.appName}</span>
             <span className="brand-sub">
@@ -185,7 +185,7 @@ export function Layout({
             >
               <IconMenu />
             </button>
-            <img src="/icon.svg" alt="" className="brand-logo" />
+            <img src="/icon.png" alt="" className="brand-logo" draggable={false} />
             <span>{t.common.appName}</span>
           </div>
           <div style={{ display: "flex", gap: "6px" }}>

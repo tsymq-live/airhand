@@ -55,7 +55,7 @@ export function SetupPage({
     <div className="auth-page">
       <div className="auth-topbar">
         <div className="mobile-brand">
-          <img src="/icon.svg" alt="" className="brand-logo" />
+          <img src="/icon.png" alt="" className="brand-logo" draggable={false} />
           <span>{t.common.appName}</span>
         </div>
         <div style={{ display: "flex", gap: "8px" }}>

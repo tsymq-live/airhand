@@ -218,6 +218,62 @@ export interface SettingsUpdate {
   oauthWechat?: OAuthProviderUpdate;
 }
 
+export interface OverviewTrendBucket {
+  bucketTs: number;
+  connections: number;
+  accountConnections: number;
+  guestConnections: number;
+  relayBytes: number;
+  fileBytes: number;
+}
+
+export interface OverviewCountItem {
+  key: string;
+  count: number;
+}
+
+export interface OverviewConnectionStats {
+  hourly24h: OverviewTrendBucket[];
+  daily7d: OverviewTrendBucket[];
+  connections24h: number;
+  connections7d: number;
+  accountConnections7d: number;
+  guestConnections7d: number;
+  relayBytes7d: number;
+  fileBytes7d: number;
+  endReasons7d: OverviewCountItem[];
+}
+
+export interface OverviewSessionBreakdown {
+  direct: number;
+  relay: number;
+  sameAccount: number;
+  guestThrottled: number;
+  authenticated: number;
+  guest: number;
+}
+
+export interface OverviewOsItem {
+  os: string;
+  online: number;
+  bound: number;
+}
+
+export interface OverviewNodeLoad {
+  id: string;
+  name: string;
+  region: string;
+  status: string;
+  connected: boolean;
+  draining: boolean;
+  activeSessions: number;
+  maxSessions: number;
+  currentBps: number;
+  maxBandwidthMbps: number;
+  relayTotalBytes: number;
+  fileTotalBytes: number;
+}
+
 export interface AdminOverview {
   uptimeSecs: number;
   certFingerprint: string;
@@ -238,6 +294,12 @@ export interface AdminOverview {
   relayedFileBytes: number;
   bandwidthCurrentBps: number;
   bandwidthHistory: BandwidthPoint[];
+  connectionStats?: OverviewConnectionStats;
+  sessionBreakdown?: OverviewSessionBreakdown;
+  osDistribution?: OverviewOsItem[];
+  nodeLoads?: OverviewNodeLoad[];
+  recentConnections?: ConnectionLogEntry[];
+  storageStats?: StorageStats;
   settings: MaskedSettings;
 }
 

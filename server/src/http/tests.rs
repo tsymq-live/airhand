@@ -1109,6 +1109,19 @@ async fn admin_rbac_users_settings_secret_masking_and_logs() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ov["userCount"], 2);
+    assert_eq!(
+        ov["connectionStats"]["hourly24h"].as_array().unwrap().len(),
+        24
+    );
+    assert_eq!(
+        ov["connectionStats"]["daily7d"].as_array().unwrap().len(),
+        7
+    );
+    assert!(ov["sessionBreakdown"].is_object());
+    assert!(ov["osDistribution"].is_array());
+    assert!(ov["nodeLoads"].is_array());
+    assert!(ov["recentConnections"].is_array());
+    assert!(ov["storageStats"].is_object());
 
     // Last enabled admin guard (cannot disable/demote/delete only admin)
     let (st, _, me) = call_json(
