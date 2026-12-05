@@ -6,12 +6,14 @@ import {
   MAX_DEVICES,
   deviceTitle,
   forgetDevice,
+  isValidUnlockPin,
   matchDevice,
   patchDevice,
   relativeTime,
   remember,
   renameDevice,
   restoreDevice,
+  upsertUnlockPin,
 } from "../src/lib/devices.ts";
 
 const q = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" as const };
@@ -138,4 +140,32 @@ test("多久以前", () => {
   assert.equal(relativeTime(now - 26 * 3600_000, now, "en"), "yesterday");
   assert.equal(relativeTime(now - 3 * 86400_000, now, "zh-CN"), "3天前");
   assert.equal(relativeTime(0, now, "en"), "");
+});
+
+test("Windows 自动解锁 PIN：校验 4~64 位纯数字、本地写入/更新/清除，且重连时保留", () => {
+  assert.equal(isValidUnlockPin("1234"), true);
+  assert.equal(isValidUnlockPin("000011112222"), true);
+  assert.equal(isValidUnlockPin("9".repeat(64)), true);
+  assert.equal(isValidUnlockPin(""), false);
+  assert.equal(isValidUnlockPin("123"), false);
+  assert.equal(isValidUnlockPin("1234a"), false);
+  assert.equal(isValidUnlockPin("12 34"), false);
+  assert.equal(isValidUnlockPin("1".repeat(65)), false);
+
+  // 为尚未保存在本地的云端设备首次写入 PIN：会创建本地条目
+  let list = upsertUnlockPin([], { code: "482913", name: "Win11-PC", os: "Windows 11", hostKey: "aa".repeat(32) }, "258099", 500);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].code, "482913");
+  assert.equal(list[0].unlockPin, "258099");
+
+  // 重连 remember() 不会冲掉已设置的 unlockPin
+  list = remember(list, seen("482913", "Win11-PC-Renamed"), 1000);
+  assert.equal(list[0].name, "Win11-PC-Renamed");
+  assert.equal(list[0].unlockPin, "258099");
+
+  // 非法 PIN 不修改列表；传入 null 仅清除 unlockPin 并保留设备本身
+  assert.equal(upsertUnlockPin(list, { code: "482913" }, "12a"), list);
+  list = upsertUnlockPin(list, { code: "482913" }, null);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].unlockPin, null);
 });

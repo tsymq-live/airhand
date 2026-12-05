@@ -28,12 +28,13 @@ import {
   renameOwnedDevice,
   resetDraft,
   restoreDevice,
+  setDeviceUnlockPin,
   toAccountError,
   unbindCurrentHost,
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
-import { deviceTitle, relativeTime } from "../lib/devices";
+import { UNLOCK_PIN_MAX_LEN, deviceTitle, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
@@ -51,10 +52,13 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
+  IconEye,
+  IconEyeOff,
   IconFolder,
   IconGridFilled,
   IconInfo,
   IconLink,
+  IconLock,
   IconLogout,
   IconMonitor,
   IconMoreVertical,
@@ -79,6 +83,8 @@ type SortMode = "default" | "name" | "status";
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
+
+const isWindowsOrUnknownOs = (os: string) => os.trim() === "" || /windows|win10|win11/i.test(os);
 
 const padCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
 const ownedTitle = (d: OwnedDevice) =>
@@ -231,6 +237,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
   const [menuRowKey, setMenuRowKey] = useState<string | null>(null);
+  const [pinRow, setPinRow] = useState<UnifiedDevice | null>(null);
   const [removedLocal, setRemovedLocal] = useState<SavedDevice | null>(null);
   const [noticeText, setNoticeText] = useState<string | null>(null);
 
@@ -744,6 +751,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                       setMenuRowKey(null);
                       setEditingRowKey(row.key);
                     }}
+                    onConfigurePin={() => {
+                      setMenuRowKey(null);
+                      setPinRow(row);
+                    }}
                     onCommitEdit={(v) => commitRename(row, v)}
                     onCancelEdit={() => setEditingRowKey(null)}
                     onToggleMenu={() => setMenuRowKey((cur) => (cur === row.key ? null : row.key))}
@@ -813,6 +824,13 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
           </select>
         </div>
       </footer>
+      {pinRow && (
+        <UnlockPinDialog
+          row={pinRow}
+          savedPin={devices.find((d) => d.code === pinRow.code)?.unlockPin ?? null}
+          onClose={() => setPinRow(null)}
+        />
+      )}
     </div>
   );
 }
@@ -827,6 +845,7 @@ function DeviceTableRow({
   onConnect,
   onTerminal,
   onStartEdit,
+  onConfigurePin,
   onCommitEdit,
   onCancelEdit,
   onToggleMenu,
@@ -843,6 +862,7 @@ function DeviceTableRow({
   onConnect: () => void;
   onTerminal: () => void;
   onStartEdit: () => void;
+  onConfigurePin: () => void;
   onCommitEdit: (value: string) => void;
   onCancelEdit: () => void;
   onToggleMenu: () => void;
@@ -912,6 +932,11 @@ function DeviceTableRow({
               <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code)].filter(Boolean).join(" · ")}>
                 {row.title}
               </span>
+              {row.local?.unlockPin && (
+                <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}>
+                  <IconLock size={12} />
+                </span>
+              )}
               {row.code && <span className="dl-code-hint mono">{fmtCode(row.code)}</span>}
             </>
           )}
@@ -961,6 +986,15 @@ function DeviceTableRow({
                   <span>{t("devices.rename")}</span>
                 </span>
               </button>
+              {row.code.length === 6 && isWindowsOrUnknownOs(row.os) && (
+                <button type="button" className="dd-item" onClick={onConfigurePin}>
+                  <span className="dd-main">
+                    <IconLock size={14} />
+                    <span>{t("devices.unlockPin")}</span>
+                  </span>
+                  {row.local?.unlockPin && <span className="dl-pin-pill">{t("devices.unlockPinSet")}</span>}
+                </button>
+              )}
               {row.source !== "local" && groups.length > 0 && (
                 <>
                   <div className="dd-sep" />
@@ -1000,6 +1034,110 @@ function DeviceTableRow({
             </Popover>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function UnlockPinDialog({
+  row,
+  savedPin,
+  onClose,
+}: {
+  row: UnifiedDevice;
+  savedPin: string | null;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const titleId = useId();
+  const [pin, setPin] = useState(savedPin ?? "");
+  const [show, setShow] = useState(false);
+
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+
+  const valid = isValidUnlockPin(pin);
+  const showError = pin.length > 0 && !valid;
+  const targetMeta = {
+    code: row.code,
+    name: row.hostname || row.title,
+    os: row.os,
+    hostKey: row.local?.hostKey ?? row.owned?.hostKey ?? row.cloudSaved?.hostKey ?? null,
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      data-tauri-drag-region="false"
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <div className="modal-icon accent">
+          <IconLock size={20} />
+        </div>
+        <h3 id={titleId}>{t("devices.unlockPinTitle")}</h3>
+        <p className="pin-modal-target">{t("devices.unlockPinTarget", { name: row.title })}</p>
+        <p>{t("devices.unlockPinHint")}</p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!valid) return;
+            setDeviceUnlockPin(targetMeta, pin);
+            onClose();
+          }}
+        >
+          <div className="auth-input-wrap pin-input-wrap">
+            <IconLock size={15} className="auth-input-icon" />
+            <input
+              type={show ? "text" : "password"}
+              inputMode="numeric"
+              pattern="[0-9]*"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={UNLOCK_PIN_MAX_LEN}
+              autoFocus
+              aria-label={t("devices.unlockPinTitle")}
+              placeholder={t("devices.unlockPinPlaceholder")}
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, UNLOCK_PIN_MAX_LEN))}
+            />
+            <button
+              type="button"
+              className="auth-eye-btn"
+              aria-label={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")}
+              title={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")}
+              onClick={() => setShow((v) => !v)}
+            >
+              {show ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+            </button>
+          </div>
+          {showError && <p className="pin-error">{t("devices.unlockPinInvalid")}</p>}
+          <div className="modal-actions pin-modal-actions">
+            {savedPin !== null && (
+              <button
+                type="button"
+                className="danger-btn pin-modal-clear"
+                onClick={() => {
+                  setDeviceUnlockPin(targetMeta, null);
+                  onClose();
+                }}
+              >
+                {t("devices.unlockPinClear")}
+              </button>
+            )}
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              {t("devices.unlockPinCancel")}
+            </button>
+            <button type="submit" className="primary-btn" disabled={!valid}>
+              {t("devices.unlockPinSave")}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

@@ -446,6 +446,7 @@ async fn e2e_roundtrip() {
                 height,
                 detail,
             } => println!("虚拟屏幕: {state:?} {display:?} {width}x{height} {detail:?}"),
+            HostMsg::Unlock { state, detail } => println!("自动解锁: {state:?} {detail:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);

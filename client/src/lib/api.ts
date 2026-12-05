@@ -245,6 +245,8 @@ export interface SavedDevice {
   hostKey: string | null;
   /** 防窥、声音、麦克风、缩放、显示器等其余每台设备的独立配置 */
   prefs?: DevicePrefs | null;
+  /** 自动解锁这台 Windows 主机时使用的本地纯数字 PIN（仅保存在控制端本机，绝不同步云端） */
+  unlockPin?: string | null;
 }
 
 /**
@@ -370,6 +372,13 @@ export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "
 export type VirtualDisplayState = "unavailable" | "off" | "starting" | "on" | "failed";
 
 /**
+ * 远程 Windows 自动解锁的结果状态（airhand_proto::session::UnlockState）：
+ * unlocked = 已提交 PIN，notLocked = 未锁屏，failed = 被拒绝/桌面未离开安全桌面，
+ * blocked = 当前是 UAC 等提权弹窗，unsupported = 主机不支持或非桌面 Windows。
+ */
+export type UnlockState = "unlocked" | "notLocked" | "failed" | "blocked" | "unsupported";
+
+/**
  * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
  * noDriver = 缺驱动（Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput），noPermission = Linux 上不能用 /dev/uinput，
  * failed = 插不上（下次用手柄时再试）。
@@ -436,6 +445,8 @@ export type SessionEvent =
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   /** 自定义虚拟屏幕状态与所分配显示器序号：支持虚拟屏幕的桌面被控端会发送 */
   | { type: "virtualDisplay"; state: VirtualDisplayState; display: number | null; width: number; height: number; detail: string | null }
+  /** 自动输入预置 Windows Hello PIN 解锁的结果：仅桌面 Windows 被控端在收到 unlockPin 后发送 */
+  | { type: "unlock"; state: UnlockState; detail?: string | null }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -511,6 +522,8 @@ export type Command =
   | { cmd: "privacy"; sid: number; on: boolean }
   /** 打开 / 关闭自定义虚拟屏幕并可选设置分辨率（0×0 表示自动） */
   | { cmd: "virtualDisplay"; sid: number; on: boolean; width?: number; height?: number }
+  /** 自动解锁远程 Windows 锁屏界面（纯数字 Windows Hello PIN，绝不写进日志） */
+  | { cmd: "unlockPin"; sid: number; pin: string }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

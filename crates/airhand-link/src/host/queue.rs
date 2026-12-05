@@ -84,7 +84,8 @@ impl Place {
             | HostMsg::Files(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_)
-            | HostMsg::VirtualDisplay { .. } => queued(None),
+            | HostMsg::VirtualDisplay { .. }
+            | HostMsg::Unlock { .. } => queued(None),
         }
     }
 

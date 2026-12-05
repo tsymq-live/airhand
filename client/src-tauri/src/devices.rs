@@ -153,7 +153,7 @@ impl DevicePrefs {
 }
 
 /// 一台设备。和控制台之间是 JSON（camelCase）；`code` 在内存里是 6 位数字，写进文件之前才加密（[`seal`]）
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub code: String,
@@ -182,9 +182,31 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// Windows 自动解锁纯数字 PIN（仅保存在本机，不上传云端；Windows 上以当前用户 DPAPI 加密）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_pin: Option<String>,
     /// 防窥、声音、麦克风、缩放、显示器等其余每台设备的独立配置
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefs: Option<DevicePrefs>,
+}
+
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Device")
+            .field("code", &self.code)
+            .field("alias", &self.alias)
+            .field("name", &self.name)
+            .field("os", &self.os)
+            .field("resume", &self.resume)
+            .field("host_key", &self.host_key)
+            .field("last_used", &self.last_used)
+            .field("quality", &self.quality)
+            .field("mouse", &self.mouse)
+            .field("swap_ctrl_command", &self.swap_ctrl_command)
+            .field("unlock_pin", &self.unlock_pin.as_ref().map(|_| "[REDACTED]"))
+            .field("prefs", &self.prefs)
+            .finish()
+    }
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -227,6 +249,12 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
+        d.unlock_pin = d
+            .unlock_pin
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| airhand_proto::session::valid_unlock_pin(p))
+            .map(ToString::to_string);
         d.prefs = d.prefs.take().and_then(DevicePrefs::normalize);
     }
     list
@@ -275,6 +303,11 @@ fn from_table(t: &Table) -> Option<Device> {
     if code.is_empty() || code.len() > MAX_CODE {
         return None;
     }
+    let unlock_pin = t
+        .get("unlock_pin")
+        .and_then(Item::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_CODE);
     let alias = str_of("alias");
     Some(Device {
         code,
@@ -298,6 +331,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        unlock_pin,
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
         prefs: t.get("prefs").and_then(prefs_from),
     })
@@ -362,8 +396,8 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     })
 }
 
-/// 解开 `code`：6 位数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
-/// 解不开（别的账户保存的、坏了的）返回 `None`
+/// 解开 `code` 与 `unlock_pin`：明文数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
+/// `code` 解不开（别的账户保存的、坏了的）返回 `None`；`unlock_pin` 解不开或无效时仅丢弃 `unlock_pin`
 fn open(mut d: Device) -> Option<Device> {
     if !valid_code(&d.code) {
         d.code = crate::config::secret::open_device_code(&d.code).ok()?;
@@ -371,12 +405,25 @@ fn open(mut d: Device) -> Option<Device> {
             return None;
         }
     }
+    if let Some(raw) = d.unlock_pin.take() {
+        let opened = if airhand_proto::session::valid_unlock_pin(&raw) {
+            Some(raw)
+        } else {
+            crate::config::secret::open_device_unlock_pin(&raw)
+                .ok()
+                .filter(|p| airhand_proto::session::valid_unlock_pin(p))
+        };
+        if opened.is_none() {
+            warn!("dropping invalid or unreadable saved unlock PIN for device");
+        }
+        d.unlock_pin = opened;
+    }
     Some(d)
 }
 
 // ───────────────────────────── 写 ─────────────────────────────
 
-/// 准备写进文件的完整列表：本账户的设备（`code` 加密后），Windows 上再加上文件里别的账户的设备（原样）
+/// 准备写进文件的完整列表：本账户的设备（`code` / `unlock_pin` 加密后），Windows 上再加上文件里别的账户的设备（原样）
 pub fn for_file(mine: Vec<Device>) -> Result<Vec<Device>> {
     let mine = normalize(mine);
     let mut out = Vec::with_capacity(mine.len());
@@ -400,10 +447,15 @@ pub fn for_file(mine: Vec<Device>) -> Result<Vec<Device>> {
 
 fn seal(mut d: Device) -> Result<Device> {
     d.code = crate::config::secret::seal_device_code(&d.code)?;
+    d.unlock_pin = match d.unlock_pin.take() {
+        Some(pin) => Some(crate::config::secret::seal_device_unlock_pin(&pin)?),
+        None => None,
+    };
     Ok(d)
 }
 
-/// 写进 config.toml 的一项。文字太长、`code` 不像样的直接丢掉（Windows 上这份列表来自命名管道，要再检查一遍）
+/// 写进 config.toml 的一项。文字太长、`code` / `unlock_pin` 不像样的直接丢掉
+/// （Windows 上这份列表来自命名管道，可能已是加密过的 base64 字符串，不在 SYSTEM 端要求纯数字）
 pub fn to_table(d: &Device) -> Option<Table> {
     let code = d.code.trim();
     if code.is_empty() || code.len() > MAX_CODE || code.contains(['\n', '\r']) {
@@ -435,6 +487,14 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
+    }
+    if let Some(pin) = d
+        .unlock_pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && p.len() <= MAX_CODE && !p.contains(['\n', '\r']))
+    {
+        t["unlock_pin"] = toml_edit::value(pin);
     }
     if let Some(r) = &d.resume {
         t["resume"] = toml_edit::value(STANDARD.encode(r));
@@ -588,6 +648,7 @@ mod tests {
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
             prefs: None,
+            unlock_pin: None,
         }
     }
 
@@ -818,5 +879,70 @@ name = "no code"
         assert_eq!(partial.virtual_width, None);
         assert_eq!(partial.virtual_height, None);
         assert_eq!(partial.virtual_display, Some(true));
+    }
+
+    #[test]
+    fn unlock_pin_normalize_validates_digits_and_length() {
+        for (raw, expected) in [
+            ("1234", Some("1234")),
+            (" 1234 ", Some("1234")),
+            ("000011112222", Some("000011112222")),
+            (&"9".repeat(64), Some(&*"9".repeat(64))),
+        ] {
+            let mut d = device("482913", 10);
+            d.unlock_pin = Some(raw.into());
+            let out = normalize(vec![d]);
+            assert_eq!(out[0].unlock_pin.as_deref(), expected, "{raw}");
+        }
+        for invalid in ["", "123", "1234a", "12 34", &"1".repeat(65)] {
+            let mut d = device("482913", 10);
+            d.unlock_pin = Some(invalid.into());
+            let out = normalize(vec![d]);
+            assert_eq!(out[0].unlock_pin, None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn unlock_pin_sealed_table_roundtrip() {
+        let mut d = device("482913", 1_762_597_230_000);
+        d.unlock_pin = Some("258099".into());
+        let sealed = seal(d.clone()).unwrap();
+        #[cfg(windows)]
+        assert_ne!(sealed.unlock_pin.as_deref(), Some("258099"));
+        let tbl = to_table(&sealed).unwrap();
+        let back = from_table(&tbl).unwrap();
+        assert_eq!(open(back), Some(d));
+
+        // SYSTEM agent saves pre-sealed strings directly, which exceed 64 digits
+        let mut pre_sealed = device("482913", 1_762_597_230_000);
+        pre_sealed.unlock_pin = Some("A".repeat(400));
+        let pre_tbl = to_table(&pre_sealed).unwrap();
+        assert_eq!(from_table(&pre_tbl).unwrap().unlock_pin, pre_sealed.unlock_pin);
+    }
+
+    #[test]
+    fn unlock_pin_corrupted_seal_drops_pin_keeps_device() {
+        let mut d = device("482913", 1_762_597_230_000);
+        d.unlock_pin = Some("not-a-valid-pin!".into());
+        let opened = open(d).expect("corrupted unlock_pin should not drop the saved device");
+        assert_eq!(opened.code, "482913");
+        assert_eq!(opened.unlock_pin, None);
+    }
+
+    #[test]
+    fn unlock_pin_backwards_compat_missing_field() {
+        let mut tbl = to_table(&device("482913", 1_762_597_230_000)).unwrap();
+        tbl.remove("unlock_pin");
+        let back = from_table(&tbl).unwrap();
+        assert_eq!(back.unlock_pin, None);
+    }
+
+    #[test]
+    fn unlock_pin_debug_redacts_secret() {
+        let mut d = device("482913", 1_762_597_230_000);
+        d.unlock_pin = Some("739104".into());
+        let dbg = format!("{d:?}");
+        assert!(!dbg.contains("739104"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

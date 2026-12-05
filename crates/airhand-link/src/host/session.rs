@@ -133,7 +133,7 @@ pub const CONFIRM_TIMEOUT: Duration = crate::secure::STEP_TIMEOUT;
 const WATCHDOG: Duration = Duration::from_secs(5);
 
 /// 控制端要被控端做的事（会话开始之后才有，见模块说明）
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Request {
     /// 一批输入（不会是空的）。过时的已经换成了 [`InputEvent::ReleaseAll`]，不认识的事件已经去掉了
     Input(Vec<InputEvent>),
@@ -165,6 +165,32 @@ pub enum Request {
     },
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+    /// 自动解锁 Windows 锁屏（纯数字 PIN）
+    UnlockPin(String),
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(v) => f.debug_tuple("Input").field(v).finish(),
+            Self::Settings(v) => f.debug_tuple("Settings").field(v).finish(),
+            Self::Keyframe(v) => f.debug_tuple("Keyframe").field(v).finish(),
+            Self::View(v) => f.debug_tuple("View").field(v).finish(),
+            Self::Clipboard(v) => f.debug_tuple("Clipboard").field(v).finish(),
+            Self::ClipboardFiles(v) => f.debug_tuple("ClipboardFiles").field(v).finish(),
+            Self::Audio(v) => f.debug_tuple("Audio").field(v).finish(),
+            Self::Mic(v) => f.debug_tuple("Mic").field(v).finish(),
+            Self::Privacy(v) => f.debug_tuple("Privacy").field(v).finish(),
+            Self::VirtualDisplay { on, width, height } => f
+                .debug_struct("VirtualDisplay")
+                .field("on", on)
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+            Self::Terminal(v) => f.debug_tuple("Terminal").field(v).finish(),
+            Self::UnlockPin(_) => f.write_str("UnlockPin([REDACTED])"),
+        }
+    }
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -893,5 +919,12 @@ mod tests {
         flows.ack(airhand_proto::MAX_STREAMS, seq, 5);
         assert!(flows.get(airhand_proto::MAX_STREAMS).is_none());
         assert!(!flows.lost(airhand_proto::MAX_STREAMS, 0));
+    }
+
+    #[test]
+    fn request_unlock_pin_debug_redacts_secret() {
+        let dbg = format!("{:?}", Request::UnlockPin("135790".into()));
+        assert!(!dbg.contains("135790"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

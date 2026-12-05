@@ -211,6 +211,12 @@ impl Platform for Phone {
             Request::Privacy(_) | Request::VirtualDisplay { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
+            Request::UnlockPin(_) => {
+                self.out.send(&HostMsg::Unlock {
+                    state: airhand_proto::session::UnlockState::Unsupported,
+                    detail: None,
+                })?;
+            }
         }
         Ok(())
     }

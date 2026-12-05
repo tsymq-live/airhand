@@ -29,7 +29,15 @@ export type LocalNotice =
   /** 对方的版本旧，不支持剪贴板里的文件 */
   | { kind: "filesUnsupported" }
   /** 在这里的手柄上按了按钮，对方却接不了手柄（为什么见 gamepadHint） */
-  | { kind: "gamepadUnavailable"; state: GamepadSupport; platform: Platform | null; detail: string | null };
+  | { kind: "gamepadUnavailable"; state: GamepadSupport; platform: Platform | null; detail: string | null }
+  /** 连上锁屏 Windows 后已用预置 PIN 自动解锁 */
+  | { kind: "unlockSucceeded" }
+  /** 自动解锁未成功，需要检查 PIN 或在画面中手动解锁 */
+  | { kind: "unlockFailed" }
+  /** 对方此时处于 UAC 等受保护界面，无法自动输入 PIN */
+  | { kind: "unlockBlocked" }
+  /** 对方主机不支持自动 PIN 解锁 */
+  | { kind: "unlockUnsupported" };
 
 /** 被控端发来的"已恢复"：只用来撤下之前的提示，本身不显示 */
 export type RecoveredNotice = Extract<RemoteNotice, { kind: "captureRecovered" | "audioRecovered" }>;

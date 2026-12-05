@@ -294,6 +294,14 @@ pub enum HostMsg {
         #[cbor(n(4), skip_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// Windows 自动解锁结果；不支持或未开启的被控端仅在收到 [`ControllerMsg::UnlockPin`] 后回复
+    #[n(19)]
+    Unlock {
+        #[n(0)]
+        state: UnlockState,
+        #[cbor(n(1), skip_if = "Option::is_none")]
+        detail: Option<String>,
+    },
 }
 
 open_enum! {
@@ -393,6 +401,33 @@ open_enum! {
     }
 }
 
+/// Windows 自动解锁纯数字 PIN 最小长度
+pub const UNLOCK_PIN_MIN_LEN: usize = 4;
+/// Windows 自动解锁纯数字 PIN 最大长度
+pub const UNLOCK_PIN_MAX_LEN: usize = 64;
+
+/// 校验 Windows Hello 纯数字 PIN（4–64 位 ASCII 数字，不能含空格或其它字符）
+pub fn valid_unlock_pin(pin: &str) -> bool {
+    (UNLOCK_PIN_MIN_LEN..=UNLOCK_PIN_MAX_LEN).contains(&pin.len())
+        && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+open_enum! {
+    /// Windows 被控端自动解锁结果。不认识的值（对方版本新增的）控制端按不支持对待
+    pub enum UnlockState {
+        /// 解锁成功
+        Unlocked = 0 => "unlocked",
+        /// 当前桌面本就未锁屏（包括 UAC 界面等）
+        NotLocked = 1 => "notLocked",
+        /// 解锁失败（PIN 未被接受或超时仍处于锁屏）
+        Failed = 2 => "failed",
+        /// 已阻止（同一锁屏周期内失败熔断、UAC 激活或锁屏状态不确定）
+        Blocked = 3 => "blocked",
+        /// 当前被控端不支持自动解锁（非 Windows 或非系统服务安装）
+        Unsupported = 4 => "unsupported",
+    }
+}
+
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
@@ -475,7 +510,8 @@ impl HostMsg {
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_)
-            | HostMsg::VirtualDisplay { .. } => SessionLane::Control,
+            | HostMsg::VirtualDisplay { .. }
+            | HostMsg::Unlock { .. } => SessionLane::Control,
         }
     }
 }
@@ -785,7 +821,7 @@ impl Codec {
 }
 
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
     /// 批量输入事件（鼠标移动会被合并）。不认识的事件（对方版本新增的）被控端跳过，同一批里的其它照常执行。
     ///
@@ -867,6 +903,64 @@ pub enum ControllerMsg {
         #[cbor(n(2), skip_if = "is_zero_u32")]
         height: u32,
     },
+    /// 自动解锁被控端锁屏（Windows Hello 纯数字 PIN）
+    #[n(16)]
+    UnlockPin {
+        #[n(0)]
+        pin: String,
+    },
+}
+
+impl std::fmt::Debug for ControllerMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input { t, events } => f
+                .debug_struct("Input")
+                .field("t", t)
+                .field("events", events)
+                .finish(),
+            Self::Settings(s) => f.debug_tuple("Settings").field(s).finish(),
+            Self::RequestKeyframe { after, stream } => f
+                .debug_struct("RequestKeyframe")
+                .field("after", after)
+                .field("stream", stream)
+                .finish(),
+            Self::SelectDisplay { index } => f
+                .debug_struct("SelectDisplay")
+                .field("index", index)
+                .finish(),
+            Self::Clipboard { text } => f
+                .debug_struct("Clipboard")
+                .field("text_len", &text.len())
+                .finish(),
+            Self::Audio { enabled } => f
+                .debug_struct("Audio")
+                .field("enabled", enabled)
+                .finish(),
+            Self::Direct(d) => f.debug_tuple("Direct").field(d).finish(),
+            Self::Mic { enabled } => f
+                .debug_struct("Mic")
+                .field("enabled", enabled)
+                .finish(),
+            Self::View { streams } => f
+                .debug_struct("View")
+                .field("streams", streams)
+                .finish(),
+            Self::Files(files) => f.debug_tuple("Files").field(files).finish(),
+            Self::Privacy { on } => f.debug_struct("Privacy").field("on", on).finish(),
+            Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
+            Self::VirtualDisplay { on, width, height } => f
+                .debug_struct("VirtualDisplay")
+                .field("on", on)
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+            Self::UnlockPin { .. } => f
+                .debug_struct("UnlockPin")
+                .field("pin", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 impl ControllerMsg {
@@ -885,7 +979,8 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::Terminal(_)
-            | Self::VirtualDisplay { .. } => SessionLane::Control,
+            | Self::VirtualDisplay { .. }
+            | Self::UnlockPin { .. } => SessionLane::Control,
         }
     }
 }
@@ -1728,5 +1823,73 @@ mod tests {
             .unwrap(),
             json!(["unavailable", "off", "starting", "on", "failed"])
         );
+    }
+
+    #[test]
+    fn unlock_pin_and_state_roundtrip() {
+        use serde_json::json;
+
+        assert!(!valid_unlock_pin(""));
+        assert!(!valid_unlock_pin("123"));
+        assert!(valid_unlock_pin("0000"));
+        assert!(valid_unlock_pin("123456"));
+        assert!(valid_unlock_pin(&"9".repeat(UNLOCK_PIN_MAX_LEN)));
+        assert!(!valid_unlock_pin(&"9".repeat(UNLOCK_PIN_MAX_LEN + 1)));
+        assert!(!valid_unlock_pin(" 1234"));
+        assert!(!valid_unlock_pin("1234 "));
+        assert!(!valid_unlock_pin("12ab"));
+        assert!(!valid_unlock_pin("123４"));
+
+        for (state, wire_name) in [
+            (UnlockState::Unlocked, "unlocked"),
+            (UnlockState::NotLocked, "notLocked"),
+            (UnlockState::Failed, "failed"),
+            (UnlockState::Blocked, "blocked"),
+            (UnlockState::Unsupported, "unsupported"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), json!(wire_name));
+            assert_eq!(
+                serde_json::from_value::<UnlockState>(json!(wire_name)).unwrap(),
+                state
+            );
+            let msg = HostMsg::Unlock {
+                state,
+                detail: Some("reason".into()),
+            };
+            assert_eq!(msg.lane(), SessionLane::Control);
+            let back: HostMsg = minicbor::decode(&minicbor::to_vec(&msg).unwrap()).unwrap();
+            assert!(matches!(
+                back,
+                HostMsg::Unlock {
+                    state: s,
+                    detail: Some(ref d),
+                } if s == state && d == "reason"
+            ));
+        }
+
+        // Unknown UnlockState preserves original code on wire decode
+        let unknown = HostMsg::Unlock {
+            state: UnlockState::Unknown(77),
+            detail: None,
+        };
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&unknown).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            HostMsg::Unlock {
+                state: UnlockState::Unknown(77),
+                detail: None,
+            }
+        ));
+
+        let ctl = ControllerMsg::UnlockPin {
+            pin: "123456".into(),
+        };
+        assert_eq!(ctl.lane(), SessionLane::Control);
+        assert!(!format!("{ctl:?}").contains("123456"));
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&ctl).unwrap()).unwrap();
+        assert!(matches!(
+            back,
+            ControllerMsg::UnlockPin { ref pin } if pin == "123456"
+        ));
     }
 }

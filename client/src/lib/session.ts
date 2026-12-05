@@ -46,6 +46,7 @@ import {
   type FileError,
 } from "./api";
 import { isMutableNoticeKind, type DevicePrefs, type MutableNoticeKind } from "./device-prefs";
+import { isValidUnlockPin } from "./devices";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
@@ -196,6 +197,11 @@ export class RemoteSession implements GamepadTarget {
   private audioToastShown = false;
   private noOpusToastShown = false;
   private sessionToasted = new Set<string>();
+  private unlockPin: string | null = null;
+  /** 当前已对其发起过自动解锁尝试的 sid（每个会话连接周期最多自动发一次） */
+  private unlockSentSid: number | null = null;
+  /** 最近一次被对端拒绝的 PIN：只要没换新 PIN，重连也不再重复送错 */
+  private unlockFailedPin: string | null = null;
   /** 被控端为什么采集不到声音（英文技术信息）；正常、或者没开声音时为 null */
   audioError: string | null = null;
   settings: QualitySettings;
@@ -382,7 +388,7 @@ export class RemoteSession implements GamepadTarget {
   constructor(
     code: string,
     settings: QualitySettings,
-    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs">,
+    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs" | "unlockPin">,
     pairing?: string | null,
     extra?: { virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean },
   ) {
@@ -394,6 +400,7 @@ export class RemoteSession implements GamepadTarget {
       this.hostName = saved.name;
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
+      this.unlockPin = saved.unlockPin && isValidUnlockPin(saved.unlockPin) ? saved.unlockPin : null;
     }
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
@@ -680,6 +687,7 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.unlockSentSid = null;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉本次连接的提示：但保留 mutedNotices / sessionDismissed / *ToastShown，重连不反复弹
@@ -775,6 +783,7 @@ export class RemoteSession implements GamepadTarget {
     this.applySyncState();
     this.syncAudio();
     this.syncMic();
+    this.maybeSendAutoUnlock();
     this.emit();
     this.onConnected?.(this);
   }
@@ -955,6 +964,7 @@ export class RemoteSession implements GamepadTarget {
         }
         this.layout();
         this.updateView();
+        this.maybeSendAutoUnlock();
         break;
       case "displays":
         // 对方补上了显示器（虚拟显示器）、插回了显示器：撤下"没有显示器"
@@ -1008,6 +1018,27 @@ export class RemoteSession implements GamepadTarget {
         }
         break;
       }
+      case "unlock":
+        if (ev.state === "unlocked") {
+          this.unlockFailedPin = null;
+          this.pushToast({ kind: "unlockSucceeded" });
+          break;
+        }
+        if (ev.state === "failed") {
+          this.unlockFailedPin = this.unlockPin;
+          this.pushToast({ kind: "unlockFailed" });
+          break;
+        }
+        if (ev.state === "blocked") {
+          this.pushToast({ kind: "unlockBlocked" });
+          break;
+        }
+        if (ev.state === "unsupported") {
+          this.pushToast({ kind: "unlockUnsupported" });
+          break;
+        }
+        // ev.state === "notLocked" 时保持安静
+        return;
       case "gamepad": {
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
@@ -1753,6 +1784,33 @@ export class RemoteSession implements GamepadTarget {
     }
     if (changed) this.markPrefsChanged();
     this.emit();
+  }
+
+  /**
+   * 更新这台设备的自动解锁 PIN（用户在设备列表保存或清除了 PIN 时同步）
+   */
+  setUnlockPin(pin: string | null) {
+    const valid = pin !== null && isValidUnlockPin(pin) ? pin : null;
+    if (valid === this.unlockPin) return;
+    this.unlockPin = valid;
+    this.unlockFailedPin = null;
+    if (valid === null) return;
+    if (this.sid !== null && this.unlockSentSid === this.sid) {
+      this.unlockSentSid = null;
+    }
+    this.maybeSendAutoUnlock();
+  }
+
+  /**
+   * 当会话已获得 sid、收到 Windows hello 且配置了有效 PIN 时自动发送解锁请求（每连接周期最多一次）
+   */
+  private maybeSendAutoUnlock() {
+    if (this.disposed || this.sid === null || this.hostPlatform !== "windows") return;
+    if (!this.unlockPin || !isValidUnlockPin(this.unlockPin)) return;
+    if (this.unlockSentSid === this.sid) return;
+    if (this.unlockFailedPin === this.unlockPin) return;
+    this.unlockSentSid = this.sid;
+    this.command({ cmd: "unlockPin", sid: this.sid, pin: this.unlockPin });
   }
 
   /**

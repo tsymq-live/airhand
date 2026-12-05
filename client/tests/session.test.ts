@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { isMutableNoticeKind, MUTABLE_NOTICE_KINDS } from "../src/lib/device-prefs.ts";
+import { isValidUnlockPin } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -64,7 +65,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
-    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
     // 手柄：记下交给了哪个会话、震动、要重发
@@ -900,7 +901,7 @@ test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置�
   const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
-    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     devicePixelRatio: 1,
     codecUsable: () => true,
     bestCodec: () => "h264",
@@ -1070,7 +1071,7 @@ function createRealSession(saved?: any, extra?: { os?: string; codecs?: string[]
   const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
-    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
     devicePixelRatio: 1,
     codecUsable: (c: any, d: any, h: any) => c === "h264" || (d.includes(c) && (h?.includes(c) ?? true)),
@@ -1404,7 +1405,7 @@ test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防�
   const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
-    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     devicePixelRatio: 1,
     codecUsable: () => true,
     bestCodec: () => "h264",
@@ -1534,4 +1535,167 @@ test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防�
   assert.equal(sUntouched.initialVirtualDisplay, false);
   assert.equal(sUntouched.exportPrefs().virtualDisplay, undefined);
 });
+
+test("Windows 自动解锁：按连接顺序与对端平台发送 unlockPin、状态提示与失败锁定保护", async () => {
+  const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
+  const commands: any[] = [];
+  let sidSeq = 20;
+  let onEv: any;
+  let deferConnect = false;
+  let resolveConnect: ((v: any) => void) | null = null;
+  let nextPlatform: string = "windows";
+  const fakeEl = () => ({
+    className: "",
+    classList: { toggle() {} },
+    style: {},
+    tabIndex: 0,
+    appendChild() {},
+    removeChild() {},
+    remove() {},
+    addEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
+  const sandbox: any = {
+    console, performance, clearTimeout, setTimeout, queueMicrotask, Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays,
+    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
+    devicePixelRatio: 1,
+    codecUsable: () => true,
+    bestCodec: () => "h264",
+    store: { get: () => ({ enhance: "off", decoders: ["h264", "h265"], scrollStyle: "bar" }), setDecoders() {} },
+    MAX_PADS: 4,
+    gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
+    document: { createElement: () => fakeEl() },
+    AudioOutput: class { enable() {} disable() {} },
+    MicCapture: class { start() { return Promise.resolve(); } stop() {} },
+    ViewScroll: class { attach() {} detach() {} },
+    RemoteInput: class {
+      mode = "auto";
+      relative = false;
+      gamePaused = false;
+      interactive = false;
+      locked = false;
+      onModeChange: any = null;
+      onMouseMode: any = null;
+      shouldSwapCtrlCommand: any = null;
+      onReleaseAll: any = null;
+      setMode(m: string, notify = true) { this.mode = m; if (notify) this.onMouseMode?.(m); }
+      setRemoteCursorHidden() {}
+      reset() {}
+      releaseAll() {}
+      dispose() {}
+      focus() {}
+      enqueue() {}
+      repoint() {}
+    },
+    toProblem: (e: any) => e,
+    api: {
+      kind: "desktop",
+      view: () => ({ setSync() {}, setAudio() {}, setMic() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() {}, audioClock() {} }),
+      connect: (code: string, _opts: any, _view: any, cb: any) => {
+        onEv = cb;
+        const result = { sid: ++sidSeq, code, hostName: "Box", hostOs: "Windows 11", resume: [1, 2], hostKey: "aa".repeat(32), safety: "1234" };
+        if (deferConnect) {
+          return new Promise((res) => { resolveConnect = () => res(result); });
+        }
+        return Promise.resolve(result);
+      },
+      command: async (c: any) => { commands.push(plain(c)); },
+    },
+    window: { setTimeout },
+  };
+  vm.runInNewContext(js, sandbox);
+
+  const q = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h264" as const };
+  const hello = (platform: string) => ({
+    type: "hello",
+    hostname: "Box",
+    os: platform === "windows" ? "Windows 11" : "macOS",
+    platform,
+    version: "0.4.1",
+    codecs: ["h264"],
+    displays: [{ index: 0, name: "Main", width: 1920, height: 1080, x: 0, y: 0, primary: true }],
+    current: 0,
+    shown: [0],
+    actions: [],
+  });
+
+  // 1) start() 先返回 sid，之后收到 Windows hello：只发送一次 unlockPin；exportPrefs 不含 unlockPin
+  const s1 = new sandbox.RemoteSession("482913", q, {
+    name: "Box",
+    os: "Windows 11",
+    hostKey: "aa".repeat(32),
+    unlockPin: "258099",
+    prefs: {},
+  });
+  await s1.start();
+  assert.equal(commands.filter((c) => c.cmd === "unlockPin").length, 0);
+  onEv(hello("windows"));
+  assert.deepEqual(commands.filter((c) => c.cmd === "unlockPin"), [{ cmd: "unlockPin", sid: 21, pin: "258099" }]);
+  assert.equal("unlockPin" in s1.exportPrefs(), false);
+
+  // 未锁屏（notLocked）保持安静，不弹 toast
+  onEv({ type: "unlock", state: "notLocked" });
+  assert.equal(s1.toastNotice, null);
+
+  // 已解锁、阻止、不支持、失败的状态提示
+  onEv({ type: "unlock", state: "unlocked" });
+  assert.equal(s1.toastNotice?.notice.kind, "unlockSucceeded");
+  onEv({ type: "unlock", state: "blocked" });
+  assert.equal(s1.toastNotice?.notice.kind, "unlockBlocked");
+  onEv({ type: "unlock", state: "unsupported" });
+  assert.equal(s1.toastNotice?.notice.kind, "unlockUnsupported");
+  onEv({ type: "unlock", state: "failed" });
+  assert.equal(s1.toastNotice?.notice.kind, "unlockFailed");
+
+  // failed 之后重连：同一个坏 PIN 不重复自动发送，直到 setUnlockPin 更换新 PIN 才重试
+  commands.length = 0;
+  await s1.start();
+  onEv(hello("windows"));
+  assert.equal(commands.filter((c) => c.cmd === "unlockPin").length, 0);
+  s1.setUnlockPin("654321");
+  assert.deepEqual(commands.filter((c) => c.cmd === "unlockPin"), [{ cmd: "unlockPin", sid: 22, pin: "654321" }]);
+
+  // 2) blocked（如 UAC）后重连仍可再尝试同 PIN；hello 先于 api.connect 返回也应在 start 完成后补发
+  const s2 = new sandbox.RemoteSession("731205", q, {
+    name: "Box2",
+    os: "Windows 11",
+    hostKey: "bb".repeat(32),
+    unlockPin: "112233",
+    prefs: {},
+  });
+  commands.length = 0;
+  deferConnect = true;
+  const p = s2.start();
+  onEv(hello("windows"));
+  assert.equal(commands.filter((c) => c.cmd === "unlockPin").length, 0);
+  resolveConnect?.(null);
+  await p;
+  assert.deepEqual(commands.filter((c) => c.cmd === "unlockPin"), [{ cmd: "unlockPin", sid: 23, pin: "112233" }]);
+  onEv({ type: "unlock", state: "blocked" });
+  deferConnect = false;
+  commands.length = 0;
+  await s2.start();
+  onEv(hello("windows"));
+  assert.deepEqual(commands.filter((c) => c.cmd === "unlockPin"), [{ cmd: "unlockPin", sid: 24, pin: "112233" }]);
+
+  // 3) 非 Windows 主机（mac/linux/android/ios）绝不发送 unlockPin
+  for (const plat of ["mac", "linux", "android", "ios"]) {
+    nextPlatform = plat;
+    const sOther = new sandbox.RemoteSession("888999", q, {
+      name: "Other",
+      os: nextPlatform,
+      hostKey: "cc".repeat(32),
+      unlockPin: "123456",
+      prefs: {},
+    });
+    commands.length = 0;
+    await sOther.start();
+    onEv(hello(plat));
+    assert.equal(commands.filter((c) => c.cmd === "unlockPin").length, 0, plat);
+  }
+});
+
 

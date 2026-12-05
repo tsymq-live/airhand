@@ -686,6 +686,22 @@ export const restoreDevice = (d: SavedDevice) => {
   setDevices(devices.restoreDevice(store.get().devices, d));
 };
 
+/** 设置或清除单台设备的本地自动解锁 PIN（仅保存在控制端本机，绝不同步云端；同步更新已打开的桌面会话） */
+export function setDeviceUnlockPin(
+  target: { code: string; name?: string; os?: string; hostKey?: string | null },
+  pin: string | null,
+): boolean {
+  if (pin !== null && !devices.isValidUnlockPin(pin)) return false;
+  const next = devices.upsertUnlockPin(store.get().devices, target, pin);
+  setDevices(next);
+  for (const s of store.get().sessions) {
+    if (isDesktop(s) && s.code === target.code) {
+      s.setUnlockPin(pin);
+    }
+  }
+  return true;
+}
+
 /** 等正在保存的存完（关闭控制台之前） */
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
 const cloudPrefsFlushed = () => Promise.race([flushCloudPrefsSync(), new Promise((r) => setTimeout(r, 1500))]);

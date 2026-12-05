@@ -285,6 +285,14 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::VirtualDisplay { on, width, height } => {
             Request::VirtualDisplay { on, width, height }
         }
+        ControllerMsg::UnlockPin { pin } => {
+            if airhand_proto::session::valid_unlock_pin(&pin) {
+                Request::UnlockPin(pin)
+            } else {
+                warn!(len = pin.len(), "ignoring an invalid unlock PIN");
+                return None;
+            }
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {

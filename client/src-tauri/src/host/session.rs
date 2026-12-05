@@ -640,6 +640,7 @@ impl Platform for Desktop {
     }
 
     async fn start(&mut self, start: Start) -> Result<()> {
+        super::unlock::observe_session_state();
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
@@ -825,6 +826,53 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
+            Request::UnlockPin(pin) => {
+                self.presence.confirmed(self.session_id);
+                let out = self.out.clone();
+                let mut privacy_rx = self.screens.privacy_changes();
+                let wait_privacy = self.privacy_at_start
+                    || privacy_rx.borrow_and_update().state
+                        == airhand_proto::session::PrivacyState::Starting;
+                tokio::spawn(async move {
+                    if wait_privacy {
+                        if privacy_rx.borrow_and_update().state
+                            == airhand_proto::session::PrivacyState::Off
+                        {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(500),
+                                privacy_rx.changed(),
+                            )
+                            .await;
+                        }
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                        while privacy_rx.borrow_and_update().state
+                            == airhand_proto::session::PrivacyState::Starting
+                        {
+                            let Some(rem) =
+                                deadline.checked_duration_since(tokio::time::Instant::now())
+                            else {
+                                break;
+                            };
+                            if tokio::time::timeout(rem, privacy_rx.changed())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        if privacy_rx.borrow().state == airhand_proto::session::PrivacyState::On {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
+                    }
+                    let dark = cfg!(windows)
+                        && privacy_rx.borrow().state == airhand_proto::session::PrivacyState::On;
+                    let outcome = super::unlock::trigger(pin, dark).await;
+                    let _ = out.send(&HostMsg::Unlock {
+                        state: outcome.state,
+                        detail: outcome.detail,
+                    });
+                });
+            }
         }
         Ok(())
     }
@@ -901,6 +949,7 @@ impl Platform for Desktop {
             // 正在看的显示器换了序号就跟着它走，被拔掉了就改看主显示器
             Tick::Displays => {
                 let (now, fill_in) = tokio::task::spawn_blocking(|| {
+                    super::unlock::observe_session_state();
                     (capture::displays(), virtual_display::filling_in())
                 })
                 .await
