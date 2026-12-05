@@ -140,7 +140,7 @@ const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
  * 自动更新（桌面版，有更新源的构建才有）：现在怎么样、一个按钮（检查 / 更新 / 重试）、更新通道、自动检查。
  * 检查、下载、安装都在 Rust 里（托盘菜单里也有同样的选项），这里只显示和转达
  */
-function UpdateGroup() {
+export function UpdateGroup() {
   const t = useT();
   const u = useStore((s) => s.update);
   const updates = api.updates;
@@ -257,7 +257,7 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
 }
 
 /** 长路径只在分隔符后面换行，不把文件名从中间断开 */
-function breakablePath(path: string): ReactNode[] {
+export function breakablePath(path: string): ReactNode[] {
   return path.split(/(?<=[\\/])/).map((part, i) => (
     <span key={i}>
       {part}
@@ -267,7 +267,7 @@ function breakablePath(path: string): ReactNode[] {
 }
 
 /** 复制配置文件的路径（复制不了就什么也不做，路径本身也可以选中复制） */
-function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text }: { text: string }) {
   const t = useT();
   const [done, setDone] = useState(false);
   useEffect(() => {
@@ -431,7 +431,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
  * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
  * 保存后 Rust 写进 config.toml，本机的被控端和控制台马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
  */
-function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+export function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
   const t = useT();
   const settings = api.serverSettings!;
   const [cfg, setCfg] = useState<ServerConfig | null>(null);

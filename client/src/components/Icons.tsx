@@ -298,3 +298,142 @@ export const IconWinRestore = () =>
     </>,
   );
 export const IconWinClose = () => win(<path d="M.5.5l9 9M9.5.5l-9 9" />);
+
+/** 远程协助（救生圈 / 协作图标） */
+export const IconAssist = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="4" />
+      <path d="M4.9 4.9l4.3 4.3M14.8 14.8l4.3 4.3M19.1 4.9l-4.3 4.3M9.2 14.8l-4.3 4.3" />
+    </>,
+  );
+
+/** 连接按钮里的实心播放三角 */
+export const IconPlay = ({ size = 12, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden {...rest}>
+    <path d="M4.2 2.8a1 1 0 0 1 1.5-.86l7.8 4.9a1 1 0 0 1 0 1.7l-7.8 4.9A1 1 0 0 1 4.2 12.6V2.8z" />
+  </svg>
+);
+
+/** 更多操作（三竖点） */
+export const IconMoreVertical = ({ size = 16, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden {...rest}>
+    <circle cx="12" cy="5.5" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <circle cx="12" cy="18.5" r="1.6" />
+  </svg>
+);
+
+/** 表格列排序图标 */
+export const IconSort = ({ size = 13, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden {...rest}>
+    <path d="M5.5 6.2L8 3.7l2.5 2.5M5.5 9.8L8 12.3l2.5-2.5" />
+  </svg>
+);
+
+export const IconChevronLeft = (p: P) => base(p, <path d="M14.5 6l-6 6 6 6" />);
+export const IconChevronRight = (p: P) => base(p, <path d="M9.5 6l6 6-6 6" />);
+
+/** 全部设备芯片里的实心四宫格 */
+export const IconGridFilled = ({ size = 14, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden {...rest}>
+    <rect x="2" y="2" width="5.2" height="5.2" rx="1.4" />
+    <rect x="8.8" y="2" width="5.2" height="5.2" rx="1.4" />
+    <rect x="2" y="8.8" width="5.2" height="5.2" rx="1.4" />
+    <rect x="8.8" y="8.8" width="5.2" height="5.2" rx="1.4" />
+  </svg>
+);
+
+/** 设备列表里根据操作系统名称渲染对应的彩色设备图标 */
+export function DeviceOsIcon({ os, name, size = 24 }: { os?: string | null; name?: string | null; size?: number }) {
+  const s = `${os ?? ""} ${name ?? ""}`.toLowerCase();
+  if (/windows|win11|win10/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <path fill="#1890FF" d="M3 5.4l7.8-1.1v7.2H3V5.4zm8.8-1.2L21 3v8.5h-9.2V4.2zM3 12.5h7.8v7.2L3 18.6v-6.1zm8.8 0H21V21l-9.2-1.2v-7.3z" />
+      </svg>
+    );
+  }
+  if (/ubuntu/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <circle cx="12" cy="12" r="10" fill="#E95420" />
+        <circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff" strokeWidth="1.8" />
+        <circle cx="6.7" cy="12" r="1.45" fill="#fff" />
+        <circle cx="14.7" cy="7.4" r="1.45" fill="#fff" />
+        <circle cx="14.7" cy="16.6" r="1.45" fill="#fff" />
+      </svg>
+    );
+  }
+  if (/mac|darwin|imac|macbook/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <defs>
+          <linearGradient id="mac-finder" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#5EC2FF" />
+            <stop offset="1" stopColor="#1A73E8" />
+          </linearGradient>
+        </defs>
+        <rect x="2.5" y="2.5" width="19" height="19" rx="4.8" fill="url(#mac-finder)" />
+        <path d="M12.3 2.5h4.4A4.8 4.8 0 0 1 21.5 7.3v9.4a4.8 4.8 0 0 1-4.8 4.8h-4.4c-1.3-3.1-1.6-6.2-1.2-9.5h2.1c-.4-3.1-.1-6.2.8-9.5z" fill="#8CD8FF" opacity="0.55" />
+        <circle cx="8.6" cy="9.7" r="1.1" fill="#0B3566" />
+        <circle cx="15.4" cy="9.7" r="1.1" fill="#0B3566" />
+        <path d="M8.4 14.8c1.7 1.6 5.5 1.6 7.2 0" fill="none" stroke="#0B3566" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (/\bnas\b/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <rect x="3.5" y="3.5" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <rect x="3.5" y="9.6" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <rect x="3.5" y="15.7" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <circle cx="6.8" cy="5.9" r="0.9" fill="#E5E7EB" />
+        <circle cx="6.8" cy="12" r="0.9" fill="#E5E7EB" />
+        <circle cx="6.8" cy="18.1" r="0.9" fill="#E5E7EB" />
+        <rect x="14.2" y="5.3" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+        <rect x="14.2" y="11.4" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+        <rect x="14.2" y="17.5" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+      </svg>
+    );
+  }
+  if (/linux|debian|fedora|arch|centos/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <ellipse cx="12" cy="13.8" rx="6.6" ry="7.4" fill="#202124" />
+        <ellipse cx="12" cy="15.2" rx="4.2" ry="5.1" fill="#F8F9FA" />
+        <circle cx="12" cy="7.5" r="4.3" fill="#202124" />
+        <circle cx="10.4" cy="7.1" r="1.05" fill="#fff" />
+        <circle cx="13.6" cy="7.1" r="1.05" fill="#fff" />
+        <circle cx="10.5" cy="7.1" r="0.45" fill="#111" />
+        <circle cx="13.5" cy="7.1" r="0.45" fill="#111" />
+        <path d="M10.3 9.2c1.1-.6 2.3-.6 3.4 0l-1.7 1.7-1.7-1.7z" fill="#F59E0B" />
+        <ellipse cx="8.6" cy="20.4" rx="2.3" ry="1.1" fill="#F59E0B" />
+        <ellipse cx="15.4" cy="20.4" rx="2.3" ry="1.1" fill="#F59E0B" />
+      </svg>
+    );
+  }
+  if (/server|rack|节点|服务器/.test(s)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+        <rect x="3.5" y="3.5" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <rect x="3.5" y="9.6" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <rect x="3.5" y="15.7" width="17" height="4.8" rx="1.4" fill="#4B5563" />
+        <circle cx="6.8" cy="5.9" r="0.9" fill="#E5E7EB" />
+        <circle cx="6.8" cy="12" r="0.9" fill="#E5E7EB" />
+        <circle cx="6.8" cy="18.1" r="0.9" fill="#E5E7EB" />
+        <rect x="14.2" y="5.3" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+        <rect x="14.2" y="11.4" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+        <rect x="14.2" y="17.5" width="3.8" height="1.2" rx="0.6" fill="#9CA3AF" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+      <rect x="3" y="4" width="18" height="12.5" rx="2.4" fill="#E5E9EC" stroke="#4B5563" strokeWidth="1.6" />
+      <path d="M8.5 20h7M12 16.5V20" stroke="#4B5563" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
