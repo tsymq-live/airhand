@@ -1,10 +1,3 @@
-//! Airhand 的手机核心：Android（JNI，`android/native`）和 iOS（C ABI，`ios/native`）共用。
-//!
-//! * [`ctl`]：控制端（看 / 操作别的设备），包装 `airhand_link` 的控制端服务；
-//! * [`host`]：被控端（手机被别人看 / 操作）：网络部分在这里，采集、编码、注入输入在各平台自己那边；
-//! * 数据交换尽量简单：命令和事件是 JSON 字符串，画面 / 声音是字节。核心不回调界面：
-//!   界面的线程用 `poll*` 阻塞地取（见 [`queue`]）。
-
 pub mod account;
 pub mod ctl;
 pub mod files;

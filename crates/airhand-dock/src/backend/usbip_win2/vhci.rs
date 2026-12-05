@@ -1,7 +1,3 @@
-//! Client of usbip-win2's virtual host controller (`usbip2_ude`): attach, detach, list, and cancel
-//! re-attach attempts through its device interface IOCTLs. See [`layout`](super::layout) for how
-//! the request layout of the installed release is found.
-
 use std::ffi::c_void;
 use std::io;
 use std::mem::zeroed;
@@ -28,10 +24,8 @@ use windows_sys::core::GUID;
 use super::layout::{self, FAMILIES, Family, Layout, Location, PLUGIN_PORT_AT, PLUGOUT_SIZE, SIZE_FIELD};
 use crate::error::{Error, ErrorKind, Result};
 
-/// `GUID_DEVINTERFACE_USBIP_VHCI` (named `GUID_DEVINTERFACE_USB_HOST_CONTROLLER` before 0.9.8.1).
 const INTERFACE: GUID = GUID::from_u128(0xB4030C06_DC5F_4FCC_87EB_E5515A0935C0);
 
-/// `CTL_CODE(FILE_DEVICE_UNKNOWN, function, METHOD_BUFFERED, FILE_READ_DATA | FILE_WRITE_DATA)`.
 const fn ctl_code(function: u32) -> u32 {
     (0x22 << 16) | (0x3 << 14) | (function << 2)
 }
@@ -39,17 +33,11 @@ const PLUGIN_HARDWARE: u32 = ctl_code(0x800);
 const PLUGOUT_HARDWARE: u32 = ctl_code(0x801);
 const GET_IMPORTED_DEVICES: u32 = ctl_code(0x802);
 const STOP_ATTACH_ATTEMPTS: u32 = ctl_code(0x805);
-/// One attempt, no background retries when it fails (0.9.7.5+; `plugin_hardware_internal` in
-/// 0.9.7.5 had the same meaning).
 const PLUGIN_HARDWARE_ONCE: u32 = ctl_code(0x806);
 
-/// The host controller has at most 255 ports; room for all of them keeps the device list from
-/// failing for lack of space (which would look like a layout mismatch).
 const MAX_ROWS: usize = 256;
-/// Quick requests (list, detach, stop) never take long; a hung one must not hang the caller.
 const QUICK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Errors the driver gives for a request whose size is not its own `sizeof`.
 fn is_size_mismatch(code: u32) -> bool {
     code == ERROR_INVALID_USER_BUFFER || code == ERROR_INSUFFICIENT_BUFFER
 }
@@ -78,7 +66,6 @@ impl IoctlError {
     }
 }
 
-/// Path of the host controller's device interface, `None` when usbip-win2 is not installed.
 pub(crate) fn interface_path() -> Option<Vec<u16>> {
     loop {
         let mut len = 0u32;
@@ -102,7 +89,6 @@ pub(crate) fn interface_path() -> Option<Vec<u16>> {
         };
         match cr {
             CR_SUCCESS => {
-                // A multi-string: the first path, NUL terminated.
                 let end = buf.iter().position(|&c| c == 0)?;
                 if end == 0 {
                     return None;
@@ -110,24 +96,18 @@ pub(crate) fn interface_path() -> Option<Vec<u16>> {
                 buf.truncate(end + 1);
                 return Some(buf);
             }
-            // An interface arrived between the two calls.
             CR_BUFFER_SMALL => continue,
             _ => return None,
         }
     }
 }
 
-/// An open handle to the host controller, with its request layout.
 pub(crate) struct Vhci {
     handle: HANDLE,
     family: Family,
-    /// Index into `family.layouts` of the attach layout known to work.
     plugin: AtomicUsize,
-    /// Same for `stop_attach_attempts`.
     stop: AtomicUsize,
-    /// `PLUGIN_HARDWARE_ONCE` exists (0.9.7.5+).
     once: AtomicBool,
-    /// `STOP_ATTACH_ATTEMPTS` exists (0.9.7.5+).
     can_stop: AtomicBool,
 }
 
@@ -144,7 +124,6 @@ impl Drop for Vhci {
 }
 
 impl Vhci {
-    /// Opens the host controller and finds its request layout.
     pub(crate) fn open() -> Result<Self> {
         let path = interface_path().ok_or_else(|| {
             Error::new(
@@ -190,7 +169,6 @@ impl Vhci {
         ))
     }
 
-    /// Releases whose layout the driver accepted (a family until an attach narrowed it down).
     pub(crate) fn layout_name(&self) -> String {
         let layouts = self.family.layouts;
         if layouts.len() == 1 || self.plugin.load(Ordering::Relaxed) != 0 {
@@ -199,15 +177,10 @@ impl Vhci {
         layouts.iter().map(|l| l.name).collect::<Vec<_>>().join(" or ")
     }
 
-    /// Whether the driver's companion filter answers class drivers' `QueryBusTime` with the
-    /// interrupt time in milliseconds, which only 0.9.8.1 does (the others count calls from 0; see
-    /// `StartFrame` in the link). Until an attach has narrowed the family down, its first release
-    /// is assumed.
     pub(crate) fn bus_time_is_interrupt_time(&self) -> bool {
         self.family.layouts[self.plugin.load(Ordering::Relaxed)] == layout::V0_9_8_1
     }
 
-    /// The imported devices: (port, location).
     pub(crate) fn imported(&self) -> Result<Vec<(i32, Location)>> {
         self.list().map_err(|e| e.into_error("listing usbip-win2's devices"))
     }
@@ -222,8 +195,6 @@ impl Vhci {
         Ok(layout::parse_rows(&self.family, &buf[..n]))
     }
 
-    /// Attaches the device exported at `location`. Blocks until the driver has connected, imported
-    /// it and plugged it in; returns the hub port.
     pub(crate) fn attach(&self, location: &Location, low_latency: bool, timeout: Duration) -> Result<i32> {
         let layouts = self.family.layouts;
         let mut index = self.plugin.load(Ordering::Relaxed);
@@ -245,7 +216,6 @@ impl Vhci {
                     return Err(Error::new(ErrorKind::AttachFailed, format!("usbip-win2 returned {n} bytes")));
                 }
                 Err(IoctlError::Os(ERROR_INVALID_FUNCTION)) if code == PLUGIN_HARDWARE_ONCE => {
-                    // Before 0.9.7.5: plain attach, which has no retry loop in those releases either.
                     self.once.store(false, Ordering::Relaxed);
                     self.can_stop.store(false, Ordering::Relaxed);
                 }
@@ -255,7 +225,6 @@ impl Vhci {
         }
     }
 
-    /// Plugs out the device on `port`. A port that is already empty is not an error.
     pub(crate) fn detach(&self, port: i32) -> Result<()> {
         let mut buf = [0u8; PLUGOUT_SIZE];
         buf[..4].copy_from_slice(&(PLUGOUT_SIZE as u32).to_le_bytes());
@@ -267,8 +236,6 @@ impl Vhci {
         }
     }
 
-    /// Cancels the driver's background re-attach attempts for exactly `location` (it starts them
-    /// when a connection drops without a plug-out). Returns how many were cancelled.
     pub(crate) fn stop_attempts(&self, location: &Location) -> usize {
         if !self.can_stop.load(Ordering::Relaxed) {
             return 0;
@@ -282,7 +249,6 @@ impl Vhci {
             match self.ioctl(STOP_ATTACH_ATTEMPTS, &mut buf, len, QUICK_TIMEOUT) {
                 Ok(_) => {
                     self.stop.store(index, Ordering::Relaxed);
-                    // `count` sits right after `size` in the newest layout, after the location before.
                     let at = if layout.stop_location == SIZE_FIELD + 4 { SIZE_FIELD } else { layout.stop_size - 4 };
                     return i32::from_le_bytes(buf[at..at + 4].try_into().unwrap()).max(0) as usize;
                 }
@@ -299,9 +265,6 @@ impl Vhci {
         }
     }
 
-    /// Issues an IOCTL with `buf` as input (`input_len` bytes) and output (all of it); returns the
-    /// bytes the driver wrote. The buffer the kernel uses is owned here, so a request that does
-    /// not finish even after being cancelled can be abandoned safely.
     fn ioctl(
         &self,
         code: u32,
@@ -325,7 +288,6 @@ impl Vhci {
         let len = pending.buf.len() as u32;
         let data = pending.buf.as_mut_ptr().cast::<c_void>();
         // SAFETY: `pending` (buffer and OVERLAPPED) stays alive until the request completes, or is
-        // leaked below if it never does.
         let ok = unsafe {
             DeviceIoControl(self.handle, code, data, input_len as u32, data, len, null_mut(), &mut pending.overlapped)
         };
@@ -349,7 +311,6 @@ impl Vhci {
             unsafe { CancelIoEx(self.handle, &pending.overlapped) };
             if !wait(QUICK_TIMEOUT.as_millis() as u32) {
                 log::warn!("usbip-win2 request {code:#x} ignored cancellation; abandoning it");
-                // The kernel may still write the buffer and signal the event: keep both alive.
                 Box::leak(pending);
                 return Err(IoctlError::TimedOut);
             }

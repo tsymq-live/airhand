@@ -1,7 +1,3 @@
-//! 系统托盘：图标 + 右键菜单（被控端的服务器状态、控制码、打开控制台、开机自动启动 / 登录时自动启动（macOS、
-//! Windows 仅为当前用户安装）、结束远程后锁屏、不自动睡眠（macOS）、远程控制时暂停隔空投送（macOS）、更新、语言、退出）。
-//! 被控端一直运行，打开控制台也不停：菜单和图标显示的总是被控端的状态（控制台自己显示它和服务器的连接）。
-
 use std::sync::OnceLock;
 
 use tauri::image::Image;
@@ -24,7 +20,6 @@ fn icon_online() -> Image<'static> {
         .clone()
 }
 
-/// 未连接时使用灰色图标（运行时由彩色图标去色生成，不需要额外资源文件）。
 fn icon_offline() -> Image<'static> {
     static IMG: OnceLock<Image<'static>> = OnceLock::new();
     IMG.get_or_init(|| {
@@ -43,10 +38,6 @@ fn icon_offline() -> Image<'static> {
     .clone()
 }
 
-/// 能否显示托盘图标。
-///
-/// Linux 的托盘图标依赖 AppIndicator 库（运行时动态加载），没有安装时 tray-icon 会直接 panic
-/// （发布版 panic 即退出），所以先检查一下：没有的话不显示托盘，被控端照常工作，控制码写在日志里。
 pub fn available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -77,18 +68,15 @@ pub fn available() -> bool {
 pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let st = AppStatus::default();
     let builder = TrayIconBuilder::with_id(TRAY_ID);
-    // Linux 的 AppIndicator 只接受图标文件：放到单独的临时目录里，退出时整个删掉
     #[cfg(target_os = "linux")]
     let builder = builder.temp_dir_path(crate::ephemeral::process_dir().join("tray"));
     builder
         .icon(icon_offline())
         .tooltip("Airhand Plus")
         .menu(&build_menu(app, &st)?)
-        // macOS 保留左键菜单；Windows 用左键双击打开控制台。
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| crate::on_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
-            // macOS 上左键弹出的是菜单（菜单里有"打开控制台"），不再另外打开控制台
             if cfg!(target_os = "macos") {
                 return;
             }
@@ -109,16 +97,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .build(app)
 }
 
-/// 拿掉托盘图标（在主线程上调用）：
-/// * macOS 卸载时：AppKit 移除图标时会改写 App 自己的偏好设置（清掉图标的位置等），要在删偏好设置之前做，
-///   删完之后再移除会留下一个空的偏好设置文件（见 `uninstall::remove_preferences`）；
-/// * Windows 仅为当前用户安装的那一份让开时：被控端已经停了，菜单里的控制码、连接状态都不对了
 #[cfg(any(target_os = "macos", windows))]
 pub fn remove(app: &AppHandle) {
     drop(app.remove_tray_by_id(TRAY_ID));
 }
 
-/// 菜单栏程序没有前台窗口，把选目录面板、提示和卸载确认带到用户面前。
 #[cfg(target_os = "macos")]
 pub fn front_panel(mtm: objc2::MainThreadMarker, window: &objc2_app_kit::NSWindow) {
     #[allow(deprecated)]
@@ -134,7 +117,6 @@ fn server_line(server: &ServerState) -> String {
     match server {
         ServerState::Connecting => tr!("服务器：连接中…", "Server: connecting…"),
         ServerState::Connected => tr!("服务器：已连接 ●", "Server: connected ●"),
-        // 只显示原因的种类；详细的技术信息在日志里
         ServerState::Disconnected { reason } => server_problem(reason),
     }
 }
@@ -145,9 +127,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         app,
         format!("Airhand Plus  v{}", crate::config::VERSION),
     )?)?;
-    // 找到了新版本：紧接着版本号，一眼看得到
     update_banner(app, &menu, &st.update)?;
-    // Windows 仅为当前用户安装：说明做不到的事（为所有用户安装才行）
     #[cfg(windows)]
     if st.user_autostart.is_some() {
         menu.append(&label(
@@ -162,8 +142,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
 
     match st.service {
         Some(svc) => service_items(app, &menu, st, svc)?,
-        // 被控端在本进程里（macOS、Linux，Windows 仅为当前用户安装、调试构建）：和服务里的一样一直运行，
-        // 打开控制台也不停
         None => {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -185,7 +163,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             }
         }
     }
-    // 被控端的设置：知道现在的设置时才有（被控端启动了；Windows 安装版：连上了服务里的被控端）
     if let Some(on) = st.host.lock_on_end {
         menu.append(&CheckMenuItem::with_id(
             app,
@@ -196,7 +173,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // 允许远程终端（见 host::terminal）：同上
     if let Some(on) = st.host.remote_terminal {
         menu.append(&CheckMenuItem::with_id(
             app,
@@ -207,7 +183,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // 不自动睡眠（macOS，见 host::power）：同上，只在知道现在的设置时才有
     if let Some(on) = st.host.prevent_sleep {
         menu.append(&CheckMenuItem::with_id(
             app,
@@ -218,7 +193,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算
     #[cfg(target_os = "macos")]
     awdl_items(app, &menu)?;
     #[cfg(target_os = "macos")]
@@ -236,7 +210,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&language_menu(app)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    // macOS 的 App 没有卸载程序：在这里一次清理干净（见 crate::uninstall）。直接运行可执行文件（开发时）不提供
     #[cfg(target_os = "macos")]
     if crate::login_item::bundle().is_some() {
         menu.append(&item(
@@ -249,7 +222,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-/// Windows 安装版：被控端在系统服务里一直运行，控制台随时可以打开
 fn service_items(
     app: &AppHandle,
     menu: &Menu<Wry>,
@@ -295,8 +267,6 @@ fn service_items(
     Ok(())
 }
 
-/// macOS：登录时自动启动（见 [`crate::login_item`]）。不在"应用程序"文件夹里时不能点，说明怎么做；
-/// 要在系统设置里允许时，点一下打开系统设置
 #[cfg(target_os = "macos")]
 fn login_item_entry(
     app: &AppHandle,
@@ -324,8 +294,6 @@ fn login_item_entry(
     )
 }
 
-/// macOS：远程控制时暂停隔空投送（见 [`crate::awdl`]）。打开着的话下面再说现在怎么样：暂停着，
-/// 或者没做成（助手没有了、旧了、连不上，点一下重新安装）
 #[cfg(target_os = "macos")]
 fn awdl_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
     use crate::awdl::Installed;
@@ -383,7 +351,6 @@ fn awdl_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 被控端：服务器状态、控制码、正在控制本机的控制端
 fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
     menu.append(&label(app, server_line(&st.host.server))?)?;
     if let Some(bound) = &st.host.bound_account {
@@ -423,13 +390,11 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                 } else {
                     c.peer.name.clone()
                 };
-                // 开的是远程终端（不看画面）
                 let name = if c.terminal {
                     tr!("{name}（终端）", "{name} (terminal)")
                 } else {
                     name
                 };
-                // 安全码：控制端显示的是同一个，两边的人可以对一下（见 airhand_proto::handshake）
                 let line = match &c.safety {
                     Some(s) => tr!(
                         "    {name} ({ip}) · 安全码 {s}",
@@ -450,8 +415,6 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
     Ok(())
 }
 
-/// 配对（见 [`crate::host::gate`]）：配对码，暂停了的话提示换一个；配对过的控制端可以全部忘掉。
-/// 还不知道配对码（托盘还没连上服务里的被控端）时什么也不显示
 fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
     let Some(pairing) = &st.host.pairing else {
         return Ok(());
@@ -499,7 +462,6 @@ fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Re
     Ok(())
 }
 
-/// macOS：没有授予的权限各占一行，点击打开系统设置里对应的页面。
 #[cfg(target_os = "macos")]
 fn permission_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
     let p = crate::host::macos::permissions();
@@ -533,7 +495,6 @@ fn item(app: &AppHandle, id: &str, text: String) -> tauri::Result<MenuItem<Wry>>
     MenuItem::with_id(app, id, text, true, None::<&str>)
 }
 
-/// 自动更新（见 [`crate::update`]）：找到了新版本、正在下载 / 安装、没能更新时在菜单最上面说，点一下更新（重试）
 fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Result<()> {
     if !u.enabled {
         return Ok(());
@@ -582,7 +543,6 @@ fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::
         } => {
             let v = &release.version;
             let why = update_problem(problem);
-            // 自己换不了（没有权限、不是用安装包装的）：点了是打开下载页面（见 Updater::install）
             let text = if !u.can_install || *problem == UpdateProblem::NoPermission {
                 tr!(
                     "⚠ 没能更新到 v{v}：{why}（点击打开下载页面）",
@@ -601,7 +561,6 @@ fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::
     Ok(())
 }
 
-/// 更新子菜单：现在的状态、马上检查、更新通道（正式版 / 预发布版）、自动检查、发布页面
 fn update_menu(app: &AppHandle, u: &UpdateStatus) -> tauri::Result<Submenu<Wry>> {
     let sub = Submenu::new(app, tr!("更新", "Updates"), true)?;
     let line = match &u.state {
@@ -678,7 +637,6 @@ fn update_menu(app: &AppHandle, u: &UpdateStatus) -> tauri::Result<Submenu<Wry>>
     Ok(sub)
 }
 
-/// 为什么没能更新（详细的技术信息在日志里）
 fn update_problem(p: &UpdateProblem) -> String {
     match p {
         UpdateProblem::Network { .. } => tr!("连不上 GitHub", "can't reach GitHub"),
@@ -692,7 +650,6 @@ fn update_problem(p: &UpdateProblem) -> String {
     }
 }
 
-/// 编码显卡子菜单：自动选择 / 检测到的本机显卡 / 仅软件编码 / 重新检测
 fn gpu_menu(app: &AppHandle, gpu: &GpuStatus) -> tauri::Result<Submenu<Wry>> {
     let sub = Submenu::new(app, tr!("编码显卡", "Encoding GPU"), true)?;
     let selectable = !gpu.env_override;
@@ -776,7 +733,6 @@ fn gpu_menu(app: &AppHandle, gpu: &GpuStatus) -> tauri::Result<Submenu<Wry>> {
     Ok(sub)
 }
 
-/// 语言子菜单。标题中英并列，看不懂当前语言的人也能找到；选项各用自己的语言书写。
 fn language_menu(app: &AppHandle) -> tauri::Result<Submenu<Wry>> {
     let cur = i18n::current();
     let title = if cur == Lang::Zh {
@@ -838,7 +794,6 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     if let Ok(menu) = build_menu(app, st) {
         let _ = tray.set_menu(Some(menu));
     }
-    // Windows 安装版：没连上服务里的被控端时，被控端的状态没有意义
     let host_known = st.service.is_none_or(|s| s.connected);
     let online = host_known && st.host.server == ServerState::Connected;
     let _ = tray.set_icon(Some(if online {
@@ -883,7 +838,6 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
             "Airhand Plus · Not connected to server"
         ),
     };
-    // 若关闭远程控制或处于勿扰时段，在提示中明确标出
     let tip = if st.host.allow_remote_control == Some(false) {
         format!(
             "{tip}\n{}",
@@ -894,7 +848,6 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     } else {
         tip
     };
-    // 找到了新版本：鼠标停在图标上就看得到
     let tip = match &st.update.state {
         UpdateState::Available { release } if st.update.enabled => {
             let v = &release.version;

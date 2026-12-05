@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 原生登录、注册与首次管理员初始化 Sheet（Google 极简白底 + 克制浅绿点缀风格）
 struct AuthSheet: View {
     @Bindable var app: AppModel
     let initialMode: AppModel.AuthModalMode
@@ -102,8 +101,6 @@ struct AuthSheet: View {
         }
     }
 
-    // MARK: - Header
-
     private var header: some View {
         VStack(spacing: 8) {
             ZStack {
@@ -157,8 +154,6 @@ struct AuthSheet: View {
         if mode == .forgot { return L.t("account_forgot_sub") }
         return mode == .register ? L.t("account_register_sub") : L.t("account_login_sub")
     }
-
-    // MARK: - Tabs
 
     private var modeTabs: some View {
         HStack(spacing: 4) {
@@ -230,8 +225,6 @@ struct AuthSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
-
-    // MARK: - Forms
 
     private var loginForm: some View {
         VStack(spacing: 12) {
@@ -590,23 +583,18 @@ struct AuthSheet: View {
 
     @ViewBuilder
     private var oauthButtons: some View {
+        let providers: [(String, String, Bool)] = [
+            ("google", "account_oauth_google", acct.serverInfo?.oauth.google == true),
+            ("github", "account_oauth_github", acct.serverInfo?.oauth.github == true),
+            ("wechat", "account_oauth_wechat", acct.serverInfo?.oauth.wechat == true),
+        ]
         VStack(spacing: 8) {
             oauthButtonRow(title: L.t("account_sign_in_browser"), systemImage: "arrow.up.right.square") {
                 startBrowserOAuth(provider: nil)
             }
-            if acct.serverInfo?.oauth.google == true {
-                oauthButtonRow(title: L.t("account_oauth_google"), systemImage: nil) {
-                    startBrowserOAuth(provider: "google")
-                }
-            }
-            if acct.serverInfo?.oauth.github == true {
-                oauthButtonRow(title: L.t("account_oauth_github"), systemImage: nil) {
-                    startBrowserOAuth(provider: "github")
-                }
-            }
-            if acct.serverInfo?.oauth.wechat == true {
-                oauthButtonRow(title: L.t("account_oauth_wechat"), systemImage: nil) {
-                    startBrowserOAuth(provider: "wechat")
+            ForEach(providers.filter(\.2), id: \.0) { provider, key, _ in
+                oauthButtonRow(title: L.t(key), systemImage: nil) {
+                    startBrowserOAuth(provider: provider)
                 }
             }
         }
@@ -660,14 +648,22 @@ struct AuthSheet: View {
         }
     }
 
-    // MARK: - Field Helpers
+    private func authFieldBox<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+            content()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+    }
 
     private func emailCodeField(purpose: String, canSend: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(L.t("account_email_code")).font(.caption).foregroundStyle(Theme.sub)
             HStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    Image(systemName: "key").font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+                authFieldBox(icon: "key") {
                     TextField(L.t("account_email_code_hint"), text: $emailCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -677,10 +673,6 @@ struct AuthSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(Theme.text)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
 
                 Button {
                     sendCode(purpose: purpose)
@@ -715,8 +707,7 @@ struct AuthSheet: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption).foregroundStyle(Theme.sub)
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+            authFieldBox(icon: icon) {
                 TextField(placeholder, text: text)
                     .textInputAutocapitalization(autocap)
                     .autocorrectionDisabled()
@@ -726,10 +717,6 @@ struct AuthSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.text)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
         }
     }
 
@@ -742,8 +729,7 @@ struct AuthSheet: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption).foregroundStyle(Theme.sub)
-            HStack(spacing: 10) {
-                Image(systemName: "lock").font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+            authFieldBox(icon: "lock") {
                 Group {
                     if visible.wrappedValue {
                         TextField(placeholder, text: text)
@@ -769,40 +755,53 @@ struct AuthSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L.t(visible.wrappedValue ? "account_hide_password" : "account_show_password"))
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
         }
     }
 
-    // MARK: - Actions
-
-    private func submitLogin() {
-        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !u.isEmpty, !password.isEmpty else { return }
+    private func runBusy(onSetupCompleted: (@Sendable () async -> Void)? = nil, _ work: @escaping () async throws -> Void) {
         busy = true
         error = nil
         Task {
             do {
-                let res = try await acct.loginPassword(username: u, password: password, lang: langTag)
-                switch res {
-                case .challenge(let ch):
-                    challenge = ch
-                    email = ""
-                    emailCode = ""
-                    codeSent = !ch.needsEmailBinding
-                    cooldown = max(0, ch.cooldownSecs)
-                    busy = false
-                case .signedIn:
-                    password = ""
-                    resetEmailState()
-                    busy = false
-                    dismiss()
-                }
+                try await work()
+                busy = false
             } catch {
                 self.error = mapError(error)
                 busy = false
+                if let ae = error as? AccountError, ae.code == "setup_completed" {
+                    await onSetupCompleted?()
+                }
+            }
+        }
+    }
+
+    private func validatePasswordPair() -> Bool {
+        guard AccountManager.isValidPassword(password) else {
+            error = L.t("account_err_password_length")
+            return false
+        }
+        guard password == confirmPassword else {
+            error = L.t("account_err_password_mismatch")
+            return false
+        }
+        return true
+    }
+
+    private func submitLogin() {
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !u.isEmpty, !password.isEmpty else { return }
+        runBusy {
+            switch try await acct.loginPassword(username: u, password: password, lang: langTag) {
+            case .challenge(let ch):
+                challenge = ch
+                email = ""
+                emailCode = ""
+                codeSent = !ch.needsEmailBinding
+                cooldown = max(0, ch.cooldownSecs)
+            case .signedIn:
+                password = ""
+                resetEmailState()
+                dismiss()
             }
         }
     }
@@ -845,23 +844,15 @@ struct AuthSheet: View {
             error = L.t("account_err_invalid_email")
             return
         }
-        busy = true
-        error = nil
-        Task {
-            do {
-                try await acct.verifyLoginEmail(
-                    challengeToken: cur.challengeToken,
-                    code: trimmedCode,
-                    email: cur.needsEmailBinding ? trimmedEmail : nil
-                )
-                password = ""
-                resetEmailState()
-                busy = false
-                dismiss()
-            } catch {
-                self.error = mapError(error)
-                busy = false
-            }
+        runBusy {
+            try await acct.verifyLoginEmail(
+                challengeToken: cur.challengeToken,
+                code: trimmedCode,
+                email: cur.needsEmailBinding ? trimmedEmail : nil
+            )
+            password = ""
+            resetEmailState()
+            dismiss()
         }
     }
 
@@ -877,32 +868,13 @@ struct AuthSheet: View {
             error = L.t("account_err_email_code_required")
             return
         }
-        guard AccountManager.isValidPassword(password) else {
-            error = L.t("account_err_password_length")
-            return
-        }
-        guard password == confirmPassword else {
-            error = L.t("account_err_password_mismatch")
-            return
-        }
-        busy = true
-        error = nil
-        Task {
-            do {
-                try await acct.confirmPasswordReset(
-                    email: trimmedEmail,
-                    code: trimmedCode,
-                    newPassword: password
-                )
-                password = ""
-                confirmPassword = ""
-                emailCode = ""
-                resetDone = true
-                busy = false
-            } catch {
-                self.error = mapError(error)
-                busy = false
-            }
+        guard validatePasswordPair() else { return }
+        runBusy {
+            try await acct.confirmPasswordReset(email: trimmedEmail, code: trimmedCode, newPassword: password)
+            password = ""
+            confirmPassword = ""
+            emailCode = ""
+            resetDone = true
         }
     }
 
@@ -924,39 +896,24 @@ struct AuthSheet: View {
                 return
             }
         }
-        guard AccountManager.isValidPassword(password) else {
-            error = L.t("account_err_password_length")
-            return
-        }
-        guard password == confirmPassword else {
-            error = L.t("account_err_password_mismatch")
-            return
-        }
+        guard validatePasswordPair() else { return }
         if regMode == "invite", inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             error = L.t("account_err_invite_required")
             return
         }
-        busy = true
-        error = nil
-        Task {
-            do {
-                try await acct.registerPassword(
-                    username: u,
-                    password: password,
-                    displayName: displayName,
-                    inviteCode: inviteCode,
-                    email: trimmedEmail.isEmpty ? nil : trimmedEmail,
-                    emailCode: verifyEmailOnRegister ? emailCode.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-                )
-                password = ""
-                confirmPassword = ""
-                resetEmailState()
-                busy = false
-                dismiss()
-            } catch {
-                self.error = mapError(error)
-                busy = false
-            }
+        runBusy {
+            try await acct.registerPassword(
+                username: u,
+                password: password,
+                displayName: displayName,
+                inviteCode: inviteCode,
+                email: trimmedEmail.isEmpty ? nil : trimmedEmail,
+                emailCode: verifyEmailOnRegister ? emailCode.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            )
+            password = ""
+            confirmPassword = ""
+            resetEmailState()
+            dismiss()
         }
     }
 
@@ -967,85 +924,58 @@ struct AuthSheet: View {
             error = L.t("account_err_username_rule")
             return
         }
-        guard AccountManager.isValidPassword(password) else {
-            error = L.t("account_err_password_length")
-            return
-        }
-        guard password == confirmPassword else {
-            error = L.t("account_err_password_mismatch")
-            return
-        }
-        busy = true
-        error = nil
-        Task {
-            do {
-                try await acct.completeSetup(
-                    username: u,
-                    password: password,
-                    displayName: displayName,
-                )
-                password = ""
-                confirmPassword = ""
-                busy = false
-                dismiss()
-            } catch {
-                self.error = mapError(error)
-                busy = false
-                if let ae = error as? AccountError, ae.code == "setup_completed" {
-                    _ = try? await acct.refreshServerInfo()
-                }
-            }
+        guard validatePasswordPair() else { return }
+        runBusy(onSetupCompleted: { [acct] in _ = try? await acct.refreshServerInfo() }) {
+            try await acct.completeSetup(username: u, password: password, displayName: displayName)
+            password = ""
+            confirmPassword = ""
+            dismiss()
         }
     }
 
     private func startBrowserOAuth(provider: String?) {
         guard !busy else { return }
-        busy = true
-        error = nil
-        Task {
-            do {
-                let start = try await acct.startBrowserLogin()
-                let urlStr = provider.map { acct.oauthUrl($0, start: start) } ?? start.loginUrl
-                if let url = URL(string: urlStr) {
-                    _ = await UIApplication.shared.open(url)
-                }
-                busy = false
-            } catch {
-                self.error = mapError(error)
-                busy = false
+        runBusy {
+            let start = try await acct.startBrowserLogin()
+            let urlStr = provider.map { acct.oauthUrl($0, start: start) } ?? start.loginUrl
+            if let url = URL(string: urlStr) {
+                _ = await UIApplication.shared.open(url)
             }
         }
     }
 
+    private static let errorKeys: [String: String] = [
+        "invalid_credentials": "account_err_invalid_credentials",
+        "username_taken": "account_err_username_taken",
+        "invalid_username": "account_err_username_rule",
+        "invalid_password": "account_err_password_length",
+        "invite_required": "account_err_invite_required",
+        "invalid_invite_code": "account_err_invalid_invite",
+        "invite_expired": "account_err_invite_expired",
+        "invite_exhausted": "account_err_invite_exhausted",
+        "registration_disabled": "account_err_registration_disabled",
+        "account_disabled": "account_err_account_disabled",
+        "rate_limited": "account_err_rate_limited",
+        "setup_completed": "account_err_setup_completed",
+        "email_required": "account_err_email_required",
+        "invalid_email": "account_err_invalid_email",
+        "email_taken": "account_err_email_taken",
+        "email_code_required": "account_err_email_code_required",
+        "email_code_invalid": "account_err_email_code_invalid",
+        "email_code_expired": "account_err_email_code_expired",
+        "email_code_too_many_attempts": "account_err_email_code_too_many",
+        "email_cooldown": "account_err_email_cooldown",
+        "email_send_failed": "account_err_email_send_failed",
+        "smtp_not_configured": "account_err_smtp_not_configured",
+        "invalid_login_challenge": "account_err_invalid_login_challenge",
+        "ambiguous_email": "account_err_ambiguous_email",
+        "network_error": "account_err_network",
+        "tls_error": "account_err_network",
+        "invalid_server": "account_err_network",
+    ]
+
     private func mapError(_ err: Error) -> String {
         guard let ae = err as? AccountError else { return err.localizedDescription }
-        switch ae.code {
-        case "invalid_credentials": return L.t("account_err_invalid_credentials")
-        case "username_taken": return L.t("account_err_username_taken")
-        case "invalid_username": return L.t("account_err_username_rule")
-        case "invalid_password": return L.t("account_err_password_length")
-        case "invite_required": return L.t("account_err_invite_required")
-        case "invalid_invite_code": return L.t("account_err_invalid_invite")
-        case "invite_expired": return L.t("account_err_invite_expired")
-        case "invite_exhausted": return L.t("account_err_invite_exhausted")
-        case "registration_disabled": return L.t("account_err_registration_disabled")
-        case "account_disabled": return L.t("account_err_account_disabled")
-        case "rate_limited": return L.t("account_err_rate_limited")
-        case "setup_completed": return L.t("account_err_setup_completed")
-        case "email_required": return L.t("account_err_email_required")
-        case "invalid_email": return L.t("account_err_invalid_email")
-        case "email_taken": return L.t("account_err_email_taken")
-        case "email_code_required": return L.t("account_err_email_code_required")
-        case "email_code_invalid": return L.t("account_err_email_code_invalid")
-        case "email_code_expired": return L.t("account_err_email_code_expired")
-        case "email_code_too_many_attempts": return L.t("account_err_email_code_too_many")
-        case "email_cooldown": return L.t("account_err_email_cooldown")
-        case "email_send_failed": return L.t("account_err_email_send_failed")
-        case "smtp_not_configured": return L.t("account_err_smtp_not_configured")
-        case "invalid_login_challenge": return L.t("account_err_invalid_login_challenge")
-        case "ambiguous_email": return L.t("account_err_ambiguous_email")
-        case "network_error", "tls_error", "invalid_server": return L.t("account_err_network")
-        default: return ae.message
-        }
+        return Self.errorKeys[ae.code].map { L.t($0) } ?? ae.message
     }
 }

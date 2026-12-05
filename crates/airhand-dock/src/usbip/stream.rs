@@ -1,6 +1,3 @@
-//! The byte stream a USB/IP connection runs over: TCP (usbip-win2, manual attach) or, on Linux,
-//! one end of a socket pair whose other end belongs to vhci-hcd.
-
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 #[cfg(unix)]
@@ -23,7 +20,6 @@ impl Stream {
         })
     }
 
-    /// Ends both directions; a thread blocked reading the stream (through any clone) wakes up.
     pub(crate) fn shutdown(&self) {
         let _ = match self {
             Self::Tcp(s) => s.shutdown(Shutdown::Both),
@@ -48,7 +44,6 @@ impl Stream {
         }
     }
 
-    /// Replies are small and must leave at once: no Nagle delay.
     pub(crate) fn set_nodelay(&self) -> io::Result<()> {
         match self {
             Self::Tcp(s) => s.set_nodelay(true),
@@ -57,7 +52,6 @@ impl Stream {
         }
     }
 
-    /// Something that interrupts a read blocked on this very stream (not on a clone).
     pub(crate) fn read_waker(&self) -> ReadWaker {
         match self {
             #[cfg(windows)]
@@ -70,15 +64,6 @@ impl Stream {
     }
 }
 
-/// Interrupts a thread blocked reading a stream.
-///
-/// On Unix, shutting a socket down already wakes its readers. Windows does not: a `recv` blocked
-/// on the socket keeps waiting until the peer closes, so the reader's own handle is kept and its
-/// pending receive cancelled with `CancelIoEx`.
-///
-/// The owner must stop using a waker before the stream it came from is closed (the handle value
-/// could be reused); the link clears it when the connection is released, before the reader drops
-/// its stream.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReadWaker(#[cfg_attr(not(windows), allow(dead_code))] Option<u64>);
 

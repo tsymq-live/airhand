@@ -1,6 +1,3 @@
-// 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
-// 事件、状态都和主窗口共用。平时是窗口顶上的一条工具栏；全屏时和主窗口一样悬浮在顶端，鼠标碰到屏幕顶端时出现
-// （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
@@ -11,7 +8,6 @@ import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
 
-/** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
   const sessions = useStore((st) => st.sessions);
   return (
@@ -39,11 +35,9 @@ function SessionPopouts({ s }: { s: RemoteSession }) {
 }
 
 function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout; display: number; gamePaused: boolean }) {
-  // 订阅语言切换（文案直接用导入的 t）
   useT();
   const host = useSessionTitle(s);
   const title = `${host} · ${t("session.display", { n: display + 1 })}`;
-  // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
   const bar = useRef<HTMLElement>(null);
@@ -64,7 +58,6 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <button
           className={`tb-btn ${fullscreen ? "on" : ""}`}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
-          // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
           onClick={() => void p.setFullscreen(!fullscreen)}
         >
           {fullscreen ? <IconShrink size={16} /> : <IconExpand size={16} />}

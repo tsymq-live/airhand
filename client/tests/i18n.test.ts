@@ -1,4 +1,3 @@
-// 界面文案：中英文词条一致、语言识别规则与 Rust 端相同（src-tauri/src/i18n.rs）
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getLang, langFromTag, setLang, t, type MsgKey } from "../src/lib/i18n.ts";
@@ -13,7 +12,6 @@ test("语言标签：中文用中文，其它一律英文", () => {
   }
 });
 
-/** 两种语言下同一词条用到的 {参数} 必须相同 */
 test("中英文词条的参数一致", async () => {
   const keys = Object.keys(zh) as MsgKey[];
   assert.ok(keys.length > 50, "没有读到词条");
@@ -22,14 +20,12 @@ test("中英文词条的参数一致", async () => {
   const before = getLang();
   try {
     for (const key of keys) {
-      // 用特殊值填参数：替换后不能留下未替换的 {x}，也必须用上所有参数
       setLang("zh");
       const zhRaw = t(key);
       const names = params(zhRaw);
       const args = Object.fromEntries(names.map((n) => [n, `<${n}>`]));
       for (const lang of ["zh", "en"] as const) {
         setLang(lang);
-        // 函数形式的词条（处理单复数）没有原文可比，只检查输出
         const out = t(key, { ...args, n: 2 });
         assert.doesNotMatch(out, /\{\w+\}/, `${lang} ${key} 有未替换的参数: ${out}`);
         for (const n of names) {
@@ -59,7 +55,6 @@ test("参数替换与单复数", () => {
   }
 });
 
-/** 从 Rust 源码里取出某个枚举的变体名（转成 serde 的 camelCase） */
 async function rustVariants(file: string, enumName: string): Promise<string[]> {
   const fs = await import("node:fs/promises");
   const src = await fs.readFile(new URL(file, import.meta.url), "utf8");
@@ -68,7 +63,6 @@ async function rustVariants(file: string, enumName: string): Promise<string[]> {
   return [...body.matchAll(/^ {4}([A-Z]\w*)/gm)].map((m) => m[1][0].toLowerCase() + m[1].slice(1));
 }
 
-/** Rust 端每一种问题 / 提示，前端两种语言都要有词条（Rust 只传类型，文字全在前端） */
 test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () => {
   const problems = await rustVariants("../../crates/airhand-link/src/problem.rs", "Problem");
   const notices = await rustVariants("../../crates/airhand-link/src/controller/session.rs", "NoticeView");
@@ -91,7 +85,6 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
   try {
     for (const lang of ["zh", "en"] as const) {
       setLang(lang);
-      // xxxRecovered 只用来撤下对应的 xxxFailed，本身不显示（见 messages.ts 的 RECOVERS），不需要词条
       const shown = notices.filter((k) => !k.endsWith("Recovered"));
       for (const key of [...problems.map((k) => `problem.${k}`), ...shown.map((k) => `notice.${k}`)]) {
         const text = t(key as MsgKey, { detail: "D", server: 3, client: 2 });
@@ -103,7 +96,6 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
   }
 });
 
-/** 桌面版的自动更新：Rust 的每一种 UpdateProblem 在两种语言里都有词条（技术信息原样附上） */
 test("Rust 的 UpdateProblem 在两种语言里都有词条", async () => {
   const kinds = await rustVariants("../src-tauri/src/update/mod.rs", "UpdateProblem");
   assert.deepEqual(kinds, ["network", "corrupted", "declined", "noPermission", "install"]);
@@ -124,7 +116,6 @@ test("Rust 的 UpdateProblem 在两种语言里都有词条", async () => {
   }
 });
 
-/** 从 Rust 源码里取出一个开放枚举（open_enum!）在 JSON 里的名字：`Back = 0 => "back",` 里的 "back" */
 async function rustOpenEnumNames(file: string, enumName: string): Promise<string[]> {
   const fs = await import("node:fs/promises");
   const src = await fs.readFile(new URL(file, import.meta.url), "utf8");
@@ -133,7 +124,6 @@ async function rustOpenEnumNames(file: string, enumName: string): Promise<string
   return [...body.matchAll(/^\s+[A-Z]\w* = \d+ => "(\w+)",/gm)].map((m) => m[1]);
 }
 
-/** 系统操作（对方是手机时的快捷键菜单）：每一种在两种语言里都有词条（词条用 JSON 里的名字） */
 test("Rust 的 SystemAction 在两种语言里都有词条", async () => {
   const actions = await rustOpenEnumNames("../../crates/airhand-proto/src/session.rs", "SystemAction");
   assert.ok(actions.includes("back") && actions.includes("quickSettings") && actions.length >= 10, `解析结果不对: ${actions}`);
@@ -179,7 +169,6 @@ test("对方 Mac 缺少权限：按缺少的是哪一项说明", () => {
       const [rec, acc, reopen] = lang === "zh" ? ["屏幕与系统录音", "辅助功能", "重新打开"] : ["Screen & System Audio Recording", "Accessibility", "reopen"];
       assert.ok(both.includes(rec) && both.includes(acc) && both.includes(reopen), both);
       assert.ok(screen.includes(rec) && !screen.includes(acc) && screen.includes(reopen), screen);
-      // 辅助功能授权后立即生效，不需要重新打开
       assert.ok(input.includes(acc) && !input.includes(rec) && !input.includes(reopen), input);
     }
   } finally {

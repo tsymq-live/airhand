@@ -1,28 +1,3 @@
-//! Airhand Plus 网页控制台：控制端跑在服务器 / 容器里，在浏览器里使用。
-//!
-//! 浏览器打开这个服务的端口就是控制台（与桌面版同一套界面，见 `client/src`）。每个浏览器标签页
-//! 通过 WebSocket 连到这里，各自有一个独立的控制端（见 [`console`]）：它用 QUIC 连接中转服务器，
-//! 把画面原样转给浏览器，由浏览器用 WebCodecs 解码。
-//!
-//! 环境变量：
-//! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`
-//! * `AIRHAND_API_URL`         可选，中转服务器 HTTP(S) 控制面公开基址（用于账号登录/门户，未设置时由信令下发或从 `AIRHAND_SERVER` 推导为 `https://<host>:8091`）
-//! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
-//!   之后只认它（见 [`trust`]）
-//! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
-//!   所在的目录（`server-trust.txt`）；都没有设置时只记在内存里，重启后重新记
-//! * `AIRHAND_WEB_IDENTITY`    网页控制台的端到端加密身份存在这个文件里（见 [`identity`]）。默认放在 `AIRHAND_WEB_CERT`
-//!   所在的目录（`controller-key.txt`）；都没有设置时只记在内存里，重启后配对过的电脑要重新配对
-//! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `Airhand Plus Web`
-//! * `AIRHAND_WEB_LISTEN`      监听地址（TCP），默认 `0.0.0.0:8080`。同一个端口同时支持 HTTP 和 HTTPS
-//! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框，用户名随意）；不设置则不需要密码
-//! * `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY`
-//!   HTTPS 证书和私钥（PEM）。文件不存在时生成一张自签名证书写到这里；不设置则每次启动临时生成
-//! * `AIRHAND_WEB_CERT_NAMES`  自动生成证书时写入的域名 / IP，逗号分隔，默认 `localhost`
-//! * `AIRHAND_WEB_ROOT`        控制台网页所在的目录（`client/` 里 `npm run build` 的输出），默认 `../client/dist`
-//!   （在 `web/` 里 `cargo run` 时正好是它；Docker 镜像里另有设置）
-//! * `RUST_LOG`                日志级别，默认 `info`
-
 mod account;
 mod auth;
 mod console;

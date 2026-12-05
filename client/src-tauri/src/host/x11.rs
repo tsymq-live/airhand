@@ -1,8 +1,3 @@
-//! Linux 被控端的 X11 公共部分：连接、显示器枚举、Wayland 检测。
-//!
-//! 用 x11rb 的纯 Rust 连接（不依赖 libX11/libxcb）。采集线程、每个会话的输入注入、
-//! 剪贴板监听各用一条独立连接，互不阻塞。
-
 use std::sync::OnceLock;
 
 use airhand_proto::session::{DisplayInfo, Notice};
@@ -49,7 +44,6 @@ impl X11 {
         matches!(self.conn.extension_information(name), Ok(Some(_)))
     }
 
-    /// 等待服务器处理完之前的所有请求（顺便刷新发送缓冲）。
     pub fn sync(&self) -> Result<()> {
         self.conn.get_input_focus()?.reply()?;
         Ok(())
@@ -60,18 +54,15 @@ fn is_wayland_session() -> bool {
     std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
 }
 
-/// 被控端运行环境的提示（发给控制端，由控制端按自己的语言显示）：Wayland 桌面下只能看到/操作 X11 程序。
 pub fn environment_notice() -> Option<Notice> {
     static WAYLAND: OnceLock<bool> = OnceLock::new();
     let wayland = *WAYLAND.get_or_init(|| {
-        // XWayland 会注册 XWAYLAND 扩展：这时 X11 只能看到 X11 程序的窗口，原生 Wayland 窗口是黑的
         let xwayland = X11::connect().is_ok_and(|x| x.has_extension("XWAYLAND"));
         xwayland || is_wayland_session()
     });
     wayland.then_some(Notice::Wayland)
 }
 
-/// 一个显示器在根窗口坐标系中的位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Monitor {
     pub name: String,
@@ -82,7 +73,6 @@ pub struct Monitor {
     pub primary: bool,
 }
 
-/// 列出所有显示器：主显示器排第一，其余按坐标从左到右。没有 RandR 1.5 时把整个屏幕当作一个显示器。
 pub fn monitors(x: &X11) -> Result<Vec<Monitor>> {
     let (sw, sh) = (x.screen().width_in_pixels, x.screen().height_in_pixels);
     let mut list = Vec::new();
@@ -91,7 +81,6 @@ pub fn monitors(x: &X11) -> Result<Vec<Monitor>> {
         && (v.major_version, v.minor_version) >= (1, 5)
     {
         for m in x.conn.randr_get_monitors(x.root(), true)?.reply()?.monitors {
-            // 超出根窗口的部分无法采集，裁掉
             let (mx, my) = (m.x.max(0), m.y.max(0));
             let w = (m.width as i32).min(sw as i32 - mx as i32);
             let h = (m.height as i32).min(sh as i32 - my as i32);
@@ -146,7 +135,6 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
         .collect())
 }
 
-/// 第 `index` 个显示器（与 [`displays`] 的顺序一致）。
 pub fn monitor(x: &X11, index: u8) -> Result<Monitor> {
     monitors(x)?
         .into_iter()
@@ -154,7 +142,6 @@ pub fn monitor(x: &X11, index: u8) -> Result<Monitor> {
         .ok_or_else(|| anyhow!("display {index} doesn't exist"))
 }
 
-/// 等待连接上有数据可读，最多 `timeout`。
 pub fn wait_readable(x: &X11, timeout: std::time::Duration) -> Result<()> {
     use std::os::fd::AsRawFd;
     x.conn.flush().context("lost connection to X11")?;
@@ -164,7 +151,6 @@ pub fn wait_readable(x: &X11, timeout: std::time::Duration) -> Result<()> {
         revents: 0,
     };
     let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-    // EINTR 等错误按"超时"处理，调用方会重新检查
     unsafe { libc::poll(&mut fds, 1, ms) };
     Ok(())
 }

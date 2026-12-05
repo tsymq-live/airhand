@@ -2,29 +2,13 @@ import Foundation
 import Observation
 import UIKit
 
-// 检查更新（iOS）：从 GitHub Releases 查新版本，规则和桌面版（client/src-tauri/src/update/）、Android（core/Update.kt）一样：
-//
-// * 更新源：构建时的 AIRHAND_UPDATE_REPO（Info.plist 的 AirhandUpdateRepo）。发布流程设成仓库自己；
-//   自己构建、没有设置的不检查更新（发布的 IPA 里编译进去的是发布者的中转服务器）；
-// * 通道：正式版（默认）只看正式发布的版本；预发布版也看 Pre-release（-rc.N），哪个新用哪个。只往新版本升级；
-// * 打开了"自动检查更新"（默认打开）时，回到 Airhand 时检查（最多 6 小时一次），找到了提示一次；
-// * iOS 不允许 App 自己安装别的 App：发布的 IPA 也没有正式签名，要用 Sideloadly、AltStore 或自己的证书重新签名才能装。
-//   所以找到了新版本只打开发布页面，不下载。
-//
-// 现在的版本取 Info.plist 的 AirhandVersion（完整的 X.Y.Z-rc.N；CFBundleShortVersionString 只能是 X.Y.Z，
-// 装着 rc 版时比不出来）。
-
-/// 更新通道（设置里存的是 rawValue）
 enum UpdateChannel: String, CaseIterable, Identifiable {
-    /// 只升级到正式版（默认）
     case stable
-    /// 也升级到预发布版（-rc.N）
     case prerelease
 
     var id: String { rawValue }
 }
 
-/// 版本号（`X.Y.Z`、`X.Y.Z-rc.N`），按语义化版本比较：rc.10 比 rc.9 新，正式版比同一版本的 rc 新
 struct AppVersion: Comparable, CustomStringConvertible {
     var major: Int
     var minor: Int
@@ -40,7 +24,6 @@ struct AppVersion: Comparable, CustomStringConvertible {
     init?(_ text: String) {
         var s = Substring(text.trimmingCharacters(in: .whitespaces))
         if s.hasPrefix("v") { s = s.dropFirst() }
-        // 构建信息（+xxx）不参与比较
         if let plus = s.firstIndex(of: "+") { s = s[..<plus] }
         var pre: [String] = []
         if let dash = s.firstIndex(of: "-") {
@@ -61,12 +44,10 @@ struct AppVersion: Comparable, CustomStringConvertible {
 
     private static func compare(_ a: AppVersion, _ b: AppVersion) -> Int {
         for (x, y) in [(a.major, b.major), (a.minor, b.minor), (a.patch, b.patch)] where x != y { return x < y ? -1 : 1 }
-        // 没有预发布部分的比有的新
         if a.pre.isEmpty || b.pre.isEmpty { return (b.pre.isEmpty ? 0 : 1) - (a.pre.isEmpty ? 0 : 1) }
         for (x, y) in zip(a.pre, b.pre) where x != y {
             switch (Int(x), Int(y)) {
             case let (i?, j?): return i < j ? -1 : 1
-            // 数字比文字小
             case (_?, nil): return -1
             case (nil, _?): return 1
             default: return x < y ? -1 : 1
@@ -76,20 +57,15 @@ struct AppVersion: Comparable, CustomStringConvertible {
     }
 }
 
-/// 找到的新版本
 struct UpdateRelease: Equatable {
     var version: String
     var prerelease: Bool
-    /// 发布页面（更新说明、下载）
     var page: String
 }
 
-/// 选版本（纯函数，测试见 Tests/UpdateTests.swift）
 enum UpdateCheck {
-    /// 发布里的 IPA 叫 `AirhandPlus_<版本>_ios-unsigned.ipa`（见 release.yml）
     static let assetSuffix = "ios-unsigned.ipa"
 
-    /// 从 GitHub API 回答的发布列表里挑出这个通道上比 `current` 新、有 IPA 的最新版本。文件必须在 `repo` 的下载地址下面
     static func pick(_ releases: [JSON], channel: UpdateChannel, current: AppVersion, repo: String, suffix: String = assetSuffix) -> UpdateRelease? {
         let download = "https://github.com/\(repo)/releases/download/"
         let pages = "https://github.com/\(repo)/releases/"
@@ -109,7 +85,6 @@ enum UpdateCheck {
         return best?.1
     }
 
-    /// `owner/repo`
     static func validRepo(_ s: String) -> Bool {
         let parts = s.split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts.allSatisfy { p in
@@ -118,13 +93,11 @@ enum UpdateCheck {
     }
 }
 
-/// 检查更新的状态（设置页显示），见文件开头
 @Observable
 final class Updater {
     enum State: Equatable {
         case idle, checking, upToDate
         case available(UpdateRelease)
-        /// 没能检查（技术信息，英文）
         case failed(String)
 
         var release: UpdateRelease? { if case .available(let r) = self { return r } else { return nil } }
@@ -132,11 +105,9 @@ final class Updater {
 
     private(set) var state: State = .idle
 
-    /// 上次自动检查的时间；已经提示过的新版本
     @ObservationIgnored private var lastAuto: Date?
     @ObservationIgnored private var announced: String?
 
-    /// 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 nil：不检查更新
     static let repo: String? = {
         let v = ((Bundle.main.object(forInfoDictionaryKey: "AirhandUpdateRepo") as? String) ?? "").trimmingCharacters(in: .whitespaces)
         return UpdateCheck.validRepo(v) ? v : nil
@@ -148,7 +119,6 @@ final class Updater {
 
     private var channel: UpdateChannel { UpdateChannel(rawValue: AppModel.shared.settings.updateChannel) ?? .stable }
 
-    /// 回到 Airhand 时调用：打开了自动检查、离上次自动检查超过 6 小时才检查
     func autoCheck() {
         guard enabled, AppModel.shared.settings.checkUpdates else { return }
         if let last = lastAuto, Date().timeIntervalSince(last) < 6 * 3600 { return }
@@ -156,14 +126,11 @@ final class Updater {
         check(manual: false, auto: true)
     }
 
-    /// 换了通道：检查过（或者打开了自动检查）的话按新的通道再查一次
     func channelChanged() {
         guard enabled, state != .checking else { return }
         if state != .idle || AppModel.shared.settings.checkUpdates { check(manual: false) }
     }
 
-    /// 检查。`manual`：用户点的，失败了要说（不是的话失败了不打扰，之前的结果留着）；
-    /// `auto`：定时的自动检查，找到了新版本提示一次
     func check(manual: Bool = true, auto: Bool = false) {
         guard let repo = Updater.repo, state != .checking else { return }
         let before = state
@@ -182,7 +149,6 @@ final class Updater {
     }
 
     private func finish(_ result: Result<UpdateRelease?, Error>, before: State, manual: Bool, auto: Bool, channel: UpdateChannel) {
-        // 检查期间换了通道：按新的通道再查一次
         if channel != self.channel {
             state = before
             check(manual: manual, auto: auto)
@@ -203,13 +169,10 @@ final class Updater {
         }
     }
 
-    /// 在 Safari 里打开发布页面（找到了新版本时是它的页面）：iOS 上只能从那里下载、重新签名后安装
     func openPage() {
         guard let repo = Updater.repo, let url = URL(string: state.release?.page ?? "https://github.com/\(repo)/releases") else { return }
         UIApplication.shared.open(url)
     }
-
-    // ───────────── 网络 ─────────────
 
     private enum UpdateError: Error {
         case http(Int)
@@ -225,7 +188,6 @@ final class Updater {
         }
     }
 
-    /// 这个通道上的发布：正式版问 GitHub 标成"最新"的那一个，预发布版要最近的 30 个
     private static func releases(_ repo: String, _ channel: UpdateChannel) async throws -> [JSON] {
         let api = "https://api.github.com/repos/\(repo)/releases"
         var req = URLRequest(url: URL(string: channel == .stable ? "\(api)/latest" : "\(api)?per_page=30")!)
@@ -234,7 +196,6 @@ final class Updater {
         req.timeoutInterval = 30
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        // 还没有正式版
         if channel == .stable && code == 404 { return [] }
         guard (200..<300).contains(code) else { throw UpdateError.http(code) }
         let obj = try? JSONSerialization.jsonObject(with: data)

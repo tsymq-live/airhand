@@ -1,15 +1,3 @@
-//! 显示设置（Windows 的 CCD：`QueryDisplayConfig` / `SetDisplayConfig`）：哪些显示器是虚拟的、哪些在桌面上，
-//! 只留虚拟显示器（防窥），按 Windows 记着的设置恢复。
-//!
-//! * 认虚拟显示器先看显卡：多数电脑上虚拟显示器的"显卡"就是 Airhand 建的那个设备，它的设备路径里有设备的实例 ID
-//!   （`\\?\ROOT#AIRHANDVIRTUALDISPLAY#0000#{...}`）。有的电脑上看显卡认不出来（#50：核显停用、内屏接在 NVIDIA 上
-//!   的笔记本，虚拟显示器和内屏列在同一块显卡下），再一个个输出看显示器：显示器的设备节点挂在报告它的显卡下面，
-//!   虚拟显示器的就挂在 Airhand 建的设备下面（见 [`monitor`]）；
-//! * 改设置一律不存进 Windows 的显示设置数据库（不带 `SDC_SAVE_TO_DATABASE`）：Windows 按"接着哪些显示器"记着
-//!   各自的设置，存进去的话，下次接着同样的显示器时它自己就会套用"本机的显示器不在桌面上"——开机就黑屏。
-//!   恢复时用的正是这个数据库（`SDC_USE_DATABASE_CURRENT`）；
-//! * 要在控制台会话、当前的输入桌面上调用（调用的线程先 `desktop::follow`）。
-
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
@@ -52,7 +40,6 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
                 None,
             )
         };
-        // 两次调用之间显示器变了：重新问大小
         if r == ERROR_INSUFFICIENT_BUFFER {
             continue;
         }
@@ -72,7 +59,6 @@ fn wide_str(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..len])
 }
 
-/// 显卡的设备路径
 fn adapter_path(adapter: LUID) -> Option<String> {
     let mut name = DISPLAYCONFIG_ADAPTER_NAME::default();
     name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
@@ -82,7 +68,6 @@ fn adapter_path(adapter: LUID) -> Option<String> {
     (r == 0).then(|| wide_str(&name.adapterDevicePath))
 }
 
-/// 输出（源）在 GDI 里的名字，例如 `\\.\DISPLAY5`
 fn source_name(adapter: LUID, id: u32) -> Option<String> {
     let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
     name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -93,27 +78,17 @@ fn source_name(adapter: LUID, id: u32) -> Option<String> {
     (r == 0).then(|| wide_str(&name.viewGdiDeviceName))
 }
 
-/// 接在一个输出上的显示器（见 [`monitor`]）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Monitor {
-    /// Airhand 的虚拟显示器：设备节点挂在 Airhand 建的设备下面
     Airhand,
-    /// 别的显示器，设备节点在
     Other,
-    /// 拔掉了：设备节点没了
     Missing,
-    /// 看不出来（算在、不是虚拟的）
     Unknown,
 }
 
-/// 认得出哪些输出接着虚拟显示器、显示器还在不在。每次查询显示设置用一个新的：每块显卡、每个输出只问一次
-/// （同一个输出在好几条路径上：每个源配每个输出），记下的只对这次查到的有效
 struct Displays {
-    /// Airhand 建的设备的设备节点（不在时为 `None`）
     airhand_node: Option<u32>,
-    /// 按 LUID：这块显卡就是 Airhand 建的设备
     adapters: HashMap<i64, bool>,
-    /// 按输出：接着的显示器
     monitors: HashMap<Target, Monitor>,
 }
 
@@ -126,7 +101,6 @@ impl Displays {
         }
     }
 
-    /// 接在这条路径的输出上的显示器
     fn monitor(&mut self, p: &DISPLAYCONFIG_PATH_INFO) -> Monitor {
         *self
             .monitors
@@ -134,7 +108,6 @@ impl Displays {
             .or_insert_with(|| monitor(p.targetInfo.adapterId, p.targetInfo.id, self.airhand_node))
     }
 
-    /// 这条路径的输出接着虚拟显示器：显卡就是 Airhand 建的设备，或者显示器挂在它下面（见模块说明）
     fn is_virtual(&mut self, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
         let adapter = p.targetInfo.adapterId;
         let dedicated = *self.adapters.entry(luid_key(adapter)).or_insert_with(|| {
@@ -158,7 +131,6 @@ fn source(p: &DISPLAYCONFIG_PATH_INFO) -> Target {
 }
 
 fn source_mode_idx(p: &DISPLAYCONFIG_PATH_INFO) -> u32 {
-    // 不带 QDC_VIRTUAL_MODE_AWARE 查询的：联合体里是 modeInfoIdx
     unsafe { p.sourceInfo.Anonymous.modeInfoIdx }
 }
 
@@ -170,7 +142,6 @@ fn source_mode(cfg: &Config, p: &DISPLAYCONFIG_PATH_INFO) -> Option<DISPLAYCONFI
     Some(unsafe { m.Anonymous.sourceMode })
 }
 
-/// 接在这个输出上的显示器的设备接口路径（查不到时为 `None`；显示器拔掉了的时候是空的，见 [`monitor`]）
 fn monitor_path(adapter: LUID, id: u32) -> Option<String> {
     let mut name = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
     name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
@@ -181,12 +152,6 @@ fn monitor_path(adapter: LUID, id: u32) -> Option<String> {
     (r == 0).then(|| wide_str(&name.monitorDevicePath))
 }
 
-/// 接在这个输出上的显示器：是不是 Airhand 的虚拟显示器（设备节点的父节点是 `airhand_node`），还在不在。
-///
-/// 拔掉最后一个显示器时 Windows 可能什么都不改（实测：合着盖的笔记本拔掉接在 NVIDIA 上的 HDMI）：那条路径照样
-/// 在桌面上，`targetAvailable` 照样是真的，名字也照样查得到，DXGI 也还列着它，只是再也没有新画面。这时显示器的
-/// 设备节点没了（Kernel-PnP 1010：surprise removed），查到的 `monitorDevicePath` 是空的（实测如此）；
-/// 不是空的也再看一眼设备节点在不在
 fn monitor(adapter: LUID, id: u32, airhand_node: Option<u32>) -> Monitor {
     let Some(path) = monitor_path(adapter, id) else {
         return Monitor::Unknown;
@@ -222,15 +187,11 @@ fn monitor(adapter: LUID, id: u32, airhand_node: Option<u32>) -> Monitor {
     }
 }
 
-/// 显示器的设备接口路径 → 设备实例 ID：`\\?\DISPLAY#XMI27B3#5&17d37f5&0&UID4355#{e6f07b5f-…}` →
-/// `DISPLAY\XMI27B3\5&17d37f5&0&UID4355`
 fn monitor_instance(path: &str) -> Option<String> {
     let (id, _) = path.strip_prefix(r"\\?\")?.rsplit_once("#{")?;
     (!id.is_empty()).then(|| id.replace('#', "\\"))
 }
 
-/// 现在的样子（`enabled`：设备启用着没有，见 `super::device::enabled`）。本机的显示器接着、设备节点也在
-/// （见 [`monitor`]，看不出来的算在）才算接着；拔掉了还在桌面上的是 `physical_stale`
 pub(super) fn facts(enabled: bool) -> Result<Facts> {
     let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
@@ -274,7 +235,6 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
     Ok(f)
 }
 
-/// 本机的主显示器现在的分辨率和刷新率（不在桌面上时为 `None`）：虚拟显示器用一样的，控制端看到的画面大小不变
 pub(super) fn primary_mode() -> Option<Mode> {
     let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
     let mut displays = Displays::new();
@@ -300,8 +260,6 @@ pub(super) fn primary_mode() -> Option<Mode> {
     })
 }
 
-/// 只留虚拟显示器在桌面上（防窥）：它已经在桌面上的接着用，不在的接上一个空着的输出，本机的显示器都撤下；
-/// 虚拟显示器从 (0, 0) 起往右排，第一个是主显示器。新接上的输出不指定分辨率，由 Windows 选（驱动的首选）
 pub(super) fn isolate() -> Result<()> {
     let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
@@ -333,7 +291,6 @@ pub(super) fn isolate() -> Result<()> {
         chosen.push(q);
     }
     ensure!(!chosen.is_empty(), "the virtual display isn't connected");
-    // 只带上留下的这几条用到的模式（编号重排）
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
     let mut x = 0i32;
     for q in &mut chosen {
@@ -369,7 +326,6 @@ pub(super) fn isolate() -> Result<()> {
     if r == 0 {
         return Ok(());
     }
-    // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定
     for q in &mut chosen {
         q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
@@ -385,7 +341,6 @@ pub(super) fn isolate() -> Result<()> {
     Ok(())
 }
 
-/// 按 Windows 记着的设置（接着的这几个显示器上次的样子）恢复：防窥结束、意外退出之后
 pub(super) fn restore() -> Result<()> {
     let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
     ensure!(
@@ -395,8 +350,6 @@ pub(super) fn restore() -> Result<()> {
     Ok(())
 }
 
-/// 把还没有放进桌面的虚拟显示器扩展到桌面上（保留已有的物理和虚拟显示器），
-/// 不带 `SDC_SAVE_TO_DATABASE` 以免 Windows 记住虚拟显示器拓扑
 pub(super) fn extend_virtual() -> Result<()> {
     let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
@@ -437,7 +390,6 @@ pub(super) fn extend_virtual() -> Result<()> {
     if !added {
         return Ok(());
     }
-    // 保留已有激活路径的模式信息（编号重排），新增虚拟路径让 Windows 自动分配模式
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
     for q in &mut chosen {
         unsafe {
@@ -482,7 +434,6 @@ pub(super) fn extend_virtual() -> Result<()> {
     Ok(())
 }
 
-/// 桌面上的虚拟显示器们（按输出端口排好序、去重）：GDI 名字和现在的大小
 pub(super) fn virtual_sources() -> Vec<(String, u32, u32)> {
     let Ok(cfg) = query(QDC_ONLY_ACTIVE_PATHS) else {
         return Vec::new();
@@ -508,8 +459,6 @@ pub(super) fn virtual_sources() -> Vec<(String, u32, u32)> {
         .collect()
 }
 
-/// 接着的、在桌面上的输出一个一行：显卡和输出编号，接着没有、在不在桌面上，显卡和显示器的设备路径，认成了什么。
-/// 防窥没打开时写进日志（见 `super::manager`）：看得出虚拟显示器出来了没有、认没认出来
 pub(super) fn describe() -> String {
     let cfg = match query(QDC_ALL_PATHS) {
         Ok(cfg) => cfg,
@@ -520,7 +469,6 @@ pub(super) fn describe() -> String {
     let mut seen: HashSet<Target> = HashSet::new();
     for p in &cfg.paths {
         let t = target(p);
-        // 同一个输出在好几条路径上：在桌面上的是其中一条
         let on = cfg.paths.iter().any(|q| target(q) == t && active(q));
         let available = p.targetInfo.targetAvailable.as_bool();
         if (!available && !on) || !seen.insert(t) {
@@ -543,7 +491,6 @@ pub(super) fn describe() -> String {
     out
 }
 
-/// 桌面上的第一个虚拟显示器的名字，和 `DisplayInfo::name` 一样（`DISPLAY19`，没有前面的 `\\.\`）
 pub(super) fn virtual_name() -> Option<String> {
     virtual_sources()
         .into_iter()
@@ -551,7 +498,6 @@ pub(super) fn virtual_name() -> Option<String> {
         .map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
 }
 
-/// 把指定虚拟显示器 `gdi_name` 换成 `mode`（只改这一次，不存进注册表 `CDS_TYPE(0)`）
 pub(super) fn apply_mode_to(gdi_name: &str, cur_w: u32, cur_h: u32, mode: Mode) -> Result<()> {
     if (cur_w, cur_h) == (mode.width, mode.height) {
         return Ok(());
@@ -567,7 +513,6 @@ pub(super) fn apply_mode_to(gdi_name: &str, cur_w: u32, cur_h: u32, mode: Mode) 
     let name = HSTRING::from(gdi_name);
     let mut r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
     if r != DISP_CHANGE_SUCCESSFUL {
-        // 驱动没有这个刷新率：只改大小
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
         r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
     }
@@ -582,9 +527,6 @@ pub(super) fn apply_mode_to(gdi_name: &str, cur_w: u32, cur_h: u32, mode: Mode) 
     Ok(())
 }
 
-/// 桌面上的第一个虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
-/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
-/// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
 pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
     let sources = virtual_sources();
     let Some((name, w, h)) = sources.first() else {
@@ -598,7 +540,6 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
 mod tests {
     use super::*;
 
-    /// 虚拟显示器和本机的显示器在同一块显卡下（显卡不是 Airhand 建的设备）：一个个输出各认各的
     #[test]
     fn virtual_and_physical_targets_on_the_same_gpu() {
         let mut panel = DISPLAYCONFIG_PATH_INFO::default();
@@ -618,7 +559,6 @@ mod tests {
         assert!(!displays.is_virtual(&panel));
     }
 
-    /// 只读：列出现在的显示器、哪些是虚拟的（`cargo test --lib list_displays -- --ignored --nocapture`）
     #[test]
     #[ignore]
     fn list_displays() {
@@ -628,7 +568,6 @@ mod tests {
         println!("primary: {:?}", super::primary_mode());
     }
 
-    /// 显示器的设备接口路径 → 设备实例 ID；看不懂的不猜
     #[test]
     fn monitor_instance_from_its_interface_path() {
         assert_eq!(

@@ -3,7 +3,6 @@ import CoreMedia
 import Foundation
 import VideoToolbox
 
-/// 一帧画面（媒体包，负载从 `offset` 开始）。确认至多执行一次
 final class VideoPacket {
     let seq: UInt32
     let key: Bool
@@ -37,12 +36,6 @@ final class VideoPacket {
     var length: Int { data.count - offset }
 }
 
-/// 硬件解码（VideoToolbox），解完马上显示（AVSampleBufferDisplayLayer，标记为立即显示，不排队等时钟）。
-///
-/// * 低延迟模式送进解码器后确认；音画同步模式在有界等待队列里确认（主动等待不能被当成网络拥塞）；
-/// * 格式 / 分辨率 / 参数集变了、解码出错、回到前台：重建解码器，从下一个关键帧开始（主动要关键帧）；
-/// * 没有画面视图（不在屏幕上）时收到的帧直接确认、丢掉。
-/// 和 Android 的 VideoDecoder.kt 是同一套规则。
 final class VideoDecoder {
     private let queue = DispatchQueue(label: "airhand.decode", qos: .userInteractive)
     private let sync: AvSync
@@ -62,7 +55,6 @@ final class VideoDecoder {
     private var decodeAvgNs: Int64 = 0
     private var feedScheduled = false
     private var failures = 0
-    /// 解出来的帧数（界面据此知道画面来了）
     private(set) var framesShown = 0
     var onFirstFrame: (() -> Void)?
 
@@ -72,7 +64,6 @@ final class VideoDecoder {
         self.onTooLarge = onTooLarge
     }
 
-    /// 本机能硬件解码的格式（H.264 总是可以）
     static let decodable: [Codec] = {
         var out: [Codec] = [.h264]
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { out.append(.h265) }
@@ -80,7 +71,6 @@ final class VideoDecoder {
         return out
     }()
 
-    /// 画面视图换了（出现、消失）。换了就从关键帧重新开始
     func setLayer(_ l: AVSampleBufferDisplayLayer?) {
         queue.async {
             if self.layer === l { return }
@@ -94,10 +84,8 @@ final class VideoDecoder {
 
     func submit(_ p: VideoPacket) { queue.async { self.onPacket(p) } }
 
-    /// 开关音画同步、声音结束：重新计算等待时间
     func refreshTiming() { queue.async { self.feed() } }
 
-    /// 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始
     func resetStream() {
         queue.async {
             self.pending.removeAll()
@@ -107,7 +95,6 @@ final class VideoDecoder {
         }
     }
 
-    /// 回到前台：系统可能已经让解码器失效了，从关键帧重新开始
     func restart() {
         queue.async {
             self.dropPending()
@@ -212,8 +199,6 @@ final class VideoDecoder {
         }
     }
 
-    // ───────────────────────────── 解码 ─────────────────────────────
-
     private func configure(_ p: VideoPacket, _ params: [Data]) -> Bool {
         releaseSession()
         var fmt: CMVideoFormatDescription?
@@ -317,7 +302,6 @@ final class VideoDecoder {
         askKeyframe(force: failures < 3)
     }
 
-    /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
     private func show(_ image: CVImageBuffer, pts: Int64) {
         guard let layer else { return }
         if imageFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat!, imageBuffer: image) {
@@ -351,8 +335,6 @@ final class VideoDecoder {
         enqueue()
     }
 
-    // ───────────────────────────── 码流 ─────────────────────────────
-
     private func makeSample(_ p: VideoPacket, _ fmt: CMVideoFormatDescription) -> CMSampleBuffer? {
         let payload: Data = p.data.withUnsafeBytes { raw in
             let b = UnsafeRawBufferPointer(rebasing: raw[p.offset...])
@@ -377,7 +359,6 @@ final class VideoDecoder {
         return sample
     }
 
-    /// 关键帧里的参数集：H.264 是 SPS、PPS，HEVC 是 VPS、SPS、PPS，AV1 是序列头 OBU
     static func parameterSets(_ p: VideoPacket) -> [Data] {
         p.data.withUnsafeBytes { raw -> [Data] in
             let b = UnsafeRawBufferPointer(rebasing: raw[p.offset...])
@@ -411,9 +392,7 @@ private func withPointers(_ sets: [Data], _ f: (UnsafePointer<UnsafePointer<UInt
     return ptrs.withUnsafeBufferPointer { pp in sizes.withUnsafeBufferPointer { ss in f(pp.baseAddress!, ss.baseAddress!) } }
 }
 
-/// Annex-B 码流（起始码分隔的 NAL 单元）
 enum AnnexB {
-    /// 各个 NAL 单元（不含起始码）的范围
     static func split(_ b: UnsafeRawBufferPointer) -> [Range<Int>] {
         var out: [Range<Int>] = []
         let n = b.count
@@ -436,7 +415,6 @@ enum AnnexB {
         return out
     }
 
-    /// 换成 4 字节长度前缀（VideoToolbox 要的格式），参数集和分隔符不放进去（在格式描述里）
     static func toLengthPrefixed(_ b: UnsafeRawBufferPointer, codec: Codec) -> Data {
         var out = Data(capacity: b.count + 16)
         for r in split(b) {
@@ -451,9 +429,7 @@ enum AnnexB {
     }
 }
 
-/// AV1：OBU 码流（低开销格式，带长度字段）
 enum AV1 {
-    /// 各个 OBU：(类型, 整个 OBU 的范围)
     static func obus(_ b: UnsafeRawBufferPointer) -> [(type: UInt8, range: Range<Int>)] {
         var out: [(UInt8, Range<Int>)] = []
         var i = 0
@@ -495,7 +471,6 @@ enum AV1 {
         return out
     }
 
-    /// av1C（AV1CodecConfigurationRecord）：从序列头 OBU 里读出档次、级别、位深和色度采样
     static func configRecord(sequenceHeaderObu obu: Data) -> Data? {
         obu.withUnsafeBytes { b -> Data? in
             guard b.count > 2 else { return nil }
@@ -506,7 +481,7 @@ enum AV1 {
             guard start < b.count else { return nil }
             var r = BitReader(UnsafeRawBufferPointer(rebasing: b[start...]))
             let profile = r.bits(3)
-            _ = r.bits(1) // still_picture
+            _ = r.bits(1)
             let reduced = r.bits(1) == 1
             var level = 0, tier = 0
             if reduced {
@@ -514,7 +489,7 @@ enum AV1 {
             } else {
                 var decoderModel = false
                 var bufferDelayLen = 0
-                if r.bits(1) == 1 { // timing_info_present
+                if r.bits(1) == 1 {
                     _ = r.bits(32); _ = r.bits(32)
                     if r.bits(1) == 1 { r.uvlc() }
                     decoderModel = r.bits(1) == 1
@@ -538,9 +513,9 @@ enum AV1 {
             let hBits = r.bits(4) + 1
             _ = r.bits(wBits); _ = r.bits(hBits)
             if !reduced, r.bits(1) == 1 { _ = r.bits(4); _ = r.bits(3) }
-            _ = r.bits(3) // use_128x128, filter_intra, intra_edge
+            _ = r.bits(3)
             if !reduced {
-                _ = r.bits(4) // interintra, masked, warped, dual_filter
+                _ = r.bits(4)
                 let orderHint = r.bits(1) == 1
                 if orderHint { _ = r.bits(2) }
                 var forceScreen = 2
@@ -548,8 +523,7 @@ enum AV1 {
                 if forceScreen > 0, r.bits(1) == 0 { _ = r.bits(1) }
                 if orderHint { _ = r.bits(3) }
             }
-            _ = r.bits(3) // superres, cdef, restoration
-            // color_config
+            _ = r.bits(3)
             let high = r.bits(1)
             var twelve = 0
             if profile == 2, high == 1 { twelve = r.bits(1) }
@@ -562,7 +536,7 @@ enum AV1 {
             } else if cp == 1, tc == 13, mc == 0 {
                 sx = 0; sy = 0
             } else {
-                _ = r.bits(1) // color_range
+                _ = r.bits(1)
                 if profile == 0 { sx = 1; sy = 1 } else if profile == 1 { sx = 0; sy = 0 } else if twelve == 1 {
                     sx = r.bits(1)
                     sy = sx == 1 ? r.bits(1) : 0

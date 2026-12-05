@@ -1,4 +1,3 @@
-//! 当前 v12 格式的固定字节样例，覆盖握手、账号与多节点中继信令扩展、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
     Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
 };
@@ -282,7 +281,6 @@ fn signal_and_handshake_layout() {
         },
         "8602625043615785181e190fa0190438f500f580",
     );
-    // 终端会话：后面还有一项，没开的防窥模式照样写成 false
     golden(
         ControllerIntro {
             version: SESSION_VERSION,
@@ -297,7 +295,6 @@ fn signal_and_handshake_layout() {
         },
         "8802625043615785181e190fa0190438f500f480f4f5",
     );
-    // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {
             version: SESSION_VERSION,
@@ -551,10 +548,8 @@ fn frames_messages_keep_their_wire_encoding() {
 #[test]
 fn multi_display_formats_keep_their_wire_encoding() {
     assert_eq!(airhand_proto::MAX_STREAMS, 4);
-    // 画面的第 1 路是 3 号通道
     let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::Video(1));
     assert_eq!(hex(&h.encode()), "080706050403020103");
-    // 画面包头的第 12 个字节
     let v = VideoHeader {
         seq: 1,
         stream: 2,
@@ -618,7 +613,6 @@ fn multi_display_formats_keep_their_wire_encoding() {
 #[test]
 fn file_formats_keep_their_wire_encoding() {
     use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg, reset};
-    // 文件通道编号为 6。
     let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::File);
     assert_eq!(hex(&h.encode()), "080706050403020106");
     assert_eq!((reset::CANCELLED, reset::RELAY_LIMIT), (0x10, 0x20));
@@ -743,7 +737,6 @@ fn virtual_display_layout() {
         },
         "820f81f4",
     );
-    // 带 virtual_display 的 ControllerIntro 可以往返编解码；None 时完全省略第 9 项
     let intro_none = ControllerIntro {
         version: SESSION_VERSION,
         name: "c".into(),
@@ -793,4 +786,3 @@ fn unlock_layout() {
         "8210816431323334",
     );
 }
-

@@ -1,5 +1,3 @@
-//! 本机标识（计算机名 / 操作系统），仅用于展示。计算机名未知时为空字符串。
-
 use std::sync::OnceLock;
 
 pub fn host_identity() -> (String, String) {
@@ -8,7 +6,6 @@ pub fn host_identity() -> (String, String) {
 }
 
 fn hostname() -> String {
-    // macOS："系统设置 → 通用 → 共享"里的电脑名称（例如"张三的 MacBook Pro"），比主机名好认
     #[cfg(target_os = "macos")]
     if let Some(name) = mac_computer_name() {
         return name;
@@ -28,7 +25,6 @@ fn hostname() -> String {
             return v.trim().to_string();
         }
     }
-    // 不知道名称：发空字符串，由显示的一方按自己的语言显示"未知设备"
     String::new()
 }
 
@@ -64,7 +60,6 @@ fn os_name() -> String {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let product = reg("ProductName").unwrap_or_else(|| "Windows".into());
-    // Windows 11 的注册表 ProductName 仍然写着 Windows 10
     let product = if build >= 22000 {
         product.replace("Windows 10", "Windows 11")
     } else {
@@ -76,7 +71,6 @@ fn os_name() -> String {
     }
 }
 
-/// 发行版名称，例如 "Ubuntu 24.04.1 LTS"。
 #[cfg(target_os = "linux")]
 fn os_name() -> String {
     let release = std::fs::read_to_string("/etc/os-release")
@@ -107,7 +101,6 @@ fn mac_computer_name() -> Option<String> {
             encoding: *mut u32,
         ) -> *mut CFString;
     }
-    // 返回 +1 引用
     let name = std::ptr::NonNull::new(unsafe {
         SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut())
     })
@@ -116,7 +109,6 @@ fn mac_computer_name() -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
-/// 例如 "macOS 15.3.1"
 #[cfg(target_os = "macos")]
 fn os_name() -> String {
     let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();

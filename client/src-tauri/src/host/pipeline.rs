@@ -1,18 +1,3 @@
-//! 编码管线（每个会话的每一路画面一个线程，见 `airhand_proto::session` 的"多屏"）：取最新帧 → 节流 → 在途控制 → 编码 → 发送。
-//!
-//! 低延迟的关键：
-//! * 永远只编码**最新**的一帧，旧帧直接丢弃，不排队；
-//! * 帧率按画面的时间戳节流（见 [`super::pace`]），处理花的时间不会累积成延迟；
-//! * 在途（已发送未确认）字节受限，网络变慢时编码器等待而不是把数据堆进缓冲区；
-//! * 码率按网络上的排队和带宽估计每帧调整（见 [`airhand_link::flow`]）；
-//! * 每一帧参考哪一帧写进画面包头；控制端等不到帧时，编码器支持长期参考帧就从控制端有的那一帧恢复（参考帧失效），
-//!   不支持就编关键帧（见 [`airhand_link::refs`]）。
-//!
-//! 画面停下来之后补画质：画面大面积变化（切换窗口、滚动）时，码率控制只能给这一帧分到大约一帧的码率，
-//! 文字是糊的；采集只在画面变化时才有新帧，不补的话控制端就一直停在这一帧上。把最后一帧再编几次，
-//! 编码器只需要补残差，几帧之内就接近原画（实测 VideoToolbox H.264、4 Mbps、2880×1800 缩到 1080p 的文字：
-//! 42 dB → 58 dB，补的几帧一共约 40 KB）。编码器偶尔丢掉的帧（返回空）也靠这一步补发。
-
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,15 +16,10 @@ use super::cursor::{Reported, SharedCursor};
 use super::encoder::{Encoder, LtrControl};
 use super::pace::Pacer;
 
-/// 画面停下来之后，同一帧最多再编这么多次
 const REFINE_FRAMES: u8 = 8;
-/// 画面静止这么久之后才开始补：画面还在连续变化（打字、播放）时不和新画面抢编码器
 const REFINE_AFTER: Duration = Duration::from_millis(200);
-/// 补的这一帧不到这么大，说明已经没什么可补的了
 const REFINE_DONE_BYTES: usize = 512;
 
-/// 编码器连续输出空帧（`Ok(None)`）时是否应判定为失效：
-/// 强制关键帧连续 3 次无输出，或常规连续 5 次无输出。
 pub(crate) fn empty_output_failed(empty_outputs: u32, force_key: bool) -> bool {
     (force_key && empty_outputs >= 3) || empty_outputs >= 5
 }
@@ -86,27 +66,18 @@ struct Ctrl {
     settings: Mutex<QualitySettings>,
     settings_ver: AtomicU64,
     force_key: AtomicBool,
-    /// 最近发出去的关键帧的序号（0：还没有）：控制端要的关键帧已经在路上了就不再编（见 [`Pipeline::request_keyframe`]）
     last_key: AtomicU32,
     stop: AtomicBool,
     flow: Arc<Flow>,
-    /// 会话的光标（整个会话一份，几路画面谁报的算数见 [`SharedCursor`]）
     cursor: Arc<Mutex<SharedCursor>>,
 }
 
-/// 一路画面的编码管线要的东西
 pub struct Config {
-    /// 第几路画面（写进画面包头和编码器信息）
     pub stream: u8,
-    /// 看哪个显示器
     pub display: u8,
-    /// 这一路的画质（短边上限已经和这一路按显示的大小要的取了较严的）
     pub settings: QualitySettings,
-    /// 这一路画面的发送队列
     pub video: mpsc::Sender<Bytes>,
-    /// 控制消息（编码器、采集失败和光标状态走控制通道，光标图像走大块通道：形状图像有几十 KB，不能挡控制消息）
     pub out: Outbox,
-    /// 这一路的在途控制和码率（会话一开始就建好，换显示器时接着用）
     pub flow: Arc<Flow>,
     pub cursor: Arc<Mutex<SharedCursor>>,
 }
@@ -147,8 +118,6 @@ impl Pipeline {
         self.ctrl.settings_ver.fetch_add(1, Ordering::Release);
     }
 
-    /// 要一个关键帧。`after`：控制端收到的最后一帧：在那之后已经发过关键帧（还在路上）就不再编。
-    /// 解码出错、换路缺了帧、界面切回来各自会要，一个往返里的几次请求只编一个；`None`：一定要编
     pub fn request_keyframe(&self, after: Option<u32>) {
         let sent = self.ctrl.last_key.load(Ordering::Acquire);
         if let Some(after) = after
@@ -160,8 +129,6 @@ impl Pipeline {
         self.ctrl.force_key.store(true, Ordering::Release);
     }
 
-    /// Join off the async worker before replacing a pipeline: old encoded frames
-    /// must not interleave with the new encoder's keyframe.
     pub async fn stop(mut self) {
         self.ctrl.stop.store(true, Ordering::Release);
         self.ctrl.flow.wake();
@@ -177,8 +144,6 @@ impl Drop for Pipeline {
         self.ctrl.flow.wake();
     }
 }
-
-// ───────────────────────────── 编码线程 ─────────────────────────────
 
 fn send_cancellable(out: &mpsc::Sender<Bytes>, stop: &AtomicBool, mut bytes: Bytes) -> bool {
     loop {
@@ -196,7 +161,6 @@ fn send_cancellable(out: &mpsc::Sender<Bytes>, stop: &AtomicBool, mut bytes: Byt
     }
 }
 
-/// 发一条控制消息；控制通道排满了（网络跟不上）就等着，直到管线被停下
 fn send_msg_cancellable(out: &Outbox, stop: &AtomicBool, msg: &HostMsg) -> bool {
     let msg = Outbox::encode(msg);
     loop {
@@ -211,7 +175,6 @@ fn send_msg_cancellable(out: &Outbox, stop: &AtomicBool, msg: &HostMsg) -> bool 
     }
 }
 
-/// 关掉编码器。卡住了的硬件编码器关掉时可能要等一会儿（这期间这一路画面停着）：太久的记一笔
 fn drop_encoder(enc: &mut Option<Encoder>) {
     let started = Instant::now();
     *enc = None;
@@ -228,12 +191,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
-    // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
     let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
-    // H.264 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面；
-    // 非 H.264（H.265 / AV1）硬件编码失败按格式拉黑，不累扣 H.264 硬件的失败额度
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
     let mut non_h264_failures = 0u32;
@@ -242,20 +202,16 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut local_blacklisted: Vec<Codec> = Vec::new();
     let mut gpu_gen = super::gpu::generation();
     let (mut frame_seq, mut cursor_seq, mut shape_seq) = (0u64, 0u64, 0u64);
-    // 光标有变化还没发出去（大块通道的队列满了）：下一轮再发最新的
     let mut cursor_pending = false;
     let mut last_frame: Option<Arc<Frame>> = None;
     let mut pacer = Pacer::new(settings.fps);
-    // 码率估计属于会话（换显示器重建管线时接着用），画质设置里的码率是上限
     ctrl.flow
         .set_target(settings.bitrate_kbps, settings.adaptive);
     let mut reported_error: Option<String> = None;
-    // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
     info!(stream, screen, ?settings, "encoding pipeline started");
 
-    // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
@@ -287,11 +243,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 empty_outputs = 0;
                 gpu_failures = 0;
             }
-            // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
             if resized || settings.draw_cursor != draw {
-                // 换一路采集：旧的画面不再用，等新的一路的第一帧（采集一开始就会给）；光标状态重新发。
-                // 只是要不要光标变了：画面只差一个光标，接着编增量帧，不用关键帧
                 info!(
                     max_short = settings.max_short,
                     draw = settings.draw_cursor,
@@ -312,8 +265,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 .set_target(settings.bitrate_kbps, settings.adaptive);
             if let Some(e) = &mut enc {
                 e.set_bitrate(ctrl.flow.bitrate_kbps());
-                // 需要重建编码器（例如换了编码格式）：用上一帧马上重建，画面静止时也立即生效，
-                // 控制端也能马上收到新的 HostMsg::Encoder（界面上显示的是实际在用的格式）
                 if let Some(f) = &last_frame
                     && !e.compatible(f, &settings)
                 {
@@ -333,9 +284,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         let slot = sub.slot();
         let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
 
-        // 光标变化：可见性和形状引用走控制通道（只留最新值）；控制端还没有的形状（动画光标第一次转到的帧）
-        // 先把图像排进大块通道，和剪贴板共用：队列满了不等，下一轮再发最新形状（见 CursorCache）。
-        // 同时看好几个显示器时只听光标所在的那一路（见 SharedCursor）
         if cs > cursor_seq {
             cursor_seq = cs;
             cursor_pending = true;
@@ -356,13 +304,11 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     shape_seq = c.shape_seq;
                     cursor_pending = false;
                 }
-                // 不归这一路管：之后归它管的时候形状要重发一遍（别的一路可能换过形状）
                 Ok(Reported::Ignored) => {
                     shape_seq = 0;
                     cursor_pending = false;
                 }
                 Err(e) => {
-                    // 没发出去的图像由 CursorCache 忘掉；可见性已经独立发送。
                     if matches!(e, SendError::Closed | SendError::TooLarge) {
                         break;
                     }
@@ -382,25 +328,21 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
                 reported_error = Some(err);
             }
-            // 画面静止但控制端需要关键帧（例如解码器重置）、等不到帧了要恢复，或者该补画质了：重新编码上一帧
             let refine = refine_left > 0 && Instant::now() >= refine_due;
             let recover = ctrl.flow.recovering();
             if !((force || refine || recover) && last_frame.is_some()) {
                 continue;
             }
         } else if reported_error.take().is_some() {
-            // 报告过采集失败，现在又有新画面了：让控制端撤下提示
             if !notice(Notice::CaptureRecovered) {
                 break;
             }
         }
 
-        // 帧率节流：按画面的时间戳排时间线（见 pace），不按上一帧编完的时刻
         let wait = pacer.wait(Instant::now());
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
-        // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
         while !ctrl
             .flow
             .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
@@ -409,7 +351,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 return;
             }
         }
-        // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
             Some((s, f)) => {
                 frame_seq = s;
@@ -461,9 +402,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
         }
         let e = enc.as_mut().unwrap();
-        // 不自适应时就是画质设置里的码率；编码器自己会跳过没变的
         e.set_bitrate(ctrl.flow.bitrate_kbps());
-        // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
         force |= plan.key;
         let plan = if force {
@@ -481,7 +420,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             plan
         };
 
-        // 新画面、关键帧之后从头开始补；补的帧本身只减次数
         if fresh || force {
             refine_left = REFINE_FRAMES;
             refine_due = started + REFINE_AFTER;
@@ -529,8 +467,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     codec: info.codec,
                     width: info.width as u16,
                     height: info.height as u16,
-                    // 重新编码的上一帧就是现在的画面（画面一直没变），采集时间记为现在：
-                    // 控制端按采集时间做音画同步，用旧的时间会以为这一帧严重滞后，让声音跟着多等
                     capture_us: super::clock::us(if fresh { frame.captured } else { started }),
                     reference,
                 };
@@ -637,7 +573,6 @@ mod tests {
         assert!(!thread.join().unwrap());
     }
 
-    /// 控制通道排满了：编码线程等着，直到有空位或者管线被停下；写任务不在了就不等了
     #[test]
     fn control_messages_wait_for_room_or_stop() {
         use airhand_link::host::queue;
@@ -650,7 +585,6 @@ mod tests {
         let waiting = std::thread::spawn(move || send_msg_cancellable(&o, &s, &n));
         std::thread::sleep(Duration::from_millis(30));
         assert!(!waiting.is_finished());
-        // 写任务发走了一条：放进去了
         assert!(control.try_recv().is_some());
         assert!(waiting.join().unwrap());
 
@@ -678,21 +612,18 @@ mod tests {
     #[test]
     fn encoder_failure_isolation_between_codecs() {
         let mut non_h264 = 0;
-        // GPU path always falls back to CPU memory first
         assert_eq!(
             classify_encoder_failure(Codec::AV1, true, true, true, &mut non_h264),
             FailureAction::RetryOnCpu
         );
         assert_eq!(non_h264, 0);
 
-        // Non-H264 hardware encoder that never produced a frame is blacklisted immediately
         assert_eq!(
             classify_encoder_failure(Codec::AV1, true, false, true, &mut non_h264),
             FailureAction::BlacklistCodec(Codec::AV1)
         );
         assert_eq!(non_h264, 0);
 
-        // Non-H264 hardware encoder that worked before tolerates 1 transient error, blacklists on 2nd
         assert_eq!(
             classify_encoder_failure(Codec::H265, true, false, false, &mut non_h264),
             FailureAction::Recreate
@@ -704,7 +635,6 @@ mod tests {
         );
         assert_eq!(non_h264, 0);
 
-        // H.264 hardware failure counts toward H.264 hardware retry budget instead of blacklisting
         assert_eq!(
             classify_encoder_failure(Codec::H264, true, false, true, &mut non_h264),
             FailureAction::CountH264Failure

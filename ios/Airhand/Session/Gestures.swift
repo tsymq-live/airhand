@@ -1,30 +1,16 @@
 import CoreGraphics
 import Foundation
 
-/// 把手指的动作变成远端的鼠标操作（纯逻辑，和 Android 的 Gestures.kt 是同一套规则）。
-///
-/// **触控板**（默认用于电脑）：单指滑动移动指针（慢速精细、快速加速）；单击 = 左键，双击 = 双击；长按 = 右键；
-/// 点一下再按住拖动 = 按住左键拖动；双指点击 = 右键；双指拖动 = 滚动（松手后惯性）；双指捏合 = 放大画面。
-/// **触屏**：点哪里就是哪里；长按 = 右键；单指拖动 = 按住左键拖动；双指拖动 = 滚动；双指捏合 = 放大 / 移动画面。
-/// **多点触摸**（对方是手机，能接收触摸）：每个手指原样传过去。
-/// **直通**（对方是手机，不能接收多点触摸）：一个手指传过去，双指只缩放本机的画面。
-/// 三指点击 = 打开 / 收起键盘。
-/// **相对移动**（`relative`：被控端的光标隐藏了或者锁定了鼠标）：只发移动了多少；
-/// **转视角**（`lookGain`：开着游戏按键）：拖动只转视角，不加速，乘上灵敏度。
 final class Gestures {
     protocol Out: AnyObject {
-        /// 视图坐标 → 远端归一化坐标（0..1）；还没有画面时返回 nil
         func toRemote(_ p: CGPoint) -> CGPoint?
-        /// 画面在视图里的大小（放大后变大）
         func contentSize() -> CGSize
         func move(_ nx: CGFloat, _ ny: CGFloat)
-        /// 相对移动：移动了画面宽 / 高的多少
         func delta(_ nx: CGFloat, _ ny: CGFloat)
         func button(_ b: String, _ down: Bool)
         func wheel(_ dx: Int, _ dy: Int)
         func zoom(_ factor: CGFloat, _ focus: CGPoint)
         func pan(_ dx: CGFloat, _ dy: CGFloat)
-        /// 触控板模式下指针动了：画面放大时跟着它走
         func follow()
         func haptic()
         func ripple(_ p: CGPoint)
@@ -75,11 +61,9 @@ final class Gestures {
     private var lastTapT: Double = -10_000, lastTapX: CGFloat = 0, lastTapY: CGFloat = 0
 
     static let longPressMs = 450.0, tapMs = 350.0, doubleTapMs = 300.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
-    /// 双指滚动：每点多少滚轮单位（120 = 一格，约 13 点一格，和 Android 上约 40 像素一格差不多）
     static let wheelPerPx: CGFloat = 9
     private static let frameMs: CGFloat = 16, flingMin: CGFloat = 0.6, flingStop: CGFloat = 0.05, flingDecay: CGFloat = 0.93
 
-    /// 指针加速：慢慢移动时精细（0.7×），快速划过时更远（最多 2.4×）
     static func accel(_ pxPerMs: CGFloat) -> CGFloat { min(2.4, max(0.7, 0.7 + (pxPerMs - 0.2) * 0.9)) }
 
     private func after(_ ms: Double, _ f: @escaping () -> Void) -> DispatchWorkItem {
@@ -89,8 +73,6 @@ final class Gestures {
     }
 
     private var turning: Bool { relative && lookGain != nil }
-
-    // ───────────── 事件 ─────────────
 
     func down(_ p: P, _ t: Double) {
         stopFling()

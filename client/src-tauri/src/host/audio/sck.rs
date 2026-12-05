@@ -1,10 +1,3 @@
-//! macOS 系统声音采集：ScreenCaptureKit 的声音输出（macOS 13+），录下系统正在播放的声音（混音之后），
-//! 不包括麦克风，也不包括本进程自己播放的声音。
-//!
-//! 直接让系统输出 48 kHz 立体声 float，不需要自己重采样。ScreenCaptureKit 必须指定一个显示器，
-//! 这里用主显示器，画面按最小尺寸、最低帧率输出并直接丢掉。一个显示器都没有（合着盖子，补屏的虚拟显示器还没出来）时
-//! 打不开，报 [`super::NoDisplay`]：不当作采集失败，过一会儿再试。
-
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -20,21 +13,15 @@ use objc2_screen_capture_kit::{SCStreamConfiguration, SCStreamOutputType};
 
 use crate::host::{macos, sck};
 
-/// `kAudioFormatFlagIsFloat`
 const FLAG_FLOAT: u32 = 1 << 0;
-/// `kAudioFormatFlagIsNonInterleaved`
 const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
-/// 采集线程跟不上时最多攒这么多（1 秒），再多就丢掉最旧的
 const MAX_BUFFERED: usize = AUDIO_SAMPLE_RATE as usize * 2;
 
 #[derive(Default)]
 struct Inbox {
-    /// 48 kHz 立体声交错 float
     pcm: Vec<f32>,
-    /// `pcm[0]` 的采集时间
     first: Option<Instant>,
     stopped: Option<String>,
-    /// 格式不对时只记一次日志
     format_warned: bool,
 }
 
@@ -57,7 +44,6 @@ impl Loopback {
             c.setSampleRate(AUDIO_SAMPLE_RATE as isize);
             c.setChannelCount(2);
             c.setExcludesCurrentProcessAudio(true);
-            // 画面用不到：最小尺寸、每秒一帧
             c.setWidth(2);
             c.setHeight(2);
             c.setShowsCursor(false);
@@ -67,7 +53,6 @@ impl Loopback {
         };
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let (rx, stop) = (inbox.clone(), inbox.clone());
-        // 也要接收画面样本（直接丢掉），否则系统会不停地在日志里抱怨找不到画面的接收者
         let stream = sck::Stream::start(
             &target,
             &config,
@@ -87,9 +72,6 @@ impl Loopback {
         })
     }
 
-    /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
-    ///
-    /// 返回追加的第一个采样的采集时间。
     pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
         let mut inbox = self.inbox.lock().unwrap();
         if let Some(e) = inbox.stopped.take() {
@@ -99,13 +81,11 @@ impl Loopback {
         Ok(inbox.first.take())
     }
 
-    /// ScreenCaptureKit 录的是系统混音，与输出设备无关，换设备不需要重新打开。
     pub fn default_changed(&mut self) -> bool {
         false
     }
 }
 
-/// 在 ScreenCaptureKit 的队列上调用：把一包声音转换成交错的立体声，放进收件箱。
 fn receive(sb: &CMSampleBuffer, inbox: &Mutex<Inbox>) {
     let captured = macos::instant_from_host_time(unsafe { sb.presentation_time_stamp() });
     let mut inbox = inbox.lock().unwrap();
@@ -117,7 +97,6 @@ fn receive(sb: &CMSampleBuffer, inbox: &Mutex<Inbox>) {
             }
             let len = inbox.pcm.len();
             if len > MAX_BUFFERED {
-                // 丢掉最旧的数据（整帧丢，保持左右声道对齐），时间戳顺延
                 let drop = (len - MAX_BUFFERED) & !1;
                 inbox.pcm.drain(..drop);
                 if let Some(t) = inbox.first.as_mut() {
@@ -136,7 +115,6 @@ fn receive(sb: &CMSampleBuffer, inbox: &Mutex<Inbox>) {
     }
 }
 
-/// 一包声音 → 48 kHz 立体声交错 float，追加到 `out`。
 fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     let desc = unsafe { sb.format_description() }.ok_or_else(|| anyhow!("no audio format"))?;
     let asbd = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&desc).as_ref() }
@@ -150,7 +128,6 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     let channels = asbd.mChannelsPerFrame.max(1) as usize;
     let planar = asbd.mFormatFlags & FLAG_NON_INTERLEAVED != 0;
 
-    // 先问需要多大的 AudioBufferList（非交错时每个声道一个缓冲）
     let mut size = 0usize;
     unsafe {
         sb.audio_buffer_list_with_retained_block_buffer(
@@ -181,7 +158,6 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     if status != 0 {
         bail!("CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer: {status}");
     }
-    // 数据在 block 里，用完之前不能释放
     let _block = std::ptr::NonNull::new(block).map(|b| unsafe { CFRetained::from_raw(b) });
     let n = unsafe { (*list).mNumberBuffers } as usize;
     let buffers: &[AudioBuffer] =
@@ -197,7 +173,6 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
         let Some(l) = buffers.first() else {
             return Ok(());
         };
-        // 单声道时左右声道相同
         let (l, r) = (plane(l), plane(buffers.get(1).unwrap_or(l)));
         let frames = l.len().min(r.len());
         out.reserve(frames * 2);
@@ -215,9 +190,6 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     Ok(())
 }
 
-// ───────────────────────────── 测试 ─────────────────────────────
-
-/// 测试用：在默认输出设备上播放一个很轻的正弦波（AudioQueue），Drop 时停止。
 #[cfg(test)]
 pub(crate) struct TonePlayer {
     queue: *mut std::ffi::c_void,
@@ -278,7 +250,6 @@ mod tone {
         pub amp: f32,
     }
 
-    /// AudioQueue 的内部线程上调用：填满缓冲并重新排队
     pub extern "C-unwind" fn fill(
         user: *mut c_void,
         queue: *mut c_void,
@@ -308,7 +279,7 @@ impl TonePlayer {
         let format = AudioStreamBasicDescription {
             mSampleRate: AUDIO_SAMPLE_RATE as f64,
             mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: FLAG_FLOAT | (1 << 3), // float、紧密排列
+            mFormatFlags: FLAG_FLOAT | (1 << 3),
             mBytesPerPacket: 8,
             mFramesPerPacket: 1,
             mBytesPerFrame: 8,
@@ -335,7 +306,6 @@ impl TonePlayer {
             if st != 0 {
                 bail!("AudioQueueNewOutput: {st}");
             }
-            // 3 个 20 ms 的缓冲
             for _ in 0..3 {
                 let mut buf = std::ptr::null_mut();
                 if tone::AudioQueueAllocateBuffer(queue, AUDIO_SAMPLE_RATE / 50 * 8, &mut buf) == 0
@@ -359,7 +329,6 @@ impl TonePlayer {
 #[cfg(test)]
 impl Drop for TonePlayer {
     fn drop(&mut self) {
-        // 立即停止并等内部线程退出，之后才能释放 state
         unsafe { tone::AudioQueueDispose(self.queue, 1) };
     }
 }
@@ -369,8 +338,6 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// 需要"屏幕与系统录音"权限和一个输出设备。会以 -60 dBFS（几乎听不见）播放 1.5 秒 440 Hz。
-    /// `cargo test --lib loopback_captures_tone -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn loopback_captures_tone() {
@@ -396,7 +363,6 @@ mod tests {
         assert!(peak > 1e-4, "没有采集到测试音");
     }
 
-    /// 只播放（不需要任何权限），确认测试音本身能工作
     #[test]
     fn tone_player_starts() {
         match TonePlayer::start(440.0, 0.0) {

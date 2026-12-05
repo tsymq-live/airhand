@@ -1,6 +1,3 @@
-// 每台设备的连接与会话偏好（纯函数 + 浏览器本地回退存储）：
-// * 桌面版与本地设备元数据（画质、鼠标模式、交换 Ctrl/⌘）一起存在 config.toml [[device]]（见 src-tauri/src/devices.rs）；
-// * 网页版未登录时只把各控制码对应的连接偏好记在 localStorage（不存 resume/hostKey 等凭据），登录后与账号云端 prefs_json 双向同步。
 import type { Codec, MouseMode, QualitySettings, SavedDevice } from "./api";
 
 export type ScaleModePref = "fit" | "native";
@@ -99,7 +96,6 @@ export function sanitizeQuality(raw: unknown): QualitySettings | undefined {
   };
 }
 
-/** 校验并清洗未知来源（TOML / 云端 JSON / localStorage）的设备偏好，仅保留有效字段 */
 export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   if (!isPlainObject(raw)) return {};
   const out: DevicePrefs = {};
@@ -147,7 +143,6 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   return out;
 }
 
-/** 是否包含除了 updatedAt 以外的至少一项设置 */
 export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
   if (!p) return false;
   return (
@@ -170,7 +165,6 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
   );
 }
 
-/** 从 SavedDevice 抽出完整偏好（合并 prefs 与兼容旧版本的顶层 quality / mouse / swapCtrlCommand） */
 export function extractSavedDevicePrefs(d?: SavedDevice | null): DevicePrefs {
   if (!d) return {};
   const p = sanitizeDevicePrefs(d.prefs);
@@ -187,7 +181,6 @@ export function extractSavedDevicePrefs(d?: SavedDevice | null): DevicePrefs {
   return p;
 }
 
-/** 精简成保存在 SavedDevice.prefs 里的部分：去掉顶层已存的 quality / mouse / swapCtrlCommand */
 export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null {
   if (!p) return null;
   const s = sanitizeDevicePrefs(p);
@@ -212,7 +205,6 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** 按 updatedAt 时间戳合并本地与云端偏好：较新的一方覆盖重叠键，缺失键由另一方补齐 */
 export function mergeDevicePrefs(local?: DevicePrefs | null, cloud?: DevicePrefs | null): DevicePrefs {
   const l = sanitizeDevicePrefs(local);
   const c = sanitizeDevicePrefs(cloud);
@@ -246,10 +238,6 @@ export function mergeDevicePrefs(local?: DevicePrefs | null, cloud?: DevicePrefs
   return merged;
 }
 
-/**
- * 构造写回云端的 prefs JSON：保留原有未知字段及移动端独有字段（例如 note / touchMode / tvScale / codec），
- * 只覆盖桌面/网页端明确提供的键。
- */
 export function patchCloudPrefs(existingRaw: unknown, nextPrefs: DevicePrefs): Record<string, unknown> {
   const base: Record<string, unknown> = isPlainObject(existingRaw) ? { ...existingRaw } : {};
   const clean = sanitizeDevicePrefs(nextPrefs);
@@ -289,7 +277,6 @@ function writePrefsMap(map: Record<string, DevicePrefs>) {
   try {
     globalThis.localStorage?.setItem(DEVICE_PREFS_STORAGE_KEY, JSON.stringify(map));
   } catch {
-    // 浏览器禁用或写满存储时不报错
   }
 }
 
@@ -308,7 +295,6 @@ export function saveLocalDevicePrefs(code: string, prefs: DevicePrefs): void {
   map[code] = clean;
   const keys = Object.keys(map);
   if (keys.length > MAX_LOCAL_DEVICE_PREFS) {
-    // 保留最近更新/保存的 MAX_LOCAL_DEVICE_PREFS 条（先按 updatedAt 升序淘汰最旧的）
     const ranked = keys
       .map((k, idx) => ({ k, ts: map[k].updatedAt ?? 0, idx }))
       .sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.idx - b.idx));

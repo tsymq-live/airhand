@@ -1,5 +1,3 @@
-//! 异步 SMTP 发信客户端、MIME 邮件构建（纯文本 + HTML）与发信记录持久化。
-
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -58,7 +56,6 @@ pub fn is_zh_lang(lang: Option<&str>) -> bool {
     lang.is_some_and(|l| l.trim().to_ascii_lowercase().starts_with("zh"))
 }
 
-/// 构建验证码邮件（注意：绝不把明文验证码放入 `subject`，防止 `email_logs` 泄露）。
 pub fn build_code_email(
     purpose: EmailPurpose,
     code: &str,
@@ -726,7 +723,6 @@ fn dot_stuff_crlf(raw: &str) -> String {
     out
 }
 
-/// 将 Unix 秒级时间戳格式化为 RFC 2822 UTC 日期字符串。
 pub fn format_rfc2822_utc(unix_secs: i64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
@@ -739,7 +735,6 @@ pub fn format_rfc2822_utc(unix_secs: i64) -> String {
     let second = secs_of_day % 60;
     let dow = days.rem_euclid(7) as usize;
 
-    // Howard Hinnant civil_from_days
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -884,7 +879,6 @@ mod tests {
 
     #[tokio::test]
     async fn smtp_client_supports_plain_auth_login_and_error_logging() {
-        // 1. No auth
         let (port, rx) = spawn_mock_smtp(None, false).await;
         let cfg = SmtpConfig {
             enabled: true,
@@ -904,7 +898,6 @@ mod tests {
         assert!(tr.iter().any(|l| l == "RCPT TO:<user@example.com>"));
         assert!(tr.iter().any(|l| l.starts_with("DATA_BODY:")));
 
-        // 2. AUTH PLAIN
         let (port, rx) = spawn_mock_smtp(Some("PLAIN LOGIN"), false).await;
         let cfg_plain = SmtpConfig {
             port,
@@ -922,7 +915,6 @@ mod tests {
         );
         assert!(tr.iter().any(|l| l == &expected_plain));
 
-        // 3. AUTH LOGIN fallback
         let (port, rx) = spawn_mock_smtp(Some("LOGIN"), false).await;
         let cfg_login = SmtpConfig {
             port,
@@ -936,7 +928,6 @@ mod tests {
         assert!(tr.iter().any(|l| l == &BASE64.encode(b"bot@example.com")));
         assert!(tr.iter().any(|l| l == &BASE64.encode(b"secret")));
 
-        // 4. RCPT rejection recorded in email_logs via send_and_log
         let (port, _rx) = spawn_mock_smtp(None, true).await;
         let cfg_reject = SmtpConfig {
             port,

@@ -111,18 +111,13 @@ struct DevicePrefs: Codable, Equatable {
     }
 }
 
-/// “我的设备”里的一台设备：连接成功时自动保存，下次点一下就连
 struct SavedDevice: Codable, Equatable, Identifiable {
     var code: String
-    /// 对方报告的名称
     var name: String
-    /// 用户起的名字（优先显示）
     var alias: String = ""
     var hostOs: String = ""
     var lastConnected: Double = 0
-    /// 重连凭证（32 位十六进制）
     var resume: String = ""
-    /// 对方的端到端加密公钥（64 位十六进制）：之后只认它
     var hostKey: String? = nil
     var prefs: DevicePrefs? = nil
 
@@ -143,7 +138,6 @@ final class DeviceStore {
 
     func get(_ code: String) -> SavedDevice? { list.first { $0.code == code } }
 
-    /// 开始会话时记下（名称、系统、凭证、对方公钥）
     func connected(code: String, name: String, os: String, resume: String, hostKey: String?, prefs: DevicePrefs? = nil) {
         var d = get(code) ?? SavedDevice(code: code, name: name)
         if !name.isEmpty { d.name = name }

@@ -82,7 +82,6 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     player.push({ seq: 1, key: true, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(1));
     const output = (f: any) => decoders[0].callbacks.output(f);
 
-    // 不增强：和以前一样按画面的大小画
     const a = frame(1);
     output(a);
     assert.deepEqual(sizes, [[1280, 720]]);
@@ -94,7 +93,6 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     assert.equal(a.closed, true);
     assert.deepEqual(sizes, [[1280, 720]], "大小没变不再报");
 
-    // 打开增强：没有新的帧也马上按显示的大小重画
     player.setLayout({ w: 1920, h: 1080 }, "medium");
     assert.deepEqual(enhanced, [[2, 1920, 1080, "medium"]]);
     assert.deepEqual([canvas.width, canvas.height], [1920, 1080]);
@@ -104,29 +102,24 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     player.setLayout({ w: 1920, h: 1080 }, "medium");
     assert.equal(draws.length, n, "没变不重画");
 
-    // 新的帧也增强
     output(frame(3));
     assert.deepEqual(enhanced.at(-1), [3, 1920, 1080, "medium"]);
 
-    // 增强不了（没有 WebGL2、出错）：用浏览器的高质量缩放画到显示的大小
     enhanceWorks = false;
     player.setLayout({ w: 2560, h: 1440 }, "high");
     assert.deepEqual([canvas.width, canvas.height], [2560, 1440]);
     assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 2560, 1440, "high"]);
 
-    // 要缩小：交给浏览器
     enhanceWorks = true;
     const calls = enhanced.length;
     player.setLayout({ w: 1000, h: 600 }, "high");
     assert.equal(enhanced.length, calls);
     assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
 
-    // 关掉：回到画面的大小
     player.setLayout(null, "off");
     assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
     assert.deepEqual(draws.at(-1)!.length, 4);
 
-    // 增强的结果画不上去（浏览器不支持）：这次和以后都用浏览器缩放，不再增强
     const drawImage = ctx.drawImage;
     ctx.drawImage = (...args: any[]) => {
       if (args[0] === enhancedCanvas) throw new Error("unsupported");
@@ -221,17 +214,14 @@ test("静止画面仅有一帧时解码超时触发 unsupported，正常出帧�
     firstFrameTimeoutMs: 25,
   });
   try {
-    // 切换期间残留的旧格式增量帧不能喂给当前解码器
     player.push({ seq: 1, key: true, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(4));
     player.push({ seq: 2, key: false, codec: "h264", width: 1280, height: 720, captureUs: 16000 }, new Uint8Array(4));
     assert.equal(decodeCalls, 1);
     assert.ok(keys >= 1);
 
-    // 只有这一帧（模拟静止画面）超时不产出画面 -> 触发 unsupported("av1")
     await new Promise((r) => setTimeout(r, 45));
     assert.deepEqual(unsupported, ["av1"]);
 
-    // 换回 h265 并正常出帧 -> recovered("h265")，取消超时不触发 unsupported
     player.push({ seq: 3, key: true, codec: "h265", width: 1280, height: 720, captureUs: 32000 }, new Uint8Array(4));
     decoders.at(-1).callbacks.output({
       timestamp: 3000, displayWidth: 1280, displayHeight: 720, close() {},

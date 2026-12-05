@@ -1,5 +1,3 @@
-//! 被控端服务：保持与服务器的连接（自动重连、取回原控制码），并为每个控制端请求启动会话。
-
 pub(crate) mod audio;
 pub mod capture;
 pub(crate) mod clock;
@@ -48,10 +46,6 @@ pub use airhand_link::host::HostCmd;
 use crate::config;
 use crate::status::StatusHub;
 
-/// 在"每显示器 DPI 感知"上下文中执行（线程级）。
-///
-/// DXGI 返回的是物理像素坐标，而 DPI 未感知的线程调用 `GetSystemMetrics` 等 API 会得到
-/// 缩放后的逻辑坐标，两者混用会导致鼠标位置错位。所有涉及坐标的调用都包在这里面。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(windows)]
@@ -70,7 +64,6 @@ pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。目前只有 macOS 需要用户授权。
 pub(crate) fn missing_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
@@ -83,7 +76,6 @@ pub(crate) fn missing_permissions() -> (bool, bool) {
     }
 }
 
-/// 走 Wi-Fi、AWDL 开着（只有 macOS 看，见 `crate::awdl::hint`）：告诉控制端画面可能周期性地卡顿
 pub(crate) fn awdl_hint() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -95,9 +87,6 @@ pub(crate) fn awdl_hint() -> bool {
     }
 }
 
-/// 本机复制的文件交给谁读（公告给控制端，它粘贴时来取）：一般是本进程直接读（[`LocalFs`]）；
-/// Windows 服务里的被控端是 SYSTEM，交给托盘以登录的用户的身份读（见 `winsvc::clip`），没有托盘就不公告。
-/// 一个都不在了（剪贴板里的路径都没了）时也不公告
 pub(crate) async fn clip_provider(
     paths: Vec<std::path::PathBuf>,
 ) -> Option<Arc<dyn airhand_link::files::Provider>> {
@@ -111,8 +100,6 @@ pub(crate) async fn clip_provider(
     (!local.is_empty()).then(|| Arc::new(local) as Arc<dyn airhand_link::files::Provider>)
 }
 
-/// 托盘菜单里切换"结束远程后锁屏"（见 [`ending`]）：写进 config.toml，马上生效，托盘里跟着变。
-/// 写不进去就不改（不然重新启动之后又变回去，和菜单里看到的不一样）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     match config::save_lock_on_end(on) {
         Ok(()) => {
@@ -124,13 +111,10 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
         }
         Err(e) => warn!("can't change locking the screen when the remote control ends: {e:#}"),
     }
-    // 勾选项被点击时系统已经翻转了勾选状态：没改成也要按现在的刷新一次
     let on = ending::lock_on_end();
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
 }
 
-/// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
-/// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
     match config::save_prevent_sleep(on) {
         Ok(()) => {
@@ -143,7 +127,6 @@ pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.prevent_sleep = Some(on));
 }
 
-/// 采集失败是不是因为缺少系统权限（这种情况由会话用 `Notice::MissingPermissions` 单独说明）。
 pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -156,19 +139,10 @@ pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
     }
 }
 
-/// 本机的控制码和取回它用的密钥（服务器分配的，固定不变，见 `airhand_proto::signal` 的"固定控制码"）。克隆出来的是同一份。
-///
-/// 同一个进程里被控端停下再启动时（托盘进程里被控端一直运行，现在只有测试这样做；以前 macOS / Linux 打开控制台时
-/// 被控端会停下）要接着用现在的控制码，所以服务器分配、更换控制码、换密钥时都记在这里，
-/// 不能再从 [`config::settings`] 拿：那是进程启动时读到的内容，之后的变化都不在里面——拿着它去取回，
-/// 刚装好（还没有控制码）时每次都会领到一个新的，更换过控制码时又会把换掉的旧控制码取回来。
-/// 只在内存里：配置文件写不进去时，这次运行里也不会丢
 #[derive(Clone, Default)]
 pub struct HostCode(Arc<Mutex<Option<Option<Reclaim>>>>);
 
 impl HostCode {
-    /// 现在的控制码，`None`：还没有（让服务器分配一个）。第一次用时从配置文件读。不在创建时读：
-    /// Windows 安装版的托盘也有一份但用不到，它解不开服务保存的密钥
     fn current(&self) -> Option<Reclaim> {
         *self.lock().get_or_insert_with(|| config::settings().code())
     }
@@ -192,7 +166,6 @@ pub struct BindingSync {
 }
 
 impl BindingSync {
-    /// 重新加载当前服务器的 `[host].binding` 并通知服务器刷新认证（绑定或解绑之后调用）
     pub fn refresh(&self) {
         let server = config::link().server.clone();
         let next = config::host_binding(&server);
@@ -208,8 +181,6 @@ impl BindingSync {
     }
 }
 
-/// 同步安全策略（是否允许远控、剪切板同步、防窥模式、勿扰时段、结束锁屏、远程终端）到运行时状态与 StatusHub；
-/// 关闭“允许远程控制本机”时立即断开所有在途控制端。
 pub(crate) fn apply_security_settings(
     hub: &StatusHub,
     cmds: &mpsc::UnboundedSender<HostCmd>,
@@ -243,7 +214,6 @@ pub struct HostService {
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
     sync: BindingSync,
-    /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
 }
 
@@ -256,8 +226,6 @@ fn to_bound_account(b: &config::HostBinding) -> crate::status::BoundAccount {
 }
 
 impl HostService {
-    /// 启动被控端，状态写进 `hub` 的 [`AppStatus::host`](crate::status::AppStatus::host)。
-    /// `code`：取回哪个控制码；同一个进程里停下再启动的被控端要用同一个 [`HostCode`]
     pub fn start(hub: StatusHub, code: HostCode) -> Self {
         clock::init();
         encoder::prewarm();
@@ -269,7 +237,6 @@ impl HostService {
                 gpu::refresh(&gpu_hub);
             });
         let lock_on_end = Some(ending::lock_on_end());
-        // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
         let allow_remote_control = Some(crate::client_settings::allow_remote_control());
@@ -323,23 +290,19 @@ impl HostService {
         let _ = self.cmd.send(c);
     }
 
-    /// 重新加载当前服务器的 `[host].binding` 并通知服务器刷新认证（绑定或解绑之后调用）
     pub fn refresh_binding(&self) {
         self.sync.refresh();
     }
 
-    /// 在 Windows 系统服务中交给命名管道句柄，用于在写入 `[host].binding` 后同步刷新
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn binding_sync(&self) -> BindingSync {
         self.sync.clone()
     }
 
-    /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
     pub fn gate(&self) -> &Arc<DesktopGate> {
         &self.gate
     }
 
-    /// 向被控端发命令的另一个入口（系统服务里的被控端经命名管道收到托盘的命令）
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn commands(&self) -> mpsc::UnboundedSender<HostCmd> {
         self.cmd.clone()
@@ -348,7 +311,6 @@ impl HostService {
 
 impl Drop for HostService {
     fn drop(&mut self) {
-        // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
         self.maintenance.abort();
     }
@@ -397,7 +359,6 @@ async fn run(
     binding: Arc<std::sync::Mutex<Option<config::HostBinding>>>,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
-    // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
     let initial_server = config::link().server.clone();
     let events = Arc::new(TrayStatus {
@@ -426,9 +387,7 @@ async fn run(
             prev_server = Some(link.server.clone());
         }
         {
-            // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
             let reclaim = code.current();
-            // 换服务器时要把这一轮整个丢掉：命令经一个每轮新建的通道转过去
             let (tx, rx) = mpsc::unbounded_channel();
             let gate = gate.clone();
             let host = airhand_link::host::run(
@@ -447,12 +406,10 @@ async fn run(
             tokio::pin!(host);
             loop {
                 tokio::select! {
-                    // 不会结束（一直重连）
                     () = &mut host => break,
                     Some(cmd) = cmds.recv() => {
                         let _ = tx.send(cmd);
                     }
-                    // 控制台里换了服务器设置（见 config::set_server）
                     Ok(()) = links.changed() => {
                         info!("the relay server settings changed, reconnecting the host");
                         break;
@@ -460,13 +417,10 @@ async fn run(
                 }
             }
         }
-        // 旧的连接和它上面的会话已经随着上面那一轮结束了：托盘里的控制码、正在控制本机的控制端都清掉，
-        // 用新的设置重新连接（控制码照样先试着取回）
         events.offline();
     }
 }
 
-/// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里
 struct TrayStatus {
     hub: StatusHub,
     gate: Arc<DesktopGate>,
@@ -510,7 +464,6 @@ impl TrayStatus {
     }
 }
 
-/// 保存控制码（找不到配置文件的位置时什么也不做）。写不进去只是下次启动时换一个控制码，不影响这次运行
 async fn save_code(code: Option<Reclaim>) {
     let r = tokio::task::spawn_blocking(move || config::save_code(code)).await;
     if let Ok(Err(e)) = r {
@@ -574,7 +527,6 @@ impl HostEvents for TrayStatus {
     }
 
     async fn registered(&self, code: Reclaim, changed: bool) {
-        // 先记下来再保存：保存的时候被控端被停下（任务在这里被中止）也不丢
         self.code.set(Some(code));
         if changed {
             save_code(Some(code)).await;
@@ -600,9 +552,7 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
-        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
         terminal::kill_all();
-        // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {
             self.gate.reset();
         }
@@ -613,8 +563,6 @@ impl HostEvents for TrayStatus {
 mod tests {
     use super::*;
 
-    /// 服务器分配、换了密钥、放弃（更换控制码）都记进 [`HostCode`]：被控端停下再启动时取回的是现在的控制码，
-    /// 不是进程启动时配置文件里的（测试里没有配置文件：一开始没有控制码）
     #[tokio::test]
     async fn restarted_host_reclaims_the_current_code() {
         let code = HostCode::default();
@@ -627,7 +575,6 @@ mod tests {
             binding: Arc::default(),
             server: std::sync::Mutex::new(String::new()),
         };
-        // 托盘里只有一份，被控端每次启动拿的是它的克隆
         let next_start = code.clone();
 
         let first = Reclaim {
@@ -638,7 +585,6 @@ mod tests {
         assert_eq!(next_start.current(), Some(first));
         assert_eq!(hub.borrow().host.code, Some(123_456));
 
-        // 断开所有控制端之后服务器换了密钥
         let rekeyed = Reclaim {
             secret: [2; 16],
             ..first
@@ -646,7 +592,6 @@ mod tests {
         events.registered(rekeyed, true).await;
         assert_eq!(next_start.current(), Some(rekeyed));
 
-        // 更换控制码：先放弃旧的（这时停下的话，再启动时领一个新的，不会取回旧的），再领到新的
         events.released().await;
         assert_eq!(next_start.current(), None);
         let second = Reclaim {

@@ -2,12 +2,9 @@ import Foundation
 import Observation
 import UIKit
 
-/// 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
-/// 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
 @Observable
 final class ControllerClient {
     private(set) var server: ServerState = .connecting
-    /// 设置不完整（没有服务器地址）等启动失败的原因
     private(set) var startError: String?
 
     @ObservationIgnored private let lock = NSLock()
@@ -28,10 +25,8 @@ final class ControllerClient {
         self.learnTrust = learnTrust
     }
 
-    /// 当前的句柄，没有连接（例如设置不对）时为 0
     var handle: Int64 { lock.lock(); defer { lock.unlock() }; return _handle }
 
-    /// 当前的服务器状态（任意线程）
     @ObservationIgnored private var _state: ServerState = .connecting
     var state: ServerState { lock.lock(); defer { lock.unlock() }; return _state }
 
@@ -63,7 +58,6 @@ final class ControllerClient {
         }
     }
 
-    /// 会话开始用这条连接（会话结束时 release）
     func acquire() {
         lock.lock(); users += 1; lock.unlock()
         DispatchQueue.main.async { self.stopWork?.cancel() }
@@ -75,7 +69,6 @@ final class ControllerClient {
         DispatchQueue.main.async { self.scheduleStop() }
     }
 
-    /// 服务器设置变了：用新设置重新连接（正在进行的会话会断开）
     func restart() {
         stop()
         lock.lock(); let need = foreground || users > 0; lock.unlock()

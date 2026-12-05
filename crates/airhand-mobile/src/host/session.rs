@@ -1,12 +1,3 @@
-//! 被控端的单个远控会话：手机的 [`Platform`]（对应桌面版的 `client/src-tauri/src/host/session.rs`）。
-//!
-//! 协议层的事（Pong、失联检测、踢人时发 Bye、画质设置的校验）和桌面版一样在 [`airhand_link::host::serve`]。
-//! 让不让这个控制端进来和桌面版一样看配对（[`Shared`] 的 `Gate`）：配对过的直接连上，控制端确认了握手之后
-//! Kotlin 提醒手机前的人有人连上来了（[`Platform::confirmed`]）。
-//!
-//! 采集、编码、注入输入都在 Kotlin 那边：画面、声音由 [`Shared`] 的分发器交给会话，控制端的输入和剪贴板变成给 Kotlin 的事件，
-//! 显示器、编码器、权限这些变化经广播（[`Shared::broadcast`]）发给所有会话。
-
 use std::sync::Arc;
 
 use airhand_link::host::{
@@ -33,7 +24,6 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         video::QUEUE,
         audio::QUEUE,
         move |admitted, senders| {
-            // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
             let mut phone = Phone::new(sh, id, senders);
             phone.publish = Some((ip, admitted.clone()));
             phone
@@ -42,22 +32,18 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
     .await
 }
 
-/// 手机上的一个会话
 pub(crate) struct Phone {
     shared: Arc<Shared>,
     id: u64,
     out: Outbox,
     video: mpsc::Sender<Bytes>,
     audio: mpsc::Sender<Bytes>,
-    /// 发给所有会话的消息：会话开始时订阅（Hello 里带着那时的状态，之后的变化从这里来）
     broadcasts: Option<broadcast::Receiver<Encoded>>,
-    /// 控制端确认了握手时在列表里显示的（[`Platform::confirmed`]）
     publish: Option<(std::net::IpAddr, Admitted)>,
 }
 
 impl Phone {
     pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
-        // 剪贴板里的文件（控制端也支持时）：手机分享给 Airhand 的文件公告给这个会话的控制端（见 crate::files）
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
         }
@@ -65,7 +51,6 @@ impl Phone {
             shared,
             id,
             out: senders.out,
-            // 手机只有一块屏幕：只有第 0 路画面
             video: senders
                 .video
                 .into_iter()
@@ -78,7 +63,6 @@ impl Phone {
     }
 }
 
-/// 会话随时可能在某个 await 处被取消（断网、更换控制码、停止共享）：清理工作放在 Drop 里
 impl Drop for Phone {
     fn drop(&mut self) {
         self.shared.files.lock().unwrap().remove(&self.id);
@@ -89,13 +73,11 @@ impl Drop for Phone {
     }
 }
 
-/// 这个会话的画面确认交给画面分发（读任务里调用）
 struct VideoAcks {
     shared: Arc<Shared>,
     id: u64,
 }
 
-/// 手机只有一块屏幕，只发第 0 路画面：别的路的不管
 impl Acks for VideoAcks {
     fn ack(&self, stream: u8, seq: u32, arrived: u64) {
         if stream == 0 {
@@ -103,17 +85,14 @@ impl Acks for VideoAcks {
         }
     }
 
-    /// 画面换了路（中转 ⇄ 直连）：这个会话的码率控制从头量时延；直连断了的话从关键帧重新加入
     fn path_changed(&self, lost: bool) {
         self.shared.video.path_changed(self.id, lost);
     }
 
-    /// 控制端等不到帧了（帧流）：MediaCodec 不能控制长期参考帧，这个会话从关键帧重新加入（同一处报告第二次才这样做）
     fn lost(&self, stream: u8, decoded: u32) -> bool {
         stream == 0 && self.shared.video.lost(self.id, decoded)
     }
 
-    /// 该观看者的帧流停顿报告交给自己的码率控制。
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         if stream == 0 {
             self.shared.video.feedback(self.id, fb);
@@ -131,7 +110,6 @@ impl Platform for Phone {
         })
     }
 
-    /// 控制端确认了握手：这时才在列表里显示它（Kotlin 随之提醒本机用户）。会话这时已经开始了（看得到画面）
     fn confirmed(&mut self) {
         if let Some((ip, admitted)) = self.publish.take() {
             self.shared.admitted(self.id, ip, &admitted);
@@ -140,7 +118,6 @@ impl Platform for Phone {
 
     async fn start(&mut self, start: Start) -> Result<()> {
         let sh = &self.shared;
-        // 先订阅再读现在的状态：之后的变化都会收到，之前的都在 Hello 里
         self.broadcasts = Some(sh.broadcast.subscribe());
         {
             let info = sh.info.lock().unwrap();
@@ -154,11 +131,9 @@ impl Platform for Phone {
                 platform: info.platform,
                 touch: info.touch,
                 actions: info.actions.clone(),
-                // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
             }))?;
-            // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !info.input && info.platform != airhand_proto::session::Platform::Ios {
                 self.out
                     .send(&HostMsg::Notice(Some(Notice::MissingPermissions {
@@ -187,15 +162,12 @@ impl Platform for Phone {
     async fn request(&mut self, req: Request) -> Result<()> {
         let sh = &self.shared;
         match req {
-            // 晚到太久的输入已经换成了"释放所有按键"
             Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
             Request::Settings(s) => sh.video.set_settings(self.id, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
-            // 手机只有一块屏幕、一路画面
             Request::Keyframe(Some(_)) | Request::View(_) => {}
             Request::Clipboard(text) => sh.event(json!({ "type": "clipboard", "text": text })),
-            // 控制端复制了文件：交给 Kotlin 放进手机的剪贴板（content URI，别的应用读的时候才取，见 crate::files）
             Request::ClipboardFiles(offer) => {
                 let key = crate::files::register(offer.clone());
                 sh.events.push(crate::files::event(key, &offer));
@@ -205,11 +177,8 @@ impl Platform for Phone {
                     .subscribe(self.id, self.audio.clone(), self.out.clone())
             }
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
-            // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
-            // 手机没有防窥模式与自定义虚拟屏幕：不发 HostMsg::Privacy / VirtualDisplay，控制端不会显示开关
             Request::Privacy(_) | Request::VirtualDisplay { .. } => {}
-            // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
             Request::UnlockPin(_) => {
                 self.out.send(&HostMsg::Unlock {
@@ -234,7 +203,6 @@ impl Platform for Phone {
                 let lane = msg.lane();
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
-                    // 剪贴板：网络慢、前面排满了就丢掉这一次
                     Err(SendError::Full) if lane == SessionLane::Bulk => {
                         warn!(session_id = self.id, "dropped a clipboard update");
                     }
@@ -244,7 +212,6 @@ impl Platform for Phone {
             Err(broadcast::error::RecvError::Lagged(n)) => {
                 warn!(session_id = self.id, n, "missed broadcast messages");
             }
-            // 发送端在 Shared 里，会话拿着 Shared：不会发生
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
         Ok(())
@@ -254,7 +221,6 @@ impl Platform for Phone {
         self.shared.video.ack_stalled(self.id)
     }
 
-    /// 清理在 Drop 里（会话被取消时也要做）
     async fn stop(self) {}
 }
 
@@ -300,7 +266,6 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            // 一帧占在途字节上限的 2/5：发了两帧之后就放不下了
             let big = vec![0; airhand_link::flow::FlowState::default().window_bytes() * 2 / 5];
             for i in 0..3 {
                 sh.video.push(
@@ -335,7 +300,6 @@ mod tests {
         assert!(video_off && audio_off && released);
     }
 
-    /// 控制端确认了握手才出现在列表里（Kotlin 这时提醒本机用户），带着安全码，刚配对的标出来
     #[tokio::test]
     async fn confirmed_controllers_are_listed() {
         let cfg: HostConfig = serde_json::from_value(json!({
@@ -387,7 +351,6 @@ mod tests {
             got[0]["list"],
             json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true }])
         );
-        // 只发布一次
         phone.confirmed();
         assert!(lists(&host).is_empty());
     }

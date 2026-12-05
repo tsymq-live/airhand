@@ -1,19 +1,3 @@
-// macOS：Airhand Plus 的 AWDL 助手（Airhand Plus 这边的说明见 awdl/mod.rs）。
-//
-// 由 launchd 以 root 身份按需启动（/Library/LaunchDaemons/app.airhandplus.awdl.plist，有连接来了才启动），
-// 只做一件事：有远程控制会话"拿着"它的时候让 awdl0 一直关着——系统（隔空投送、接力、随航……）随时会把它打开，
-// 路由套接字一报接口变了就再关上；最后一个拿着的连接断开（会话结束，Airhand Plus 退出或者崩溃也一样）时恢复成
-// 拿着之前的样子。没有连接 30 秒之后退出，下一次连接来了 launchd 再启动它。
-//
-// 协议（Unix 套接字，一行一条，都是 ASCII）：
-//   助手 → 连上来的：  "airhand-plus-awdl <版本>\n"
-//   连上来的 → 助手：  "hold\n"           拿着：这条连接开着期间 awdl0 一直关着
-//   助手 → 连上来的：  "ok\n"             已经关上了（或者这台 Mac 没有 awdl0）
-//                     "error <errno>\n"  没关上（之后照样一直在关）
-// 别的输入、太长的一行：断开这条连接。不接受任何参数（接口名、路径……都是写死的）。
-//
-// 调试：`app.airhandplus.awdl --socket <路径>` 不经过 launchd，自己监听这个路径（不是 root 时关不上 awdl0，回答 error）。
-
 #include <errno.h>
 #include <fcntl.h>
 #include <launch.h>
@@ -33,20 +17,13 @@
 #include <time.h>
 #include <unistd.h>
 
-// 改了协议或者行为就加一：Airhand Plus 读已安装的助手里的这一行，旧了就提示更新（见 awdl/helper.rs）
 #define GREETING "airhand-plus-awdl 1\n"
 #define IFNAME "awdl0"
-// 同时连着的最多这么多（每个远程控制会话一条，再多的直接断开）
 #define MAX_CLIENTS 16
-// 最多同时从 launchd 拿到这么多个监听套接字
 #define MAX_LISTENERS 4
-// 没有连接这么久就退出
 #define IDLE_EXIT_MS (30 * 1000)
-// 连上来却一直不说话的连接，这么久之后断开（不然助手退出不了）
 #define SILENT_MS (10 * 1000)
-// 拿着的时候，除了等路由套接字的通知，还隔这么久看一眼（唤醒之后、漏了通知）
 #define RECHECK_MS 2000
-// 系统和我们抢的时候（一直有东西要用 AWDL），一秒最多关这么多次，剩下的留给下一次定时检查
 #define MAX_LOWER_PER_SEC 20
 
 struct client {
@@ -80,7 +57,6 @@ static void prepare_fd(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 }
 
-/// awdl0 的标志。没有这个接口（没有 Wi-Fi 网卡）时 errno 是 ENXIO
 static int get_flags(short *flags) {
     struct ifreq r;
     memset(&r, 0, sizeof r);
@@ -90,7 +66,6 @@ static int get_flags(short *flags) {
     return 0;
 }
 
-/// 打开 / 关上 awdl0。返回 0 或者 errno；没有这个接口算成功
 static int set_up(bool up) {
     struct ifreq r;
     memset(&r, 0, sizeof r);
@@ -106,7 +81,6 @@ static int set_up(bool up) {
     return 0;
 }
 
-/// 拿着的时候：开着就关上
 static int keep_down(void) {
     short flags;
     if (get_flags(&flags) < 0) return errno == ENXIO ? 0 : errno;
@@ -182,7 +156,6 @@ static void drop_client(int i) {
 }
 
 static void say(int fd, const char *s) {
-    // 很短，套接字缓冲区一定放得下；对方已经走了也不要紧
     (void)!write(fd, s, strlen(s));
 }
 
@@ -204,13 +177,11 @@ static void accept_client(int listener) {
     say(fd, GREETING);
 }
 
-/// 读这个连接说的话。返回 false：要断开它
 static bool serve_client(struct client *c) {
     for (;;) {
         ssize_t n = read(c->fd, c->buf + c->len, sizeof c->buf - c->len);
         if (n == 0) return false;
         if (n < 0) return errno == EAGAIN || errno == EINTR;
-        // 拿着之后对方不该再说什么
         if (c->holds) return false;
         c->len += (size_t)n;
         char *nl = memchr(c->buf, '\n', c->len);
@@ -240,7 +211,6 @@ static void on_signal(int sig) {
     errno = saved;
 }
 
-/// 调试用：自己监听 `path`
 static int listen_at(const char *path) {
     struct sockaddr_un a;
     memset(&a, 0, sizeof a);
@@ -349,7 +319,6 @@ int main(int argc, char **argv) {
         t = now_ms();
 
         if (ready > 0) {
-            // 先看已有的连接（从后往前：断开的那个由最后一个顶上）
             for (int i = nclients - 1; i >= 0; i--) {
                 short ev = fds[first_client + i].revents;
                 if (ev && !serve_client(&clients[i])) drop_client(i);
@@ -362,7 +331,6 @@ int main(int argc, char **argv) {
                 keep_down();
             }
         }
-        // 连上来却一直不说话的
         for (int i = nclients - 1; i >= 0; i--) {
             if (!clients[i].holds && t - clients[i].since >= SILENT_MS) drop_client(i);
         }

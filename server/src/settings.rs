@@ -1,8 +1,3 @@
-//! 热加载系统配置与运行期原子镜像。
-//!
-//! 环境变量提供初始默认值；管理员在 Web 管理后台修改并保存至 SQLite 后，
-//! [`RuntimeSettings`] 立即更新，QUIC Broker 与正在运行的中转限速器无需重启即可生效。
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -164,7 +159,6 @@ pub struct SmtpConfigUpdate {
     pub security: SmtpSecurity,
     #[serde(default)]
     pub username: String,
-    /// `None` 或 `"********"` 保留已保存的密码；`Some("")` 清除密码；其余更新。
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
@@ -268,12 +262,10 @@ pub struct OAuthProviderUpdate {
     pub enabled: bool,
     #[serde(default)]
     pub client_id: String,
-    /// `None` 或 `"********"` 保留已保存的密钥；`Some("")` 清除密钥；其余更新。
     #[serde(default)]
     pub client_secret: Option<String>,
 }
 
-/// 启动环境变量传入的默认配置。
 #[derive(Debug, Clone)]
 pub struct SettingsDefaults {
     pub registration_mode: RegistrationMode,
@@ -346,7 +338,6 @@ impl Settings {
         }
     }
 
-    /// 从数据库 `settings` 键值表覆盖默认配置。
     pub fn apply_db_rows(&mut self, rows: &HashMap<String, String>) {
         if let Some(v) = rows.get(KEY_REGISTRATION_MODE)
             && let Some(m) = RegistrationMode::parse(v)
@@ -614,7 +605,6 @@ pub struct MaskedSettings {
 pub struct SettingsUpdate {
     pub registration_mode: Option<RegistrationMode>,
     pub guest_relay_kbps: Option<u64>,
-    /// 双层 `Option` 允许区分“未传此字段”和“显式传 `null`（不限）”。
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub file_limit_bytes: Option<Option<u64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -651,7 +641,6 @@ fn unpack_limit(v: u64) -> Option<u64> {
     (v != UNLIMITED_FILE_LIMIT).then_some(v)
 }
 
-/// 线程安全、热更新的运行期配置镜像。
 pub struct RuntimeSettings {
     inner: RwLock<Settings>,
     guest_relay_kbps: Arc<AtomicU64>,

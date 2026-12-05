@@ -56,15 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-/**
- * 手机 / 平板的主界面：三个页签
- *
- * * **远程**：输入控制码连接别的设备，下面是连接过的设备，点一下就连；
- * * **共享本机**：让别人看 / 操作这台手机（控制码、谁在看、权限）；
- * * **设置**：服务器、本机名称、默认画质和操作方式等。
- *
- * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
- */
 class MainActivity : ComponentActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
@@ -107,7 +98,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val terminal by app.terminal.collectAsState()
     var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
 
-    // 连上了（或者在等对方上线时对方上线了）：打开远程画面
     LaunchedEffect(session) {
         val s = session ?: return@LaunchedEffect
         var opened = false
@@ -119,7 +109,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    // 远程终端也一样：连上了（或者等的电脑上线了）打开终端界面
     LaunchedEffect(terminal) {
         val s = terminal ?: return@LaunchedEffect
         var opened = false
@@ -131,7 +120,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    // 自动检查更新（打开了的话，最多 6 小时一次）。自动检查找到了新版本：提示一次，点"更新"就下载安装
     LaunchedEffect(Unit) {
         app.updater.autoCheck()
         app.updater.state.collect { st ->
@@ -147,7 +135,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    // 之前意外退出过（闪退、无响应、正在用的时候被系统杀掉，见 CrashLog）：提示一次，可以去设置里复制崩溃日志反馈
     LaunchedEffect(Unit) {
         CrashLog.unseen.first { it }
         withContext(Dispatchers.IO) { CrashLog.markSeen() }

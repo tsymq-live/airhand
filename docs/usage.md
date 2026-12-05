@@ -4,398 +4,128 @@
 
 ## Host (default)
 
-Double-click to run (on Windows install it first, see [Windows installation](#windows-installation)). A tray icon appears in the bottom-right corner (on macOS in the menu bar at the top of the screen, on Linux in the top bar / panel status area). Grey means not connected to the server, coloured means connected. The right-click menu (a plain click on macOS) contains:
+Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = connected). Menu items: server status, fixed **control code** (survives restarts/upgrades; retired after 180 days idle), **pairing code** (required for first-time peers unless bound to the same account with pairing-free access; pauses after 5 wrong guesses), connected controllers + **safety code** + **Disconnect all controllers**, **Change control code** (rotates pairing code & forgets peers), **Forget paired controllers**, **Open console**, **Start with Windows / Open at login**, **Lock screen when remote control ends** (`lock_on_end`, default on; waits 30 s on drop), **Allow remote terminal** (`remote_terminal`, default on), **Prevent automatic sleeping** (macOS), **Pause AirDrop during remote control** (macOS), **Encoding GPU**, **Language**, **Uninstall Airhand Plus…** (macOS), **Quit**.
 
-- Server status
-- The **control code** and "Copy control code"
-- The **pairing code**, "Copy pairing code" and **Change pairing code**: a controller that hasn't paired with this computer needs it, besides the control code, the first time it connects (see "Pairing" below)
-- Who is controlling this computer right now (with the **safety code** after each connection), and **Disconnect all controllers**
-- **Change control code**: the old code stops working immediately and connected controllers are disconnected; the pairing code changes too and all paired controllers are forgotten
-- **Forget paired controllers**: they'll need the pairing code again
-- Open console and **Start with Windows** (Windows; **Start when you sign in** when installed just for you) / **Open at login** (macOS) / **Lock screen when remote control ends** (see below) / **Prevent automatic sleeping** (macOS, see below) / **Pause AirDrop during remote control** (macOS, see below) / **Encoding GPU** / Language / **Uninstall Airhand Plus…** (macOS, see [Uninstalling](#uninstalling)) / Quit
-
-After a network drop the host reconnects automatically with exponential backoff and **gets its old control code back**, even after a server restart. The code is **fixed**: it's saved in `config.toml`, and the server keeps it for this computer however long it stays offline (codes unused for 180 days are released), so it stays the same across restarts and upgrades until you change it.
-
-**Pairing**: the relay server assigns control codes, so it knows all of them; the control code alone therefore doesn't get anyone in (otherwise the server could connect by itself). The first time a controller connects to this computer it has to enter the 6-digit **pairing code** from the tray menu; the pairing code never goes through the server. After that this computer remembers the controller and the control code is enough. After 5 wrong pairing codes in a row pairing is paused (the tray says so) until you pick a new pairing code. There's no way to turn pairing off. See [Security → End-to-end encryption](security.md#end-to-end-encryption).
-
-**Locking when the remote control ends** (on by default): when the remote control ends this computer locks its screen, and [privacy mode](#privacy-mode) ends with it (the screen is locked before the monitors come back, so the desktop never shows). It locks right away when the controller disconnects; if the connection dropped, after 30 seconds if it didn't come back; not while another controller is still connected. Disconnecting all controllers from the tray, or quitting Airhand Plus while a controller is connected, locks it too. To keep the screen unlocked, uncheck **Lock screen when remote control ends** in the tray menu; it takes effect right away (it's saved as `lock_on_end` in `config.toml`, see [Configuration file](#configuration-file)).
-
-> On Linux the tray icon uses AppIndicator. It works out of the box on Ubuntu, KDE, Xfce and similar; stock GNOME needs the "AppIndicator and KStatusNotifierItem Support" extension. Without an AppIndicator library the program still runs as a host and prints the control code to the log (stderr).
-
-> On macOS the host needs two system permissions: **Screen & System Audio Recording** (to capture the screen and sound) and **Accessibility** (to control the keyboard and mouse). macOS asks on the first start; while one is missing, the menu says so, and clicking that item opens the matching page in System Settings → Privacy & Security. A connected controller is told which permission is missing too (in the controller's own language), and the message goes away once it is granted. After granting Screen & System Audio Recording, reopen Airhand Plus. Airhand Plus normally lives in the menu bar only and shows up in the Dock while the console is open.
-
-> **Open at login** on macOS (switched in the menu bar icon's menu): after you log in, Airhand Plus starts in the menu bar by itself, so the Mac can still be controlled after a restart (on macOS programs can only run after login, and the login window can't be captured anyway; with automatic login it amounts to starting at boot). It is the same entry as "Open at Login" in System Settings → General → Login Items ("Login Items & Extensions" on some versions of macOS), so turning it off there works too and the menu follows. **It's turned on the first time Airhand Plus runs from the Applications folder** (macOS shows a "Login Item Added" notification), and only that once: if you turn it off, it stays off and Airhand Plus never turns it back on by itself. Only an Airhand Plus in the Applications folder (`/Applications` or `~/Applications`) can turn it on: when it's opened straight from Downloads or a disk image, macOS runs it from a temporary location that won't be there next time, so the menu asks you to move it to the Applications folder first.
-
-> **Lock screen and sleep** on macOS: while a controller is connected the Mac doesn't turn its display off or go to sleep because nobody touches the keyboard and mouse. A locked Mac can still be controlled: if its display is off, Airhand Plus wakes it when a controller connects, you see the lock screen and typing the password unlocks it (with **Lock screen when remote control ends** on, it locks again after you disconnect). But a Mac that is **asleep** is offline (programs are frozen and the connection to the server drops), so controllers can't reach it until it wakes up. To keep it reachable, check **Prevent automatic sleeping** in the menu bar icon's menu (off by default, takes effect right away, saved as `prevent_sleep` in `config.toml`): while Airhand Plus runs as a host on a power adapter the Mac doesn't sleep when idle or when you close a laptop's lid, and the display still turns off; on battery it sleeps as usual. It works much like "Prevent automatic sleeping when the display is off" in System Settings (under Energy on desktops, Battery → Options on laptops), except that it only applies while Airhand Plus runs, also covers a closed lid and doesn't change your settings. Choosing Sleep from the Apple menu, closing the lid on battery and a low battery still put it to sleep.
->
-> **Privacy mode**: when a controller turns it on (see [Privacy mode](#privacy-mode)), all of this Mac's displays go black (the backlight stays on) with a black window over each of them, and its keyboard, mouse and trackpad stop working, while the controller still sees and controls everything. Airhand Plus needs the **Accessibility** permission for it (the host needs it to control the keyboard and mouse anyway); without it the controller's switch is greyed out. No display settings are changed: when Airhand Plus quits (or crashes) the displays, keyboard and mouse come back right away.
->
-> **Closing the lid during remote control** (MacBook): on a power adapter the Mac keeps running and stays under control. While a controller is connected to a MacBook on power with no external display (and, with **Prevent automatic sleeping** on, all the time Airhand Plus runs as a host, so a controller connecting after the lid has been closed gets a picture too), Airhand Plus keeps a virtual display ready that mirrors the built-in one ("Airhand Plus" in System Settings → Displays; the screen may flash once when it's added and when it's removed). While it mirrors, a 120 Hz display may run at 60 Hz. You won't notice it, and the controller still sees one display. Close the lid and macOS switches to it: the windows move onto it and the controller keeps seeing and controlling the desktop, with sound. Open the lid and macOS switches back. A Mac with no display connected (a Mac mini) gets a virtual display too. Without **Prevent automatic sleeping**, the virtual display stays for 30 seconds after the last controller disconnects (in case it reconnects); after that a Mac with its lid closed goes to sleep as usual. On battery a closed lid still puts the Mac to sleep.
-
-> **Periodic stutter over Wi-Fi** (macOS): AirDrop, AirPlay, Sidecar, Universal Control and similar features use a Wi-Fi peer-to-peer link (AWDL) that shares the Mac's wireless card with Wi-Fi. While it's on, it keeps switching the card to its own channel for a moment, and meanwhile the remote control's picture and input just wait. When the Mac being controlled is on Wi-Fi with AWDL on, the controller shows a notice (click it to dismiss; it doesn't come back in that tab). There are three ways out:
->
-> - **Use an Ethernet cable** (best): it doesn't go through the wireless card, so nothing interferes.
-> - Check **Pause AirDrop during remote control** in the menu bar icon's menu (off by default, takes effect right away, saved as `pause_awdl` in `config.toml`): while this Mac is on Wi-Fi and is being controlled or controls another computer, Airhand Plus pauses AWDL, and resumes it 20 seconds after the last connection ends (so reconnecting doesn't flip it back and forth); on Ethernet nothing is paused. While it's paused the menu says "AirDrop is paused", and this Mac's AirDrop, AirPlay to this Mac, Sidecar, Universal Control, Continuity Camera, iPhone Mirroring and the like don't work. The first time you turn it on, Airhand Plus explains this and then installs a small helper that does only this: it runs with system privileges, so you enter an administrator password once. macOS then notifies you that a background item was added; the helper is listed under "Allow in the Background" in System Settings → General → Login Items & Extensions, and if you turn it off there nothing can be paused (the menu says so). Turning the option off keeps the helper (it doesn't run when there's no remote control); it's removed when you uninstall Airhand Plus (see [Uninstalling](#uninstalling)).
-> - Set the router's 5 GHz channel to **149** (or 44; 6 on 2.4 GHz): those are the channels AWDL uses anyway, and switching costs much less when Wi-Fi is on the same one. iPhones and iPads can't pause their own AWDL when they're the controller, so this helps them too.
+- **Linux**: uses AppIndicator (GNOME needs the AppIndicator extension); falls back to headless logging if unavailable.
+- **macOS**: requires **Screen & System Audio Recording** and **Accessibility** permissions (reopen after granting Screen Recording). **Open at login** enables once on first launch from `/Applications` or `~/Applications`. **Prevent automatic sleeping** keeps AC-powered Macs awake (even with lid closed, via standby virtual display) without altering system energy settings. **Pause AirDrop during remote control** installs a root helper (`app.airhandplus.awdl`) to disable `awdl0` on Wi-Fi while active (or set router 5 GHz to channel 149/44, 2.4 GHz to 6).
 
 ## Windows installation
 
-On Windows Airhand Plus is installed with its installer, either for all users or just for you:
-
 | | For all users (recommended) | Just for me |
 |---|---|---|
-| Administrator rights | Needed | Not needed |
-| Installed into | `C:\Program Files\Airhand Plus`, shared by all users | `%LOCALAPPDATA%\Programs\Airhand Plus`, only for you |
-| Host | A system service: the lock screen, the sign-in screen and UAC prompts can be controlled too | Inside the tray process, running as you: the lock screen, the sign-in screen and UAC prompts can't be controlled, and windows running as administrator can only be viewed |
-| Starts automatically | With Windows, so the computer can be controlled before anyone signs in | When you sign in |
-| Install folder | Only inside Program Files: the service runs the program there as SYSTEM, and elsewhere ordinary users might be able to change it | Not inside Program Files or the Windows folder: settings are saved next to the program |
+| Admin rights | Needed | Not needed |
+| Install dir | `C:\Program Files\Airhand Plus` | `%LOCALAPPDATA%\Programs\Airhand Plus` |
+| Host | `AirhandPlus` SYSTEM service (controls UAC/lock/sign-in) | Tray process (user rights only) |
+| Autostart | At boot | At sign-in |
 
-- **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
-- **Upgrading, reinstalling**: the installer keeps the way Airhand Plus was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
-- **Switching between the two**: uninstall first, then install again
-- **Gamepad and microphone driver**: the installer includes [usbip-win2](https://github.com/vadimgrn/usbip-win2) and asks whether to install it when the computer doesn't have it yet (both ways of installing), see [Gamepads](#gamepads) and [Microphone](#microphone)
+Upgrades preserve mode, `config.toml`, and open tray state. Switching modes requires uninstalling first.
 
 ### For all users
 
-The host runs as the system service **AirhandPlus** (display name **Airhand Plus**), as SYSTEM in the session of whoever is at the screen, so it keeps working on the lock screen, the sign-in screen and UAC prompts, and follows when users are switched. The tray icon is an ordinary program that shows the service's status and controls it:
-
-- Opening Airhand Plus starts the service; **Quit** in the tray stops it (as before, the computer can't be controlled after quitting); when the service stops (or is uninstalled) the tray icons close too
-- **Start with Windows** (tray menu, on by default): the service starts at boot, so the computer can be controlled before anyone signs in, and the tray icon appears after signing in. Disabling Airhand Plus under Startup apps in Task Manager only keeps the tray from opening after sign-in (the service still starts at boot), and the tick in the tray menu doesn't follow it: turn Start with Windows off and on again in the menu to bring it back
-- The configuration file `config.toml` is in the install directory (created on installation, see [Configuration file](#configuration-file)) and maintained by the service; edit it as administrator
-- **Uninstalling** (Settings → Apps) stops and removes the service, the startup entry, `config.toml` and the program; nothing is left behind (you choose whether the virtual display driver goes too, see [Uninstalling](#uninstalling)). Installing a new version over an old one keeps `config.toml`, and with it the control code and My devices, even if you choose to uninstall the old version first
-- **Virtual display driver**: the first install asks whether to install it, see [Virtual display](#virtual-display) below
+Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Reinstalling over an older version keeps `config.toml` even if "uninstall old first" is checked.
 
 ### Just for me
 
-- The host runs inside the tray process: after **Quit** in the tray the computer can't be controlled, but it keeps running while the console is open, the same as when installed for all users. The top of the tray menu says "Installed just for you"
-- **Start when you sign in** (tray menu, on by default): Airhand Plus starts by itself after you sign in. If you disabled Airhand Plus under Startup apps in Task Manager, the tick in the tray menu doesn't follow it: turn it off and on again in the menu to bring it back
-- The configuration file `config.toml` is in the install directory too (see [Configuration file](#configuration-file)), maintained by the tray; you can edit it directly
-- Uninstalling and upgrading work the same as for all users (see [Uninstalling](#uninstalling))
-- If someone else then installs Airhand Plus for all users, the copy installed just for you stops running (two hosts would run at the same time) and no longer starts when you sign in, and asks whether to uninstall it. This also happens while it's running: its host stops as soon as it notices
+Tray header shows "Installed just for you". If another user later installs for all users, the per-user host stops and offers to uninstall itself.
 
 ### Virtual display
 
-When installing for all users, the installer asks whether to install the **virtual display driver** (from the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) project, MIT license, shipped with the installer). It stays disabled and shows nothing; the host only turns it on for these two things:
+Optional bundled **MttVDD** driver (all-users install, x64; reinstall later via `airhand-plus.exe --install-vdd` as admin; skipped if another VDD such as Sunshine is present):
+- **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
+- **Privacy mode**: blanks physical monitors and blocks local input ([Privacy mode](#privacy-mode)).
+- Settings live in `%ProgramData%\AirhandPlus\VirtualDisplay`. Set Windows lid action to "Do nothing" to operate closed laptops.
 
-- **Remote control with the monitor switched off**: many monitors (DisplayPort ones especially) disappear from Windows when switched off, leaving no desktop to capture. With the driver, whenever a controller is connected and no monitor is on the desktop (switched off, unplugged, or none at all), Airhand Plus turns on a virtual display at the resolution of the monitor that was there; the controller's picture moves to it a few seconds later. It turns off again once a monitor is back, or 30 seconds after the last controller disconnects
-- **Privacy mode**: when a controller turns it on, all of this computer's monitors go blank (no signal) and its keyboard and mouse stop working, so only the controller can see and control it (see [Privacy mode](#privacy-mode) for controllers)
-
-Also, while a controller is connected Windows doesn't turn the screen off or go to sleep for lack of keyboard and mouse activity (this part doesn't need the driver): with the screen off the picture freezes, and on computers with Modern Standby, screen off means standby and the connection drops. Closing a laptop's lid or pressing the power button still puts it to sleep; to control a laptop with its lid closed, choose "Do nothing" under Power Options → Choose what closing the lid does.
-
-- **Installing**: asked once on the first install for all users (not again on upgrades). After you choose Yes, Windows may also ask whether to install device software from "SignPath Foundation" (the driver isn't signed by Microsoft): choose Install. If you skipped it, run `"C:\Program Files\Airhand Plus\airhand-plus.exe" --install-vdd` as administrator later (then quit Airhand Plus from the tray and open it again); it isn't available when installed just for you (turning the device on and off needs administrator rights)
-- **Uninstalling**: uninstalling Airhand Plus has a page with "Also remove the virtual display driver", unticked by default (if you keep it, reinstalling doesn't need it again). It's disabled either way, so no extra display is left. You can remove a kept driver later in Device Manager under "Display adapters" (tick "Delete the driver software for this device")
-- If another program (Sunshine, for example) already installed a Virtual Display Driver on this computer, Airhand Plus leaves it alone, and neither of the above is available
-- The driver's settings are in `%ProgramData%\AirhandPlus\VirtualDisplay`, maintained by Airhand Plus
-
-A bare `airhand-plus.exe` doesn't run without being installed: release builds ask you to run the installer. Debug builds (`npm run tauri dev`) run the host inside the tray process, like on macOS and Linux, with `config.toml` next to the program (`client/src-tauri/target/debug/`)
+Release builds refuse to run uninstalled; `npm run tauri dev` runs in-process with `config.toml` in `target/debug/`.
 
 ## Updates
 
-Released builds of Airhand Plus check GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions, tell you when there is one, and download and install it with one click. The **Updates** submenu of the tray menu (on macOS, the menu bar icon's menu) and the settings at the console's top right both have these options (for Android and iOS see [Android](android.md#updates) and [iOS](ios.md#updates)):
-
-- **Channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`, marked Pre-release on GitHub): new features sooner, possibly unstable. Updates only go forward: switching from pre-release back to stable doesn't downgrade, you get the next stable version that's newer than yours
-- **Check automatically** (on by default): a minute after starting, then every 6 hours; **Check for updates now** works any time. It uses GitHub's API without signing in (60 requests per hour per IP). If GitHub needs a proxy, set `HTTPS_PROXY`; on Windows the system proxy settings work too
-- **When there's a new version**: "Update to vX.Y.Z (click to install)" shows at the top of the tray menu, in the tray icon's tooltip and as a dot on the console's gear. Nothing installs by itself: installing stops Airhand Plus, which ends the remote control sessions in progress (controllers reconnect afterwards)
-- **Installing**: the download is checked against the SHA-256 GitHub records for it (or the release's `SHA256SUMS.txt`) and isn't installed if it doesn't match:
-  - Windows: the installer runs in passive mode (a progress bar, no questions) and upgrades the existing installation the same way it was installed. Installed for all users, it needs administrator rights, so User Account Control asks (you can answer it remotely too); the tray reopens afterwards
-  - macOS: the new version replaces `Airhand Plus.app`, and Airhand Plus reopens. The app must be somewhere you can write to (the Applications folder of an administrator account is fine), otherwise you're asked to download it yourself. The app is ad-hoc signed, so after an update macOS no longer recognizes the Screen & System Audio Recording and Accessibility permissions and asks again. The old permission entries are cleared automatically after Airhand Plus quits and before the new version opens (as Uninstall in the menu does), so you don't have to remove them in System Settings → Privacy & Security first; when updating by hand, clear them yourself with the command in step 2 of [Uninstalling](#macos)
-  - Linux (deb): installed with `pkexec apt-get install` (a dialog asks for an administrator password), then Airhand Plus reopens
-  - Copies that can't update themselves (debug builds, not installed from a package): Update opens the release page to download it yourself
-- The channel and automatic checks are saved as `update_channel` and `check_updates` in `config.toml` (shared by all accounts when installed for all users). Downloads go to the temporary folder and are deleted on a later start
-- Only released builds (built by GitHub Actions) check for updates; your own builds don't by default and have no update options, see [Building → Updates](building.md#updates)
+Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6 h automatically; respects `HTTPS_PROXY` and Windows system proxy), verify SHA-256, and install: Windows runs passive setup, macOS replaces `.app` and resets TCC permissions, Linux runs `pkexec apt-get install`. Custom builds omit update UI ([Building → Updates](building.md#updates)).
 
 ## Configuration file
 
-Everything Airhand Plus saves is in one `config.toml` (with comments). The menu in the console's top-left corner also shows where it is:
-
-| System | Location |
-|---|---|
-| Windows | The install directory: `C:\Program Files\Airhand Plus\config.toml`, or `%LOCALAPPDATA%\Programs\Airhand Plus\config.toml` when installed just for you (next to the program for debug builds that aren't installed) |
-| macOS | `~/Library/Application Support/app.airhandplus.client/config.toml` |
-| Linux | `$XDG_CONFIG_HOME/airhand-plus/config.toml`, by default `~/.config/airhand-plus/config.toml` |
+All persistent settings reside in `config.toml`:
+- **Windows**: install directory (`Program Files\Airhand Plus` or `%LOCALAPPDATA%\Programs\Airhand Plus`)
+- **macOS**: `~/Library/Application Support/app.airhandplus.client/config.toml`
+- **Linux**: `${XDG_CONFIG_HOME:-~/.config}/airhand-plus/config.toml`
 
 | Key | Description |
 |---|---|
-| `server` | Relay server `host:port`; without it, the address built into the program. Can also be changed in the console (see "Relay server" under [Controller](#controller)), taking effect right away; changing it back to the built-in address removes this line |
-| `server_fp` | Relay certificate fingerprint; `""` means no fixed fingerprint: the server's certificate is remembered on the first connection (`[server_trust]`) and a different one is refused later; without it, the built-in fingerprint. Can also be changed in the console, as above |
-| `[server_trust]` | Written by Airhand Plus: the relay's certificate fingerprint remembered on the first connection (when no fingerprint is set). Delete it if the relay really gets a new certificate, or enter the new certificate's fingerprint in the console |
-| `autostart` | Windows: start with Windows, or when you sign in when installed just for you (also in the tray menu). macOS: a record of Open at login; System Settings is what counts, so editing only this line has no effect. Without it, Open at login hasn't been turned on by default yet (see above) |
-| `language` | UI language, `"zh"` or `"en"`: written when you pick one in the tray menu or the console (see [Language](#language)). Without it, the system language. On Windows installed for all users it applies to every account on the computer (the file is shared) |
-| `privacy_mode` | Windows, macOS: whether controllers may turn on [privacy mode](#privacy-mode), `true` by default. It isn't in the file by default: add `privacy_mode = false` to keep others from turning it on |
-| `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock screen when remote control ends** in the tray menu. Without it the screen is locked (`true`) |
-| `remote_terminal` | Allow the [remote terminal](#remote-terminal): written when you switch **Allow remote terminal** in the tray menu. Without it, allowed (`true`) |
-| `terminal_shell` | The shell in the [remote terminal](#remote-terminal). On Windows a whole command line (for example `'"C:\Program Files\Git\bin\bash.exe" --login -i'`), on macOS / Linux the shell's path (for example `"/bin/zsh"`). Without it: PowerShell 7 (if installed) or Windows PowerShell on Windows, the signed-in user's own shell on macOS / Linux. Restart Airhand Plus after changing it |
-| `prevent_sleep` | macOS: prevent automatic sleeping (see "Lock screen and sleep" under [Host](#host-default)): written when you switch **Prevent automatic sleeping** in the menu bar icon's menu. On a power adapter the Mac then doesn't sleep when idle or with the lid closed. Without it the Mac sleeps as usual (`false`) |
-| `pause_awdl` | macOS: pause AirDrop during remote control (see "Periodic stutter over Wi-Fi" under [Host](#host-default)): written when you switch **Pause AirDrop during remote control** in the menu bar icon's menu. Without it nothing is paused (`false`). Setting it to `true` by hand doesn't install the helper; turn it on in the menu |
-| `update_channel` | The [update](#updates) channel: `"stable"` or `"prerelease"`, written when you switch it in the tray menu or the console. Without it, stable |
-| `check_updates` | Check for updates automatically, written when you switch it in the tray menu or the console. Without it, `true` |
-| `gpu` | Encoding GPU preference: `"auto"` (default, automatic selection), `"software"` (CPU OpenH264 only), or a GPU identifier such as `dxgi:10de:2786:0`, `vaapi:pci:0000:00:02.0`, `nvenc:pci:0000:01:00.0`, or `vt:1000003a4`. Switchable live from the tray menu (**Encoding GPU**) or desktop console settings (takes effect immediately without restarting; overridable with `AIRHAND_GPU`). On Linux, changing this replaces the legacy `hw_encoder` / `vaapi_device` options |
-| `hw_encoder` | Legacy Linux hardware encoder backend (`"auto"`, `"vaapi"`, `"nvenc"`, or `"software"`), superseded by `gpu`. Honored only when `gpu` is `"auto"` (and no GPU override is active); can also be overridden with `AIRHAND_HW_ENCODER` (restart Airhand Plus after editing) |
-| `vaapi_device` | Legacy Linux VA-API DRM render node (e.g. `"/dev/dri/renderD128"`), superseded by `gpu`. Honored only when `gpu` is `"auto"` (and no GPU override is active); can also be overridden with `AIRHAND_VAAPI_DEVICE` (restart Airhand Plus after editing) |
-| `[code]` | This computer's control code, and the secret that gets it back. Delete `code` and `secret` to get a new code |
-| `[host]` | Maintained by Airhand Plus: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
-| `[[paired]]` | Maintained by Airhand Plus: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
-| `[controller]` | Maintained by Airhand Plus: the console's end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize the console by it; delete it and you'll have to pair again |
-| `[account]` | Signed-in account profile, control-plane token, `device_id`, bound host credentials (`[account.host_binding]`, encrypted), and same-account pairing-free preference |
-| `[[device]]` | The console's **My devices**: local saved computers (control code, their name, the name you gave them, last quality settings, last connected, their public key `host_key`, saved up to 50) merged with your cloud devices and groups when signed in. To add one locally by hand, write the 6 digits as `code` |
+| `server`, `server_fp` | Override compiled-in relay `host:port` and SHA-256 fingerprint (`""` = TOFU) |
+| `[server_trust]` | Learned TOFU relay fingerprint (delete to re-trust) |
+| `autostart` | Windows autostart toggle / macOS first-run login-item marker |
+| `language` | `"zh"` or `"en"` (unset follows OS) |
+| `privacy_mode` | `false` disables privacy mode on this host (default `true`) |
+| `lock_on_end`, `remote_terminal` | Host toggles (both default `true`) |
+| `terminal_shell` | Custom shell command (Windows) or path (macOS/Linux; restart required) |
+| `prevent_sleep`, `pause_awdl` | macOS host toggles (default `false`; `pause_awdl` helper installs via menu) |
+| `update_channel`, `check_updates` | `"stable"`/`"prerelease"` and auto-check toggle (`true`) |
+| `gpu` | `"auto"`, `"software"`, or device ID (`dxgi:...`, `vaapi:...`, `nvenc:...`, `vt:...`), hot-applied via tray/UI or `AIRHAND_GPU` |
+| `hw_encoder`, `vaapi_device` | Legacy Linux options honored when `gpu = "auto"` |
+| `[code]`, `[host]`, `[[paired]]` | Fixed control code/secret, encrypted host identity/pairing state, paired controller keys |
+| `[controller]`, `[account]`, `[[device]]` | Encrypted controller key, signed-in session + `[account.host_binding]`, up to 50 local saved devices |
 
-- Restart Airhand Plus after editing settings by hand (Quit, then open it again); settings changed in the tray menu or the console take effect right away. Airhand Plus keeps your edits and comments when it saves the code or devices
-- **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. This computer's control code, the server address and fingerprint, the autostart setting (on macOS, the record of Open at login), the UI language, the end-to-end identities, account session, the paired controllers and My devices carry over from before the deletion, so nothing is lost; other settings go back to their defaults
-- A control code is enough to control its computer, so treat it like a key. On macOS / Linux only your account can read and write the file (mode 600, directory 700). On Windows the file is in the install directory, readable by every account on the computer when installed for all users: this computer's host secret and bound token are encrypted with DPAPI for the SYSTEM account (your account when installed just for you), and the codes in My devices and user session token with the Windows account that saved them, so other accounts and other computers can't read them (each account on the same computer only sees its own devices and session)
-- Windows removes it when uninstalling; on macOS / Linux it stays after the program is removed (as is customary there), so remove it too, see [Uninstalling](#uninstalling)
+Deleting `config.toml` regenerates defaults at startup/runtime while keeping in-memory identity/devices/pairings. On Windows, host secrets use SYSTEM DPAPI and user tokens/saved codes use per-user DPAPI; on macOS/Linux permissions are `0600`.
 
 ## Uninstalling
 
-After these steps nothing of Airhand Plus is left on the computer (except two things on macOS that the system protects and Airhand Plus can't remove, see the end of [macOS](#macos)). The configuration file holds this computer's control code and the codes of the computers in My devices (they work like keys), so do delete it if you stop using Airhand Plus.
+Delete `config.toml` if permanently removing Airhand Plus (it stores control codes).
 
 ### Windows
 
-Settings → Apps → Airhand Plus → Uninstall. The uninstaller stops and removes the `AirhandPlus` service (when installed just for you, it closes the tray instead) and the startup entry (including whether it was enabled or disabled under Startup apps in Task Manager; otherwise it would still be disabled after reinstalling), and deletes the install directory (including `config.toml`), the registry keys the installer wrote, the Windows Firewall rules added for `airhand-plus.exe`, and the console's temporary directories. Nothing else to do by hand.
-
-If the [virtual display](#virtual-display) driver was installed, a page before the confirmation offers "Also remove the virtual display driver", unticked by default: unticked keeps the disabled driver (with the record that recognizes it, `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`, and its settings in `%ProgramData%\AirhandPlus\VirtualDisplay`) for a later reinstall; ticked removes it too.
-
-The [gamepad and microphone driver usbip-win2](#gamepads), if it was installed with Airhand Plus, is a separate program and stays when Airhand Plus is uninstalled; uninstall USBip under Settings → Apps if you no longer need it (all USB devices disconnect for a moment, and it recommends restarting afterwards).
-
-(Choosing "uninstall the old version first" during an upgrade isn't an uninstall: `config.toml` is kept, see [Windows installation](#windows-installation).)
+Settings → Apps → Airhand Plus → Uninstall removes service, startup entry, install dir, firewall rules, and temp dirs; optionally tick "Also remove the virtual display driver" (kept disabled by default). Remove `USBip` separately in Settings → Apps if desired.
 
 ### macOS
 
-macOS apps have no uninstaller, and moving the app to the Trash only removes the program itself. Besides the program, Airhand Plus leaves these behind on macOS (in the order they're removed):
-
-| Item | Where | Notes |
-|---|---|---|
-| Incomplete file transfer | `.airhand-plus-receive-<random ID>` in the selected folder, referenced by `pending-receive-<random ID>` in the configuration directory | Cancelling, quitting or uninstalling cleans up partial transfers and keeps completed items. After a forced quit, cleanup runs at the next launch. Reconnect any drive removed during a transfer first. |
-| Helper that pauses AirDrop | `/Library/PrivilegedHelperTools/app.airhandplus.awdl`, `/Library/LaunchDaemons/app.airhandplus.awdl.plist` | Only there if you turned on **Pause AirDrop during remote control**. Owned by root, so removing it needs an administrator password: uninstalling from the menu asks for it. If `/Library/PrivilegedHelperTools` was created by the install (nothing from other programs is in it), it goes too. The `app.airhandplus.awdl` entry under System Settings → General → Login Items & Extensions → Allow in the Background is kept by macOS; it usually disappears once the files are gone, sometimes only after a restart |
-| Airhand Plus Microphone | Core Audio input device and its tap | Removed on quit. Startup and the uninstall menu also remove this user’s objects after a forced quit. |
-| Open at login | System Settings → General → Login Items ("Login Items & Extensions" on some versions of macOS), under both "Open at Login" and "App Background Activity" | Has to be unregistered by Airhand Plus itself: if you delete the app first, a dead Airhand Plus entry stays in both places |
-| Permissions | System Settings → Privacy & Security: Screen & System Audio Recording, Accessibility and so on | Can only be cleared while the app is still there; once it's deleted macOS can't find it any more |
-| Configuration | `~/Library/Application Support/app.airhandplus.client/` | Holds the control codes, so be sure to delete it |
-| Caches macOS created for it | `*app.airhandplus.client` in the system's cache and temporary directories (`getconf DARWIN_USER_CACHE_DIR`, `DARWIN_USER_TEMP_DIR`) | Created by Metal and WebKit under Airhand Plus's name; mostly empty, at most a small GPU shader cache. WebKit's ones in the temporary directory can't be removed, see the end |
-| Crash reports | `~/Library/Logs/DiagnosticReports/airhand-plus-*.ips`, `~/Library/Application Support/CrashReporter/airhand-plus_*.plist` | Only there if Airhand Plus has crashed |
-| Menu bar icon settings | `~/Library/Preferences/app.airhandplus.client.plist` | Airhand Plus doesn't use this file and it normally doesn't exist: macOS writes it when you ⌘-drag the menu bar icon (its position) or turn it off in System Settings → Menu Bar (hidden). If it stays, the icon is still hidden after installing Airhand Plus again |
-
-**Uninstalling from the menu**: click the Airhand Plus icon in the menu bar and choose **Uninstall Airhand Plus…**. After you confirm, it removes everything in the table in that order (skipping what the system protects, see the end), moves Airhand Plus to the Trash and quits; empty the Trash to delete it for good. If an item didn't work out, the final message lists it; finish it with the matching command under "Uninstalling by hand" below.
-
-**Uninstalling by hand**: if Airhand Plus won't open, or you'd rather do it yourself. The first two steps have to come before the app is deleted, **in this order**.
-
-1. Click the Airhand Plus icon in the menu bar, **turn off "Open at login"**, then choose **Quit** (older versions don't have this item and never registered a login item, so just quit).
-2. Open Terminal and clear the permissions (only Airhand Plus's):
-
-   ```bash
-   tccutil reset All app.airhandplus.client
-   ```
-
-   It should say `Successfully reset All approval status for app.airhandplus.client`. If it says `No such bundle identifier`, the app is already gone, see "Already deleted the app" below.
-3. If the app was force-quit during a transfer, reopen it once to clean up and then quit. For manual cleanup, `find "$HOME/Library/Application Support/app.airhandplus.client" -maxdepth 1 -type l -name 'pending-receive-*' -exec readlink {} \;` shows the hidden folder for that transfer. You can remove that folder in Finder. Keep the completed files alongside it.
-4. Delete the rest and the program:
-
-   ```bash
-   rm -rf ~/Library/Application\ Support/app.airhandplus.client
-   find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhandplus.client' -exec rm -rf {} + 2>/dev/null
-   find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand-plus[-_]*' -delete 2>/dev/null
-   defaults delete app.airhandplus.client 2>/dev/null; rm -f ~/Library/Preferences/app.airhandplus.client.plist
-   rm -rf "/Applications/Airhand Plus.app" "$HOME/Applications/Airhand Plus.app"
-   ```
-
-   If you turned on **Pause AirDrop during remote control**, also remove its helper (this needs an administrator password; on `bootout` it resumes AWDL if it had paused it, then exits; the last line only removes the directory if it's empty):
-
-   ```bash
-   sudo launchctl bootout system/app.airhandplus.awdl
-   sudo rm -f /Library/LaunchDaemons/app.airhandplus.awdl.plist /Library/PrivilegedHelperTools/app.airhandplus.awdl
-   sudo rmdir /Library/PrivilegedHelperTools 2>/dev/null
-   ```
-
-   The first block has one line per item: the configuration, the caches macOS created for it, the crash reports, the menu bar icon settings and the program. Instead of the last line you can also drag Airhand Plus from the Applications folder to the Trash (and empty it). `find` runs into other apps' protected directories; those errors are silenced and don't affect the result. The menu bar icon settings are first deleted through the system's preferences service (`defaults delete`), which leaves an empty file behind for `rm` to delete.
-
-**Check**: if these commands print nothing except WebKit's empty directories in the temporary directory (they can't be removed, see the end), and neither System Settings → General → Login Items (including `app.airhandplus.awdl` under Allow in the Background, which may need a restart to disappear right after removal) nor Privacy & Security → Screen & System Audio Recording / Accessibility lists Airhand Plus, it's all gone.
-
-```bash
-ls -d ~/Library/Application\ Support/app.airhandplus.client ~/Library/Preferences/app.airhandplus.client.plist "/Applications/Airhand Plus.app" "$HOME/Applications/Airhand Plus.app" 2>/dev/null
-ls -d /Library/PrivilegedHelperTools/app.airhandplus.awdl /Library/LaunchDaemons/app.airhandplus.awdl.plist 2>/dev/null
-find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhandplus.client' 2>/dev/null
-find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand-plus[-_]*' 2>/dev/null
-```
-
-**Already deleted the app** (without steps 1 and 2 first): put `Airhand Plus.app` back where it was (for example drag it from the downloaded `.dmg` into the Applications folder again), open it, and start again from step 1. macOS still remembers the login item, and turning it off in the menu removes both entries, under "Open at Login" and "App Background Activity". If you'd rather not install it again, remove them by hand: select Airhand Plus under "Open at Login" in Login Items and click "−", do the same in Privacy & Security → Screen & System Audio Recording / Accessibility, then follow steps 3 and 4.
-
-**What Airhand Plus can't remove**: the system protects these two.
-
-- WebKit's directories `com.apple.WebKit.*+app.airhandplus.client` in the system's temporary directory (only there if you've opened the console): they're under System Integrity Protection (SIP), so nobody can remove them; deleting them says `Operation not permitted`, and uninstalling from the menu skips them. They're empty; every app that uses WebKit (Safari included) has directories like these there.
-- On macOS 26 and later, the list of apps allowed in the menu bar (System Settings → Menu Bar → Allow in the Menu Bar) may still show Airhand Plus. The system keeps that list in a protected file and offers no way to remove a single app from it; you can only reset the whole list as described below. It's only a record and does nothing if you leave it; if you install Airhand Plus again and had turned it off there before, its icon won't appear in the menu bar until you turn it back on there.
-
-**Resetting the menu bar app list** (optional, macOS 26 and later): the list is the `trackedApplications` entry in `~/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist`. Once that entry is deleted and you've logged out and back in, the list is empty; apps with a menu bar icon are added again as they run, and deleted apps don't come back. This isn't something Apple provides, it edits the system's own file, and **it clears the choices for every app in the list**: menu bar icons you turned off will show up again, and you'll have to turn them off again in System Settings → Menu Bar.
-
-1. Give Terminal Full Disk Access: turn on Terminal in System Settings → Privacy & Security → Full Disk Access (if it isn't listed, click "+" and add Applications → Utilities → Terminal), then quit Terminal and open it again. The file is in a protected directory and can't be read or changed without this.
-2. Quit System Settings, then in Terminal back the file up and delete the entry:
-
-   ```bash
-   cd ~/Library/Group\ Containers/group.com.apple.controlcenter/Library/Preferences
-   cp group.com.apple.controlcenter.plist ~/group.com.apple.controlcenter.plist.bak
-   defaults delete "$PWD/group.com.apple.controlcenter.plist" trackedApplications
-   ```
-
-   Delete it with `defaults` rather than editing the file: the system's preferences service still has it cached, and an edited file may get the old contents written back.
-3. Log out and back in (or restart), then have a look at System Settings → Menu Bar.
-4. Turn Terminal off again under Full Disk Access.
-
-To get the old list back: in a Terminal with Full Disk Access, run `defaults import ~/Library/Group\ Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist ~/group.com.apple.controlcenter.plist.bak`, then log out and back in.
+Click menu bar → **Uninstall Airhand Plus…** to clean pending file transfers, root AWDL helper (`/Library/PrivilegedHelperTools/app.airhandplus.awdl`, `/Library/LaunchDaemons/app.airhandplus.awdl.plist`), Core Audio tap/device, login items, TCC permissions (`tccutil reset All app.airhandplus.client`), `~/Library/Application Support/app.airhandplus.client`, caches, crash logs, menu plist, and app bundle. (SIP-protected empty WebKit dirs under `DARWIN_USER_TEMP_DIR` and macOS 26+ `group.com.apple.controlcenter.plist` `trackedApplications` cannot be auto-removed per app; manual commands follow the same order.)
 
 ### Linux
 
 ```bash
-sudo apt remove airhand-plus     # stops the packaged app and releases its PipeWire microphone
-rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand-plus"  # remove this user's configuration and pairings
+sudo apt remove airhand-plus
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand-plus"
+# Optional leftover cleanup:
+fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"/airhand-plus-run-* "$XDG_RUNTIME_DIR"/airhand-plus-clip /tmp/airhand-plus-webview-*
 ```
-
-There's no startup entry and no system permission to clean up on Linux. The tray icon's and the console's temporary directories (`$XDG_RUNTIME_DIR/airhand-plus-run-*`, `/tmp/airhand-plus-webview-*`) are deleted when Airhand Plus quits, and the FUSE mount holding files copied on the other side (`$XDG_RUNTIME_DIR/airhand-plus-clip/<pid>`) is unmounted then too; they're only left behind if the process was killed (they're cleaned up at the next start), and the system usually clears them when you log out or reboot. To clean up by hand (unmount first, then delete): `fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"/airhand-plus-run-* "$XDG_RUNTIME_DIR"/airhand-plus-clip /tmp/airhand-plus-webview-*`.
 
 ### Android
 
-Uninstall the app in the system: the settings, saved devices and this phone's control code are all in the app's private directory, which the system deletes (see [Android → Where the data is stored](android.md#where-the-data-is-stored)); the accessibility service used for remote control goes with the app.
+System uninstall deletes all app-private files ([Where the data is stored](android.md#where-the-data-is-stored)) and the accessibility service.
 
 ## Controller
 
-Tray → **Open console** (on Windows you can also double-click the Airhand Plus tray icon; if the console is already open, double-clicking brings it to the front). The host and the console don't get in each other's way: the host keeps running, so the computer can still be controlled while the console is open. There's nothing to switch, and forgetting to close the console never leaves the computer unreachable; closing the console only disconnects the connections in it.
+Tray → **Open console** (or double-click Windows tray icon). Browser-style draggable tabs + **Multi-screen overview** (≥2 sessions), **New connection** (`+` / `Ctrl+T`), **Accounts & cloud sync** (password/ticket/OAuth, host binding, groups, live status, guest throttling notice), and **My devices** (one-click reconnect, offline auto-wait). Shortcuts: `Ctrl+W` close, `Ctrl+Tab`/`1–9` switch, `Ctrl+Shift+T` reopen; fullscreen hides tab bar, reveals sliding toolbar at top edge, and locks OS shortcuts where supported. **Server status** pill lets you inspect/pin TOFU or change `server`/`server_fp` live.
 
-- It works like a browser: each computer gets a **tab** that you can drag to reorder and close (= disconnect) with × or a middle click. Click **+** for a new connection, enter the 6-digit control code (pasting `123 456` works), and once connected that tab becomes the computer. With two or more connections a **Multi-screen overview** tab appears on the left
-- **First connection to a computer or phone**: it asks for a pairing code (unless the host is bound to the same signed-in account with **Allow pairing-free same-account access** enabled), and the new-connection page shows a "Pairing code" field: enter the 6-digit pairing code shown there (a computer's tray menu, a phone's Share screen / Share tab in Airhand Plus) and connect again (or paste all 12 digits at once: control code + pairing code). Once paired, it remembers this console
-- **End-to-end encryption**: sessions are encrypted end to end, so the relay server can't see the screen or keystrokes. The console remembers a computer's identity the first time it connects; if the identity changes later (reinstalled, or someone impersonating it), the console warns and doesn't reconnect by itself. Once you've confirmed it was reinstalled, enter its current pairing code (from its tray, or a phone's Share tab) to pair again. Hover the control code in the toolbar to see the **safety code**: if the remote device shows the same one (a computer in its tray, a phone in its list of who's watching), nobody is in between
-- **Accounts & cloud sync**: click the account button on the right of the tab bar (or use the desktop tray menu) to sign in or register with a username/password, **Browser login ticket**, or configured **OAuth providers** (Google, GitHub, WeChat):
-  - **Host binding & same-account access**: on desktops, Android, and iOS you can bind the local host to your signed-in account so it appears under your **My Bound Hosts** list across devices, and optionally allow pairing-free access from controllers signed into the same account
-  - **Cloud devices & groups**: signed-in controllers sync saved devices, bound hosts, custom aliases, and **Device Groups** across devices, showing live **Online / Offline** indicators via server push (`DeviceStatus`); in the **Web console**, each browser keeps its own isolated account session via `HttpOnly` cookies
-  - **Guest bandwidth notice**: when the relay configures a guest bandwidth cap for unauthenticated users, signed-out sessions display a guest-throttling notice with a quick sign-in prompt
-- **My devices**: computers you connect to are saved locally (in `config.toml`) and synced to the cloud when signed in; next time, one click on the new-connection page connects with the quality settings you used last. Organize them into groups, rename or remove them (with undo), and search when there are many. If one is offline, there's no error: its tab opens and waits, and connects as soon as it's back (using the saved reconnect token, which doesn't count as code guessing)
-- The window has no system title bar: drag an empty part of the tab bar to move it, double-click to maximize. On the right of the tab bar are the account menu, server status (click for details), and Settings (this computer's name, language, config file, updates, shortcuts). Closing the console while connections are open (including from the taskbar or Alt+F4) asks first
-- **Relay server**: click the server status on the right of the tab bar, then **Change**, to set the server address (`host:port`) and the certificate fingerprint (optional: the 64 hex digits printed in the server log; empty means the server's certificate is remembered on the first connection). Saving is blocked while either is malformed; **Restore defaults** fills in the ones built into the program. It takes effect right away, no restart needed: this computer's host and the console reconnect with the new settings, ending ongoing remote control (both controlling others and being controlled); on a different server, this computer gets a new control code from it. Without a pinned fingerprint the panel also shows the certificate remembered on the first connection, so you can compare it with the server log and **Pin it**. The settings are saved as `server` and `server_fp` in `config.toml` (see [Configuration file](#configuration-file)). On Windows installed for all users, the computer has a single host, so this changes the server for the whole computer (the service writes it into the config file)
-- Shortcuts (when not controlling a computer): Ctrl+T new connection, Ctrl+W close tab, Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+1–9, Ctrl+Shift+T reopen the last closed connection. While the remote screen has focus, every key goes to the remote computer
-- Toolbar (like an address bar): remote name, control code, frame rate / bitrate / latency, encoder; monitor switch (when the remote computer has several, see [Multiple displays](#multiple-displays) below), **Quality**, shortcuts, clipboard (two-way sync / type as keystrokes), sound (mute / A/V sync), microphone (only when the remote computer can take it, see [Microphone](#microphone) below), privacy mode (Windows and Mac hosts only, see [Privacy mode](#privacy-mode) below), mouse (see [Mouse](#mouse) below), view style (fit window / actual size / local zoom), fullscreen, disconnect
-- Scroll style: when the picture at actual size exceeds the window, choose one in the View style menu. The setting is saved on this computer and applies to all sessions
-  - **Auto scroll** (default): the picture scrolls according to the pointer's relative position in the window
-  - **Scrollbar**: scroll with the scrollbars only. Hover over the vertical scrollbar and use the mouse wheel to move up or down; hover over the horizontal scrollbar to move left or right
-  - **Edge scroll**: the picture scrolls toward an edge while the pointer is within the edge area. In the desktop app, it scrolls by the distance the pointer moves into the area and the pointer returns to the inner side of the area, so scrolling continues even when the window is at the screen edge. The web console and Linux Wayland cannot move the system pointer; there the picture scrolls continuously while the pointer stays in the edge area, faster closer to the edge
-- When controlling a Mac, enable **Send shortcut → Swap Ctrl and ⌘ Command** to copy with Ctrl+C on a Windows keyboard and use the Win key as Control. The shortcuts in the menu are unchanged. The switch is off by default and remembered per device in the desktop console; the web console forgets it on refresh.
-- In fullscreen the tab bar is hidden and the toolbar slides in when the mouse touches the top edge; click the remote name to switch to another connection without leaving fullscreen. The console also tries to lock the keyboard, so system shortcuts such as the Win key and Alt+Tab go to the remote computer. On macOS fullscreen doesn't open a separate desktop Space, and the menu bar and Dock stay hidden (so they don't cover the toolbar or the remote taskbar; they come back while you're in another app); leave fullscreen with the toolbar button. The window's green button enters the system's own fullscreen, with the menu bar and Dock as usual
-- **Playing games**: the default Auto mode locks the mouse by itself when the remote computer hides its cursor (turning the camera in a game); on a computer you mostly play games on, switch to Game mode, see [Mouse](#mouse) below
-- Network hiccups reconnect automatically. If the user at the host disconnects you, the console says so and doesn't reconnect
-- If the remote computer goes offline (shut down, asleep, network gone), the console shows "Waiting for the remote computer to come back" and reconnects as soon as it's back with its old code. It doesn't keep retrying in the meantime, and the server doesn't mistake the reconnects for code guessing
-- A phone needs no one to tap anything once you're paired; it shows a notification with your device's name and the safety code when you connect. With a phone, the shortcut menu holds system actions such as Back, Home and notifications
-
-**Quality panel**: presets from Data saver (720p / 24 fps / 1.2 Mbps) through Balanced (1080p / 30 fps / 4 Mbps), Smooth (1080p / 60 fps / 8 Mbps) and HD (1440p / 60 fps / 16 Mbps) to Original (native resolution / 60 fps / 30 Mbps), or set the resolution cap, frame rate (15–120), bitrate cap (0.5–100 Mbps), codec and adaptive bitrate yourself. The console only offers codecs this computer can hardware-decode; if the host has no matching hardware encoder it falls back automatically, and the toolbar shows the encoder actually in use.
-
-**View style menu**: choose **Fit window** (the default), **Actual size 1:1**, or a local zoom level from **150%** to **400%**. Actual size maps each received image pixel to one local display pixel. Zoom enlarges those same pixels on this computer without changing your Quality settings; it always uses scrollbars to choose which part of the picture is visible. The auto and edge scroll styles above apply to 1:1 only. Zoom does not add detail to a low-resolution stream. Switching zoom levels keeps the center of the visible picture in view.
-
-When the remote screen is larger than the requested resolution, the host scales it on the GPU when possible to keep latency low. CPU scaling is an automatic fallback.
-
-QUIC retransmits lost video packets. If a frame takes too long, the host resumes from a reference frame already at the controller or sends a keyframe.
-
-Besides the resolution cap, the picture is never larger than what the window actually shows: when the window is smaller than the remote screen, the host scales straight to the window size and the console shows it 1:1 instead of scaling it a second time (sharper text, less bandwidth). While you drag the window border, the resolution changes once you stop. In actual size (1:1) and zoom modes the window doesn't limit the resolution.
-
-**Enhance (this device)**: Off / Low / Medium / High, off by default. When the picture is smaller than the window and has to be enlarged (a 1080p preset in full screen on a 2K / 4K screen, say), it's upscaled on this computer's GPU with a sharper filter (Catmull-Rom) and text edges are sharpened a little, on brightness only; at 1:1 it's only sharpened; local zoom (View style menu) is the same: the browser does the enlarging and Enhance only sharpens. No extra bandwidth and practically no extra latency. Strong settings also make compression artifacts (blocks, ragged text edges) more visible, so pick Low at low bitrates. It only applies to the connection you're working in (thumbnails in the overview aren't processed), applies to all connections, and is remembered on this computer. Without WebGL2 the browser's own high-quality scaling is used instead (no sharpening). To actually get more detail, raise the resolution cap and bitrate: enhancement can only display what's received better.
+- **Quality & view**: Presets from Data saver (`720p/24/1.2M`) to Original (`native/60/30M`) or custom `15–120 fps`, `0.5–100 Mbps`, codec (`AV1 > HEVC > H.264`), adaptive bitrate; **View style** (`Fit window`, `1:1`, `150%–400%` zoom) with **Auto / Scrollbar / Edge scroll**; **Enhance** (Off/Low/Med/High WebGL2 Catmull-Rom + luma sharpening); **Swap Ctrl and ⌘ Command** per Mac host.
+- **Updates**: see [Updates](#updates); **Android / iOS**: see [Android](android.md#updates) / [iOS](ios.md#updates).
 
 ### Mouse
 
-The mouse button in the toolbar (its icon follows the mode) picks how the mouse works. The choice is remembered per device, so the next connection to that computer uses it again:
-
-- **Auto** (default): follows this computer's pointer, so the remote cursor is wherever you point, with no delay. When the remote computer hides its cursor (holding the right button to turn the camera in World of Warcraft, first-person games), the local pointer is locked to the picture and the mouse sends "how far it moved" instead, so it never stops at the edge of the screen; it's freed again when the remote cursor comes back (if a mouse button is held, once you let go, so turning the camera is never cut off halfway)
-- **Desktop**: always follows this computer's pointer and never locks it. Use it when a program on the remote computer hides the cursor but shouldn't lock the mouse: videos, drawing, some design software
-- **Game**: the local pointer stays locked and the mouse always sends "how far it moved"; the remote computer draws its own cursor into the picture, so what you see is exactly where its cursor is. Turning the camera and clicking the game's interface need no switching, and the pointer is locked only once (the browser's "press Esc to show your cursor" notice appears only then). The cursor arrives with the picture, a round trip behind your hand, and a low frame rate makes it less smooth, so a 60 fps quality setting works better. Also the mode to use when the remote computer is a Mac (it can't report a hidden cursor) or the game doesn't hide the cursor
-
-While the pointer is locked, **hold Esc** (about a second) to free the mouse (in fullscreen the keyboard is locked, so a short Esc still goes to the remote computer, where games need it). In Auto mode it then won't lock by itself until your next click; in Game mode the mouse isn't sent to the remote computer until you click the picture again (a hint at the bottom says so), and that click only locks the pointer, it isn't sent, so nothing gets clicked in the game by accident. **Ctrl+Alt+Shift+M** switches Game mode on and off (off goes back to the mode you had before).
-
-**Show my cursor when the picture has one** (in the mouse menu, on by default): a Windows host draws its cursor straight into the picture while a window is being dragged or resized. On: this computer's cursor stays visible and follows your hand with no delay, next to the (slightly slower) one in the picture. Off: only the one in the picture is shown. Either way the mouse keeps working by position and isn't locked. Not used in Game mode. Applies to all connections and is remembered on this computer.
+Remembered per device: **Auto** (absolute local cursor; auto-locks to relative motion when remote hides cursor), **Desktop** (always absolute), **Game** (always locked relative + host-drawn cursor). Hold `Esc` ~1 s to unlock; `Ctrl+Alt+Shift+M` toggles Game mode. **Show my cursor when the picture has one** toggles local cursor during Windows drag software cursors.
 
 ### Multiple displays
 
-When the remote computer has more than one display, the toolbar has a display button. By default you see one display: pick another in its menu to switch. Turn on **Show all displays at once** at the bottom of the menu to see all of them together, arranged the way they are on the remote desktop (side by side, stacked or offset, just like over there) and scaled to fit the window. Whichever one the mouse is over is the display you're controlling, and moving from one onto the next works like on the remote computer; keyboard, clipboard and sound work as with a single display. Click a display in the menu to go back to just that one.
-
-- Each display is its own video stream: encoded separately, with its own bitrate control and its own loss recovery, so one doesn't hold up another. The quality settings apply to each stream, so two displays take about twice the bandwidth (adaptive bitrate turns each one down when the network can't keep up); each stream's resolution follows the size it's shown at in the window
-- Up to 4 displays at once (a phone only has one)
-- Plugging displays in and out on the remote computer is followed: a display that goes away disappears, and a new one is added while showing all displays
-- Fullscreen, actual size (1:1, scrollable) and the overview thumbnails all work as usual; Enhance processes each display separately
-
-**Separate windows**: when you have several screens too, you can put the remote displays in windows of their own, one window per local screen, each in full screen. Click the button next to a display in the display menu and it moves to a new window (the desktop app puts it on a screen the console isn't on); the main window shows the rest. The new window has buttons for full screen and for moving the display back to the main window at the top; in full screen the toolbar appears when the mouse touches the top edge, as in the main window. Closing the window also moves the display back.
-
-- No extra connection: it's the same connection, that display's stream is just drawn in another window, so the bandwidth is the same as showing several displays at once
-- With a single display shown you can still put another one in its own window (that adds a stream); at least one display stays in the main window
-- The mouse and keyboard control the display in whichever window they're in; quality, sound, shortcuts and so on are in the main window's toolbar
-- In a browser, allow pop-ups for the site
+Switch displays or enable **Show all displays at once** (up to 4 independent streams arranged by remote layout) or pop individual displays into separate windows (toolbar controls stay on main window).
 
 ### Copying and pasting files
 
-While clipboard sync is on (the clipboard button in the toolbar, on by default), files and folders can be copied and pasted too, in both directions: copy them on this computer and paste in the remote file manager, or copy them over there and paste here.
-
-- Copying only sends a list; the transfer starts when you paste, and the progress bar and Cancel button are the pasting file manager's own. Nothing is transferred if you copy and never paste
-- While the two ends have a direct path (see [How it works → Direct path](architecture.md#direct-path)) any size goes. When everything has to go through the relay server, one paste is limited to what the server allows (50 MiB by default, see `AIRHAND_MAX_FILE_SIZE` in the deployment guide), and you're told when it's over
-- Files changed after you copied them can't be transferred: copy them again
-- Shortcuts and symbolic links inside a folder don't bring along what they point to
-- **Web console**: press Ctrl+V (⌘V on a Mac) on the remote screen to paste files copied locally, or drop files and folders on it. When the other side copies files a banner appears above the picture: click **Download** to fetch them (Chrome / Edge let you pick a folder to save into)
-- **Android**: files copied on the other side go on the phone's clipboard, so you can paste them in other apps, and the notification can **Save to Downloads** (the only way for folders). To send files from the phone, use **Share → Send to the other device** in a file manager or the gallery, then paste on the other side
-- **Receiving on a Mac**: copy files or folders on Windows or another connected device, then open **Airhand Plus → Receive files to…** in the Mac menu bar. Pick a folder and click **Receive**. You can cancel from the same menu. Each top-level item appears once complete. Name conflicts get a numbered suffix. Files copied on the Mac can still be pasted in the other device’s file manager.
-
-See [Known limitations](limitations.md) for the details.
+With clipboard sync on, files/folders copy lazily on paste (`AIRHAND_MAX_FILE_SIZE` over relay; unlimited on [direct path](architecture.md#direct-path)). Web console uploads via `Ctrl+V`/drop and downloads via banner (folder picker on Chrome/Edge, ≤1 GiB in-memory ZIP elsewhere). Android receives via clipboard / **Save to Downloads** and sends via **Share**; macOS uses **Airhand Plus → Receive files to…**. See [Limitations](limitations.md).
 
 ### Microphone
 
-Send this computer's microphone to the remote computer: programs there (meetings, voice typing, voice messages) hear you when they record from its virtual microphone. Off by default and turned on per connection (the microphone button in the toolbar → **Send this computer's microphone**); it's only sent while you're viewing that connection. The browser asks for microphone access the first time (the desktop console doesn't).
-
-- **Windows hosts** plug in **Airhand Plus Microphone**, a virtual USB microphone that Windows drives with its own audio driver, through the same [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver as [gamepads](#gamepads) (the Airhand Plus installer offers it; the microphone menu says so when the remote computer doesn't have it, and there's no need to restart Airhand Plus after installing it). Nothing else to install, no administrator rights, no sound settings changed. It's plugged in when you first turn on forwarding and is ready about a second later (about 6 s the very first time on a computer, while Windows sets it up). Turning forwarding off or switching to another connection doesn't unplug it, so a meeting app that chose it doesn't switch to the remote computer's own microphone: it just records silence. It's unplugged when you disconnect (30 s after a dropped connection that doesn't come back)
-- In programs on the remote computer, choose "Microphone (Airhand Plus Microphone)" as the recording device, or make it the default under Sound settings → Input there, so programs that use the default microphone (such as Windows voice typing, Win+H) hear you directly. Windows remembers it, so the choice sticks the next time it's plugged in
-- Only one controller at a time: another controller sees "Another controller is using the remote microphone" and takes over when that one stops
-- **macOS 14.2+ and Linux with PipeWire** publish **Airhand Plus Microphone** when forwarding starts. Choose it as the input in the remote app. macOS may ask for permission for that app to record system audio. Turning forwarding off or disconnecting removes the device. PipeWire also removes it when Airhand Plus exits. After a forced quit on Mac, reopening Airhand Plus or choosing **Uninstall Airhand Plus…** cleans up any leftover device and tap.
-- Android hosts and the native Android controller do not yet support microphone forwarding.
+Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) to **Airhand Plus Microphone** on Windows (`usbip-win2`), macOS 14.2+, or Linux (PipeWire). Exclusive to one controller at a time; Windows keeps the virtual mic attached silently between toggles until disconnect.
 
 ### Privacy mode
 
-Keeps the people at the remote computer from seeing what you do: all of its monitors go blank and its keyboard and mouse stop working, so only you can see and control it. Toolbar shield button → **Privacy mode**; on a phone (Android, iPhone / iPad) it's the round button on the edge of the picture → **Privacy mode**, with the current state under the switch.
-
-- Windows hosts have to be installed for all users with the [virtual display](#virtual-display) driver; Mac hosts have to allow Airhand Plus Accessibility (which controlling their keyboard and mouse needs anyway). Otherwise the switch is greyed out and the menu says why. There's no such button for Linux and phones
-- **Windows**: turning it on switches the remote computer to a virtual display (at the resolution of its main monitor), the only display left on its desktop, with its own monitors taken off (no signal); this takes a few seconds. You see and control that virtual display. The Start menu, UAC prompts, the lock screen and the mouse pointer are all on it too, nothing shows on the remote monitors. The remote keyboard and mouse are blocked, except Ctrl+Alt+Del (Windows' secure attention sequence): it only switches to the secure desktop, which doesn't show on the remote monitors either
-- **Mac**: it's on right away, and you keep seeing and controlling the Mac's own displays, unchanged; at the Mac they go fully black (the backlight stays on), with a black window over each of them as well (only your side doesn't see it). The remote keyboard, mouse and trackpad (media keys and gestures included) are blocked. For what it can't block, see [Known limitations](limitations.md#macos)
-- One switch per computer: several connected controllers see the same state, and any of them can turn it off
-- **Turns off by itself** when the remote control ends (right away when you disconnect; after 30 seconds if your connection dropped and didn't come back), locking the screen first and then bringing the remote monitors back, so they come back showing the lock screen (no locking if **Lock screen when remote control ends** is unchecked in the remote tray menu, see [Host](#host-default)). When a connection drops and comes back, the console asks for it as part of reconnecting, so the remote screen doesn't show in between
-- If the controller goes away without disconnecting (Airhand Plus swiped away on the phone, for example), the remote computer notices the connection is gone after about 10 seconds. Then a key press or a click at the remote computer ends it right away (locking the screen first, then bringing the monitors back) instead of after 30 seconds; a press before it noticed counts too
-- Someone at the remote computer can end it by disconnecting that computer from the network and pressing a key once the session has dropped (the screen stays locked), or by restarting it (on Windows Airhand Plus restores the monitors when it starts; on a Mac they come back as soon as Airhand Plus quits)
-- To keep others from turning it on for a computer, add `privacy_mode = false` to its `config.toml` (see [Configuration file](#configuration-file))
+Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; disable per host via `privacy_mode = false`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first if `lock_on_end` is enabled ([macOS limitations](limitations.md#macos)).
 
 ### Gamepads
 
-Gamepads connected to the computer or phone you control from (Xbox, PlayStation, Switch Pro, the built-in pad of a handheld…) are plugged into the remote computer as wired **Xbox 360 controllers**: games see a real USB gamepad (XInput, DirectInput, Windows.Gaming.Input, SDL, Steam, evdev), and when a game makes it vibrate, your gamepad vibrates. On by default; each connection has its own switch.
-
-- **Windows hosts** need [usbip-win2](https://github.com/vadimgrn/usbip-win2) (a free, open-source USB/IP driver, BSD license, signed by Microsoft; the [microphone](#microphone) uses it too) installed once, and **the Airhand Plus installer comes with it**: when it isn't installed yet and the computer runs x64 Windows 10 1903 or later, installing Airhand Plus asks whether to install it (also when installing just for you; Windows then asks for administrator rights). While it installs, the computer's USB devices disconnect for a second or two; usbip-win2 recommends restarting once afterwards
-  - If you said No, running the Airhand Plus installer again asks again; you can also install it from its [Releases](https://github.com/vadimgrn/usbip-win2/releases). Silent (`/S`) and passive (`/P`, used by updates) installs don't ask and don't install it; add `/USBIP` to the command line to install it without asking
-  - It's a separate program (USBip under Settings → Apps): an existing installation is left alone, and uninstalling Airhand Plus keeps it. No administrator rights are needed afterwards, and it also works for the lock screen and the system service. Airhand Plus notices when it gets installed, no restart needed
-- **Linux hosts** use the kernel's `vhci-hcd` when Airhand Plus runs as root, otherwise `uinput`: Airhand Plus needs access to `/dev/uinput`. Steam's controller rules (`steam-devices`) already grant it to the user at the seat; otherwise add a udev rule:
-  ```bash
-  echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-airhand-plus-uinput.rules
-  sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
-  ```
-- **macOS, Android and iOS hosts** can't take gamepads (macOS has no way for an app to plug in a virtual gamepad)
-- **Console** (desktop and web): the gamepad button appears in the toolbar once a gamepad has been used here (browsers only report gamepads after a button press). Its menu has the switch, says why when the remote computer can't take gamepads (for example "needs usbip-win2"), and lists the gamepads. Gamepads go to the connection you're viewing; switching tabs puts the remote gamepads back to rest
-- **Android**: menu → **Keyboard & input** → **Gamepads**. On a TV, gamepads are sent too (play the computer's games on the TV); press **Select + Start** on the gamepad to open the menu, where the gamepad navigates as usual
-- **iPhone / iPad**: menu → **Gamepads**
-- **On-screen gamepad** (Android, iPhone / iPad): game keys can have gamepad buttons and sticks (the Gamepad (Xbox) template is a whole Xbox 360 controller). They count as one more gamepad of the phone: plugged in with its own number the first time you press one, unplugged when you turn game keys off or switch to a layout without them. When a game makes it vibrate, the phone vibrates (not if Vibrate on press is off in the layout). The switch above covers it too. See [Android → Game keys](android.md#game-keys)
-- Up to four gamepads per controller. Buttons map by position (A at the bottom, as on an Xbox pad), whatever the labels on yours. When a gamepad is unplugged here, the remote one is unplugged too. If the connection drops, the remote gamepads stay plugged for 30 seconds so a reconnect doesn't make the game see them disconnect; disconnecting unplugs them right away
+Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installable via setup or `/USBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
 
 ### Remote terminal
 
-When you only want to run command-line programs on the other computer (`claude`, `codex`, `pi`, builds, logs…) there's no need to stream the whole desktop: type the control code on the New connection page and click **Terminal** (instead of **Connect**), or click the terminal icon next to a computer in My devices. A command-line terminal opens on the remote computer, in a new tab. Nothing is captured or encoded, so it uses next to no bandwidth, and the remote screen doesn't wake up.
-
-- The terminal runs as the **signed-in user** on the remote computer, just like a terminal they open themselves (same `PATH`, home directory and settings): PowerShell 7 (if installed) or Windows PowerShell on Windows, their usual shell on macOS / Linux (as a login shell, so `~/.zprofile` and `~/.bash_profile` are read). To use another shell, set `terminal_shell` in the remote `config.toml` (see [Configuration file](#configuration-file)). When Airhand Plus is installed for all users on Windows, the host is a system service (SYSTEM): it starts a helper process as the signed-in user to run the terminal, so it can't open one while nobody is signed in
-- Authentication is the same as for remote control: only paired controllers can open one, the first time with the remote pairing code. The person at the remote computer can uncheck **Allow remote terminal** in the tray menu: terminal connections are then refused and open terminals end right away. In the tray's list of who is controlling the computer, controllers with a terminal are marked "(terminal)"
-- **Copy and paste**: select text and press Ctrl+C (⌘C on macOS) to copy; without a selection Ctrl+C interrupts as usual. Ctrl+V (⌘V) or right-click pastes (right-click copies when text is selected). The toolbar changes the text size and has full screen
-- **Survives dropped connections**: Airhand Plus reconnects by itself, and the remote terminal is kept meanwhile (up to 30 minutes) with its programs still running; after reconnecting you get the same terminal back, with the output from while you were away (the latest 1 MiB if there was more). Closing the tab, or the remote user disconnecting all controllers, ends the terminal and its programs right away
-- You can open several terminals on the same computer (one per tab). A phone can't be the remote side of a terminal (it has no shell to offer), but it can open one, see below
-- With a lot of output (say, `cat` on a big file) the remote side only sends as much as the console has shown, so nothing piles up and Ctrl+C takes effect right away
-
-**From a phone (Android / iOS)**: on the Remote tab, type the control code and tap **Terminal** (instead of **Connect**), or tap the terminal icon next to a computer in My devices. Whichever of the two you tapped last is the filled one, and it's what a completed control code opens. It's the same terminal as on the desktop (xterm.js), full screen:
-
-- Tap the terminal to bring up the keyboard; Chinese and other input methods work as usual (the text being composed shows above the key bar). The key bar has Esc, Tab, ⇧Tab, Ctrl, Alt, the arrows, ^C, Home / End, PgUp / PgDn, a few symbols and F1–F12; Ctrl and Alt apply to the next key, tap twice to lock (Ctrl then `c` on the keyboard is Ctrl+C). A hardware keyboard works directly
-- The keyboard doesn't resize the terminal: it covers the bottom and the terminal shifts up so the line with the cursor stays visible above it. Programs like claude or codex don't redraw every time the keyboard comes and goes
-- Swipe to scroll back (in full-screen programs such as vim or less a swipe becomes the arrow keys, or the mouse wheel if the program asked for the mouse), pinch to change the text size (remembered), long-press (or **Copy text** in the menu) for a page with the recent output where you can select part of it or copy it all. Paste is on the key bar and in the menu
-- Back returns to the home screen with the terminal still open (a card there takes you back). **Close terminal** in the menu ends it and the programs in it. One terminal at a time; it doesn't affect a remote control session that's open at the same time
+Click **Terminal** on connect or device list to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT; mobile clients provide sticky key bar, touch scroll, pinch font size, and copy modal without resizing on keyboard toggle.
 
 ## Language
 
-The console and tray menu are available in **English** and **Simplified Chinese**. By default the client follows the system display language: Chinese if it is Chinese, English otherwise. Switch any time from the tray menu (Language / 语言) or the 中文 / EN switch in the console menu (the icon at the top-left). The choice is saved in `config.toml` (`language`) and used from then on; delete that line to follow the system language again.
-
-Notices and errors from the other computer or the server are sent as message types, not text, so they always appear in **your** language. Logs (client and server) are always in English.
+Supports **English** and **Simplified Chinese** (follows OS unless overridden in tray/console and saved to `config.toml` `language`). Remote/server notices render in your local language; logs are always English.

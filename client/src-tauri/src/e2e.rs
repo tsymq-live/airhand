@@ -29,7 +29,6 @@ use airhand_link::ServerState;
 use crate::host::{HostCode, HostService};
 use crate::status;
 
-/// 控制通道（或者大块通道）的发送端：加密之后写进去
 struct Ctl {
     send: quinn::SendStream,
     sealer: Sealer,
@@ -43,7 +42,6 @@ impl Ctl {
     }
 }
 
-/// 被控端的控制码和配对码（测试里没有配置文件：默认要配对码）
 async fn wait_code(hub: &status::StatusHub) -> u32 {
     wait_host(hub).await.0
 }
@@ -73,29 +71,19 @@ struct Report {
     pongs: u32,
     cursor: u32,
     decoded: u32,
-    /// 收到的声音包
     audio: u32,
     audio_starts: u32,
-    /// 解码后的声音 RMS
     audio_rms: f64,
-    /// 关闭声音之后仍然收到的包
     audio_late: u32,
-    /// 收到时距采集时间多久（被控端时钟，毫秒）：最大值
     video_age_ms: f64,
     audio_age_ms: f64,
-    /// 被控端报告缺少屏幕录制权限（macOS）：没有画面和声音
     no_screen_permission: bool,
-    /// 收到的"采集失败"提示
     capture_failed: u32,
-    /// 收到的"无法采集声音"提示
     audio_failed: u32,
-    /// 被控端说的麦克风状态（同一个版本：都懂麦克风）
     mic: Option<MicState>,
-    /// 被控端说的手柄状态（桌面被控端都会说，macOS 是不支持）
     gamepad: Option<GamepadSupport>,
 }
 
-/// 用配对码连上被控端 `code`（请求编号 `req_id`），做完端到端握手。和真正的控制端一样：开始时的画质和声音在握手里
 async fn open_session(
     sig: &mut Signal,
     router: &Arc<Router>,
@@ -143,7 +131,6 @@ async fn open_session(
     assert_eq!(got, req_id);
     let grant = connect_outcome(grant, error).expect("服务器批准了连接");
     println!("会话已授权: {} ({})", grant.host_name, grant.host_os);
-    // 在被控端开过来的控制通道上做完握手
     let link = establish(router, &sig.conn, grant.session_id, initiator)
         .await
         .expect("端到端握手");
@@ -162,15 +149,12 @@ async fn e2e_roundtrip() {
     let (code, pairing) = wait_host(&hub).await;
     println!("被控端控制码: {code}，配对码: {pairing:?}");
 
-    // 控制端：连接服务器
     let mut sig = airhand_link::net::connect_signal(&crate::config::link(), Role::Controller, None)
         .await
         .expect("控制端连接服务器");
-    // 被控端开过来的通道、发来的数据报按会话交给会话
     let (router, _router) = Router::start(&sig.conn);
     let mut buf = Vec::new();
 
-    // 错误控制码
     let wrong = if code == 999_999 { 100_000 } else { code + 1 };
     write_msg(
         &mut sig.send,
@@ -200,8 +184,6 @@ async fn e2e_roundtrip() {
         "{r:?}"
     );
 
-    // 正确控制码。端到端握手的第一条消息随请求一起发：第一次连，用配对码（测试里的被控端默认要配对码）。
-    // 开始时就要声音，被控端按握手里的画质建立编码器。
     let settings = QualitySettings {
         codec: Codec::H264,
         fps: 30,
@@ -217,17 +199,14 @@ async fn e2e_roundtrip() {
         2,
     )
     .await;
-    // 控制通道的发送端接着握手里的确认往下数
     let mut ctl = Ctl {
         send: link.control.0,
         sealer: link.control.1,
     };
-    // 剪贴板走大块通道
     let mut bulk = Ctl {
         send: link.bulk.0,
         sealer: link.bulk.1,
     };
-    // Ping、画面确认是控制数据报（这个协议级的控制端不建直连：只在中转上发）
     let datagrams = link.datagrams;
     let mut recv = link.receiver;
     let _registration = link.registration;
@@ -236,7 +215,6 @@ async fn e2e_roundtrip() {
         events: vec![InputEvent::ReleaseAll],
     })
     .await;
-    // 声音（握手里已经打开了）：在本机以 -60 dBFS（几乎听不见）播放测试音，被控端环回采集后应能收到并解码
     let tone = match crate::host::audio::TonePlayer::start(440.0, 0.001) {
         Ok(t) => Some(t),
         Err(e) => {
@@ -270,15 +248,11 @@ async fn e2e_roundtrip() {
         mic: None,
         gamepad: None,
     };
-    // 被控端在同一进程里，可以直接读它的时钟：画面和声音的采集时间戳都应落在"刚刚"
     let age_ms = |capture_us: u64| {
         (crate::host::clock::us(Instant::now()) as f64 - capture_us as f64) / 1000.0
     };
-    // 只用来确认关键帧解得出来：OpenH264 的解码器不支持硬件编码器那样用长期参考帧（见 airhand_link::refs），
-    // 之后参考了长期参考帧的增量帧它解不出来（编码器层面的恢复由 mf.rs 的测试用 ffmpeg 检查）
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let mut switched = false;
-    // 剪贴板：控制端 → 被控端（写入本机剪贴板），然后本机修改 → 被控端应回传
     let original_clip = crate::clipboard::get_text().ok();
     let to_host = format!("airhand-e2e-to-host-{}", rand::random::<u32>());
     let from_host = format!("airhand-e2e-from-host-{}", rand::random::<u32>());
@@ -303,7 +277,6 @@ async fn e2e_roundtrip() {
             clip_written = true;
             crate::clipboard::set_text(&from_host).unwrap();
         }
-        // 3 秒后改变编码尺寸并请求 AV1，验证运行时重建编码器（macOS 也要切换采集尺寸）
         if !switched && started.elapsed() > Duration::from_secs(3) {
             switched = true;
             let s = QualitySettings {
@@ -315,14 +288,13 @@ async fn e2e_roundtrip() {
             };
             ctl.send(&ControllerMsg::Settings(s)).await;
         }
-        // 6 秒后关闭声音：之后不应再收到声音包
         if audio_off.is_none() && started.elapsed() > Duration::from_secs(6) {
             audio_off = Some(Instant::now());
             ctl.send(&ControllerMsg::Audio { enabled: false }).await;
         }
         let msg = match tokio::time::timeout(Duration::from_secs(1), recv.recv()).await {
             Ok(m) => m.expect("读取会话消息"),
-            Err(_) => continue, // 画面静止时不会有帧
+            Err(_) => continue,
         };
         let msg = match msg {
             FromHost::Video {
@@ -349,7 +321,6 @@ async fn e2e_roundtrip() {
                 });
                 continue;
             }
-            // 画面通道上别的事（和控制端服务一样处理）：解不了的替界面确认、等不到了报告、等太久了要关键帧
             FromHost::VideoEvent(stream, ev) => {
                 match ev {
                     Video::Skipped { seq, arrived } => datagrams.send(&ControllerDatagram::Ack {
@@ -381,7 +352,6 @@ async fn e2e_roundtrip() {
                 let n = audio_dec
                     .decode_float(media::payload(&p).unwrap(), &mut pcm, false)
                     .expect("Opus 解码");
-                // 跳过开头几包（播放刚启动、编码器收敛）
                 if rep.audio > 10 {
                     audio_energy += pcm[..n * 2]
                         .iter()
@@ -400,7 +370,6 @@ async fn e2e_roundtrip() {
         match msg {
             HostMsg::Hello(h) => {
                 rep.hello = true;
-                // 桌面被控端：报告自己的平台，不接收触摸、没有手机那样的系统操作
                 assert!(!h.touch && h.actions.is_empty(), "{h:?}");
                 assert_ne!(h.platform, airhand_proto::session::Platform::Android);
                 println!(
@@ -428,16 +397,13 @@ async fn e2e_roundtrip() {
                 }
             }
             HostMsg::Bye(reason) => panic!("意外的 Bye: {reason:?}"),
-            // 这个协议级的控制端不建直连（不回答，被控端就一直走中转）
             HostMsg::Direct(_) => {}
-            // 剪贴板里的文件：这个测试不管（见 airhand_link::files 的测试、服务器的测试）
             HostMsg::Files(_) => {}
             HostMsg::Displays { .. } => {}
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);
             }
-            // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
             HostMsg::VirtualDisplay {
                 state,
@@ -451,9 +417,7 @@ async fn e2e_roundtrip() {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);
             }
-            // 这个测试不插手柄，不会有震动
             HostMsg::Rumble { .. } => panic!("rumble without a gamepad"),
-            // 桌面会话里不开终端
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
@@ -475,7 +439,6 @@ async fn e2e_roundtrip() {
     assert!(clip_back, "本机剪贴板变化没有同步给控制端");
     assert_eq!(clip_echo, 0, "剪贴板出现回声");
 
-    // 托盘"断开所有控制端"：控制端应收到 Bye
     _host.send(crate::host::HostCmd::KickAll);
     let bye = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -508,8 +471,6 @@ async fn e2e_roundtrip() {
         rep.audio_rms,
         rep.audio_late,
     );
-    // macOS 上运行测试的终端没有"屏幕与系统录音"权限：被控端应当用专门的提示说明原因
-    //（而不是报告为采集失败），画面和声音的检查跳过
     let capture = !rep.no_screen_permission;
     if !capture {
         println!("被控端没有屏幕录制权限，跳过画面和声音的检查");
@@ -519,9 +480,7 @@ async fn e2e_roundtrip() {
     }
     if tone_ok && capture {
         assert_eq!(rep.audio_failed, 0, "能采集到声音时不应报告失败");
-        // 测试音持续播放 6 秒，每包 20 ms：应收到约 300 包
         assert!(rep.audio >= 150, "声音包太少: {}", rep.audio);
-        // 环回采集的是音量调节之后的声音，电平取决于系统音量（-60 dBFS 的测试音在 100% 音量时 RMS ≈ 7e-4）
         assert!(
             rep.audio_rms > 1e-5,
             "声音能量异常（系统音量是否为 0？）: {}",
@@ -540,10 +499,8 @@ async fn e2e_roundtrip() {
     }
     assert!(rep.hello, "没有收到 Hello");
     assert!(rep.pongs >= 3, "Ping/Pong 不工作");
-    // 同一个版本的两端都懂麦克风：被控端会说它能不能接（Windows 看有没有 usbip-win2）
     let mic = rep.mic.expect("被控端没有说麦克风的状态");
     assert_eq!(mic, crate::host::mic::probe(0).await.0);
-    // 手柄也是：被控端会说它能不能接（Windows 看有没有 usbip-win2，Linux 看 vhci-hcd / uinput）
     let gamepad = rep.gamepad.expect("被控端没有说手柄的状态");
     assert_eq!(gamepad, crate::host::gamepad::probe().0);
     if capture {
@@ -552,7 +509,6 @@ async fn e2e_roundtrip() {
         assert!(!rep.encoders.is_empty());
         assert!(rep.encoders.len() >= 2, "切换编码格式后应重建编码器");
         assert!(rep.decoded >= 1, "H.264 的关键帧无法解码");
-        // 画面静止时会重新编码上一帧（时间戳不变），所以只检查不离谱
         assert!(
             rep.video_age_ms < 10_000.0,
             "画面时间戳异常: {:.1} ms",
@@ -560,7 +516,6 @@ async fn e2e_roundtrip() {
         );
     }
 
-    // 会话结束后被控端应释放会话
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(
         hub.borrow().host.controllers.is_empty(),
@@ -569,8 +524,6 @@ async fn e2e_roundtrip() {
     );
 }
 
-/// 多屏：同时看被控端的前两个显示器（每个显示器一路画面），再改回只看第二个。这台电脑只有一个显示器时只检查
-/// 被控端说了最多能发几路、只看得到那一个，然后跳过。和 `e2e_roundtrip` 一样要先启动服务器
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn e2e_multi_display() {
@@ -608,7 +561,6 @@ async fn e2e_multi_display() {
     let mut recv = link.receiver;
     let _registration = link.registration;
 
-    /// 每一路收到的帧：(第一帧是不是关键帧, 帧数, 最近一帧的宽高)
     #[derive(Default, Debug, Clone, Copy)]
     struct Got {
         first_key: Option<bool>,
@@ -616,7 +568,6 @@ async fn e2e_multi_display() {
         size: (u16, u16),
     }
     let mut got = [Got::default(); airhand_proto::MAX_STREAMS as usize];
-    // 同时看两个显示器时收到的、被控端说的每一路是哪个显示器
     let mut multi: Option<([Got; airhand_proto::MAX_STREAMS as usize], Vec<u8>)> = None;
     let mut displays = Vec::new();
     let mut shown = Vec::new();
@@ -629,7 +580,6 @@ async fn e2e_multi_display() {
             last_ping = Instant::now();
             datagrams.send(&ControllerDatagram::Ping { t: 1 });
         }
-        // Hello 之后看前两个显示器；4 秒之后改回只看第二个
         if asked == 1 && displays.len() >= 2 && step_at.elapsed() > Duration::from_secs(4) {
             asked = 2;
             step_at = Instant::now();
@@ -690,7 +640,6 @@ async fn e2e_multi_display() {
                 assert_eq!(h.shown, [h.current_display]);
                 displays = h.displays;
                 if displays.len() < 2 {
-                    // 只有一个显示器：要看两个也只看得到一个
                     ctl.send(&ControllerMsg::View {
                         streams: vec![StreamView::display(0), StreamView::display(1)],
                     })
@@ -718,7 +667,6 @@ async fn e2e_multi_display() {
             FromHost::Control(HostMsg::Bye(reason)) => panic!("意外的 Bye: {reason:?}"),
             _ => {}
         }
-        // 只有一个显示器时看一会儿就够了
         if (asked == 2 || asked == 9) && step_at.elapsed() > Duration::from_secs(3) {
             break;
         }
@@ -730,7 +678,6 @@ async fn e2e_multi_display() {
         assert!(got[1].frames == 0, "只有一个显示器却收到了第二路画面");
         return;
     }
-    // 同时看两个：两路都从关键帧开始，第 1 路按它要的大小（短边不超过 720）
     let (both, both_shown) = multi.expect("没有改回只看一个");
     assert_eq!(both_shown, [0, 1]);
     for (stream, g) in both.iter().take(2).enumerate() {
@@ -738,15 +685,12 @@ async fn e2e_multi_display() {
         assert!(g.frames >= 1, "第 {stream} 路没有画面");
     }
     assert!(both[1].size.0.min(both[1].size.1) <= 720, "{:?}", both[1]);
-    // 最后只看第二个显示器：第 0 路是它，从关键帧开始
     assert_eq!(shown, [1]);
     assert_eq!(got[0].first_key, Some(true));
     assert!(got[0].frames >= 1);
     let _ = ctl.send.finish();
 }
 
-/// 控制端的麦克风，从协议级的控制端一直到系统录音设备。每 20 ms 发一包 1 kHz 的声音，
-/// 故意丢一部分数据报，再通过独立的录音客户端检查频率和连续性。先启动中转服务器。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a relay and the system audio server; on Windows plugs a USB microphone through usbip-win2"]
 async fn e2e_mic() {
@@ -785,7 +729,6 @@ async fn e2e_mic() {
     let mut recv = link.receiver;
     let _registration = link.registration;
 
-    // 和界面一样只发一次打开请求，缺驱动时等安装后报 ready，才开始发送声音。
     let mut enabled = false;
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -808,7 +751,6 @@ async fn e2e_mic() {
         if !enabled {
             ctl.send(&ControllerMsg::Mic { enabled: true }).await;
             enabled = true;
-            // 打开之后才插上 / 发布设备：等它说 ready
             continue;
         }
         if state == MicState::Ready {
@@ -816,7 +758,6 @@ async fn e2e_mic() {
         }
     }
     let mut rec = Recorder::open().expect("从远端系统的虚拟麦克风录音");
-    // 像界面的音频线程那样准时地每 20 ms 发一包（tokio 的定时器在 Windows 上可能晚 15 ms，发不够每秒 50 包）
     let conn = sig.conn.clone();
     let sender = std::thread::spawn(move || {
         let mut enc =
@@ -841,7 +782,6 @@ async fn e2e_mic() {
                 capture_us: seq as u64 * 20_000,
             };
             let packet = media::frame(&h.encode(), &[&opus_buf[..len]])[4..].to_vec();
-            // 和控制端一样带上上一包的副本；每 7 个数据报丢一个，下一个数据报里的副本把它补回来
             let plain = media::audio_datagram(&packet, previous.as_deref()).unwrap();
             previous = Some(packet);
             let d = mic_sealer
@@ -852,13 +792,11 @@ async fn e2e_mic() {
             }
         }
     });
-    // 被控端说的状态（打开设备之后还是 ready；打不开会说 failed）
     let (mut states, mut recorded) = (Vec::new(), Vec::new());
     let end = Instant::now() + Duration::from_millis(3_300);
     while Instant::now() < end {
         datagrams.send(&ControllerDatagram::Ping { t: 1 });
         rec.read(&mut recorded).unwrap();
-        // 录音的缓冲只有 200 ms：每 20 ms 回来读一次
         let slice = Instant::now() + Duration::from_millis(20);
         while let Ok(Ok(m)) =
             tokio::time::timeout(slice.saturating_duration_since(Instant::now()), recv.recv()).await
@@ -882,7 +820,6 @@ async fn e2e_mic() {
         .skip_while(|v| v.abs() < 0.05)
         .collect();
     let secs = voice.len() as f64 / 48_000.0;
-    // 声音断没断：发了 3 秒，前 2.5 秒里每 10 ms 一段，没声音的段数（抖动缓冲断粮、丢了的包没补上）
     let windows: Vec<f32> = voice
         .chunks(480)
         .take(250)
@@ -901,7 +838,6 @@ async fn e2e_mic() {
         "声音变调了（虚拟麦克风两边的格式没对上？）"
     );
 
-    // 关掉：被控端放开设备，还是 ready（能再打开）
     ctl.send(&ControllerMsg::Mic { enabled: false }).await;
     let off = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -911,13 +847,10 @@ async fn e2e_mic() {
         }
     })
     .await;
-    // 状态没变（还是 ready）就不会再说一遍
     assert!(matches!(off, Err(_) | Ok(MicState::Ready)), "{off:?}");
     let _ = ctl.send.finish();
 }
 
-/// 被控端停下再启动：用同一个 [`HostCode`]（见它的说明）。
-/// 返回新的被控端、它的状态和它领到的控制码
 async fn restart_host(host: HostService, code: &HostCode) -> (HostService, status::StatusHub, u32) {
     drop(host);
     let hub = status::new_hub();
@@ -926,8 +859,6 @@ async fn restart_host(host: HostService, code: &HostCode) -> (HostService, statu
     (host, hub, got)
 }
 
-/// 服务器重启、被控端停下再启动之后，被控端都应取回原控制码；更换控制码之后取回的是新的，换掉的旧码不会回来。
-/// 会自行启动/重启服务器进程。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn e2e_reconnect_keeps_code() {
@@ -955,7 +886,6 @@ async fn e2e_reconnect_keeps_code() {
     let code = wait_code(&hub).await;
     println!("初始控制码 {code}");
 
-    // 刚领到控制码就停下再启动（刚装好时打开、关掉控制台）：不能再领一个新的
     let (host, hub, again) = restart_host(host, &host_code).await;
     println!("被控端停下再启动，控制码 {again}");
     assert_eq!(code, again, "被控端停下再启动后控制码应保持不变");
@@ -983,7 +913,6 @@ async fn e2e_reconnect_keeps_code() {
     );
     assert_eq!(code, code2, "重连后控制码应保持不变");
 
-    // 托盘"更换控制码"
     host.send(crate::host::HostCmd::NewCode);
     let t = Instant::now();
     let code3 = loop {
@@ -1001,7 +930,6 @@ async fn e2e_reconnect_keeps_code() {
         t.elapsed().as_secs_f32()
     );
 
-    // 更换之后停下再启动：接着用新的控制码，换掉的旧码不会回来
     let (_host, _hub, code4) = restart_host(host, &host_code).await;
     println!("更换控制码之后被控端停下再启动，控制码 {code4}");
     assert_eq!(code3, code4, "更换控制码之后停下再启动，应保持新的控制码");
@@ -1009,9 +937,6 @@ async fn e2e_reconnect_keeps_code() {
     let _ = server.wait();
 }
 
-/// 远程终端：真实服务器 + 真实被控端 + 控制端服务（和控制台用的同一套）。被控端关掉"允许远程终端"时终端会话在握手里
-/// 就被拒绝；开着时：不发画面，开一个终端、输入一条命令，输出里有它的结果，确认了输出接着发，`exit` 之后报告退出。
-/// `cargo test --lib e2e_terminal -- --ignored --nocapture`（先启动服务器，见模块说明）
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn e2e_terminal() {
@@ -1059,7 +984,6 @@ async fn e2e_terminal() {
             Frontend::Browser,
         )
     };
-    // 不允许：握手里就拒绝（配对照样记下，之后不用再输配对码）
     crate::host::terminal::set_allowed(false);
     let refused = loop {
         match connect(pairing.clone()).await {
@@ -1100,7 +1024,6 @@ async fn e2e_terminal() {
                 ..
             } => {
                 offset = o;
-                // Unix 的 shell 算出 42（输入的回显里没有它）；Windows 的 PowerShell、cmd 都认 echo
                 let line = if cfg!(windows) {
                     "echo airhand-e2e-42\r"
                 } else {
@@ -1149,7 +1072,6 @@ async fn e2e_terminal() {
     };
     println!("终端退出了（{code:?}），输出 {offset} 字节");
     assert!(sent, "{text}");
-    // 本机用户关掉"允许远程终端"：终端会话随之结束（控制端重连时在握手里就被拒绝）
     crate::host::terminal::set_allowed(false);
     let closed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

@@ -65,7 +65,6 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
-/** 应用标志：微雾浅绿底 + 居中缎带 A 图标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
     Box(
@@ -89,7 +88,6 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Icons.Outlined.Computer
 }
 
-/** 设备图标（按系统），放在圆形的浅底色里 */
 @Composable
 fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
     Box(
@@ -109,7 +107,6 @@ fun serverColor(s: ServerState): Color = when (s) {
     is ServerState.Disconnected -> Brand.bad
 }
 
-/** 与服务器的连接状态：小圆点 + 文字 */
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     val text = when (state) {
@@ -131,7 +128,6 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     }
 }
 
-/** 百分比滑块的值：按 [step] 取整，限制在 [min]..[max] */
 fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).roundToInt() * step).coerceIn(min, max)
 
 @Composable
@@ -144,10 +140,6 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * 6 位控制码输入框：六个格子，只能输入数字，可以粘贴"123 456"这样的文本。
- * 输满 6 位时调用 [onComplete]。
- */
 @Composable
 fun CodeInput(
     value: String,
@@ -164,7 +156,6 @@ fun CodeInput(
         value = tfv,
         onValueChange = { v ->
             val digits = v.text.filter { it.isDigit() }.take(6)
-            // 和输入框自己的上一个值比（`value` 要等重组才更新）：同一个值只通知一次
             val old = tfv.text
             tfv = TextFieldValue(digits, TextRange(digits.length))
             if (digits != old) {
@@ -216,7 +207,6 @@ fun CodeInput(
     )
 }
 
-/** 编辑一行文字的对话框。`validate` 返回错误信息（null 表示可以保存） */
 @Composable
 fun EditTextDialog(
     title: String,
@@ -251,10 +241,6 @@ fun EditTextDialog(
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
-            // 打开时让输入框拿到焦点（弹出键盘）。要放在对话框自己的内容里：对话框是另一个窗口，它的内容挂上之前
-            // focus 还没有对应的输入框，在外面请求的话 Compose 1.7 直接抛 IllegalStateException
-            // （FocusRequester is not initialized），应用闪退。标准 Android 上对话框的窗口一般赶在前面挂上，
-            // 别的系统上不一定（怀疑是第一次连接、弹出配对码对话框时偶尔闪退的原因）
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = {
@@ -286,7 +272,6 @@ fun ConfirmDialog(
     )
 }
 
-/** 单选列表对话框 */
 @Composable
 fun <T> ChoiceDialog(
     title: String,
@@ -320,4 +305,3 @@ fun <T> ChoiceDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
 }
-

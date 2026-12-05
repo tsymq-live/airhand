@@ -1,18 +1,3 @@
-//! 被控端一个会话的链路：回答端到端握手、开本端的通道、读写任务、直连任务、结束。会话里收发什么、什么时候发，
-//! 见 [`super::session`]。
-//!
-//! 发出握手的决定就开通道、交给会话，不等控制端的确认（见 `airhand_proto::handshake` 的"确认"）：确认是控制端
-//! 在控制通道上发的第一帧，读任务解开它时告诉会话（[`ControllerReceiver::confirmation`]），解不开就结束。
-//!
-//! Ping 和画面确认是控制数据报（`airhand_proto::session::ControllerDatagram`），在读任务里就处理掉（[`Express`]），
-//! 控制端麦克风的声音数据报也在这里解开、交给平台的 [`MicSink`]。它们都不排进会话的主循环：主循环可能正等着平台做一件慢事（换显示器时要等编码线程退出、建硬件编码器），这期间 Pong
-//! 和确认都晚了，控制端测到的往返时延、被控端的码率控制都会把它当成网络变慢。控制端的其它消息在读任务里就换成了
-//! [`Request`]。
-//!
-//! 有直连（[`Incoming::direct`]）时会话开始之后还有一个直连任务：直连通了就接到会话的 [`Paths`] 上
-//! （控制通道每一帧、Pong 也从直连发一份），直连上控制端发来的控制通道和中转上的合并（[`crate::merge`]），
-//! 画面、声音走哪条路由它按两条路上的探测决定（控制端的回声在读任务里转给它）。
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,40 +32,21 @@ use crate::transport::{next_msg, open_datagram};
 use airhand_proto::files::FileMsg;
 use airhand_proto::session::HostMsg;
 
-/// 被控端一个会话的链路。
-///
-/// 控制消息、大块消息（剪贴板、光标）排进 [`Outbox`]（它按消息挑通道，见 [`super::queue`]），画面包、声音包
-/// 各排进一个有界队列，各自的写任务把它们加密后写出去（声音发成数据报）。控制端的消息由读任务解密、换成 [`Request`]
-/// 交给 [`HostStreams::incoming`]，过时的输入在这里就换成了"释放所有按键"（见 [`InputClock`]）。
-///
-/// 结束时调用 [`HostStreams::close`]：在那之前要先停掉还拿着 `out` / `video` / `audio` 的东西
-/// （编码管线、声音订阅），写任务才能把队列里剩下的（例如 Bye）发完、正常结束通道。
 pub struct HostStreams {
-    /// 控制消息（控制通道、大块通道）
     pub out: Outbox,
-    /// 画面包（[`airhand_proto::media::frame`] 编好的）：第 `i` 项是第 `i` 路（见 `airhand_proto::session` 的"多屏"）
     pub video: Vec<mpsc::Sender<Bytes>>,
-    /// 声音包（同上）
     pub audio: mpsc::Sender<Bytes>,
-    /// 控制端的请求、确认
     pub incoming: ControllerReceiver,
-    /// 写任务：意外结束就是连接出了问题
     pub writer: Writer,
     reader: OwnedTask<Result<()>>,
-    /// 直连任务（有直连时才有，见 [`crate::direct::host`]）：会话开始之后（[`HostStreams::started`]）才开始
     direct: Option<OwnedTask<()>>,
-    /// 剪贴板文件处理端和收文件流的任务（见 [`crate::files`]）。
     pub files: Option<Files>,
     _files_task: Option<OwnedTask<()>>,
     started: Arc<Notify>,
-    /// 在中转连接上的登记：会话结束时注销
     _registration: crate::lanes::Registration,
-    /// 边缘中继 QUIC 连接生命周期保护句柄（走中心通道时为 `None`）
     _relay_guard: Option<crate::relay_conn::EdgeRelayGuard>,
 }
 
-/// 控制端的请求，交给会话的主循环（Ping、确认已经在读任务里处理掉了，见模块说明）。
-/// 控制和大块消息使用独立信箱，批量剪贴板不能占满输入的接收位置。
 pub struct ControllerReceiver {
     control: mpsc::Receiver<Request>,
     bulk: mpsc::Receiver<Request>,
@@ -118,50 +84,33 @@ impl ControllerReceiver {
         }
     }
 
-    /// 控制端的确认（控制通道上的第一帧，见 `airhand_proto::handshake` 的"确认"）：解开了就到，这时才算它真的在连；
-    /// 读任务没等到确认就结束了（解不开：多半是重放的握手消息）就是 `Err`。只能取一次（再取的马上是 `Err`）
     pub fn confirmation(&mut self) -> oneshot::Receiver<()> {
         std::mem::replace(&mut self.confirm, oneshot::channel().1)
     }
 
-    /// 画面确认从现在起交给 `acks`（只能设一次）。之前收到的丢掉：那时还没发过画面
     pub fn set_acks(&self, acks: Arc<dyn Acks>) {
         let _ = self.express.acks.set(acks);
     }
 
-    /// 控制端麦克风的声音从现在起交给 `mic`（只能设一次）。之前收到的丢掉
     pub fn set_mic(&self, mic: Arc<dyn MicSink>) {
         let _ = self.express.mic.set(mic);
     }
 
-    /// 多久没收到控制端的任何消息了（包括读任务自己处理掉的 Ping、确认）
     pub fn silent_for(&self) -> Duration {
         self.express.heard.lock().unwrap().elapsed()
     }
 }
 
-/// 读任务自己处理的事（见模块说明）：
-///
-/// * Ping：马上回 Pong（会话的主循环忙着的时候也回：控制端不会把它当成失联）；
-/// * 画面确认：马上交给平台的 [`Acks`]（帧流：确认了的帧流不用管了）；
-/// * 等不到帧了（帧流）：马上交给平台的 [`Acks`]，平台要恢复的话放弃之后的帧流；
-/// * 帧流的接收报告直接交给平台的码率控制。
-/// * 和画面有关的都带着是第几路（见 `airhand_proto::session` 的"多屏"），各交各的；没有的路不管；
-/// * 控制端麦克风的声音包：马上交给平台的 [`MicSink`]；
-/// * 任何消息都记下收到的时刻，会话据此发现失联（[`super::PEER_TIMEOUT`]）。
 #[derive(Clone)]
 pub(crate) struct Express {
     pong: Arc<dyn Fn(u64) + Send + Sync>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
     mic: Arc<OnceLock<Arc<dyn MicSink>>>,
-    /// 上次收到控制端消息的时刻（tokio 的时钟：测试里可以拨）
     heard: Arc<Mutex<tokio::time::Instant>>,
-    /// 每一路在途的帧流
     frames: Vec<Arc<FrameStreams>>,
 }
 
 impl Express {
-    /// `pong`：回一个 Pong（发成控制数据报）
     pub(crate) fn new(pong: impl Fn(u64) + Send + Sync + 'static) -> Self {
         Self {
             pong: Arc::new(pong),
@@ -172,30 +121,25 @@ impl Express {
         }
     }
 
-    /// 画面用帧流（每一路一个）：确认了的帧流不用管了，等不到的帧放弃
     fn with_frames(mut self, frames: Vec<Arc<FrameStreams>>) -> Self {
         self.frames = frames;
         self
     }
 
-    /// 控制端麦克风的一个声音包（还没有人收时丢掉）
     pub(crate) fn mic(&self, packet: Vec<u8>) {
         if let Some(m) = self.mic.get() {
             m.packet(packet);
         }
     }
 
-    /// 收到了控制端的消息（控制通道、大块通道、数据报上的都算）
     pub(crate) fn heard(&self) {
         *self.heard.lock().unwrap() = tokio::time::Instant::now();
     }
 
-    /// 一个控制数据报
     pub(crate) fn datagram(&self, m: ControllerDatagram) {
         self.heard();
         match m {
             ControllerDatagram::Ping { t } => (self.pong)(t),
-            // 没有这一路：不管
             ControllerDatagram::Ack { stream, .. }
             | ControllerDatagram::Lost { stream, .. }
             | ControllerDatagram::Report { stream, .. }
@@ -217,7 +161,6 @@ impl Express {
                     acks.feedback(stream, report);
                 }
             }
-            // 平台开始恢复时，停止重传已作废的帧。
             ControllerDatagram::Lost { decoded, stream } => {
                 let recover = self.acks.get().is_some_and(|a| a.lost(stream, decoded));
                 if recover && let Some(f) = self.frames.get(stream as usize) {
@@ -230,17 +173,11 @@ impl Express {
                     );
                 }
             }
-            // 直连任务的事（读任务转给它）
             ControllerDatagram::Echo { .. } => {}
         }
     }
 }
 
-/// 晚到太久的一批输入（见 `airhand_proto::session` 的"过时的输入"）还做什么：不在网络恢复后重放过时的操作。
-/// 这一串里的第一批（`released` 为假）换成"释放所有按键"（丢掉的里面可能有松开按键），之后的都不要。
-///
-/// 拔掉手柄（`GamepadRemoved`）照样做：晚一点拔掉不会做错什么，丢掉的话那个虚拟手柄会一直插着——控制端只说一次。
-/// 按着的手柄不用管：控制端每隔一会儿会再说一次（`crate::controller` 的队列）。没什么可做的是 `None`
 fn late_input(events: Vec<InputEvent>, released: bool) -> Option<Vec<InputEvent>> {
     let removed = events
         .into_iter()
@@ -253,11 +190,9 @@ fn late_input(events: Vec<InputEvent>, released: bool) -> Option<Vec<InputEvent>
     (!out.is_empty()).then_some(out)
 }
 
-/// 控制端的一条消息交给会话时是什么请求（直连的回答不在这里）。没什么可做的是 `None`
 pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
     Some(match m {
         ControllerMsg::Input { mut events, .. } => {
-            // 对方版本新增的按钮、系统操作……：不执行
             events.retain(InputEvent::understood);
             if events.is_empty() {
                 return None;
@@ -270,7 +205,6 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
         ControllerMsg::View { mut streams } => {
-            // 太长的不要（平台再按自己有几个显示器、能发几路去掉不要的，见 resolve_view）
             streams.truncate(MAX_STREAMS as usize);
             Request::View(streams)
         }
@@ -294,15 +228,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             }
         }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
-        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
             return None;
         }
     })
 }
 
-/// 发给控制端的文件消息（见 [`crate::files::Peer`]）：经会话的 `Outbox`。会话结束时（[`Files::close`]）放开它，
-/// 写任务才知道没有人再发了
 struct HostPeer(Mutex<Option<Outbox>>);
 
 impl crate::files::Peer for HostPeer {
@@ -316,11 +247,9 @@ impl crate::files::Peer for HostPeer {
     }
 }
 
-/// 写任务（几条通道一起）
 pub struct Writer(pub(super) OwnedTask<Result<()>>);
 
 impl Writer {
-    /// 等到写任务意外结束（可以放在 `select!` 里）
     pub async fn failed(&mut self) -> anyhow::Error {
         match (&mut self.0.0).await {
             Ok(Err(e)) => e.context("session writer failed"),
@@ -329,37 +258,22 @@ impl Writer {
     }
 }
 
-/// 端到端握手之后，被控端知道的这个控制端（见 [`crate::secure::respond`]）。它还没有确认
-/// （[`ControllerReceiver::confirmation`]）：确认之前不要在托盘、Android 的列表里显示它，不要提醒本机用户
 #[derive(Debug, Clone)]
 pub struct Admitted {
-    /// 控制端的公钥（它的身份）
     pub key: PublicKey,
-    /// 控制端自己报的名称（空字符串表示不知道）和系统：在加密的握手里，服务器改不了
     pub name: String,
     pub os: String,
-    /// 安全码：控制端显示的是同一个，两边的人可以对一下（见 `airhand_proto::handshake`）
     pub safety: String,
-    /// 为什么让它进来（刚配对的还是配对过的）
     pub admission: Admission,
-    /// 开始时的画质（已经做过范围校验）：编码管线一开始就按它建
     pub settings: QualitySettings,
-    /// 开始时要不要声音
     pub audio: bool,
-    /// 开始时看哪几个显示器（没检查过，见 [`super::resolve_view`]；空的是只看主显示器）
     pub view: Vec<StreamView>,
-    /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
-    /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
     pub terminal: bool,
-    /// 开始时要不要自定义虚拟屏幕与分辨率
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
 }
 
 impl HostStreams {
-    /// 回答控制端的端到端握手（让不让这个控制端进来由 `gate` 决定，拒绝时返回错误），开好本端的通道。
-    /// 发出决定就返回，不等控制端的确认（见模块说明）。
-    /// `video_queue` / `audio_queue`：画面、声音的发送队列有多长（满了由发送方决定丢弃还是等待）
     pub async fn open(
         inc: &Incoming,
         video_queue: usize,
@@ -377,7 +291,6 @@ impl HostStreams {
         .await?;
         let conn = &relay.conn;
         let (mut inbox, registration) = relay.router.register(session_id);
-        // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
         let mut send = open_lane(conn, session_id, SessionLane::Control).await?;
         let (r, control_in) = secure::respond(
             &inc.init,
@@ -429,7 +342,6 @@ impl HostStreams {
             })
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
-        // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
         let paths = Paths::new(conn.clone());
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
@@ -439,8 +351,6 @@ impl HostStreams {
             video,
             audio: (audio_rx, secured.audio.sealer),
         })));
-        // 读任务：读一帧不是取消安全的，单独放在一个任务里，通过信箱交给会话。
-        // 控制端的控制通道握手时已经等到了的（Noise_XX）先放进去，没等到的（Noise_IK）之后从信箱来
         let mut control = Merge::new(SessionLane::Control, r.opener, inbox.control);
         if let Some(s) = control_in {
             control.add(s, Via::Relay)?;
@@ -514,13 +424,10 @@ impl HostStreams {
         ))
     }
 
-    /// 会话开始了（发了 Hello）时通知它（`notify_one`）：这时才开始建直连
     pub fn started(&self) -> Arc<Notify> {
         self.started.clone()
     }
 
-    /// 结束会话：等写任务把排好队的数据（例如 Bye）发完（最多 1 秒），返回会话的结果
-    ///（`result` 是会话自己的结果；会话正常结束时，读任务的错误也算进来：例如控制端的确认解不开）
     pub async fn close(self, session_id: u64, result: Result<()>) -> Result<()> {
         let HostStreams {
             out,
@@ -536,11 +443,9 @@ impl HostStreams {
             _registration,
             _relay_guard,
         } = self;
-        // 剪贴板里的文件手里也有一个 Outbox：停下给到一半的、取到一半的，放开它
         if let Some(f) = files {
             f.close();
         }
-        // 直连任务手里也有一个 Outbox（发候选地址）：先停掉它，写任务才知道没有人再发了
         if let Some(mut d) = direct {
             d.abort();
             let _ = (&mut d.0).await;
@@ -566,34 +471,23 @@ impl HostStreams {
     }
 }
 
-/// 两条路上弹回来的探测最多排着这么多个没交给直连任务（每条路每 250 ms 一个）
 const ECHO_QUEUE: usize = 8;
 
-/// 读任务要的东西
 struct Readers {
     session_id: u64,
     control: Merge,
     bulk: Merge,
-    /// 剪贴板文件处理端。
     files: Option<Files>,
-    /// 控制数据报（Ping、确认、回声）：从哪条路来、整个数据报，和它们的解密端
     datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
-    /// 控制端麦克风的声音数据报（整个数据报，还是密文）和它们的解密端
     mic: (mpsc::Receiver<Bytes>, Opener),
     express: Express,
-    /// 解开了控制端的确认
     confirm: oneshot::Sender<()>,
     control_tx: mpsc::Sender<Request>,
     bulk_tx: mpsc::Sender<Request>,
-    /// 直连的回答交给直连任务
     answers: mpsc::Sender<DirectOffer>,
-    /// 探测的回声（从哪条路回来的、探测发出的时刻）也交给它
     echoes: mpsc::Sender<(Via, u64)>,
 }
 
-/// 读控制端的控制通道（第一帧是确认）、大块通道、控制数据报和声音数据报：Ping、确认、麦克风的声音就地处理
-/// （[`Express`]），直连的回答、探测的回声交给直连任务，其它的换成请求交给会话。四样各读各的：会话的主循环慢了
-/// （请求的信箱满了），Pong、确认和声音照样不等
 async fn read_all(r: Readers) -> Result<()> {
     let Readers {
         session_id,
@@ -609,7 +503,6 @@ async fn read_all(r: Readers) -> Result<()> {
         answers,
         echoes,
     } = r;
-    // Ping 和输入都是"晚到了多久"的样本（见 InputClock）
     let clock = Mutex::new(InputClock::default());
     let dgrams = async {
         while let Some((via, d)) = datagrams.recv().await {
@@ -620,7 +513,6 @@ async fn read_all(r: Readers) -> Result<()> {
                 ControllerDatagram::Ping { t } => {
                     clock.lock().unwrap().stale(t, Instant::now());
                 }
-                // 没有直连时没人收（也不会有回声），丢掉就是了
                 ControllerDatagram::Echo { t } => {
                     let _ = echoes.try_send((via, t));
                 }
@@ -632,8 +524,6 @@ async fn read_all(r: Readers) -> Result<()> {
         }
         std::future::pending::<Result<()>>().await
     };
-    // 控制端的麦克风：解开、拆出没收过的包（副本、迟到的去掉，见 crate::audio），一个一个交给平台。
-    // 解不开的（被改过、重放的）整个丢掉
     let mic = async {
         let mut unbundler = Unbundler::default();
         let mut packets = VecDeque::new();
@@ -653,7 +543,6 @@ async fn read_all(r: Readers) -> Result<()> {
         }
         std::future::pending::<Result<()>>().await
     };
-    // 剪贴板里的文件的消息：交给 Files；控制端的公告变成请求（平台放进本机剪贴板）。文字取代对方之前的公告
     let files_msg = |m: &ControllerMsg| -> Option<Option<Request>> {
         match m {
             ControllerMsg::Files(f) => Some(
@@ -672,7 +561,6 @@ async fn read_all(r: Readers) -> Result<()> {
             _ => None,
         }
     };
-    // 大块通道（剪贴板）：结束了不算会话结束，控制通道结束才是
     let bulk = async {
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
@@ -688,7 +576,6 @@ async fn read_all(r: Readers) -> Result<()> {
         std::future::pending::<Result<()>>().await
     };
     let control = async {
-        // 第一帧是控制端的确认（见 airhand_proto::handshake 的"确认"）：解得开它，这个控制端才是真的在连
         let Some(first) = control.next().await? else {
             return Ok(());
         };
@@ -696,12 +583,10 @@ async fn read_all(r: Readers) -> Result<()> {
             .context("the controller's first frame isn't a handshake confirmation")?;
         express.heard();
         let _ = confirm.send(());
-        // 这一串过时的输入已经换成了一个"释放所有按键"
         let mut released = false;
         while let Some(m) = next_msg::<ControllerMsg>(&mut control, SessionLane::Control).await? {
             express.heard();
             let m = match m {
-                // 直连任务的事（没有直连时没人收，丢掉就是了）
                 ControllerMsg::Direct(offer) => {
                     let _ = answers.try_send(offer);
                     continue;
@@ -775,7 +660,6 @@ mod tests {
         assert!(incoming.recv().await.is_none());
     }
 
-    /// 控制端的消息变成什么请求：不认识的输入事件去掉，空了就不交；太大的剪贴板不交；要关键帧带着序号
     #[test]
     fn controller_messages_become_requests() {
         use airhand_proto::session::{MouseButton, QualitySettings};
@@ -810,7 +694,6 @@ mod tests {
             }),
             Some(Request::Keyframe(Some((2, 7))))
         );
-        // 只看一个显示器是看哪几个显示器的简便说法；太长的不要
         assert_eq!(
             request(ControllerMsg::SelectDisplay { index: 3 }),
             Some(Request::View(vec![StreamView::display(3)]))
@@ -840,7 +723,6 @@ mod tests {
         );
     }
 
-    /// 晚到太久的输入：一串里的第一批换成"释放所有按键"，之后的不要；拔掉手柄照样做（控制端不会再说）
     #[test]
     fn late_input_only_releases_and_unplugs() {
         let key = InputEvent::Key {
@@ -882,8 +764,6 @@ mod tests {
         }
     }
 
-    /// Ping 马上回 Pong、确认马上交给平台，都不进会话的主循环；会话开始之前的确认丢掉。
-    /// 任何消息都算控制端还在
     #[tokio::test(start_paused = true)]
     async fn pings_and_acks_take_the_express_lane() {
         let pongs = Arc::new(Mutex::new(Vec::new()));
@@ -905,7 +785,6 @@ mod tests {
         let log = Arc::new(Log::default());
         incoming.set_acks(log.clone());
         express.datagram(ack(2, 0));
-        // 每一路各自确认；没有的路不管
         express.datagram(ack(7, 1));
         express.datagram(ack(8, MAX_STREAMS));
         assert_eq!(*log.0.lock().unwrap(), [(0, 2, 9), (1, 7, 9)]);
@@ -921,7 +800,6 @@ mod tests {
         assert_eq!(incoming.silent_for(), Duration::ZERO);
     }
 
-    /// 每一路的交付报告交给平台的码率控制。
     #[tokio::test(start_paused = true)]
     async fn reports_feed_the_rate_control() {
         use airhand_proto::session::VideoReport;
@@ -961,7 +839,6 @@ mod tests {
         );
     }
 
-    /// 控制端等不到帧了：读任务马上交给平台；平台要恢复的话，之后的帧流放弃，确认了的帧流忘掉
     #[tokio::test]
     async fn lost_frames_abandon_their_streams_when_the_platform_recovers() {
         struct Recover(Mutex<Vec<(u8, u32)>>, bool);
@@ -975,7 +852,6 @@ mod tests {
         let lost = |decoded, stream| ControllerDatagram::Lost { decoded, stream };
         let (client, _server) = crate::tests::quic_pair().await;
         for recover in [false, true] {
-            // 两路画面：第 0 路的帧流不受第 1 路的影响
             let (other, frames) = (
                 Arc::new(FrameStreams::default()),
                 Arc::new(FrameStreams::default()),
@@ -985,7 +861,6 @@ mod tests {
                 other.add_for_test(seq, client.open_uni().await.unwrap());
             }
             let express = Express::new(|_| {}).with_frames(vec![other.clone(), frames.clone()]);
-            // 平台还没接上：什么也不做
             express.datagram(lost(1, 1));
             assert_eq!(frames.len_for_test(), 4);
             let platform = Arc::new(Recover(Mutex::default(), recover));
@@ -1009,8 +884,6 @@ mod tests {
         }
     }
 
-    /// 控制端麦克风的声音数据报：读任务解开、去掉副本，一包一包按先后交给平台；丢了的从下一个数据报里补上。
-    /// 解不开的、重放的丢掉；平台还没设好接收时收到的也丢掉
     #[tokio::test]
     async fn mic_datagrams_reach_the_platform_once_each() {
         use crate::audio::Bundler;
@@ -1027,7 +900,6 @@ mod tests {
             }
         }
 
-        // 控制通道一直没有流：读任务只处理数据报
         let (_control_streams, frames) = mpsc::unbounded_channel();
         let control = Merge::new(SessionLane::Control, test_lane(true).1, frames);
         let (_bulk_streams, frames) = mpsc::unbounded_channel();
@@ -1068,7 +940,6 @@ mod tests {
             }
         };
 
-        // 平台还没接上：丢掉
         mic_tx.send(sealed(1)).await.unwrap();
         settle().await;
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -1079,7 +950,6 @@ mod tests {
             express.clone(),
         );
         receiver.set_mic(Arc::new(Sink(got.clone())));
-        // 第 3 个数据报丢了；一个伪造的、一个重放的
         let (d2, _d3, d4) = (sealed(2), sealed(3), sealed(4));
         for d in [d2, Bytes::from(vec![0u8; 60]), d4.clone(), d4] {
             mic_tx.send(d).await.unwrap();
@@ -1089,7 +959,6 @@ mod tests {
         reader.abort();
     }
 
-    /// 读任务：控制通道上的第一帧必须是确认，解得开才告诉会话；之后的消息照常
     #[tokio::test]
     async fn the_first_control_frame_must_be_the_confirmation() {
         use crate::secure::test_lane;
@@ -1099,7 +968,6 @@ mod tests {
             let control = Merge::new(SessionLane::Control, opener, frames);
             let (_bulk_frames, bulk_frames) = mpsc::unbounded_channel();
             let bulk = Merge::new(SessionLane::Bulk, test_lane(true).1, bulk_frames);
-            // 控制端的控制通道：一条真的单向流（Merge 只认 QUIC 的流），用进程内的两个 QUIC 端点
             let (client, server) = crate::tests::quic_pair().await;
             let mut send = client.open_uni().await.unwrap();
             let first = if genuine {
@@ -1107,14 +975,12 @@ mod tests {
                 sealer.seal_frame(&mut f).unwrap();
                 f
             } else {
-                // 重放握手消息的一方没有会话密钥：拿不出确认
                 framing::frame(&[0u8; 40])
             };
             send.write_all(&first).await.unwrap();
             let mut next = framing::encode(&ControllerMsg::SelectDisplay { index: 3 });
             sealer.seal_frame(&mut next).unwrap();
             send.write_all(&next).await.unwrap();
-            // 对方写了东西，这边才接得到这条流
             frames_tx
                 .send(crate::lanes::LaneStream {
                     recv: server.accept_uni().await.unwrap(),

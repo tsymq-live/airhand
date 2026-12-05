@@ -1,21 +1,3 @@
-//! 视频编码。
-//!
-//! * **硬件编码**（优先）：Windows Media Foundation 硬件 MFT（NVENC / Quick Sync / AMF），
-//!   支持 H.264 / H.265 / AV1；macOS VideoToolbox，支持 H.264 / H.265；
-//!   Linux GStreamer VA-API（Intel / AMD）与 NVENC（NVIDIA），支持 H.264 / H.265 / AV1。几乎不占用 CPU；
-//! * **软件编码**（兜底）：OpenH264 屏幕内容模式。
-//!
-//! 被控端只在画面变化时才编码，静止画面完全不占带宽。
-//!
-//! # 画面怎么到编码器
-//!
-//! * **GPU 零拷贝**（硬件编码、画面在 GPU 上时）：画面不离开显卡。Windows 用 `ID3D11VideoProcessor` 缩放并转成 NV12，
-//!   `MFCreateDXGISurfaceBuffer` 直接交给硬件 MFT（见 mf.rs）；macOS 的 ScreenCaptureKit 采集时就按编码尺寸输出 NV12，
-//!   `CVPixelBuffer` 原样交给 VideoToolbox（见 vt.rs、`capture/sck.rs`）。省掉了读回、大块拷贝、CPU 缩放和色彩转换
-//!   （4K、Retina 屏上这些加起来每帧十几毫秒）；
-//! * **CPU 回退**：软件编码、Linux（X11 采集在内存里，转换 NV12 后交给 GStreamer 硬件编码器）或显卡不支持零拷贝时，
-//!   读出 BGRA，按需缩放并转换成 YUV 4:2:0。
-
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(windows)]
@@ -36,18 +18,11 @@ use tracing::{info, warn};
 
 use super::capture::{Frame, GpuFrame};
 
-/// 硬件编码器普遍支持的最大分辨率（同时也是 OpenH264 Level 5.2 的上限）
 const MAX_LONG: u32 = 3840;
 const MAX_SHORT: u32 = 2160;
 
-/// 缩放时每条至少这么多行：太小的画面分条不划算
 const MIN_STRIPE_ROWS: u32 = 128;
 
-/// 缩放分成几条同时做（编码线程自己做其中一条）：一半的核，最多 4 条。
-///
-/// 缩放在每一帧的关键路径上（采集 → 缩放 → 色彩转换 → 编码 → 发送），省下的时间直接就是每帧的延迟。
-/// 实测 Apple M1、30 fps、2880×1800 → 1728×1080：单线程约 18.5 ms，分 4 条约 9 ms；
-/// 代价是 CPU 总时间多出约 80%（多出来的核频率低一些，有的落在能效核上）。只在画面变化、需要缩放时才有
 fn resize_threads() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
@@ -57,10 +32,6 @@ fn resize_threads() -> usize {
     })
 }
 
-/// 把 `src` 缩放进 `dst`（紧密排列的 `w`×`h` BGRA）：按输出的行分成几条，每条用自己的缩放器同时缩放。
-///
-/// 每条只裁出对应的源区域，卷积仍然会用到区域外的像素，所以结果与整幅缩放逐像素相同
-///（见测试 `striped_resize_matches_whole`）。
 fn resize_striped(
     src: &fir::images::ImageRef,
     (src_w, src_h): (u32, u32),
@@ -111,44 +82,28 @@ fn resize_striped(
 pub struct EncodedFrame {
     pub data: Vec<u8>,
     pub key: bool,
-    /// 编码器报告的长期参考帧（只有 [`VideoEncoder::ltr_slots`] 不为 0 的编码器才有）
     pub ltr: Option<LtrReport>,
 }
 
-/// 下一帧的长期参考帧控制（见 `airhand_link::refs`）。只对 [`VideoEncoder::ltr_slots`] 不为 0 的编码器有意义，
-/// 编完那一帧就失效
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LtrControl {
-    /// 把这一帧标成长期参考帧，放进这个槽位（替换掉槽位里原来的）
     pub mark: Option<u8>,
-    /// 这一帧只参考这个槽位里的长期参考帧；之后的帧也不再参考这一帧之前的短期参考帧、别的槽位
-    /// （参考帧失效：它们控制端可能没有）
     pub recover: Option<u8>,
 }
 
-/// 编码器报告的这一帧的长期参考帧（编码器在关键帧之后可能自己标几帧）
 pub use airhand_link::refs::LtrReport;
 
 pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
-    /// 更新目标码率。支持动态码率的后端（OpenH264、Media Foundation、VideoToolbox、Linux NVENC）
-    /// 会不重建编码器、不产生关键帧地直接生效；无法无关键帧调码率的后端（如 Linux VA-API）
-    /// 可能延迟到持续变化或下次关键帧时再下发，并开启新 GOP（由 [`EncodedFrame::key`] 反映实际输出）。
-    /// Linux NVENC 的码率持续变化一倍以上时还会按新码率重设 VBV，同样出一个关键帧。
     fn set_bitrate(&mut self, kbps: u32);
-    /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
     fn ltr_slots(&self) -> u8 {
         0
     }
-    /// 下一帧的长期参考帧控制（[`Self::ltr_slots`] 为 0 时不用调用）
     fn set_ltr(&mut self, _ctl: LtrControl) {}
-    /// 编码一帧 BGRA（尺寸已经等于输出尺寸，stride = width * 4）。
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>>;
-    /// 这个编码器直接编码 GPU 上的画面（[`Self::encode_gpu`]）。是的话只会收到同一路采集的画面
     fn takes_gpu(&self) -> bool {
         false
     }
-    /// 编码 GPU 上的一帧：尺寸是采集的尺寸，编码器自己在 GPU 上缩放、转换颜色
     fn encode_gpu(&mut self, _frame: &GpuFrame, _force_key: bool) -> Result<Option<EncodedFrame>> {
         bail!("this encoder only takes frames in memory")
     }
@@ -158,7 +113,6 @@ fn crop_only((src_w, src_h): (u32, u32), (w, h): (u32, u32)) -> bool {
     src_w >= w && src_h >= h && src_w - w <= 1 && src_h - h <= 1
 }
 
-/// 根据短边上限计算输出分辨率（偶数、不超过编码器上限）。`max_short = 0` 表示不限制。
 pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     let (mut w, mut h) = (src_w as f64, src_h as f64);
     let short = w.min(h);
@@ -191,7 +145,6 @@ fn blacklist_set() -> &'static Mutex<HashSet<Codec>> {
     BLACKLIST.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// 将运行时发现失效的硬件编码格式拉黑（仅限 H.265 / AV1；H.264 永远保留）。
 pub fn blacklist_codec(codec: Codec) {
     if !matches!(codec, Codec::H265 | Codec::AV1) {
         return;
@@ -220,7 +173,6 @@ pub(crate) fn clear_blacklist_for_test() {
         .clear();
 }
 
-/// 被控端支持的编码格式（H.264 永远可用，其余取决于硬件编码器试编结果与运行时拉黑状态）。
 pub fn on_gpu_preference_changed() {
     if let Some(cache) = PROBED.get() {
         *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -272,7 +224,6 @@ pub fn available_codecs() -> Vec<Codec> {
     }
 }
 
-/// 启动时在后台线程预热硬件编码探测，避免首次建连时卡顿。
 pub fn prewarm() {
     let busy = PREWARMED.get_or_init(|| Mutex::new(false));
     let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,7 +266,6 @@ pub fn prewarm() {
     }
 }
 
-/// 独立的硬件编码探测子进程入口（`airhand --probe-encoders <h265|av1>`）。
 pub fn cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some(PROBE_ARG) {
@@ -489,10 +439,8 @@ fn hardware_encoder(
     )?))
 }
 
-/// 缩放 + 编码。持有可复用的缩放缓冲区。
 pub struct Encoder {
     inner: Box<dyn VideoEncoder>,
-    /// 每条一个（见 [`resize_striped`]），缓冲区逐帧复用
     resizers: Vec<fir::Resizer>,
     scaled: Vec<u8>,
     src_w: u32,
@@ -500,21 +448,12 @@ pub struct Encoder {
     fps: u8,
     max_short: u16,
     codec: Codec,
-    /// 创建时画面来自哪一路 GPU 采集（[`GpuFrame::source`]）。采集重新打开了就重建：
-    /// GPU 零拷贝的编码器只能处理创建时那个设备上的画面，内存里的编码器也趁这个机会试试 GPU 零拷贝
     source: Option<u64>,
-    /// 直接编码 GPU 上的画面（GPU 零拷贝）
     gpu: bool,
-    /// 创建时的显卡偏好代次；切换显卡后强制重建编码器
     gpu_gen: u64,
 }
 
 impl Encoder {
-    /// 为 `frame` 这样的画面创建编码器：按"请求的格式硬件 → H.264 硬件 → OpenH264"顺序尝试。
-    /// 画面在 GPU 上且 `allow_gpu` 时，硬件编码器先试 GPU 零拷贝（见模块说明）。
-    ///
-    /// 格式的优先级（AV1 > HEVC > H.264）由控制端按双方都支持的格式来选（见 [`available_codecs`]），
-    /// 这里不自作主张改用别的高效格式：控制端不一定能解码，只有 H.264 是双方都一定支持的。
     pub fn new(
         frame: &Frame,
         s: &QualitySettings,
@@ -587,7 +526,6 @@ impl Encoder {
         })
     }
 
-    /// 画面的尺寸、来源或需要重建编码器的参数发生变化时返回 false。
     pub fn compatible(&self, frame: &Frame, s: &QualitySettings) -> bool {
         self.src_w == frame.width
             && self.src_h == frame.height
@@ -602,7 +540,6 @@ impl Encoder {
         self.inner.info()
     }
 
-    /// 画面不离开显卡（GPU 零拷贝）
     pub fn uses_gpu(&self) -> bool {
         self.gpu
     }
@@ -611,12 +548,10 @@ impl Encoder {
         self.inner.set_bitrate(kbps);
     }
 
-    /// 见 [`VideoEncoder::ltr_slots`]
     pub fn ltr_slots(&self) -> u8 {
         self.inner.ltr_slots()
     }
 
-    /// 见 [`VideoEncoder::set_ltr`]
     pub fn set_ltr(&mut self, ctl: LtrControl) {
         self.inner.set_ltr(ctl);
     }
@@ -629,12 +564,10 @@ impl Encoder {
         }
         let (w, h) = (self.inner.info().width, self.inner.info().height);
         let data = frame.pixels()?;
-        // 尺寸一致（或仅因奇数尺寸多出 1 像素）时直接使用原图，不缩放
         let crop_only = crop_only((frame.width, frame.height), (w, h));
         let bgra: &[u8] = if crop_only && frame.width == w {
             &data[..(w * h * 4) as usize]
         } else if crop_only {
-            // 宽度为奇数：逐行裁掉最后一列
             self.scaled.resize((w * h * 4) as usize, 0);
             let (src_row, dst_row) = (frame.width as usize * 4, w as usize * 4);
             for y in 0..h as usize {
@@ -660,14 +593,12 @@ impl Encoder {
     }
 }
 
-/// AV1 2 字节 Temporal Delimiter OBU（`obu_type=2`, `has_size=1`, `size=0`）
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
 pub(crate) const AV1_TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0x00];
 
-/// 在 Annex-B 码流中查找 NAL 类型（用于判断是否包含参数集 / 关键帧）。
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -687,7 +618,6 @@ pub(crate) fn annexb_nal_types(data: &[u8], hevc: bool) -> impl Iterator<Item = 
     })
 }
 
-/// 读取单个 AV1 OBU 头与长度，返回 `(obu_type, payload_len, next_offset)`。
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -696,7 +626,6 @@ pub(crate) fn parse_av1_obu(data: &[u8], offset: usize) -> Option<(u8, usize, us
     let mut i = offset;
     let hdr = *data.get(i)?;
     i += 1;
-    // AV1 spec §5.3.2: obu_forbidden_bit (MSB) 必须为 0
     if hdr & 0x80 != 0 {
         return None;
     }
@@ -712,7 +641,6 @@ pub(crate) fn parse_av1_obu(data: &[u8], offset: usize) -> Option<(u8, usize, us
     if !has_size {
         return Some((obu_type, data.len() - i, data.len()));
     }
-    // AV1 spec §4.10.5: leb128() 最多 8 字节，使用 u64 累加并限制在 u32::MAX 内
     let mut size = 0u64;
     let mut shift = 0u32;
     let mut done = false;
@@ -736,7 +664,6 @@ pub(crate) fn parse_av1_obu(data: &[u8], offset: usize) -> Option<(u8, usize, us
     Some((obu_type, size, i + size))
 }
 
-/// AV1 OBU 码流中是否包含完整且合法的 Sequence Header OBU（`obu_type == 1`）。
 #[cfg(test)]
 pub(crate) fn av1_has_sequence_header(data: &[u8]) -> bool {
     let mut i = 0usize;
@@ -752,16 +679,12 @@ pub(crate) fn av1_has_sequence_header(data: &[u8]) -> bool {
     false
 }
 
-/// AV1 访问单元是否是带序列头的关键帧：先有非空 Sequence Header OBU（`obu_type == 1`），
-/// 之后第一个帧 / 帧头 OBU（`obu_type == 6 | 3`）是 `KEY_FRAME`（不是 `show_existing_frame`）。
-/// 只看有没有序列头和帧不够：编码器可以在每一帧前都重复序列头，帧本身却是帧间帧。
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
 pub(crate) fn av1_is_key_frame_with_sequence_header(data: &[u8]) -> bool {
     let mut i = 0usize;
-    // Sequence Header 的 `reduced_still_picture_header`：为 1 时帧头里没有 frame_type，所有帧都是关键帧
     let mut reduced_still = None;
     while i < data.len() {
         let Some((obu_type, size, next)) = parse_av1_obu(data, i) else {
@@ -769,14 +692,11 @@ pub(crate) fn av1_is_key_frame_with_sequence_header(data: &[u8]) -> bool {
         };
         let payload = &data[next - size..next];
         match obu_type {
-            // seq_profile f(3)、still_picture f(1)、reduced_still_picture_header f(1)
             1 if size > 0 => reduced_still = Some(payload[0] & 0x08 != 0),
             3 | 6 if size > 0 => {
-                // 帧在序列头之前：这个访问单元解码不了
                 let Some(reduced) = reduced_still else {
                     return false;
                 };
-                // uncompressed_header()：show_existing_frame f(1)、frame_type f(2)（KEY_FRAME = 0）
                 return reduced || (payload[0] & 0x80 == 0 && (payload[0] >> 5) & 0x03 == 0);
             }
             _ => {}
@@ -786,8 +706,6 @@ pub(crate) fn av1_is_key_frame_with_sequence_header(data: &[u8]) -> bool {
     false
 }
 
-/// 确保 AV1 帧以合法的 Temporal Delimiter OBU（`obu_type == 2`, `size == 0`）开头，
-/// 兼容带多字节 LEB128 零长度编码的硬件编码器，不重复插入 TD OBU（已经有的话原样返回，不复制）。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn ensure_av1_temporal_delimiter(data: Vec<u8>) -> Vec<u8> {
     if let Some((2, 0, _)) = parse_av1_obu(&data, 0) {
@@ -799,9 +717,6 @@ pub(crate) fn ensure_av1_temporal_delimiter(data: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// 纯码流关键帧判断（用于 Linux GStreamer 与 Windows Media Foundation 冒烟检验）。
-///
-/// 只有同时包含随机访问点（IDR / IRAP / Sequence Header + 编码帧）与完整带内参数集时才返回 `true`。
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -978,7 +893,6 @@ mod tests {
         Some(enc.info().name.clone())
     }
 
-    /// 分条缩放与整幅缩放逐像素相同（条与条之间没有接缝）
     #[test]
     fn striped_resize_matches_whole() {
         let src = synthetic(2880, 1800);

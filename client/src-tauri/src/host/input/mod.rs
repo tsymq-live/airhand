@@ -1,8 +1,3 @@
-//! 输入注入。每个会话一个 [`Injector`]，记录按下的键/鼠标键，会话结束时全部释放，避免粘键。
-//!
-//! 注入是同步的，有的还很慢（X11 上输入文字）：会话不直接用 [`Injector`]，而是把输入交给自己的注入线程
-//! （[`InjectorThread`]），`Injector` 在那个线程上创建、使用、释放。
-
 #[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(windows)]
@@ -46,7 +41,6 @@ impl Injector {
         }
     }
 
-    /// 处理一批输入事件。`display` 为当前画面对应的显示器（用于坐标换算）。
     #[allow(unused_variables)]
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -77,7 +71,6 @@ mod tests {
         (p.x, p.y)
     }
 
-    /// 把鼠标移到主显示器中心，然后恢复原位置。
     #[test]
     #[ignore]
     fn move_to_center() {
@@ -109,8 +102,6 @@ mod tests {
     }
 }
 
-/// 需要 X 服务器（例如 `Xvfb :99 &` 然后 `DISPLAY=:99`）。会在屏幕上开一个窗口接收按键。
-/// `cargo test --lib x11_input -- --ignored --nocapture`
 #[cfg(all(test, target_os = "linux"))]
 mod x11_tests {
     use std::time::{Duration, Instant};
@@ -126,7 +117,6 @@ mod x11_tests {
     use super::*;
     use crate::host::x11::X11;
 
-    /// 开一个全屏窗口并聚焦，收集它收到的按键（翻译成字符）和鼠标事件。
     struct Probe {
         x: X11,
         win: u32,
@@ -165,7 +155,6 @@ mod x11_tests {
             Self { x, win }
         }
 
-        /// 收集 `dur` 内的事件：(按下的字符, 某个键码按下的次数, 鼠标键, 最后的指针位置)
         fn collect(
             &self,
             dur: Duration,
@@ -184,7 +173,6 @@ mod x11_tests {
                         if e.detail == count_keycode {
                             presses += 1;
                         }
-                        // 按事件发生时的键盘映射翻译（Shift 选第二列）
                         let m = self
                             .x
                             .conn
@@ -200,7 +188,6 @@ mod x11_tests {
                             .copied()
                             .filter(|&k| k != 0)
                             .unwrap_or(m.keysyms[0]);
-                        // Caps Lock
                         let ks = if state & 2 != 0 && (0x61..=0x7a).contains(&ks) {
                             ks - 0x20
                         } else {
@@ -250,7 +237,6 @@ mod x11_tests {
             .unwrap();
         let mut inj = Injector::new();
 
-        // 鼠标
         inj.handle(
             &[InputEvent::MouseMove {
                 x: 0.5,
@@ -297,7 +283,6 @@ mod x11_tests {
             "右键、向上一格、向下两格、向左一格"
         );
 
-        // 物理键：Shift + A、数字、回车
         let keys = |codes: &[(&str, bool)]| {
             codes
                 .iter()
@@ -329,22 +314,18 @@ mod x11_tests {
         let (text, ..) = probe.collect(Duration::from_millis(300), 0);
         assert_eq!(text, "Ab1\n");
 
-        // 按住不放：控制端发来的重复按下被忽略，由 X 服务器自动重复
         let a = (crate::host::input::evdev::lookup("KeyA").unwrap() + 8) as u8;
         inj.handle(&keys(&[("KeyA", true)]), &d);
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(100));
             inj.handle(&keys(&[("KeyA", true)]), &d);
         }
-        // 会话结束：自动释放
         inj.release_all();
         let (_, presses, ..) = probe.collect(Duration::from_millis(300), a);
         println!("按住 1 秒: {presses} 次按下");
         assert!(presses >= 1, "没有收到按键");
         assert!(presses < 40, "出现了双重自动重复: {presses}");
 
-        // 输入文字：布局里有的字符、需要 Shift 的字符、布局里没有的字符（临时绑定空闲键码）。
-        // 接收端和真实程序一样边收边按当时的键盘映射翻译，所以放在另一个线程里
         let typed = |inj: &mut Injector, text: &str, wait: u64| {
             std::thread::scope(|s| {
                 let rx = s.spawn(|| probe.collect(Duration::from_millis(wait), 0).0);
@@ -357,17 +338,14 @@ mod x11_tests {
         };
         let sample = "Hello, World! é ü 世界 ✓ 你好世界\n";
         assert_eq!(typed(&mut inj, sample, 800), sample);
-        // Caps Lock 开着时输入的文字大小写不变
         inj.handle(&keys(&[("CapsLock", true), ("CapsLock", false)]), &d);
         assert_eq!(typed(&mut inj, "aB", 400), "aB");
         inj.handle(&keys(&[("CapsLock", true), ("CapsLock", false)]), &d);
-        // 不同字符超过空闲键码数量：需要分段复用
         let many: String = (0x4e00u32..0x4e00 + 120)
             .filter_map(char::from_u32)
             .collect();
         assert_eq!(typed(&mut inj, &many, 3000), many);
 
-        // 会话结束后临时绑定的键码应恢复原样
         drop(inj);
         let now = keymap(&probe.x);
         let diff: Vec<_> = now

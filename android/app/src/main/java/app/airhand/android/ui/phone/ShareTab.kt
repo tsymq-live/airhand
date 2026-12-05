@@ -92,14 +92,6 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
 import kotlinx.coroutines.launch
 
-/**
- * "共享本机"页：让别人看 / 操作这台手机。
- *
- * 没开始时：说明 + 一个大按钮"开始共享"（系统会弹出录屏确认）。
- * 共享中：大字显示控制码（复制 / 分享），配对码（第一次连接本机的设备要输入；可以换一个、忘掉配对过的），
- * 谁在看（可以全部断开），更换控制码，停止共享。
- * 下面始终是需要的权限，每一项说明用途、状态和"去开启"。
- */
 @Composable
 fun ShareTab(
     modifier: Modifier,
@@ -133,7 +125,6 @@ fun ShareTab(
         val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection.launch(mpm.createScreenCaptureIntent())
     }
-    // 先要通知和录音（声音共享）权限，不管给不给都接着请求录屏
     val runtime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         perms.refresh()
         askProjection()
@@ -210,7 +201,6 @@ fun ShareTab(
                 },
                 onShare = {
                     st.code?.let { c ->
-                        // 配对码也一起发：对方第一次连接时要用（之后只要控制码）
                         val p = pairing?.takeIf { !it.locked }?.code
                         val text = if (p != null) {
                             ctx.getString(R.string.share_codes_message, Code.format(c), Code.format(p))
@@ -259,7 +249,6 @@ fun ShareTab(
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
-                                    // 安全码：对方显示的是同一个，不一样就是中间有人
                                     Text(
                                         "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
                                         style = MaterialTheme.typography.bodySmall,
@@ -498,10 +487,6 @@ private fun HostBindingCard(
     }
 }
 
-/**
- * 配对码：第一次连接本机的设备除了控制码还要输入它（配对之后记住那台设备，以后只要控制码）。
- * 有人多次输错时配对暂停，换一个配对码才恢复（规则在 Rust 的 airhand_link::host::pairing）
- */
 @Composable
 private fun PairingCard(
     code: String?,
@@ -634,7 +619,6 @@ private fun PermissionRow(
     }
 }
 
-/** 开启无障碍服务的引导（包括 Android 13 起侧载应用要先"允许受限制的设置"） */
 @Composable
 private fun AccessibilityGuide(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
@@ -679,7 +663,6 @@ private fun AccessibilityGuide(onDismiss: () -> Unit) {
     )
 }
 
-/** 各项权限的当前状态（回到前台时刷新） */
 class PermissionState(private val ctx: Context) {
     var accessibility by mutableStateOf(false)
     var audio by mutableStateOf(false)

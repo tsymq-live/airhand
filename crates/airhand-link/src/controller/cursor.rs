@@ -1,5 +1,3 @@
-//! 合并跨通道的光标状态（控制通道）与图像（大块通道），换成交给界面的光标包（`airhand_proto::media::cursor_packet`）：
-//! 三种界面不需要各写一份乱序处理。
 use airhand_proto::media::{CursorSlot, CursorState};
 use airhand_proto::session::{CURSOR_SLOTS, CursorRef, CursorShape, CursorVisibility};
 
@@ -38,7 +36,6 @@ impl CursorReceiver {
 
     pub fn image(&mut self, reference: CursorRef, image: CursorShape) -> Option<CursorState> {
         let slot = self.slots.get_mut(reference.slot as usize)?;
-        // 先验证尺寸，不让坏图像进入前端缓存。
         let pixels = usize::from(image.width) * usize::from(image.height);
         if pixels == 0 || pixels.checked_mul(4)? != image.rgba.len() {
             return None;
@@ -54,7 +51,6 @@ impl CursorReceiver {
             shape: image,
             delivered: false,
         });
-        // 图像本身不改变可见性或选择；晚到的旧图像只能入缓存。
         (self.wanted == Some(reference)).then(|| self.current())
     }
 

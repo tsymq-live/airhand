@@ -17,10 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-/**
- * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
- * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
- */
 class ControllerClient(private val settings: SettingsStore) {
     private val lock = Any()
 
@@ -40,14 +36,12 @@ class ControllerClient(private val settings: SettingsStore) {
 
     private val _hostOnline = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
-    /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
 
     @Volatile var authTokenProvider: (() -> String?)? = null
     @Volatile var onServerMeta: ((apiUrl: String?, userId: String?, username: String?) -> Unit)? = null
     @Volatile var onDeviceStatus: ((deviceId: String, code: String, online: Boolean, name: String, os: String) -> Unit)? = null
 
-    /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {
         foreground = fg
         if (fg) {
@@ -59,7 +53,6 @@ class ControllerClient(private val settings: SettingsStore) {
         }
     }
 
-    /** 会话开始用这条连接（会话结束时 [release]） */
     fun acquire() = synchronized(lock) {
         users++
         main.removeCallbacks(stopLater)
@@ -74,7 +67,6 @@ class ControllerClient(private val settings: SettingsStore) {
         }
     }
 
-    /** 服务器设置变了：用新设置重新连接（正在进行的会话会断开） */
     fun restart() = synchronized(lock) {
         stopLocked()
         if (foreground || users > 0) startLocked()
@@ -89,7 +81,6 @@ class ControllerClient(private val settings: SettingsStore) {
             .put("trust", s.trustJson())
             .put("name", settings.deviceName())
             .put("os", osName())
-            // 本机的端到端加密身份：配对过的电脑靠它认出本机
             .put("identity", settings.identity())
             .put("authToken", authTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
         val h = try {
@@ -148,14 +139,12 @@ class ControllerClient(private val settings: SettingsStore) {
                     val os = if (e.isNull("os")) "" else e.optString("os", "")
                     onDeviceStatus?.invoke(deviceId, code, online, name, os)
                 }
-                // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
         }
     }
 
-    /** 当前的句柄，没有连接（例如设置不对）时为 0。会话的命令见 [Commands] */
     fun handle(): Long = handle
 
     companion object {

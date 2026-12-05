@@ -1,24 +1,24 @@
-//! 移动端账号与云端设备 RPC：共用于 Android（JNI）与 iOS（C ABI）。
-//!
-//! * 根据当前信令服务器地址 / 下发的 `apiUrl` 解析 HTTP(S) 控制面基址（支持本地回环 `http://` 回退）；
-//! * HTTPS 默认使用公开根证书校验，遇到自签名证书且已配置或记住服务器 SHA-256 指纹时自动回退到指纹固定校验；
-//! * 统一入口 [`call`] 接收 JSON 字符串并返回 `{"ok": ...}` 或 `{"err": {"code", "message"}}`。
-
-use std::convert::TryInto;
 use std::fmt;
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
 
+pub use airhand_link::account::{
+    AccountError, AccountUser, DeviceGroup, EmailAuthStatus, LoginChallenge, OAuthProviders,
+    SendEmailCodeResult, ServerAuthInfo, resolve_api_url,
+};
+use airhand_link::account::{
+    BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
+    GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse, PollTicketResponse,
+    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, candidate_api_urls,
+    deserialize_double_option, error_from_status, pinned_tls_config,
+    validate_path_segment as validate_id,
+};
 use airhand_link::net::parse_fingerprint;
 use airhand_link::secure::{Identity, unhex32};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::WebPkiSupportedAlgorithms;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ALL_VERSIONS, ClientConfig, ClientConnection, StreamOwned};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
@@ -30,203 +30,12 @@ use ureq::{Agent, Error as UreqError};
 use crate::ctl::Learned;
 use crate::hex;
 
-const API_PORT: u16 = 8091;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountError {
-    pub code: String,
-    pub message: String,
-}
-
-impl AccountError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountUser {
-    pub id: String,
-    pub username: String,
-    #[serde(default)]
-    pub display_name: String,
-    #[serde(default)]
-    pub email: String,
-    #[serde(default)]
-    pub email_verified: bool,
-    #[serde(default)]
-    pub role: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailAuthStatus {
-    #[serde(default)]
-    pub configured: bool,
-    #[serde(default)]
-    pub verify_on_register: bool,
-    #[serde(default)]
-    pub verify_on_login: bool,
-    #[serde(default)]
-    pub password_reset_enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginChallenge {
-    pub requires_email_verification: bool,
-    pub challenge_token: String,
-    #[serde(default)]
-    pub masked_email: String,
-    #[serde(default)]
-    pub needs_email_binding: bool,
-    #[serde(default)]
-    pub expires_in_secs: u64,
-    #[serde(default)]
-    pub cooldown_secs: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SendEmailCodeResult {
-    pub ok: bool,
-    #[serde(default)]
-    pub expires_in_secs: u64,
-    #[serde(default)]
-    pub cooldown_secs: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OAuthProviders {
-    #[serde(default)]
-    pub google: bool,
-    #[serde(default)]
-    pub github: bool,
-    #[serde(default)]
-    pub wechat: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerAuthInfo {
-    #[serde(default)]
-    pub needs_setup: bool,
-    #[serde(default)]
-    pub registration_mode: String,
-    #[serde(default)]
-    pub guest_relay_kbps: u64,
-    #[serde(default)]
-    pub public_api_url: Option<String>,
-    #[serde(default = "default_oauth_providers")]
-    pub oauth: OAuthProviders,
-    #[serde(default)]
-    pub email: EmailAuthStatus,
-}
-
-fn default_oauth_providers() -> OAuthProviders {
-    OAuthProviders {
-        google: false,
-        github: false,
-        wechat: false,
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnedDevice {
-    pub id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub owner_username: String,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub code: u32,
-    pub hostname: String,
-    #[serde(default)]
-    pub os: String,
-    #[serde(default)]
-    pub alias: String,
-    #[serde(default)]
-    pub host_key: String,
-    #[serde(default)]
-    pub prefs: serde_json::Value,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub last_seen_at: i64,
-    #[serde(default)]
-    pub online: bool,
-    #[serde(default)]
-    pub active_sessions: usize,
-    #[serde(default)]
-    pub live_name: Option<String>,
-    #[serde(default)]
-    pub live_os: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SavedDevice {
-    pub id: String,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    pub code: u32,
-    #[serde(default)]
-    pub alias: String,
-    #[serde(default)]
-    pub host_name: String,
-    #[serde(default)]
-    pub host_os: String,
-    #[serde(default)]
-    pub host_key: String,
-    #[serde(default)]
-    pub resume_token: Option<Vec<u8>>,
-    #[serde(default)]
-    pub prefs: serde_json::Value,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceGroup {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub sort_order: i64,
-    #[serde(default)]
-    pub created_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudDevicesSnapshot {
-    #[serde(default)]
-    pub owned_devices: Vec<OwnedDevice>,
-    #[serde(default)]
-    pub saved_devices: Vec<SavedDevice>,
-    #[serde(default)]
-    pub groups: Vec<DeviceGroup>,
-}
-
-fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
+pub type OwnedDevice = airhand_link::account::OwnedDevice<serde_json::Value>;
+pub type SavedDevice = airhand_link::account::SavedDevice<serde_json::Value>;
+pub type CloudDevicesSnapshot = airhand_link::account::CloudDevicesSnapshot<serde_json::Value>;
+type BindDeviceResponse = SharedBindDeviceResponse<serde_json::Value>;
+type DeviceWrapper = SharedDeviceWrapper<serde_json::Value>;
+type SavedWrapper = SharedSavedWrapper<serde_json::Value>;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -385,86 +194,6 @@ pub enum AccountOp {
     },
 }
 
-// ───────────────────────────── URL 解析与本地回退 ─────────────────────────────
-
-fn is_valid_http_base(url: &str) -> bool {
-    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
-        return false;
-    };
-    let Some(scheme) = uri.scheme_str() else {
-        return false;
-    };
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return false;
-    }
-    uri.authority().is_some_and(|a| !a.host().is_empty())
-}
-
-fn extract_relay_host(relay_server: &str) -> Option<(String, bool)> {
-    let s = relay_server.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let bare = if let Some(rest) = s.strip_prefix('[') {
-        rest.split_once(']')?.0.trim()
-    } else if s.matches(':').count() == 1 {
-        s.split_once(':')?.0.trim()
-    } else {
-        s
-    };
-    if bare.is_empty()
-        || bare
-            .chars()
-            .any(|c| c.is_ascii_control() || c.is_whitespace())
-    {
-        return None;
-    }
-    let is_loopback =
-        bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1";
-    let formatted = if bare.contains(':') {
-        format!("[{bare}]")
-    } else {
-        bare.to_string()
-    };
-    Some((formatted, is_loopback))
-}
-
-pub fn resolve_api_url(
-    advertised: Option<&str>,
-    relay_server: &str,
-) -> Result<String, AccountError> {
-    if let Some(raw) = advertised.map(str::trim).filter(|s| !s.is_empty()) {
-        let stripped = raw.trim_end_matches('/');
-        if is_valid_http_base(stripped) {
-            return Ok(stripped.to_string());
-        }
-    }
-    let (host, _) = extract_relay_host(relay_server).ok_or_else(|| {
-        AccountError::new(
-            "invalid_server",
-            "cannot determine control-plane HTTP URL from server address",
-        )
-    })?;
-    Ok(format!("https://{host}:{API_PORT}"))
-}
-
-fn candidate_api_urls(
-    advertised: Option<&str>,
-    relay_server: &str,
-) -> Result<Vec<String>, AccountError> {
-    let primary = resolve_api_url(advertised, relay_server)?;
-    let mut urls = vec![primary.clone()];
-    if advertised.map(str::trim).is_none_or(str::is_empty)
-        && let Some((host, true)) = extract_relay_host(relay_server)
-    {
-        let fallback = format!("http://{host}:{API_PORT}");
-        if fallback != primary {
-            urls.push(fallback);
-        }
-    }
-    Ok(urls)
-}
-
 fn effective_fingerprint(req: &AccountCall) -> Option<[u8; 32]> {
     if !req.fingerprint.trim().is_empty() {
         return parse_fingerprint(&req.fingerprint).ok().flatten();
@@ -474,83 +203,6 @@ fn effective_fingerprint(req: &AccountCall) -> Option<[u8; 32]> {
         return None;
     }
     parse_fingerprint(&learned.fp).ok().flatten()
-}
-
-fn validate_id(id: &str) -> Result<&str, AccountError> {
-    let s = id.trim();
-    if s.is_empty()
-        || s.contains('/')
-        || s.contains('\\')
-        || s.contains('?')
-        || s.contains('#')
-        || s.contains("..")
-        || s.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
-    {
-        return Err(AccountError::new("bad_request", "invalid identifier"));
-    }
-    Ok(s)
-}
-
-// ───────────────────────────── TLS 指纹校验连接器 ─────────────────────────────
-
-#[derive(Debug)]
-struct PinnedVerifier {
-    expected: [u8; 32],
-    algs: WebPkiSupportedAlgorithms,
-}
-
-impl PinnedVerifier {
-    fn new(expected: [u8; 32]) -> Self {
-        Self {
-            expected,
-            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        }
-    }
-}
-
-impl ServerCertVerifier for PinnedVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
-        if digest == self.expected {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::Other(rustls::OtherError(Arc::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "server certificate fingerprint mismatch",
-                )))),
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algs.supported_schemes()
-    }
 }
 
 struct PinnedRustlsConnector {
@@ -565,16 +217,8 @@ impl fmt::Debug for PinnedRustlsConnector {
 
 impl PinnedRustlsConnector {
     fn new(expected: [u8; 32]) -> Self {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = Arc::new(PinnedVerifier::new(expected));
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(ALL_VERSIONS)
-            .expect("all TLS versions")
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
         Self {
-            config: Arc::new(config),
+            config: pinned_tls_config(expected),
         }
     }
 }
@@ -661,70 +305,6 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
         );
         Ok(Some(Either::B(PinnedTlsTransport { buffers, stream })))
     }
-}
-
-// ───────────────────────────── HTTP 调用与 RPC 分发 ─────────────────────────────
-
-#[derive(Deserialize)]
-struct ServerApiErrorBody {
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    message: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MeResponse {
-    user: AccountUser,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LoginResponse {
-    user: AccountUser,
-    session_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TicketResponse {
-    ticket_id: String,
-    poll_secret: String,
-    expires_in_secs: u64,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PollTicketResponse {
-    status: String,
-    token: Option<String>,
-    user: Option<AccountUser>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BindDeviceResponse {
-    device_token: String,
-    device: OwnedDevice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceWrapper {
-    device: OwnedDevice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SavedWrapper {
-    device: SavedDevice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GroupWrapper {
-    group: DeviceGroup,
 }
 
 fn base_config() -> ureq::config::Config {
@@ -819,23 +399,7 @@ fn request_raw(
                     .map_err(|e| AccountError::new("network_error", e.to_string()))?;
                 if status >= 400 {
                     let parsed = serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok();
-                    let code = parsed
-                        .as_ref()
-                        .map(|p| p.error.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(if status == 401 {
-                            "unauthorized"
-                        } else {
-                            "http_error"
-                        })
-                        .to_string();
-                    let message = parsed
-                        .as_ref()
-                        .map(|p| p.message.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("HTTP {status}"));
-                    return Err(AccountError::new(code, message));
+                    return Err(error_from_status(status, parsed.as_ref()));
                 }
                 return Ok((status, bytes));
             }
@@ -876,6 +440,16 @@ fn require_token(token: Option<&str>) -> Result<&str, AccountError> {
         .ok_or_else(|| AccountError::new("unauthorized", "not signed in"))
 }
 
+fn put_nonempty(body: &mut serde_json::Value, fields: &[(&str, Option<&str>)]) {
+    if let Some(obj) = body.as_object_mut() {
+        for &(k, v) in fields {
+            if let Some(s) = v.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert(k.into(), serde_json::Value::String(s.to_string()));
+            }
+        }
+    }
+}
+
 fn build_patch_body(
     alias: Option<String>,
     group_id: Option<Option<String>>,
@@ -898,6 +472,37 @@ fn build_patch_body(
     serde_json::Value::Object(map)
 }
 
+fn authed_json<R: DeserializeOwned>(
+    urls: &[String],
+    fp: Option<[u8; 32]>,
+    tok: &str,
+    method: Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<R, AccountError> {
+    request_json(urls, fp, method, path, Some(tok), None, body)
+}
+
+fn authed_delete_id(
+    urls: &[String],
+    fp: Option<[u8; 32]>,
+    tok: &str,
+    prefix: &str,
+    id: &str,
+) -> Result<serde_json::Value, AccountError> {
+    let id = validate_id(id)?;
+    let _ = request_raw(
+        urls,
+        fp,
+        Method::DELETE,
+        &format!("{prefix}{id}"),
+        Some(tok),
+        None,
+        None,
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
 fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
     let fp = effective_fingerprint(&req);
     let AccountCall {
@@ -909,37 +514,26 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
     } = req;
     let advertised = api_url.as_deref();
     let urls = || candidate_api_urls(advertised, &server);
+    let tok = || require_token(token.as_deref());
 
     match op {
         AccountOp::ResolveApiUrl => {
-            let url = resolve_api_url(advertised, &server)?;
-            Ok(serde_json::json!({ "url": url }))
+            Ok(serde_json::json!({ "url": resolve_api_url(advertised, &server)? }))
         }
         AccountOp::PublicKey { identity } => {
             let key = unhex32(&identity).ok_or_else(|| {
                 AccountError::new("invalid_identity", "identity must be 64 hex chars")
             })?;
-            let id = Identity::from_private(key);
-            Ok(serde_json::json!({ "hostKey": hex(id.public()) }))
+            Ok(serde_json::json!({ "hostKey": hex(Identity::from_private(key).public()) }))
         }
         AccountOp::ServerInfo => {
-            let urls = urls()?;
             let info: ServerAuthInfo =
-                request_json(&urls, fp, Method::GET, "/api/health", None, None, None)?;
+                request_json(&urls()?, fp, Method::GET, "/api/health", None, None, None)?;
             Ok(serde_json::to_value(info).unwrap())
         }
         AccountOp::Me => {
-            let tok = require_token(token.as_deref())?;
-            let urls = urls()?;
-            let me: MeResponse = request_json(
-                &urls,
-                fp,
-                Method::GET,
-                "/api/auth/me",
-                Some(tok),
-                None,
-                None,
-            )?;
+            let me: MeResponse =
+                authed_json(&urls()?, fp, tok()?, Method::GET, "/api/auth/me", None)?;
             Ok(serde_json::json!({ "user": me.user }))
         }
         AccountOp::LoginPassword {
@@ -949,20 +543,15 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             client_name,
             lang,
         } => {
-            let urls = urls()?;
             let mut body = serde_json::json!({
                 "username": username.trim(),
                 "password": password,
                 "clientType": client_type.unwrap_or_else(|| "mobile".into()),
                 "clientName": client_name.unwrap_or_default(),
             });
-            if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && let Some(obj) = body.as_object_mut()
-            {
-                obj.insert("lang".into(), serde_json::Value::String(l.into()));
-            }
+            put_nonempty(&mut body, &[("lang", lang.as_deref())]);
             let raw: serde_json::Value = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/login",
@@ -976,10 +565,7 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 == Some(true)
             {
                 let challenge: LoginChallenge = serde_json::from_value(raw).map_err(|e| {
-                    AccountError::new(
-                        "decode_error",
-                        format!("invalid login challenge JSON: {e}"),
-                    )
+                    AccountError::new("decode_error", format!("invalid login challenge JSON: {e}"))
                 })?;
                 return Ok(serde_json::to_value(challenge).unwrap());
             }
@@ -994,27 +580,17 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             challenge_token,
             lang,
         } => {
-            let urls = urls()?;
-            let mut body = serde_json::json!({
-                "purpose": purpose.trim(),
-            });
-            if let Some(obj) = body.as_object_mut() {
-                if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    obj.insert("email".into(), serde_json::Value::String(em.into()));
-                }
-                if let Some(tok) = challenge_token
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("challengeToken".into(), serde_json::Value::String(tok.into()));
-                }
-                if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    obj.insert("lang".into(), serde_json::Value::String(l.into()));
-                }
-            }
+            let mut body = serde_json::json!({ "purpose": purpose.trim() });
+            put_nonempty(
+                &mut body,
+                &[
+                    ("email", email.as_deref()),
+                    ("challengeToken", challenge_token.as_deref()),
+                    ("lang", lang.as_deref()),
+                ],
+            );
             let resp: SendEmailCodeResult = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/email/send-code",
@@ -1029,18 +605,13 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             code,
             email,
         } => {
-            let urls = urls()?;
             let mut body = serde_json::json!({
                 "challengeToken": challenge_token.trim(),
                 "code": code.trim(),
             });
-            if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && let Some(obj) = body.as_object_mut()
-            {
-                obj.insert("email".into(), serde_json::Value::String(em.into()));
-            }
+            put_nonempty(&mut body, &[("email", email.as_deref())]);
             let resp: LoginResponse = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/login/verify",
@@ -1055,22 +626,20 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             code,
             new_password,
         } => {
-            let urls = urls()?;
             let body = serde_json::json!({
                 "email": email.trim(),
                 "code": code.trim(),
                 "newPassword": new_password,
             });
-            let resp: serde_json::Value = request_json(
-                &urls,
+            request_json(
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/password-reset/confirm",
                 None,
                 None,
                 Some(&body),
-            )?;
-            Ok(resp)
+            )
         }
         AccountOp::RegisterPassword {
             username,
@@ -1082,41 +651,23 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             client_type,
             client_name,
         } => {
-            let urls = urls()?;
             let mut body = serde_json::json!({
                 "username": username.trim(),
                 "password": password,
                 "clientType": client_type.unwrap_or_else(|| "mobile".into()),
                 "clientName": client_name.unwrap_or_default(),
             });
-            if let Some(obj) = body.as_object_mut() {
-                if let Some(name) = display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("displayName".into(), serde_json::Value::String(name.into()));
-                }
-                if let Some(code) = invite_code
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("inviteCode".into(), serde_json::Value::String(code.into()));
-                }
-                if let Some(em) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    obj.insert("email".into(), serde_json::Value::String(em.into()));
-                }
-                if let Some(code) = email_code
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("emailCode".into(), serde_json::Value::String(code.into()));
-                }
-            }
+            put_nonempty(
+                &mut body,
+                &[
+                    ("displayName", display_name.as_deref()),
+                    ("inviteCode", invite_code.as_deref()),
+                    ("email", email.as_deref()),
+                    ("emailCode", email_code.as_deref()),
+                ],
+            );
             let resp: LoginResponse = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/register",
@@ -1131,21 +682,13 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             password,
             display_name,
         } => {
-            let urls = urls()?;
             let mut body = serde_json::json!({
                 "username": username.trim(),
                 "password": password,
             });
-            if let Some(obj) = body.as_object_mut()
-                && let Some(name) = display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                obj.insert("displayName".into(), serde_json::Value::String(name.into()));
-            }
+            put_nonempty(&mut body, &[("displayName", display_name.as_deref())]);
             let resp: LoginResponse = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/setup",
@@ -1156,12 +699,9 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp).unwrap())
         }
         AccountOp::StartBrowserLogin { client_name } => {
-            let urls = urls()?;
-            let body = serde_json::json!({
-                "clientName": client_name.unwrap_or_default(),
-            });
+            let body = serde_json::json!({ "clientName": client_name.unwrap_or_default() });
             let ticket: TicketResponse = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::POST,
                 "/api/auth/ticket",
@@ -1170,12 +710,11 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 Some(&body),
             )?;
             let base = resolve_api_url(advertised, &server)?;
-            let login_url = format!("{base}/login?ticketId={}", ticket.ticket_id);
             Ok(serde_json::json!({
                 "ticketId": ticket.ticket_id,
                 "pollSecret": ticket.poll_secret,
                 "expiresInSecs": ticket.expires_in_secs,
-                "loginUrl": login_url,
+                "loginUrl": format!("{base}/login?ticketId={}", ticket.ticket_id),
             }))
         }
         AccountOp::PollBrowserLogin {
@@ -1183,13 +722,11 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             poll_secret,
         } => {
             let tid = validate_id(&ticket_id)?;
-            let urls = urls()?;
-            let path = format!("/api/auth/ticket/{tid}");
             let resp: PollTicketResponse = request_json(
-                &urls,
+                &urls()?,
                 fp,
                 Method::GET,
-                &path,
+                &format!("/api/auth/ticket/{tid}"),
                 None,
                 Some(("x-poll-secret", &poll_secret)),
                 None,
@@ -1197,19 +734,11 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             Ok(serde_json::to_value(resp).unwrap())
         }
         AccountOp::Logout => {
-            if let (Some(tok), Ok(urls)) = (
+            if let (Some(t), Ok(u)) = (
                 token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 urls(),
             ) {
-                let _ = request_raw(
-                    &urls,
-                    fp,
-                    Method::POST,
-                    "/api/auth/logout",
-                    Some(tok),
-                    None,
-                    None,
-                );
+                let _ = request_raw(&u, fp, Method::POST, "/api/auth/logout", Some(t), None, None);
             }
             Ok(serde_json::Value::Null)
         }
@@ -1221,8 +750,6 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             host_key,
             identity,
         } => {
-            let tok = require_token(token.as_deref())?;
-            let urls = urls()?;
             let resolved_key = match host_key
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -1245,29 +772,19 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
                 "code": code,
                 "hostKey": resolved_key,
             });
-            let resp: BindDeviceResponse = request_json(
-                &urls,
+            let resp: BindDeviceResponse = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::POST,
                 "/api/devices/bind",
-                Some(tok),
-                None,
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp).unwrap())
         }
         AccountOp::ListDevices => {
-            let tok = require_token(token.as_deref())?;
-            let urls = urls()?;
-            let snap: CloudDevicesSnapshot = request_json(
-                &urls,
-                fp,
-                Method::GET,
-                "/api/devices",
-                Some(tok),
-                None,
-                None,
-            )?;
+            let snap: CloudDevicesSnapshot =
+                authed_json(&urls()?, fp, tok()?, Method::GET, "/api/devices", None)?;
             Ok(serde_json::to_value(snap).unwrap())
         }
         AccountOp::UpdateOwned {
@@ -1276,29 +793,20 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             group_id,
             prefs,
         } => {
-            let tok = require_token(token.as_deref())?;
             let id = validate_id(&id)?;
-            let urls = urls()?;
             let body = build_patch_body(alias, group_id, prefs);
-            let path = format!("/api/devices/owned/{id}");
-            let resp: DeviceWrapper = request_json(
-                &urls,
+            let resp: DeviceWrapper = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::PATCH,
-                &path,
-                Some(tok),
-                None,
+                &format!("/api/devices/owned/{id}"),
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp.device).unwrap())
         }
         AccountOp::UnbindOwned { id } => {
-            let tok = require_token(token.as_deref())?;
-            let id = validate_id(&id)?;
-            let urls = urls()?;
-            let path = format!("/api/devices/owned/{id}");
-            let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(tok), None, None)?;
-            Ok(serde_json::Value::Null)
+            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/owned/", &id)
         }
         AccountOp::UpsertSaved {
             group_id,
@@ -1310,8 +818,6 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             resume_token,
             prefs,
         } => {
-            let tok = require_token(token.as_deref())?;
-            let urls = urls()?;
             let mut body = serde_json::json!({
                 "code": code,
                 "alias": alias,
@@ -1328,13 +834,12 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             if let Some(p) = prefs {
                 body["prefs"] = p;
             }
-            let resp: SavedWrapper = request_json(
-                &urls,
+            let resp: SavedWrapper = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::POST,
                 "/api/devices/saved",
-                Some(tok),
-                None,
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp.device).unwrap())
@@ -1345,41 +850,29 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             group_id,
             prefs,
         } => {
-            let tok = require_token(token.as_deref())?;
             let id = validate_id(&id)?;
-            let urls = urls()?;
             let body = build_patch_body(alias, group_id, prefs);
-            let path = format!("/api/devices/saved/{id}");
-            let resp: SavedWrapper = request_json(
-                &urls,
+            let resp: SavedWrapper = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::PATCH,
-                &path,
-                Some(tok),
-                None,
+                &format!("/api/devices/saved/{id}"),
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp.device).unwrap())
         }
         AccountOp::DeleteSaved { id } => {
-            let tok = require_token(token.as_deref())?;
-            let id = validate_id(&id)?;
-            let urls = urls()?;
-            let path = format!("/api/devices/saved/{id}");
-            let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(tok), None, None)?;
-            Ok(serde_json::Value::Null)
+            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/saved/", &id)
         }
         AccountOp::CreateGroup { name, sort_order } => {
-            let tok = require_token(token.as_deref())?;
-            let urls = urls()?;
             let body = serde_json::json!({ "name": name, "sortOrder": sort_order });
-            let resp: GroupWrapper = request_json(
-                &urls,
+            let resp: GroupWrapper = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::POST,
                 "/api/devices/groups",
-                Some(tok),
-                None,
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp.group).unwrap())
@@ -1389,34 +882,24 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             name,
             sort_order,
         } => {
-            let tok = require_token(token.as_deref())?;
             let id = validate_id(&id)?;
-            let urls = urls()?;
             let body = serde_json::json!({ "name": name, "sortOrder": sort_order });
-            let path = format!("/api/devices/groups/{id}");
-            let resp: GroupWrapper = request_json(
-                &urls,
+            let resp: GroupWrapper = authed_json(
+                &urls()?,
                 fp,
+                tok()?,
                 Method::PATCH,
-                &path,
-                Some(tok),
-                None,
+                &format!("/api/devices/groups/{id}"),
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp.group).unwrap())
         }
         AccountOp::DeleteGroup { id } => {
-            let tok = require_token(token.as_deref())?;
-            let id = validate_id(&id)?;
-            let urls = urls()?;
-            let path = format!("/api/devices/groups/{id}");
-            let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(tok), None, None)?;
-            Ok(serde_json::Value::Null)
+            authed_delete_id(&urls()?, fp, tok()?, "/api/devices/groups/", &id)
         }
     }
 }
 
-/// 移动端统一账号 HTTP RPC 入口：返回 `{"ok": ...}` 或 `{"err": {"code": "...", "message": "..."}}`。
 pub fn call(req_json: &str) -> String {
     let req: AccountCall = match serde_json::from_str(req_json) {
         Ok(r) => r,
@@ -1436,6 +919,10 @@ pub fn call(req_json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airhand_link::account::PinnedVerifier;
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use sha2::{Digest, Sha256};
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 

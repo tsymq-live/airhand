@@ -1,6 +1,3 @@
-//! UDP 4433 端口多路复用适配器：在包送入 Quinn 之前以 1:1 原样回包处理 24 字节 `AHP1` 测速请求，
-//! 并内置单来源限速（IPv4 按主机，IPv6 按 `/64` 前缀，每秒最多 20 包）。
-
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, IoSliceMut};
@@ -137,7 +134,6 @@ impl AsyncUdpSocket for ProbeMuxUdpSocket {
     }
 }
 
-/// 在 `listen` 上绑定大缓冲 UDP socket 并包装 24B UDP 探测多路复用器，供中心/边缘 QUIC Endpoint 使用。
 pub fn bind_endpoint(listen: SocketAddr, server_cfg: ServerConfig) -> Result<Endpoint> {
     let std_sock = airhand_link::udp::bind(listen, false)
         .with_context(|| format!("can't listen on {listen}"))?;
@@ -195,7 +191,6 @@ mod tests {
         let client_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         client_sock.connect(addr).await.unwrap();
 
-        // Send 25 probes rapidly -> first 20 echoed, remaining 5 dropped by rate limit.
         let mut received = 0usize;
         let mut buf = [0u8; 64];
         for i in 0..25u64 {
@@ -211,7 +206,6 @@ mod tests {
         }
         assert_eq!(received, 20);
 
-        // Ensure normal QUIC connection still works seamlessly on the same socket.
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());

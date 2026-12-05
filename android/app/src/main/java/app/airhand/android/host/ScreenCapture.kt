@@ -42,19 +42,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * 屏幕采集 + 硬件编码。
- *
- * ```
- * MediaProjection ─▶ VirtualDisplay ─▶ SurfaceTexture ──(GL)──▶ MediaCodec 编码器 ─▶ Rust（发给控制端）
- * ```
- *
- * 中间多一道 GL 是为了像桌面版一样控制节奏：只有画面变了、到了帧率间隔、并且网络跟得上
- * （Rust 的在途帧控制，`hostWaitWindow`）时才把**最新**的画面送进编码器；画面静止时控制端要关键帧，
- * 也能把上一帧重新画一遍编出来。没人看的时候虚拟显示器不输出画面、编码器也释放掉，不费电。
- *
- * Android 14 起一个 MediaProjection 只能建一次虚拟显示器，所以它一直保留，只换 Surface / 改尺寸。
- */
 class ScreenCapture(
     private val context: Context,
     private val projection: MediaProjection,
@@ -92,7 +79,6 @@ class ScreenCapture(
         thread.start()
     }
 
-    /** 有没有人在看（没人看时不采集、不编码） */
     fun setActive(a: Boolean) {
         active = a
         wake()
@@ -107,8 +93,6 @@ class ScreenCapture(
     }
 
     private fun wake() = synchronized(lock) { lock.notifyAll() }
-
-    // ───────────────────────────── 渲染线程 ─────────────────────────────
 
     private lateinit var egl: Egl
     private lateinit var blit: OesBlit
@@ -171,7 +155,6 @@ class ScreenCapture(
                     real = r
                     Log.i(TAG, "screen is ${r.x}x${r.y}")
                     call(JSONObject().put("op", "displays").put("displays", JSONArray().put(displayInfo(r).toJson())))
-                    // 尺寸变了（旋转）：按新尺寸重建编码器
                     encoder?.release()
                     encoder = null
                 }
@@ -192,7 +175,6 @@ class ScreenCapture(
                 continue
             }
 
-            // Rust 那边的设置 / 码率 / 关键帧请求
             Native.hostTick(h)?.let { t ->
                 val o = JSONObject(t)
                 val next = Tick(
@@ -229,10 +211,8 @@ class ScreenCapture(
             if (consumeFrame()) dirty = true
             if (!dirty && !force) continue
 
-            // 帧率节流：按画面的时间戳排时间线（见 Pacer），不按上一帧画完的时刻
             val wait = pacer.waitNanos(System.nanoTime())
             if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
-            // 在途帧控制：网络跟不上时在这里等，期间新的画面覆盖旧的
             while (running && active && !Native.hostWaitWindow(h, 50)) {
                 if (consumeFrame()) dirty = true
             }
@@ -255,13 +235,11 @@ class ScreenCapture(
             }
             dirty = false
             force = false
-            // 画面的时间戳不像是 nanoTime 的时钟（个别设备）就按现在算
             val now = System.nanoTime()
             pacer.done(if (pts in now - 1_000_000_000L..now) pts else now)
         }
     }
 
-    /** 取走虚拟显示器的新画面（不管送不送编码），返回有没有新画面 */
     private fun consumeFrame(): Boolean {
         val has = synchronized(lock) {
             val f = frameAvailable
@@ -322,7 +300,6 @@ class ScreenCapture(
         }
     }
 
-    /** 一个编码器及其输出线程 */
     private inner class Encoder(info: MediaCodecInfo, val codec: Codec, val width: Int, val height: Int, fps: Int, kbps: Int) {
         private val mc: MediaCodec = MediaCodec.createByCodecName(info.name)
         private val inputSurface: Surface
@@ -340,9 +317,7 @@ class ScreenCapture(
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60)
             }
-            /** 低延迟的设置；`tuned`：再加上省码率的档次和码率模式（见 [tune]） */
             fun full(tuned: Boolean) = basic().apply {
-                // 超长 GOP：只在需要时（新的控制端、解码出错）要关键帧
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3600)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -352,7 +327,6 @@ class ScreenCapture(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
                 if (tuned) tune(codec, caps, width, height, fps)
             }
-            // 有的编码器不接受某个可选参数：去掉一些再试，最后只留必需的
             val formats = listOf("tuned" to full(true), "low latency" to full(false), "basic" to basic())
             var used = ""
             for ((i, attempt) in formats.withIndex()) {
@@ -403,7 +377,6 @@ class ScreenCapture(
                         runCatching { mc.releaseOutputBuffer(idx, false) }
                     }
                     idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // 有的编码器只在输出格式里给参数集
                         val f = mc.outputFormat
                         val parts = listOfNotNull(f.getByteBufferCompat("csd-0"), f.getByteBufferCompat("csd-1"))
                         val h = handle()
@@ -434,7 +407,6 @@ class ScreenCapture(
 
         fun displayInfo(r: Point) = DisplayInfo(0, "Screen", r.x, r.y, true)
 
-        /** 本机的屏幕（旋转之后的实际尺寸） */
         fun screen(context: Context): Point {
             val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             val m = DisplayMetrics()
@@ -451,22 +423,16 @@ class ScreenCapture(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) i.isHardwareAccelerated
             else !i.name.startsWith("OMX.google.") && !i.name.startsWith("c2.android.")
 
-        /** 选编码器：硬件优先 */
         fun pickEncoder(codec: Codec): MediaCodecInfo? {
             val all = encoders.filter { i -> i.supportedTypes.any { it.equals(codec.mime, ignoreCase = true) } }
             return all.firstOrNull { isHardware(it) } ?: all.firstOrNull().takeIf { codec == Codec.H264 }
         }
 
-        /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
         val encodable: List<Codec> by lazy {
             Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
-        /**
-         * H.264 的级别（标准的表 A-1）：`级别, 每秒最多多少宏块, 每帧最多多少宏块`。从 4.1 开始：更低的级别 High 档次的
-         * 码率上限只有 25 Mbps，而码率是自适应的、会一直涨到画质设置的上限，有的编码器会按级别把码率截住
-         */
-        @SuppressLint("InlinedApi") // 6.x 是 Android 10 才有的常量（编译时内联）：更早的设备报告不出这几级，用不到
+        @SuppressLint("InlinedApi")
         private val AVC_LEVELS = arrayOf(
             intArrayOf(AVCLevel41, 245_760, 8_192),
             intArrayOf(AVCLevel42, 522_240, 8_704),
@@ -478,10 +444,6 @@ class ScreenCapture(
             intArrayOf(AVCLevel62, 16_711_680, 139_264),
         )
 
-        /**
-         * 编码 `w`×`h`、每秒 `fps` 帧要的 H.264 级别（至少 4.1，见 [AVC_LEVELS]），不超过编码器能做的 `max`。
-         * 级别的常量是按顺序的二进制位，大小就是高低
-         */
         @SuppressLint("InlinedApi")
         fun avcLevel(w: Int, h: Int, fps: Int, max: Int): Int {
             val frame = ((w + 15) / 16) * ((h + 15) / 16)
@@ -490,13 +452,6 @@ class ScreenCapture(
             return min(need, max)
         }
 
-        /**
-         * 省码率的设置，设备报告支持才设：
-         * * H.264 用 High 档次（没有就用 Main）：有 CABAC，同画质比 Baseline 省一成左右的码率。不设档次时很多编码器默认
-         *   Baseline（Android 9 以前的 OMX 编码器一定是）。设了档次就要设级别：OMX 编码器缺了级别直接拒绝，
-         *   给的级别也原样用，所以按分辨率和帧率算（[avcLevel]）。HEVC、AV1 的默认档次就是 Main，不用设；
-         * * 码率模式用 VBR：画面简单时少用、复杂时多用。有的编码器默认 CBR，画面没什么变化也要用满码率
-         */
         private fun MediaFormat.tune(codec: Codec, caps: MediaCodecInfo.CodecCapabilities, w: Int, h: Int, fps: Int) {
             if (codec == Codec.H264) {
                 for (profile in intArrayOf(AVCProfileHigh, AVCProfileMain)) {
@@ -511,7 +466,6 @@ class ScreenCapture(
             }
         }
 
-        /** 编码尺寸：短边不超过 `maxShort`（0 = 不限），满足编码器的限制，宽高都是 16 的倍数 */
         fun encodeSize(w: Int, h: Int, maxShort: Int, caps: MediaCodecInfo.VideoCapabilities?): Pair<Int, Int> {
             val short = min(w, h)
             var scale = if (maxShort in 1 until short) maxShort.toDouble() / short else 1.0

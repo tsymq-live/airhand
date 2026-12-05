@@ -1,79 +1,3 @@
-//! 控制端服务：维护与服务器的连接（自动重连），管理多个并发会话。
-//!
-//! 与界面无关。三种界面（桌面版的 WebView、网页控制台的浏览器、Android）用同一套接口：
-//!
-//! * 界面 → 服务：[`ControllerService::connect`] 开始会话（[`ConnectOptions`]），之后都是 [`Command`]（JSON 形状三边一样）；
-//! * 服务 → 界面：会话的画面、光标、声音是媒体包（[`airhand_proto::media`]，原样转交），
-//!   其它是 [`SessionEvent`]（JSON），都交给 [`SessionUi`]。
-//!
-//! 界面的 JSON 全都是 camelCase：字段名、枚举值（`"h264"`、`"android"`、`"quickSettings"`）、
-//! 带字段的枚举用一个字段标明是哪一种（命令 `cmd`、事件和输入 `type`、问题和提示 `kind`）。
-//! 样例见 `crates/airhand-link/tests/protocol.json`，三种界面的测试都读它。
-//!
-//! 界面和本服务可以在同一台电脑上（桌面版、Android），也可以是经网络连过来的浏览器（网页版），
-//! 区别见 [`Frontend`]。
-//!
-//! # 被控端掉线后的重连
-//!
-//! 会话断了由控制台决定是否重连（再调用一次 [`ControllerService::connect`]）。连上时得到的重连凭证
-//!（[`SessionInfo::resume`]，见 `airhand_proto::signal` 模块说明）由控制台保管，重连时带上：
-//! 这样的重连不会被服务器当成猜码而限速。被控端不在线时 `connect` 返回 [`Problem::HostOffline`]，
-//! 被控端重新上线时服务器通知，本服务调用 [`HostOnline`]，控制台这时再连一次即可，等待期间不需要反复尝试。
-//! 与服务器的连接断过之后服务器不再记得谁在等谁，控制台在重新连上服务器时再连一次（还不在线的话会重新登记）。
-//!
-//! 凭证作废了（被控端的用户断开过所有控制端，或者换了控制码）时 `connect` 返回 [`Problem::Kicked`]：
-//! 自动重连就此停下；用户自己要连的（例如从"我的设备"打开）就不带凭证再连一次。
-//!
-//! # 端到端加密
-//!
-//! `connect` 发起会话时就带着握手的第一条消息（[`crate::secure::initiate`]，协议见 `airhand_proto::handshake`），
-//! 服务器批准之后在控制通道上做完（[`establish`]），之后每条通道的每一帧都是密文。本机的身份（[`Identity`]）由平台保存，
-//! 启动服务时给进来；被控端的公钥由界面保管（"我的设备"，和重连凭证一样，见 [`ConnectOptions::host_key`]）：
-//!
-//! * 第一次连（界面没有它的公钥）：记下对方的公钥（[`SessionInfo::host_key`]），界面保存下来；
-//! * 之后只认它：对不上返回 [`Problem::HostKeyChanged`]，不自动重连，由用户决定要不要相信新的身份
-//!   （不带公钥再连一次）；
-//! * 被控端要求配对时返回 [`Problem::PairingRequired`]：界面请用户输入对方托盘里的配对码，带着它再连一次
-//!   （[`ConnectOptions::pairing`]）。配对之后被控端记住本机，以后不用再输；
-//! * [`SessionInfo::safety`] 是安全码：被控端显示的是同一个，第一次连接时两边的人可以对一下。
-//!
-//! # 通道和数据报
-//!
-//! 一条服务器连接上可能有好几个会话：连接的 [`Router`] 按会话 ID 把被控端的通道（单向流）和数据报
-//! （声音、控制数据报）交给对应的会话（见 [`crate::lanes`]），会话的 [`HostReceiver`] 把它们解密、交出来。
-//!
-//! # 直连
-//!
-//! 会话开始之后被控端发来候选地址，控制端从连服务器的那个 endpoint 连过去（见 [`crate::direct`]）。
-//! 连上了对界面没有什么不同，只是更快；画面从直连来的时候 [`SessionEvent::Stats`] 的 `direct` 是 true。
-//!
-//! # 麦克风
-//!
-//! 被控端用 [`SessionEvent::Mic`] 说明它能不能接麦克风。
-//! 界面打开麦克风（[`Command::Mic`]）之后自己采集、编码，把打好的声音包交给 [`ControllerService::mic`]：
-//! 这里带上之前几包的副本、加密，发成声音数据报（走画面来的那条路）。界面不知道有冗余、有几条路。
-//!
-//! # 手柄
-//!
-//! 被控端用 [`SessionEvent::Gamepad`] 说明它能不能接手柄（见 `airhand_proto::session` 的"手柄"），能接时界面把本机
-//! 手柄的状态当作输入发过去（`{"type":"gamepad","pad":0,...}`、拔掉时 `gamepadRemoved`，和键盘鼠标在同一个
-//! [`Command::Input`] 里），游戏让手柄震动时收到 [`SessionEvent::Rumble`]。同一个手柄只有摇杆、扳机变了的相邻几个状态
-//! 在排队时合并；不在原位的手柄每隔一会儿再发一次，丢掉排着的输入时补上每个手柄现在的样子：被控端放回原位之后
-//! 按着不动的不会一直是松开的（见 [`queue`]）。
-//!
-//! # 防窥模式
-//!
-//! 被控端用 [`SessionEvent::Privacy`] 说明它能不能开、开着没有（见 `airhand_proto::session` 的"防窥模式"），
-//! 界面用 [`Command::Privacy`] 打开、关闭。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy`]）：
-//! 被控端一开始就保持着，本机屏幕不会在重连的间隙露出来。
-//!
-//! # 远程终端
-//!
-//! 连接选项里带上 [`ConnectOptions::terminal`] 是终端会话（见 `airhand_proto::terminal`）：对方不传画面，界面用
-//! [`Command::TerminalOpen`] 开终端，输入是 [`Command::TerminalInput`]，输出是 [`SessionEvent::TerminalOutput`]（解好的文字）。
-//! 界面显示了多少就用 [`Command::TerminalAck`] 确认多少：对方发出去、没确认的输出有上限，界面处理不过来时不会在中间越积越多。
-//! 会话断了照常重连，带着 [`SessionEvent::TerminalOpened`] 给的 `token` 和收到了哪里再开，就接回原来的终端。
-
 mod cursor;
 mod link;
 mod queue;
@@ -118,18 +42,12 @@ pub use link::{Established, establish, establish_with_relays};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 
-/// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
-/// 大块通道（剪贴板）最多排着这么多条：网络慢的时候再复制，丢掉的是这一次（之前排着的发完了就轮到下一次）
 const BULK_QUEUE: usize = 4;
-/// 麦克风的声音包最多排着这么多个没发出去（约 320 ms），再多就丢：本来就是数据报
 const MIC_QUEUE: usize = 16;
-/// 本机刚公告了文件时，输入最多扣住这么久等被控端放好（见 [`ControllerService::command`] 的输入）
 const HOLD_INPUT: Duration = Duration::from_secs(1);
 
-/// 发给被控端的文件消息（见 [`crate::files::Peer`]）：控制通道上的经命令队列，大块通道上的（公告、列表）经大块通道。
-/// 会话结束时（[`Files::close`]）放开它们
 struct ControllerPeer(Mutex<Option<(queue::Sender, mpsc::Sender<Bytes>)>>);
 
 impl crate::files::Peer for ControllerPeer {
@@ -152,57 +70,36 @@ impl crate::files::Peer for ControllerPeer {
     }
 }
 
-/// 本机剪贴板里有了什么（[`ClipboardSync::poll`]）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Clip {
     Text(String),
-    /// 复制了文件（用户选中的那几个路径，见 [`crate::files`]）
     Files(Vec<std::path::PathBuf>),
 }
 
-/// 本机剪贴板的双向同步（桌面版；实现见客户端的 `clipboard.rs`）。
 pub trait ClipboardSync: Send + 'static {
-    /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
-    /// 写入被控端复制的文本
     fn apply(&self, text: String);
-    /// 被控端复制了文件：放进本机剪贴板，本机有程序粘贴时才去取（见 [`crate::files`]）。放好了（放不了也要）调用
-    /// [`RemoteOffer::ready`]。默认：这个平台放不了
     fn apply_files(&self, offer: RemoteOffer) {
         offer.ready();
     }
-    /// 剪贴板可能发生变化或后台读取完成时的通知。返回 `Some` 时会话会立刻再调一次 [`Self::poll`]，
-    /// 不必等下一个 [`CLIPBOARD_POLL`] 周期。
     fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
 }
 
-/// 控制台在哪里。
 pub enum Frontend {
-    /// 桌面控制台：本服务同步这台电脑的剪贴板
     Desktop {
         clipboard: Box<dyn ClipboardSync>,
-        /// 是否同步剪贴板（之后可用 [`Command::ClipboardSync`] 切换）
         sync: bool,
     },
-    /// 剪贴板由界面自己同步（网页控制台的浏览器、Android）：被控端复制的文本作为
-    /// [`SessionEvent::Clipboard`] 交给界面，界面复制的文本用 [`Command::Clipboard`] 发给被控端。
-    ///
-    /// 不管哪种界面，画面都由界面在最后一段（IPC / 网络）之后确认（[`Command::Ack`]），
-    /// 被控端的在途帧控制因此把这一段也算进去，这段慢的时候画面不会在中间越积越多。
     Browser,
 }
 
-/// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 
-/// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
-/// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
-    /// 输入事件（同一批里相邻的鼠标移动会合并）
     Input {
         sid: u32,
         events: Vec<InputEvent>,
@@ -211,40 +108,31 @@ pub enum Command {
         sid: u32,
         settings: QualitySettings,
     },
-    /// 请被控端马上给第 `stream` 路画面编一个关键帧（解码器出错、刚切回这个会话）
     Keyframe {
         sid: u32,
         #[serde(default)]
         stream: u8,
     },
-    /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
         sid: u32,
         index: u8,
     },
-    /// 看被控端的哪几个显示器：第 `i` 项是第 `i` 路画面，带着它按显示的大小要的短边上限
-    /// （见 `airhand_proto::session` 的"多屏"）
     View {
         sid: u32,
         streams: Vec<StreamView>,
     },
-    /// 开启 / 关闭被控端的声音
     Audio {
         sid: u32,
         enabled: bool,
     },
-    /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
-    /// 被控端不支持时什么也不做
     Mic {
         sid: u32,
         enabled: bool,
     },
-    /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
         sid: u32,
         on: bool,
     },
-    /// 打开 / 关闭自定义虚拟屏幕并设置分辨率（`width == 0 || height == 0` 表示自动）
     VirtualDisplay {
         sid: u32,
         #[serde(default)]
@@ -254,40 +142,30 @@ pub enum Command {
         #[serde(default)]
         height: u32,
     },
-    /// 自动解锁被控端锁屏（Windows Hello 纯数字 PIN）
     UnlockPin {
         sid: u32,
         pin: String,
     },
-    /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
-    /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
         sid: u32,
         text: String,
     },
-    /// 打开 / 关闭剪贴板同步（桌面版：由本服务同步这台电脑的剪贴板）
     ClipboardSync {
         sid: u32,
         enabled: bool,
     },
-    /// 界面这边的剪贴板换成了文字以外的东西、清空了（网页版、Android：界面自己读剪贴板）：之前公告的文件不再是最新的
-    /// （公告文件见 [`ControllerService::offer_files`]）
     ClipboardCleared {
         sid: u32,
     },
-    /// 界面收到了第 `stream` 路画面的第 `seq` 帧（累积确认），见 [`SessionUi::packet`]
     Ack {
         sid: u32,
         seq: u32,
         #[serde(default)]
         stream: u8,
     },
-    /// 断开会话（先松开所有按着的键）
     Disconnect {
         sid: u32,
     },
-    /// 远程终端（见模块说明的"远程终端"）：开第 `term` 个终端（编号由界面分配，一个会话里不重复；不叫 `id`：
-    /// 控制台的命令里 `id` 是请求的编号）。带着 `resume` 是接回断线前的那个
     TerminalOpen {
         sid: u32,
         term: u32,
@@ -295,25 +173,21 @@ pub enum Command {
         #[serde(default)]
         resume: Option<TerminalResume>,
     },
-    /// 终端的输入（键盘、粘贴），长的分几条发（最多 [`MAX_TERMINAL_INPUT`] 字节）
     TerminalInput {
         sid: u32,
         term: u32,
         data: String,
     },
-    /// 终端的大小变了
     TerminalResize {
         sid: u32,
         term: u32,
         size: TermSize,
     },
-    /// 界面显示了到 `offset` 为止的输出（累积：`TerminalOpened` 的 `offset` 加上之后每条输出的 `bytes`）
     TerminalAck {
         sid: u32,
         term: u32,
         offset: u64,
     },
-    /// 关掉终端（结束里面的程序）
     TerminalClose {
         sid: u32,
         term: u32,
@@ -440,8 +314,6 @@ impl std::fmt::Debug for Command {
     }
 }
 
-/// 接回断线前的终端（[`Command::TerminalOpen`]）：`token` 是 [`SessionEvent::TerminalOpened`] 给的，
-/// `offset` 是界面收到了哪里
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalResume {
@@ -449,11 +321,9 @@ pub struct TerminalResume {
     pub offset: u64,
 }
 
-/// 一次 [`Command::TerminalInput`] 最多这么多字节（粘贴太大的不发）
 pub const MAX_TERMINAL_INPUT: usize = 1 << 20;
 
 impl Command {
-    /// 这个命令针对的会话
     pub fn sid(&self) -> u32 {
         match self {
             Command::Input { sid, .. }
@@ -482,40 +352,27 @@ impl Command {
 
 type Pending = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<SessionGrant, Problem>>>>>;
 
-/// 怎样连这台被控端（除了控制码），开始时的画质和声音。界面保管这些，下次连时带上。
-///
-/// JSON 是 camelCase，三种界面一样：`connect` 命令是它的字段加上 `code`（和各自的通道需要的，例如网页版的 `ch`）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectOptions {
-    /// 重连凭证：之前连上这个控制码时得到的（[`SessionInfo::resume`]），第一次连接时为 `None`
     #[serde(default)]
     pub resume: Option<ResumeToken>,
-    /// 之前记下的被控端公钥（[`SessionInfo::host_key`]，64 位十六进制）：只认它（见模块说明的"端到端加密"）
     #[serde(default)]
     pub host_key: Option<String>,
-    /// 配对码（被控端要求配对时用户输入的，6 位数字）
     #[serde(default)]
     pub pairing: Option<String>,
-    /// 开始时的画质：在端到端握手里交给被控端，它一开始就按这个建编码器
     #[serde(default)]
     pub settings: QualitySettings,
-    /// 开始时要不要声音（同上）
     #[serde(default)]
     pub audio: bool,
-    /// 开始时看哪几个显示器（同上，见 [`Command::View`]）；空的是只看主显示器
     #[serde(default)]
     pub view: Vec<StreamView>,
-    /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
     #[serde(default)]
     pub privacy: bool,
-    /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
-    /// 开始时要不要自定义虚拟屏幕与分辨率
     #[serde(default)]
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
-    /// 可选锁定/优先尝试的边缘中继节点 ID（传给中心调度器）。
     #[serde(default)]
     pub preferred_node: Option<String>,
 }
@@ -523,9 +380,7 @@ pub struct ConnectOptions {
 #[derive(Clone)]
 struct Live {
     conn: Connection,
-    /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
     endpoint: Endpoint,
-    /// 被控端的通道、数据报按会话交给会话
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
     pending: Pending,
@@ -533,27 +388,19 @@ struct Live {
 
 struct SessionHandle {
     tx: queue::Sender,
-    /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
     task: AbortHandle,
-    /// 桌面版：是否同步剪贴板
     clipboard: Option<Arc<AtomicBool>>,
-    /// 每一路画面的帧什么时候到的：确认时带上（见 [`session::Arrivals`]）
     arrivals: Arc<Mutex<Vec<session::Arrivals>>>,
-    /// 画面确认（控制数据报）
     feedback: Arc<session::Feedback>,
     mic: Mic,
     files: Files,
-    /// 本机刚公告了文件、对方还没放好时扣住的输入（见 [`ControllerService::command`] 的输入）
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
-    /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
 }
 
-/// 一个会话的麦克风
 struct Mic {
     tx: mpsc::Sender<Bytes>,
-    /// 界面打开了麦克风（[`Command::Mic`]）：关着的时候交过来的包不发
     on: AtomicBool,
 }
 
@@ -588,7 +435,6 @@ impl ControllerService {
 
 struct Inner {
     cfg: Arc<LinkConfig>,
-    /// 本机的身份（端到端握手里的静态密钥）：被控端据此认出配对过的控制端
     identity: Identity,
     rt: Handle,
     auth_token: Mutex<Option<String>>,
@@ -615,21 +461,14 @@ pub struct SessionInfo {
     pub code: String,
     pub host_name: String,
     pub host_os: String,
-    /// 重连凭证：这个会话断了之后重连时交给 [`ControllerService::connect`]
     pub resume: ResumeToken,
-    /// 被控端的公钥（64 位十六进制）：界面保存下来，之后连它时带上（[`ConnectOptions::host_key`]）
     pub host_key: String,
-    /// 安全码（见模块说明的"端到端加密"）
     pub safety: String,
-    /// 本次中转会话是否处于纯游客限速策略下
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guest_throttled: bool,
 }
 
 impl ControllerService {
-    /// 在 `rt` 上启动服务：连接服务器并在掉线后自动重连，连接状态的变化通过 `report` 通知，
-    /// 在等的被控端上线了通过 `host_online` 通知。`identity` 是本机的身份（平台保存，见模块说明的"端到端加密"）。
-    /// 服务被 drop 时断开所有会话和连接。
     pub fn start(
         cfg: Arc<LinkConfig>,
         rt: Handle,
@@ -657,17 +496,14 @@ impl ControllerService {
         Self { inner, task }
     }
 
-    /// 服务器在版本握手里下发的 HTTP(S) 控制平面公开地址。
     pub fn api_url(&self) -> Option<String> {
         self.inner.api_url.lock().unwrap().clone()
     }
 
-    /// 服务器确认的当前已登录账号摘要（未登录时为 `None`）。
     pub fn account(&self) -> Option<airhand_proto::signal::AccountInfo> {
         self.inner.account.lock().unwrap().clone()
     }
 
-    /// 更新或清除用户会话凭证，已连接时同步向服务器发送 [`ClientMsg::Authenticate`]。
     pub fn set_auth_token(&self, token: Option<String>) {
         *self.inner.auth_token.lock().unwrap() = token.clone();
         if token.is_none() {
@@ -685,8 +521,6 @@ impl ControllerService {
         }
     }
 
-    /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
-    /// `opts`：重连凭证、记下的被控端公钥、配对码、开始时的画质和声音（见 [`ConnectOptions`]）
     pub async fn connect(
         &self,
         code: &str,
@@ -705,8 +539,6 @@ impl ControllerService {
                 Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
             }
         };
-        // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
-        // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
         let mut intro = secure::controller_intro(
             &self.inner.cfg.name,
             &self.inner.cfg.os,
@@ -742,7 +574,6 @@ impl ControllerService {
             }
             pending.insert(req_id, otx);
         }
-        // Also remove cancelled requests, not just requests that time out.
         struct RequestGuard(Pending, u32);
         impl Drop for RequestGuard {
             fn drop(&mut self) {
@@ -769,7 +600,6 @@ impl ControllerService {
             }
         };
 
-        // 在选定中继节点（或中心）的通道上做完握手：确认对方的身份、让对方确认本机
         let link = establish_with_relays(
             &live.endpoint,
             &live.router,
@@ -801,9 +631,7 @@ impl ControllerService {
             file_streams,
         );
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
-        // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
-        // 直连：等被控端发来候选地址（走 SOCKS5 代理时不做直连打洞）
         let (offers_tx, mut offers) = mpsc::channel(4);
         let answer = tx.clone();
         let direct: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
@@ -857,11 +685,8 @@ impl ControllerService {
         let relay_guard = link.relay_guard;
         let inner = self.inner.clone();
         let tx2 = tx.clone();
-        // Hold the registry lock until insertion; a fast EOF must not remove a
-        // not-yet-inserted entry and leave a dead handle behind.
         let mut sessions = self.inner.sessions.lock().unwrap();
         let handle = self.inner.rt.spawn(async move {
-            // 会话结束或者被中止时随之注销并关闭边缘中继连接
             let _registration = registration;
             let _relay_guard = relay_guard;
             session::run(sid, io, tx2, rx).await;
@@ -895,7 +720,6 @@ impl ControllerService {
         })
     }
 
-    /// 执行界面的命令
     pub fn command(&self, cmd: Command) -> Result<(), Problem> {
         let msg = match cmd {
             Command::Input { sid, events } => return self.input(sid, queue::input(events)),
@@ -905,7 +729,6 @@ impl ControllerService {
             Command::Keyframe { sid, stream } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                // 没有这一路（界面的毛病）：不要
                 let Some(after) = s
                     .arrivals
                     .lock()
@@ -946,7 +769,6 @@ impl ControllerService {
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
                 return Ok(());
@@ -954,7 +776,6 @@ impl ControllerService {
             Command::ClipboardSync { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                // 网页版、Android 没有这个开关：剪贴板由界面自己决定发不发
                 if let Some(c) = &s.clipboard {
                     c.store(enabled, Ordering::Relaxed);
                 }
@@ -1028,9 +849,6 @@ impl ControllerService {
         s.tx.send(msg)
     }
 
-    /// 一批输入。本机刚公告了文件、被控端还没放好时（最多 [`HOLD_INPUT`]）先扣住，之后的输入也排在后面：
-    /// 公告走大块通道、输入走控制通道，刚复制完就在远端按粘贴的话，粘贴键不能赶在公告前面
-    /// （见 `airhand_proto::files` 的"公告"）
     fn input(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1051,7 +869,6 @@ impl ControllerService {
                     "the host didn't confirm the clipboard files in time, sending the input anyway"
                 );
             }
-            // 按顺序发出去；发的时候又来了的也排在后面一起发，空了才不再扣
             loop {
                 let next = {
                     let mut held = held.lock().unwrap();
@@ -1072,7 +889,6 @@ impl ControllerService {
         Ok(())
     }
 
-    /// 界面这边复制了文件（由 `provider` 读）：公告给被控端，它粘贴时才来取。
     pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1080,8 +896,6 @@ impl ControllerService {
         Ok(())
     }
 
-    /// 被控端剪贴板里最新的文件（网页版、Android：界面收到 [`SessionEvent::ClipboardFiles`] 之后从这里取）。
-    /// 编号不是 `clip` 的（已经被新的取代了）不给
     pub fn remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1091,8 +905,6 @@ impl ControllerService {
             .ok_or_else(|| Problem::failed("these clipboard files are no longer available"))
     }
 
-    /// 界面收到了第 `stream` 路的这一帧（[`Command::Ack`]；Android 每帧走一次 JNI，不经过 JSON）。确认是累积的，
-    /// 带着这一帧开始从网络上到达的时刻，发成控制数据报（见 `ControllerDatagram::Ack`）
     pub fn ack(&self, sid: u32, stream: u8, seq: u32) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1103,7 +915,6 @@ impl ControllerService {
             .get_mut(stream as usize)
             .and_then(|a| a.take(seq));
         let Some(arrived) = arrived else {
-            // 不是这个会话交出去的帧（界面的毛病），或者已经确认过了：确认是累积的，不用再发
             debug!(
                 sid,
                 stream, seq, "ignoring an acknowledgement for an unknown frame"
@@ -1114,8 +925,6 @@ impl ControllerService {
         Ok(())
     }
 
-    /// 界面采集、编码好的一个麦克风声音包（`airhand_proto::media` 格式：头 + Opus 包，见模块说明的"麦克风"）。
-    /// 麦克风没打开、包不对、网络跟不上（排满了）时丢掉。
     pub fn mic(&self, sid: u32, packet: Bytes) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1136,11 +945,9 @@ impl ControllerService {
         Ok(())
     }
 
-    /// 断开会话（[`Command::Disconnect`]）
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
             let _ = s.tx.send(queue::input(vec![InputEvent::ReleaseAll]));
-            // 给写任务一点时间把"释放按键"发出去
             let task = s.task;
             self.inner.rt.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1150,7 +957,6 @@ impl ControllerService {
     }
 }
 
-/// 把剪贴板文本排进大块通道（见 [`Command::Clipboard`]）。太大的、空的不发；前面还排着好几次没发完时丢掉这一次
 fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     if text.is_empty() || text.len() > MAX_CLIPBOARD_TEXT {
         return;
@@ -1161,12 +967,10 @@ fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     }
 }
 
-/// 远程终端的一条请求
 fn terminal(r: TermRequest) -> ControllerMsg {
     ControllerMsg::Terminal(Some(r))
 }
 
-/// 等待连接结果时与服务器的连接断了
 fn server_gone() -> Problem {
     Problem::ServerLost {
         detail: "the connection closed while waiting for the answer".into(),
@@ -1186,14 +990,12 @@ async fn run(inner: Arc<Inner>, report: Report) {
     let mut reconnect = Reconnect::new(report.clone());
     loop {
         reconnect.begin();
-        // 控制端不会主动要求重连：控制流正常结束也算掉线
         let result = connect_once(&inner, &report)
             .await
             .and_then(|()| Err(anyhow!("the server closed the control stream")));
         let live = inner.live.lock().unwrap().take();
         *inner.account.lock().unwrap() = None;
         if let Some(live) = live {
-            // 让所有等待中的连接请求立即失败
             live.pending.lock().unwrap().clear();
         }
         reconnect.end("controller", result).await;
@@ -1211,7 +1013,6 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     }
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
-    // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),

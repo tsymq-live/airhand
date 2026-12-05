@@ -2,7 +2,6 @@ import AirhandCore
 import Foundation
 import os
 
-/// 日志：Rust 的 tracing 和 Swift 的都写进系统日志（子系统 app.airhandplus，Console.app 里能看到）
 enum Log {
     static let logger = Logger(subsystem: "app.airhandplus", category: "airhand-plus")
 
@@ -12,7 +11,6 @@ enum Log {
     static func debug(_ s: String) { logger.debug("\(s, privacy: .public)") }
 }
 
-/// Rust 核心（`ios/native`，C 接口见 `ios/native/include/airhand.h`）的 Swift 包装
 enum Native {
     private static let once: Void = {
         ah_init("info,quinn=warn,airhand_link::direct=info", { level, msg in
@@ -29,7 +27,6 @@ enum Native {
 
     static func initialize() { _ = once }
 
-    /// 接管 Rust 返回的字符串
     static func take(_ p: UnsafeMutablePointer<CChar>?) -> String? {
         guard let p else { return nil }
         defer { ah_string_free(p) }
@@ -38,17 +35,13 @@ enum Native {
 
     static var protocolVersion: Int { Int(ah_protocol_version()) }
 
-    /// 指纹合法返回 nil，否则返回原因
     static func checkFingerprint(_ fp: String) -> String? { take(ah_check_fingerprint(fp)) }
 
-    /// 账号 / 设备 / 分组同步 HTTP RPC（见 ah_account_call / airhand_mobile::account）
     static func accountCall(_ reqJson: String) -> String {
         take(ah_account_call(reqJson)) ?? #"{"err":{"code":"failed","message":"null"}}"#
     }
 
     struct StartError: Error, CustomStringConvertible { let description: String }
-
-    // ── 控制端 ──
 
     static func ctlStart(_ cfg: String) throws -> Int64 {
         initialize()
@@ -64,7 +57,6 @@ enum Native {
 
     enum Poll { case data(Data), timeout, gone }
 
-    /// 会话的下一条数据。Data 直接用 Rust 的内存，不再复制
     static func ctlPollSession(_ h: Int64, _ sid: UInt32, _ timeoutMs: Int32) -> Poll {
         var ptr: UnsafeMutablePointer<UInt8>?
         var len = 0
@@ -85,8 +77,6 @@ enum Native {
         }
     }
 
-    // ── 剪贴板里的文件 ──
-
     static func filesList(_ key: Int64, _ pathJson: String, recursive: Bool) -> String {
         take(ah_files_list(key, pathJson, recursive)) ?? #"{"error":"io"}"#
     }
@@ -101,8 +91,6 @@ enum Native {
 
     static func filesClose(_ file: Int64) { ah_files_close(file) }
     static func filesReady(_ key: Int64) { ah_files_ready(key) }
-
-    // ── 被控端 ──
 
     static func hostStart(_ cfg: String) throws -> Int64 {
         initialize()
@@ -127,8 +115,6 @@ enum Native {
         ah_host_audio(h, data.bindMemory(to: UInt8.self).baseAddress, data.count, captureUs)
     }
 }
-
-// ───────────────────────────── JSON ─────────────────────────────
 
 typealias JSON = [String: Any]
 
@@ -171,7 +157,6 @@ extension Dictionary where Key == String, Value == Any {
     func strings(_ k: String) -> [String] { (self[k] as? [Any])?.compactMap { $0 as? String } ?? [] }
 }
 
-/// 单调时钟（纳秒，mach_absolute_time，和 CoreAudio、CoreMedia 的主机时钟同源）
 enum Clock {
     private static let timebase: mach_timebase_info_data_t = {
         var t = mach_timebase_info_data_t()

@@ -10,7 +10,6 @@ import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
 const FPS = [15, 24, 30, 60, 90, 120];
-/** 没有 label 的是"原始分辨率"（文字随界面语言） */
 const RES: { v: number; label?: string }[] = [
   { v: 720, label: "720p" },
   { v: 1080, label: "1080p" },
@@ -19,7 +18,6 @@ const RES: { v: number; label?: string }[] = [
   { v: 0 },
 ];
 
-// 码率滑块使用对数刻度：0.5 ~ 100 Mbps（与协议里 QualitySettings 的上限 100_000 kbps 一致）
 const MIN_KBPS = 500;
 const MAX_KBPS = 100000;
 const toSlider = (kbps: number) => (Math.log(kbps / MIN_KBPS) / Math.log(MAX_KBPS / MIN_KBPS)) * 100;
@@ -30,10 +28,6 @@ const fromSlider = (v: number) => {
 export const fmtKbps = (k: number) =>
   k >= 1000 ? `${(k / 1000).toFixed(k >= 10000 ? 0 : 1)} Mbps` : `${Math.round(k)} kbps`;
 
-/**
- * 左边一列的名称。有说明的带一个 ⓘ，鼠标停在名称上显示说明：说明文字不再平铺在面板里，窗口矮时也放得下。
- * `htmlFor`：点名称就切换右边的开关
- */
 function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?: string }) {
   return (
     <label className="qp-label" title={hint} htmlFor={htmlFor}>
@@ -43,11 +37,6 @@ function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?:
   );
 }
 
-/**
- * 画质面板：预设一行，下面是发给对方的各项设置（左名称 / 右控件，一项一行），最后是只影响本机显示的画面增强
- * （光标怎么显示在工具栏的鼠标菜单里，见 SessionView）。
- * 标题与底部的编码器信息固定，中间放不下时滚动（高度上限见 Popover 的 --pop-max-h）
- */
 export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const t = useT();
   useSession(s);
@@ -63,7 +52,6 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
-  // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
   const encoderLine =
     s.encoder &&
@@ -161,7 +149,6 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
             })}
           </div>
 
-          {/* 本机显示的偏好，不发给对方；所有连接通用（见 store.ts） */}
           <div className="qp-section">{t("quality.local")}</div>
           <Label text={t("quality.enhance")} hint={t("quality.enhance.hint")} />
           <div className="segmented">

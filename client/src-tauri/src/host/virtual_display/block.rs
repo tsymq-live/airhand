@@ -1,16 +1,3 @@
-//! 防窥模式时挡住本机的键盘鼠标：低级键盘、鼠标钩子（`WH_KEYBOARD_LL` / `WH_MOUSE_LL`）丢掉本机的输入，
-//! 只放过被控端自己注入的（带着 [`INJECTED`] 记号的，见 `host::input`）。
-//!
-//! * 不用 `BlockInput`：它只放过调用它的那个线程注入的输入，按 Ctrl+Alt+Del、切换桌面时系统还会自己解除；
-//! * 钩子只管装它的线程所在的桌面。UAC 确认框、锁屏在安全桌面上：输入桌面换了就卸下钩子、换过去、重新装上
-//!   （线程上有钩子时不能切换桌面，见 `host::desktop`）。被控端以 SYSTEM 身份运行，安全桌面上也装得上；
-//! * 松开按键、松开鼠标键的事件放过去：开启之前本机按着的键不会一直按着（别的程序看到的就是按着的）；
-//! * 拦不住 Ctrl+Alt+Del（系统的安全注意序列，不经过钩子）。按了也只是切到安全桌面，本机的显示器都撤下了，看不到；
-//! * 挡下了本机的人按键、点鼠标、滚滚轮（移动鼠标不算：桌子被碰一下也会动）时告诉 `host::ending`：本机有人要用电脑，
-//!   断线的控制端不再等它重连（见 `ending::local_input`）；
-//! * 钩子的回调在这个线程的消息循环里调用：回调很快就返回（只记一下有没有人按过，消息循环里再告诉 `ending`），
-//!   系统也就不会因为超时把钩子摘掉。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
@@ -31,10 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::host::input::INJECTED;
 
-/// 挡下了本机的人按键、点鼠标、滚滚轮：钩子里只记一下，消息循环里再告诉 `ending`（见模块说明）
 static PRESSED: AtomicBool = AtomicBool::new(false);
 
-/// 本机的输入被挡住了（[`Blocker`] 开着期间）。Drop 时放开
 pub(super) struct Blocker {
     stop: Arc<AtomicBool>,
     thread_id: Arc<AtomicU32>,
@@ -65,7 +50,6 @@ impl Drop for Blocker {
         self.stop.store(true, Ordering::Release);
         let id = self.thread_id.load(Ordering::Acquire);
         if id != 0 {
-            // 叫醒它的消息循环
             let _ = unsafe { PostThreadMessageW(id, WM_NULL, WPARAM(0), LPARAM(0)) };
         }
         if let Some(t) = self.thread.take() {
@@ -75,7 +59,6 @@ impl Drop for Blocker {
     }
 }
 
-/// 装着的两个钩子
 struct Hooks(Vec<HHOOK>);
 
 impl Hooks {
@@ -110,12 +93,10 @@ impl Drop for Hooks {
 
 fn run(stop: &AtomicBool, thread_id: &AtomicU32) {
     thread_id.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
-    // 上一次防窥留下的不算
     PRESSED.store(false, Ordering::Relaxed);
     let mut hooks: Option<Hooks> = None;
     while !stop.load(Ordering::Acquire) {
         if !crate::host::desktop::on_input_desktop() {
-            // 换到安全桌面（或者从它回来）：先卸下钩子才能切换
             hooks = None;
             crate::host::desktop::follow();
         }
@@ -143,7 +124,6 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32) {
     drop(hooks);
 }
 
-/// 放过：被控端自己注入的，或者松开（按着的键不会一直按着）
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };

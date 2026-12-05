@@ -54,13 +54,10 @@ use registry::{ControllerConn, CtrlAccount, HostAccount, HostConn, HostEntry, Re
 use relay::Session;
 use throttle::{BandwidthPoint, BandwidthTracker};
 
-/// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 绑定变化等待落盘的最长时间（超过了记日志，按内存里的状态继续）
 const PERSIST_WAIT: Duration = Duration::from_secs(6);
 
-/// 关闭连接的原因（QUIC 的应用错误码）
 mod close {
     pub const REPLACED: u32 = 2;
     pub const SIGNAL: u32 = 3;
@@ -70,15 +67,10 @@ mod close {
 
 pub struct Config {
     pub max_sessions_per_host: usize,
-    /// 固定控制码的绑定表文件，`None` 表示只在内存里
     pub db: Option<std::path::PathBuf>,
-    /// 同一个来源（[`limiter_key`]）最多同时有这么多条连接。
     pub max_conns_per_ip: usize,
-    /// 同一个来源（[`limits::registration_key`]）10 分钟内最多分配这么多个**新**控制码
     pub new_codes_per_ip: usize,
-    /// 同一个来源（[`limiter_key`]）一分钟内最多向同一台被控端发起这么多个会话
     pub connects_per_minute: usize,
-    /// 初始文件中转上限（主要供 `Broker::new` 测试构造器初始化）
     #[cfg_attr(not(test), allow(dead_code))]
     pub file_limit: Option<u64>,
 }
@@ -91,8 +83,6 @@ impl Config {
     pub const DEFAULT_FILE_LIMIT: u64 = 50 << 20;
 }
 
-/// Bounded signaling output. A non-reading peer is disconnected on overflow,
-/// rather than retaining arbitrarily many replies or silently losing grants.
 #[derive(Clone)]
 struct SignalTx {
     tx: mpsc::Sender<ServerMsg>,
@@ -111,33 +101,19 @@ impl SignalTx {
 pub struct Broker {
     cfg: Config,
     mode: ServerMode,
-    /// 给控制码密钥签名的服务器密钥（随数据库保存，见 [`Bindings::server_key`]）
     key: [u8; 32],
-    // 锁的先后见模块说明的"锁"（按字段的顺序排）
-    /// 在线的被控端（控制码 → 登记）
     hosts: Ranked<HashMap<u32, HostEntry>>,
-    /// 掉线后保留着的控制码
     reserved: Ranked<HashMap<u32, Reserved>>,
-    /// 会话（会话 ID → 两端），从服务器批准到控制通道结束：转发通道和数据报用
     sessions: Ranked<HashMap<u64, Session>>,
-    /// 固定的控制码
     bindings: Ranked<Bindings>,
-    /// 控制码 → 等它上线的控制端
     waiters: Ranked<HashMap<u32, Vec<Waiter>>>,
-    /// 已登录控制端连接（user_id → 连接列表，用于推送同账号设备在线状态及强制登出）
     controllers: Ranked<HashMap<String, Vec<ControllerConn>>>,
-    /// 猜错控制码（按 [`limiter_key`]）
     failures: Limiter,
-    /// 批准了的连接请求（按 [`limiter_key`] 和控制码）
     connects: Limiter<(std::net::IpAddr, u32)>,
-    /// 新分配的控制码（按 [`limits::registration_key`]）
     new_codes: Limiter,
-    /// 每个来源（[`limiter_key`]）现在有几条连接
     conns: Ranked<HashMap<std::net::IpAddr, usize>>,
     next_conn: AtomicU64,
-    /// 启动以来中心本机文件流一共转发了多少字节（见 [`relay`]）
     file_bytes: Arc<AtomicU64>,
-    /// 启动以来中心本机中转流量总字节数
     relay_bytes: Arc<AtomicU64>,
     bandwidth: Arc<BandwidthTracker>,
     cluster_bandwidth: Arc<BandwidthTracker>,
@@ -148,7 +124,6 @@ pub struct Broker {
     cert_fingerprint: String,
 }
 
-/// 服务器现在的状况（[`Broker::stats`]）
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
     pub hosts: usize,
@@ -325,7 +300,6 @@ impl Broker {
         self.started_at.elapsed().as_secs()
     }
 
-    /// 周期性清理过期数据与采样实时带宽。
     pub async fn janitor(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut next_sweep = Instant::now();
@@ -363,7 +337,6 @@ impl Broker {
         }
     }
 
-    /// 等绑定表落盘（在任何 broker 锁之外等）。超时记日志，按内存里的状态继续
     async fn persisted(&self, barrier: Barrier) {
         if !barrier.wait(PERSIST_WAIT).await {
             warn!(
@@ -374,13 +347,11 @@ impl Broker {
         }
     }
 
-    /// 等到现在为止的绑定变化都落盘（退出时调用）
     pub async fn flush_bindings(&self) {
         let barrier = self.bindings.lock().barrier();
         self.persisted(barrier).await;
     }
 
-    /// 服务器现在的状况（定时记进日志）
     pub fn stats(&self) -> Stats {
         let hosts = self.hosts.lock().len();
         let (sessions, starting) = self.session_counts();
@@ -397,18 +368,12 @@ impl Broker {
         }
     }
 
-    /// 启动以来文件流（剪贴板里的文件）一共经中转转发了多少字节
     pub fn relayed_file_bytes(&self) -> u64 {
         self.file_bytes.load(Ordering::Relaxed)
     }
 
     pub fn relay_total_bytes(&self) -> u64 {
         self.relay_bytes.load(Ordering::Relaxed)
-    }
-
-    #[allow(dead_code)]
-    pub fn bandwidth_snapshot(&self) -> (u64, Vec<BandwidthPoint>) {
-        self.bandwidth.snapshot()
     }
 
     pub fn cluster_bandwidth_snapshot(&self) -> (u64, Vec<BandwidthPoint>) {
@@ -431,7 +396,6 @@ impl Broker {
                 return;
             }
         };
-        // 握手完成之后才算（地址已经验证过，伪造源地址占不了别人的名额）
         let Some(_slot) = self.admit(limiter_key(peer.ip())) else {
             info!(%peer, "too many connections from this network, refusing");
             conn.close(
@@ -478,7 +442,6 @@ impl Broker {
             write_msg(&mut send, &hello).await?;
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;
-            // 等 Hello 被确认送达再关闭，不靠固定延时。
             let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
             return Ok(());
         }
@@ -489,7 +452,6 @@ impl Broker {
             }
         }
 
-        // 在任意 broker 锁之外异步验证凭证（若无效则静默退化为游客）
         let (host_account, ctrl_account, account_info) = match (
             role,
             auth_token
@@ -552,7 +514,6 @@ impl Broker {
         let acceptor = tokio::spawn(self.clone().accept_lanes(conn.clone(), conn_id, role));
         let datagrams = tokio::spawn(self.clone().relay_datagrams(conn.clone(), conn_id));
 
-        // 被控端注册到的控制码：断开时按它直接找到自己的登记，不用遍历所有被控端
         let mut host_code = None;
         let res = match role {
             Role::Host => {

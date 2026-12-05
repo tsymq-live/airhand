@@ -1,4 +1,3 @@
-//! 两个 [`Files`]（给的一方、取的一方）经真的 QUIC 连接说话：消息直接交给对方的 [`Files::handle`]，文件流走连接
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,13 +17,10 @@ impl Peer for ChanPeer {
     }
 }
 
-/// 一对接好的 [`Files`]：`giver` 给、`taker` 取（反过来也行）。`limit`：中转的上限（这里没有直连，都算中转）
 struct Pair {
     giver: Files,
     taker: Files,
-    /// 取的一方收到的公告
     offers: mpsc::UnboundedReceiver<RemoteOffer>,
-    /// 给的一方的文件消息（测试里偷看）
     _tasks: Vec<OwnedTask<()>>,
     _conns: (quinn::Connection, quinn::Connection),
 }
@@ -89,7 +85,6 @@ async fn pair(limit: Option<u64>) -> Pair {
     }
 }
 
-/// 临时目录（测试结束时删掉）
 struct Temp(PathBuf);
 
 impl Temp {
@@ -114,7 +109,6 @@ fn p(s: &[&str]) -> Vec<String> {
     s.iter().map(|s| s.to_string()).collect()
 }
 
-/// 有点规律、又不是全一样的内容（错位了看得出来）
 fn content(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[1] ^ seed)
@@ -142,8 +136,6 @@ async fn next_offer(pair: &mut Pair) -> RemoteOffer {
         .unwrap()
 }
 
-/// 复制一个文件夹：取的一方列出整棵树、一个个读出来，和原来的一样；大文件（好几个额度窗口）也一样；
-/// 跳着读也对；对方放好了（Ready）给的一方就不再等
 #[tokio::test]
 async fn a_folder_travels_on_paste() {
     let t = Temp::new("folder");
@@ -195,7 +187,6 @@ async fn a_folder_travels_on_paste() {
         assert_eq!(got.len(), want.len(), "{path:?}");
         assert!(got == want, "{path:?}");
     }
-    // 跳着读：从中间开始，再跳回前面
     let size = big.len() as u64;
     let mut f = offer.open(p(&["photos", "big.bin"]), size, None);
     f.seek(size - 10);
@@ -208,14 +199,11 @@ async fn a_folder_travels_on_paste() {
     assert!(n > 0);
     assert_eq!(&buf[..n], &big[5..5 + n]);
     drop(f);
-    // 最上层的文件
     let note = &offer.items()[1];
     let mut f = offer.open(note.path.clone(), note.size, note.mtime);
     assert_eq!(read_all(&mut f).await.unwrap(), content(1000, 2));
 }
 
-/// 没有直连时一次粘贴（一个公告）经中转的总量不能超过上限：超过了给的一方回答太大，取的一方读不了，
-/// 两边都告诉用户；没超过的照样传
 #[tokio::test]
 async fn too_much_for_the_relay_is_refused() {
     let t = Temp::new("limit");
@@ -228,7 +216,6 @@ async fn too_much_for_the_relay_is_refused() {
     let mut giver_notices = pair.giver.notices();
     let mut taker_notices = pair.taker.notices();
 
-    // 文件夹一共 1200 字节：哪个文件都取不了（虽然每个都不到上限）
     pair.giver
         .offer(Arc::new(LocalFs::new(std::slice::from_ref(&dir))));
     let offer = next_offer(&mut pair).await;
@@ -241,7 +228,6 @@ async fn too_much_for_the_relay_is_refused() {
     let n = taker_notices.recv().await.unwrap();
     assert_eq!((n.name.as_str(), n.error), ("a", FileError::TooLarge));
 
-    // 只有 600 字节的：照样传
     pair.giver
         .offer(Arc::new(LocalFs::new(&[t.0.join("small")])));
     let offer = next_offer(&mut pair).await;
@@ -250,7 +236,6 @@ async fn too_much_for_the_relay_is_refused() {
     assert_eq!(read_all(&mut f).await.unwrap(), content(600, 5));
 }
 
-/// 复制之后文件变了：给的一方不给（大小对不上）；公告外面的、过期的公告、取用编号不递增的都不给
 #[tokio::test]
 async fn changed_missing_and_replayed_requests_fail() {
     let t = Temp::new("changed");
@@ -268,7 +253,6 @@ async fn changed_missing_and_replayed_requests_fail() {
     let mut f = offer.open(p(&["f", "..", "g"]), 100, None);
     assert_eq!(read_all(&mut f).await, Err(FileError::Invalid));
 
-    // 之后又公告了两次：最早的那个过期了
     pair.giver.offer(Arc::new(LocalFs::new(&[t.0.join("g")])));
     let second = next_offer(&mut pair).await;
     assert!(!offer.is_current() && second.is_current());
@@ -276,14 +260,11 @@ async fn changed_missing_and_replayed_requests_fail() {
     let _third = next_offer(&mut pair).await;
     let mut f = offer.open(p(&["f"]), 150, None);
     assert_eq!(read_all(&mut f).await, Err(FileError::Expired));
-    // 还留着上一个：正在从它复制的照样复制得完
     let mut f = second.open(p(&["g"]), 100, None);
     assert_eq!(read_all(&mut f).await.unwrap(), content(100, 7));
-    // 对方的剪贴板换成了文字
     pair.taker.remote_cleared();
     assert!(!_third.is_current());
 
-    // 编号不递增的取用（同一把密钥不能加密两份内容）
     let (tx, mut rx) = mpsc::unbounded_channel();
     let spy = Files::start(
         1,
@@ -321,7 +302,6 @@ async fn changed_missing_and_replayed_requests_fail() {
     assert_eq!(failed, FileError::Invalid);
 }
 
-/// 读到一半不要了（本机程序取消了粘贴）：给的一方停下，不再占着名额；会话结束了读的都是 Closed
 #[tokio::test]
 async fn cancelling_stops_the_giver() {
     let t = Temp::new("cancel");
@@ -336,7 +316,6 @@ async fn cancelling_stops_the_giver() {
         assert_eq!(f.read(&mut buf).await.unwrap(), 1000);
         drop(f);
     }
-    // 取消了的都不再占着名额：再取一个照样取得到
     let mut f = offer.open(item.path.clone(), item.size, item.mtime);
     assert_eq!(read_all(&mut f).await.unwrap().len(), item.size as usize);
     let serving = || serve::serving(&pair.giver.0);
@@ -353,7 +332,6 @@ async fn cancelling_stops_the_giver() {
     assert_eq!(read_all(&mut f).await, Err(FileError::Closed));
 }
 
-/// 平台的回调线程上用阻塞的读法（会话的运行时在测试的线程上照常跑）
 #[tokio::test]
 async fn blocking_reads_from_a_platform_thread() {
     let t = Temp::new("blocking");
@@ -365,7 +343,6 @@ async fn blocking_reads_from_a_platform_thread() {
     let (done, got) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let tree = offer.list_blocking(&p(&["x"]), false);
-        // 文件不能列
         assert_eq!(tree.err(), Some(FileError::NotFound));
         let item = offer.items()[0].clone();
         let mut f = offer.open(item.path, item.size, item.mtime);

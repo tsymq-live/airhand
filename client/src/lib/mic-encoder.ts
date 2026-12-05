@@ -1,13 +1,8 @@
-// 一个会话的麦克风编码（在 Worker 里，见 console-worker.ts）：音频线程（mic-worklet.ts）经端口直接送来 48 kHz
-// 单声道 PCM，每 20 ms 一块；WebCodecs 编成 Opus，打成声音包（media.ts 的 audioPacket）交给 Worker 发出去。
-// 带上之前几包的副本、加密、走哪条路是控制端服务的事（见 crates/airhand-link/src/controller/mod.rs 的"麦克风"）。
 import { audioPacket } from "./media";
 
-/** 与 airhand_proto::media 的麦克风格式一致：48 kHz 单声道，每包 20 ms（960 个采样） */
 export const MIC_RATE = 48000;
 export const MIC_FRAME = 960;
 
-/** Opus 48 kHz 单声道，每包 20 ms，32 kbps：说话足够清楚 */
 export const MIC_CONFIG: AudioEncoderConfig = {
   codec: "opus",
   sampleRate: MIC_RATE,
@@ -16,28 +11,22 @@ export const MIC_CONFIG: AudioEncoderConfig = {
   opus: { frameDuration: 20_000 },
 };
 
-/** 一个 Opus 包最多这么大（airhand_proto::media::MAX_OPUS_PACKET 的下限，32 kbps 的包只有一百来字节） */
 const MAX_OPUS = 900;
-/** 编码跟不上（几乎不会发生）：排着这么多没编的就丢掉重来 */
 const MAX_QUEUE = 10;
 
 export class MicEncoder {
   private port: MessagePort | null = null;
   private encoder: AudioEncoder | null = null;
   private seq = 0;
-  /** 下一包是这一段的第一包（刚打开） */
   private first = true;
-  /** 这一段的第一个采样的时刻（微秒）：采集时间按采样数往后算，一个会话里只会往前走 */
   private base = 0;
   private frames = 0;
-  /** 打好的声音包交给谁（Worker 把它发给控制端服务） */
   private readonly out: (packet: Uint8Array) => void;
 
   constructor(out: (packet: Uint8Array) => void) {
     this.out = out;
   }
 
-  /** 开始 / 停止（主线程打开、关闭了这个会话的麦克风） */
   setPort(port: MessagePort | null) {
     this.closeEncoder();
     this.port?.close();
@@ -89,7 +78,6 @@ export class MicEncoder {
     this.encoder = encoder;
     this.first = true;
     this.frames = 0;
-    // 新的一段从现在算起：比之前的包都晚，被控端按采集时间排先后
     this.base = Math.round((performance.timeOrigin + performance.now()) * 1000);
   }
 

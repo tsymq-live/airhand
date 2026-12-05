@@ -5,13 +5,7 @@ import UIKit
 import UserNotifications
 import VideoToolbox
 
-/// 这台 iPhone / iPad 做被控端（只能被看）：屏幕广播扩展（SampleHandler）把系统交来的屏幕画面和正在播放的声音交给这里，
-/// 这里用 VideoToolbox 编码、Opus 编码，交给 Rust 核心（和 Android 被控端同一份网络代码，`airhand_mobile::host`）。
-/// 状态写进 App Group 的共享目录，App 的“共享本机”页显示；App 发来的命令（断开所有人、换控制码……）从那里读。
-///
-/// 扩展的内存上限很小（约 50 MB）：只保留编码需要的几个缓冲区，Rust 的运行时是固定的两个线程。
 final class HostRunner {
-    /// 要结束共享（出错了、用户在 App 里点了停止）：广播扩展据此结束广播，原因显示给用户
     var onFail: (String) -> Void = { _ in }
     private var host: Int64 = 0
     private var video: ScreenEncoder?
@@ -74,7 +68,6 @@ final class HostRunner {
 
     func pushVideo(_ sb: CMSampleBuffer) { video?.push(sb) }
     func pushAudio(_ sb: CMSampleBuffer) { audio?.push(sb) }
-    /// 开发用：直接交画面 / 声音（模拟器里没有屏幕广播）
     func pushVideo(_ image: CVPixelBuffer, pts: CMTime) { video?.push(image, pts: pts, orientation: .up) }
     func pushAudio(_ pcm: [Int16], rate: Double, ptsUs: Int64) { audio?.push(pcm, rate: rate, ptsUs: ptsUs) }
 
@@ -110,8 +103,6 @@ final class HostRunner {
         let n = s.deviceName.trimmingCharacters(in: .whitespaces)
         return n.isEmpty ? UIDevice.current.name : n
     }
-
-    // ── 状态 ──
 
     private func publish() {
         stateQueue.async {
@@ -201,7 +192,6 @@ final class HostRunner {
         }
     }
 
-    /// 有设备连上来：通知（同一台设备断线重连不再响）
     private func notify(_ v: HostLive.Viewer) {
         let c = UNMutableNotificationContent()
         let name = v.name.isEmpty ? L.t("unknown_device") : v.name
@@ -211,7 +201,6 @@ final class HostRunner {
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "viewer-\(v.key)", content: c, trigger: nil))
     }
 
-    /// App 发来的命令
     private func command() {
         guard let c = SharedStore.read(SharedStore.hostCommandFile, as: HostCommand.self), c.id != lastCommand, host != 0 else { return }
         lastCommand = c.id
@@ -230,9 +219,6 @@ final class HostRunner {
     }
 }
 
-// ───────────────────────────── 画面 ─────────────────────────────
-
-/// ReplayKit 的画面 → 转正、缩放 → VideoToolbox 硬件编码（H.264 / HEVC，低延迟、无 B 帧）→ Annex-B → Rust
 final class ScreenEncoder {
     private let host: Int64
     private let queue = DispatchQueue(label: "airhand.broadcast.video", qos: .userInteractive)
@@ -267,7 +253,6 @@ final class ScreenEncoder {
         return c
     }()
 
-    /// 屏幕的像素大小（竖着）
     static func screenPixels() -> (width: Int, height: Int) {
         let b = UIScreen.main.nativeBounds
         return (Int(b.width), Int(b.height))
@@ -336,7 +321,6 @@ final class ScreenEncoder {
     private func frame(_ image: CVPixelBuffer, _ pts: CMTime, _ orientation: CGImagePropertyOrientation) {
         applyTick()
         let now = CACurrentMediaTime()
-        // 按画面自己的节奏限帧率（留一点余量，不会每隔一阵跳掉一帧）
         if now - lastFrameAt < 1 / Double(fps) - 0.004 { return }
         guard Native.hostWaitWindow(host, 0) else { return }
         guard let prepared = prepare(image, orientation) else { return }
@@ -346,7 +330,6 @@ final class ScreenEncoder {
         encode(prepared, pts: pts)
     }
 
-    /// 画面停下来 200 ms 后把最后一帧再编几次：编码器只补残差，几帧之内文字就清楚了
     private func refineStill() {
         guard active, !paused, let last, refinements < 6, CACurrentMediaTime() - lastFrameAt > 0.2 else { return }
         applyTick()
@@ -355,7 +338,6 @@ final class ScreenEncoder {
         encode(last, pts: CMClockGetTime(CMClockGetHostTimeClock()))
     }
 
-    /// 转正（横屏时）、缩到短边上限
     private func prepare(_ src: CVPixelBuffer, _ o: CGImagePropertyOrientation) -> CVPixelBuffer? {
         var buf = src
         let rotate: CFString? = {
@@ -427,7 +409,6 @@ final class ScreenEncoder {
     private func makeSession() -> VTCompressionSession? {
         let (w, h) = encodeSize
         guard w > 0, h > 0 else { return nil }
-        // 建不起来的话一秒钟之内不再试（不然每一帧都试一次）
         if CACurrentMediaTime() - lastCreateFailure < 1 { return nil }
         func create(_ codec: Codec, lowLatency: Bool) -> (VTCompressionSession?, OSStatus) {
             var spec: [CFString: Any] = [:]
@@ -439,7 +420,6 @@ final class ScreenEncoder {
                                                 compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
             return (st == noErr ? s : nil, st)
         }
-        // H.264 用低延迟码率控制（硬件编码器才有）；没有的话用普通的
         var (made, st) = create(codec, lowLatency: codec == .h264)
         if made == nil, codec == .h264 { (made, st) = create(.h264, lowLatency: false) }
         if made == nil, codec != .h264 {
@@ -457,7 +437,6 @@ final class ScreenEncoder {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
                              value: codec == .h265 ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
-        // 关键帧只在需要时编（新的观看者、丢了帧）：0 = 不限
         let k1 = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 0))
         let k2 = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 0))
         if k1 != noErr || k2 != noErr { Log.debug("key frame interval: \(k1) \(k2)") }
@@ -473,7 +452,6 @@ final class ScreenEncoder {
 
     private func setBitrate(_ s: VTCompressionSession) {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: kbps * 1000))
-        // 一秒内最多 1.5 倍：大面积变化的那一帧可以大一点，但不让延迟堆起来
         let limits = [NSNumber(value: kbps * 1000 / 8 * 3 / 2), NSNumber(value: 1)] as CFArray
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
     }
@@ -497,14 +475,12 @@ final class ScreenEncoder {
         }
     }
 
-    /// 编码器的输出（长度前缀）→ Annex-B；关键帧前面拼上参数集
     private static func deliver(_ sample: CMSampleBuffer, codec: Codec, host: Int64, captureUs: Int64, w: Int, h: Int) {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return }
         var total = 0
         var ptr: UnsafeMutablePointer<CChar>?
         guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr) == noErr,
               let ptr else { return }
-        // 关键帧看 NAL 的类型（H.264 的 IDR、HEVC 的 IRAP），不只看附件：有的编码器不给每一帧标 NotSync
         let key: Bool = ptr.withMemoryRebound(to: UInt8.self, capacity: total) { b in
             var i = 0
             while i + 5 <= total {
@@ -558,8 +534,6 @@ final class ScreenEncoder {
     }
 }
 
-// ───────────────────────────── 声音 ─────────────────────────────
-
 private final class PcmInput {
     var data: UnsafeRawPointer?
     var bytes: UInt32 = 0
@@ -583,8 +557,6 @@ private let pcmInputProc: AudioConverterComplexInputDataProc = { _, ioPackets, i
     return noErr
 }
 
-/// ReplayKit 的 App 声音（采样率、字节序随设备）→ 48 kHz 立体声 Int16 → 每 20 ms 一包 Opus（96 kbps）→ Rust。
-/// 没有声音时不发包
 final class AppAudioEncoder {
     private let host: Int64
     private let queue = DispatchQueue(label: "airhand.broadcast.audio", qos: .userInitiated)
@@ -623,7 +595,6 @@ final class AppAudioEncoder {
         queue.async { self.convert(bytes, frames: frames, asbd: asbd, ptsUs: Int64(pts.seconds * 1_000_000)) }
     }
 
-    /// 交错的 Int16 PCM（本机字节序）
     func push(_ pcm: [Int16], rate: Double, ptsUs: Int64) {
         guard active else { return }
         let asbd = AudioStreamBasicDescription(mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
@@ -676,7 +647,6 @@ final class AppAudioEncoder {
             pending.removeFirst(1920)
             let startUs = pendingStartUs
             pendingStartUs += 20_000
-            // 没有声音（全是很小的值）：不发
             let loud = chunk.contains { abs(Int($0)) > 8 }
             quiet = loud ? 0 : quiet + 1
             if quiet > 10 { continue }

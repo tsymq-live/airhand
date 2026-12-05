@@ -1,10 +1,3 @@
-//! Plays the USB/IP client (what usbip-win2's driver or Linux `usbip attach` does) against a dock
-//! with the export backend, over real loopback TCP: device list, import, enumeration, input
-//! reports, rumble, isochronous streams, unlink and unplug.
-//!
-//! The link's own behavior is tested with a small device defined here ([`Frames`]); each built-in
-//! device's tests need its Cargo feature.
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +45,6 @@ fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
 }
 
-/// Sends OP_REQ_IMPORT; returns the reply status and, when OK, the device record.
 fn import(s: &mut TcpStream, busid: &str) -> (u32, Vec<u8>) {
     let mut req = op(proto::OP_REQ_IMPORT).to_vec();
     let mut id = [0u8; 32];
@@ -74,7 +66,6 @@ struct Reply {
     data: Vec<u8>,
 }
 
-/// The client side of an imported device.
 struct Host {
     s: TcpStream,
     seq: u32,
@@ -90,7 +81,7 @@ impl Host {
         h[12..16].copy_from_slice(&u32::from(dir_in).to_be_bytes());
         h[16..20].copy_from_slice(&ep.to_be_bytes());
         h[24..28].copy_from_slice(&len.to_be_bytes());
-        h[32..36].copy_from_slice(&(-1i32).to_be_bytes()); // usbip-win2's "not isochronous"
+        h[32..36].copy_from_slice(&(-1i32).to_be_bytes());
         h[40..48].copy_from_slice(&setup);
         let mut packet = h.to_vec();
         packet.extend_from_slice(out);
@@ -108,7 +99,6 @@ impl Host {
         self.seq
     }
 
-    /// Reads one reply. `with_data`: a RET_SUBMIT of an IN transfer, followed by its data.
     fn reply(&mut self, with_data: bool) -> Reply {
         let h = read_n(&mut self.s, HEADER_LEN);
         let command = be32(&h, 0);
@@ -121,7 +111,6 @@ impl Host {
         Reply { command, seqnum: be32(&h, 4), status: be32(&h, 20) as i32, data }
     }
 
-    /// A control transfer on EP 0: (status, data).
     fn control(&mut self, setup: [u8; 8], out: &[u8]) -> (i32, Vec<u8>) {
         let dir_in = setup[0] & 0x80 != 0;
         let len = if dir_in { u32::from(u16::from_le_bytes([setup[6], setup[7]])) } else { out.len() as u32 };
@@ -131,14 +120,11 @@ impl Host {
         (r.status, r.data)
     }
 
-    /// An isochronous IN request of `packets` packets of `len` bytes each, "as soon as possible".
     fn submit_iso_in(&mut self, ep: u32, packets: usize, len: u32) -> u32 {
         let layout: Vec<(u32, u32)> = (0..packets as u32).map(|i| (i * len, len)).collect();
         self.submit_iso(ep, packets as u32 * len, &layout)
     }
 
-    /// An isochronous IN request with a `buffer`-byte transfer buffer and these packets (offset,
-    /// length), "as soon as possible".
     fn submit_iso(&mut self, ep: u32, buffer: u32, packets: &[(u32, u32)]) -> u32 {
         self.seq += 2;
         let mut h = [0u8; HEADER_LEN];
@@ -147,7 +133,7 @@ impl Host {
         h[8..12].copy_from_slice(&0x0001_0001u32.to_be_bytes());
         h[12..16].copy_from_slice(&1u32.to_be_bytes());
         h[16..20].copy_from_slice(&ep.to_be_bytes());
-        h[20..24].copy_from_slice(&2u32.to_be_bytes()); // URB_ISO_ASAP
+        h[20..24].copy_from_slice(&2u32.to_be_bytes());
         h[24..28].copy_from_slice(&buffer.to_be_bytes());
         h[32..36].copy_from_slice(&(packets.len() as u32).to_be_bytes());
         h[36..40].copy_from_slice(&1u32.to_be_bytes());
@@ -161,7 +147,6 @@ impl Host {
         self.seq
     }
 
-    /// Reads the reply to an isochronous request: (header, packed data, descriptors).
     fn iso_reply(&mut self) -> (Vec<u8>, Vec<u8>, Vec<IsoPacket>) {
         let h = read_n(&mut self.s, HEADER_LEN);
         assert_eq!(be32(&h, 0), proto::RET_SUBMIT);
@@ -173,9 +158,6 @@ impl Host {
     }
 }
 
-/// A device for the link's own tests: full speed, one isochronous IN endpoint (0x81, a packet of
-/// up to 8 bytes every frame) whose packets carry their frame number. A vendor request panics, and
-/// so do packets once `panic_in_iso` is set.
 struct Frames {
     info: DeviceInfo,
     panic_in_iso: AtomicBool,
@@ -213,7 +195,6 @@ impl UsbDevice for Frames {
     }
 }
 
-/// A [`Frames`] device plugged into `dock` and imported, configured.
 fn import_frames(dock: &Dock) -> (VirtualDevice<Frames>, Plugged, Host) {
     let dev = Frames::new();
     let plugged = dock.plug(&dev).unwrap();
@@ -229,8 +210,6 @@ fn isochronous_requests_follow_the_frame_clock() {
     let dock = dock();
     let (_dev, _plugged, mut host) = import_frames(&dock);
 
-    // Two requests of four 1 ms packets in flight: consecutive frames, each request answered once
-    // its last frame has passed.
     let start = Instant::now();
     let requests = [host.submit_iso_in(1, 4, 8), host.submit_iso_in(1, 4, 8)];
     let mut frames = Vec::new();
@@ -245,14 +224,11 @@ fn isochronous_requests_follow_the_frame_clock() {
     }
     assert!(frames.windows(2).all(|w| w[1] == w[0] + 1), "{frames:?}");
 
-    // A scheduled request can be unlinked: it is never answered.
     let doomed = host.submit_iso_in(1, 10, 8);
     let unlink = host.unlink(doomed);
     let r = host.reply(false);
     assert_eq!((r.command, r.seqnum, r.status), (proto::RET_UNLINK, unlink, ECONNRESET));
 
-    // Packets outside the buffer, or adding up to more than it (here by overlapping), are refused
-    // packet by packet, and the stream stays in sync.
     for (buffer, layout) in [(16, &[(0, 8), (12, 8)][..]), (16, &[(0, 16), (0, 16)][..])] {
         let refused = host.submit_iso(1, buffer, layout);
         let (h, data, packets) = host.iso_reply();
@@ -267,7 +243,6 @@ fn isochronous_requests_follow_the_frame_clock() {
 #[test]
 fn a_panicking_device_hook_closes_an_isochronous_connection() {
     let dock = dock();
-    // A hook on the reader (a control request), then one on the pacing thread (a packet).
     for on_pacing_thread in [false, true] {
         let (dev, plugged, mut host) = import_frames(&dock);
         if on_pacing_thread {
@@ -276,7 +251,6 @@ fn a_panicking_device_hook_closes_an_isochronous_connection() {
         } else {
             host.submit(0, false, 0, [0x40, 0x01, 0, 0, 0, 0, 0, 0], &[]);
         }
-        // The host sees the device go away (no hang), and it is free for the next import.
         let mut rest = Vec::new();
         assert_eq!(host.s.read_to_end(&mut rest).unwrap(), 0, "panic on the pacing thread: {on_pacing_thread}");
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -302,7 +276,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     let busid = plugged.busid();
     assert!(!pad.is_connected());
 
-    // Device list: one device with four vendor-class interfaces.
     let mut s = connect(addr);
     s.write_all(&op(proto::OP_REQ_DEVLIST)).unwrap();
     let head = read_n(&mut s, 12);
@@ -312,7 +285,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     assert_eq!(&record[300..304], &[0x04, 0x5E, 0x02, 0x8E]);
     assert_eq!(&record[312..], &[0xFF, 0x5D, 0x01, 0, 0xFF, 0x5D, 0x03, 0, 0xFF, 0x5D, 0x02, 0, 0xFF, 0xFD, 0x13, 0]);
 
-    // Unknown bus ids and a second import of the same device are refused.
     let mut other = connect(addr);
     assert_eq!(import(&mut other, "1-1").0, proto::ST_NODEV);
     let mut s = connect(addr);
@@ -324,7 +296,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     assert_eq!(import(&mut busy, &busid).0, proto::ST_DEV_BUSY);
 
     let mut host = Host { s, seq: 0 };
-    // Enumeration, the way Windows does it.
     let (st, device) = host.control([0x80, 0x06, 0x00, 0x01, 0, 0, 64, 0], &[]);
     assert_eq!((st, device.len(), &device[8..12]), (0, 18, &[0x5E, 0x04, 0x8E, 0x02][..]));
     let (_, head) = host.control([0x80, 0x06, 0x00, 0x02, 0, 0, 9, 0], &[]);
@@ -347,7 +318,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     assert_eq!((st, &caps[..4]), (0, &[0x00, 0x14, 0xFF, 0xFF][..]));
     assert!(pad.is_connected());
 
-    // Interrupt IN: the initial state right away, then a request that waits for a change.
     let first = host.submit(1, true, 32, [0; 8], &[]);
     let r = host.reply(true);
     assert_eq!((r.seqnum, r.status, &r.data[..2]), (first, 0, &[0x00, 0x14][..]));
@@ -362,7 +332,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     assert_eq!((r.seqnum, r.status), (waiting, 0));
     assert_eq!(&r.data[..8], &[0x00, 0x14, 0x01, 0x10, 200, 0, 0x18, 0xFC]);
 
-    // Interrupt OUT: LED then rumble, decoded and reported.
     let led = host.submit(1, false, 3, [0; 8], &[0x01, 0x03, 0x06]);
     assert_eq!(host.reply(false).seqnum, led);
     let rumble = host.submit(1, false, 8, [0; 8], &[0x00, 0x08, 0x00, 0x80, 0x40, 0, 0, 0]);
@@ -374,7 +343,6 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
         Xbox360Output { large_motor: 0x80, small_motor: 0x40, led: 0x06 }
     );
 
-    // Undeclared endpoints stall; a pending request can be unlinked once, then it is gone.
     host.submit(5, true, 32, [0; 8], &[]);
     assert_eq!(host.reply(false).status, EPIPE);
     let pending = host.submit(1, true, 32, [0; 8], &[]);
@@ -384,18 +352,15 @@ fn a_usbip_client_sees_a_working_xbox_360_pad() {
     let again = host.unlink(pending);
     let r = host.reply(false);
     assert_eq!((r.command, r.seqnum, r.status), (proto::RET_UNLINK, again, 0));
-    // The unlinked request is never answered: the next report goes to a new one.
     let next = host.submit(1, true, 32, [0; 8], &[]);
     pad.set_state(&GamepadState::default());
     assert_eq!(host.reply(true).seqnum, next);
 
-    // Unplugging closes the connection, and the motors are reported stopped.
     plugged.unplug();
     let mut rest = Vec::new();
     assert_eq!(host.s.read_to_end(&mut rest).unwrap(), 0);
     assert!(!pad.is_connected());
     assert_eq!(outputs.recv_timeout(Duration::from_secs(2)).unwrap(), Xbox360Output::default());
-    // The bus id is gone with it.
     assert_eq!(import(&mut connect(addr), &busid).0, proto::ST_NODEV);
 }
 
@@ -458,14 +423,12 @@ fn a_usbip_client_records_from_the_microphone() {
     let (_, config) = host.control([0x80, 0x06, 0x00, 0x02, 0, 0, 0xFF, 0], &[]);
     assert_eq!((config.len(), config[4]), (109, 2));
     assert_eq!(host.control([0x00, 0x09, 1, 0, 0, 0, 0, 0], &[]).0, 0);
-    // Volume range of the feature unit (unit 2 of interface 0), then -12 dB.
     assert_eq!(host.control([0xA1, 0x82, 0, 2, 0, 2, 2, 0], &[]), (0, vec![0x00, 0xD0]));
     assert_eq!(host.control([0x21, 0x01, 0, 2, 0, 2, 2, 0], &(-12i16 * 256).to_le_bytes()).0, 0);
     assert_eq!(mic.controls(), MicrophoneControls { muted: false, volume_db: -12.0 });
     assert_eq!(host.control([0x21, 0x01, 0, 2, 0, 2, 2, 0], &0i16.to_le_bytes()).0, 0);
     assert_eq!(host.control([0x01, 0x0B, 1, 0, 1, 0, 0, 0], &[]).0, 0, "streaming alternate setting");
 
-    // A ramp, then three requests of ten 1 ms packets in flight at once, as usbaudio.sys does.
     let ramp: Vec<i16> = (0..3000).collect();
     assert_eq!(mic.write(&ramp), 3000);
     let start = Instant::now();
@@ -482,7 +445,6 @@ fn a_usbip_client_records_from_the_microphone() {
         for (n, p) in packets.iter().enumerate() {
             assert_eq!(*p, IsoPacket { offset: n as u32 * 96, length: 96, actual_length: 96, status: 0 });
         }
-        // Paced on the frame clock: the request ends when its tenth frame has passed.
         let due = Duration::from_millis(10 * (i as u64 + 1));
         assert!(elapsed + Duration::from_millis(2) >= due, "request {i} after {elapsed:?}");
         assert!(elapsed < due + Duration::from_millis(60), "request {i} after {elapsed:?}");
@@ -492,7 +454,6 @@ fn a_usbip_client_records_from_the_microphone() {
     assert!(samples[0] < 200, "at most a few ms of the ramp drained before streaming: {}", samples[0]);
     assert!(mic.is_streaming());
 
-    // A scheduled request can be unlinked: it is never answered.
     let doomed = host.submit_iso_in(1, 10, 96);
     let unlink = host.unlink(doomed);
     let r = host.reply(false);
@@ -501,15 +462,12 @@ fn a_usbip_client_records_from_the_microphone() {
     let (h, data, _) = host.iso_reply();
     assert_eq!((be32(&h, 4), data.len()), (next, 192));
 
-    // Isochronous requests on an endpoint that isn't isochronous fail packet by packet.
     let wrong = host.submit_iso_in(2, 3, 96);
     let (h, data, packets) = host.iso_reply();
     assert_eq!((be32(&h, 4), be32(&h, 20) as i32, be32(&h, 36), data.len()), (wrong, EPIPE, 3, 0));
     assert!(packets.iter().all(|p| p.status == EPIPE && p.actual_length == 0 && p.length == 96));
-    // The connection is still in sync.
     assert_eq!(host.control([0x80, 0x08, 0, 0, 0, 0, 1, 0], &[]), (0, vec![1]));
 
-    // Streaming off: the queue drains by the clock again.
     assert_eq!(host.control([0x01, 0x0B, 0, 0, 1, 0, 0, 0], &[]).0, 0);
     assert!(!mic.is_streaming());
     plugged.unplug();

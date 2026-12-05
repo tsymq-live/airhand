@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 编辑游戏按键的布局：画面压暗、铺一层点阵，拖动摆放（靠近别的按钮或者画面中线时吸过去，画出对齐线，轻振一下），
-/// 双指捏合调大小，点一下改设置。改的是一份副本，点“完成”才保存。
 struct GameEditor: View {
     let app: AppModel
     let original: GameLayout
@@ -87,7 +85,6 @@ struct GameEditor: View {
         .confirmationDialog(L.t("game_add"), isPresented: $adding, titleVisibility: .visible) {
             Button(L.t("game_key")) { picking = true }
             Button(L.t("game_stick")) { addStick(GameTemplates.stick(0.2, 0.68, GameItem.wasd, sprint: "ShiftLeft")) }
-            // 画面上的手柄：方向键（不浮动，和手柄上的一样按在哪个方向就是哪个）、左右摇杆
             Button(L.t("game_pad_dpad")) {
                 addStick(GameItem(kind: .stick, x: 0.3, y: 0.75, size: 110, keys: GameItem.dpad, floating: false))
             }
@@ -111,8 +108,6 @@ struct GameEditor: View {
         history.append(layout)
         if history.count > 100 { history.removeFirst() }
     }
-
-    // ── 画布 ──
 
     private func dots(_ size: CGSize) -> some View {
         Canvas { ctx, s in
@@ -182,7 +177,6 @@ struct GameEditor: View {
         guard let start = dragStart?.1 else { return }
         var x = start.x * size.width + v.translation.width
         var y = start.y * size.height + v.translation.height
-        // 吸附：画面中线、别的按钮的中心
         var gx: CGFloat?, gy: CGFloat?
         let snap: CGFloat = 8
         let xs = [size.width / 2] + layout.items.filter { $0.id != id }.map { $0.x * size.width }
@@ -196,8 +190,6 @@ struct GameEditor: View {
         layout.items[i].x = Double(min(max(x / size.width, 0.02), 0.98))
         layout.items[i].y = Double(min(max(y / size.height, 0.02), 0.98))
     }
-
-    // ── 工具栏 ──
 
     private var toolbar: some View {
         HStack(spacing: 4) {
@@ -268,7 +260,6 @@ struct GameEditor: View {
     }
 }
 
-/// 一个按钮 / 摇杆的设置
 struct ItemSettings: View {
     @Binding var item: GameItem
     let os: OsKind
@@ -277,7 +268,6 @@ struct ItemSettings: View {
     let willChange: () -> Void
     @State private var picking = false
 
-    /// 摇杆的几种：键盘的 WASD / 方向键，画面上的手柄的方向键 / 左摇杆 / 右摇杆（GameItem.stickKind）
     private let stickKinds: [(String, String)] = [
         ("wasd", "W A S D"), ("arrows", "↑ ← ↓ →"),
         ("dpad", L.t("game_pad_dpad")), ("left", L.t("game_pad_left_stick")), ("right", L.t("game_pad_right_stick")),
@@ -362,7 +352,6 @@ struct ItemSettings: View {
     }
 }
 
-/// 方案设置：名称、不透明度、转视角灵敏度、按下时振动
 struct LayoutSettings: View {
     @Binding var layout: GameLayout
     let willChange: () -> Void
@@ -390,8 +379,6 @@ struct LayoutSettings: View {
     }
 }
 
-/// 选按键：鼠标、常用、字母、数字、功能键、方向和编辑、符号；按顺序点最多 3 个就是组合键。
-/// 选快捷键时（`keyboardOnly`）只列键盘上的键，最多 `maxKeys` 个
 struct KeyPicker: View {
     let initial: [String]
     let os: OsKind
@@ -418,7 +405,6 @@ struct KeyPicker: View {
         ("game_group_function", (1...12).map { "F\($0)" }),
         ("game_group_nav", ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Insert", "Delete", "PrintScreen"]),
         ("game_group_symbols", ["Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash"]),
-        // 画面上的手柄（Xbox 360 手柄）的按钮
         ("game_group_pad", GameItem.padButtons.map { "pad:" + $0 }),
     ]
 
@@ -427,7 +413,6 @@ struct KeyPicker: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(L.t(keyboardOnly ? "shortcut_pick_hint" : "game_pick_combo")).font(.footnote).foregroundStyle(Theme.sub)
-                    // 选快捷键时只列键盘上的键（没有鼠标、手柄）
                     ForEach(groups.filter { !keyboardOnly || $0.1.allSatisfy(SavedShortcut.isKey) }, id: \.0) { title, list in
                         VStack(alignment: .leading, spacing: 8) {
                             SectionTitle(text: L.t(title))

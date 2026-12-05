@@ -20,7 +20,6 @@ struct AirhandApp: App {
             app.session?.setBackground(p == .background)
             if p == .active {
                 app.hostLive = HostLive.load()
-                // 自动检查更新（打开了的话，最多 6 小时一次）：找到了提示一次，点“查看”打开发布页面
                 app.updater.autoCheck()
                 Task { @MainActor in
                     if app.account.signedIn {
@@ -28,8 +27,6 @@ struct AirhandApp: App {
                     }
                 }
             }
-            // 切到别的应用一会儿（复制个东西）再回来，会话不断：系统给的后台时间里连接保持着（终端也是；
-            // 被系统挂起断了的话，对方把终端留着，回来时重连接回原来的终端）
             if p == .background, app.session != nil || app.terminal != nil {
                 BackgroundTask.begin()
             } else if p == .active {
@@ -55,7 +52,6 @@ enum BackgroundTask {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// 远程画面可以锁定方向（跟着对方画面横 / 竖）
     static var orientationLock: UIInterfaceOrientationMask = .all
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -87,7 +83,6 @@ struct RootView: View {
         .onOpenURL { url in app.open(url) }
         #if DEBUG
         .task {
-            // 开发用：xcrun simctl launch <模拟器> app.airhand.ios -AirhandConnect 123456 [-AirhandPairing 654321]
             switch UserDefaults.standard.string(forKey: "AirhandTab") {
             case "share": app.tab = .share
             case "settings": app.tab = .settings

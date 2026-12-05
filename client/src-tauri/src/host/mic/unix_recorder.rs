@@ -1,4 +1,3 @@
-//! Independent system recording client for e2e_mic. Only open the input created by a test build.
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -11,7 +10,6 @@ pub(crate) struct Recorder {
     audio: Receiver<[u8; 1920]>,
 }
 
-/// A fresh process also verifies the OS-visible objects after a crash or uninstall.
 #[cfg(target_os = "macos")]
 fn mac_reader() -> Command {
     let (uid, tap) = super::native::identifiers();

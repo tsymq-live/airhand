@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import UIKit
 
-/// 整个应用的状态：设置、我的设备、与服务器的连接、当前的远程会话、本机的共享状态
 @Observable
 final class AppModel {
     static let shared = AppModel()
@@ -13,37 +12,25 @@ final class AppModel {
 
     let devices = DeviceStore()
     let games = GameStore()
-    /// 检查更新（见 Updater.swift）
     let updater = Updater()
     @ObservationIgnored private(set) var controller: ControllerClient!
     @ObservationIgnored let account: AccountManager
 
-    /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
-    /// 远程画面全屏显示着
     var showingSession = false {
         didSet {
             session?.setHidden(!showingSession)
-            // 在这里推出 / 收回远程画面，不能靠 SwiftUI 的 onChange：远程画面是 .fullScreen 弹出的，
-            // 下面的 SwiftUI 视图被移出窗口、不再更新，回到首页和断开时 onChange 不会触发。
-            // 放到下一轮：session 和 showingSession 都改完了再同步
             DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
         }
     }
-    /// 当前的远程终端（同一时间一个，和远程画面的会话互不影响，见 Terminal/）
     var terminal: TerminalSession?
-    /// 远程终端全屏显示着（和 showingSession 一样在这里推出 / 收回）
     var showingTerminal = false {
         didSet { DispatchQueue.main.async { [self] in TerminalPresenter.sync(self) } }
     }
-    /// 首页正在开终端的控制码（按钮上转圈）
     var connectingTerminalCode: String?
-    /// 首页正在连接的控制码（按钮上转圈），以及连接失败的原因
     var connectingCode: String?
     var connectError: String?
-    /// 对方要求配对码：弹出对话框
     var pairingFor: PairingRequest?
-    /// 广播扩展的实时状态
     var hostLive: HostLive? {
         didSet {
             let live = hostLive
@@ -66,7 +53,6 @@ final class AppModel {
     struct PairingRequest: Identifiable {
         var code: String
         var problem: Problem
-        /// 是在开终端（输入配对码之后接着开终端）
         var terminal = false
         var id: String { code + problem.kind + (terminal ? "/terminal" : "") }
     }
@@ -107,7 +93,6 @@ final class AppModel {
         }
         hostLive = HostLive.load()
         IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
-        // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             let live = HostLive.load()
@@ -126,8 +111,6 @@ final class AppModel {
         return "\(name) \(d.systemVersion)"
     }
 
-    /// 完整的版本号（`0.4.1-rc.4`）：Info.plist 的 AirhandVersion（发布时 set-version.mjs 写进 project.yml）；
-    /// 没有的话用 CFBundleShortVersionString（只能是 X.Y.Z）
     static var version: String {
         if let full = Bundle.main.object(forInfoDictionaryKey: "AirhandVersion") as? String, !full.isEmpty, !full.hasPrefix("$(") {
             return full
@@ -140,9 +123,6 @@ final class AppModel {
         toast = Toast(text: text, action: action)
     }
 
-    // ───────────────────────────── 远程会话 ─────────────────────────────
-
-    /// 连接一台设备（首页输入的控制码、我的设备、配对码对话框）。连接过程留在首页，连上了才进入远程画面
     func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, hostKey: String? = nil, resume: String? = nil) {
         if let s = session {
             if s.code == code, pairing == nil, s.phase.isActive {
@@ -183,7 +163,6 @@ final class AppModel {
             connectingCode = nil
             showingSession = true
         case .waitingHost:
-            // 我的设备里的设备不在线：等它上线（卡片上显示“对方不在线 · 上线后自动连接”）
             connectingCode = nil
         case .failed(let p):
             connectingCode = nil
@@ -206,7 +185,6 @@ final class AppModel {
         }
     }
 
-    /// 关掉当前会话（断开、取消等待）
     func closeSession() {
         session?.close()
         session = nil
@@ -214,13 +192,8 @@ final class AppModel {
         connectingCode = nil
     }
 
-    // ───────────────────────────── 远程终端 ─────────────────────────────
-
-    /// 第一次连上时自动推出过的终端（之后重连不再自己弹出来：用户可能已经回到了首页）
     @ObservationIgnored private weak var shownTerminal: TerminalSession?
 
-    /// 在一台电脑上开远程终端（不传画面）。连接过程留在首页，连上了才进入终端。已经开着这台的就回到终端；
-    /// 开着别的会先关掉（首页上先问过用户）
     func openTerminal(code: String, pairing: String? = nil, hostKey: String? = nil, resume: String? = nil) {
         if let t = terminal {
             if t.code == code, pairing == nil, t.phase.isActive {
@@ -272,7 +245,6 @@ final class AppModel {
         }
     }
 
-    /// 关掉终端（里面的程序随之结束）、取消等待
     func closeTerminal() {
         terminal?.close()
         terminal = nil
@@ -280,7 +252,6 @@ final class AppModel {
         connectingTerminalCode = nil
     }
 
-    /// 链接：`airhandplus://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
     func open(_ url: URL) {
         guard url.scheme == "airhandplus", url.host == "connect" || url.host == "c" else { return }
         let code = Code.parse(url.lastPathComponent) ?? Code.find(url.absoluteString)
@@ -291,11 +262,8 @@ final class AppModel {
         connect(code: code, pairing: pairing)
     }
 
-    // ───────────────────────────── 共享本机 ─────────────────────────────
-
     var sharing: Bool { hostLive?.isLive == true }
 
-    /// 更换控制码（没在共享时：下次共享时分配新的；配对码也换一个、配对过的全部忘掉）
     func newHostCode() {
         if sharing {
             HostCommand.send("newCode")

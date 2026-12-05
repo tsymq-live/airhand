@@ -4,7 +4,6 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 
-/** 网页版的剪贴板同步（会话部分在 console.ts，这里换成记录调用的假的） */
 function harness(writeText: (text: string) => Promise<void>) {
   const source = fs.readFileSync(new URL("../src/lib/backend/web.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
@@ -106,24 +105,20 @@ test("the remote clipboard goes to the browser, local changes go to sessions tha
   const events: any[] = [];
   const info = await backend.connect("123456", {}, {}, (ev: any) => events.push(ev), true);
   assert.equal(info.sid, 7);
-  // 被控端复制的文本：写进浏览器的剪贴板，不交给会话
   link.events!({ type: "clipboard", text: "from host" });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(writes, ["from host"]);
   assert.deepEqual(events, []);
 
-  // 本机复制了别的：发给这个会话
   backend.readClipboard = async () => "from browser";
   await backend.syncClipboard(false);
   assert.deepEqual(commands.map((c) => JSON.parse(JSON.stringify(c))), [{ cmd: "clipboard", sid: 7, text: "from browser" }]);
 
-  // 关掉同步：之后的变化不发
   await backend.command({ cmd: "clipboardSync", sid: 7, enabled: false });
   backend.readClipboard = async () => "again";
   await backend.syncClipboard(false);
   assert.equal(commands.length, 1);
 
-  // 会话结束：不再管它
   link.events!({ type: "closed", reason: { kind: "hostEnded" }, retry: false });
   assert.equal(events.at(-1).type, "closed");
   assert.equal(backend.clips.size, 0);

@@ -1,39 +1,3 @@
-//! Airhand 中转与账号控制服务器。
-//!
-//! 环境变量：
-//! * `AIRHAND_LISTEN`        QUIC 中转与信令监听地址，默认 `0.0.0.0:4433`（UDP）
-//! * `AIRHAND_HTTP_LISTEN`   Web 管理后台与账号 API 监听地址（单端口 HTTP/HTTPS 双协议），默认 `0.0.0.0:8443`（TCP）；设为 `off`/`disabled`/`none` 可关闭
-//! * `AIRHAND_HTTP_ROOT`     Web 管理后台静态资源目录（未设置时依次探测 `<exe_dir>/admin`、`/usr/share/airhand/admin`、`admin/dist`）
-//! * `AIRHAND_CERT`          证书路径，默认 `data/cert.pem`，`data` 是服务端程序旁边的文件夹（不存在则自动创建，证书不存在则自动生成）
-//! * `AIRHAND_KEY`           私钥路径，默认 `data/key.pem`（同上）
-//! * `AIRHAND_HTTP_CERT`     HTTP/HTTPS 控制平面独立证书路径（默认复用 `AIRHAND_CERT`）
-//! * `AIRHAND_HTTP_KEY`      HTTP/HTTPS 控制平面独立私钥路径（默认复用 `AIRHAND_KEY`）
-//! * `AIRHAND_DB`            SQLite 数据库（控制码、账号、设备、配置与日志），默认和证书放在同一个目录（默认 `data/airhand.db`）
-//! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
-//! * `AIRHAND_API_URL`       对外公布的 HTTP/HTTPS 控制平面 URL（例如 `https://relay.example.com:8443`；通过 `ServerHello` 下发给客户端并用于 OAuth 回调）
-//! * `AIRHAND_REGISTRATION_MODE` 初始注册策略：`open` / `invite` / `admin_only`（默认 `admin_only`）
-//! * `AIRHAND_GUEST_RELAY_KBPS` 初始纯游客会话中转限速（kbps，默认 `1000`；`0` 表示禁用纯游客中转）
-//! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
-//! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
-//! * `AIRHAND_NEW_CODES_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码，默认 30
-//! * `AIRHAND_CONNECTS_PER_MINUTE` 同一个来源（IPv4 地址 / IPv6 的 /64）一分钟内最多向同一台被控端发起几个会话，默认 6
-//! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（`0` 禁用，`unlimited` 不限）
-//! * `AIRHAND_GUEST_MAX_FILE_SIZE` 纯游客会话剪贴板文件上限，默认 `10MiB`（`0` 禁用，`unlimited` 不限）
-//! * `AIRHAND_MODE`          运行模式：`full`（默认，中心+边缘一体）/ `control`（仅中心控制+信令）/ `relay`（无状态边缘中继）
-//! * `AIRHAND_CONTROL_URL`   `relay` 模式下中心控制平面 URL（如 `https://control.example.com:8443`）
-//! * `AIRHAND_CONTROL_FP`    `relay` 模式下中心 TCP 8443 TLS 证书指纹（自签名时必填）
-//! * `AIRHAND_RELAY_TOKEN`   `relay` 模式下节点接入凭证（`ahn_...`）
-//! * `AIRHAND_RELAY_PUBLIC_ADDR` `relay` 模式下对外公布的 QUIC/UDP 地址（如 `hk-relay.example.com:4433`）
-//! * `AIRHAND_RELAY_REGION`  `relay` 模式下节点所属地区标识（可选）
-//! * `AIRHAND_RELAY_CERT` / `AIRHAND_RELAY_KEY` `relay` 模式节点独立 TLS 证书与私钥路径（默认 `data/relay-cert.pem` / `data/relay-key.pem`）
-//! * `AIRHAND_ADMIN_USER` / `AIRHAND_ADMIN_PASSWORD` 启动时若数据库尚无管理员则自动创建初始管理员
-//! * `RUST_LOG`              日志级别，默认 `info`
-//!
-//! 管理命令行：
-//! * `airhand-server [--mode full|control|relay]`
-//! * `airhand-server create-admin <username> <password>`
-//! * `airhand-server reset-password <username> <password>`
-
 mod auth;
 mod broker;
 mod codes;
@@ -70,10 +34,6 @@ fn env_or(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-/// 服务端程序旁边的 `data` 文件夹：证书、私钥和数据库默认都放在这里，不放在系统目录里。
-/// 这里只算出路径，文件夹在真正要写文件时才创建（见 `tls::load_or_generate` 和 `codes`），
-/// 所以三个路径都用环境变量指到别处时，程序旁边不会多出一个空文件夹。
-/// 取不到程序自己的路径时退回当前目录下的 `data`。
 fn default_data_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -81,7 +41,6 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("data"))
 }
 
-/// 和 [`env_or`] 一样（没设置、或者只有空白就用默认值），但是给路径用的
 fn env_path(key: &str, default: PathBuf) -> PathBuf {
     std::env::var(key)
         .ok()
@@ -194,30 +153,17 @@ fn print_cli_help() {
     );
 }
 
-/// 针对实时画面优化的传输参数（客户端见 `crates/airhand-link/src/net.rs`）。
-///
-/// QUIC 的空闲超时取两端中较短的一个：客户端设置的更短（10 秒，2 秒保活），掉线检测以客户端为准；
-/// 这里的值兜底那些不发保活的连接。
 pub fn transport_config() -> TransportConfig {
     let mut t = TransportConfig::default();
-    // 双向流只有信令流；会话的通道是单向流，控制和大块通道每端各一条，
-    // 画面每帧一条（每个会话每端同时开着的不超过 MAX_FRAME_STREAMS 条）
     t.max_concurrent_bidi_streams(VarInt::from_u32(1));
     t.max_concurrent_uni_streams(VarInt::from_u32(1024));
     t.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(4)));
-    // 服务器只转发：收到就转出去，窗口只要盖住一段链路的带宽时延积（100 Mbps × 300 ms ≈ 3.75 MB）。
-    // 窗口就是服务器肯替一条连接缓存多少：不读数据的一方（或者故意这样做的攻击者）最多让服务器缓存
-    // 接收 16 MiB + 发送 16 MiB，而不是几百 MiB。在途的画面由应用层 ACK 控制，不靠这里的窗口：
-    // 每个会话最多 码率 × (RTT + 50 ms)、不超过 4 MiB（airhand_link::flow），画面占不满发送窗口，
-    // 同一连接上的 Bye 还写得进去
     t.stream_receive_window(VarInt::from_u32(4 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.send_window(16 * 1024 * 1024);
-    // 多会话共享一条连接。限制声音及控制数据报的缓存，满时优先发新包。
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
-    // BBR：在有随机丢包的网络（Wi-Fi/跨境）上比 Cubic 更能维持吞吐，且排队延迟更低
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     t
 }
@@ -417,7 +363,6 @@ async fn main() -> Result<()> {
         "AIRHAND_NEW_CODES_PER_IP",
         broker::Config::DEFAULT_NEW_CODES_PER_IP,
     );
-    // 不低于每台被控端的会话数：不然同一个出口 IP 后面的人坐不满一台被控端
     let connects_per_minute = number(
         "AIRHAND_CONNECTS_PER_MINUTE",
         broker::Config::DEFAULT_CONNECTS_PER_MINUTE,
@@ -499,7 +444,6 @@ async fn main() -> Result<()> {
         mode,
     )?;
 
-    // 收发缓冲区调大了的 socket（见 airhand_link::udp 与 probe_mux；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
     let endpoint = probe_mux::bind_endpoint(
         listen,
         server_config(cert.chain.clone(), cert.key.clone_key())?,
@@ -653,8 +597,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// 解析大小：字节数，或者带单位（`KiB` / `MiB` / `GiB`，`K` / `KB` / `M` / `MB` / `G` / `GB` 也按 1024 算，不分大小写）。
-/// `unlimited` / `none` 是不限（`None`）
 fn parse_size(s: &str) -> Result<Option<u64>> {
     let s = s.trim().to_ascii_lowercase();
     if s == "unlimited" || s == "none" {
@@ -675,7 +617,6 @@ fn parse_size(s: &str) -> Result<Option<u64>> {
     Ok(Some(n))
 }
 
-/// 日志里的大小（二进制单位，一位小数）
 fn format_size(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;

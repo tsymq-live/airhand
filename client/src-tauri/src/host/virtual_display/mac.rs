@@ -1,62 +1,3 @@
-//! 补屏（macOS）：有会话时，合上笔记本的盖子、没接显示器也有显示器可看——一块虚拟显示器（CoreGraphics 没有公开的
-//! `CGVirtualDisplay`，见 `mac.m`）。
-//!
-//! 合上盖子（没接外接显示器）时系统关掉内建的显示器，ScreenCaptureKit 没有东西可以采集，声音采集也没有显示器可挂；
-//! 叫醒它也只是在盖子后面亮 10 秒又关掉（见 `power::wake_display`），画面每 10 秒断一次。
-//!
-//! **要在合上盖子之前就建好**：合上的那一刻 WindowServer 收到 `clamshell state:2`，这时还有别的显示器，就是系统
-//! 自己的合盖模式——内建的显示器下去，那块显示器当主显示器，屏幕不睡；一块也没有，屏幕马上睡（`Did Sleep`），
-//! 之后再建的虚拟显示器即使叫醒了屏幕（`DesktopMode grace`、`Did Wake`）也不往上画东西，控制端一直黑屏
-//! （实测：合盖之后建的，叫醒以后一帧都采不到；合盖之前建好的，合上之后马上换到它上面，画面照常）。所以：
-//!
-//! * **预备**：开着盖子的笔记本，接着电源（用电池时合上盖子照样睡眠，备着也没用），没接别的显示器（接着的话合上
-//!   盖子就是系统本来的合盖模式）时，有会话就建好虚拟显示器；开着“不自动睡眠”（被控端在运行，见 [`super::set_ready`]，
-//!   接着电源时合上盖子也不睡）时没有会话也建好，合上盖子之后连上来才有画面。**镜像**内建的显示器：本机看不出来（只在开始时闪一下），
-//!   显示器列表里也没有它（镜像的显示器不算，见 `macos::displays`），控制端照样只看到一个显示器。合上盖子时系统
-//!   自己把它拿出镜像、当主显示器，窗口都在它上面；打开盖子又自己放回镜像。没放回去的（例如是合着盖子时才建的）
-//!   这里放回去；
-//! * **补屏**：一个能用的显示器都没有（没接显示器的 Mac mini；没来得及预备就合上了盖子）时也建一块，独立的。
-//!   合盖之后才建的照上面说的采集不到画面，至少声音采集有显示器可挂；
-//! * 能用的显示器：接着的（[`macos::online_display_ids`]，睡着的也算：叫醒就行），合着盖子时内建的不算；
-//! * 虚拟显示器和最近看到的本机主显示器一样大、一样的缩放（HiDPI）和物理尺寸：镜像时内建的显示器分辨率不变，
-//!   合上盖子之后控制端看到的画面大小、窗口和文字的大小也不变。一直是同一个身份（厂商、型号、序列号），
-//!   macOS 记得窗口放在它上面的位置。样子直接读显示器的显示模式（[`shape_of`]：熄着屏的也读得到，`macos::displays`
-//!   只列亮着的），记在进程里（[`SEEN`]，管理线程退出了也记着）；什么都没见过（合着盖子时才启动）就读合着的
-//!   内建显示器的，还读不到才用 1080p。预备的读不到内建显示器的样子（没见过，兜底）也照样这么建：有画面（大小
-//!   不对）总比合上盖子之后黑屏强；
-//! * 建好之后不再改它：本机改了分辨率，它还是原来的大小（合上盖子之后控制端看到的也是），下次建的时候才照着新的。
-//!   不撤掉重建：实测撤掉的那一刻系统把内建的显示器换回"只有它自己"时记着的分辨率（macOS 按接着哪些显示器分别记
-//!   分辨率，镜像着它时本机改的只记在那一套里），本机刚改的分辨率就被改回去，开着"不自动睡眠"时等于改不了。也不
-//!   原地换模式（`applySettings`）：在镜像里换过，内建的显示器会一直撕裂（实测）。同样的原因，撤掉它的时候
-//!   （会话结束、用着电池、退出）镜像着它时本机改的分辨率会被系统换回去，和以前一样；
-//! * **自己在（合上了盖子、补着屏）的时候看着它的模式**（issue #40）：系统按“接着哪几块显示器”记着每块显示器用的
-//!   模式，它的身份一直不变，合上盖子时系统换上的是记着的，不是建它时说的；系统还给它加了别的模式：同样点数的 1x
-//!   （HiDPI 的“低分辨率”版）和一串更小的 1x。记着的不对，合上盖子之后画面就糊了：
-//!   - 记着的是 1x（例如以前照 1080p 非 HiDPI 建过）：大小没变，只有一半的清晰度（实测：把它设成 1x 之后撤掉重建，
-//!     照 HiDPI 建的照样是 1x）；
-//!   - 记着的“退出镜像时用的模式”（`UnmirrorInfo`）是坏的 1x1：系统退回它的第一个模式（反馈者的 macOS 15.6 上是
-//!     800x520 1x），自己却记着已经是建它时的那个，直接换过去被当成没变、跳过（见 `mac.m` 的 `ah_vd_set_mode`）。
-//!
-//!   所以它自己在的时候查它的模式（[`ModeWatch`]，子进程做，见下面）：自己在了 [`MODE_FIRST`] 先查一次（系统拿出
-//!   镜像、换上记着的模式是一起做的），之后每 [`SETTLE`] 再查，直到自己在了 [`SETTLE`] 以上查到的就是建它时的模式
-//!   （系统换完了，换过去的也没被换回来），最多 [`MODE_CHECKS`] 次。不是建它时的就换回去，系统也记住（下次合上盖子
-//!   直接就是它）；系统跳过不换的话先绕一下同样点数的另一个模式（窗口不动）；又放回了镜像（刚打开盖子）就不换。
-//!   模式变过的话，之前打开的采集重开（[`mode_generation`]：已经打开的 ScreenCaptureKit 流停在旧的缩放比例上，
-//!   换回 HiDPI 也照样糊），会话重新列出显示器；换不回去的话显示器列表里照它现在的像素大小（照实际的采集，不放大）。
-//!   合着盖子时在系统设置里给它换的分辨率，下次合上盖子也换回去；
-//! * 合上、打开盖子，主显示器换了：马上告诉会话，重新列出显示器；
-//! * 有虚拟显示器的时候要着 `PreventSystemSleep`（[`power::keep_running`]）：接着外接电源时合着盖子也不睡眠
-//!   （有会话期间本来就要着，见 `power`；这个管最后一个会话结束后等重连的那一会儿）；
-//! * 最后一个会话结束后再留一会儿（等断线重连，见 `super::SESSION_LINGER`），之后撤掉（开着“不自动睡眠”时
-//!   接着预备），没事可做时线程退出。进程退出时系统自己撤掉它，不用恢复什么。
-//!
-//! 本进程建的虚拟显示器在本进程里读不到、也设不了显示模式（实测只有进程里建的第一块读得到，之后建的
-//! `CGDisplayCopyDisplayMode`、`CGDisplayCopyAllDisplayModes` 都是空的，私有的 `CGSGetCurrentDisplayMode` 也一样；
-//! 别的进程读得到、设得了）：显示器列表里的像素大小用 [`pixels`]，看、换它的模式由本程序的子进程做（[`cli`]）。
-//!
-//! 防窥模式（[`super::curtain`]）也由这里的管理线程打开、关掉：它不用虚拟显示器，但状态、什么时候开着
-//! 和 Windows 一样由 `super` 管。
-
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
@@ -77,39 +18,21 @@ use super::curtain::{self, Curtain};
 use super::{ActiveVirtual, HUB, fail_virtual_slot, publish_virtual};
 use crate::host::{macos, power};
 
-/// 有会话的时候多久看一次盖子、显示器、电源
 const WATCH: Duration = Duration::from_millis(500);
-/// 没有会话、只是预备着（开着"不自动睡眠"）时多久看一次：合盖时系统自己换到虚拟显示器上，不用赶
 const WATCH_READY: Duration = Duration::from_secs(2);
-/// 本机的显示器回来了这么久才撤掉虚拟显示器、打开盖子之后这么久还没回到镜像才自己放回去（开盖、合盖的过程中
-/// 显示器会来回变）
 const SETTLE: Duration = Duration::from_secs(2);
-/// 虚拟显示器自己在了这么久之后第一次查它的模式（见 [`ModeWatch`]）：系统拿出镜像、换上记着的模式是一起做的，
-/// 不用等它；查早了也没事，之后还会再查
 const MODE_FIRST: Duration = Duration::from_millis(500);
-/// 虚拟显示器每次自己在的时候最多查这么多次模式（见 [`ModeWatch`]）：一次 0.4 秒左右，换不过去的话每次还要闪一下
 const MODE_CHECKS: u32 = 4;
-/// 多久看一次用的是不是外接电源
 const AC_CHECK: Duration = Duration::from_secs(5);
-/// 建不出来的话过这么久再试
 const RETRY: Duration = Duration::from_secs(10);
-/// 打开防窥之后、盖上黑窗口之前多久看一次（盖上了才算开着）
 const STARTING: Duration = Duration::from_millis(100);
-/// 打开防窥之后这么久黑窗口还没盖上（主线程没处理），就算没能打开
 const COVER_WAIT: Duration = Duration::from_secs(5);
-/// 刷新率：私有接口最高 60
 const HZ: f64 = 60.0;
-/// 虚拟显示器的身份（"AH"、"vp"）：一直一样，macOS 按它记住排列和窗口的位置
 const VENDOR: u32 = 0x4148;
 const PRODUCT: u32 = 0x7670;
-/// 测试建的用另一个序列号：同一个身份只能有一块（本机的 Airhand Plus 正预备着时会被拒绝），也不动
-/// macOS 给真的那块记着的排列
 const SERIAL: u32 = if cfg!(test) { 0x7e57 } else { 1 };
-/// 看、换虚拟显示器的模式的子进程最多等这么久（实测 0.4 秒左右）
 const HELPER_WAIT: Duration = Duration::from_secs(5);
-/// 子进程的命令行参数（见 [`cli`]）
 const MODE_ARG: &str = "--virtual-display-mode";
-/// 子进程报告模式的那一行的开头（见 [`report`]）
 const REPORT: &str = "airhand-plus-virtual-display-mode";
 
 unsafe extern "C" {
@@ -141,7 +64,6 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// 让 `id` 镜像 `of`（`of` 为 0：拿出镜像）。注意：tracing 的宏里 `display` 是它自己的函数名，参数不叫这个
 fn mirror(id: CGDirectDisplayID, of: CGDirectDisplayID) {
     let r = unsafe { ah_vd_mirror(id, of) };
     if r == 0 {
@@ -151,38 +73,29 @@ fn mirror(id: CGDirectDisplayID, of: CGDirectDisplayID) {
     }
 }
 
-/// 这个 macOS 上能建虚拟显示器
 pub(super) fn usable() -> bool {
     unsafe { ah_vd_supported() != 0 }
 }
 
-/// 现在的虚拟显示器们：编号 → 像素大小
 static CURRENT: LazyLock<Mutex<HashMap<CGDirectDisplayID, (u32, u32)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 最近看到的本机主显示器的样子（见模块说明）：管理线程退出了也记着，合着盖子时再启动也照着它建
 static SEEN: Mutex<Option<Shape>> = Mutex::new(None);
 
-/// 虚拟显示器的模式变过（子进程换过，或者两次查到的不一样）就加一，见 [`mode_generation`]
 static MODE_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// 虚拟显示器的模式变过就加一：在这之前打开的、采集它的 ScreenCaptureKit 流停在旧的缩放比例上（例如换回了 HiDPI，
-/// 流还是 1x 的糊画面），要重新打开（见 `capture::sck`）。本进程读不到它的模式（见模块说明），只有管理线程知道
 pub(super) fn mode_generation() -> u64 {
     MODE_GEN.load(Ordering::Relaxed)
 }
 
-/// 本进程现在创建的所有虚拟显示器编号（防窥时不调黑、不盖它们，见 [`super::curtain`]）
 pub(super) fn our_ids() -> Vec<CGDirectDisplayID> {
     CURRENT.lock().unwrap().keys().copied().collect()
 }
 
-/// 本进程建的虚拟显示器的像素大小（见模块说明）；不是它时为 `None`
 pub fn pixels(id: CGDirectDisplayID) -> Option<(u32, u32)> {
     CURRENT.lock().unwrap().get(&id).copied()
 }
 
-/// 虚拟显示器 `id` 现在的像素大小是 `(w, h)`（子进程看到的，见 [`follow_mode`]）；变了的话返回 `true`
 fn set_pixels(id: CGDirectDisplayID, (w, h): (u32, u32)) -> bool {
     let mut c = CURRENT.lock().unwrap();
     match c.get_mut(&id) {
@@ -194,7 +107,6 @@ fn set_pixels(id: CGDirectDisplayID, (w, h): (u32, u32)) -> bool {
     }
 }
 
-/// 一个显示模式：多大（点），帧缓冲多大（像素）。HiDPI 的像素是点数的两倍，1x 的一样大
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mode {
     points: (u32, u32),
@@ -208,19 +120,15 @@ impl fmt::Display for Mode {
     }
 }
 
-/// 虚拟显示器的样子
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Shape {
-    /// HiDPI 时是点（帧缓冲是它的两倍），否则是像素
     width: u32,
     height: u32,
     hidpi: bool,
-    /// 物理尺寸（毫米）：决定东西显示得多大
     mm: (f64, f64),
 }
 
 impl Default for Shape {
-    /// 没见过本机的显示器（例如合着盖子启动、没接显示器的 Mac mini）：24 英寸的 1080p
     fn default() -> Self {
         Self {
             width: 1920,
@@ -232,7 +140,6 @@ impl Default for Shape {
 }
 
 impl Shape {
-    /// 自定义像素分辨率的虚拟显示器（1x 物理尺寸按 110 DPI 估算）
     fn custom(width: u32, height: u32) -> Self {
         let w = (width & !1).max(2);
         let h = (height & !1).max(2);
@@ -245,7 +152,6 @@ impl Shape {
         }
     }
 
-    /// 和一块显示器一样：`points` 是它的大小（点），`pixels` 是像素，`mm` 是物理尺寸
     fn of(points: (f64, f64), pixels: (u32, u32), mm: (f64, f64)) -> Self {
         let even = |v: f64| ((v.round() as u32) & !1).max(2);
         let hidpi = points.0 > 0.0 && pixels.0 as f64 / points.0 >= 1.5;
@@ -254,7 +160,6 @@ impl Shape {
         } else {
             (pixels.0 & !1, pixels.1 & !1)
         };
-        // 读不出物理尺寸时按每英寸 110 像素（点）估
         let mm = if mm.0 > 10.0 && mm.1 > 10.0 {
             mm
         } else {
@@ -269,13 +174,11 @@ impl Shape {
         }
     }
 
-    /// 帧缓冲的像素大小
     fn pixels(&self) -> (u32, u32) {
         let k = if self.hidpi { 2 } else { 1 };
         (self.width * k, self.height * k)
     }
 
-    /// 照它建的虚拟显示器该用的模式（HiDPI 的不是同样点数的 1x 那个）
     fn mode(&self) -> Mode {
         Mode {
             points: (self.width, self.height),
@@ -284,8 +187,6 @@ impl Shape {
     }
 }
 
-/// 本机的显示器 `id` 现在的样子。直接读它的显示模式：熄着屏（睡着）的也读得到，[`macos::displays`] 只列亮着的。
-/// 本进程的虚拟显示器读不到（见模块说明）
 fn shape_of(id: CGDirectDisplayID) -> Option<Shape> {
     let mode = CGDisplayCopyDisplayMode(id)?;
     let points = (
@@ -299,7 +200,6 @@ fn shape_of(id: CGDirectDisplayID) -> Option<Shape> {
     if points.0 < 1.0 || points.1 < 1.0 || pixels.0 < 2 || pixels.1 < 2 {
         return None;
     }
-    // 显示模式是没转过的：竖着放的显示器照它在桌面上的样子转过来
     let b = CGDisplayBounds(id).size;
     let portrait = if b.width > 0.0 && b.height > 0.0 {
         b.height > b.width
@@ -314,20 +214,16 @@ fn shape_of(id: CGDirectDisplayID) -> Option<Shape> {
     ))
 }
 
-/// 横着、竖着和 `portrait` 一致
 fn orient<T: PartialOrd>((w, h): (T, T), portrait: bool) -> (T, T) {
     if (h > w) != portrait { (h, w) } else { (w, h) }
 }
 
-/// 一块虚拟显示器，丢掉时系统撤掉它
 struct VirtualDisplay {
     handle: NonNull<c_void>,
     id: CGDirectDisplayID,
-    /// 照什么样子建的
     shape: Shape,
 }
 
-// 只是一个 Objective-C 对象的引用，在哪个线程上释放都行
 unsafe impl Send for VirtualDisplay {}
 
 impl VirtualDisplay {
@@ -367,15 +263,11 @@ impl VirtualDisplay {
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
-        // 先不认它了，显示器列表里它的大小就照系统说的（它马上就没了）
         CURRENT.lock().unwrap().remove(&self.id);
         unsafe { ah_vd_destroy(self.handle.as_ptr()) };
     }
 }
 
-/// `airhand-plus --virtual-display-mode <显示器编号> <点数宽> <高> <像素宽> <高>`：被控端起的子进程（见 [`check_mode`]、
-/// 模块说明），看这块显示器现在的模式，不是这个就换成它、让系统记住，报告之前、之后的模式（[`report`]）。不是这个
-/// 命令行时为 `None`，否则是退出码
 pub(super) fn cli() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some(MODE_ARG) {
@@ -384,7 +276,6 @@ pub(super) fn cli() -> Option<i32> {
     Some(helper(&args.collect::<Vec<_>>()))
 }
 
-/// 子进程做的（见 [`cli`]）。退出码：0 是现在就是要的模式，1 是没换过去，2 是读不到它的模式、参数不对
 fn helper(args: &[String]) -> i32 {
     let numbers: Option<Vec<u32>> = args.iter().map(|a| a.parse().ok()).collect();
     let Some(&[id, w, h, pw, ph]) = numbers.as_deref() else {
@@ -399,7 +290,6 @@ fn helper(args: &[String]) -> i32 {
         eprintln!("can't read the mode of display {id}");
         return 2;
     };
-    // 又放回了镜像（刚打开了盖子）：不换，在镜像里换模式内建的显示器会一直撕裂（见模块说明）
     if before != want && CGDisplayMirrorsDisplay(id) != 0 {
         eprintln!("display {id} is in a mirror set: not switching it");
     } else if before != want {
@@ -413,7 +303,6 @@ fn helper(args: &[String]) -> i32 {
     if after == want { 0 } else { 1 }
 }
 
-/// 显示器 `id` 现在的模式（本进程建的虚拟显示器读不到，见模块说明）
 fn read_mode(id: CGDirectDisplayID) -> Option<Mode> {
     let mut m = [0u32; 4];
     (unsafe { ah_vd_mode(id, m.as_mut_ptr()) } != 0).then_some(Mode {
@@ -422,7 +311,6 @@ fn read_mode(id: CGDirectDisplayID) -> Option<Mode> {
     })
 }
 
-/// 子进程报告之前、之后的模式的那一行
 fn report(before: Mode, after: Mode) -> String {
     let n = |m: Mode| {
         format!(
@@ -433,7 +321,6 @@ fn report(before: Mode, after: Mode) -> String {
     format!("{REPORT} {} {}", n(before), n(after))
 }
 
-/// 从子进程的输出里找出 [`report`] 的那一行（测试时前后还有测试框架的输出）
 fn parse_report(out: &str) -> Option<(Mode, Mode)> {
     out.lines().find_map(|line| {
         let numbers: Vec<u32> = line
@@ -458,7 +345,6 @@ fn parse_report(out: &str) -> Option<(Mode, Mode)> {
     })
 }
 
-/// 跑 [`helper`] 的子进程：本程序加上 [`MODE_ARG`]
 #[cfg(not(test))]
 fn helper_command(args: &[String]) -> Result<Command> {
     let mut c = Command::new(std::env::current_exe()?);
@@ -466,7 +352,6 @@ fn helper_command(args: &[String]) -> Result<Command> {
     Ok(c)
 }
 
-/// 测试时：本测试程序只跑 `tests::mode_helper`，参数在环境变量里
 #[cfg(test)]
 fn helper_command(args: &[String]) -> Result<Command> {
     let mut c = Command::new(std::env::current_exe()?);
@@ -480,7 +365,6 @@ fn helper_command(args: &[String]) -> Result<Command> {
     Ok(c)
 }
 
-/// 在子进程里（见模块说明）看显示器 `id` 现在的模式，不是 `want` 就换成它、让系统记住；返回之前、之后的模式
 fn check_mode(id: CGDirectDisplayID, want: Mode) -> Result<(Mode, Mode)> {
     let args = [
         id,
@@ -496,7 +380,6 @@ fn check_mode(id: CGDirectDisplayID, want: Mode) -> Result<(Mode, Mode)> {
         .stderr(Stdio::piped())
         .spawn()
         .context("can't start the helper process")?;
-    // 输出只有几行，等它退出时不会把管道塞满
     let deadline = Instant::now() + HELPER_WAIT;
     while child.try_wait()?.is_none() {
         if Instant::now() >= deadline {
@@ -517,19 +400,12 @@ fn check_mode(id: CGDirectDisplayID, want: Mode) -> Result<(Mode, Mode)> {
     }
 }
 
-/// 虚拟显示器自己在（合上了盖子、补着屏）的这一段里什么时候查它的模式（见模块说明）：自己在了 [`MODE_FIRST`]
-/// 先查一次，之后每 [`SETTLE`] 再查，直到自己在了 [`SETTLE`] 以上时查到的就是要的模式，最多 [`MODE_CHECKS`] 次
 #[derive(Debug)]
 struct ModeWatch {
-    /// 哪一块
     id: CGDirectDisplayID,
-    /// 从什么时候起自己在
     since: Instant,
-    /// 下次什么时候查；`None`：这一段不再查了
     next: Option<Instant>,
-    /// 查了几次
     checks: u32,
-    /// 上次查完时它的模式
     last: Option<Mode>,
 }
 
@@ -544,13 +420,10 @@ impl ModeWatch {
         }
     }
 
-    /// 该查了
     fn due(&self, now: Instant) -> bool {
         self.next.is_some_and(|t| now >= t)
     }
 
-    /// 在 `now` 查完了：`modes` 是子进程看到的之前、之后的模式（查不了为 `None`），`want` 是要的。返回它的模式
-    /// 变过没有（子进程换过，或者和上次查完时不一样）：变过的话在这之前打开的采集要重开
     fn checked(&mut self, now: Instant, want: Mode, modes: Option<(Mode, Mode)>) -> bool {
         self.checks += 1;
         let Some((before, after)) = modes else {
@@ -559,15 +432,12 @@ impl ModeWatch {
         };
         let changed = before != after || self.last.is_some_and(|m| m != before);
         self.last = Some(after);
-        // 系统换完了（自己在了一会儿），要的模式也没被换掉：这一段不用再查
         let settled = before == want && now.duration_since(self.since) >= SETTLE;
         self.next = (!settled && self.checks < MODE_CHECKS).then(|| now + SETTLE);
         changed
     }
 }
 
-/// 查一次虚拟显示器的模式（见 [`ModeWatch`]、模块说明）：不是建它时的就换回去。显示器列表里照它现在的像素大小；
-/// 模式变过的话重开采集它的流、会话重新列出显示器
 fn follow_mode(vd: &VirtualDisplay, watch: &mut ModeWatch) {
     let want = vd.shape.mode();
     let modes = check_mode(vd.id, want)
@@ -590,7 +460,6 @@ fn follow_mode(vd: &VirtualDisplay, watch: &mut ModeWatch) {
             "the virtual display keeps a mode it wasn't created with: capturing it as it is"
         );
     }
-    // 查了 MODE_CHECKS 次还不对：这一段照它现在的采集
     if watch.next.is_none() && before != want {
         warn!(id = vd.id, check, "gave up on the virtual display's mode");
     }
@@ -602,13 +471,11 @@ fn follow_mode(vd: &VirtualDisplay, watch: &mut ModeWatch) {
     }
 }
 
-/// 虚拟显示器（预备着，或者补着屏）
 struct Filling {
     display: VirtualDisplay,
     _running: power::Running,
 }
 
-/// 自定义虚拟屏幕槽位持有的独立 CGVirtualDisplay
 struct CustomDisplay {
     display: VirtualDisplay,
     requested: Option<(u32, u32)>,
@@ -638,7 +505,6 @@ fn bump() {
     HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
 }
 
-/// 接着的显示器里能用的（不算本进程建的虚拟显示器们 `ours`；合着盖子时不算内建的）
 fn usable_displays(
     online: &[CGDirectDisplayID],
     ours: &[CGDirectDisplayID],
@@ -651,7 +517,6 @@ fn usable_displays(
         .collect()
 }
 
-/// 防窥（见 [`super::curtain`]）：要开着就打开，不要了就关掉（恢复原样）；黑窗口盖上了才算开着
 fn follow_privacy(curtain: &mut Option<(Curtain, Instant)>, wanted: bool, now: Instant) {
     if !wanted {
         *curtain = None;
@@ -681,26 +546,20 @@ fn follow_privacy(curtain: &mut Option<(Curtain, Instant)>, wanted: bool, now: I
 
 fn run() {
     info!("virtual display manager started");
-    // 这个 macOS 上建不建得了虚拟显示器（建不了的话这个线程只管防窥）
     let can_create = usable();
     let mut curtain: Option<(Curtain, Instant)> = None;
     let mut filling: Option<Filling> = None;
     let mut custom: BTreeMap<usize, CustomDisplay> = BTreeMap::new();
-    // 本机能用的显示器从什么时候起一直在
     let mut usable_since: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;
-    // 上一轮的盖子、主显示器：变了就告诉会话
     let mut last_layout: Option<(bool, CGDirectDisplayID)> = None;
     let mut ac = (true, None::<Instant>);
-    // 预备着的虚拟显示器从什么时候起没在镜像（开着盖子时）
     let mut unmirrored_since: Option<Instant> = None;
-    // 虚拟显示器自己在的时候查它的模式（见 `ModeWatch`）；不是自己在的时候为 `None`
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
         let (sessions, ready, stopping, privacy, slot_reqs) = {
             let mut w = HUB.wants.lock().unwrap();
-            // "辅助功能"权限可能在会话中途给了、收回了
             let can = curtain::usable();
             if w.curtain != can {
                 w.curtain = can;
@@ -716,7 +575,6 @@ fn run() {
         };
         let lid_state = macos::lid_state();
         let lid = lid_state == Some(true);
-        // 合上、打开盖子：系统把主显示器换成了虚拟显示器、又换回来了，会话马上重新列出显示器
         let layout = (lid, CGMainDisplayID());
         if last_layout.is_some_and(|l| l != layout) {
             bump();
@@ -726,7 +584,6 @@ fn run() {
             ac = (power::on_ac(), Some(now));
         }
         let online = macos::online_display_ids();
-        // 先同步自定义虚拟屏幕槽位（放在 follow_privacy 之前，让 Curtain 马上避开所有自建虚拟屏幕）
         let remove_slots: Vec<usize> = custom
             .iter()
             .filter_map(|(&slot, c)| {
@@ -744,7 +601,6 @@ fn run() {
             }
             bump();
         }
-        // 给默认分辨率自定义屏找参考分辨率
         let ours_before: Vec<CGDirectDisplayID> = filling
             .iter()
             .map(|f| f.display.id)
@@ -825,7 +681,6 @@ fn run() {
             publish_virtual();
         }
         follow_privacy(&mut curtain, privacy, now);
-        // 补屏虚拟显示器检查
         if let Some(f) = &filling
             && !online.contains(&f.display.id)
         {
@@ -846,14 +701,11 @@ fn run() {
         let external = online
             .iter()
             .any(|&id| !all_ours.contains(&id) && !CGDisplayIsBuiltin(id));
-        // 预备（见模块说明）：开着盖子的笔记本、接着电源、没接别的显示器
         let standby = match builtin {
             Some(b) if lid_state == Some(false) && ac.0 && !external => Some(b),
             _ => None,
         };
         let fill = usable.is_empty();
-        // 本机的主显示器（不是主显示器的话随便一块能用的）的样子：虚拟显示器照着它建。都读不到（合着盖子）时照着
-        // 最近看到的；什么都没见过的话读合着的内建显示器的，还读不到才是 1080p（见模块说明）
         let main = usable.iter().copied().find(|&id| CGDisplayIsMain(id));
         let seen = main
             .into_iter()
@@ -875,18 +727,13 @@ fn run() {
         if standby.is_none() {
             unmirrored_since = None;
         }
-        // 有会话：预备、补屏；只是开着"不自动睡眠"：预备，合上盖子之后留着系统换上去的那块（合盖之后再建的没有画面，
-        // 不建）
         let wanted = can_create
             && !stopping
             && ((sessions && (fill || standby.is_some()))
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         match (&filling, wanted) {
-            // 照着现在看到的本机显示器建；读不到的话（没见过这样的，兜底）照着最近看到的，什么都没见过才是 1080p：
-            // 有画面总比合上盖子之后黑屏强（见模块说明）
             (None, true) if retry_at.is_none_or(|t| now >= t) => {
                 match VirtualDisplay::create(shape) {
-                    // 注意：tracing 的宏里 `display` 是它自己的函数名，变量换个名字
                     Ok(vd) => {
                         let (w, h) = shape.pixels();
                         info!(
@@ -894,13 +741,11 @@ fn run() {
                             w,
                             h,
                             hidpi = shape.hidpi,
-                            // 照着现在看到的本机显示器（不是的话是最近看到的、1080p）
                             seen = seen.is_some(),
                             lid_closed = lid,
                             standby = standby.is_some(),
                             "virtual display created"
                         );
-                        // 预备着：镜像内建的显示器，本机、控制端都看不出来（见模块说明）
                         if let Some(b) = standby {
                             mirror(vd.id, b);
                         }
@@ -918,8 +763,6 @@ fn run() {
                 }
             }
             (Some(_), false) => {
-                // 本机的显示器回来了（又不用预备，例如用着电池、接上了显示器）：等它稳定了再撤；
-                // 会话都结束了（也等过了重连）、要退出了：马上撤
                 let settled = usable_since.is_some_and(|t| now.duration_since(t) >= SETTLE);
                 if stopping || !(sessions || ready) || settled {
                     info!("removing the virtual display");
@@ -927,7 +770,6 @@ fn run() {
                     bump();
                 }
             }
-            // 开着盖子预备着，它却没在镜像（打开盖子时系统一般自己放回去；合着盖子时才建的就没有）：过一会儿放回去
             (Some(f), true) => match standby {
                 Some(b) if CGDisplayMirrorsDisplay(f.display.id) == 0 => {
                     let since = *unmirrored_since.get_or_insert(now);
@@ -941,8 +783,6 @@ fn run() {
             },
             _ => {}
         }
-        // 自己在（合上了盖子、补着屏，不在镜像里）：系统换上的是它记着的模式，查一查（见模块说明）。开着盖子预备着
-        // 的时候不查、不换：在镜像里换模式内建的显示器会一直撕裂
         let alone = filling
             .as_ref()
             .filter(|f| standby.is_none() && CGDisplayMirrorsDisplay(f.display.id) == 0);
@@ -960,8 +800,6 @@ fn run() {
             }
         }
         if filling.is_none() && custom.is_empty() && curtain.is_none() {
-            // 没事可做了：退出（下一个会话加入、打开"不自动睡眠"时再启动）。台式机上预备不用管。
-            // 在锁里看，免得和 join、set_ready、打开防窥错过
             let mut w = HUB.wants.lock().unwrap();
             let laptop = lid_state.is_some() && can_create;
             let now = Instant::now();
@@ -988,7 +826,6 @@ fn run() {
         } else {
             WATCH_READY
         };
-        // 到了该查模式的时候就醒，不多等一轮（没有会话时一轮是 2 秒）
         let mode_due = mode_watch
             .as_ref()
             .and_then(|w| w.next)
@@ -998,7 +835,6 @@ fn run() {
     info!("virtual display manager stopped");
 }
 
-/// 等 `period`，有人叫醒（会话加入、离开，要退出了）就提前回来
 fn wait(period: Duration) {
     let mut w = HUB.wants.lock().unwrap();
     if !w.poked && !w.stopping {
@@ -1015,13 +851,10 @@ fn wait(period: Duration) {
 mod tests {
     use super::*;
 
-    /// 真建虚拟显示器的测试一个一个来：同一个身份同时建两块会失败
     static HARDWARE: Mutex<()> = Mutex::new(());
 
-    /// 测试时子进程（[`helper_command`]）的参数
     pub(super) const HELPER_ARGS: &str = "AIRHAND_TEST_VIRTUAL_DISPLAY_MODE";
 
-    /// 测试时的子进程（见 [`helper_command`]）：没有参数的话什么也不做
     #[test]
     #[ignore = "the helper process of the tests that check modes"]
     fn mode_helper() {
@@ -1031,7 +864,6 @@ mod tests {
         }
     }
 
-    /// 子进程报告的模式：前后有别的输出（测试框架的）也找得到；不对的不算
     #[test]
     fn parses_the_helper_report() {
         let hidpi = Mode {
@@ -1061,13 +893,11 @@ mod tests {
         points: (1470, 956),
         pixels: (1470, 956),
     };
-    /// issue #40：系统退回的第一个模式
     const FIRST: Mode = Mode {
         points: (800, 520),
         pixels: (800, 520),
     };
 
-    /// 在 `watch.since` 之后 `at` 查完
     fn check(watch: &mut ModeWatch, at: Duration, modes: Option<(Mode, Mode)>) -> bool {
         watch.checked(watch.since + at, HIDPI, modes)
     }
@@ -1076,7 +906,6 @@ mod tests {
         Duration::from_millis(ms)
     }
 
-    /// 合上盖子时系统换上了别的模式：马上换回来、重开采集，过一会儿再看一眼没被换掉就不再查
     #[test]
     fn switches_back_then_confirms() {
         let since = Instant::now();
@@ -1093,26 +922,22 @@ mod tests {
         assert_eq!(w.checks, 2);
     }
 
-    /// 系统换上的就是要的：自己在了一会儿之后再确认一次（第一次可能查早了）
     #[test]
     fn confirms_once_settled() {
         let since = Instant::now();
         let mut w = ModeWatch::new(7, since);
         assert!(!check(&mut w, ms(900), Some((HIDPI, HIDPI))));
         assert!(w.next.is_some(), "还没过 SETTLE：再看一眼");
-        // 查早了：系统之后才换上记着的 1x
         assert!(check(&mut w, ms(3300), Some((LOW, HIDPI))));
         assert!(w.next.is_some(), "换过：再看一眼");
         assert!(!check(&mut w, ms(5700), Some((HIDPI, HIDPI))));
         assert_eq!(w.next, None);
     }
 
-    /// 两次之间系统自己换了模式：之前打开的采集也要重开
     #[test]
     fn notices_changes_between_checks() {
         let since = Instant::now();
         let mut w = ModeWatch::new(7, since);
-        // 换不过去，照它现在的采集
         assert!(!check(&mut w, ms(900), Some((LOW, LOW))));
         assert!(
             check(&mut w, ms(3300), Some((HIDPI, HIDPI))),
@@ -1121,7 +946,6 @@ mod tests {
         assert_eq!(w.next, None);
     }
 
-    /// 一直换不过去、子进程出错：最多查 MODE_CHECKS 次
     #[test]
     fn gives_up_after_a_few_checks() {
         let since = Instant::now();
@@ -1135,7 +959,6 @@ mod tests {
         }
     }
 
-    /// 照着本机的显示器：Retina 屏用 HiDPI（点），普通屏用像素；读不出物理尺寸时按 110 PPI 估
     #[test]
     fn shape_follows_the_local_display() {
         let retina = Shape::of((1440.0, 900.0), (2880, 1800), (286.9, 179.3));
@@ -1149,7 +972,6 @@ mod tests {
             }
         );
         assert_eq!(retina.pixels(), (2880, 1800));
-        // 要的是 HiDPI 的模式，不是同样点数的 1x 的
         assert_eq!(
             retina.mode(),
             Mode {
@@ -1162,23 +984,19 @@ mod tests {
         assert_eq!(plain.pixels(), (1920, 1080));
         assert_eq!(plain.mode().points, plain.mode().pixels);
         assert!((plain.mm.0 - 443.3).abs() < 0.1, "{:?}", plain.mm);
-        // 缩放过的 Retina 屏（"看起来像" 1470x956）
         let scaled = Shape::of((1470.0, 956.0), (2940, 1912), (300.0, 195.0));
         assert_eq!(
             (scaled.width, scaled.height, scaled.hidpi),
             (1470, 956, true)
         );
-        // 竖着放的：显示模式是横着的，照桌面上的样子转过来
         assert_eq!(orient((2560u32, 1440u32), true), (1440, 2560));
         assert_eq!(orient((1440.0, 2560.0), true), (1440.0, 2560.0));
         assert_eq!(orient((286.0, 179.0), false), (286.0, 179.0));
     }
 
-    /// 直接读显示模式（熄着屏的也读得到）：亮着的显示器读出来和显示器列表里的一样
     #[test]
     fn reads_shapes_like_the_display_list() {
         for d in macos::displays() {
-            // 本进程的虚拟显示器读不到显示模式；转过的显示器列表里的像素没转
             if pixels(d.id).is_some() || objc2_core_graphics::CGDisplayRotation(d.id) != 0.0 {
                 continue;
             }
@@ -1192,7 +1010,6 @@ mod tests {
         }
     }
 
-    /// 合着盖子时内建的显示器不算；补屏的虚拟显示器自己也不算
     #[test]
     fn closed_lid_hides_the_built_in_display() {
         let online = macos::online_display_ids();
@@ -1209,8 +1026,6 @@ mod tests {
         }
     }
 
-    /// 建一块虚拟显示器，看它出现在显示器列表里、大小对；丢掉之后没了。会在本机多出一块显示器（2 秒）。
-    /// `cargo test --lib creates_a_virtual_display -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn creates_a_virtual_display() {
@@ -1238,8 +1053,6 @@ mod tests {
         assert_eq!(pixels(id), None);
     }
 
-    /// 预备：照着内建的显示器建一块，镜像它；显示器列表里看不到它，内建的显示器大小不变。本机屏幕会闪一下。
-    /// `cargo test --lib mirrors_the_built_in_display -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn mirrors_the_built_in_display() {
@@ -1264,10 +1077,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
     }
 
-    /// issue #40：系统记着的是 1x 的模式的话，照 HiDPI 建的虚拟显示器自己在的时候（合上盖子之后）也是 1x 的；子进程
-    /// 换回来，系统也记住了。合上盖子换成"自己在"：把它拿出镜像（系统可能照它记着的放进了镜像）。会在本机多出一块
-    /// 显示器、闪几下（10 秒左右）。
-    /// `cargo test --lib fixes_the_mode_macos_remembered -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn fixes_the_mode_macos_remembered() {
@@ -1294,12 +1103,10 @@ mod tests {
             assert_eq!(CGDisplayMirrorsDisplay(vd.id), 0, "拿不出镜像");
             vd
         };
-        // 弄成用户那边的样子：系统记着 1x 的
         let vd = alone();
         assert_eq!(check_mode(vd.id, low).expect("换成 1x").1, low);
         drop(vd);
         std::thread::sleep(Duration::from_millis(1000));
-        // 照 HiDPI 建，系统换上的是记着的 1x；换回来
         let vd = alone();
         let (before, after) = check_mode(vd.id, want).expect("换回 HiDPI");
         println!("{before} -> {after}");
@@ -1307,7 +1114,6 @@ mod tests {
         assert_eq!(after, want);
         drop(vd);
         std::thread::sleep(Duration::from_millis(1000));
-        // 系统记住了：再建直接是 HiDPI 的
         let vd = alone();
         let (before, _) = check_mode(vd.id, want).expect("看模式");
         assert_eq!(before, want, "系统没记住换回来的");

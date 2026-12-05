@@ -4,8 +4,6 @@ import CoreVideo
 import Foundation
 import QuartzCore
 
-/// 开发用（-AirhandHostSelfTest 1）：模拟器里没有屏幕广播，用合成的画面（走动的彩条）和声音（440 Hz）
-/// 跑一遍被控端（和广播扩展同一份 HostRunner），再用 android/native 的 probe 连上来看收到的画面和声音
 enum DebugHost {
     private static var runner: HostRunner?
     private static var timer: Timer?
@@ -16,7 +14,6 @@ enum DebugHost {
         r.start()
         runner = r
         var n = 0
-        // 先画好 12 帧（彩条错开），之后轮流交出去：调试构建里每帧画 300 万个像素太慢
         var frames: [CVPixelBuffer] = []
         for k in 0..<12 {
             var buf: CVPixelBuffer?
@@ -42,7 +39,6 @@ enum DebugHost {
             let buf = frames[n % frames.count]
             let now = CMClockGetTime(CMClockGetHostTimeClock())
             r.pushVideo(buf, pts: now)
-            // 33 ms 的 440 Hz（44.1 kHz，检查重采样）
             let frames = 1470
             var pcm = [Int16](repeating: 0, count: frames * 2)
             for i in 0..<frames {

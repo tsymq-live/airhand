@@ -1,20 +1,3 @@
-//! Airhand 客户端：同一个二进制既是被控端也是控制端。
-//!
-//! * **被控端**一直运行：启动后只有托盘图标，没有任何窗口；
-//! * 托盘菜单里**打开控制台**（控制端）：现代化控制台，可同时控制多台电脑。被控端和控制端不互斥，
-//!   控制台开着时本机照样能被控制，所以忘了关控制台也不会让本机连不上；
-//! * Windows 需要安装：为所有用户安装时被控端作为系统服务运行（见 `winsvc`），托盘只负责显示和操作；
-//!   仅为当前用户安装时（见 `winsvc::user`）没有系统服务，和调试构建直接运行时一样，被控端在本进程里运行。
-//!   macOS / Linux 的被控端一直在本进程里运行；
-//! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
-//! * 配置和数据只有一个 `config.toml`（见 [`config`]）：服务器设置、本机的控制码、控制台的"我的设备"
-//!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。其余运行时产生的文件退出时删除（见 [`ephemeral`]）；
-//! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
-//! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
-//! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
-
-// 最先声明：其它模块都要用到 `tr!`
 #[macro_use]
 mod i18n;
 mod account;
@@ -63,7 +46,6 @@ use status::StatusHub;
 
 const CONSOLE: &str = "main";
 
-/// 正在退出（或卸载）：不再弹提示（见 `clipfiles::macos`）
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 pub struct AppState {
@@ -71,39 +53,28 @@ pub struct AppState {
     services: Mutex<Services>,
     console_opening: AtomicBool,
     webview_dirs: Mutex<Vec<PathBuf>>,
-    /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作）
     #[cfg_attr(not(windows), allow(dead_code))]
     service_mode: bool,
-    /// 控制台连过来的 WebSocket 地址（第一次要的时候开始监听，见 [`console`]）
     console: tokio::sync::OnceCell<String>,
-    /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
     updater: std::sync::OnceLock<update::Updater>,
-    /// 账号会话、设备绑定与云端控制面管理
     account: Arc<account::AccountManager>,
 }
 
 #[derive(Default)]
 struct Services {
     host: Option<Hosting>,
-    /// 控制台开着时：控制台的身份（端到端加密）。控制端服务每个控制台连接一个，在 [`console`] 里
     controller: Option<Identity>,
 }
 
-/// 被控端在哪里运行
 enum Hosting {
-    /// 本进程里
     InProcess(HostService),
-    /// Windows 安装版：系统服务里，托盘经命名管道和它通信
     #[cfg(windows)]
     Service(winsvc::ipc::AgentLink),
 }
 
-/// 托盘菜单里对配对的操作
 #[derive(Debug, Clone, Copy)]
 enum PairingCmd {
-    /// 换一个配对码（暂停了的配对随之恢复）
     NewCode,
-    /// 忘掉所有配对过的控制端
     Forget,
 }
 
@@ -120,12 +91,10 @@ impl Hosting {
         }
     }
 
-    /// 托盘菜单里切换"结束远程后锁屏"（见 `host::ending`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_lock_on_end(&self, hub: &StatusHub, on: bool) {
         match self {
             Hosting::InProcess(_) => {
                 let hub = hub.clone();
-                // 要写配置文件，不在主线程上做
                 std::thread::spawn(move || host::set_lock_on_end(&hub, on));
             }
             #[cfg(windows)]
@@ -133,12 +102,10 @@ impl Hosting {
         }
     }
 
-    /// 托盘菜单里切换"允许远程终端"（见 `host::terminal`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_remote_terminal(&self, hub: &StatusHub, on: bool) {
         match self {
             Hosting::InProcess(_) => {
                 let hub = hub.clone();
-                // 要写配置文件，不在主线程上做
                 std::thread::spawn(move || host::terminal::save_allowed(&hub, on));
             }
             #[cfg(windows)]
@@ -146,15 +113,12 @@ impl Hosting {
         }
     }
 
-    /// 菜单里切换"不自动睡眠"（macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_prevent_sleep(&self, hub: &StatusHub, on: bool) {
         match self {
             Hosting::InProcess(_) => {
                 let hub = hub.clone();
-                // 要写配置文件，不在主线程上做
                 std::thread::spawn(move || host::set_prevent_sleep(&hub, on));
             }
-            // 服务里的被控端没有这一项（`HostStatus::prevent_sleep` 是 `None`，菜单里不显示）
             #[cfg(windows)]
             Hosting::Service(_) => {}
         }
@@ -164,7 +128,6 @@ impl Hosting {
         match self {
             Hosting::InProcess(h) => {
                 let gate = h.gate().clone();
-                // 要写配置文件，不在主线程上做
                 std::thread::spawn(move || match cmd {
                     PairingCmd::NewCode => gate.new_pairing_code(),
                     PairingCmd::Forget => gate.forget_paired(),
@@ -179,10 +142,6 @@ impl Hosting {
     }
 }
 
-// ───────────────────────────── 控制台 ─────────────────────────────
-
-/// 启停控制端服务（不涉及窗口）。被控端不受影响：它一直运行（本进程里，或者 Windows 安装版的系统服务里），
-/// 控制台开着时本机照样能被控制——以前 macOS / Linux 上打开控制台时被控端停下，忘了关控制台本机就连不上了
 fn set_console_service(app: &AppHandle, on: bool) {
     let state = app.state::<AppState>();
     if state.hub.borrow().console == on {
@@ -190,11 +149,8 @@ fn set_console_service(app: &AppHandle, on: bool) {
     }
     info!(console = on, "console service");
     let mut sv = state.services.lock().unwrap();
-    // 关掉：控制台连过来的连接和它的会话随之停下（见 console）
     sv.controller = None;
     if on {
-        // 控制台的身份（端到端加密）：第一次用时生成，记进 config.toml。
-        // 控制端服务在控制台连上来时启动（见 console）
         let (identity, new_key) = config::controller_identity();
         if let Some(key) = new_key {
             save_controller_key(&sv, key);
@@ -204,7 +160,6 @@ fn set_console_service(app: &AppHandle, on: bool) {
     state.hub.send_modify(|s| s.console = on);
 }
 
-/// 记下控制台新生成的身份。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn save_controller_key(sv: &Services, key: String) {
     #[cfg(windows)]
@@ -219,14 +174,11 @@ fn save_controller_key(sv: &Services, key: String) {
     });
 }
 
-/// 打开控制台（已经开着的话带到前台）。关掉控制台就是关掉它的窗口（见 [`on_console_destroyed`]）
 pub(crate) fn open_console(app: &AppHandle) {
     set_console_service(app, true);
     show_console_window(app);
 }
 
-/// macOS：是否在程序坞里显示图标（也决定能不能用 Command+Tab 切换到控制台）。
-/// 只有托盘图标时是"辅助程序"，打开控制台时变成普通程序。
 #[cfg(target_os = "macos")]
 fn show_in_dock(app: &AppHandle, visible: bool) {
     let policy = if visible {
@@ -246,7 +198,6 @@ fn show_console_window(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    // 双击后的松键也会请求打开控制台；前一次还在异步建窗时不再创建。
     if app
         .state::<AppState>()
         .console_opening
@@ -255,14 +206,11 @@ fn show_console_window(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
-                // 把对方的一个显示器放到单独的窗口里（见 popout）
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
-        // WebView2 / WebKitGTK 需要一个数据目录（放在临时目录里，用完删除，见 ephemeral）；
         // macOS 的 WKWebView 没有这个概念，隐私模式下不保存网页数据（WebKit 自己在系统临时目录里建的目录见 ephemeral）
         #[cfg(not(target_os = "macos"))]
         let builder = {
@@ -276,7 +224,6 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言（之后的切换通过 lang-changed 事件通知）
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
@@ -288,8 +235,6 @@ fn show_console_window(app: &AppHandle) {
             .disable_drag_drop_handler()
             .background_color(tauri::window::Color(255, 255, 255, 255))
             .theme(Some(tauri::Theme::Light));
-        // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
-        // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
         #[cfg(target_os = "macos")]
         let builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -314,20 +259,15 @@ fn console_title() -> String {
     tr!("Airhand Plus 控制台", "Airhand Plus Console")
 }
 
-/// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
 fn set_lang(app: &AppHandle, lang: Lang) {
     let state = app.state::<AppState>();
     if i18n::set(lang) {
         info!(?lang, "switching UI language");
     }
-    // 选的和现在的一样也记下：可能只是碰巧和系统语言一样，用户选的是它
     save_language(&state, lang);
-    // 总是通知状态循环刷新托盘菜单：勾选项被点击时系统会自动翻转勾选状态，需要重建菜单恢复
     state.hub.send_modify(|_| {});
 }
 
-/// 把选的界面语言记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-/// （它也换成这个语言：它写进配置文件的说明按这个语言写）
 fn save_language(state: &AppState, lang: Lang) {
     #[cfg(windows)]
     if state.service_mode {
@@ -345,7 +285,6 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
-/// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
 fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
     let state = app.state::<AppState>();
     if let Some(u) = state.updater.get() {
@@ -361,11 +300,9 @@ fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_chec
         };
         save_update_prefs(&state, channel, check);
     }
-    // 勾选项被点击时系统会自动翻转勾选状态：按现在的设置重建菜单
     state.hub.send_modify(|_| {});
 }
 
-/// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
 fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     #[cfg(windows)]
     if state.service_mode {
@@ -418,13 +355,10 @@ fn trigger_gpu_refresh(app: &AppHandle) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
-    // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
     set_console_service(app, false);
-    // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
     #[cfg(target_os = "macos")]
     {
-        // 全屏中被关掉时菜单栏和程序坞还藏着
         fullscreen::reset(app);
         show_in_dock(app, false);
     }
@@ -437,7 +371,6 @@ fn on_console_destroyed(app: &AppHandle) {
 
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     match id {
-        // 也要启动控制端服务，不能只创建窗口
         "console" => open_console(app),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
@@ -472,7 +405,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
                 h.set_lock_on_end(&state.hub, !current);
             }
-            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了（被控端确认后）再刷新
             state.hub.send_modify(|_| {});
         }
         "remote_terminal" => {
@@ -481,7 +413,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
                 h.set_remote_terminal(&state.hub, !current);
             }
-            // 同上：先按原来的设置重建菜单，改好了再刷新
             state.hub.send_modify(|_| {});
         }
         "prevent_sleep" => {
@@ -490,7 +421,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
                 h.set_prevent_sleep(&state.hub, !current);
             }
-            // 同上：先按原来的设置重建菜单，改好了再刷新
             state.hub.send_modify(|_| {});
         }
         "new_pairing" | "forget_paired" => {
@@ -511,7 +441,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 (st.user_autostart, st.service.map(|s| s.autostart))
             };
             if let Some(current) = user {
-                // 仅为当前用户安装：登录时自动启动是本用户的启动项，托盘自己改（先写配置文件：它为准）
                 let hub = state.hub.clone();
                 let on = !current;
                 std::thread::spawn(move || {
@@ -530,7 +459,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             {
                 link.send(winsvc::ipc::ToAgent::SetAutostart { on: !current });
             }
-            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了（被控端确认后）再刷新
             state.hub.send_modify(|_| {});
         }
         #[cfg(windows)]
@@ -544,9 +472,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         #[cfg(target_os = "macos")]
         "autostart" => {
             let hub = app.state::<AppState>().hub.clone();
-            // 等用户允许的也算"打开"：再点一下是去系统设置里允许（菜单里就是这么写的）
             let on = hub.borrow().login_item != Some(login_item::State::On);
-            // 会经 XPC 问系统，不在主线程上等
             std::thread::spawn(move || match login_item::set(on, true) {
                 Ok(s) => {
                     info!(state = ?s, "open at login changed");
@@ -558,13 +484,11 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                     hub.send_modify(|_| {});
                 }
             });
-            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的状态重建菜单，切换完了再刷新
             app.state::<AppState>().hub.send_modify(|_| {});
         }
         #[cfg(target_os = "macos")]
         "pause_awdl" => {
             awdl::toggle(app);
-            // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了再刷新
             app.state::<AppState>().hub.send_modify(|_| {});
         }
         #[cfg(target_os = "macos")]
@@ -578,7 +502,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "cancel_receive" => clipfiles::macos::cancel(),
         #[cfg(target_os = "macos")]
         "uninstall" => {
-            // 对话框是模态的：等这次菜单事件处理完，再在主线程上弹出来
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || uninstall_app(&handle));
         }
@@ -607,7 +530,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         }
         "quit" => {
             let state = app.state::<AppState>();
-            // Windows 安装版：退出 = 被控端也停止（和直接运行时一样，退出后本机不能再被控制）
             #[cfg(windows)]
             if state.service_mode
                 && let Err(e) = winsvc::stop()
@@ -635,16 +557,12 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// 单击托盘图标：控制台开着的话带到前台（打开控制台在菜单里，Windows 上还可以双击）
 pub(crate) fn on_tray_left_click(app: &AppHandle) {
     if app.state::<AppState>().hub.borrow().console {
         open_console(app);
     }
 }
 
-// ───────────────────────────── 前端命令 ─────────────────────────────
-
-/// 控制台的 `appInfo`（经 WebSocket，见 [`console`]）
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
@@ -653,7 +571,6 @@ struct AppInfo {
     pinned: bool,
     hostname: String,
     lang: Lang,
-    /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
 }
 
@@ -668,7 +585,6 @@ fn app_info() -> AppInfo {
     }
 }
 
-/// 我的设备（配置文件里本账户的）
 #[tauri::command]
 async fn devices_load() -> Vec<devices::Device> {
     tauri::async_runtime::spawn_blocking(devices::load)
@@ -676,7 +592,6 @@ async fn devices_load() -> Vec<devices::Device> {
         .unwrap_or_default()
 }
 
-/// 保存我的设备（控制台传来整个列表）
 #[tauri::command]
 #[cfg_attr(not(windows), allow(unused_variables))]
 async fn devices_save(
@@ -687,7 +602,6 @@ async fn devices_save(
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
         let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
@@ -708,17 +622,13 @@ async fn devices_save(
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
-/// 中转服务器的设置（控制台的服务器详情里显示、修改）
 #[tauri::command]
 async fn server_config() -> Result<config::ServerConfig, Problem> {
-    // 要读配置文件里记住的证书
     tauri::async_runtime::spawn_blocking(config::server_config)
         .await
         .map_err(Problem::failed)
 }
 
-/// 控制台里改了中转服务器的设置：写进 config.toml，本机的被控端和控制台马上用新的设置重新连接（见 [`config::set_server`]）。
-/// 返回换好之后的设置。地址、指纹不对时返回错误（控制台先按同样的规则检查过，一般到不了这里）
 #[tauri::command]
 #[cfg_attr(not(windows), allow(unused_variables))]
 async fn set_server_config(
@@ -728,8 +638,6 @@ async fn set_server_config(
 ) -> Result<config::ServerConfig, Problem> {
     let choice = config::ServerChoice::new(&server, &fingerprint)
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    // Windows 安装版：配置文件由服务里的被控端维护（托盘没有写权限），经命名管道交给它写、换服务器。
-    // 它换好了在状态里告诉托盘，托盘这边（控制台）再换过去（见 winsvc::ipc 的 AgentStatus::server）
     #[cfg(windows)]
     if state.service_mode {
         let mut links = config::watch_link();
@@ -768,13 +676,11 @@ async fn set_server_config(
     server_config().await
 }
 
-/// 控制台切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
     set_lang(&app, lang);
 }
 
-/// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
     state
@@ -785,31 +691,26 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
         .map_err(Problem::failed)
 }
 
-/// 读取本机剪贴板文本（用于"粘贴到远端"）
 #[tauri::command]
 fn clipboard_text() -> Result<String, Problem> {
     clipboard::get_text().map_err(|_| Problem::NoClipboardText)
 }
 
-/// 控制台窗口进入 / 退出全屏（各系统要额外处理的地方见 [`fullscreen`]）
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem> {
     fullscreen::set(&window, on).map_err(Problem::failed)
 }
 
-/// 控制台窗口是不是全屏（包括 macOS 上自己铺满屏幕的全屏，见 [`fullscreen`]）
 #[tauri::command]
 fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
     fullscreen::is_on(&window).map_err(Problem::failed)
 }
 
-/// 把系统指针移到控制台网页里的 (x, y)（物理像素）。移不了时返回错误，界面改为持续滚动（见 [`pointer`]）
 #[tauri::command]
 fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Problem> {
     pointer::warp(&window, x, y).map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
-/// 弹出窗口进入 / 退出全屏（控制台调用，按 label 找窗口，见 [`popout`]）
 #[tauri::command]
 fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), Problem> {
     match popout::window(&app, &label) {
@@ -818,7 +719,6 @@ fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), 
     }
 }
 
-/// 弹出窗口是不是全屏（已经关掉了的算不是）
 #[tauri::command]
 fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
     match popout::window(&app, &label) {
@@ -827,7 +727,6 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
     }
 }
 
-/// 把弹出窗口拿到前面（最小化了的先还原）
 #[tauri::command]
 fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
     if let Some(w) = popout::window(&app, &label) {
@@ -837,7 +736,6 @@ fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
     Ok(())
 }
 
-/// 关掉弹出窗口
 #[tauri::command]
 fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     match popout::window(&app, &label) {
@@ -846,13 +744,11 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
-/// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
 #[tauri::command]
 fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
     state.hub.borrow().update.clone()
 }
 
-/// 马上检查更新
 #[tauri::command]
 fn update_check(state: tauri::State<'_, AppState>) {
     if let Some(u) = state.updater.get() {
@@ -860,7 +756,6 @@ fn update_check(state: tauri::State<'_, AppState>) {
     }
 }
 
-/// 下载、安装找到的新版本（这一份不能自己装时打开发布页面）
 #[tauri::command]
 fn update_install(state: tauri::State<'_, AppState>) {
     if let Some(u) = state.updater.get() {
@@ -868,7 +763,6 @@ fn update_install(state: tauri::State<'_, AppState>) {
     }
 }
 
-/// 在浏览器里打开发布页面（新版本的更新说明）
 #[tauri::command]
 fn update_open_page(state: tauri::State<'_, AppState>) {
     if let Some(u) = state.updater.get() {
@@ -886,7 +780,6 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
-/// 当前编码显卡列表与生效偏好（控制台设置使用；后续变化通过 `gpu-changed` 事件推送）
 #[tauri::command]
 async fn gpu_status(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuStatus, Problem> {
     if let Some(st) = state.hub.borrow().host.gpu.clone() {
@@ -902,7 +795,6 @@ async fn gpu_status(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuS
         .map_err(Problem::failed)
 }
 
-/// 切换编码显卡偏好（写入 `config.toml` 并通知活动管线立即重建编码器）
 #[tauri::command]
 async fn set_gpu_preference(
     state: tauri::State<'_, AppState>,
@@ -957,7 +849,6 @@ async fn set_gpu_preference(
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
-/// 重新枚举本机可用显卡并广播最新快照
 #[tauri::command]
 async fn refresh_gpus(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuStatus, Problem> {
     #[cfg(windows)]
@@ -985,8 +876,6 @@ async fn refresh_gpus(state: tauri::State<'_, AppState>) -> Result<host::gpu::Gp
         .await
         .map_err(Problem::failed)
 }
-
-// ───────────────────────────── 账号与云端设备 ─────────────────────────────
 
 #[cfg_attr(not(windows), allow(unused_variables))]
 async fn persist_account_sessions(
@@ -1106,14 +995,34 @@ async fn account_state(
     Ok(state.account.state())
 }
 
+async fn run_account<T: Send + 'static>(
+    state: &AppState,
+    op: impl FnOnce(Arc<account::AccountManager>) -> Result<T, account::AccountError> + Send + 'static,
+) -> Result<T, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    tauri::async_runtime::spawn_blocking(move || op(acct))
+        .await
+        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+}
+
+async fn run_account_persist(
+    state: &AppState,
+    op: impl FnOnce(
+            Arc<account::AccountManager>,
+        ) -> Result<(account::AccountState, String, Vec<String>), account::AccountError>
+        + Send
+        + 'static,
+) -> Result<account::AccountState, account::AccountError> {
+    let (st, _server, entries) = run_account(state, op).await?;
+    persist_account_sessions(state, entries).await?;
+    Ok(st)
+}
+
 #[tauri::command]
 async fn account_server_info(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::ServerAuthInfo, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.server_info())
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, |acct| acct.server_info()).await
 }
 
 #[tauri::command]
@@ -1123,12 +1032,8 @@ async fn account_login_password(
     password: String,
     lang: Option<String>,
 ) -> Result<account::LoginOutcome, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (outcome, session_update) = tauri::async_runtime::spawn_blocking(move || {
-        acct.login_password(username, password, lang)
-    })
-    .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    let (outcome, session_update) =
+        run_account(&state, move |acct| acct.login_password(username, password, lang)).await?;
     if let Some((_server, entries)) = session_update {
         persist_account_sessions(&state, entries).await?;
     }
@@ -1143,12 +1048,10 @@ async fn account_send_email_code(
     challenge_token: Option<String>,
     lang: Option<String>,
 ) -> Result<account::SendEmailCodeResult, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || {
+    run_account(&state, move |acct| {
         acct.send_email_code(purpose, email, challenge_token, lang)
     })
     .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
 }
 
 #[tauri::command]
@@ -1158,14 +1061,10 @@ async fn account_verify_login_email(
     code: String,
     email: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+    run_account_persist(&state, move |acct| {
         acct.verify_login_email(challenge_token, code, email)
     })
     .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
-    persist_account_sessions(&state, entries).await?;
-    Ok(st)
 }
 
 #[tauri::command]
@@ -1175,12 +1074,10 @@ async fn account_confirm_password_reset(
     code: String,
     new_password: String,
 ) -> Result<(), account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || {
+    run_account(&state, move |acct| {
         acct.confirm_password_reset(email, code, new_password)
     })
     .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
 }
 
 #[tauri::command]
@@ -1193,14 +1090,10 @@ async fn account_register_password(
     email: Option<String>,
     email_code: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+    run_account_persist(&state, move |acct| {
         acct.register_password(username, password, display_name, invite_code, email, email_code)
     })
     .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
-    persist_account_sessions(&state, entries).await?;
-    Ok(st)
 }
 
 #[tauri::command]
@@ -1210,34 +1103,24 @@ async fn account_complete_setup(
     password: String,
     display_name: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+    run_account_persist(&state, move |acct| {
         acct.complete_setup(username, password, display_name)
     })
     .await
-    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
-    persist_account_sessions(&state, entries).await?;
-    Ok(st)
 }
 
 #[tauri::command]
 async fn account_start_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginStart, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.start_browser_login())
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, |acct| acct.start_browser_login()).await
 }
 
 #[tauri::command]
 async fn account_poll_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginPoll, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (poll, persisted) = tauri::async_runtime::spawn_blocking(move || acct.poll_browser_login())
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    let (poll, persisted) = run_account(&state, |acct| acct.poll_browser_login()).await?;
     if let Some((_server, entries)) = persisted {
         persist_account_sessions(&state, entries).await?;
     }
@@ -1253,12 +1136,7 @@ fn account_cancel_browser_login(state: tauri::State<'_, AppState>) {
 async fn account_logout(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::AccountState, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || acct.logout())
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
-    persist_account_sessions(&state, entries).await?;
-    Ok(st)
+    run_account_persist(&state, |acct| acct.logout()).await
 }
 
 #[tauri::command]
@@ -1279,11 +1157,8 @@ async fn host_bind_account(
     {
         host_key = Some(h.gate().public_key_hex());
     }
-    let acct = Arc::clone(&state.account);
     let (device, binding) =
-        tauri::async_runtime::spawn_blocking(move || acct.bind_host(alias, code, host_key))
-            .await
-            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+        run_account(&state, move |acct| acct.bind_host(alias, code, host_key)).await?;
     persist_host_binding(&state, binding).await?;
     Ok(device)
 }
@@ -1308,12 +1183,8 @@ async fn host_unbind_account(
         .unwrap_or_default();
     let server = cur.server.clone();
     if cur.signed_in && !device_id.is_empty() {
-        let acct = Arc::clone(&state.account);
         let id = device_id.clone();
-        match tauri::async_runtime::spawn_blocking(move || acct.unbind_owned(&id))
-            .await
-            .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
-        {
+        match run_account(&state, move |acct| acct.unbind_owned(&id)).await {
             Ok(_) => {}
             Err(e) if e.code == "device_not_found" => {}
             Err(e) => return Err(e),
@@ -1327,10 +1198,7 @@ async fn host_unbind_account(
 async fn cloud_list_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::CloudDevicesSnapshot, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.list_devices())
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, |acct| acct.list_devices()).await
 }
 
 #[tauri::command]
@@ -1339,10 +1207,7 @@ async fn cloud_update_owned(
     id: String,
     patch: account::UpdateDevicePatch,
 ) -> Result<account::OwnedDevice, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.update_owned(&id, patch))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.update_owned(&id, patch)).await
 }
 
 #[tauri::command]
@@ -1350,11 +1215,8 @@ async fn cloud_unbind_owned(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
-    let acct = Arc::clone(&state.account);
     let id_req = id.clone();
-    let server = tauri::async_runtime::spawn_blocking(move || acct.unbind_owned(&id_req))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    let server = run_account(&state, move |acct| acct.unbind_owned(&id_req)).await?;
     let matches_local = state.account.current_host_device_id().as_deref() == Some(id.as_str())
         || state
             .hub
@@ -1374,10 +1236,7 @@ async fn cloud_upsert_saved(
     state: tauri::State<'_, AppState>,
     input: account::UpsertSavedDeviceInput,
 ) -> Result<account::SavedDevice, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.upsert_saved(input))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.upsert_saved(input)).await
 }
 
 #[tauri::command]
@@ -1386,10 +1245,7 @@ async fn cloud_update_saved(
     id: String,
     patch: account::UpdateDevicePatch,
 ) -> Result<account::SavedDevice, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.update_saved(&id, patch))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.update_saved(&id, patch)).await
 }
 
 #[tauri::command]
@@ -1397,10 +1253,7 @@ async fn cloud_delete_saved(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.delete_saved(&id))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.delete_saved(&id)).await
 }
 
 #[tauri::command]
@@ -1409,10 +1262,7 @@ async fn cloud_create_group(
     name: String,
     sort_order: Option<i64>,
 ) -> Result<account::DeviceGroup, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.create_group(name, sort_order))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.create_group(name, sort_order)).await
 }
 
 #[tauri::command]
@@ -1422,10 +1272,7 @@ async fn cloud_update_group(
     name: Option<String>,
     sort_order: Option<i64>,
 ) -> Result<account::DeviceGroup, account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.update_group(&id, name, sort_order))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.update_group(&id, name, sort_order)).await
 }
 
 #[tauri::command]
@@ -1433,13 +1280,8 @@ async fn cloud_delete_group(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
-    let acct = Arc::clone(&state.account);
-    tauri::async_runtime::spawn_blocking(move || acct.delete_group(&id))
-        .await
-        .map_err(|e| account::AccountError::new("internal_error", e.to_string()))?
+    run_account(&state, move |acct| acct.delete_group(&id)).await
 }
-
-// ───────────────────────────── 客户端设置 ─────────────────────────────
 
 fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     let display = config::display_settings();
@@ -1566,6 +1408,15 @@ fn settings_get(state: tauri::State<'_, AppState>) -> client_settings::AllSettin
     snapshot_settings(&state)
 }
 
+async fn run_blocking_problem<T: Send + 'static>(
+    op: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Problem> {
+    tauri::async_runtime::spawn_blocking(op)
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 #[tauri::command]
 async fn settings_set_display(
     app: AppHandle,
@@ -1586,10 +1437,7 @@ async fn settings_set_display(
         return Ok(clean);
     }
     let to_save = clean.clone();
-    tauri::async_runtime::spawn_blocking(move || config::save_display(&to_save))
-        .await
-        .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    run_blocking_problem(move || config::save_display(&to_save)).await?;
     emit_settings_changed(&app, &state);
     Ok(clean)
 }
@@ -1614,10 +1462,7 @@ async fn settings_set_keyboard(
         return Ok(clean);
     }
     let to_save = clean.clone();
-    tauri::async_runtime::spawn_blocking(move || config::save_keyboard(&to_save))
-        .await
-        .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    run_blocking_problem(move || config::save_keyboard(&to_save)).await?;
     emit_settings_changed(&app, &state);
     Ok(clean)
 }
@@ -1671,16 +1516,13 @@ async fn settings_set_security(
     }
 
     let sec_save = clean.clone();
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+    run_blocking_problem(move || {
         config::save_security(&sec_save)?;
         config::save_lock_on_end(lock_on_end)?;
         config::save_remote_terminal(remote_terminal)?;
-        config::save_privacy_mode(privacy_mode)?;
-        Ok(())
+        config::save_privacy_mode(privacy_mode)
     })
-    .await
-    .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    .await?;
 
     let host_cmds = {
         let sv = state.services.lock().unwrap();
@@ -1749,13 +1591,7 @@ async fn settings_set_lock_password(
 
     let next_hash = match new_password {
         Some(pw) => {
-            let hash = tauri::async_runtime::spawn_blocking(move || {
-                client_settings::hash_lock_password(&pw)
-            })
-            .await
-            .map_err(Problem::failed)?
-            .map_err(|e| Problem::failed(format!("{e:#}")))?;
-            Some(hash)
+            Some(run_blocking_problem(move || client_settings::hash_lock_password(&pw)).await?)
         }
         None => None,
     };
@@ -1779,12 +1615,8 @@ async fn settings_set_lock_password(
         return Ok(snapshot_settings(&state).security);
     }
 
-    let updated = tauri::async_runtime::spawn_blocking(move || {
-        config::save_lock_password_hash(next_hash.as_deref())
-    })
-    .await
-    .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    let updated =
+        run_blocking_problem(move || config::save_lock_password_hash(next_hash.as_deref())).await?;
     client_settings::apply_runtime_security(&updated);
     emit_settings_changed(&app, &state);
     Ok(snapshot_settings(&state).security)
@@ -1829,10 +1661,7 @@ async fn settings_set_proxy(
     }
 
     let to_save = next.clone();
-    tauri::async_runtime::spawn_blocking(move || config::set_proxy(&to_save))
-        .await
-        .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    run_blocking_problem(move || config::set_proxy(&to_save)).await?;
     emit_settings_changed(&app, &state);
     Ok(next.view())
 }
@@ -1938,29 +1767,21 @@ async fn settings_host_action(
     Ok(snapshot_settings(&state))
 }
 
-// ───────────────────────────── 入口 ─────────────────────────────
-
 pub fn run() {
-    // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();
-    // 独立的硬件编码试编探测子进程（避免劣质显卡驱动在枚举/试编阶段拖垮主服务进程）
     if let Some(code) = host::encoder::cli() {
         std::process::exit(code);
     }
-    // Windows：安装包和服务管理器用的命令行（--install、--service、--agent……）
     #[cfg(windows)]
     if let Some(code) = winsvc::cli() {
         std::process::exit(code);
     }
-    // macOS：被控端起来看、换补屏的虚拟显示器的模式的子进程（见 host::virtual_display）
     #[cfg(target_os = "macos")]
     if let Some(code) = host::virtual_display::cli() {
         std::process::exit(code);
     }
     init_logging();
-    // Windows：为所有用户安装的 Airhand 由系统服务运行被控端；仅为当前用户安装的（没有系统服务）和调试构建直接运行时
-    // 一样，被控端在本进程里运行。发布版没有安装时不能运行，提示运行安装程序
     #[cfg(windows)]
     let service_mode = winsvc::installed_here();
     #[cfg(windows)]
@@ -1970,38 +1791,30 @@ pub fn run() {
         winsvc::show_not_installed();
         return;
     }
-    // 这台电脑（被别的用户）为所有用户安装了 Airhand：被控端在它的系统服务里运行，仅为当前用户安装的这一份让开
-    // （否则两个被控端同时运行）。在占用单实例之前检查：登录时两份一起启动的话，不能挡住为所有用户安装的那份托盘
     #[cfg(windows)]
     if user_install && winsvc::service_present() {
         winsvc::user::step_aside();
         return;
     }
-    // 被控端在本进程里运行：双显卡电脑上桌面复制要找对显卡，在用到 DXGI 之前（见 host::capture::ignore_gpu_preference）
     #[cfg(windows)]
     if !service_mode {
         host::capture::ignore_gpu_preference();
     }
     #[cfg(not(windows))]
     let service_mode = false;
-    // 自动更新：这一份是怎么装的，决定能不能自己装新版本（见 update::Target）
     #[cfg(windows)]
     let update_target = update::Target::detect(service_mode, user_install);
     #[cfg(not(windows))]
     let update_target = update::Target::detect(service_mode, false);
     let Some(instance) = single_instance::acquire() else {
-        // 已经有一个实例在运行（托盘里），直接退出
         return;
     };
-    // 配置文件由本进程维护（Windows 安装版由服务里的被控端维护，见 winsvc::agent）：
-    // 不存在时按默认配置生成，运行中被删掉了也会重新生成
     if !service_mode {
         if let Err(e) = config::ensure_file() {
             warn!("can't create the configuration file: {e:#}");
         }
         config::keep_file();
     }
-    // 仅为当前用户安装：按 config.toml 设置登录时自动启动（手动改过配置文件的话以文件为准，也顺带更新程序的位置）
     #[cfg(windows)]
     let user_autostart = user_install.then(|| {
         let on = config::settings().autostart;
@@ -2011,7 +1824,6 @@ pub fn run() {
         on
     });
     enable_dpi_awareness();
-    // 先清理上次残留的目录，再创建本次的（同一个前缀）
     ephemeral::sweep_stale();
     #[cfg(target_os = "macos")]
     if let Err(e) = host::mic::cleanup_stale() {
@@ -2019,7 +1831,6 @@ pub fn run() {
     }
     #[cfg(target_os = "linux")]
     ephemeral::isolate_caches();
-    // Linux：上次被强制结束时留下的剪贴板文件挂载点（FUSE）
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
@@ -2057,8 +1868,6 @@ pub fn run() {
             updater: Default::default(),
             account,
         })
-        // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
-        // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
         .on_permission_request(|_, kind| match kind {
             PermissionKind::Microphone => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
@@ -2129,18 +1938,13 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             exit_on_signals(handle.clone());
-            // Windows：安装包升级、卸载这一份 Airhand 时让托盘退出（见 winsvc::watch_quit）
             #[cfg(windows)]
             {
                 let h = handle.clone();
                 winsvc::watch_quit(move || h.exit(0));
             }
-            // 仅调试构建：只当控制端，方便开发时调试控制端：直接打开控制台，不启动本进程里的被控端。
-            // 同一台机器上调试用的 headless_host 和它读的是同一个配置文件、取回的是同一个控制码，
-            // 两个被控端一起登记会在服务器上互相顶替
             let dev_controller =
                 cfg!(debug_assertions) && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some();
-            // 被控端一直运行，打开控制台也不停
             let hosting = if service_mode {
                 Some(start_service_link(&handle, &hub))
             } else if dev_controller {
@@ -2152,8 +1956,6 @@ pub fn run() {
                 )))
             };
             app.state::<AppState>().services.lock().unwrap().host = hosting;
-            // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
-            // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
@@ -2163,7 +1965,6 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                // 只当控制端时用不到被控端的权限
                 if !dev_controller {
                     host::macos::request_permissions();
                 }
@@ -2171,7 +1972,6 @@ pub fn run() {
                 login_item_startup(hub.clone());
             }
 
-            // 中转服务器切换 → 切换当前服务器的登录会话与控制端认证
             let mut link_rx = config::watch_link();
             let acct_link = Arc::clone(&account_setup);
             let mut prev_server = link_rx.borrow_and_update().server.clone();
@@ -2185,7 +1985,6 @@ pub fn run() {
                 }
             });
 
-            // 状态（或界面语言）变化 → 刷新托盘 / 通知控制台
             let mut rx = hub.subscribe();
             let acct_status = account_setup;
             tauri::async_runtime::spawn(async move {
@@ -2246,8 +2045,6 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");
-    // 单实例一直占到进程退出。仅为当前用户安装时交给下面的检查：运行中别的用户为所有用户安装了 Airhand 的话，
-    // 这一份让开，那时提前放开
     #[cfg(windows)]
     let instance = if user_install {
         watch_service_installed(app.handle().clone(), instance);
@@ -2256,8 +2053,6 @@ pub fn run() {
         Some(instance)
     };
     let _instance = instance;
-    // macOS：和其它平台一样启动后只有托盘（菜单栏）图标，程序坞里没有图标；打开控制台时才显示。
-    // 打包的 .app 在 Info.plist 里声明了 LSUIElement，这里是给直接运行的可执行文件用的
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app;
@@ -2266,7 +2061,6 @@ pub fn run() {
     };
 
     app.run(|app, event| match event {
-        // 托盘程序：关闭所有窗口时不退出
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
@@ -2278,8 +2072,6 @@ pub fn run() {
                 sv.host = None;
                 sv.controller = None;
             }
-            // 还有远程控制就当它结束了：先锁屏（见 host::ending），
-            // 再让虚拟显示器恢复原样（被控端在本进程里运行时；没用过它就什么也不做）
             host::ending::shutdown();
             host::virtual_display::shutdown();
             popout::close_all(app);
@@ -2298,10 +2090,8 @@ pub fn run() {
             if let Err(e) = host::mic::shutdown() {
                 warn!("stopping the virtual microphone: {e}");
             }
-            // Linux：对方复制的文件所在的 FUSE 文件系统。挂载在静态变量里，退出时不会自己卸
             #[cfg(target_os = "linux")]
             clipfiles::linux::shutdown();
-            // Linux：托盘图标、GStreamer 缓存所在的目录（内存盘 XDG_RUNTIME_DIR 里），退出时删掉
             #[cfg(target_os = "linux")]
             ephemeral::remove_with_retry(&ephemeral::process_dir(), Duration::from_secs(1));
         }
@@ -2309,7 +2099,6 @@ pub fn run() {
     });
 }
 
-/// Windows 安装版：被控端在系统服务里运行。打开 Airhand 时服务没有运行就启动它；服务停止后托盘也退出。
 #[cfg(windows)]
 fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
     hub.send_modify(|s| {
@@ -2325,8 +2114,6 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
             warn!("can't start the Airhand Plus service: {e:#}");
         }
     });
-    // 剪贴板里的文件：替服务里的被控端（SYSTEM）放进剪贴板、以登录的用户的身份读文件（见 winsvc::clip）
-    // 任务一直跑到进程退出（不等它）
     drop(winsvc::clip::start_tray());
     let app = app.clone();
     Hosting::Service(winsvc::ipc::AgentLink::start(hub.clone(), move || {
@@ -2334,11 +2121,6 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
     }))
 }
 
-/// Windows 仅为当前用户安装：每隔一会儿看看这台电脑是不是（被别的用户）为所有用户安装了 Airhand。
-/// 装了的话这一份让开（不能两个被控端同时运行），先把占着的、看得到的东西都放掉，再问用户要不要卸载这一份，然后退出：
-/// * 停下本进程里的被控端和控制端，不再写配置文件；
-/// * 关掉控制台、弹出窗口，拿掉托盘图标：被控端停了，菜单里的控制码、连接状态都不对了；
-/// * 放开单实例（`instance`）：问的时候为所有用户安装的那份托盘就能打开了（例如那边安装程序的完成页上点"运行 Airhand"）
 #[cfg(windows)]
 fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
     std::thread::spawn(move || {
@@ -2357,7 +2139,6 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
             sv.controller = None;
         }
         config::freeze();
-        // 窗口和托盘图标要在主线程上关，关完了再往下走（主线程卡住的话最多等几秒）
         let (closed, wait) = std::sync::mpsc::channel();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -2380,8 +2161,6 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
 }
 
-/// macOS：用户在系统设置里授予 / 收回权限、打开 / 关掉登录时自动启动时刷新托盘菜单
-/// （菜单里有未授权的提示、登录时自动启动的勾选）。
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
@@ -2398,12 +2177,10 @@ fn watch_permissions(hub: StatusHub) {
                 last = now;
                 hub.send_modify(|_| {});
             }
-            // 问系统要几毫秒到几十毫秒（XPC），不占用异步运行时的线程
             let Ok(item) = tokio::task::spawn_blocking(login_item::state).await else {
                 continue;
             };
             let before = hub.borrow().login_item;
-            // 还没查过（启动时由 login_item_startup 查）或者没变：不动
             if before.is_none() || item == before {
                 continue;
             }
@@ -2416,8 +2193,6 @@ fn watch_permissions(hub: StatusHub) {
     });
 }
 
-/// macOS：启动时查一下登录时自动启动的状态。第一次从"应用程序"文件夹运行时（config.toml 里还没有 `autostart`）
-/// 和 Windows 一样默认打开，只做这一次：之后用户在菜单或者系统设置里关掉了就一直关着（见 [`login_item`]）。
 #[cfg(target_os = "macos")]
 fn login_item_startup(hub: StatusHub) {
     use login_item::State;
@@ -2431,12 +2206,9 @@ fn login_item_startup(hub: StatusHub) {
                         record_login_item(s);
                         state = Some(s);
                     }
-                    // 没记下来：下次启动再试
                     Err(e) => warn!("{e}"),
                 },
-                // 已经登记过（例如删掉重装）：照现在的记下来，不改
                 Some(s @ (State::On | State::NeedsApproval)) => record_login_item(s),
-                // 不是 App、还不在"应用程序"文件夹里：放进去之后第一次运行时再做
                 Some(State::NotInstalled) | None => {}
             }
         }
@@ -2444,8 +2216,6 @@ fn login_item_startup(hub: StatusHub) {
     });
 }
 
-/// macOS：菜单里的"卸载 Airhand…"。确认之后停掉被控端和控制端、配置文件不再写入，再按顺序清理（见 [`uninstall`]），
-/// 最后告诉用户结果并退出
 #[cfg(target_os = "macos")]
 fn uninstall_app(app: &AppHandle) {
     let Some(mtm) = objc2::MainThreadMarker::new() else {
@@ -2458,7 +2228,6 @@ fn uninstall_app(app: &AppHandle) {
     EXITING.store(true, Ordering::Release);
     let state = app.state::<AppState>();
     {
-        // 正在控制本机的连接断开，控制台的会话也断开
         let mut sv = state.services.lock().unwrap();
         sv.host = None;
         sv.controller = None;
@@ -2466,9 +2235,7 @@ fn uninstall_app(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.destroy();
     }
-    // 还没完全停下的被控端不能再把配置文件写回去，删掉也不再重新生成
     config::freeze();
-    // 菜单栏图标要在删偏好设置之前拿掉（见 tray::remove）
     tray::remove(app);
     let plan = uninstall::Plan {
         bundle: login_item::bundle(),
@@ -2484,7 +2251,6 @@ fn uninstall_app(app: &AppHandle) {
     app.exit(0);
 }
 
-/// macOS：把登录时自动启动的状态记进 config.toml（只是记录，以系统设置为准）
 #[cfg(target_os = "macos")]
 fn record_login_item(s: login_item::State) {
     let on = match s {
@@ -2500,16 +2266,12 @@ fn record_login_item(s: login_item::State) {
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    // 只输出到 stderr，绝不写日志文件
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init();
 }
 
-/// Linux：收到 SIGTERM（注销/关机）、SIGINT（终端里按 Ctrl+C）、SIGHUP 时正常退出，照样清理临时目录。
-///
-/// 信号处理函数里只做一件事：往管道里写一个字节（异步信号安全），由单独的线程读到后通知事件循环退出。
 #[cfg(target_os = "linux")]
 fn exit_on_signals(app: AppHandle) {
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -2558,7 +2320,6 @@ pub(crate) fn enable_dpi_awareness() {
         use windows::Win32::UI::HiDpi::{
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
         };
-        // 清单中已声明；这里再设置一次以防万一（已设置时会返回错误，忽略即可）
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 }

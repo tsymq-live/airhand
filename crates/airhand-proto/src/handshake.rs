@@ -103,40 +103,28 @@ use minicbor::{Decode, Encode};
 use crate::cbor::open_enum;
 use crate::session::QualitySettings;
 
-/// AEAD 认证标签的长度
 pub const TAG_LEN: usize = 16;
-/// 密封单元末尾的计数（nonce）的长度
 pub const NONCE_LEN: usize = 8;
-/// 密封单元比明文多出来的：标签 + 计数（见模块说明的"之后的每一帧"）
 pub const SEAL_OVERHEAD: usize = TAG_LEN + NONCE_LEN;
-/// 公钥（X25519）
 pub type PublicKey = [u8; 32];
-/// 握手的每条消息（包括 [`crate::signal::ClientMsg::Connect::init`]）最多这么大
 pub const MAX_MSG: usize = 16 * 1024;
 
-/// 三种 Noise 握手的名字
 pub const NOISE_KNOWN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 pub const NOISE_FIRST: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 pub const NOISE_PAIRING: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 
-/// SPAKE2 里的两个身份
 pub const PAKE_CONTROLLER: &[u8] = b"airhand controller";
 pub const PAKE_HOST: &[u8] = b"airhand host";
 
 open_enum! {
-    /// 握手的认证模式（见模块说明）。
     pub enum Pattern {
-        /// 控制端记着被控端的公钥：`Noise_IK`
         Known = 0 => "known",
-        /// 第一次连：`Noise_XX`
         First = 1 => "first",
-        /// 带着配对码：SPAKE2 + `Noise_XXpsk3`
         Pairing = 2 => "pairing",
     }
 }
 
 impl Pattern {
-    /// Noise 的协议名；不认识的模式没有
     pub fn noise(self) -> Option<&'static str> {
         match self {
             Pattern::Known => Some(NOISE_KNOWN),
@@ -147,40 +135,30 @@ impl Pattern {
     }
 }
 
-/// 控制端 → 被控端：握手的第一条消息（经服务器转交，见模块说明）。
 #[derive(Encode, Decode, Debug, Clone)]
 #[cbor(map)]
 pub struct HandshakeInit {
-    /// 握手的模式。被控端不认识（[`Pattern::Unknown`]）就回答 [`HandshakeError::Unsupported`]
     #[n(0)]
     pub pattern: Pattern,
-    /// SPAKE2 的第一条消息（配对时）
     #[cbor(n(1), with = "minicbor::bytes")]
     pub pake: Option<Vec<u8>>,
-    /// Noise 的第 1 条消息
     #[cbor(n(2), with = "minicbor::bytes")]
     pub noise: Vec<u8>,
 }
 
-/// 被控端 → 控制端（握手期间的每一条）
 #[derive(Encode, Decode, Debug, Clone, Default)]
 #[cbor(map)]
 pub struct HandshakeReply {
-    /// 握手失败的原因（明文：这时还没有共同的密钥，服务器也能伪造它，所以只用来提示，不改变任何信任）
     #[n(0)]
     pub error: Option<HandshakeError>,
-    /// SPAKE2 的第二条消息（配对时）
     #[cbor(n(1), with = "minicbor::bytes")]
     pub pake: Option<Vec<u8>>,
-    /// Noise 的第 2 条消息
     #[cbor(n(2), with = "minicbor::bytes")]
     pub noise: Option<Vec<u8>>,
-    /// 加密的 [`HostVerdict`]：控制通道上被控端 → 控制端的第一个密封单元（计数 0，不带长度前缀）
     #[cbor(n(3), with = "minicbor::bytes")]
     pub verdict: Option<Vec<u8>>,
 }
 
-/// 控制端 → 被控端：Noise 的第 3 条消息（[`Pattern::First`] / [`Pattern::Pairing`]）
 #[derive(Encode, Decode, Debug, Clone)]
 pub struct HandshakeFinish {
     #[cbor(n(0), with = "minicbor::bytes")]
@@ -188,91 +166,61 @@ pub struct HandshakeFinish {
 }
 
 open_enum! {
-    /// 握手失败（明文，见 [`HandshakeReply::error`]）
     pub enum HandshakeError {
-        /// 不认识的握手模式
         Unsupported = 0 => "unsupported",
-        /// 被控端解不开：控制端记着的被控端公钥不对（对方重装过、换了身份，或者有人在中间冒充）
         UnknownKey = 1 => "unknownKey",
-        /// 配对码不对
         PairingFailed = 2 => "pairingFailed",
-        /// 被控端现在不接受配对（没有配对码，或者输错太多次、暂停了）
         PairingUnavailable = 3 => "pairingUnavailable",
-        /// 消息格式不对
         Malformed = 4 => "malformed",
-        /// 被控端当前已关闭远程控制
         RemoteControlDisabled = 5 => "remoteControlDisabled",
-        /// 被控端当前处于勿扰时段
         DoNotDisturb = 6 => "doNotDisturb",
     }
 }
 
-/// 控制端的介绍，在控制端最后一条 Noise 消息的负载里（加密、认证过）
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ControllerIntro {
     #[n(0)]
     pub version: u16,
-    /// 控制端的名称（空字符串表示不知道）和系统
     #[n(1)]
     pub name: String,
     #[n(2)]
     pub os: String,
-    /// 开始时的画质：被控端一开始就按它建编码器（之后的变化是 `ControllerMsg::Settings`）
     #[n(3)]
     pub settings: QualitySettings,
-    /// 开始时要不要声音（之后的变化是 `ControllerMsg::Audio`）
     #[n(4)]
     pub audio: bool,
-    /// 开始时看哪几个显示器；空的是只看主显示器。
     #[n(5)]
     pub view: Vec<crate::session::StreamView>,
-    /// 开始时要不要防窥模式（之后的变化是 `ControllerMsg::Privacy`，见 `crate::session` 的"防窥模式"）：
-    /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
-    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
-    /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
     #[cbor(n(7), skip_if = "crate::session::is_false")]
     pub terminal: bool,
-    /// 开始时期望的自定义虚拟屏幕与分辨率（重连或新建虚拟屏会话时带上；`None` 时不写进线上的数组以保持旧线兼容）
     #[cbor(n(8), skip_if = "Option::is_none")]
     pub virtual_display: Option<crate::session::VirtualDisplayConfig>,
 }
 
-/// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct HostVerdict {
-    /// 被控端的会话版本。
     #[n(0)]
     pub version: u16,
-    /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
 }
 
 open_enum! {
-    /// 被控端为什么拒绝
     pub enum Refusal {
-        /// 没有双方都能说的会话版本
         Incompatible = 0 => "incompatible",
-        /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
-        /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
-        /// 被控端已关闭远程控制
         RemoteControlDisabled = 3 => "remoteControlDisabled",
-        /// 被控端处于勿扰时段
         DoNotDisturb = 4 => "doNotDisturb",
     }
 }
 
-/// 控制端的确认：控制通道上控制端 → 被控端的第一帧密文（计数 0），收到决定之后马上发。
-/// 被控端解开它才显示这个控制端（见模块说明的"确认"）。以后可以加字段
 #[derive(Encode, Decode, Debug, Clone, Default, PartialEq, Eq)]
 #[cbor(map)]
 pub struct Confirm {}
 
-/// Noise 的 prologue：把握手绑定到这条 [`HandshakeInit`]（除了 Noise 消息本身）
 pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
     let mut p = b"airhand e2e 9".to_vec();
     p.extend_from_slice(&init.pattern.code().to_le_bytes());
@@ -283,7 +231,6 @@ pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
     p
 }
 
-/// SPAKE2 的密码：配对码，加上控制码（同一个配对码在别的控制码上算出来的不一样）
 pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
     let mut p = b"airhand pairing 9".to_vec();
     p.extend_from_slice(&code.to_le_bytes());
@@ -291,7 +238,6 @@ pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
     p
 }
 
-/// 安全码：从两端一样的一段随机字节（`airhand_link` 从握手的哈希派生）取 6 位数，写成 `123-456`
 pub fn safety_code(seed: &[u8; 32]) -> String {
     let n = u64::from_le_bytes(seed[..8].try_into().unwrap()) % 1_000_000;
     format!("{:03}-{:03}", n / 1000, n % 1000)
@@ -341,7 +287,6 @@ mod tests {
         assert_eq!(safety_code(&[0; 32]), "000-000");
     }
 
-    /// 以后的模式、拒绝原因、握手错误：解得出来，留着原值
     #[test]
     fn unknown_patterns_and_refusals_keep_their_values() {
         let mut e = minicbor::Encoder::new(Vec::new());

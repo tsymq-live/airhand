@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import os
 
-/// 一个 Opus 包（48 kHz 立体声，20 ms），带着采集时间和到达时刻（抖动缓冲据此量晚到量）
 struct AudioPacket {
     var start: Bool
     var ptsUs: Int64
@@ -10,8 +9,6 @@ struct AudioPacket {
     var arrivedNs: Int64
 }
 
-/// 声音的输入输出：一个 AVAudioEngine 同时负责播放对方的声音和录本机的麦克风
-/// （同一个引擎才能做回声消除：对方的声音从扬声器放出来，不会再被录回去）
 final class AudioIO {
     static let shared = AudioIO()
 
@@ -116,7 +113,6 @@ final class AudioIO {
     }
 }
 
-/// Opus 解码 → 自适应 PCM 抖动缓冲 → 声卡（和 Android 的 AudioPlayer.kt 一样）
 final class AudioPlayer {
     private let sync: AvSync
     private let token: Int64
@@ -171,7 +167,6 @@ final class AudioPlayer {
             peak = 0
         }
         #endif
-        // 第一包会裁掉编码器前瞻：裁掉的是开头的采样
         let skipped = max(960 - frames, 0)
         decoder.pcm.withUnsafeBufferPointer { pcm in
             os_unfair_lock_lock(&lock)
@@ -198,7 +193,6 @@ final class AudioPlayer {
     }
 }
 
-/// 本机麦克风 → 48 kHz 单声道 → Opus（32 kbps，每包 20 ms）→ 声音包，交给被控端的虚拟麦克风
 final class MicCapture {
     private let deliver: (Data) -> Void
     private var encoder: OpusEncoder?

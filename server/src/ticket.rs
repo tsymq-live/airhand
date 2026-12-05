@@ -1,5 +1,3 @@
-//! 中心 Ed25519 [`RelayTicket`] 签名与边缘本地零回源验签。
-
 use std::sync::RwLock;
 
 use airhand_proto::framing;
@@ -10,14 +8,12 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 
 const MAX_TICKET_BYTES: usize = 2048;
 
-/// 中心侧中继票据签名器（使用 Ed25519 私钥，可附带轮换窗口期的上一代公钥）。
 pub struct TicketSigner {
     pair: Ed25519KeyPair,
     prev_public_key: Option<Vec<u8>>,
 }
 
 impl TicketSigner {
-    /// 从已持久化的 PKCS#8 私钥恢复；不存在时生成全新 Ed25519 PKCS#8 文档并在返回值第二项带出供写入 `meta` 表。
     pub fn from_pkcs8_or_generate(
         existing_pkcs8: Option<&[u8]>,
         prev_public_key: Option<Vec<u8>>,
@@ -68,7 +64,6 @@ impl TicketSigner {
         Ok(framing::to_vec(&ticket))
     }
 
-    /// 返回当前及轮换窗口期旧公钥的 64 位小写十六进制编码清单，通过 `NodeWelcome` 下发给边缘节点。
     pub fn public_keys_hex(&self) -> Vec<String> {
         let mut out = vec![hex::encode(self.pair.public_key().as_ref())];
         if let Some(prev) = &self.prev_public_key {
@@ -81,7 +76,6 @@ impl TicketSigner {
     }
 }
 
-/// 边缘侧本地验签器：维护中心通过 WSS 下发的公钥集合，无需网络请求即可校验票据。
 #[derive(Default)]
 pub struct TicketVerifier {
     keys: RwLock<Vec<Vec<u8>>>,
@@ -184,21 +178,16 @@ mod tests {
             .set_public_keys_hex(&new_signer.public_keys_hex())
             .unwrap();
 
-        // Happy path
         let got = verifier.verify(&wire, "edge-1", 995).unwrap();
         assert_eq!(got, payload);
 
-        // Key rotation window: old key ticket still accepted when prev_public_key is present
         let old_wire = old_signer.sign(&payload).unwrap();
         assert_eq!(verifier.verify(&old_wire, "edge-1", 995).unwrap(), payload);
 
-        // Wrong node_id rejected
         assert!(verifier.verify(&wire, "edge-2", 995).is_err());
 
-        // Expired rejected
         assert!(verifier.verify(&wire, "edge-1", 1001).is_err());
 
-        // Tampered signature/payload rejected
         let mut tampered = wire.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0x55;

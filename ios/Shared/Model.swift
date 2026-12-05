@@ -1,6 +1,5 @@
 import Foundation
 
-/// 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`）
 enum Codec: Int, CaseIterable, Codable, Identifiable {
     case h264 = 0, h265 = 1, av1 = 2
 
@@ -14,11 +13,9 @@ enum Codec: Int, CaseIterable, Codable, Identifiable {
         return allCases.first { $0.wire.caseInsensitiveCompare(s) == .orderedSame }
     }
 
-    /// 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264）
     static let priority: [Codec] = [.av1, .h265, .h264]
 }
 
-/// 画质设置，与 `QualitySettings` 对应
 struct Quality: Equatable, Codable {
     var fps: Int
     var kbps: Int
@@ -82,7 +79,6 @@ struct Quality: Equatable, Codable {
     }
 }
 
-/// 画质预设：与桌面控制台（client/src/lib/presets.ts）、Android 相同
 enum Preset: String, CaseIterable, Identifiable {
     case saver, balanced, smooth, hd, native
 
@@ -99,7 +95,6 @@ enum Preset: String, CaseIterable, Identifiable {
     static func match(_ q: Quality) -> Preset? { allCases.first { $0.fps == q.fps && $0.kbps == q.kbps && $0.maxShort == q.maxShort } }
 }
 
-/// 显示给用户的问题，与 Rust 的 `airhand_link::Problem` 对应（JSON 以 kind 区分）
 struct Problem: Equatable, Error {
     var kind: String
     var detail: String? = nil
@@ -108,10 +103,8 @@ struct Problem: Equatable, Error {
     var peer: Int? = nil
     var ours: Int? = nil
 
-    /// 对方有意结束，或者要用户来决定（对方的身份变了、要配对码、版本不兼容），不应该自动重连
     var isFinal: Bool { Problem.final.contains(kind) }
 
-    /// 端到端握手的问题：要用户输入配对码
     var needsPairing: Bool {
         ["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"].contains(kind)
     }
@@ -127,7 +120,6 @@ struct Problem: Equatable, Error {
     }
 }
 
-/// 与中转服务器的连接状态
 enum ServerState: Equatable {
     case connecting, connected, disconnected(Problem)
 
@@ -160,12 +152,10 @@ struct DisplayInfo: Equatable, Identifiable {
     static func parseList(_ a: [Any]?) -> [DisplayInfo] { (a ?? []).compactMap { $0 as? JSON }.map(parse) }
 }
 
-/// 系统操作，与 Rust 的 `airhand_proto::session::SystemAction` 对应
 enum SystemAction: String, CaseIterable {
     case back, home, recents, notifications, quickSettings, screenshot, lockScreen, powerMenu, volumeUp, volumeDown
 }
 
-/// 被控端是哪种系统：决定默认的操作方式、快捷键和导航键
 enum OsKind: String {
     case windows, mac, linux, android, ios, unknown = ""
 
@@ -197,45 +187,29 @@ enum OsKind: String {
     }
 }
 
-/// 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
-/// 对方是装了虚拟显示器驱动的 Windows、允许了“辅助功能”的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
 enum PrivacyState: String, CaseIterable {
-    /// 开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许“辅助功能”
     case unavailable
-    /// 被控端的设置不允许（config.toml 的 privacy_mode）
     case notAllowed
     case off
-    /// 正在打开（Windows 换成虚拟显示器要几秒钟）
     case starting
     case on
-    /// 刚才没能打开（对方已经恢复原样），detail 是原因
     case failed
 
-    /// 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了
     static func fromWire(_ s: String?) -> PrivacyState { s.flatMap(PrivacyState.init(rawValue:)) ?? .unavailable }
 
-    /// 开关是开着的：开着或者正在打开
     var active: Bool { self == .on || self == .starting }
-    /// 这台被控端能开（开关可以点）
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
-/// 被控端能不能接本机的手柄（Rust 的 `GamepadSupport`，见 Gamepads.swift）
 enum GamepadSupport: String, CaseIterable {
-    /// 对方的平台不支持（macOS）
     case unsupported
-    /// 缺驱动：Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput
     case noDriver
-    /// Linux 上对方的 Airhand 不能用 /dev/uinput
     case noPermission
     case ready
-    /// 插不上虚拟手柄（detail 是原因），对方在用到时重试
     case failed
 
-    /// 不认识的（对方版本新增的；Rust 那边已经报成 unsupported）当作不支持
     static func fromWire(_ s: String?) -> GamepadSupport { s.flatMap(GamepadSupport.init(rawValue:)) ?? .unsupported }
 
-    /// 手柄的输入发得过去（插不上的也发：对方在用到时重试）
     var usable: Bool { self == .ready || self == .failed }
 }
 
@@ -259,7 +233,6 @@ struct EncoderInfo: Equatable {
     var height: Int
 }
 
-/// 被控端发来的提示（`NoticeView`）。`active`：`awdl` 的（对方 Mac 走 Wi-Fi、AWDL 开着；false 是撤下）
 struct Notice: Equatable {
     var kind: String
     var detail: String?
@@ -278,14 +251,12 @@ struct Stats: Equatable {
 }
 
 enum Code {
-    /// 用户输入的控制码 → 6 位数字（允许空格 / 短横线），不合法返回 nil。规则与 `airhand_proto::parse_code` 相同
     static func parse(_ input: String) -> String? {
         let digits = input.filter { !$0.isWhitespace && $0 != "-" }
         guard digits.count == 6, digits.allSatisfy({ $0.isASCII && $0.isNumber }), digits.first != "0" else { return nil }
         return digits
     }
 
-    /// 从任意文本里找出一个控制码（例如粘贴的是“控制码：123 456”）
     static func find(_ text: String?) -> String? {
         guard let text, text.count <= 200 else { return nil }
         let re = try! NSRegularExpression(pattern: #"(?<!\d)([1-9]\d{2})[\s-]?(\d{3})(?!\d)"#)

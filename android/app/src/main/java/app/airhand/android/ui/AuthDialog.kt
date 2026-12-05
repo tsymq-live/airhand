@@ -89,41 +89,42 @@ enum class AuthModalMode {
     FORGOT,
 }
 
+private val ACCOUNT_ERROR_RES = mapOf(
+    "invalid_credentials" to R.string.account_err_invalid_credentials,
+    "username_taken" to R.string.account_err_username_taken,
+    "invalid_username" to R.string.account_err_username_rule,
+    "invalid_password" to R.string.account_err_password_length,
+    "invite_required" to R.string.account_err_invite_required,
+    "invalid_invite_code" to R.string.account_err_invalid_invite,
+    "invite_expired" to R.string.account_err_invite_expired,
+    "invite_exhausted" to R.string.account_err_invite_exhausted,
+    "registration_disabled" to R.string.account_err_registration_disabled,
+    "account_disabled" to R.string.account_err_account_disabled,
+    "rate_limited" to R.string.account_err_rate_limited,
+    "setup_completed" to R.string.account_err_setup_completed,
+    "email_required" to R.string.account_err_email_required,
+    "invalid_email" to R.string.account_err_invalid_email,
+    "email_taken" to R.string.account_err_email_taken,
+    "email_code_required" to R.string.account_err_email_code_required,
+    "email_code_invalid" to R.string.account_err_email_code_invalid,
+    "email_code_expired" to R.string.account_err_email_code_expired,
+    "email_code_too_many_attempts" to R.string.account_err_email_code_too_many,
+    "email_cooldown" to R.string.account_err_email_cooldown,
+    "email_send_failed" to R.string.account_err_email_send_failed,
+    "smtp_not_configured" to R.string.account_err_smtp_not_configured,
+    "invalid_login_challenge" to R.string.account_err_invalid_login_challenge,
+    "ambiguous_email" to R.string.account_err_ambiguous_email,
+    "network_error" to R.string.account_err_network,
+    "tls_error" to R.string.account_err_network,
+    "invalid_server" to R.string.account_err_network,
+)
+
 fun mapAccountError(ctx: Context, err: Throwable): String {
     if (err !is AccountException) return err.message ?: ctx.getString(R.string.account_err_network)
-    return when (err.code) {
-        "invalid_credentials" -> ctx.getString(R.string.account_err_invalid_credentials)
-        "username_taken" -> ctx.getString(R.string.account_err_username_taken)
-        "invalid_username" -> ctx.getString(R.string.account_err_username_rule)
-        "invalid_password" -> ctx.getString(R.string.account_err_password_length)
-        "invite_required" -> ctx.getString(R.string.account_err_invite_required)
-        "invalid_invite_code" -> ctx.getString(R.string.account_err_invalid_invite)
-        "invite_expired" -> ctx.getString(R.string.account_err_invite_expired)
-        "invite_exhausted" -> ctx.getString(R.string.account_err_invite_exhausted)
-        "registration_disabled" -> ctx.getString(R.string.account_err_registration_disabled)
-        "account_disabled" -> ctx.getString(R.string.account_err_account_disabled)
-        "rate_limited" -> ctx.getString(R.string.account_err_rate_limited)
-        "setup_completed" -> ctx.getString(R.string.account_err_setup_completed)
-        "email_required" -> ctx.getString(R.string.account_err_email_required)
-        "invalid_email" -> ctx.getString(R.string.account_err_invalid_email)
-        "email_taken" -> ctx.getString(R.string.account_err_email_taken)
-        "email_code_required" -> ctx.getString(R.string.account_err_email_code_required)
-        "email_code_invalid" -> ctx.getString(R.string.account_err_email_code_invalid)
-        "email_code_expired" -> ctx.getString(R.string.account_err_email_code_expired)
-        "email_code_too_many_attempts" -> ctx.getString(R.string.account_err_email_code_too_many)
-        "email_cooldown" -> ctx.getString(R.string.account_err_email_cooldown)
-        "email_send_failed" -> ctx.getString(R.string.account_err_email_send_failed)
-        "smtp_not_configured" -> ctx.getString(R.string.account_err_smtp_not_configured)
-        "invalid_login_challenge" -> ctx.getString(R.string.account_err_invalid_login_challenge)
-        "ambiguous_email" -> ctx.getString(R.string.account_err_ambiguous_email)
-        "network_error", "tls_error", "invalid_server" -> ctx.getString(R.string.account_err_network)
-        else -> err.message.ifBlank { ctx.getString(R.string.account_err_network) }
-    }
+    val res = ACCOUNT_ERROR_RES[err.code]
+    return if (res != null) ctx.getString(res) else err.message.ifBlank { ctx.getString(R.string.account_err_network) }
 }
 
-/**
- * 原生登录、注册与首次管理员初始化对话框（Google 极简白底 + 克制浅绿点缀）。
- */
 @Composable
 fun AuthDialog(
     initialMode: AuthModalMode,
@@ -199,35 +200,45 @@ fun AuthDialog(
         }
     }
 
-    fun submitLogin() {
-        val u = username.trim()
-        if (busy || u.isEmpty() || password.isEmpty()) return
+    fun <T> launchBusy(
+        onFailureExtra: ((Throwable) -> Unit)? = null,
+        block: suspend () -> T,
+        onOk: (T) -> Unit,
+    ) {
         busy = true
         error = null
         scope.launch {
-            runCatching { app.account.loginPassword(u, password, langTag) }
-                .onSuccess { res ->
-                    when (res) {
-                        is LoginResult.Challenge -> {
-                            challenge = res.challenge
-                            email = ""
-                            emailCode = ""
-                            codeSent = !res.challenge.needsEmailBinding
-                            cooldown = res.challenge.cooldownSecs.toInt().coerceAtLeast(0)
-                            busy = false
-                        }
-                        is LoginResult.SignedIn -> {
-                            password = ""
-                            resetEmailState()
-                            busy = false
-                            onDismiss()
-                        }
-                    }
+            runCatching { block() }
+                .onSuccess {
+                    onOk(it)
+                    busy = false
                 }
                 .onFailure { err ->
                     error = mapAccountError(ctx, err)
                     busy = false
+                    onFailureExtra?.invoke(err)
                 }
+        }
+    }
+
+    fun submitLogin() {
+        val u = username.trim()
+        if (busy || u.isEmpty() || password.isEmpty()) return
+        launchBusy(block = { app.account.loginPassword(u, password, langTag) }) { res ->
+            when (res) {
+                is LoginResult.Challenge -> {
+                    challenge = res.challenge
+                    email = ""
+                    emailCode = ""
+                    codeSent = !res.challenge.needsEmailBinding
+                    cooldown = res.challenge.cooldownSecs.toInt().coerceAtLeast(0)
+                }
+                is LoginResult.SignedIn -> {
+                    password = ""
+                    resetEmailState()
+                    onDismiss()
+                }
+            }
         }
     }
 
@@ -272,27 +283,29 @@ fun AuthDialog(
             error = ctx.getString(R.string.account_err_invalid_email)
             return
         }
-        busy = true
-        error = null
-        scope.launch {
-            runCatching {
-                app.account.verifyLoginEmail(
-                    challengeToken = cur.challengeToken,
-                    code = trimmedCode,
-                    email = if (cur.needsEmailBinding) trimmedEmail else null,
-                )
-            }
-                .onSuccess {
-                    password = ""
-                    resetEmailState()
-                    busy = false
-                    onDismiss()
-                }
-                .onFailure { err ->
-                    error = mapAccountError(ctx, err)
-                    busy = false
-                }
+        launchBusy(block = {
+            app.account.verifyLoginEmail(
+                challengeToken = cur.challengeToken,
+                code = trimmedCode,
+                email = if (cur.needsEmailBinding) trimmedEmail else null,
+            )
+        }) {
+            password = ""
+            resetEmailState()
+            onDismiss()
         }
+    }
+
+    fun validateNewPassword(): Boolean {
+        if (!AccountAuthRules.isValidPassword(password)) {
+            error = ctx.getString(R.string.account_err_password_length)
+            return false
+        }
+        if (password != confirmPassword) {
+            error = ctx.getString(R.string.account_err_password_mismatch)
+            return false
+        }
+        return true
     }
 
     fun submitForgot() {
@@ -307,35 +320,18 @@ fun AuthDialog(
             error = ctx.getString(R.string.account_err_email_code_required)
             return
         }
-        if (!AccountAuthRules.isValidPassword(password)) {
-            error = ctx.getString(R.string.account_err_password_length)
-            return
-        }
-        if (password != confirmPassword) {
-            error = ctx.getString(R.string.account_err_password_mismatch)
-            return
-        }
-        busy = true
-        error = null
-        scope.launch {
-            runCatching {
-                app.account.confirmPasswordReset(
-                    email = trimmedEmail,
-                    code = trimmedCode,
-                    newPassword = password,
-                )
-            }
-                .onSuccess {
-                    password = ""
-                    confirmPassword = ""
-                    emailCode = ""
-                    resetDone = true
-                    busy = false
-                }
-                .onFailure { err ->
-                    error = mapAccountError(ctx, err)
-                    busy = false
-                }
+        if (!validateNewPassword()) return
+        launchBusy(block = {
+            app.account.confirmPasswordReset(
+                email = trimmedEmail,
+                code = trimmedCode,
+                newPassword = password,
+            )
+        }) {
+            password = ""
+            confirmPassword = ""
+            emailCode = ""
+            resetDone = true
         }
     }
 
@@ -357,42 +353,25 @@ fun AuthDialog(
                 return
             }
         }
-        if (!AccountAuthRules.isValidPassword(password)) {
-            error = ctx.getString(R.string.account_err_password_length)
-            return
-        }
-        if (password != confirmPassword) {
-            error = ctx.getString(R.string.account_err_password_mismatch)
-            return
-        }
+        if (!validateNewPassword()) return
         if (regMode == "invite" && inviteCode.trim().isEmpty()) {
             error = ctx.getString(R.string.account_err_invite_required)
             return
         }
-        busy = true
-        error = null
-        scope.launch {
-            runCatching {
-                app.account.registerPassword(
-                    username = u,
-                    password = password,
-                    displayName = displayName.trim().takeIf { it.isNotEmpty() },
-                    inviteCode = inviteCode.trim().takeIf { it.isNotEmpty() },
-                    email = trimmedEmail.takeIf { it.isNotEmpty() },
-                    emailCode = if (verifyEmailOnRegister) emailCode.trim() else null,
-                )
-            }
-                .onSuccess {
-                    password = ""
-                    confirmPassword = ""
-                    resetEmailState()
-                    busy = false
-                    onDismiss()
-                }
-                .onFailure { err ->
-                    error = mapAccountError(ctx, err)
-                    busy = false
-                }
+        launchBusy(block = {
+            app.account.registerPassword(
+                username = u,
+                password = password,
+                displayName = displayName.trim().takeIf { it.isNotEmpty() },
+                inviteCode = inviteCode.trim().takeIf { it.isNotEmpty() },
+                email = trimmedEmail.takeIf { it.isNotEmpty() },
+                emailCode = if (verifyEmailOnRegister) emailCode.trim() else null,
+            )
+        }) {
+            password = ""
+            confirmPassword = ""
+            resetEmailState()
+            onDismiss()
         }
     }
 
@@ -403,55 +382,32 @@ fun AuthDialog(
             error = ctx.getString(R.string.account_err_username_rule)
             return
         }
-        if (!AccountAuthRules.isValidPassword(password)) {
-            error = ctx.getString(R.string.account_err_password_length)
-            return
-        }
-        if (password != confirmPassword) {
-            error = ctx.getString(R.string.account_err_password_mismatch)
-            return
-        }
-        busy = true
-        error = null
-        scope.launch {
-            runCatching {
+        if (!validateNewPassword()) return
+        launchBusy(
+            onFailureExtra = { err ->
+                if (err is AccountException && err.code == "setup_completed") {
+                    scope.launch { runCatching { app.account.refreshServerInfo() } }
+                }
+            },
+            block = {
                 app.account.completeSetup(
                     username = u,
                     password = password,
                     displayName = displayName.trim().takeIf { it.isNotEmpty() },
                 )
-            }
-                .onSuccess {
-                    password = ""
-                    confirmPassword = ""
-                    busy = false
-                    onDismiss()
-                }
-                .onFailure { err ->
-                    error = mapAccountError(ctx, err)
-                    busy = false
-                    if (err is AccountException && err.code == "setup_completed") {
-                        runCatching { app.account.refreshServerInfo() }
-                    }
-                }
+            },
+        ) {
+            password = ""
+            confirmPassword = ""
+            onDismiss()
         }
     }
 
     fun startOAuth(provider: String? = null) {
         if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            runCatching { app.account.startBrowserLogin() }
-                .onSuccess { start ->
-                    busy = false
-                    val url = if (provider != null) app.account.oauthUrl(provider, start) else start.loginUrl
-                    openExternal(url)
-                }
-                .onFailure { err ->
-                    error = mapAccountError(ctx, err)
-                    busy = false
-                }
+        launchBusy(block = { app.account.startBrowserLogin() }) { start ->
+            val url = if (provider != null) app.account.oauthUrl(provider, start) else start.loginUrl
+            openExternal(url)
         }
     }
 
@@ -650,85 +606,42 @@ fun AuthDialog(
                                 imeAction = ImeAction.Done,
                                 onDone = ::submitSetup,
                             )
-                            Button(
-                                onClick = ::submitSetup,
+                            AuthPrimaryButton(
+                                text = stringResource(R.string.account_setup_submit),
                                 enabled = !busy && username.isNotBlank() && password.isNotEmpty() && confirmPassword.isNotEmpty(),
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.account_setup_submit))
-                            }
+                                busy = busy,
+                                onClick = ::submitSetup,
+                            )
                         }
 
                         challenge != null -> {
                             val ch = challenge!!
                             val needAddress = ch.needsEmailBinding
                             if (needAddress) {
-                                AuthTextField(
+                                AuthEmailField(
                                     value = email,
                                     onValueChange = { email = it },
                                     label = stringResource(R.string.account_email),
-                                    placeholder = stringResource(R.string.account_email_hint),
-                                    leading = Icons.Outlined.Email,
                                     enabled = !busy,
-                                    imeAction = ImeAction.Next,
-                                    keyboardType = KeyboardType.Email,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AuthTextField(
-                                    value = emailCode,
-                                    onValueChange = { emailCode = it },
-                                    label = stringResource(R.string.account_email_code),
-                                    placeholder = stringResource(R.string.account_email_code_hint),
-                                    leading = Icons.Outlined.Key,
-                                    enabled = !busy,
-                                    imeAction = ImeAction.Done,
-                                    onDone = ::submitChallenge,
-                                    keyboardType = KeyboardType.Number,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { sendCode("login") },
-                                    enabled = !busy &&
-                                        !sendingCode &&
-                                        cooldown == 0 &&
-                                        (!needAddress || AccountAuthRules.isValidEmail(email.trim())),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.height(56.dp),
-                                ) {
-                                    Text(
-                                        when {
-                                            cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
-                                            codeSent -> stringResource(R.string.account_resend_code)
-                                            else -> stringResource(R.string.account_send_code)
-                                        },
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            Button(
+                            EmailCodeRow(
+                                code = emailCode,
+                                onCodeChange = { emailCode = it },
+                                enabled = !busy,
+                                canSend = !busy && !sendingCode && cooldown == 0 && (!needAddress || AccountAuthRules.isValidEmail(email.trim())),
+                                cooldown = cooldown,
+                                codeSent = codeSent,
+                                imeAction = ImeAction.Done,
+                                onDone = ::submitChallenge,
+                                onSend = { sendCode("login") },
+                            )
+                            AuthPrimaryButton(
+                                text = stringResource(R.string.account_verify_login_submit),
+                                enabled = !busy && emailCode.trim().isNotEmpty() && (!needAddress || AccountAuthRules.isValidEmail(email.trim())),
+                                busy = busy,
                                 onClick = ::submitChallenge,
-                                enabled = !busy &&
-                                    emailCode.trim().isNotEmpty() &&
-                                    (!needAddress || AccountAuthRules.isValidEmail(email.trim())),
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.account_verify_login_submit))
-                            }
+                            )
                             TextButton(
                                 onClick = {
                                     error = null
@@ -811,48 +724,22 @@ fun AuthDialog(
                         }
 
                         mode == AuthModalMode.FORGOT -> {
-                            AuthTextField(
+                            AuthEmailField(
                                 value = email,
                                 onValueChange = { email = it },
                                 label = stringResource(R.string.account_email),
-                                placeholder = stringResource(R.string.account_email_hint),
-                                leading = Icons.Outlined.Email,
                                 enabled = !busy,
-                                imeAction = ImeAction.Next,
-                                keyboardType = KeyboardType.Email,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AuthTextField(
-                                    value = emailCode,
-                                    onValueChange = { emailCode = it },
-                                    label = stringResource(R.string.account_email_code),
-                                    placeholder = stringResource(R.string.account_email_code_hint),
-                                    leading = Icons.Outlined.Key,
-                                    enabled = !busy,
-                                    imeAction = ImeAction.Next,
-                                    keyboardType = KeyboardType.Number,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { sendCode("reset_password") },
-                                    enabled = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.height(56.dp),
-                                ) {
-                                    Text(
-                                        when {
-                                            cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
-                                            codeSent -> stringResource(R.string.account_resend_code)
-                                            else -> stringResource(R.string.account_send_code)
-                                        },
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
+                            EmailCodeRow(
+                                code = emailCode,
+                                onCodeChange = { emailCode = it },
+                                enabled = !busy,
+                                canSend = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
+                                cooldown = cooldown,
+                                codeSent = codeSent,
+                                imeAction = ImeAction.Next,
+                                onSend = { sendCode("reset_password") },
+                            )
                             if (codeSent) {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
@@ -899,22 +786,12 @@ fun AuthDialog(
                                 imeAction = ImeAction.Done,
                                 onDone = ::submitForgot,
                             )
-                            Button(
+                            AuthPrimaryButton(
+                                text = stringResource(R.string.account_forgot_submit),
+                                enabled = !busy && AccountAuthRules.isValidEmail(email.trim()) && emailCode.trim().isNotEmpty() && password.isNotEmpty() && confirmPassword.isNotEmpty(),
+                                busy = busy,
                                 onClick = ::submitForgot,
-                                enabled = !busy &&
-                                    AccountAuthRules.isValidEmail(email.trim()) &&
-                                    emailCode.trim().isNotEmpty() &&
-                                    password.isNotEmpty() &&
-                                    confirmPassword.isNotEmpty(),
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.account_forgot_submit))
-                            }
+                            )
                         }
 
                         mode == AuthModalMode.REGISTER && regMode == "admin_only" -> {
@@ -988,49 +865,23 @@ fun AuthDialog(
                                 enabled = !busy,
                                 imeAction = ImeAction.Next,
                             )
-                            AuthTextField(
+                            AuthEmailField(
                                 value = email,
                                 onValueChange = { email = it },
                                 label = stringResource(if (verifyEmailOnRegister) R.string.account_email else R.string.account_email_optional),
-                                placeholder = stringResource(R.string.account_email_hint),
-                                leading = Icons.Outlined.Email,
                                 enabled = !busy,
-                                imeAction = ImeAction.Next,
-                                keyboardType = KeyboardType.Email,
                             )
                             if (verifyEmailOnRegister) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AuthTextField(
-                                        value = emailCode,
-                                        onValueChange = { emailCode = it },
-                                        label = stringResource(R.string.account_email_code),
-                                        placeholder = stringResource(R.string.account_email_code_hint),
-                                        leading = Icons.Outlined.Key,
-                                        enabled = !busy,
-                                        imeAction = ImeAction.Next,
-                                        keyboardType = KeyboardType.Number,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedButton(
-                                        onClick = { sendCode("register") },
-                                        enabled = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.height(56.dp),
-                                    ) {
-                                        Text(
-                                            when {
-                                                cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
-                                                codeSent -> stringResource(R.string.account_resend_code)
-                                                else -> stringResource(R.string.account_send_code)
-                                            },
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
+                                EmailCodeRow(
+                                    code = emailCode,
+                                    onCodeChange = { emailCode = it },
+                                    enabled = !busy,
+                                    canSend = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
+                                    cooldown = cooldown,
+                                    codeSent = codeSent,
+                                    imeAction = ImeAction.Next,
+                                    onSend = { sendCode("register") },
+                                )
                             }
                             AuthPasswordField(
                                 value = password,
@@ -1065,23 +916,17 @@ fun AuthDialog(
                                     onDone = ::submitRegister,
                                 )
                             }
-                            Button(
-                                onClick = ::submitRegister,
+                            AuthPrimaryButton(
+                                text = stringResource(R.string.account_register_submit),
                                 enabled = !busy &&
                                     username.isNotBlank() &&
                                     password.isNotEmpty() &&
                                     confirmPassword.isNotEmpty() &&
                                     (regMode != "invite" || inviteCode.isNotBlank()) &&
                                     (!verifyEmailOnRegister || (AccountAuthRules.isValidEmail(email.trim()) && emailCode.trim().isNotEmpty())),
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.account_register_submit))
-                            }
+                                busy = busy,
+                                onClick = ::submitRegister,
+                            )
                         }
 
                         else -> {
@@ -1122,18 +967,12 @@ fun AuthDialog(
                                     }
                                 }
                             }
-                            Button(
-                                onClick = ::submitLogin,
+                            AuthPrimaryButton(
+                                text = stringResource(R.string.account_sign_in),
                                 enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.account_sign_in))
-                            }
+                                busy = busy,
+                                onClick = ::submitLogin,
+                            )
                             if (showBrowserOAuth) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -1213,6 +1052,93 @@ fun AuthDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AuthPrimaryButton(
+    text: String,
+    enabled: Boolean,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(46.dp),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text)
+    }
+}
+
+@Composable
+private fun AuthEmailField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    enabled: Boolean,
+) {
+    AuthTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        placeholder = stringResource(R.string.account_email_hint),
+        leading = Icons.Outlined.Email,
+        enabled = enabled,
+        imeAction = ImeAction.Next,
+        keyboardType = KeyboardType.Email,
+    )
+}
+
+@Composable
+private fun EmailCodeRow(
+    code: String,
+    onCodeChange: (String) -> Unit,
+    enabled: Boolean,
+    canSend: Boolean,
+    cooldown: Int,
+    codeSent: Boolean,
+    imeAction: ImeAction,
+    onDone: () -> Unit = {},
+    onSend: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AuthTextField(
+            value = code,
+            onValueChange = onCodeChange,
+            label = stringResource(R.string.account_email_code),
+            placeholder = stringResource(R.string.account_email_code_hint),
+            leading = Icons.Outlined.Key,
+            enabled = enabled,
+            imeAction = imeAction,
+            onDone = onDone,
+            keyboardType = KeyboardType.Number,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedButton(
+            onClick = onSend,
+            enabled = canSend,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.height(56.dp),
+        ) {
+            Text(
+                when {
+                    cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
+                    codeSent -> stringResource(R.string.account_resend_code)
+                    else -> stringResource(R.string.account_send_code)
+                },
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1327,6 +1253,11 @@ private fun OAuthButtons(
     onStartBrowser: () -> Unit,
     onStartProvider: (String) -> Unit,
 ) {
+    val providers = listOf(
+        Triple("google", R.string.account_oauth_google, oauth?.google == true),
+        Triple("github", R.string.account_oauth_github, oauth?.github == true),
+        Triple("wechat", R.string.account_oauth_wechat, oauth?.wechat == true),
+    )
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick = onStartBrowser,
@@ -1340,37 +1271,17 @@ private fun OAuthButtons(
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.account_sign_in_browser), maxLines = 1)
         }
-        if (oauth?.google == true) {
-            OutlinedButton(
-                onClick = { onStartProvider("google") },
-                enabled = !busy,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-            ) {
-                Text(stringResource(R.string.account_oauth_google))
-            }
-        }
-        if (oauth?.github == true) {
-            OutlinedButton(
-                onClick = { onStartProvider("github") },
-                enabled = !busy,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-            ) {
-                Text(stringResource(R.string.account_oauth_github))
-            }
-        }
-        if (oauth?.wechat == true) {
-            OutlinedButton(
-                onClick = { onStartProvider("wechat") },
-                enabled = !busy,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-            ) {
-                Text(stringResource(R.string.account_oauth_wechat))
+        providers.forEach { (id, labelRes, shown) ->
+            if (shown) {
+                OutlinedButton(
+                    onClick = { onStartProvider(id) },
+                    enabled = !busy,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                ) {
+                    Text(stringResource(labelRes))
+                }
             }
         }
     }

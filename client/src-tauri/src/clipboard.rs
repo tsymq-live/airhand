@@ -1,12 +1,3 @@
-//! 剪贴板双向同步（被控端与控制端共用）：文本，和复制的文件（只发清单，粘贴时才传，见 `airhand_link::files`）。
-//!
-//! * 检测到变化后才读取内容：Windows 用 `GetClipboardSequenceNumber`，Linux 用 XFIXES 的
-//!   选择所有者变化通知，macOS 用 `NSPasteboard.changeCount`（都不需要读取内容，几乎零开销）；
-//! * 记录"双方已一致"的内容哈希，抑制回声（A 写入 B → B 检测到变化 → 又发回 A）；
-//! * 对方复制的文件由 [`crate::clipfiles`] 放进本机剪贴板；本机剪贴板里是自己放的那些时不算本机复制了文件；
-//! * Windows 服务里的被控端（SYSTEM）看不到资源管理器复制的文件（剪贴板里只看得到文字），复制了哪些文件请托盘读
-//!   （见 `winsvc::clip`）。
-
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -17,12 +8,9 @@ use airhand_link::files::RemoteOffer;
 use airhand_proto::session::MAX_CLIPBOARD_TEXT;
 use tracing::{debug, info, warn};
 
-/// 轮询间隔（被控端与控制端相同；作为平台通知之外的兜底检查）
 pub const POLL: Duration = airhand_link::controller::CLIPBOARD_POLL;
 
-/// 其它程序占用剪贴板时的读取退避（总等待约 370 ms）
 const READ_BACKOFF: [u64; 5] = [20, 40, 60, 100, 150];
-/// 写入被占用时的退避（共 8 次尝试，最长等 820 ms）
 const WRITE_BACKOFF: [u64; 7] = [20, 40, 60, 100, 150, 200, 250];
 
 fn changes_tx() -> &'static tokio::sync::watch::Sender<u64> {
@@ -53,10 +41,6 @@ pub fn sequence() -> u32 {
     0
 }
 
-/// 在剪贴板对象上执行操作。
-///
-/// X11 的剪贴板内容由"所有者"进程提供，arboard 的最后一个实例释放后内容就没了，
-/// 所以 Linux 上整个进程共用一个一直存活的实例；Windows 上每次新建即可。
 fn with_clipboard<T>(
     f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
 ) -> Result<T, arboard::Error> {
@@ -86,7 +70,6 @@ pub fn set_text(text: &str) -> Result<(), arboard::Error> {
 fn hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
-    // 0 保留为"未同步"
     h.finish() | 1
 }
 
@@ -102,8 +85,6 @@ fn hash_clip(c: &Clip) -> u64 {
     }
 }
 
-/// 剪贴板里复制的文件（没有时为 `None`）。Windows 服务里的被控端请托盘以登录的用户的身份读（见模块说明）；
-/// 没有托盘时自己读（多半读不到，反正也公告不了：本机的文件也要托盘读）
 fn get_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     #[cfg(windows)]
     if crate::winsvc::is_agent()
@@ -114,7 +95,6 @@ fn get_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     local_files()
 }
 
-/// 托盘替服务里的被控端读：本机剪贴板里复制的文件，自己放进去的对方的文件不算（见模块说明）
 #[cfg(windows)]
 pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     if crate::clipfiles::is_ours() {
@@ -123,7 +103,6 @@ pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error>
     local_files()
 }
 
-/// 本进程读剪贴板里复制的文件
 fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     #[cfg(windows)]
     {
@@ -134,20 +113,17 @@ fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
         }
     }
     match with_clipboard(|c| c.get().file_list()) {
-        // 自己放进去的对方的文件（Linux：本程序挂的文件系统里的）不算本机复制的
         Ok(files)
             if !files.is_empty() && !files.iter().all(|f| crate::clipfiles::is_our_path(f)) =>
         {
             Ok(Some(files))
         }
         Ok(_) | Err(arboard::Error::ContentNotAvailable) => Ok(None),
-        // 有的平台上剪贴板里不是文件时报的是别的错误：当作没有文件，接着读文本
         Err(arboard::Error::ConversionFailure) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// 剪贴板里是什么：复制的文件优先，不然是文本。自己放进去的对方的文件不算（见模块说明）
 fn read_clip() -> Result<Option<Clip>, arboard::Error> {
     for attempt in 0..=READ_BACKOFF.len() {
         if crate::clipfiles::is_ours() {
@@ -167,15 +143,12 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
         match read {
             Ok(c) => return Ok(c),
             Err(e) if attempt == READ_BACKOFF.len() => return Err(e),
-            // 其它程序正占用剪贴板，稍后重试；失败不能被缓存成这个序号没有内容。
             Err(_) => std::thread::sleep(Duration::from_millis(READ_BACKOFF[attempt])),
         }
     }
     unreachable!()
 }
 
-/// 读取一个在读前后序号一致的剪贴板快照：Windows 上部分应用复制时会连续触发多次序号跳变，
-/// 重读一次即可拿到稳定后的新序号和内容，避免丢掉刚读完的快照再等下一轮。
 fn read_snapshot(
     mut seq_fn: impl FnMut() -> u32,
     mut read: impl FnMut() -> Result<Option<Clip>, arboard::Error>,
@@ -218,8 +191,6 @@ fn write_text_until(t: &str, cancel: &dyn Fn() -> bool) -> bool {
     retry_write(cancel, || set_text(t).is_ok())
 }
 
-/// 整个进程只有一个写入任务。正在写一项时，其余更新只保留最新的一项；
-/// 不让不同会话或连续更新创建无界的阻塞任务，也不让旧写入晚于新写入完成。
 #[derive(Default)]
 struct ClipboardWriter(Mutex<Writes>);
 
@@ -244,7 +215,6 @@ impl ClipboardWriter {
         self.0.lock().unwrap().pending.is_some()
     }
 
-    /// true 表示调用方需要启动唯一的写任务。
     fn push(&self, text: String, synced: &Arc<AtomicU64>, echo: &Arc<AtomicU64>) -> bool {
         let mut state = self.0.lock().unwrap();
         state.pending = Some(Update {
@@ -269,7 +239,6 @@ impl ClipboardWriter {
                     }
                 }
             };
-            // 会话已经结束的、尚未开始的写入不再执行。
             if update.synced.strong_count() == 0 {
                 continue;
             }
@@ -293,19 +262,10 @@ fn writer() -> &'static Arc<ClipboardWriter> {
     WRITER.get_or_init(Arc::default)
 }
 
-/// 一次读取这么久还没返回算慢。剪贴板里的内容可能要复制它的程序现做（延迟渲染），内容大（Excel 里一大片）、
-/// 要经网络现取（远程桌面、虚拟机）时要好几秒，那个程序不响应时要等到系统放弃（Windows 最多 30 秒）。
-/// 读的还是剪贴板里现在的内容就一直等：晚到的照样同步；剪贴板已经换了内容的就不再等它，读新的
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-/// 同时在跑的读取最多这么多个，包括不再等的、还卡着的：卡住的线程收不回来，不能每次都开新的
 const MAX_READS: usize = 3;
-/// 连续读失败这么多次（约 3 秒）才记警告：别的程序偶尔正开着剪贴板，下一次就好了
 const FAILURES_TO_WARN: u32 = 10;
 
-/// 只等一个读取的结果。所有会话共享按剪贴板序号缓存的结果；
-/// poll 只取已经完成的结果，慢的系统调用不能暂停会话或堆积阻塞任务。
-/// 读的是剪贴板里现在的内容时一直等它（慢也不丢）；剪贴板换了内容、在等的读取 [`READ_TIMEOUT`] 还没返回，
-/// 就不再等它，读新的（不然新内容要等旧的读完才同步得出去）。卡着没返回的读取最多留 [`MAX_READS`] 个。
 #[derive(Default)]
 struct ClipboardReader(Mutex<Reads>);
 
@@ -315,24 +275,18 @@ type ReadResult = Result<Option<Arc<Clip>>, arboard::Error>;
 struct Reads {
     latest: Option<(u32, Option<Arc<Clip>>)>,
     pending: Option<Pending>,
-    /// 在跑的读取，包括不再等的、还没返回的
     running: Arc<AtomicUsize>,
-    /// 连续读失败的次数
     failures: u32,
-    /// 卡着的读取占满了名额，在等它们返回（只记一次日志）
     saturated: bool,
 }
 
-/// 正在等结果的读取
 struct Pending {
     seq: u32,
     started: Instant,
     rx: tokio::sync::oneshot::Receiver<(u32, ReadResult)>,
-    /// 已经记过"读得慢"的日志
     slow: bool,
 }
 
-/// 在跑的一个读取：读完（或者读取 panic）时从计数里减掉
 struct Running(Arc<AtomicUsize>);
 
 impl Running {
@@ -379,7 +333,6 @@ impl ClipboardReader {
                     state.latest = Some((read_seq, clip));
                     state.pending = None;
                 }
-                // 下一次 poll 重读
                 Ok((_, Err(e))) => {
                     state.failures += 1;
                     if state.failures == FAILURES_TO_WARN {
@@ -395,7 +348,6 @@ impl ClipboardReader {
                 }
                 Err(TryRecvError::Empty)
                     if now.saturating_duration_since(p.started) < READ_TIMEOUT => {}
-                // 剪贴板已经换了内容：不再等旧的（线程收不回来，还算在 running 里），读新的
                 Err(TryRecvError::Empty) if p.seq != seq => {
                     warn!(
                         seq = p.seq,
@@ -404,7 +356,6 @@ impl ClipboardReader {
                     );
                     state.pending = None;
                 }
-                // 读的还是现在的内容：接着等，晚到的照样同步
                 Err(TryRecvError::Empty) => {
                     if !std::mem::replace(&mut p.slow, true) {
                         warn!(
@@ -470,14 +421,10 @@ fn reader() -> &'static ClipboardReader {
     READER.get_or_init(ClipboardReader::default)
 }
 
-/// 单个会话的同步状态。
 pub struct ClipSync {
     last_seq: u32,
     synced: Arc<AtomicU64>,
-    /// 最近一次由本端写入远端内容时记录的哈希：只用于抑制这一次写入产生的回声，
-    /// 不会阻止用户之后在本地再次显式复制相同的内容。
     echo: Arc<AtomicU64>,
-    /// 最近放进本机剪贴板的对方的文件：会话结束时还在剪贴板里的话拿掉
     applied: Mutex<Option<RemoteOffer>>,
 }
 
@@ -485,7 +432,6 @@ impl ClipSync {
     pub fn new() -> Self {
         #[cfg(windows)]
         win_watch::start();
-        // 从"当前状态"开始，只同步之后的变化
         Self {
             last_seq: sequence(),
             synced: Arc::new(AtomicU64::new(0)),
@@ -504,21 +450,17 @@ impl ClipSync {
         }
     }
 
-    /// 剪贴板可能发生变化或后台读取完成时的通知接收端。
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         #[cfg(windows)]
         win_watch::start();
         changes_tx().subscribe()
     }
 
-    /// 忽略当前剪贴板变化序号（例如“允许同步剪切板”关闭期间发生的本机复制，避免重新打开时泄漏）
     pub fn skip_current(&mut self) {
         self.last_seq = sequence();
     }
 
-    /// 本机剪贴板有新内容（文本、复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
-        // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。
         if writer().busy() {
             return None;
         }
@@ -547,7 +489,6 @@ impl ClipSync {
         }
         self.last_seq = seq;
         let Some(clip) = clip else {
-            // 非文本/空内容/本程序放置的虚拟文件：清除同步状态，避免之后再复制相同文本被误拦截。
             self.synced.store(0, Ordering::Release);
             self.echo.store(0, Ordering::Release);
             return None;
@@ -560,16 +501,13 @@ impl ClipSync {
         Some((*clip).clone())
     }
 
-    /// 对方复制了文件：放进本机剪贴板（粘贴时才传，见 [`crate::clipfiles`]）
     pub fn apply_files(&self, offer: RemoteOffer) {
-        // 之后本机再复制同样的东西也要同步过去
         self.synced.store(0, Ordering::Release);
         self.echo.store(0, Ordering::Release);
         *self.applied.lock().unwrap() = Some(offer.clone());
         crate::clipfiles::apply(offer);
     }
 
-    /// 串行写入对端的最新文本。只有写入成功才更新同步哈希；写入期间 poll 不回传中间状态。
     pub fn apply(&self, text: String) {
         if text.len() > MAX_CLIPBOARD_TEXT {
             return;
@@ -589,7 +527,6 @@ impl ClipSync {
     }
 }
 
-/// 控制端会话用它同步本机剪贴板（见 `airhand_link::controller::Frontend::Desktop`）
 impl airhand_link::controller::ClipboardSync for ClipSync {
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
@@ -609,7 +546,6 @@ impl airhand_link::controller::ClipboardSync for ClipSync {
 }
 
 impl Drop for ClipSync {
-    /// 会话结束了：本机剪贴板里还是它的文件的话拿掉（之后粘贴也取不到了）
     fn drop(&mut self) {
         if let Some(offer) = self.applied.lock().unwrap().take() {
             crate::clipfiles::withdraw(&offer);
@@ -645,7 +581,6 @@ mod tests {
                     .is_none()
             );
         }
-        // 同一线程上的会话仍可处理心跳；序号变化后只发布新读数。
         tokio::task::yield_now().await;
         release.send(()).unwrap();
         let text = tokio::time::timeout(Duration::from_secs(5), async {
@@ -669,7 +604,6 @@ mod tests {
         );
     }
 
-    /// 一直轮询到读出结果（读取在阻塞线程上）
     async fn poll_until(
         reader: &ClipboardReader,
         seq: u32,
@@ -689,7 +623,6 @@ mod tests {
         .unwrap()
     }
 
-    /// 复制它的程序现做得很慢（内容大、要经网络取）：剪贴板还是它时一直等，不开新的读取，晚到的照样交出来
     #[tokio::test]
     async fn a_slow_read_of_the_current_content_is_still_delivered() {
         let reader = ClipboardReader::default();
@@ -716,7 +649,6 @@ mod tests {
         assert_eq!(got.as_deref(), Some(&Clip::Text("late".into())));
     }
 
-    /// 读取一直不返回、剪贴板又换了内容：等一会儿（READ_TIMEOUT）就不再等旧的，读新的
     #[tokio::test]
     async fn a_stuck_read_of_replaced_content_is_left_behind() {
         let reader = ClipboardReader::default();
@@ -730,25 +662,21 @@ mod tests {
                 })
                 .is_none()
         );
-        // 旧的还没等够：接着等，不开新的读取
         assert!(
             reader
                 .poll(2, start + READ_TIMEOUT / 2, || panic!("still waiting"))
                 .is_none()
         );
         assert_eq!(reader.0.lock().unwrap().pending.as_ref().unwrap().seq, 1);
-        // 等够了：读新的（卡住的那个还没返回）
         let got = poll_until(&reader, 2, start + READ_TIMEOUT, "new").await;
         assert_eq!(got.as_deref(), Some(&Clip::Text("new".into())));
     }
 
-    /// 卡住的读取最多留 MAX_READS 个：满了就先不读，有一个返回了再接着读
     #[tokio::test]
     async fn stuck_reads_are_capped() {
         let reader = ClipboardReader::default();
         let start = Instant::now();
         let mut releases = Vec::new();
-        // 每次剪贴板都换了内容、之前的读取都等够了还没返回
         for seq in 0..MAX_READS as u32 {
             let (release, wait) = mpsc::channel::<()>();
             releases.push(release);
@@ -768,7 +696,6 @@ mod tests {
         assert!(reader.0.lock().unwrap().pending.is_none());
         assert!(reader.poll(seq, late, || panic!("too many")).is_none());
         assert!(reader.0.lock().unwrap().pending.is_none());
-        // 一个卡住的返回了
         releases.pop().unwrap().send(()).unwrap();
         let got = poll_until(&reader, seq, late, "new").await;
         assert_eq!(got.as_deref(), Some(&Clip::Text("new".into())));
@@ -824,7 +751,6 @@ mod tests {
         assert_eq!(snap_seq, 11);
         assert_eq!(snap_res.unwrap(), Some(Clip::Text("fresh".into())));
 
-        // 连续跳变超出重试次数时返回读取前序号，避免被缓存成最新序号下的半截状态
         let mut jumping = [1u32, 2, 3, 4, 5, 6, 7, 8].into_iter();
         let (torn_seq, _) = read_snapshot(
             || jumping.next().unwrap(),
@@ -879,30 +805,25 @@ mod tests {
         let mut sync = ClipSync::with_seq(1);
         let writer = ClipboardWriter::default();
 
-        // 1. 远端写入 "hello"：成功写入后更新 synced 与 echo
         assert!(writer.push("hello".into(), &sync.synced, &sync.echo));
         writer.drain(|_, _| true);
         assert_eq!(sync.synced.load(Ordering::Acquire), hash("hello"));
         assert_eq!(sync.echo.load(Ordering::Acquire), hash("hello"));
 
-        // 2. 本机随即读到这次写入的内容：回声被抑制一次，echo 被消费清零
         let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
         assert_eq!(sync.poll_with(2, false, || 2, clip), None);
         assert_eq!(sync.echo.load(Ordering::Acquire), 0);
 
-        // 3. 用户在本机再次显式复制相同文本 "hello"：可以再次发出
         let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
         assert_eq!(
             sync.poll_with(3, false, || 3, clip),
             Some(Clip::Text("hello".into()))
         );
 
-        // 4. 剪贴板变成截图/非文本（None）：清空 synced 与 echo
         assert_eq!(sync.poll_with(4, false, || 4, Some(None)), None);
         assert_eq!(sync.synced.load(Ordering::Acquire), 0);
         assert_eq!(sync.echo.load(Ordering::Acquire), 0);
 
-        // 5. 写入失败不更新 synced 与 echo
         assert!(writer.push("fail".into(), &sync.synced, &sync.echo));
         writer.drain(|_, _| false);
         assert_eq!(sync.synced.load(Ordering::Acquire), 0);
@@ -910,7 +831,6 @@ mod tests {
     }
 }
 
-/// Windows：用隐藏消息窗口监听 `WM_CLIPBOARDUPDATE`，剪贴板变化时立即唤醒会话轮询。
 #[cfg(windows)]
 mod win_watch {
     use std::sync::Once;
@@ -1003,7 +923,6 @@ mod win_watch {
     }
 }
 
-/// Linux：监听 CLIPBOARD 选择的所有者变化（XFIXES），每次变化计数加一，作用相当于 Windows 的剪贴板序号。
 #[cfg(target_os = "linux")]
 mod x11_watch {
     use std::sync::Once;
@@ -1031,7 +950,6 @@ mod x11_watch {
                                 tracing::warn!("can't watch the clipboard: {e:#}");
                             }
                         }
-                        // 连接断开：可能错过了变化，让下一次轮询重新读取
                         SEQ.fetch_add(1, Ordering::AcqRel);
                         super::wake_clipboard();
                         std::thread::sleep(Duration::from_secs(5));

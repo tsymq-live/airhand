@@ -1,16 +1,4 @@
-//! 运行时产生的文件：用完就删，不留在系统里。
-//!
-//! Airhand 要保存的东西（设置、控制码、我的设备）都只在 config.toml 一个文件里（见 [`crate::config`]）；
-//! 除此之外不在磁盘上留下任何东西。控制台没打开时完全不创建 WebView，因此不会产生其它文件。
-//! 控制端界面需要 WebView（Windows：WebView2；Linux：WebKitGTK），WebView 需要一个用户数据目录；
-//! 这里把它放到临时目录中的随机子目录，并开启隐私模式（不持久化 Cookie/缓存），在窗口关闭和程序退出时彻底删除。
 //! macOS 的 WKWebView 不需要数据目录，隐私模式下不保存网页数据；不过 WebKit 和 Metal 会以 bundle ID
-//! 在系统的临时 / 缓存目录（/var/folders）里建几个目录（大多是空的），那是系统框架自己管的，
-//! 卸载时怎么清掉见 docs/usage.zh-CN.md 的"卸载"。
-//! Linux 上还有几样东西不得不写文件：托盘图标只能以文件形式交给 AppIndicator；WebKitGTK 的媒体解码
-//! （GStreamer）会写插件缓存；Mesa 会写着色器缓存。前两者都放进本进程专用的随机目录（`XDG_RUNTIME_DIR`
-//! 内存盘），退出时删除；着色器磁盘缓存直接关掉（控制台只画 2D 画面，没有影响）。
-//! 万一进程被强杀，下次启动时也会先清理残留目录。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -27,8 +15,6 @@ pub fn new_dir() -> PathBuf {
     std::env::temp_dir().join(format!("{PREFIX}{:016x}", rand::random::<u64>()))
 }
 
-/// 本进程专用的目录（托盘图标、GStreamer 缓存）：优先放在 `XDG_RUNTIME_DIR`（内存盘、仅本用户可见），
-/// 没有时放临时目录。退出时整个删除。
 #[cfg(target_os = "linux")]
 pub fn process_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -38,19 +24,15 @@ pub fn process_dir() -> PathBuf {
     .clone()
 }
 
-/// 让 WebKitGTK 用到的库不在用户目录里写缓存。必须在启动任何线程、创建任何窗口之前调用
-/// （WebKit 的子进程会继承这些环境变量）。用户自己设置过的变量保持不变。
 #[cfg(target_os = "linux")]
 pub fn isolate_caches() {
     let dir = process_dir();
     let _ = std::fs::create_dir_all(&dir);
     let vars = [
-        // GStreamer 插件缓存（默认 ~/.cache/gstreamer-1.0）
         (
             "GST_REGISTRY",
             dir.join("gst-registry.bin").into_os_string(),
         ),
-        // Mesa / NVIDIA 的着色器磁盘缓存（默认 ~/.cache/mesa_shader_cache、~/.nv）
         ("MESA_SHADER_CACHE_DISABLE", "true".into()),
         ("__GL_SHADER_DISK_CACHE", "0".into()),
     ];
@@ -70,7 +52,6 @@ fn runtime_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-/// 清理之前异常退出残留的目录（单实例锁保证不会误删正在使用的目录）。
 pub fn sweep_stale() {
     #[allow(unused_mut)]
     let mut places = vec![(std::env::temp_dir(), PREFIX)];
@@ -92,7 +73,6 @@ pub fn sweep_stale() {
     }
 }
 
-/// 删除目录；WebView 进程退出需要一点时间，所以会重试直到超时。
 pub fn remove_with_retry(path: &PathBuf, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
@@ -110,7 +90,6 @@ pub fn remove_with_retry(path: &PathBuf, timeout: Duration) -> bool {
     }
 }
 
-/// 后台删除（不阻塞调用方）。
 pub fn remove_in_background(path: PathBuf) {
     std::thread::spawn(move || {
         remove_with_retry(&path, Duration::from_secs(30));

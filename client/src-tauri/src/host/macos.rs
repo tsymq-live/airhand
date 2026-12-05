@@ -1,9 +1,3 @@
-//! macOS 被控端的公共部分：系统权限、显示器枚举、笔记本的盖子、锁屏状态、CoreMedia 时间换算、线程优先级。
-//!
-//! macOS 上采集屏幕 / 系统声音需要"屏幕与系统录音"权限，注入键鼠需要"辅助功能"权限，
-//! 都只能由本机用户在"系统设置 → 隐私与安全性"里授予。被控端启动时会请求一次（系统弹出对话框），
-//! 没有授权时托盘菜单里会一直提示，并且可以直接打开对应的设置页面。
-
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::{Once, OnceLock};
@@ -33,12 +27,10 @@ unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
-/// `io_object_t`
 type IoObject = u32;
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
-    /// 返回的字典交给 `IOServiceGetMatchingService`（它负责释放）
     fn IOServiceMatching(name: *const c_char) -> *mut c_void;
     fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> IoObject;
     fn IORegistryEntryCreateCFProperty(
@@ -49,12 +41,9 @@ unsafe extern "C" {
     ) -> Option<NonNull<CFType>>;
 }
 
-/// 被控端需要的系统权限是否已经授予。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Permissions {
-    /// 屏幕与系统录音（采集画面和声音）
     pub screen: bool,
-    /// 辅助功能（注入键盘和鼠标）
     pub input: bool,
 }
 
@@ -65,18 +54,14 @@ pub fn permissions() -> Permissions {
     }
 }
 
-/// 能否采集屏幕和系统声音
 pub fn screen_allowed() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
-/// 能否注入键盘和鼠标事件
 pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }
 
-/// 请求还没有授予的权限（系统弹出对话框）。每次运行只请求一次：
-/// 对话框里点了"拒绝"之后，系统不会再弹，需要用户自己去系统设置里打开。
 pub fn request_permissions() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -102,21 +87,18 @@ pub fn request_permissions() {
     });
 }
 
-/// 系统设置里的隐私页面
 #[derive(Debug, Clone, Copy)]
 pub enum PrivacyPane {
     ScreenRecording,
     Accessibility,
 }
 
-/// 打开"系统设置 → 隐私与安全性"里对应的页面。
 pub fn open_privacy_settings(pane: PrivacyPane) {
     let anchor = match pane {
         PrivacyPane::ScreenRecording => "Privacy_ScreenCapture",
         PrivacyPane::Accessibility => "Privacy_Accessibility",
     };
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
-    // 在后台等 open 退出（不等的话会留下僵尸进程），不阻塞菜单事件
     std::thread::spawn(move || {
         if let Err(e) = std::process::Command::new("/usr/bin/open")
             .arg(url)
@@ -127,10 +109,6 @@ pub fn open_privacy_settings(pane: PrivacyPane) {
     });
 }
 
-/// 没有"屏幕与系统录音"权限，无法采集画面和声音。
-///
-/// 会话已经用 [`Notice::MissingPermissions`](airhand_proto::session::Notice::MissingPermissions)
-/// 告诉控制端了，所以采集线程认出这个错误后不再把它当作采集失败发过去（见 [`super::missing_permission`]）。
 #[derive(Debug)]
 pub struct PermissionDenied;
 
@@ -151,25 +129,19 @@ pub fn check_screen_permission() -> Result<()> {
     Ok(())
 }
 
-// ───────────────────────────── 显示器 ─────────────────────────────
-
-/// 一个显示器。macOS 的全局坐标以"点"为单位（Retina 屏 1 点 = 2 像素），采集按物理像素。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Display {
     pub id: CGDirectDisplayID,
-    /// 在全局坐标系中的位置和大小（点，原点是主显示器左上角，y 向下）
     pub x: f64,
     pub y: f64,
     pub points_w: f64,
     pub points_h: f64,
-    /// 物理像素
     pub width: u32,
     pub height: u32,
     pub primary: bool,
 }
 
 impl Display {
-    /// 每点多少像素
     pub fn scale(&self) -> f64 {
         if self.points_w > 0.0 {
             self.width as f64 / self.points_w
@@ -179,7 +151,6 @@ impl Display {
     }
 }
 
-/// 接着的显示器（亮着的、睡着的、镜像的都算）的编号。睡着的显示器可能不在 [`displays`] 里，但在这里
 pub fn online_display_ids() -> Vec<CGDirectDisplayID> {
     let mut ids = [0 as CGDirectDisplayID; 32];
     let mut n = 0u32;
@@ -191,7 +162,6 @@ pub fn online_display_ids() -> Vec<CGDirectDisplayID> {
     ids[..(n as usize).min(ids.len())].to_vec()
 }
 
-/// 列出所有显示器：主显示器排第一，其余按坐标从左到右。镜像显示器只算一个。
 pub fn displays() -> Vec<Display> {
     let mut ids = [0 as CGDirectDisplayID; 32];
     let mut n = 0u32;
@@ -205,8 +175,6 @@ pub fn displays() -> Vec<Display> {
         .filter(|&&id| CGDisplayMirrorsDisplay(id) == 0)
         .map(|&id| {
             let b = CGDisplayBounds(id);
-            // 本进程建的虚拟显示器在本进程里读不到显示模式（别的进程读得到）：用管理线程给的大小（建它时定的，或者
-            // 子进程看到的，见 virtual_display::mac）
             let (pw, ph) = super::virtual_display::pixels(id)
                 .map(|(w, h)| (w as usize, h as usize))
                 .or_else(|| {
@@ -244,7 +212,6 @@ pub fn displays() -> Vec<Display> {
     list
 }
 
-/// 第 `index` 个显示器（与 [`displays`] 的顺序一致）。
 pub fn display(index: u8) -> Result<Display> {
     displays()
         .into_iter()
@@ -252,7 +219,6 @@ pub fn display(index: u8) -> Result<Display> {
         .ok_or_else(|| anyhow!("display {index} doesn't exist"))
 }
 
-/// 发给控制端的显示器列表：位置是全局坐标（点），宽高是采集的物理像素。
 pub fn display_infos() -> Vec<DisplayInfo> {
     displays()
         .into_iter()
@@ -273,14 +239,7 @@ pub fn display_infos() -> Vec<DisplayInfo> {
         .collect()
 }
 
-// ───────────────────────────── 盖子 ─────────────────────────────
-
-/// 笔记本的盖子合着没有：`IOPMrootDomain` 的 `AppleClamshellState`。没有盖子（台式机）、读不出来时是 `None`。
-///
-/// 合着盖子时内建的显示器用不了：系统把它关掉，叫醒它也只是在盖子后面亮 10 秒又关掉（采集跟着断一次，
-/// 见 `power::wake_display`）；补屏的虚拟显示器顶上（见 `virtual_display`）
 pub fn lid_state() -> Option<bool> {
-    // 电源管理的根节点一直都在，取一次就够了（不释放）
     static ROOT: OnceLock<IoObject> = OnceLock::new();
     let root = *ROOT.get_or_init(|| unsafe {
         IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
@@ -294,27 +253,19 @@ pub fn lid_state() -> Option<bool> {
     value.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
 }
 
-/// 笔记本的盖子合着（见 [`lid_state`]）
 pub fn lid_closed() -> bool {
     lid_state() == Some(true)
 }
 
-// ───────────────────────────── 锁屏 ─────────────────────────────
-
-/// 当前图形会话的信息里"屏幕锁着"的那一项。没有公开文档，但一直这样用：锁着时是 true，没锁时通常根本没有这一项
 const SCREEN_IS_LOCKED: &str = "CGSSessionScreenIsLocked";
 
-/// 屏幕锁着没有（锁屏界面、屏幕保护要了密码）。不在图形会话里（例如 SSH 里运行）时是 `None`。
-/// 采集线程据此在锁屏、解锁时重新打开采集（见 `capture::sck`）
 pub fn screen_locked() -> Option<bool> {
     let session = CGSessionCopyCurrentDictionary()?;
-    // 键都是字符串，值是各种 CF 类型
     let session: CFRetained<CFDictionary<CFString, CFType>> =
         unsafe { CFRetained::cast_unchecked(session) };
     Some(is_locked(&session))
 }
 
-/// 会话信息里说屏幕锁着（没有这一项、不是布尔值都算没锁）
 fn is_locked(session: &CFDictionary<CFString, CFType>) -> bool {
     session
         .get(&CFString::from_static_str(SCREEN_IS_LOCKED))
@@ -322,9 +273,6 @@ fn is_locked(session: &CFDictionary<CFString, CFType>) -> bool {
         .unwrap_or(false)
 }
 
-// ───────────────────────────── 时间 ─────────────────────────────
-
-/// CoreMedia 时间戳（ScreenCaptureKit 的画面帧和声音包都用主机时钟）对应的时刻。
 pub fn instant_from_host_time(t: CMTime) -> Option<Instant> {
     if !t.flags.contains(CMTimeFlags::Valid) || t.timescale <= 0 {
         return None;
@@ -334,7 +282,6 @@ pub fn instant_from_host_time(t: CMTime) -> Option<Instant> {
     crate::host::clock::ago(age)
 }
 
-/// 采集、编码、声音线程提到"用户交互"级别：Apple 芯片上不会被放到能效核上，延迟更稳定。
 pub fn raise_thread_qos() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
@@ -349,7 +296,6 @@ mod tests {
     fn lists_displays() {
         let list = displays();
         println!("{list:#?}");
-        // 在没有显示器的机器上（例如 CI）列表可以为空，但有的话主显示器一定排第一
         if let Some(first) = list.first() {
             assert!(first.primary);
             assert!(first.scale() >= 1.0);
@@ -358,20 +304,17 @@ mod tests {
         assert!(display(200).is_err());
     }
 
-    /// 盖子：笔记本上读得出来（跑测试的时候一般开着），台式机上没有
     #[test]
     fn lid() {
         let state = lid_state();
         println!("lid closed: {state:?}");
         assert_eq!(lid_closed(), state == Some(true));
-        // 亮着的显示器都接着
         let online = online_display_ids();
         for d in displays() {
             assert!(online.contains(&d.id), "{d:?}");
         }
     }
 
-    /// 会话信息里的锁屏标记：没有这一项、不是布尔值都算没锁
     #[test]
     fn lock_flag() {
         let key = CFString::from_static_str(SCREEN_IS_LOCKED);
@@ -384,11 +327,9 @@ mod tests {
         assert!(!is_locked(&dict(&key, no)));
         assert!(!is_locked(&dict(&other, yes)));
         assert!(!is_locked(&dict(&key, &text)));
-        // 跑测试的电脑一般没锁着；没有图形会话时是 None
         println!("screen locked: {:?}", screen_locked());
     }
 
-    /// "缺少权限"包在别的错误说明里也要认得出来（采集线程据此不把它当作采集失败）
     #[test]
     fn permission_error_is_recognized() {
         let e = anyhow::Error::from(PermissionDenied).context("opening the capture");
@@ -401,7 +342,6 @@ mod tests {
     #[test]
     fn host_time_conversion() {
         let now = unsafe { CMClock::host_time_clock().time() };
-        // 100 ms 之前
         let earlier = unsafe { CMTime::new(now.value - now.timescale as i64 / 10, now.timescale) };
         let t = instant_from_host_time(earlier).unwrap();
         let ago = t.elapsed().as_secs_f64();

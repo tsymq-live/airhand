@@ -1,16 +1,3 @@
-//! Airhand 的 iOS 核心：Swift 经 C ABI（`include/airhand.h`）调用。和 Android（JNI）共用 `airhand-mobile`：
-//!
-//! * 控制端（`ah_ctl_*`）：看 / 操作别的设备；
-//! * 被控端（`ah_host_*`）：屏幕广播扩展里的网络部分，采集和编码在 Swift 那边（ReplayKit、VideoToolbox）；
-//! * 剪贴板里的文件（`ah_files_*`）。
-//!
-//! 约定（和 JNI 那边一样）：
-//! * 句柄：`start` 返回非 0 的 `int64_t`，之后的调用都带着它；`stop` 之后作废；
-//! * 命令和事件是 UTF-8 的 JSON 字符串。Rust 返回的字符串由调用方用 [`ah_string_free`] 释放，
-//!   字节用 [`ah_bytes_free`] 释放；
-//! * Rust 不回调 Swift（日志除外）：Swift 的线程用 `poll` 阻塞地取。
-//! * 入口都不让 panic 穿出去。
-
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -24,8 +11,6 @@ use airhand_proto::session::Codec;
 
 pub use airhand_mobile::{hex, unhex};
 
-// ───────────────────────────── 句柄、字符串 ─────────────────────────────
-
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static CTLS: LazyLock<Mutex<HashMap<i64, Arc<Ctl>>>> = LazyLock::new(Mutex::default);
 static HOSTS: LazyLock<Mutex<HashMap<i64, Arc<Host>>>> = LazyLock::new(Mutex::default);
@@ -38,8 +23,6 @@ fn host(h: i64) -> Option<Arc<Host>> {
     HOSTS.lock().unwrap().get(&h).cloned()
 }
 
-/// # Safety
-/// `s` 为空或者是以 0 结尾的字符串
 unsafe fn read_str(s: *const c_char) -> Option<String> {
     if s.is_null() {
         return None;
@@ -52,7 +35,6 @@ unsafe fn read_str(s: *const c_char) -> Option<String> {
 
 fn out_str(s: Option<String>) -> *mut c_char {
     match s {
-        // JSON 里不会有 0（字符串里的 0 会被转义），保险起见去掉
         Some(s) => CString::new(s.replace('\0', ""))
             .map(CString::into_raw)
             .unwrap_or(std::ptr::null_mut()),
@@ -60,7 +42,6 @@ fn out_str(s: Option<String>) -> *mut c_char {
     }
 }
 
-/// 出错时把原因写进 `err`（调用方释放）
 unsafe fn set_err(err: *mut *mut c_char, msg: String) {
     if !err.is_null() {
         unsafe { *err = out_str(Some(msg)) };
@@ -75,8 +56,6 @@ fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
 }
 
-/// # Safety
-/// `ptr` 为空或者在调用方的整个调用期间指向 `len` 个可读的字节
 unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         &[]
@@ -85,10 +64,6 @@ unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-/// 释放 Rust 返回的字符串
-///
-/// # Safety
-/// `s` 是这个库返回的字符串（或空），只释放一次
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_string_free(s: *mut c_char) {
     if !s.is_null() {
@@ -96,10 +71,6 @@ pub unsafe extern "C" fn ah_string_free(s: *mut c_char) {
     }
 }
 
-/// 释放 Rust 返回的字节（[`ah_ctl_poll_session`]）
-///
-/// # Safety
-/// `p` / `len` 是这个库返回的（或空），只释放一次
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_bytes_free(p: *mut u8, len: usize) {
     if !p.is_null() {
@@ -107,9 +78,6 @@ pub unsafe extern "C" fn ah_bytes_free(p: *mut u8, len: usize) {
     }
 }
 
-// ───────────────────────────── 日志 ─────────────────────────────
-
-/// Swift 的日志函数：`level` 1 错误 / 2 警告 / 3 信息 / 4 调试 / 5 跟踪，`msg` 只在调用期间有效
 pub type LogFn = extern "C" fn(level: i32, msg: *const c_char);
 
 static LOGGER: Mutex<Option<LogFn>> = Mutex::new(None);
@@ -169,11 +137,6 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for MakeLine {
     }
 }
 
-/// 初始化日志（只生效一次）。`filter` 是 `tracing` 的 EnvFilter 语法，例如 `info,quinn=warn`；
-/// `log` 为空时写到 stderr
-///
-/// # Safety
-/// `filter` 为空或者是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_init(filter: *const c_char, log: Option<LogFn>) {
     let filter = unsafe { read_str(filter) }.unwrap_or_else(|| "info".into());
@@ -203,10 +166,6 @@ pub extern "C" fn ah_protocol_version() -> i32 {
     airhand_proto::SIGNAL_VERSION as i32
 }
 
-/// 校验服务器证书指纹：合法返回空，否则返回原因（英文）
-///
-/// # Safety
-/// `fp` 为空或者是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_check_fingerprint(fp: *const c_char) -> *mut c_char {
     let fp = unsafe { read_str(fp) }.unwrap_or_default();
@@ -217,10 +176,6 @@ pub unsafe extern "C" fn ah_check_fingerprint(fp: *const c_char) -> *mut c_char 
     )
 }
 
-/// 移动端账号与云端设备 HTTP RPC
-///
-/// # Safety
-/// `json` 为空或者是以 0 结尾的字符串；返回字符串由调用方用 [`ah_string_free`] 释放
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_account_call(json: *const c_char) -> *mut c_char {
     let req = unsafe { read_str(json) }.unwrap_or_default();
@@ -231,12 +186,6 @@ pub unsafe extern "C" fn ah_account_call(json: *const c_char) -> *mut c_char {
     out_str(Some(resp))
 }
 
-// ───────────────────────────── 控制端 ─────────────────────────────
-
-/// 开始连接服务器（自动重连）。配置见 `airhand_mobile::ctl::LinkSettings`。失败返回 0，原因写进 `err`
-///
-/// # Safety
-/// `cfg` 是以 0 结尾的字符串；`err` 为空或者可写
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_ctl_start(cfg: *const c_char, err: *mut *mut c_char) -> i64 {
     let Some(cfg) = (unsafe { read_str(cfg) }) else {
@@ -269,7 +218,6 @@ pub extern "C" fn ah_ctl_stop(h: i64) {
     guard((), move || drop(c));
 }
 
-/// 服务事件（JSON），等不到返回空
 #[unsafe(no_mangle)]
 pub extern "C" fn ah_ctl_poll_event(h: i64, timeout_ms: i32) -> *mut c_char {
     let Some(c) = ctl(h) else {
@@ -278,10 +226,6 @@ pub extern "C" fn ah_ctl_poll_event(h: i64, timeout_ms: i32) -> *mut c_char {
     out_str(guard(None, || c.poll_event(timeout(timeout_ms))))
 }
 
-/// 执行命令（JSON），返回 `{"ok":...}` 或 `{"err":Problem}`。`connect` 会阻塞到有结果
-///
-/// # Safety
-/// `json` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_ctl_call(h: i64, json: *const c_char) -> *mut c_char {
     let json = unsafe { read_str(json) }.unwrap_or_default();
@@ -295,11 +239,6 @@ pub unsafe extern "C" fn ah_ctl_call(h: i64, json: *const c_char) -> *mut c_char
     out_str(Some(r))
 }
 
-/// 取会话的下一条数据：媒体包（第一个字节 1 / 2 / 3）或者会话事件（JSON，第一个字节是 `{`）。
-/// 返回 1 并写入 `out` / `len`（用 [`ah_bytes_free`] 释放）；等不到返回 0；会话不在了返回 -1
-///
-/// # Safety
-/// `out`、`len` 可写
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_ctl_poll_session(
     h: i64,
@@ -327,7 +266,6 @@ pub unsafe extern "C" fn ah_ctl_poll_session(
     }
 }
 
-/// 界面收到了这一帧（累积确认）
 #[unsafe(no_mangle)]
 pub extern "C" fn ah_ctl_ack(h: i64, sid: u32, seq: u32) {
     if let Some(c) = ctl(h) {
@@ -335,10 +273,6 @@ pub extern "C" fn ah_ctl_ack(h: i64, sid: u32, seq: u32) {
     }
 }
 
-/// 麦克风的一个声音包（`airhand_proto::media` 的声音包：24 字节的头 + Opus）
-///
-/// # Safety
-/// `data` 指向 `len` 个可读的字节
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_ctl_mic(h: i64, sid: u32, data: *const u8, len: usize) {
     let data = unsafe { bytes(data, len) };
@@ -347,12 +281,6 @@ pub unsafe extern "C" fn ah_ctl_mic(h: i64, sid: u32, data: *const u8, len: usiz
     }
 }
 
-// ───────────────────────────── 剪贴板里的文件 ─────────────────────────────
-
-/// 列出对方复制的文件里的目录（`path` 是 JSON 数组）：`{"entries":[...]}` 或 `{"error":"..."}`。阻塞的
-///
-/// # Safety
-/// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_files_list(
     key: i64,
@@ -365,10 +293,6 @@ pub unsafe extern "C" fn ah_files_list(
     })))
 }
 
-/// 打开对方的一个文件（读的时候才取）：文件的编号，公告不在了是 0
-///
-/// # Safety
-/// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_files_open(
     key: i64,
@@ -380,10 +304,6 @@ pub unsafe extern "C" fn ah_files_open(
     guard(0, || files::open(key, &path, size, mtime))
 }
 
-/// 从 `offset` 开始读到 `buf` 里：读了多少（0 是到末尾了），出错是负数。阻塞的
-///
-/// # Safety
-/// `buf` 指向 `len` 个可写的字节
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_files_read(file: i64, offset: i64, buf: *mut u8, len: usize) -> i64 {
     if buf.is_null() {
@@ -403,12 +323,6 @@ pub extern "C" fn ah_files_ready(key: i64) {
     guard((), || files::ready(key));
 }
 
-// ───────────────────────────── 被控端 ─────────────────────────────
-
-/// 开始做被控端（配置见 `airhand_mobile::host::HostConfig`）。失败返回 0，原因写进 `err`
-///
-/// # Safety
-/// `cfg` 是以 0 结尾的字符串；`err` 为空或者可写
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_host_start(cfg: *const c_char, err: *mut *mut c_char) -> i64 {
     let Some(cfg) = (unsafe { read_str(cfg) }) else {
@@ -449,10 +363,6 @@ pub extern "C" fn ah_host_poll_event(h: i64, timeout_ms: i32) -> *mut c_char {
     out_str(guard(None, || host.poll_event(timeout(timeout_ms))))
 }
 
-/// 执行 `airhand_mobile::host::Op`：成功返回空，否则返回原因
-///
-/// # Safety
-/// `json` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_host_call(h: i64, json: *const c_char) -> *mut c_char {
     let json = unsafe { read_str(json) }.unwrap_or_default();
@@ -466,7 +376,6 @@ pub unsafe extern "C" fn ah_host_call(h: i64, json: *const c_char) -> *mut c_cha
     )
 }
 
-/// 编码线程每一轮调用：设置变了、要关键帧时返回 JSON（`airhand_mobile::host::video::Tick`），否则空
 #[unsafe(no_mangle)]
 pub extern "C" fn ah_host_tick(h: i64) -> *mut c_char {
     let Some(host) = host(h) else {
@@ -479,7 +388,6 @@ pub extern "C" fn ah_host_tick(h: i64) -> *mut c_char {
     }))
 }
 
-/// 等到至少一个观看者能再收一帧（在途控制）。超时返回 false
 #[unsafe(no_mangle)]
 pub extern "C" fn ah_host_wait_window(h: i64, timeout_ms: i32) -> bool {
     let Some(host) = host(h) else {
@@ -488,10 +396,6 @@ pub extern "C" fn ah_host_wait_window(h: i64, timeout_ms: i32) -> bool {
     guard(true, || host.video_hub().wait_window(timeout(timeout_ms)))
 }
 
-/// 编码器的一个输出（H.264 / HEVC 是 Annex-B）。`flags`：bit0 关键帧，bit1 参数集；`codec`：0 H.264 / 1 HEVC / 2 AV1
-///
-/// # Safety
-/// `data` 指向 `len` 个可读的字节
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ah_host_video(
@@ -524,10 +428,6 @@ pub unsafe extern "C" fn ah_host_video(
     });
 }
 
-/// 一个 Opus 包（48 kHz 立体声，20 ms）
-///
-/// # Safety
-/// `data` 指向 `len` 个可读的字节
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_host_audio(h: i64, data: *const u8, len: usize, capture_us: i64) {
     let Some(host) = host(h) else { return };

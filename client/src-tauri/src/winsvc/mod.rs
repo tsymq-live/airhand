@@ -1,51 +1,11 @@
-//! Windows 安装版：被控端作为系统服务运行。
-//!
-//! 安装包（NSIS，钩子见 `windows/hooks.nsh`）可以为所有用户安装，或者仅为当前用户安装（见 [`user`]：没有系统服务，
-//! 被控端在托盘进程里运行）。为所有用户安装时把 airhand-plus.exe 装进 Program Files，然后运行 `airhand-plus.exe --install`
-//! 注册系统服务 `AirhandPlus`。同一个 airhand-plus.exe 按命令行参数扮演不同的角色：
-//!
-//! | 参数 | 角色 | 身份 / 会话 |
-//! |---|---|---|
-//! | （无） | 托盘和控制台 | 登录的用户，用户自己的会话 |
-//! | `--service` | 系统服务：在控制台会话里启动被控端并看护它（[`service`]） | SYSTEM，会话 0 |
-//! | `--agent` | 被控端：连接服务器、采集画面和声音、注入键鼠、同步剪贴板（[`agent`]） | SYSTEM，控制台会话 |
-//! | `--install` | 为所有用户安装：复制完文件后注册并启动服务 | 管理员 |
-//! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
-//! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand Plus（服务、托盘），运行的是旧版本 | 安装时的身份 |
-//! | `--uninstall` | 卸载：删除这一份注册的东西，停下它；文件由卸载程序删除 | 安装时的身份 |
-//! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了，2 用户在 Windows 的提示里选了不装，3 已经有别人装的 | 管理员 |
-//! | `--uninstall-vdd` | 删除 Airhand Plus 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
-//! | `--install-usbip` | 安装（升级）内置的最小 usbip-win2 内核驱动（见 `host::usbip`）。退出码：0 装好了，2 用户取消，3 已经有别人装的 | 管理员 |
-//! | `--uninstall-usbip` | 删除 Airhand Plus 装的最小 usbip-win2 内核驱动（不影响用户自行安装的官方版本） | 管理员 |
-//! | `--terminal` | 远程终端的助手：开伪终端、跑用户的 shell，经标准输入输出和被控端说话（见 `host::terminal::helper`） | 控制台会话里登录的用户 |
-//!
-//! `--stop` 和 `--uninstall` 两种安装方式通用，只动属于这个 airhand-plus.exe 的东西（服务运行的是它、记下的安装位置是它）：
-//! 另一份安装的服务和托盘不受影响。托盘在一个命名事件上等着被叫退出（[`watch_quit`]），安装包也靠它判断
-//! 升级前托盘开着没有、装好后要不要重新打开。
-//!
-//! * 被控端以 SYSTEM 身份运行在用户的会话里，才能采集和操作 UAC 确认框、锁屏和登录界面（它们在安全桌面上，
-//!   见 `host::desktop`）。服务跟着"控制台会话"走：切换用户、注销时把被控端挪到新的控制台会话里；
-//! * 托盘经命名管道（[`ipc`]）显示被控端的状态、发送命令（断开控制端、更换控制码、开机自动启动）；
-//! * 托盘和服务同进同退：打开 Airhand Plus 时启动服务，托盘"退出"时停止服务；服务停止（或者被卸载）时托盘也退出；
-//! * 开机自动启动（`config.toml` 的 `autostart`，托盘里可以切换）= 服务的启动类型为"自动" + 登录时启动托盘
-//!   （`HKLM\...\Run` 里的 `AirhandPlus`）。在任务管理器的"启动应用"里禁用过它的话，托盘里打开时一并恢复
-//!   （见 [`STARTUP_APPROVED_KEY`]）；
-//! * 卸载（`--uninstall`）删除服务和这个启动项，安装目录里的文件（包括 config.toml）由卸载程序删除；
-//! * 服务以 SYSTEM 身份运行安装目录里的程序，所以为所有用户安装时安装包只允许装在 Program Files 里（普通用户改不了）。
-//!
-//! 服务和被控端没有控制台，日志写到 Windows 调试输出（`OutputDebugString`），用 Sysinternals 的 DebugView
-//! （勾选 Capture Global Win32）查看；日志级别同样由 `AIRHAND_LOG` 控制。
-
 mod agent;
 pub mod clip;
 pub mod ipc;
 mod service;
 pub mod user;
 
-/// 本进程是服务里的被控端（`--agent`，SYSTEM）
 static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 本进程是服务里的被控端（`--agent`）：以 SYSTEM 身份运行，剪贴板里的文件交给托盘（见 [`clip`]）
 pub fn is_agent() -> bool {
     AGENT.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -90,33 +50,16 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-/// 系统服务的名称
 pub const SERVICE_NAME: &str = "AirhandPlus";
-/// 开机启动托盘的注册表位置（为所有用户安装时在 HKLM 下，仅为当前用户安装时在 HKCU 下）
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-/// 任务管理器的"启动应用"（还有"设置 → 应用 → 启动"）里启用 / 禁用过的启动项记在这里：一项一个值，值名和 [`RUN_KEY`]
-/// 里的一样（`AirhandPlus`），没有这个值就是启用。HKLM 的 Run 项记在 HKLM 下，HKCU 的记在 HKCU 下。
-/// 删掉 Run 项时系统不会删它：卸载后重新安装，Run 项还被"已禁用"挡着，托盘里勾着自动启动，其实不启动。
-/// 所以用户在托盘里打开自动启动时删掉它（[`choose_autostart`]、[`user::choose_autostart`]），安装包在卸载、
-/// 第一次安装时也删掉它（`windows/hooks.nsh`）；按 config.toml 同步时、升级时不动：那是用户在任务管理器里的选择
 const STARTUP_APPROVED_KEY: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// 让托盘退出的命名事件（见 [`watch_quit`]）。每个会话一个，和单实例的互斥体一样（见 `crate::single_instance`）。
-/// 安装包（`windows/hooks.nsh`）看它在不在，判断升级前托盘开着没有
 const QUIT_EVENT: &str = r"Local\AirhandPlus.Quit";
-/// 服务的访问权限：在系统默认的基础上，允许交互登录的用户（IU）启动（RP）和停止（WP）服务——
-/// 打开 Airhand Plus 时启动被控端、在托盘里"退出"时停止它，都不需要管理员权限
 const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
-/// `DELETE` 访问权限（删除服务）
 const DELETE: u32 = 0x0001_0000;
 
-/// 安装程序传给旧版本卸载程序的环境变量（见 `windows/hooks.nsh` 开头的说明）
 const INSTALLER_ENV: [&str; 2] = ["AIRHAND_PLUS_UPGRADE", "AIRHAND_PLUS_INSTALLER_VERSION"];
 
-/// 去掉从安装程序继承来的 [`INSTALLER_ENV`]，不再传给本进程启动的程序。没有提升权限的安装程序（仅为当前用户安装）
-/// 直接 ShellExecute 打开托盘，托盘继承了它的环境变量；托盘再启动卸载程序的话（[`user::step_aside`]），
-/// 卸载就被当成升级：config.toml 留下，安装目录、注册表项、防火墙规则也不清理。
-/// 安装包开始复制文件时已经清掉了它们，这里是第二道保险。在 `run()` 的最开头调用
 pub fn forget_installer_env() {
     for name in INSTALLER_ENV {
         // SAFETY: 在 run() 的最开头调用，此时只有主线程
@@ -124,8 +67,6 @@ pub fn forget_installer_env() {
     }
 }
 
-/// 处理安装包和服务管理器使用的命令行参数。返回 `Some(退出码)` 表示已经处理完，进程应该退出；
-/// `None` 表示普通启动（托盘）。
 pub fn cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first()?.as_str();
@@ -167,7 +108,6 @@ pub fn cli() -> Option<i32> {
             init_console_logging();
             crate::host::usbip::uninstall()
         }
-        // 标准输出是终端的输出：日志只写到 Windows 调试输出
         "--terminal" => {
             init_debug_logging();
             return Some(crate::host::terminal::helper::helper_main(&args[1..]));
@@ -183,8 +123,6 @@ pub fn cli() -> Option<i32> {
     })
 }
 
-// ───────────────────────────── 日志 ─────────────────────────────
-
 fn init_console_logging() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter("info")
@@ -193,7 +131,6 @@ fn init_console_logging() {
         .try_init();
 }
 
-/// 服务和被控端没有控制台：日志写到 Windows 调试输出，一条日志一次 `OutputDebugString`
 fn init_debug_logging() {
     struct DebugOut(Vec<u8>);
     impl std::io::Write for DebugOut {
@@ -226,9 +163,6 @@ fn init_debug_logging() {
         .try_init();
 }
 
-// ───────────────────────────── 服务管理器 ─────────────────────────────
-
-/// 服务管理器的句柄，Drop 时关闭
 struct Sc(SC_HANDLE);
 
 impl Drop for Sc {
@@ -246,7 +180,6 @@ fn open_scm(access: u32) -> Result<Sc> {
     .context("OpenSCManager")?))
 }
 
-/// 打开 Airhand 服务；不存在时返回 `Ok(None)`
 fn open_service(access: u32) -> Result<Option<Sc>> {
     let scm = open_scm(SC_MANAGER_CONNECT)?;
     match unsafe { OpenServiceW(scm.0, &HSTRING::from(SERVICE_NAME), access) } {
@@ -261,10 +194,8 @@ fn open_service(access: u32) -> Result<Option<Sc>> {
     }
 }
 
-/// 服务的状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// 没有安装（或者已经被卸载）
     Missing,
     Stopped,
     Starting,
@@ -285,12 +216,10 @@ pub fn state() -> State {
         SERVICE_START_PENDING => State::Starting,
         SERVICE_STOP_PENDING => State::Stopping,
         SERVICE_STOPPED => State::Stopped,
-        // 暂停（不支持）等
         _ => State::Running,
     }
 }
 
-/// 服务登记的程序路径（去掉引号和参数）
 fn service_exe(svc: &Sc) -> Result<PathBuf> {
     unsafe {
         let mut needed = 0u32;
@@ -299,7 +228,6 @@ fn service_exe(svc: &Sc) -> Result<PathBuf> {
             Err(e) => return Err(e).context("QueryServiceConfig"),
             Ok(()) => {}
         }
-        // 按 8 字节对齐分配
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         let cfg = buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
         QueryServiceConfigW(svc.0, Some(cfg), (buf.len() * 8) as u32, &mut needed)
@@ -309,7 +237,6 @@ fn service_exe(svc: &Sc) -> Result<PathBuf> {
     }
 }
 
-/// 从命令行里取出程序路径：`"C:\Program Files\Airhand\airhand.exe" --service` → `C:\Program Files\Airhand\airhand.exe`
 fn command_exe(cmd: &str) -> &str {
     let cmd = cmd.trim();
     match cmd.strip_prefix('"') {
@@ -325,8 +252,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// 这个 airhand-plus.exe 是不是为所有用户安装好了（Airhand Plus 服务运行的就是它）。
-/// 是的话被控端在服务里运行；不是的话（仅为当前用户安装、开发时直接运行的调试构建）被控端在本进程里运行。
 pub fn installed_here() -> bool {
     let check = || -> Result<bool> {
         let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
@@ -340,8 +265,6 @@ pub fn installed_here() -> bool {
     })
 }
 
-/// 这台电脑为所有用户安装了 Airhand Plus：服务在，而且它登记的程序还在（不是卸载失败留下的服务）。
-/// 仅为当前用户安装的那一份看到它就不再运行（见 [`user::step_aside`]）
 pub fn service_present() -> bool {
     let check = || -> Result<bool> {
         let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
@@ -355,8 +278,6 @@ pub fn service_present() -> bool {
     })
 }
 
-/// Airhand Plus 服务属于这个 airhand-plus.exe：服务运行的就是它，或者服务登记的程序已经不在了（残留的服务，顺手清掉）。
-/// `--stop`、`--uninstall` 只动这样的服务：仅为当前用户安装的那一份不会停掉、删掉为所有用户安装的服务
 fn service_is_mine() -> Result<bool> {
     let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
         return Ok(false);
@@ -365,7 +286,6 @@ fn service_is_mine() -> Result<bool> {
     Ok(!exe.exists() || same_file(&exe, &std::env::current_exe()?))
 }
 
-/// 启动服务（已经在运行时什么也不做）
 pub fn start() -> Result<()> {
     let svc = open_service(SERVICE_START)?.context("the Airhand Plus service isn't installed")?;
     match unsafe { StartServiceW(svc.0, None) } {
@@ -374,7 +294,6 @@ pub fn start() -> Result<()> {
     }
 }
 
-/// 请求停止服务（不等它停下来）
 pub fn stop() -> Result<()> {
     let Some(svc) = open_service(SERVICE_STOP)? else {
         return Ok(());
@@ -386,7 +305,6 @@ pub fn stop() -> Result<()> {
     }
 }
 
-/// 停止服务并等它停下来
 fn stop_and_wait(svc: &Sc, timeout: Duration) -> Result<()> {
     let mut st = SERVICE_STATUS::default();
     match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
@@ -404,7 +322,6 @@ fn stop_and_wait(svc: &Sc, timeout: Duration) -> Result<()> {
     }
 }
 
-/// 开机自动启动：服务的启动类型（自动 / 手动）+ 登录时启动托盘。需要管理员或 SYSTEM 权限
 pub fn apply_autostart(on: bool) -> Result<()> {
     let svc = open_service(SERVICE_CHANGE_CONFIG)?
         .context("the Airhand Plus service isn't installed")?;
@@ -432,19 +349,14 @@ pub fn apply_autostart(on: bool) -> Result<()> {
     set_run_key(on)
 }
 
-/// 用户在托盘菜单里切换开机自动启动（经命名管道交给服务里的被控端）：同 [`apply_autostart`]，打开时还删掉任务管理器里
-/// "已禁用"的记录（见 [`STARTUP_APPROVED_KEY`]）：用户明确要打开，登录时启动托盘的 Run 项不能还被它挡着
 pub fn choose_autostart(on: bool) -> Result<()> {
     apply_autostart(on)?;
     if on && let Err(e) = forget_startup_disabled(HKEY_LOCAL_MACHINE) {
-        // 服务照样开机启动，只是登录后不打开托盘：不算切换失败
         warn!("{e:#}");
     }
     Ok(())
 }
 
-/// 删掉 `root`（HKLM / HKCU）下任务管理器对 Airhand Plus 启动项的记录（见 [`STARTUP_APPROVED_KEY`]），启动项又算启用了。
-/// 没有这条记录时什么也不做
 fn forget_startup_disabled(root: HKEY) -> Result<()> {
     let r = unsafe {
         RegDeleteKeyValueW(
@@ -460,7 +372,6 @@ fn forget_startup_disabled(root: HKEY) -> Result<()> {
     Ok(())
 }
 
-/// 登录时启动托盘（所有用户）
 fn set_run_key(on: bool) -> Result<()> {
     let key = HSTRING::from(RUN_KEY);
     let name = HSTRING::from(SERVICE_NAME);
@@ -491,9 +402,6 @@ fn set_run_key(on: bool) -> Result<()> {
     Ok(())
 }
 
-// ───────────────────────────── 安装 / 卸载 ─────────────────────────────
-
-/// `--install`：注册（或更新）服务，按 config.toml 设置开机自动启动，然后启动服务。安装包在复制完文件后调用
 fn install() -> Result<()> {
     let exe = std::env::current_exe()?;
     let bin = HSTRING::from(format!("\"{}\" --service", exe.display()));
@@ -512,7 +420,6 @@ fn install() -> Result<()> {
         match OpenServiceW(scm.0, &name, SERVICE_ALL_ACCESS) {
             Ok(h) => {
                 let svc = Sc(h);
-                // 升级：服务已经存在，更新程序路径等配置
                 ChangeServiceConfigW(
                     svc.0,
                     SERVICE_WIN32_OWN_PROCESS,
@@ -541,7 +448,6 @@ fn install() -> Result<()> {
                 PCWSTR::null(),
                 None,
                 PCWSTR::null(),
-                // 不指定账户 = LocalSystem
                 PCWSTR::null(),
                 PCWSTR::null(),
             )
@@ -560,7 +466,6 @@ fn install() -> Result<()> {
         ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, Some(&d as *const _ as _))
             .context("ChangeServiceConfig2(DESCRIPTION)")?;
 
-        // 服务进程意外退出时 5 秒后重启（一天之内的失败计数）
         let mut actions = [SC_ACTION {
             Type: SC_ACTION_RESTART,
             Delay: 5000,
@@ -605,7 +510,6 @@ fn install() -> Result<()> {
     Ok(())
 }
 
-/// `--install-vdd`：装上安装目录里的虚拟显示器驱动（`vdd\MttVDD.inf`）。退出码见模块说明
 fn install_vdd() -> i32 {
     use crate::host::virtual_display::device::{Installed, install};
     let inf = std::env::current_exe()
@@ -626,7 +530,6 @@ fn install_vdd() -> i32 {
     }
 }
 
-/// `--install-usbip`：装上安装目录 `usbip\` 中内置的最小已签名 usbip-win2 内核驱动。退出码与 `--install-vdd` 相同
 fn install_usbip() -> i32 {
     use crate::host::usbip::{Installed, install};
     let dir = std::env::current_exe()
@@ -647,9 +550,6 @@ fn install_usbip() -> i32 {
     }
 }
 
-/// `--uninstall`：删除这一份 Airhand Plus 注册的东西——服务运行的是它的话删除服务和开机启动项（需要管理员权限），
-/// 记下的仅为当前用户安装的位置是它的话删除记录和登录时启动项——然后让它的托盘退出、等它的进程都退出。
-/// 别的安装的东西不动。安装目录里的文件由卸载程序删除
 fn uninstall() -> Result<()> {
     let service = service_is_mine()?;
     if service {
@@ -664,7 +564,6 @@ fn uninstall() -> Result<()> {
             info!("the Airhand Plus service is removed");
         }
         set_run_key(false)?;
-        // 被控端停下来了：它没来得及恢复的（虚拟显示器启用着、防窥撤下了本机的显示器）这里恢复，之后没人再管了
         crate::host::virtual_display::recover();
     }
     user::unregister()?;
@@ -673,14 +572,10 @@ fn uninstall() -> Result<()> {
     Ok(())
 }
 
-/// `--stop`：升级时覆盖文件之前停下这一份 Airhand Plus——服务运行的是它的话停止服务（各个会话里的托盘随之退出），
-/// 本会话里它的托盘退出——等它的进程都退出，否则 airhand-plus.exe 正在使用，无法覆盖。别的安装不受影响。
-/// 安装包运行的是旧版本的 airhand-plus.exe；升级完了再由安装包重新打开托盘（见 `windows/hooks.nsh`）
 fn stop_for_upgrade() -> Result<()> {
     let service = service_is_mine()?;
     if service && let Some(svc) = open_service(SERVICE_STOP | SERVICE_QUERY_STATUS)? {
         stop_and_wait(&svc, Duration::from_secs(20))?;
-        // 升级期间本机的显示器不能一直黑着（防窥），也不能多出一块虚拟显示器
         crate::host::virtual_display::recover();
     }
     ask_tray_to_quit();
@@ -688,9 +583,6 @@ fn stop_for_upgrade() -> Result<()> {
     Ok(())
 }
 
-/// 托盘：安装包升级、卸载这一份 Airhand Plus 时（`--stop`、`--uninstall`）退出，否则 airhand-plus.exe 正在使用。
-/// 两种安装方式都等着：仅为当前用户安装时没有服务，托盘不会跟着服务一起退出。
-/// 安装包看这个事件在不在，判断升级前托盘开着没有（开着的话装好后重新打开）
 pub fn watch_quit(on_quit: impl FnOnce() + Send + 'static) {
     let event = match unsafe { CreateEventW(None, false, false, &HSTRING::from(QUIT_EVENT)) } {
         Ok(h) => h,
@@ -699,9 +591,7 @@ pub fn watch_quit(on_quit: impl FnOnce() + Send + 'static) {
             return;
         }
     };
-    // 不算之前留下的信号（自动复位的事件没人等时信号一直留着）
     let _ = unsafe { ResetEvent(event) };
-    // HANDLE 不能跨线程传递，传它的值
     let raw = event.0 as usize;
     std::thread::spawn(move || {
         if unsafe { WaitForSingleObject(HANDLE(raw as _), INFINITE) } == WAIT_OBJECT_0 {
@@ -711,8 +601,6 @@ pub fn watch_quit(on_quit: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// 让本会话里这个 airhand-plus.exe 的托盘退出（见 [`watch_quit`]）。事件是整个会话共用的：
-/// 本会话里开着的是另一份安装的托盘时不通知它
 fn ask_tray_to_quit() {
     let Some(session) = session_of(unsafe { GetCurrentProcessId() }) else {
         return;
@@ -734,9 +622,6 @@ fn session_of(pid: u32) -> Option<u32> {
     Some(session)
 }
 
-/// 等这个 airhand-plus.exe 的其它进程（各个会话里的托盘、服务里的被控端）退出。
-/// `unknown_too`：看不到路径的 airhand-plus.exe（别的用户、SYSTEM 的进程）也算上，宁可多等一会儿——服务是这一份的时候。
-/// 不是的话（仅为当前用户安装）不算：要等的只是用户自己的托盘，看不到的是另一份安装的服务
 fn wait_for_other_instances(timeout: Duration, unknown_too: bool) {
     let deadline = Instant::now() + timeout;
     loop {
@@ -752,8 +637,6 @@ fn wait_for_other_instances(timeout: Duration, unknown_too: bool) {
     }
 }
 
-/// 同名（airhand-plus.exe）的其它进程里，`count(进程号, 是不是这个 airhand-plus.exe)` 为真的有几个。
-/// 第二个参数为 `None`：看不到它的路径（别的用户、SYSTEM 的进程）
 fn other_instances(count: impl Fn(u32, Option<bool>) -> bool) -> usize {
     let Ok(me) = std::env::current_exe() else {
         return 0;
@@ -804,7 +687,6 @@ fn process_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// 发布版没有安装时：提示用安装包安装
 #[cfg_attr(debug_assertions, allow(dead_code))]
 pub fn show_not_installed() {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};

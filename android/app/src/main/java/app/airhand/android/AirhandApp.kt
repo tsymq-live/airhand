@@ -44,7 +44,6 @@ class AirhandApp : Application() {
     lateinit var pairing: PairingStore
         private set
 
-    /** 游戏按键的方案（控制电脑时叠在画面上的按钮） */
     lateinit var games: GameStore
         private set
     lateinit var shortcuts: ShortcutStore
@@ -54,25 +53,21 @@ class AirhandApp : Application() {
     lateinit var clipboard: Clipboard
         private set
 
-    /** 自动更新（见 core/Update.kt） */
     lateinit var updater: Updater
         private set
 
     private val _session = MutableStateFlow<RemoteSession?>(null)
 
-    /** 当前的远程会话（同一时间只有一个） */
     val session: StateFlow<RemoteSession?> = _session.asStateFlow()
 
     private val _terminal = MutableStateFlow<TerminalSession?>(null)
 
-    /** 当前的远程终端（同一时间一个，和远程画面的会话互不影响） */
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
-        // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
         CrashLog.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
@@ -109,10 +104,6 @@ class AirhandApp : Application() {
         appScope.launch { account.restore() }
     }
 
-    /**
-     * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
-     * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
-     */
     fun startSession(
         code: String,
         viewOnly: Boolean,
@@ -141,10 +132,6 @@ class AirhandApp : Application() {
         if (s != null && _session.value === s) _session.value = null
     }
 
-    /**
-     * 在一台电脑上开远程终端（不传画面）。之前的终端会话先关掉（界面上先问过用户）。
-     * 主线程上调用（显示终端的页面要在主线程上建）
-     */
     fun startTerminal(
         code: String,
         pairing: String? = null,
@@ -159,18 +146,15 @@ class AirhandApp : Application() {
         return s
     }
 
-    /** 关掉终端会话（里面的程序随之结束） */
     fun endTerminal(s: TerminalSession? = _terminal.value) {
         s?.close()
         if (s != null && _terminal.value === s) _terminal.value = null
     }
 
-    /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
     }
 
-    /** 改设置。服务器、证书指纹、本机名称变了要重新连接（清掉第一次连接时记下的指纹也算） */
     fun updateSettings(f: (Settings) -> Settings) {
         val old = settings.value
         settings.update(f)
@@ -193,7 +177,6 @@ class AirhandApp : Application() {
         lateinit var instance: AirhandApp
             private set
 
-        /** 是不是电视（Android TV / Google TV / 电视盒子） */
         fun isTv(context: Context): Boolean {
             val ui = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
             if (ui.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
@@ -202,7 +185,6 @@ class AirhandApp : Application() {
     }
 }
 
-/** 本机剪贴板（Android 10 起只有在前台时才读得到） */
 class Clipboard(context: Context) {
     private val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 

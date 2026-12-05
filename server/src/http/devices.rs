@@ -1,5 +1,3 @@
-//! 云端已绑定设备、外部收藏设备与设备分组 HTTP 接口。
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -114,7 +112,7 @@ pub async fn bind_device(
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateOwnedDeviceRequest {
+pub struct UpdateDeviceRequest {
     alias: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     group_id: Option<Option<String>>,
@@ -127,7 +125,7 @@ pub async fn update_owned(
     State(state): State<HttpState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-    Json(req): Json<UpdateOwnedDeviceRequest>,
+    Json(req): Json<UpdateDeviceRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let device = state
         .store
@@ -200,22 +198,11 @@ pub async fn upsert_saved(
     Ok(Json(serde_json::json!({ "device": device })))
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateSavedDeviceRequest {
-    alias: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    group_id: Option<Option<String>>,
-    prefs: Option<serde_json::Value>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    preferred_node_id: Option<Option<String>>,
-}
-
 pub async fn update_saved(
     State(state): State<HttpState>,
     AuthUser(user): AuthUser,
     Path(id): Path<String>,
-    Json(req): Json<UpdateSavedDeviceRequest>,
+    Json(req): Json<UpdateDeviceRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let device = state
         .store

@@ -1,6 +1,3 @@
-//! The 8-byte SETUP packet of control transfers (USB 2.0 §9.3).
-
-/// Standard request codes (`bRequest`, USB 2.0 table 9-4).
 pub mod request {
     pub const GET_STATUS: u8 = 0x00;
     pub const CLEAR_FEATURE: u8 = 0x01;
@@ -15,7 +12,6 @@ pub mod request {
     pub const SYNCH_FRAME: u8 = 0x0C;
 }
 
-/// Descriptor types (`wValue` high byte of GET_DESCRIPTOR).
 pub mod descriptor_type {
     pub const DEVICE: u8 = 0x01;
     pub const CONFIGURATION: u8 = 0x02;
@@ -29,7 +25,6 @@ pub mod descriptor_type {
     pub const HID_REPORT: u8 = 0x22;
 }
 
-/// Request type field of `bmRequestType` (bits 5..6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RequestKind {
     Standard,
@@ -38,7 +33,6 @@ pub enum RequestKind {
     Reserved,
 }
 
-/// Recipient field of `bmRequestType` (bits 0..4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Recipient {
     Device,
@@ -48,7 +42,6 @@ pub enum Recipient {
     Reserved(u8),
 }
 
-/// A decoded SETUP packet. Multi-byte fields are little-endian on the wire.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SetupPacket {
     pub request_type: u8,
@@ -76,7 +69,6 @@ impl SetupPacket {
         [self.request_type, self.request, v[0], v[1], i[0], i[1], l[0], l[1]]
     }
 
-    /// Data stage flows from the device to the host.
     pub const fn is_in(self) -> bool {
         self.request_type & 0x80 != 0
     }
@@ -100,12 +92,10 @@ impl SetupPacket {
         }
     }
 
-    /// High byte of `wValue` (descriptor type for GET_DESCRIPTOR).
     pub const fn value_high(self) -> u8 {
         (self.value >> 8) as u8
     }
 
-    /// Low byte of `wValue` (descriptor index for GET_DESCRIPTOR).
     pub const fn value_low(self) -> u8 {
         self.value as u8
     }
@@ -117,7 +107,6 @@ mod tests {
 
     #[test]
     fn round_trips_and_decodes_fields() {
-        // GET_DESCRIPTOR(string 3, en-US), 255 bytes
         let raw = [0x80, 0x06, 0x03, 0x03, 0x09, 0x04, 0xFF, 0x00];
         let s = SetupPacket::from_bytes(raw);
         assert_eq!(s.to_bytes(), raw);
@@ -127,11 +116,9 @@ mod tests {
         assert_eq!((s.value_high(), s.value_low()), (descriptor_type::STRING, 3));
         assert_eq!((s.index, s.length), (0x0409, 255));
 
-        // The Xbox 360 capability request: vendor, interface, device to host
         let v = SetupPacket::from_bytes([0xC1, 0x01, 0x00, 0x01, 0, 0, 20, 0]);
         assert_eq!(v.kind(), RequestKind::Vendor);
         assert_eq!(v.recipient(), Recipient::Interface);
-        // usbip-win2's hub port reset: class, other, host to device
         let r = SetupPacket::from_bytes([0x23, 0x03, 0x04, 0, 1, 0, 0, 0]);
         assert_eq!((r.kind(), r.recipient(), r.is_in()), (RequestKind::Class, Recipient::Other, false));
     }

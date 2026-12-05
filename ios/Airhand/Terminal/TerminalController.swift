@@ -2,12 +2,6 @@ import Observation
 import SwiftUI
 import UIKit
 
-/// 远程终端（全屏）：上面一条标题栏（连的是哪台、延迟、菜单），中间是终端（TerminalWebView），下面是快捷键栏
-/// （Esc、Tab、Ctrl、Alt、方向键……）。弹出软键盘时终端不改大小（不然每开关一次键盘对方就重排一次）：快捷键栏挪到
-/// 键盘上面，页面把光标所在的行挪到它上面（见 terminal.js）。
-///
-/// 会话本身在 TerminalSession 里（属于整个应用），这个界面只是显示它：左上角的返回回到首页、终端保持打开
-/// （首页上点一下回来），菜单里“关闭终端”才结束它（里面的程序随之结束）。和 Android 的 TerminalActivity 一样
 final class TerminalController: UIViewController {
     let app: AppModel
     let session: TerminalSession
@@ -19,7 +13,6 @@ final class TerminalController: UIViewController {
     private var overlayHost: UIHostingController<TerminalOverlay>!
     private var toastHost: UIHostingController<TerminalToast>!
     private let composingLabel = UILabel()
-    /// 现在放在界面里的页面（会话换了页面时换掉）
     private weak var shownWeb: TerminalWebView?
     private var keyboardHeight: CGFloat = 0
     private var lastBell: CFTimeInterval = 0
@@ -114,7 +107,6 @@ final class TerminalController: UIViewController {
         keyField.resignFirstResponder()
     }
 
-    /// 观察 TerminalSession 的变化（UIKit 里用 Observation）
     private func observe(_ apply: @escaping () -> Void) {
         withObservationTracking(apply) { [weak self] in
             DispatchQueue.main.async { if self != nil { self?.observe(apply) } }
@@ -131,12 +123,9 @@ final class TerminalController: UIViewController {
             shownWeb = web
             view.setNeedsLayout()
         }
-        // 正常显示着终端时不盖东西（盖着的那一层会挡住手指）
         overlayHost.view.isHidden = phase == .live && state == .open
-        // 提示来了 / 没了：按它的大小重新摆（没有提示时是 0 高，不挡手指）
         _ = app.toast
         view.setNeedsLayout()
-        // 连接断了、程序退出了、开不了：收起键盘（不然挡着卡片上的按钮）
         if phase != .live || state == .exited || state == .failed { setKeyboard(false) }
     }
 
@@ -146,7 +135,6 @@ final class TerminalController: UIViewController {
         let safe = view.safeAreaInsets
         let width = b.width - safe.left - safe.right
         topHost.view.frame = CGRect(x: safe.left, y: safe.top, width: width, height: Self.topHeight)
-        // 终端的大小不跟着键盘变：从标题栏下面到（没有键盘时的）快捷键栏上面
         let bottom = b.height - safe.bottom
         let termTop = safe.top + Self.topHeight
         let term = CGRect(x: safe.left, y: termTop, width: width, height: max(0, bottom - Self.barHeight - termTop))
@@ -157,7 +145,6 @@ final class TerminalController: UIViewController {
         toastHost.view.frame = CGRect(x: b.midX - toastWidth / 2, y: termTop + 8, width: toastWidth, height: max(toast.height, 0))
         let barY = keyboardHeight > 0 ? b.height - keyboardHeight - Self.barHeight : bottom - Self.barHeight
         barHost.view.frame = CGRect(x: safe.left, y: barY, width: width, height: Self.barHeight)
-        // 快捷键栏和键盘盖住了终端底下多高：页面把光标所在的行挪到它上面
         session.setInset(Int(max(0, term.maxY - barY).rounded()))
         if !composingLabel.isHidden {
             let size = composingLabel.sizeThatFits(CGSize(width: width - 32, height: 40))
@@ -165,8 +152,6 @@ final class TerminalController: UIViewController {
             composingLabel.frame = CGRect(x: b.midX - w / 2, y: barY - 48, width: w, height: 40)
         }
     }
-
-    // ───────────────────────────── 键盘 ─────────────────────────────
 
     private var active: Bool { session.phase == .live && (session.termState == .open || session.termState == .opening) }
 
@@ -195,7 +180,6 @@ final class TerminalController: UIViewController {
         }
     }
 
-    /// 输入法正在组字（拼音等）的内容，显示在快捷键栏上方
     private func setComposing(_ s: String) {
         composingLabel.text = s
         composingLabel.isHidden = s.isEmpty
@@ -210,8 +194,6 @@ final class TerminalController: UIViewController {
         if !hardwareKeys(presses, false, typing: false) { super.pressesEnded(presses, with: event) }
     }
 
-    /// 外接键盘发给终端的键。`typing`：输入框拿着键盘（打的字交给它，输入法要组字），只拦特殊键和 Ctrl / Alt 的组合；
-    /// 不然（软键盘收起来了）所有的键都在这里发。⌘ 的组合键留给系统（⌘V 粘贴、⌘Tab……）
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool, typing: Bool) -> Bool {
         guard active else { return false }
         if typing && keyField.markedTextRange != nil { return false }
@@ -235,7 +217,6 @@ final class TerminalController: UIViewController {
         return handled
     }
 
-    /// 按名字发的键（HID 键码 → KeyboardEvent.key，见 keys.js）。输入框拿着键盘时回车、退格交给它（输入法可能要用）
     private static func namedKey(_ hid: Int, typing: Bool) -> String? {
         guard let code = KeyMap.code(hid: hid) else { return nil }
         switch code {
@@ -249,9 +230,6 @@ final class TerminalController: UIViewController {
         }
     }
 
-    // ───────────────────────────── 手势、菜单 ─────────────────────────────
-
-    /// 页面上的手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
     private func gesture(_ g: TerminalSession.Gesture) {
         switch g {
         case .tap:
@@ -306,16 +284,11 @@ final class TerminalController: UIViewController {
     }
 }
 
-/// 终端界面的状态（SwiftUI 部分观察）
 @Observable
 final class TerminalUIState {
-    /// 软键盘开着
     var keyboard = false
 }
 
-/// 远程终端的键盘：软键盘打的字、快捷键栏的特殊键、外接键盘，都交给 TerminalSession（页面里换成终端的字节）。
-/// Ctrl / Alt 在快捷键栏上是“粘滞”的（和远程画面的快捷键栏一样）：点一下只对下一个键有效，再点一下锁定，再点取消。
-/// 比如点 Ctrl 再在软键盘上打 c，发出去的就是 Ctrl+C（0x03）
 @Observable
 final class TerminalKeyState {
     var ctrl: KeyboardState.Sticky = .off
@@ -338,13 +311,11 @@ final class TerminalKeyState {
         if alt == .once { alt = .off }
     }
 
-    /// 按一个特殊键（KeyboardEvent.key：Escape、ArrowUp……），带上快捷键栏上点了的修饰键
     func key(_ name: String, shift: Bool = false, ctrl withCtrl: Bool = false, alt withAlt: Bool = false) {
         session?.key(name, ctrl: withCtrl || ctrl != .off, alt: withAlt || alt != .off, shift: shift)
         consumeOnce()
     }
 
-    /// 打的字
     func text(_ s: String, ctrl withCtrl: Bool = false, alt withAlt: Bool = false) {
         guard !s.isEmpty else { return }
         session?.text(s, ctrl: withCtrl || ctrl != .off, alt: withAlt || alt != .off)
@@ -352,7 +323,6 @@ final class TerminalKeyState {
     }
 }
 
-/// 复制文字：终端里最近的输出，选中一段复制，或者全部复制
 final class TerminalCopyController: UIViewController {
     private let text: String
     private let copied: () -> Void
@@ -397,7 +367,6 @@ final class TerminalCopyController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // 一打开就在最后（最新的输出）
         guard !scrolled, !text.isEmpty, textView.bounds.height > 0 else { return }
         scrolled = true
         let y = max(0, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
@@ -405,7 +374,6 @@ final class TerminalCopyController: UIViewController {
     }
 }
 
-/// 把远程终端（UIKit）全屏推出来、收回去（AppModel.showingTerminal 改了就调用），和远程画面的 SessionPresenter 一样
 enum TerminalPresenter {
     static func sync(_ app: AppModel) {
         guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }

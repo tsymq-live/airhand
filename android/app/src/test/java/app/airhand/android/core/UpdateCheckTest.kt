@@ -9,7 +9,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 自动更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs 的测试是同一套） */
 class UpdateCheckTest {
     private val repo = "sqlpxc/airhand"
 
@@ -69,7 +68,6 @@ class UpdateCheckTest {
     fun stableChannelOnlyTakesReleases() {
         assertEquals("0.4.0", picked(list(), UpdateChannel.STABLE, "0.3.1"))
         assertNull(picked(list(), UpdateChannel.STABLE, "0.4.0"))
-        // 装着预发布版、换回了正式版：不降级
         assertNull(picked(list(), UpdateChannel.STABLE, "0.4.1-rc.4"))
     }
 
@@ -84,7 +82,6 @@ class UpdateCheckTest {
     fun skipsDraftsOddTagsAndReleasesWithoutTheApk() {
         val l = JSONArray()
             .put(release("v0.5.0", false, draft = true))
-            // 版本号带 -rc 却没标成 Pre-release 的也算预发布
             .put(release("v0.4.2-rc.1", false))
             .put(release("nightly", false))
             .put(release("v0.4.3", false, withApk = false))
@@ -126,7 +123,6 @@ class UpdateCheckTest {
         for (bad in listOf("", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c")) assertFalse(bad, UpdateCheck.validRepo(bad))
     }
 
-    /** 更新的设置：默认正式版、自动检查，记得住；认不出来的通道当作正式版 */
     @Test
     fun settings() {
         val def = Settings.parse(JSONObject())

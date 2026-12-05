@@ -1,4 +1,3 @@
-// 画面增强（enhance.ts）：canvas 画多大、什么时候增强。着色器本身要在浏览器里看（见 docs/development.md）
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { enhance, renderPlan } from "../src/lib/enhance.ts";
@@ -11,7 +10,6 @@ test("关着：canvas 和画面一样大，由浏览器缩放", () => {
 
 test("要放大：canvas 就是显示的大小，与主线程的 fitSize 一致", () => {
   assert.deepEqual(renderPlan(1280, 720, { w: 1920, h: 1080 }, "medium"), { w: 1920, h: 1080, enhance: true });
-  // 宽高比不同：留黑边，按 fitSize
   for (const [fw, fh, vw, vh] of [[1280, 720, 2000, 1000], [1920, 1080, 2560, 1600], [720, 1600, 1440, 2400]]) {
     const s = fitSize(fw, fh, vw, vh);
     assert.deepEqual(renderPlan(fw, fh, { w: vw, h: vh }, "low"), { w: s.w, h: s.h, enhance: true });

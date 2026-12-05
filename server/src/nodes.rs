@@ -1,5 +1,3 @@
-//! 多节点部署模式（`full|control|relay`）、中心 ⇄ 边缘 WSS 控制信令与中继选路调度器。
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,16 +13,12 @@ use tokio::sync::{mpsc, watch};
 use crate::store::{RelayNodeRecord, now_secs};
 use crate::ticket::TicketSigner;
 
-/// 服务器运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerMode {
-    /// 中心 + 边缘一体化单机模式（支持接入外部边缘节点并将本机中心作为最后兜底）。
     #[default]
     Full,
-    /// 纯中心调度与账号控制平面（仅允许已接入的健康边缘节点承担数据面流量）。
     Control,
-    /// 纯无状态边缘中继节点（连接中心控制面获取 Ed25519 验签公钥并受管）。
     Relay,
 }
 
@@ -47,7 +41,6 @@ impl ServerMode {
     }
 }
 
-/// 边缘节点通过心跳上报的单会话实时状态。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EdgeSessionStats {
@@ -58,7 +51,6 @@ pub struct EdgeSessionStats {
     pub path_mode: String,
 }
 
-/// 边缘节点 ──► 中心节点 WSS JSON 上行消息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EdgeToCenter {
@@ -88,7 +80,6 @@ pub enum EdgeToCenter {
     },
 }
 
-/// 中心节点 ──► 边缘节点 WSS JSON 下行控制消息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CenterToEdge {
@@ -158,9 +149,6 @@ struct NodeManagerState {
     live: HashMap<String, LiveNode>,
 }
 
-/// 管理所有接入中心的边缘节点连接、运行期实时状态与选路调度。
-///
-/// 锁边界约束：内部互斥锁为绝对叶子锁，持有期间绝不调用任何 `Broker` 锁或 `.await`。
 pub struct NodeManager {
     state: Mutex<NodeManagerState>,
     next_seq: AtomicU64,
@@ -230,7 +218,6 @@ impl NodeManager {
         });
     }
 
-    /// 注册新的边缘 WSS 连接，若存在旧连接则向其下发 `RevokeNode` 并替换为当前连接。
     pub fn connect_node(&self, record: RelayNodeRecord, tx: mpsc::Sender<CenterToEdge>) -> u64 {
         let conn_seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let node_id = record.id.clone();
@@ -298,7 +285,6 @@ impl NodeManager {
         }
     }
 
-    /// 断开边缘连接；仅当 `conn_seq` 仍为当前活跃连接时清理并返回 `true`。
     pub fn disconnect_node(&self, node_id: &str, conn_seq: u64) -> bool {
         let (removed, summaries) = {
             let mut state = self.state.lock().unwrap();
@@ -321,7 +307,6 @@ impl NodeManager {
         self.state.lock().unwrap().live.contains_key(node_id)
     }
 
-    /// 管理员更新节点配置或 Drain 状态后同步运行期状态并通知在线边缘节点。
     pub fn sync_record(&self, record: RelayNodeRecord) {
         let mut to_send: Option<(mpsc::Sender<CenterToEdge>, CenterToEdge)> = None;
         let summaries = {
@@ -392,7 +377,6 @@ impl NodeManager {
         }
     }
 
-    /// 汇总在线边缘节点的总实时带宽、总字节与活跃会话数。
     pub fn aggregate_runtime_stats(&self) -> (u64, u64, u64, usize) {
         let state = self.state.lock().unwrap();
         let mut total_bps = 0u64;
@@ -458,10 +442,6 @@ impl NodeManager {
         (views, summary)
     }
 
-    /// 为一次新会话选路并签发 Ed25519 票据。
-    ///
-    /// * `Full` 模式下：无健康边缘节点时返回空候选列表（表示沿用中心既有转发通道）；存在健康边缘时末尾附带 `CENTER_NODE_ID` 兜底；
-    /// * `Control` 模式下：无健康边缘节点直接返回 `Err(())` 触发 [`airhand_proto::signal::ConnectError::NoRelayAvailable`]。
     #[allow(clippy::too_many_arguments)]
     pub fn schedule_relays(
         &self,
@@ -563,7 +543,6 @@ impl NodeManager {
             .unwrap_or(0);
         let primary = &candidates[primary_idx].0;
 
-        // 第二顺位优先挑不同区域的最高分边缘节点；若无跨区节点则退而选同区次优边缘节点。
         let secondary = candidates
             .iter()
             .enumerate()
@@ -682,7 +661,6 @@ mod tests {
         let (signer, _) = TicketSigner::from_pkcs8_or_generate(None, None).unwrap();
         let mgr = NodeManager::new(Arc::new(signer));
 
-        // 0 nodes: Full falls back to center cleanly, Control rejects.
         assert!(
             mgr.schedule_relays(
                 ServerMode::Control,
@@ -711,7 +689,6 @@ mod tests {
         assert!(!full_empty.routed_to_edge);
         assert!(full_empty.host_relays.is_empty());
 
-        // Connect 3 nodes across regions; mark n3 draining so it is excluded.
         let (tx1, _rx1) = mpsc::channel(8);
         let (tx2, _rx2) = mpsc::channel(8);
         let (tx3, _rx3) = mpsc::channel(8);
@@ -750,7 +727,6 @@ mod tests {
         assert_eq!(picked.candidate_node_ids, vec!["n1", "n2"]);
         assert_eq!(picked.ctrl_relays.len(), 2);
 
-        // Preferred node locks primary candidate to n2 even with higher RTT.
         let pinned = mgr
             .schedule_relays(
                 ServerMode::Full,
@@ -764,7 +740,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pinned.primary_node_id.as_deref(), Some("n2"));
-        assert_eq!(pinned.host_relays.len(), 3); // n2, n1, __center__
+        assert_eq!(pinned.host_relays.len(), 3);
         assert_eq!(pinned.host_relays[2].node_id, CENTER_NODE_ID);
     }
 }

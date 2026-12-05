@@ -1,15 +1,3 @@
-//! 被控端发给控制端的消息队列（有界），和控制端的命令队列一样建在 [`crate::queue`] 上：
-//!
-//! * **走哪条通道由消息决定**（[`HostMsg::lane`]）：发的一方只管 [`Outbox::send`]，不用自己挑控制通道还是大块通道。
-//!   大的消息（剪贴板、光标形状）在大块通道上排队，挡不住控制消息；
-//! * **只关心最新值的状态不排队**：显示器列表、光标状态、每个手柄的震动（控制通道）各占一个槽位、只留最新的一个，
-//!   写任务先发它们，再按顺序发排着队的；
-//! * 其它消息按顺序排队，有上限。满了怎么办由发的一方决定（[`SendError::Full`]）：控制消息排满了说明对方早就不收了，
-//!   会话结束；剪贴板丢掉这一次；光标图像下一轮再发那时最新的。
-//!
-//! 显示器列表不能越过还排着队的 [`HostMsg::Hello`]（它带着开始时的显示器列表），不然新的会被旧的盖掉；
-//! 反过来，Hello 排进队列时，槽位里更早的显示器列表就作废了。
-
 use std::sync::Arc;
 
 use airhand_proto::SessionLane;
@@ -21,14 +9,10 @@ use bytes::Bytes;
 use crate::queue::{Item, Limit, Mailbox};
 use crate::transport::Frames;
 
-/// 控制通道最多排这么多条。控制消息都很小，排满了说明对方早就不收了
 const CONTROL_MESSAGES: usize = 32;
-/// 大块通道最多排这么多条、这么多字节（一个剪贴板最多 1 MiB，一个光标形状几十 KB）。
-/// 单条帧仍需满足所属通道的协议上限。
 const BULK_MESSAGES: usize = 32;
 const BULK_BYTES: usize = 4 * 1024 * 1024;
 
-/// 队列里的两条通道和它们的上限
 const CONTROL: usize = 0;
 const BULK: usize = 1;
 const LIMITS: [Limit; 2] = [
@@ -41,18 +25,14 @@ const LIMITS: [Limit; 2] = [
         bytes: BULK_BYTES,
     },
 ];
-/// 控制通道上只留最新值的槽位（写任务按这个先后发）：显示器列表、光标状态、第 `i` 个手柄的震动是 `RUMBLE + i`
 const DISPLAYS: usize = 0;
 const CURSOR: usize = 1;
 const RUMBLE: usize = 2;
 const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
 
-/// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// 控制通道上的一个槽位：只留最新的一个
     Latest(usize),
-    /// 按顺序排队。`before`：这个槽位里的状态它也带着，槽位要等它发出去之后才轮到（见模块说明）
     Queued { lane: usize, before: Option<usize> },
 }
 
@@ -60,7 +40,6 @@ impl Place {
     fn of(msg: &HostMsg) -> Self {
         let lane = match msg.lane() {
             SessionLane::Bulk => BULK,
-            // 画面、文件的内容不是消息，不走这里
             SessionLane::Control | SessionLane::Video(_) | SessionLane::File => CONTROL,
         };
         let queued = |before| Place::Queued { lane, before };
@@ -68,7 +47,6 @@ impl Place {
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
-            // 震动：游戏一秒钟可能改几十次，控制端只要照着最新的震
             HostMsg::Rumble { pad, .. } if *pad < MAX_GAMEPADS => Place::Latest(RUMBLE + *pad as usize),
             HostMsg::Rumble { .. } => queued(None),
             HostMsg::Notice(_)
@@ -77,12 +55,10 @@ impl Place {
             | HostMsg::Clipboard { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
-            // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
-            // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_)
             | HostMsg::VirtualDisplay { .. }
             | HostMsg::Unlock { .. } => queued(None),
@@ -97,7 +73,6 @@ impl Place {
     }
 }
 
-/// 编码好的一条消息（带长度前缀，明文：写任务加密）。同一条消息发给几个会话时只编码一次（[`Outbox::encode`]）
 #[derive(Debug, Clone)]
 pub struct Encoded {
     bytes: Bytes,
@@ -105,7 +80,6 @@ pub struct Encoded {
 }
 
 impl Encoded {
-    /// 走哪条通道
     pub fn lane(&self) -> SessionLane {
         match self.place.lane() {
             BULK => SessionLane::Bulk,
@@ -113,19 +87,15 @@ impl Encoded {
         }
     }
 
-    /// 帧：`u32 长度 | CBOR`
     pub fn bytes(&self) -> &Bytes {
         &self.bytes
     }
 }
 
-/// 为什么没排进去
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SendError {
-    /// 这条通道排满了（网络跟不上，或者对方不收了）
     #[error("the session's send queue is full")]
     Full,
-    /// 会话的写任务已经结束了
     #[error("the session's send queue is closed")]
     Closed,
     #[error("message exceeds its lane's frame budget")]
@@ -136,7 +106,6 @@ struct Shared {
     lanes: [Mailbox<()>; 2],
 }
 
-/// 最后一个 [`Outbox`] 丢掉时告诉写任务：排着的发完就结束
 struct Alive(Arc<Shared>);
 
 impl Drop for Alive {
@@ -147,20 +116,17 @@ impl Drop for Alive {
     }
 }
 
-/// 会话的消息发送端（可以复制，例如交给编码线程）。见模块说明
 #[derive(Clone)]
 pub struct Outbox {
     shared: Arc<Shared>,
     _alive: Arc<Alive>,
 }
 
-/// 一条通道的接收端，交给写任务（[`crate::transport::write_lane`]）。丢掉之后发送端收到 [`SendError::Closed`]
 pub struct LaneReceiver {
     shared: Arc<Shared>,
     lane: usize,
 }
 
-/// 一个会话的消息队列：发送端，控制通道、大块通道各自的接收端
 pub fn channel() -> (Outbox, LaneReceiver, LaneReceiver) {
     let shared = Arc::new(Shared {
         lanes: [Mailbox::new(SLOTS), Mailbox::new(0)],
@@ -180,10 +146,8 @@ pub fn channel() -> (Outbox, LaneReceiver, LaneReceiver) {
 }
 
 impl Outbox {
-    /// 编码一条消息。同一条消息发给多个会话时只编码一次，每个会话 [`Outbox::send_encoded`]
     pub fn encode(msg: &HostMsg) -> Encoded {
         Encoded {
-            // 写任务加密时在后面追加标签和计数，这里先留好位置
             bytes: Bytes::from(framing::encode_with_spare(msg, SEAL_OVERHEAD)),
             place: Place::of(msg),
         }
@@ -193,7 +157,6 @@ impl Outbox {
         self.send_encoded(Self::encode(msg))
     }
 
-    /// 发送 [`Outbox::encode`] 编好的消息。只留最新值的状态（见模块说明）不会排满
     pub fn send_encoded(&self, msg: Encoded) -> Result<(), SendError> {
         if msg.bytes.len() - framing::PREFIX + SEAL_OVERHEAD > msg.lane().max_frame_size() {
             return Err(SendError::TooLarge);
@@ -225,12 +188,10 @@ impl Outbox {
 }
 
 impl LaneReceiver {
-    /// 下一帧要发的；发送端都不在了、排着的也发完了时为 `None`。可以放在 `select!` 里（取消不丢消息）
     pub async fn recv(&mut self) -> Option<Bytes> {
         self.shared.lanes[self.lane].recv(|_| {}).await
     }
 
-    /// 现在就能发的下一帧（没有就是 `None`）
     pub fn try_recv(&mut self) -> Option<Bytes> {
         self.shared.lanes[self.lane].try_recv()
     }
@@ -261,7 +222,6 @@ mod tests {
         framing::decode_known(&b[framing::PREFIX..]).unwrap()
     }
 
-    /// 现在排着的，按写任务发的先后
     fn drain(rx: &mut LaneReceiver) -> Vec<HostMsg> {
         std::iter::from_fn(|| rx.try_recv())
             .map(|b| decode(&b))
@@ -344,7 +304,6 @@ mod tests {
         }
     }
 
-    /// 显示器列表里第一个显示器的名字（Hello 和 Displays 都带着）
     fn shown(m: &HostMsg) -> &str {
         match m {
             HostMsg::Hello(h) => &h.displays[0].name,
@@ -353,7 +312,6 @@ mod tests {
         }
     }
 
-    /// 每条消息排进它自己的通道：槽位说的通道和协议说的是同一条
     #[test]
     fn messages_go_to_their_lane() {
         for (msg, lane) in [
@@ -385,7 +343,6 @@ mod tests {
         }
     }
 
-    /// 写任务先发显示器列表、光标状态（各只留最新的），再按顺序发排着的
     #[test]
     fn states_go_first_and_keep_only_the_latest() {
         let (tx, mut control, _bulk) = channel();
@@ -407,7 +364,6 @@ mod tests {
         ));
         assert!(matches!(out[2], HostMsg::Notice(_)));
         assert!(matches!(out[3], HostMsg::Bye(ByeReason::Kicked)));
-        // 槽位不占队列的位置：排满了它们照样放得进去
         for _ in 0..CONTROL_MESSAGES {
             tx.send(&notice()).unwrap();
         }
@@ -419,7 +375,6 @@ mod tests {
         assert_eq!(drain(&mut control).len(), CONTROL_MESSAGES + 2);
     }
 
-    /// 显示器列表不越过还排着的 Hello：不然控制端先收到新的列表，再被 Hello 里旧的盖掉
     #[test]
     fn displays_never_overtake_hello() {
         let (tx, mut control, _bulk) = channel();
@@ -428,18 +383,15 @@ mod tests {
         tx.send(&displays("changed")).unwrap();
         tx.send(&cursor(true, 7)).unwrap();
         let out = drain(&mut control);
-        // 光标状态不受影响，照样最先
         assert!(matches!(out[0], HostMsg::Cursor { .. }));
         assert!(matches!(out[1], HostMsg::Notice(_)));
         assert_eq!(shown(&out[2]), "at start");
         assert_eq!(shown(&out[3]), "changed");
         assert_eq!(out.len(), 4);
-        // Hello 发出去之后，显示器列表又能排到前面
         tx.send(&notice()).unwrap();
         tx.send(&displays("again")).unwrap();
         let out = drain(&mut control);
         assert_eq!(shown(&out[0]), "again");
-        // Hello 带着更新的列表：槽位里更早的作废
         tx.send(&displays("stale")).unwrap();
         tx.send(&hello("fresh")).unwrap();
         let out = drain(&mut control);
@@ -447,7 +399,6 @@ mod tests {
         assert_eq!(shown(&out[0]), "fresh");
     }
 
-    /// 震动每个手柄只留最新的一条，手柄之间互不覆盖；控制通道排满了也放得进
     #[test]
     fn rumble_keeps_the_latest_per_pad() {
         let (tx, mut control, _bulk) = channel();
@@ -481,7 +432,6 @@ mod tests {
             }
         ));
         assert_eq!(out.len(), CONTROL_MESSAGES + 2);
-        // 序号不对的（不会有）按顺序排队，不占别的槽位
         assert_eq!(
             Place::of(&rumble(MAX_GAMEPADS, 1)),
             Place::Queued {
@@ -491,7 +441,6 @@ mod tests {
         );
     }
 
-    /// 光标状态只留最新的，走控制通道：大块通道排满了（剪贴板、光标图像）也挡不住它
     #[test]
     fn cursor_state_bypasses_a_full_bulk_lane() {
         let (tx, mut control, _bulk) = channel();
@@ -509,7 +458,6 @@ mod tests {
         ));
     }
 
-    /// 大块通道按字节数限量：控制通道不受影响，单条消息也不能突破协议上限。
     #[test]
     fn bulk_is_bounded_by_bytes_and_does_not_block_control() {
         let (tx, mut control, mut bulk) = channel();
@@ -520,13 +468,11 @@ mod tests {
         }
         assert!((2..=4).contains(&queued), "{queued}");
         assert_eq!(tx.send(&clipboard(1 << 20)), Err(SendError::Full));
-        // 小的（光标图像）字节数还没到上限，照样放得进；控制消息在另一条通道
         tx.send(&image(1)).unwrap();
         tx.send(&image(2)).unwrap();
         tx.send(&notice()).unwrap();
         assert_eq!(drain(&mut control).len(), 1);
         assert_eq!(drain(&mut bulk).len(), queued + 2);
-        // 条数也有上限
         for _ in 0..BULK_MESSAGES {
             let _ = tx.send(&image(1));
         }
@@ -542,7 +488,6 @@ mod tests {
         assert_eq!(tx.send(&h), Err(SendError::TooLarge));
     }
 
-    /// 发送端都丢掉之后，写任务把排着的发完再结束（Bye 就是这样发出去的）；写任务不在了，发送端马上知道
     #[tokio::test]
     async fn closing() {
         let (tx, mut control, mut bulk) = channel();
@@ -550,7 +495,6 @@ mod tests {
         tx.send(&cursor(true, 1)).unwrap();
         tx.send(&HostMsg::Bye(ByeReason::Kicked)).unwrap();
         drop(tx);
-        // 还有一个发送端：不结束
         assert!(matches!(
             decode(&control.recv().await.unwrap()),
             HostMsg::Cursor { .. }
@@ -578,12 +522,10 @@ mod tests {
         drop(control);
         assert_eq!(tx.send(&notice()), Err(SendError::Closed));
         assert_eq!(tx.send(&cursor(true, 1)), Err(SendError::Closed));
-        // 另一条通道的写任务还在
         tx.send(&clipboard(1)).unwrap();
         assert!(bulk.try_recv().is_some());
     }
 
-    /// 等着的写任务被新消息叫醒
     #[tokio::test]
     async fn the_writer_is_woken() {
         let (tx, mut control, _bulk) = channel();

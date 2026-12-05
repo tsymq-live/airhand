@@ -1,10 +1,3 @@
-//! 直连的 QUIC 配置和证书。
-//!
-//! 两端各有一张临时生成的自签名证书（[`Cert`]），指纹在加密的控制通道上交换（`DirectOffer::cert`）。
-//! TLS 双向认证：控制端只认被控端给的那个指纹（[`client_config`]）；被控端要求控制端出示证书（[`server_config`]），
-//! 握手完成后按它的指纹（[`peer_fingerprint`]）找到是哪个会话的、核对是不是那个会话的控制端给的。
-//! 两边都照样校验 TLS 1.3 的握手签名：拿得出私钥的才是证书的主人，中间人冒充不了任何一边。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,12 +12,8 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use sha2::{Digest, Sha256};
 
-/// 控制端连直连时用的服务器名（和证书里的一样，不过谁也不看它：只认指纹）
 pub(crate) const SERVER_NAME: &str = "airhand";
 
-/// 直连的传输参数：和连中转的差不多（BBR、大窗口、2 秒内发现掉线），另外打洞时第一个包常常被对方的 NAT 丢掉
-/// （对方还没往这边发过包）：起始 RTT 按 100 ms 算，重发得快一点。每条通道是一条单向流，没有双向流；
-/// 画面用帧流时每帧一条（见 `airhand_proto::session` 的"帧流"），同时开着的不超过在途的帧数
 pub(crate) fn transport() -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
@@ -44,12 +33,10 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// 证书的 SHA-256 指纹
 pub(crate) fn fingerprint(der: &[u8]) -> [u8; 32] {
     Sha256::digest(der).into()
 }
 
-/// 本端直连用的证书（每条服务器连接、每个控制端会话生成一张，不保存）
 pub(crate) struct Cert {
     der: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
@@ -69,7 +56,6 @@ impl Cert {
     }
 }
 
-/// 被控端：接受控制端连过来的直连（放在连中转的那个 endpoint 上）。控制端必须出示证书，是谁握手之后按指纹认
 pub(crate) fn server_config(cert: &Cert) -> Result<ServerConfig> {
     let provider = provider();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
@@ -84,7 +70,6 @@ pub(crate) fn server_config(cert: &Cert) -> Result<ServerConfig> {
     Ok(cfg)
 }
 
-/// 控制端：用证书 `cert` 连被控端的直连，只认指纹是 `host` 的被控端
 pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig> {
     let provider = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -102,7 +87,6 @@ pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig>
     Ok(cfg)
 }
 
-/// 直连另一头的证书指纹（握手完成之后才有）
 pub(crate) fn peer_fingerprint(conn: &Connection) -> Option<[u8; 32]> {
     let certs = conn
         .peer_identity()?
@@ -125,7 +109,6 @@ fn tls13_signature(
     )
 }
 
-/// 只认这个指纹的服务器证书（照样校验握手签名）
 #[derive(Debug)]
 struct Pinned {
     provider: Arc<CryptoProvider>,
@@ -175,7 +158,6 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-/// 任何客户端证书都接受（照样校验握手签名），是谁握手之后按指纹认（见模块说明）
 #[derive(Debug)]
 struct AnyClient(Arc<CryptoProvider>);
 

@@ -1,14 +1,8 @@
-//! 编码的基准：采集第一个显示器，测量各种编码器、分辨率下的每帧编码时间。
-//! `cargo run --release --example encode_bench`
-//!
-//! 每帧都当作新画面（重新读回内存），和画面一直在变时一样。时间是交给编码器到拿到码流（同步的），
-//! 包括 CPU 路径上的读回、缩放、色彩转换。
 use airhand_lib::host::{capture, encoder::Encoder};
 use airhand_proto::session::{Codec, QualitySettings};
 use std::time::{Duration, Instant};
 
 fn main() {
-    // 和正式的被控端一样：双显卡电脑上桌面复制要找对显卡，在用到 DXGI 之前
     #[cfg(windows)]
     capture::ignore_gpu_preference();
     for (codec, hw, max_short) in [
@@ -37,7 +31,6 @@ fn main() {
         let mut total = 0;
         let mut tt = Vec::new();
         let mut n = 0;
-        // 系统的帧缓冲池有限（ScreenCaptureKit）：逐帧取样，不持有整批 GPU 帧
         for _ in 1..30 {
             sub.slot()
                 .wait_change(seq, u64::MAX, Duration::from_millis(50), false);

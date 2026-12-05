@@ -1,4 +1,3 @@
-// "我的设备"的列表操作
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
@@ -32,7 +31,6 @@ test("连上就记下，最近的在前面，再连一次只是更新", () => {
   assert.equal(list[0].code, "482913");
   assert.equal(list[0].name, "DESIGN-WS");
   assert.equal(list[0].lastUsed, 3000);
-  // 这次没有的（凭证、画质）沿用上次的
   assert.deepEqual(list[0].resume, [1, 2, 3]);
   assert.deepEqual(list[0].quality, q);
 });
@@ -46,7 +44,6 @@ test("鼠标模式按设备记住：连上时记下、换了就更新，这次�
   assert.equal(list[0].mouse, "game");
   list = patchDevice(list, "482913", { mouse: "desktop" });
   assert.equal(list[0].mouse, "desktop");
-  // 没记下的设备不变
   assert.equal(patchDevice(list, "111111", { mouse: "game" }), list);
 });
 
@@ -62,7 +59,6 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
 test("隐私屏、声音、缩放、显示器等连接偏好按台独立保存且终端重连不丢失", () => {
   let list = remember([], { ...seen("482913"), prefs: { privacy: true, audio: false, updatedAt: 100 } }, 1);
   list = remember(list, { ...seen("731205"), prefs: { privacy: false, scaleMode: "native", zoom: 2, updatedAt: 200 } }, 2);
-  // 终端连接不传入 prefs（undefined）时保留已保存的桌面偏好
   list = remember(list, { code: "482913", name: "PC-482913", os: "Windows 11", resume: null, quality: null }, 3);
   const d1 = list.find((d) => d.code === "482913")!;
   const d2 = list.find((d) => d.code === "731205")!;
@@ -76,7 +72,6 @@ test("隐私屏、声音、缩放、显示器等连接偏好按台独立保存�
     displayName: "DISP2",
     updatedAt: 300,
   });
-  // 第二台设备不受影响
   assert.deepEqual(list.find((d) => d.code === "731205")!.prefs, {
     privacy: false,
     scaleMode: "native",
@@ -95,7 +90,6 @@ test("自己起的名字：重连后保留；改回对方的名字或清空就�
   assert.equal(list[0].name, "NEW-NAME");
   assert.equal(renameDevice(list, "482913", "NEW-NAME")[0].alias, null);
   assert.equal(renameDevice(list, "482913", " ")[0].alias, null);
-  // 没有名字时显示控制码
   assert.equal(deviceTitle({ ...list[0], alias: null, name: "" }), "482 913");
 });
 
@@ -152,18 +146,15 @@ test("Windows 自动解锁 PIN：校验 4~64 位纯数字、本地写入/更新/
   assert.equal(isValidUnlockPin("12 34"), false);
   assert.equal(isValidUnlockPin("1".repeat(65)), false);
 
-  // 为尚未保存在本地的云端设备首次写入 PIN：会创建本地条目
   let list = upsertUnlockPin([], { code: "482913", name: "Win11-PC", os: "Windows 11", hostKey: "aa".repeat(32) }, "258099", 500);
   assert.equal(list.length, 1);
   assert.equal(list[0].code, "482913");
   assert.equal(list[0].unlockPin, "258099");
 
-  // 重连 remember() 不会冲掉已设置的 unlockPin
   list = remember(list, seen("482913", "Win11-PC-Renamed"), 1000);
   assert.equal(list[0].name, "Win11-PC-Renamed");
   assert.equal(list[0].unlockPin, "258099");
 
-  // 非法 PIN 不修改列表；传入 null 仅清除 unlockPin 并保留设备本身
   assert.equal(upsertUnlockPin(list, { code: "482913" }, "12a"), list);
   list = upsertUnlockPin(list, { code: "482913" }, null);
   assert.equal(list.length, 1);

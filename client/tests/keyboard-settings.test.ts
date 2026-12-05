@@ -33,7 +33,6 @@ test("applyMacRemotePreset presets and custom preservation", () => {
 test("buildModifierMap handles remote mac presets, legacy swap, capsLock, and local mac modes", () => {
   const def = defaultKeyboardSettings().mac;
 
-  // Legacy per-device swapCtrlCommand applies only when preset is default
   const legacyMap = buildModifierMap({
     localIsMac: false,
     remotePlatform: "mac",
@@ -43,7 +42,6 @@ test("buildModifierMap handles remote mac presets, legacy swap, capsLock, and lo
   assert.equal(legacyMap.get("ControlLeft"), "MetaLeft");
   assert.equal(legacyMap.get("MetaRight"), "ControlRight");
 
-  // Explicit swapAltCmd overrides legacy swap
   const altCmd = applyMacRemotePreset(def, "swapAltCmd");
   const altMap = buildModifierMap({
     localIsMac: false,
@@ -55,7 +53,6 @@ test("buildModifierMap handles remote mac presets, legacy swap, capsLock, and lo
   assert.equal(altMap.get("MetaRight"), "AltRight");
   assert.equal(altMap.has("ControlLeft"), false);
 
-  // CapsLock mapped to Ctrl
   const capsToCtrl = buildModifierMap({
     localIsMac: false,
     remotePlatform: "mac",
@@ -67,7 +64,6 @@ test("buildModifierMap handles remote mac presets, legacy swap, capsLock, and lo
   });
   assert.equal(capsToCtrl.get("CapsLock"), "ControlLeft");
 
-  // Local macOS -> Windows/Linux
   const winMap = buildModifierMap({
     localIsMac: true,
     remotePlatform: "windows",
@@ -86,7 +82,6 @@ test("buildModifierMap handles remote mac presets, legacy swap, capsLock, and lo
 test("classifyHotkey honors master switch, per-hotkey toggles, console shortcuts, and custom rules", () => {
   const cfg = defaultKeyboardSettings();
 
-  // Default: Alt+Tab passes through, Ctrl+T stays local console in desktop app
   assert.equal(
     classifyHotkey({ code: "Tab", altKey: true }, cfg, { isDesktopApp: true, isMacLocal: false }),
     "passthrough",
@@ -100,7 +95,6 @@ test("classifyHotkey honors master switch, per-hotkey toggles, console shortcuts
     "passthrough",
   );
 
-  // Master switch off: system hotkeys become local-system, F11 becomes local-fullscreen
   const off = { ...cfg, passthrough: { ...cfg.passthrough, enabled: false } };
   assert.equal(
     classifyHotkey({ code: "Tab", altKey: true }, off, { isDesktopApp: true, isMacLocal: false }),
@@ -115,7 +109,6 @@ test("classifyHotkey honors master switch, per-hotkey toggles, console shortcuts
     "local-system",
   );
 
-  // Custom rule overrides built-in behavior (first match wins)
   const customCfg = {
     ...off,
     customHotkeys: [

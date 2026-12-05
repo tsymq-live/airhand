@@ -1,8 +1,3 @@
-//! 被控端的声音分发：Kotlin 采集手机正在播放的声音（AudioPlaybackCapture，Android 10+）并编成 Opus，
-//! 每包 20 ms，交给开着声音的会话。和桌面版一样，没有声音时不发包（Kotlin 那边跳过静音），
-//! 停顿之后的第一包带 `start`，控制端据此区分"声音停了"和"网络抖动"。
-//! 采集不了声音时，开着声音的会话在控制通道上收到提示（`Notice::AudioFailed` / `AudioRecovered`）。
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,10 +12,8 @@ use tracing::{debug, info};
 
 use crate::queue::Queue;
 
-/// 每个会话的声音队列，满了直接丢（不能越积越慢）
 pub const QUEUE: usize = 16;
 
-/// 两包之间隔了这么久就算停顿过：下一包带 `start`
 const GAP: Duration = Duration::from_millis(100);
 
 pub struct AudioHub {
@@ -31,14 +24,11 @@ pub struct AudioHub {
 #[derive(Default)]
 struct State {
     subs: HashMap<u64, Sub>,
-    /// 采集不了声音的原因（英文，给控制端排查问题用）
     failure: Option<String>,
 }
 
 struct Sub {
-    /// 声音包（写任务发成数据报）
     tx: mpsc::Sender<Bytes>,
-    /// 控制消息（提示）
     ctl: Outbox,
     seq: u32,
     last: Option<Instant>,
@@ -58,7 +48,6 @@ impl AudioHub {
             .push(json!({ "type": "audio", "active": active }).to_string());
     }
 
-    /// 会话打开声音。采集已经失败了的话马上告诉它
     pub fn subscribe(&self, id: u64, tx: mpsc::Sender<Bytes>, ctl: Outbox) {
         let mut st = self.st.lock().unwrap();
         if let Some(detail) = &st.failure {
@@ -92,7 +81,6 @@ impl AudioHub {
         }
     }
 
-    /// 一个 Opus 包
     pub fn push(&self, data: &[u8], capture_us: u64) {
         let mut st = self.st.lock().unwrap();
         let now = Instant::now();
@@ -112,7 +100,6 @@ impl AudioHub {
         }
     }
 
-    /// 采集打不开（`Some`）/ 恢复了（`None`）：告诉开着声音的控制端
     pub fn set_failure(&self, failure: Option<String>) {
         let mut st = self.st.lock().unwrap();
         if st.failure == failure {
@@ -167,14 +154,12 @@ mod tests {
 
         hub.set_failure(Some("no permission".into()));
         assert!(matches!(notice(&mut ctl_rx), Notice::AudioFailed { .. }));
-        // 之后打开声音的会话马上收到
         let (tx2, _rx2) = mpsc::channel(QUEUE);
         let (ctl2_tx, mut ctl2_rx, _bulk2) = queue::channel();
         hub.subscribe(2, tx2, ctl2_tx);
         assert!(matches!(notice(&mut ctl2_rx), Notice::AudioFailed { .. }));
         hub.set_failure(None);
         assert!(matches!(notice(&mut ctl_rx), Notice::AudioRecovered));
-        // 提示不走声音的发送队列
         assert!(rx.try_recv().is_err());
 
         hub.unsubscribe(1);

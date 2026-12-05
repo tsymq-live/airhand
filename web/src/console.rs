@@ -1,9 +1,3 @@
-//! 浏览器控制台的 WebSocket（`/ws`）。每个连接就是一个控制台（一个浏览器标签页），
-//! 有自己的控制端服务和到中转服务器的连接，标签页关掉时它的会话全部断开。
-//!
-//! 协议和桌面版一样，见 `airhand_link::console`；这里只管接受连接（检查 Origin）、把 axum 的 WebSocket 接上去。
-//! 剪贴板由浏览器自己同步（`airhand_link::controller::Frontend::Browser`）。
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -38,11 +32,8 @@ pub async fn upgrade(
         .on_upgrade(move |socket| run(socket, app, peer, sid))
 }
 
-/// 防止别的网站在用户的浏览器里偷偷连上来（浏览器总会带上 Origin）。
-/// 经过反向代理时，代理需要保留 Host，或者设置 X-Forwarded-Host
 pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN) else {
-        // 不是浏览器
         return true;
     };
     let Some(origin) = origin
@@ -72,12 +63,10 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr, sid: Option<Str
     let setup = Setup {
         link: app.link.clone(),
         identity: app.identity.clone(),
-        // 界面语言由浏览器自己决定
         info: json!({
             "version": env!("CARGO_PKG_VERSION"),
             "server": app.link.server,
             "pinned": app.link.pinned(),
-            // 被控端看到的控制端名称
             "hostname": app.link.name,
         }),
         report: None,
@@ -148,7 +137,6 @@ mod tests {
             ("host", "nas:8080"),
             ("origin", "null")
         ])));
-        // 反向代理改了 Host，但带了 X-Forwarded-Host
         assert!(same_origin(&h(&[
             ("host", "127.0.0.1:8080"),
             ("x-forwarded-host", "airhand.example.com"),

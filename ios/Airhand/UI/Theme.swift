@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 配色与桌面端统一（Google 极简白底 + 克制淡绿点缀），远程桌面/终端等深色页通过 `overrideUserInterfaceStyle = .dark` 自动切换深松石板底
 enum Theme {
     private static func dynamic(light: UInt32, dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
         Color(uiColor: UIColor { traits in
@@ -48,7 +47,6 @@ extension Color {
     }
 }
 
-/// 圆角卡片
 struct Card<Content: View>: View {
     var padding: CGFloat = 16
     @ViewBuilder var content: Content
@@ -71,7 +69,6 @@ struct SectionTitle: View {
     }
 }
 
-/// 翠绿胶囊主按钮
 struct PrimaryButtonStyle: ButtonStyle {
     var enabled = true
     func makeBody(configuration: Configuration) -> some View {
@@ -101,7 +98,6 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
-/// 状态小圆点 + 文字
 struct StatusPill: View {
     let color: Color
     let text: String
@@ -122,7 +118,6 @@ struct StatusPill: View {
     }
 }
 
-/// 设备图标（系统类型）
 struct DeviceIcon: View {
     let os: OsKind
     var size: CGFloat = 44
@@ -142,7 +137,6 @@ struct DeviceIcon: View {
     }
 }
 
-/// 底部弹出的提示条（可以带一个操作）
 struct ToastView: View {
     let toast: AppModel.Toast
     let action: () -> Void
@@ -162,7 +156,6 @@ struct ToastView: View {
     }
 }
 
-/// 在任意视图上叠一个提示条（AppModel.toast），几秒后自动消失
 struct ToastHost: ViewModifier {
     @Bindable var app: AppModel
 
@@ -189,7 +182,6 @@ extension View {
     func toasts(_ app: AppModel) -> some View { modifier(ToastHost(app: app)) }
 }
 
-/// 相对时间（“3 分钟前”）
 func relativeTime(_ t: Double) -> String {
     guard t > 0 else { return "" }
     let f = RelativeDateTimeFormatter()

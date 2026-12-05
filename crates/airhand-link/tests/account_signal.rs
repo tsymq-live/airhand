@@ -1,6 +1,3 @@
-//! `airhand-link` 账号认证、元信息下发、`HostCmd::RefreshAuth`、被控端解绑通知、
-//! 以及控制端实时 `DeviceStatus` / `ServerMeta` 回调的进程内 QUIC 集成测试。
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

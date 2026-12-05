@@ -1,47 +1,29 @@
-//! Error type shared by the whole crate.
-
 use std::fmt;
 use std::io;
 
-/// Result alias used throughout the crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What went wrong, independent of the message. Stable: the C ABI and the sidecar protocol map
-/// these one to one onto numeric codes, so variants are only ever appended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[repr(u16)]
 pub enum ErrorKind {
-    /// An argument or option was rejected (bad bus id, device already plugged, ...).
     InvalidArgument = 1,
-    /// The OS side of USB/IP is missing: usbip-win2 is not installed, or vhci-hcd is not loaded.
     BackendUnavailable = 2,
-    /// The OS side is there but speaks a request layout this build does not know,
-    /// and no fallback (such as `usbip.exe`) could be used either.
     DriverIncompatible = 3,
-    /// The OS refused the operation (for example vhci-hcd's sysfs files need root).
     PermissionDenied = 4,
-    /// The OS failed to attach the device.
     AttachFailed = 5,
-    /// An operation did not finish in time.
     Timeout = 6,
-    /// Any other I/O error.
     Io = 7,
-    /// Every device slot of the dock is in use.
     NoFreeSlot = 8,
-    /// The dock was closed.
     Closed = 9,
-    /// The requested backend does not exist on this platform.
     Unsupported = 10,
 }
 
 impl ErrorKind {
-    /// Numeric code used by the C ABI and the sidecar protocol.
     pub const fn code(self) -> u16 {
         self as u16
     }
 
-    /// Short, stable, lowercase name (`"backend-unavailable"`, ...).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidArgument => "invalid-argument",
@@ -64,7 +46,6 @@ impl fmt::Display for ErrorKind {
     }
 }
 
-/// Error returned by the library: a [`ErrorKind`] plus a human readable message (English).
 #[derive(Debug)]
 pub struct Error {
     kind: ErrorKind,
@@ -91,12 +72,10 @@ impl Error {
         self
     }
 
-    /// The category of the error.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// The message without the underlying OS error.
     pub fn message(&self) -> &str {
         &self.message
     }

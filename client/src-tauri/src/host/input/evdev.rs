@@ -1,8 +1,3 @@
-//! W3C `KeyboardEvent.code` → Linux evdev 键码（`linux/input-event-codes.h`）。
-//!
-//! 与 Windows 用扫描码注入一样，这里按**物理按键**注入：远端的键盘布局和输入法照常工作。
-//! X11 的键码 = evdev 键码 + 8（XKB evdev 规则，现代 Linux 发行版都是这一套）。
-
 pub fn lookup(code: &str) -> Option<u16> {
     let k = match code {
         "Escape" => 1,
@@ -88,20 +83,20 @@ pub fn lookup(code: &str) -> Option<u16> {
         "Numpad3" => 81,
         "Numpad0" => 82,
         "NumpadDecimal" => 83,
-        "Lang5" => 85,         // KEY_ZENKAKUHANKAKU
-        "IntlBackslash" => 86, // KEY_102ND
+        "Lang5" => 85,
+        "IntlBackslash" => 86,
         "F11" => 87,
         "F12" => 88,
-        "IntlRo" => 89,     // KEY_RO
-        "Lang3" => 90,      // KEY_KATAKANA
-        "Lang4" => 91,      // KEY_HIRAGANA
-        "Convert" => 92,    // KEY_HENKAN
-        "KanaMode" => 93,   // KEY_KATAKANAHIRAGANA
-        "NonConvert" => 94, // KEY_MUHENKAN
+        "IntlRo" => 89,
+        "Lang3" => 90,
+        "Lang4" => 91,
+        "Convert" => 92,
+        "KanaMode" => 93,
+        "NonConvert" => 94,
         "NumpadEnter" => 96,
         "ControlRight" => 97,
         "NumpadDivide" => 98,
-        "PrintScreen" => 99, // KEY_SYSRQ
+        "PrintScreen" => 99,
         "AltRight" => 100,
         "Home" => 102,
         "ArrowUp" => 103,
@@ -120,27 +115,27 @@ pub fn lookup(code: &str) -> Option<u16> {
         "NumpadEqual" => 117,
         "Pause" => 119,
         "NumpadComma" => 121,
-        "Lang1" => 122, // KEY_HANGEUL
-        "Lang2" => 123, // KEY_HANJA
+        "Lang1" => 122,
+        "Lang2" => 123,
         "IntlYen" => 124,
         "MetaLeft" | "OSLeft" => 125,
         "MetaRight" | "OSRight" => 126,
-        "ContextMenu" => 127, // KEY_COMPOSE
+        "ContextMenu" => 127,
         "BrowserStop" => 128,
         "Again" => 129,
         "Props" => 130,
         "Undo" => 131,
-        "Select" => 132, // KEY_FRONT
+        "Select" => 132,
         "Copy" => 133,
         "Open" => 134,
         "Paste" => 135,
         "Find" => 136,
         "Cut" => 137,
         "Help" => 138,
-        "LaunchApp2" => 140, // KEY_CALC
+        "LaunchApp2" => 140,
         "Sleep" => 142,
         "WakeUp" => 143,
-        "LaunchApp1" => 144, // KEY_FILE（我的电脑）
+        "LaunchApp1" => 144,
         "LaunchMail" => 155,
         "BrowserFavorites" => 156,
         "BrowserBack" => 158,
@@ -165,7 +160,7 @@ pub fn lookup(code: &str) -> Option<u16> {
         "F23" => 193,
         "F24" => 194,
         "BrowserSearch" => 217,
-        "MediaSelect" => 226, // KEY_MEDIA
+        "MediaSelect" => 226,
         _ => return None,
     };
     Some(k)
@@ -182,7 +177,6 @@ mod tests {
         assert_eq!(lookup("ArrowUp"), Some(103));
         assert_eq!(lookup("MetaLeft"), Some(125));
         assert_eq!(lookup("Unidentified"), None);
-        // X11 键码只有一个字节
         for c in ["F24", "BrowserSearch", "MediaSelect"] {
             assert!(lookup(c).unwrap() + 8 <= 255);
         }

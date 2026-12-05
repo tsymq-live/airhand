@@ -2,135 +2,71 @@
 
 [← Back to README](../README.md) · [简体中文](ios.zh-CN.md)
 
-One app (`ios/`) for iPhone and iPad, iOS / iPadOS 17 or later:
+Universal app (`ios/`) for iPhone & iPad (iOS/iPadOS 17+), dark theme, EN/ZH system UI:
 
-| Tab | What it does |
+| Tab | Role |
 |---|---|
-| **Remote** | **Control others**: view and operate computers or phones, and browse synced cloud devices & groups (same features as the Android phone app) |
-| **Share** | **Be viewed**: share this iPhone / iPad's screen and playback sound via the system broadcast, and optionally bind it to your account. iOS doesn't let apps inject touches, so it's **view only** |
-| **Settings** | Account sign-in & cloud sync, server, device name, control code, default quality and input mode… |
-
-The UI follows the system language (Chinese / English), dark theme.
+| **Remote** | Control computers/phones, sync bound hosts & cloud device groups |
+| **Share** | Broadcast screen + playback audio via ReplayKit (view-only; iOS forbids touch injection); supports host account binding |
+| **Settings** | Account login/sync, server, device name, control code, default quality & input |
 
 ## Remote
 
-- Enter the other device's **6-digit control code** on the home page — it connects as soon as all 6 digits are in (or tap “Paste” to pick the code out of text like “control code: 123 456”, without the system paste prompt). Connecting stays on the home page; you enter the remote screen once connected. Wrong code, offline and similar problems show right below the boxes
-- **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows (unless that host is bound to the same signed-in account with **Allow pairing-free same-account access** enabled); afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
-- **My devices & cloud sync**: devices you connected to are saved locally — one tap to connect. When signed in under Settings → Account, your bound hosts, saved cloud devices, **Device Groups**, and live **Online / Offline** status badges sync automatically. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to edit custom names or assign groups, copy the code, or delete (with undo)
-- **Guest bandwidth notice**: when the relay applies a guest bandwidth limit for unauthenticated sessions, signed-out tabs and sessions display a guest-throttling notice with a quick sign-in action
-- **Links**: `airhandplus://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
-- **Terminal**: next to **Connect** there's **Terminal**, and a terminal icon on each device in My devices: it opens just a command-line terminal on the computer, without its screen (for `claude`, `codex`, `pi`, builds…). The filled one of the two buttons is the one you tapped last, and it's what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
-- The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (multi-monitor), privacy mode (when the remote is Windows or a Mac) and game controls
-- On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
-
-### Gestures
-
-Two **input modes** (switch any time in the menu; the default is set in Settings — “Automatic” uses the trackpad for computers and touch for phones). The gesture help appears the first time you enter a remote screen:
-
-| Gesture | Trackpad (computer) | Touch (computer) | Phone |
-|---|---|---|---|
-| One-finger slide | Move the pointer (slow = precise, fast = accelerated) | Drag with the left button | Every finger is passed through (if the remote takes multi-touch) |
-| Tap | Left click, tap twice = double-click | Click there | 〃 |
-| Long press | Right click | Right-click there | 〃 |
-| Tap, then hold and drag | Drag with the left button | — | 〃 |
-| Two-finger tap | Right click | Right click | 〃 |
-| Two-finger drag | Scroll (natural, with inertia) | Scroll | 〃 |
-| Pinch | Zoom, the picture follows the pointer | Zoom / move the picture | 〃 |
-| Three-finger tap | Show / hide the keyboard | Same | 〃 (keyboard is in the menu) |
-
-After zooming in, Airhand Plus asks the remote for a sharper picture once your fingers stop (720p / 1080p / 1440p / 4K steps, up to the remote's native resolution), and goes back to the quality setting when you zoom out.
-
-- **Keyboard**: the picture shrinks above it; an extra row has Esc, Tab, Ctrl, Alt, Shift, Win (⌘ for Macs), arrows, Home / End, PgUp / PgDn, Del, F1–F12. Modifiers are sticky: tap once for the next key, twice to lock. IME composition (pinyin…) shows above the row and is sent when committed
-- **Hardware keyboard**: physical keys are sent as key down / up (hold W in a game). Shortcuts the system keeps (⌘Tab, ⌘Space, Globe) can't be passed — use the shortcuts page
-- **Mouse / trackpad (iPad)**: move, left / right / middle / side buttons and the wheel map to the remote; the remote's cursor shape is drawn locally. When the remote hides its cursor (games) or “Lock mouse” is on, the pointer is **locked** and raw movement is sent; hold Esc to release (iPadOS only allows pointer lock in full screen)
-- Phones get **Back / Home / Recents** below the picture (can be turned off) and their system actions on the shortcuts page; computers get shortcuts for their OS
-- For a remote computer, the shortcuts page lets you add your own key combinations, change them with the pencil, reorder them after tapping Edit, and delete the ones you added. The list is saved on this iPhone or iPad separately for each remote OS (Mac uses ⌘C for Copy, Windows and Linux use Ctrl+C); built-in shortcuts added in later versions show up at the end
-- With the keyboard open for a remote computer, **Shortcuts** at the right end of the extra keys row swaps the system keyboard for the same list as buttons (with Add and Edit), at the keyboard's height; it turns into **Keyboard**, which switches back. The extra keys stay above both
-- **Clipboard**: text copied on the remote lands in this device's clipboard; the menu can send this device's text to the remote clipboard or type it (iOS asks once to allow pasting)
-- **Files**: files copied on the remote show a prompt; “Save to Files” transfers them into Files › On My iPhone › Airhand Plus. “Send files” puts files from this device on the remote clipboard to paste there (only a list is sent until pasted)
-- **Sound** with adaptive jitter buffer; **A/V sync** for videos; **microphone** forwarding to Windows, macOS 14.2+ and Linux hosts, with system echo cancellation
-- **Privacy mode** (Windows and Mac hosts): blanks all of the remote monitors and disables its keyboard and mouse, so only you can see and control it. The page shows the current state (turning on, on, why it isn't available), and a failure also pops up a message. It turns off by itself after you disconnect and stays on while reconnecting. See [Usage → Privacy mode](usage.md#privacy-mode)
-- A quick trip to another app keeps the session; after a longer time in the background iOS suspends the app and the session reconnects when you return (with its resume token — no pairing code needed). On the home page the picture drops to 5 fps; the card at the top returns to it
+- Enter 6-digit **control code** (or **Paste** without iOS paste prompt) or open `airhandplus://connect/123456?pairing=654321`; **Terminal** opens a shell-only tab ([Remote terminal](usage.md#remote-terminal)). First-time peers ask for the 6-digit pairing code unless bound to the same account with pairing-free access enabled.
+- Saved & cloud devices (bound hosts, groups, live online status) connect in one tap (offline devices wait and auto-open). Guest relay throttling displays a banner with quick sign-in.
+- **Session menu** (draggable edge button): status header (codec, fps, RTT, bitrate, path, safety code), quick controls (keyboard, audio, mic, input mode, lock mouse, fit, rotate on iPhone, send files, gestures, home, disconnect), plus **Shortcuts**, **Quality**, **Clipboard**, **Displays**, **Privacy mode**, and **Game controls**.
+- **Gestures**: `Automatic` uses trackpad for computers, multi-touch pass-through for phones. Trackpad: 1-finger move, tap/double-tap, tap-hold drag, long-press/2-finger tap right-click, 2-finger inertia scroll, pinch zoom (requests 720p–4K up to native after stop), 3-finger tap toggles keyboard.
+- **Keyboard, mouse & tools**: Extra key row with sticky modifiers & IME bar; hardware keys pass down/up (`⌘Tab`/`⌘Space`/Globe kept by OS); per-OS editable shortcuts; iPad `GCMouse` with pointer lock in fullscreen (hold `Esc` to release); clipboard text sync/type; file receive (`Files › On My iPhone › Airhand Plus`) and **Send files**; Opus audio + A/V sync + mic forwarding with echo cancellation; Privacy mode; background reconnect via resume token.
 
 ### Game controls
 
-For computers, Menu → **Game controls** overlays buttons and sticks (same as Android): hold buttons (keys, mouse buttons, wheel, combos of up to 3 keys; tap-to-toggle; drag-to-look), WASD / arrow sticks with 8 directions, hysteresis and an edge key (Shift to sprint), floating start; dragging on empty space turns the view when the game hides the cursor. Buttons and sticks can also be those of an on-screen gamepad (an Xbox 360 controller): A B X Y, LB RB, LT RT, Back, Start, the Xbox button, LS RS, the D-pad, and the D-pad or the left / right stick as a stick (sending how far it's pushed). They make up one more gamepad of the device, plugged into the computer like a connected one (see [Gamepads](#gamepads) below), and the iPhone vibrates when the game makes it rumble; the computer must be able to take gamepads. Templates: shooter, skills (MOBA / ARPG), arrow keys, gamepad (Xbox); per-computer on/off and layout. The editor dims the picture with a dot grid; drag to place (snaps to other buttons and the center lines with guides and a tick), pinch to resize, tap to edit, undo, add, layout settings (name, opacity, look sensitivity, haptics).
+Desktop overlays identical to Android: hold/toggle/drag-to-look buttons, 8-way floating sticks, empty-space look, and **on-screen Xbox 360 gamepad** controls with CoreHaptics/phone rumble; dot-grid snap editor with pinch resize and undo; templates (Shooter, Skills, Arrow keys, Gamepad, Blank) saved per host.
 
 ### Gamepads
 
-Gamepads connected to the iPhone / iPad (Xbox, PlayStation, Switch Pro, MFi) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate through the controller's haptics (see [Usage → Gamepads](usage.md#gamepads)). Menu → **Gamepads** has the switch, the reason when the computer can't take them, and the gamepads in use. The Home, Menu and Options buttons go to the computer instead of the system. The [on-screen gamepad](#game-controls) of game controls counts as one of them and is listed there too.
+Physical controllers (Xbox, PlayStation, Switch Pro, MFi) plus the on-screen gamepad attach to Windows/Linux hosts as Xbox 360 pads with CoreHaptics rumble ([Usage → Gamepads](usage.md#gamepads)).
 
 ## Share
 
-Tap **Start sharing the screen** on the Share page and choose “Start Broadcast” in the system sheet. Then:
-
-- The **control code** (fixed until you change it) and **pairing code** are shown large, with copy and share
-- **Account binding**: when signed in via Settings, the Share card lets you bind or unbind this iPhone / iPad to your account (saved into the App Group container so the Broadcast Upload Extension attaches the binding token on startup) and toggle **Allow pairing-free same-account access**
-- A **notification** appears when a device connects (who, from which IP, safety code); “Viewing this device” lists them, with **Disconnect all**
-- Pairing code, same-account exemptions, forgetting paired devices and changing the control code work like on computers and Android
-- Viewers can only **watch** (iOS doesn't allow injecting touches) and hear what this device plays (never the microphone); controllers show “view only”
-- Landscape screens are rotated upright; a still screen isn't encoded, with a few refinement frames for sharp text
-- Sharing runs in the system **broadcast upload extension**, so it keeps going in other apps (red recording indicator in the status bar). Stop it from the Share page or the red indicator
+Tap **Start sharing the screen** → **Start Broadcast**:
+- Displays fixed **control code**, **pairing code**, **Account binding** (stored in App Group for the broadcast extension) + same-account toggle, and **Viewing this device** list + **Disconnect all**.
+- View-only + playback audio (no mic); auto-rotates landscape upright; skips idle encoding with refinement frames; runs in background via system broadcast extension.
 
 ## Updates
 
-Like computers and Android, Airhand Plus checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are under About in Settings: **Update channel** (**Stable** by default; **Pre-release** also announces the `-rc.N` versions being tested, and switching back to stable doesn't downgrade), **Check automatically** (on by default: when you return to Airhand Plus, at most every 6 hours, announcing a new version once) and Check for updates.
-
-iOS doesn't let apps install updates themselves, and the released IPA has no real signature: when there's a new version, Download opens the release page; re-sign the IPA and install it over the old one like the first time (settings and saved devices are kept). Only released IPAs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates).
+Checks GitHub Releases (`Stable` default / `Pre-release`, max every 6 h automatically) when `AIRHAND_UPDATE_REPO` is set ([Building → Updates](building.md#updates)). Download opens the release page for manual re-signing/reinstall.
 
 ## Data
 
-Settings, saved devices, the end-to-end identity, control code, pairing state, signed-in account session (`account-session.json`), host binding credentials (`host-binding.json`), and game layouts live in the App Group (`group.app.airhandplus.ios`) container, readable only by Airhand Plus and its broadcast extension, not backed up, deleted with the app. Received files are in the app's Documents/Airhand Plus (visible in Files). Logs go to the system log (subsystem `app.airhandplus`).
+Settings, keys, `account-session.json`, `host-binding.json`, and game layouts live in App Group `group.app.airhandplus.ios` (unbacked, deleted on uninstall). Received files go to `Documents/Airhand Plus`; logs use `app.airhandplus` subsystem.
 
 ## Building
 
-On a Mac with Xcode 27+ (which needs Apple silicon and macOS 26.6 or later; the app still runs on iOS 17+), Rust with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and Node.js: the remote terminal's page uses the desktop console's xterm.js from `client/node_modules`, so run `npm ci --omit=dev --ignore-scripts` in `client/` once:
+Requires Mac with Xcode 27+ (iOS 17+ target), Rust (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), XcodeGen, and `client/node_modules` for xterm.js:
 
 ```bash
 (cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
-# IPA without a real signature (ad-hoc signed, entitlements included): build/Airhand.ipa
-AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> scripts/build-ipa.sh
-# Signed with your Apple developer account (signed in to Xcode): build/export/Airhand.ipa
-TEAM_ID=<team id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh
+AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp> scripts/build-ipa.sh   # ad-hoc build/Airhand.ipa
+TEAM_ID=<id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh
 ```
 
-`EXPORT_METHOD` can also be `ad-hoc`, `app-store-connect` (TestFlight / App Store) or `enterprise`. For development, run `xcodegen generate` and open `ios/Airhand.xcodeproj`; a build phase compiles the Rust core (`ios/native`) for the current SDK with `scripts/build-rust.sh`, and another copies the terminal page (`client/mobile-terminal` plus xterm.js) into the app with `scripts/terminal-page.sh`.
-
-iOS only runs signed apps: use your developer account, Xcode with a free Apple ID (re-install every 7 days; if the App Group capability isn't available, remote control still works but sharing doesn't), or re-sign the unsigned IPA with tools like Sideloadly / AltStore (the app and its extension must share one App Group).
+For Xcode dev, run `xcodegen generate` and open `ios/Airhand.xcodeproj`. Re-sign unsigned IPAs with matching App Group for both app and broadcast extension.
 
 ## How it works
 
-- **One network stack**: `crates/airhand-mobile` is the phone core shared by Android and iOS (controller service wrapper, the host's server connection and sessions, flow and bitrate control, clipboard files). Android wraps it with JNI in `android/native`; iOS with a C ABI in `ios/native` (`include/airhand.h`, `import AirhandCore` in Swift). Commands and events are JSON as on Android; media packets are handed over without copying; Rust never calls back into Swift — Swift threads `poll`
-- **Controller** logic mirrors Android (`RemoteSession.swift` ↔ `RemoteSession.kt`): reconnects, waiting for offline hosts, revoked tokens, background frame rate, sharper picture when zoomed
-- **Video**: Annex-B → length-prefixed, parameter sets → format description (av1C built from the AV1 sequence header), `VTDecompressionSession` in real-time mode, decoded frames marked display-immediately on an `AVSampleBufferDisplayLayer`. Acknowledged when submitted to the decoder (in the bounded wait queue with A/V sync). Codecs follow what this device decodes in hardware (AV1 > HEVC > H.264)
-- **Audio**: Opus via AudioToolbox, the same jitter buffer / drift / A/V sync algorithm as Android and the web console; one `AVAudioEngine` for playback and microphone (needed for echo cancellation)
-- **Input**: gestures (`Gestures.swift` = `Gestures.kt`), soft keyboard (hidden text field, waits for IME composition), hardware keys (HID usage → `KeyboardEvent.code`), mouse (`GCMouse` raw deltas, hover position, pointer lock), game controls — all become protocol input events, coalesced every 8 ms
-- **Host** runs in the broadcast extension: `Shared/HostRunner.swift` rotates ReplayKit frames upright, scales to the requested short side, encodes with VideoToolbox (H.264 / HEVC, low latency, no B-frames, keyframes only on demand) and encodes app audio as 20 ms Opus packets; flow control, bitrate and keyframes are decided by Rust's `VideoHub` (same as the Android host). The extension memory limit (~50 MB) keeps buffers minimal
-- **App ↔ extension**: shared settings / identity / code / pairing files in the App Group; live state in `host-live.json`, commands in `host-command.json`, each side nudged with Darwin notifications
-- The host reports the new protocol platform `ios`; desktop, web and Android controllers hide mouse modes and show “view only”
+- **Shared Rust core**: `crates/airhand-mobile` wrapped via C ABI (`ios/native/include/airhand.h`), polled by Swift threads. Controller (`RemoteSession.swift`) mirrors Android; host (`Shared/HostRunner.swift`) runs in `AirhandBroadcast` (~50 MB RAM limit) using IPC files + Darwin notifications in App Group.
+- **Media & input**: `VTDecompressionSession` → `AVSampleBufferDisplayLayer` (AV1 > HEVC > H.264); AudioToolbox Opus + `AVAudioEngine` (AEC); ReplayKit → VideoToolbox H.264/HEVC; 8 ms coalesced input (`Gestures.swift`, `GCMouse`). Reports platform `ios`.
 
 ## Testing
 
 ```bash
-cargo test                       # repository root: protocol, link, mobile core, server
-cd ios && xcodegen generate && xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test   # Swift unit tests incl. the shared protocol fixture
+cargo test   # repo root
+cd ios && xcodegen generate && xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17' test
 ```
 
-End to end without devices: run a server and the simulated host (`ios/native`: `cargo run --release --example fake_host`, a color test pattern encoded with OpenH264 through the same network code as an iPhone host), then `ios/scripts/sim-run.sh -AirhandConnect <code> -AirhandPairing <pairing>`. Debug builds also accept `-AirhandSelfTest 1` (scripted gestures and typing, check the inputs `fake_host` prints), `-AirhandNoTips 1`, `-AirhandOpenMenu 1`, `-AirhandKeyboard 1`, `-AirhandGame 1`, `-AirhandEditGame 1`, `-AirhandTab share|settings`.
-
-The simulator has no screen broadcast: `-AirhandHostSelfTest 1` runs the same `HostRunner` with a synthetic picture and a 440 Hz tone; connect with the protocol-level controller in `android/native` (`cargo run --release --example probe -- <code> 8 --audio --pairing <pairing> --server 127.0.0.1:4433`) or with a second simulator.
+E2E simulator harness: run `airhand-server`, `cargo run --release --example fake_host` (in `ios/native/`), and `ios/scripts/sim-run.sh -AirhandConnect <code> -AirhandPairing <pair>` (supports `-AirhandSelfTest 1`, `-AirhandHostSelfTest 1` with `android/native` `probe`).
 
 ## Known limitations
 
-- **iPhone / iPad can only be viewed**, not controlled: iOS has no API for injecting touches or keys
-- Sharing must be started by the user (“Start Broadcast”, a system rule)
-- After a while in the background iOS suspends the app; remote sessions reconnect on return (sharing is unaffected)
-- The broadcast extension's ~50 MB memory limit; high-resolution iPads are scaled to the requested short side before encoding
-- AV1 hardware decoding needs A17 Pro / M3 or later; the simulator only has H.264
-- Pointer lock only on iPad in full screen
-- ⌘Tab, ⌘Space, Globe and similar shortcuts are kept by the system
-- Reading this device's clipboard (Menu → Clipboard) shows iOS's paste prompt once
-- Direct LAN connections need the “Local Network” permission; without it everything goes through the relay (or public IPv6)
-- On IPv6-only networks (NAT64), use a host name for the server: iOS doesn't synthesize NAT64 addresses for IPv4 literals
+View-only host (no touch injection); manual broadcast start; background app suspension (auto-reconnects); ~50 MB extension cap; AV1 HW decode needs A17 Pro / M3+ (simulator H.264 only); iPad-only fullscreen pointer lock; system-intercepted `⌘Tab`/`⌘Space`; paste prompt once; Local Network permission needed for LAN direct; IPv6/NAT64 requires server hostname.

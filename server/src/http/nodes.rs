@@ -1,5 +1,3 @@
-//! 多节点 WSS 内部控制通道 (`GET /api/internal/nodes/connect`) 与后台 `/api/admin/nodes*` 接口。
-
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -13,10 +11,20 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use crate::nodes::{CenterToEdge, EdgeToCenter};
+use crate::nodes::{AdminRelayNodeView, CenterToEdge, EdgeToCenter};
 use crate::store::{CreateRelayNodeParams, RelayNodeRecord, UpdateRelayNodeParams};
 
-use super::{AdminUser, ApiError, ClientCtx, HttpState};
+use super::{AdminUser, ApiError, ClientCtx, HttpState, write_admin_audit};
+
+fn merge_node(state: &HttpState, record: RelayNodeRecord) -> AdminRelayNodeView {
+    state
+        .broker
+        .nodes()
+        .merge_admin_views(vec![record])
+        .0
+        .pop()
+        .unwrap()
+}
 
 fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     let raw = headers
@@ -255,24 +263,21 @@ pub async fn create_node(
             max_sessions: req.max_sessions,
         })
         .await?;
-    let (mut views, _) = state.broker.nodes().merge_admin_views(vec![record]);
-    let node = views.pop().unwrap();
+    let node = merge_node(&state, record);
     let (control_url, control_cert_fp) = control_plane_meta(&state, &ctx);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_create_node".into(),
-            node.record.id.clone(),
-            ctx.ip.to_string(),
-            format!(
-                "created relay node '{}' (region={})",
-                node.record.name, node.record.region
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_create_node",
+        node.record.id.clone(),
+        format!(
+            "created relay node '{}' (region={})",
+            node.record.name, node.record.region
+        ),
+    )
+    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -296,8 +301,7 @@ pub async fn node_detail(
         .get_relay_node(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("node_not_found", "relay node not found"))?;
-    let (mut views, _) = state.broker.nodes().merge_admin_views(vec![rec]);
-    let node = views.pop().unwrap();
+    let node = merge_node(&state, rec);
     let active_sessions: Vec<_> = state
         .broker
         .active_sessions_snapshot()
@@ -350,23 +354,20 @@ pub async fn update_node(
     if updated.disabled {
         state.broker.handle_edge_node_offline(&id);
     }
-    let (mut views, _) = state.broker.nodes().merge_admin_views(vec![updated]);
-    let node = views.pop().unwrap();
+    let node = merge_node(&state, updated);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_update_node".into(),
-            id,
-            ctx.ip.to_string(),
-            format!(
-                "updated node '{}' (weight={}, draining={}, disabled={})",
-                node.record.name, node.record.weight, node.record.draining, node.record.disabled
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_update_node",
+        id,
+        format!(
+            "updated node '{}' (weight={}, draining={}, disabled={})",
+            node.record.name, node.record.weight, node.record.draining, node.record.disabled
+        ),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "node": node })))
 }
@@ -394,20 +395,17 @@ pub async fn set_drain(
         )
         .await?;
     state.broker.nodes().sync_record(updated.clone());
-    let (mut views, _) = state.broker.nodes().merge_admin_views(vec![updated]);
-    let node = views.pop().unwrap();
+    let node = merge_node(&state, updated);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_drain_node".into(),
-            id,
-            ctx.ip.to_string(),
-            format!("node '{}' draining={}", node.record.name, req.draining),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_drain_node",
+        id,
+        format!("node '{}' draining={}", node.record.name, req.draining),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "node": node })))
 }
@@ -422,24 +420,21 @@ pub async fn reset_token(
     state.broker.nodes().revoke_node(&id);
     state.broker.handle_edge_node_offline(&id);
     let _ = state.store.mark_relay_node_offline(&id).await;
-    let (mut views, _) = state.broker.nodes().merge_admin_views(vec![updated]);
-    let node = views.pop().unwrap();
+    let node = merge_node(&state, updated);
     let (control_url, control_cert_fp) = control_plane_meta(&state, &ctx);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_reset_node_token".into(),
-            id,
-            ctx.ip.to_string(),
-            format!(
-                "rotated token and revoked WSS connection for '{}'",
-                node.record.name
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_reset_node_token",
+        id,
+        format!(
+            "rotated token and revoked WSS connection for '{}'",
+            node.record.name
+        ),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "node": node,
@@ -470,17 +465,15 @@ pub async fn delete_node(
         ));
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_delete_node".into(),
-            id,
-            ctx.ip.to_string(),
-            "deleted offline relay node".into(),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_delete_node",
+        id,
+        "deleted offline relay node",
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }

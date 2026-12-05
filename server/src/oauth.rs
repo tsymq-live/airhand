@@ -1,5 +1,3 @@
-//! 第三方 OAuth2 登录（Google / GitHub / 微信开放平台网站应用扫码 `qrconnect`）。
-
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -58,12 +56,11 @@ pub fn build_http_client() -> Result<Client> {
     Client::builder()
         .use_rustls_tls()
         .timeout(Duration::from_secs(15))
-        .user_agent("airhand-server/0.4.1")
+        .user_agent("airhand-server/0.4.2")
         .build()
         .context("failed to initialize OAuth HTTP client")
 }
 
-/// 生成第三方授权跳转 URL。
 pub fn authorization_url(
     provider: OAuthProvider,
     cfg: &OAuthProviderConfig,
@@ -109,7 +106,6 @@ pub fn authorization_url(
     }
 }
 
-/// 使用回调 `code` 换取令牌并拉取标准化后的第三方用户信息。
 pub async fn exchange_code(
     client: &Client,
     provider: OAuthProvider,

@@ -3,7 +3,6 @@ package app.airhand.android.controller
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 音频 / 视频共用的采集时钟映射；本地时间统一用 System.nanoTime（与 AudioTimestamp 相同）。 */
 class AvSync {
     private data class VideoSample(val atNs: Long, val offsetNs: Long)
 
@@ -18,7 +17,6 @@ class AvSync {
     private var lastUpdateNs = Long.MIN_VALUE
     private var generation = 0L
 
-    /** 每次启停声音换一代，已经退出的播放器不能污染新会话的时钟。 */
     @Synchronized
     fun reset(): Long {
         generation++
@@ -64,7 +62,6 @@ class AvSync {
         return (hostUs * 1000 + audio - decodeNs - DISPLAY_NS).coerceIn(nowNs, nowNs + MAX_VIDEO_DELAY_NS)
     }
 
-    /** 解码前承担大部分等待；Surface 只承担剩余的少量延迟，避免耗尽解码器输出缓冲。 */
     @Synchronized
     fun renderTimeNs(hostUs: Long, nowNs: Long): Long {
         val audio = currentAudio(nowNs) ?: return nowNs

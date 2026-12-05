@@ -1,18 +1,3 @@
-//! 和 root 助手（`helper.c`）打交道：装上、拿掉、连上去"拿着"它。
-//!
-//! 装在哪里（都属于 root，普通用户改不了）：
-//! * `/Library/PrivilegedHelperTools/app.airhandplus.awdl`：助手本身，编译进了 Airhand Plus（[`BINARY`]）；
-//! * `/Library/LaunchDaemons/app.airhandplus.awdl.plist`：launchd 的配置。launchd 开机时替它监听 [`SOCKET`]，
-//!   有连接来了才以 root 身份启动它（没人用的时候不运行）。
-//!
-//! 安装、移除各要一次管理员密码：用 `osascript` 的 `do shell script … with administrator privileges`，
-//! 由系统弹出输入密码（或者触控 ID）的对话框。脚本整个作为参数交给它，助手的内容以 base64 写在脚本里，
-//! 中间不经过普通用户写得了的临时文件（不然别的程序可以在 root 复制之前把它换掉）。
-//!
-//! Airhand Plus 是 ad-hoc 签名的，用不了 `SMAppService.daemon`（系统只给有开发者签名的 App 注册守护进程），
-//! 所以按传统的做法装进 /Library/LaunchDaemons；macOS 13 起"系统设置 → 通用 → 登录项与扩展"里的
-//! "允许在后台"会列出它，在那里关掉的话它就不运行了。
-
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -21,31 +6,22 @@ use std::time::Duration;
 
 use base64::Engine;
 
-/// launchd 里的名字
 pub const LABEL: &str = "app.airhandplus.awdl";
-/// 助手所在的目录（很多 Mac 上本来没有，安装时建、卸载时空了就删）
 const TOOLS: &str = "/Library/PrivilegedHelperTools";
 pub const PROGRAM: &str = "/Library/PrivilegedHelperTools/app.airhandplus.awdl";
 pub const PLIST: &str = "/Library/LaunchDaemons/app.airhandplus.awdl.plist";
-/// launchd 替助手监听的地方（谁都能连：能做的只有"远程控制期间暂停 AWDL"这一件事）
 pub const SOCKET: &str = "/var/run/app.airhandplus.awdl.sock";
-/// 助手的版本，和 `helper.c` 的 `GREETING` 一致（测试里检查）
 pub const VERSION: u32 = 1;
-/// 助手的开场白：`airhand-plus-awdl <版本>\n`
 const GREETING: &str = "airhand-plus-awdl ";
 
-/// 编译好的助手（见 build.rs 的 `awdl_helper`）
 pub static BINARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/airhand-plus-awdl"));
 
-/// 等助手回话最多这么久（launchd 要先启动它）
 const ANSWER: Duration = Duration::from_secs(3);
 
-/// 装上了没有
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
     No,
     Yes,
-    /// 装着的是旧版本，要更新（再输一次管理员密码）
     Outdated,
 }
 
@@ -55,7 +31,6 @@ pub fn installed() -> Installed {
     }
     match std::fs::read(PROGRAM) {
         Ok(bytes) if bytes == BINARY => Installed::Yes,
-        // 别的构建（另一台机器编译的同一个版本）、更新的 Airhand Plus 装的：看版本
         Ok(bytes) => match version_in(&bytes) {
             Some(v) if v >= VERSION => Installed::Yes,
             _ => Installed::Outdated,
@@ -64,7 +39,6 @@ pub fn installed() -> Installed {
     }
 }
 
-/// 助手里的开场白写的版本
 fn version_in(binary: &[u8]) -> Option<u32> {
     let at = binary
         .windows(GREETING.len())
@@ -77,19 +51,15 @@ fn version_in(binary: &[u8]) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// 拿着助手：连接开着期间 awdl0 一直关着，drop 就放开
 pub struct Lease {
     stream: UnixStream,
-    /// 助手说没关上（errno），之后它照样一直在关
     pub error: Option<io::Error>,
 }
 
 impl Lease {
-    /// 助手还在（没有退出、没有被拿掉）
     pub fn alive(&self) -> bool {
         use std::os::fd::AsRawFd;
         let mut b = [0u8; 1];
-        // 只看一眼、不等：助手退出了是 0（对方关闭），还在是 EAGAIN（它什么也不会再说）
         let n = unsafe {
             libc::recv(
                 self.stream.as_raw_fd(),
@@ -109,12 +79,10 @@ impl Lease {
     }
 }
 
-/// 连上 `socket` 上的助手，让它拿着
 pub fn hold(socket: &Path) -> io::Result<Lease> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(ANSWER))?;
     stream.set_write_timeout(Some(ANSWER))?;
-    // 哪个版本都会 "hold"（旧了的由菜单提示更新，见 [`installed`]）：只确认对面是它
     let hello = read_line(&mut stream)?;
     if hello
         .strip_prefix(GREETING)
@@ -136,7 +104,6 @@ pub fn hold(socket: &Path) -> io::Result<Lease> {
     Ok(Lease { stream, error })
 }
 
-/// 读一行（不含换行），最多 64 个字节
 fn read_line(stream: &mut UnixStream) -> io::Result<String> {
     let mut line = Vec::new();
     let mut b = [0u8; 1];
@@ -151,10 +118,8 @@ fn read_line(stream: &mut UnixStream) -> io::Result<String> {
     String::from_utf8(line).map_err(io::Error::other)
 }
 
-/// 管理员权限的操作没做成
 #[derive(Debug)]
 pub enum AdminError {
-    /// 用户在输入密码的对话框里点了取消
     Cancelled,
     Failed(String),
 }
@@ -168,12 +133,10 @@ impl std::fmt::Display for AdminError {
     }
 }
 
-/// 装上（或者更新）助手并让 launchd 加载它。`prompt`：输入密码的对话框里说明要做什么
 pub fn install(prompt: &str) -> Result<(), AdminError> {
     run_as_admin(&install_script(BINARY), prompt)
 }
 
-/// 拿掉助手：launchd 先让它退出（拿着的话它把 AWDL 恢复了再退出），再删掉文件
 pub fn uninstall(prompt: &str) -> Result<(), AdminError> {
     run_as_admin(&uninstall_script(), prompt)
 }
@@ -211,11 +174,6 @@ fn plist() -> String {
     )
 }
 
-/// 以 root 运行的安装脚本。heredoc 的结束标记不会出现在 base64 和 plist 里。
-///
-/// 只动卸载时能恢复原样的东西：`/Library/PrivilegedHelperTools` 已经有了就不改它的权限；
-/// 不无条件地 `launchctl enable`（它会在 launchd 的启用 / 禁用记录里写下一项，没有命令能删掉），
-/// 只有被 `launchctl disable` 关掉过（那时记录本来就有了）才打开
 fn install_script(binary: &[u8]) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(binary);
     let lines: Vec<&str> = encoded
@@ -258,9 +216,6 @@ done
     )
 }
 
-/// 把安装时动过的都恢复原样：launchd 里的任务（拿着的话助手先把 AWDL 恢复了再退出）、两个文件、套接字、
-/// 装到一半留下的临时文件；`/Library/PrivilegedHelperTools` 本来没有、是安装时建的话也删掉（只删空的：
-/// 里面还有别的程序的助手就留着）。安装时不写 launchd 的启用 / 禁用记录（见 [`install_script`]），也就不用删
 fn uninstall_script() -> String {
     format!(
         "/bin/launchctl bootout system/{LABEL} 2>/dev/null || true\n\
@@ -269,7 +224,6 @@ fn uninstall_script() -> String {
     )
 }
 
-/// 以管理员权限运行 `script`（`/bin/sh`）。阻塞到用户输完密码、脚本跑完
 fn run_as_admin(script: &str, prompt: &str) -> Result<(), AdminError> {
     let out = Command::new("/usr/bin/osascript")
         .args([
@@ -288,7 +242,6 @@ fn run_as_admin(script: &str, prompt: &str) -> Result<(), AdminError> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    // execution error: User canceled. (-128)
     if stderr.contains("(-128)") {
         Err(AdminError::Cancelled)
     } else {
@@ -301,7 +254,6 @@ mod tests {
     use super::*;
     use std::process::{Child, Stdio};
 
-    /// 编译进来的助手：开场白里的版本和 [`VERSION`] 一致
     #[test]
     fn embedded_helper_has_this_version() {
         assert!(BINARY.len() > 1000 && BINARY.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]));
@@ -310,7 +262,6 @@ mod tests {
         assert_eq!(version_in(b"airhand-plus-awdl x"), None);
     }
 
-    /// 脚本：解出来的就是助手本身，plist 是合法的
     #[test]
     fn install_script_carries_the_helper() {
         let script = install_script(b"\x00binary\xffcontent");
@@ -345,7 +296,6 @@ mod tests {
         assert!(ok);
     }
 
-    /// 两个脚本都是合法的 sh；系统的 base64 把脚本里的那一段解回来就是编译进来的助手
     #[test]
     fn scripts_are_valid_and_decode_with_the_system_tools() {
         let install = install_script(BINARY);
@@ -379,8 +329,6 @@ mod tests {
         assert!(std::fs::read(&out).unwrap() == BINARY);
     }
 
-    /// 在一个临时目录里跑安装、卸载脚本（绝对路径换到里面，launchctl、chown 换成只记下参数的替身）：
-    /// 卸载之后文件层面和安装之前一模一样；不写 launchd 的启用记录（不调 `launchctl enable`）
     #[test]
     fn uninstall_leaves_nothing_behind() {
         use std::os::unix::fs::PermissionsExt;
@@ -399,7 +347,6 @@ mod tests {
             out.sort();
             out
         }
-        // 两种情况：/Library/PrivilegedHelperTools 本来没有；本来就有、里面还有别的程序的助手
         for others in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("root");
@@ -449,7 +396,6 @@ mod tests {
                 root.join("Library/LaunchDaemons/app.airhandplus.awdl.plist")
                     .is_file()
             );
-            // launchd 里开着的套接字（替身不会建，模拟一下）、装到一半留下的临时文件
             std::fs::write(root.join("var/run/app.airhandplus.awdl.sock"), b"").unwrap();
             std::fs::write(
                 root.join("Library/PrivilegedHelperTools/.app.airhandplus.awdl.123"),
@@ -474,7 +420,6 @@ mod tests {
     }
 
     impl Helper {
-        /// 像 launchd 那样让它退出（SIGTERM：拿着的话先恢复 AWDL）
         fn stop(&mut self) {
             if let Ok(None) = self.child.try_wait() {
                 unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
@@ -489,7 +434,6 @@ mod tests {
         }
     }
 
-    /// 以普通用户运行编译进来的助手（`--socket`，不经过 launchd）
     fn spawn_helper() -> Helper {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -516,7 +460,6 @@ mod tests {
         }
     }
 
-    /// 协议：开场白、拿着、回答；不是 root 关不上 awdl0（root 跑测试的话能关上，会马上恢复）
     #[test]
     fn talks_to_the_helper() {
         let h = spawn_helper();
@@ -529,12 +472,10 @@ mod tests {
             assert_eq!(e.raw_os_error(), Some(libc::EPERM));
         }
         assert!(lease.alive());
-        // 同时拿着的另一个会话
         let second = hold(&h.socket).unwrap();
         assert!(second.alive());
         drop(lease);
         drop(second);
-        // 说别的就被断开
         let mut s = UnixStream::connect(&h.socket).unwrap();
         s.set_read_timeout(Some(ANSWER)).unwrap();
         assert!(read_line(&mut s).unwrap().starts_with(GREETING));
@@ -545,7 +486,6 @@ mod tests {
         );
     }
 
-    /// 助手退出了（被拿掉、崩溃）：拿着的那一方看得出来
     #[test]
     fn notices_the_helper_going_away() {
         let mut h = spawn_helper();

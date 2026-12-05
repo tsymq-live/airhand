@@ -1,67 +1,46 @@
 import Foundation
 import Observation
 
-/// 游戏按键：叠在画面上的按钮和摇杆（控制电脑时用），和 Android 版的功能一样。
-/// 按钮发的是协议里已有的按键、鼠标键、滚轮和相对移动，被控端不用做什么。
-/// 按钮、摇杆也可以是画面上的手柄（Xbox 360 手柄）的按钮（`pad:a` 这样）、方向键、左右摇杆：和接着的手柄一样
-/// 插到对方电脑上（见 Gamepads.swift），对方要能接手柄。
 struct GameItem: Codable, Identifiable, Equatable {
     enum Kind: String, Codable { case button, stick }
 
     var id = UUID()
     var kind: Kind
-    /// 中心在画面上的位置（0..1）
     var x: Double
     var y: Double
-    /// 直径（点）
     var size: Double
-    /// 按钮：按下的键（最多 3 个，组合键按顺序按下、倒序松开）：W3C 的 code，或者 `mouse:left`、`wheel:up`、`pad:a` 这样的；
-    /// 摇杆：上、左、下、右（也可以是手柄的方向键 [dpad]）
     var keys: [String]
     var label: String = ""
-    /// 点一下切换（按下 / 松开），否则按住
     var toggle = false
-    /// 按着的时候拖动可以转视角
     var look = false
-    /// 摇杆推出边缘时加按的键
     var sprint: String? = nil
-    /// 摇杆从拇指落下的地方开始
     var floating = true
-    /// 摇杆是画面上的手柄的左 / 右摇杆（`left` / `right`）：推多远发多远，不按 [keys]。
-    /// 可选的：旧版本存的没有这一项，旧版本读到时当作 WASD 摇杆
     var analog: String? = nil
 
     static let wasd = ["KeyW", "KeyA", "KeyS", "KeyD"]
     static let arrows = ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]
-    /// 手柄的方向键（摇杆按方向键，8 个方向）
     static let dpad = ["pad:up", "pad:left", "pad:down", "pad:right"]
 
-    /// 画面上的手柄的按钮（XInput 的按钮位见 `XInput.names`；扳机 lt / rt 按着是按到底）
     static let padButtons = ["a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "guide", "ls", "rs", "up", "down", "left", "right"]
 
-    /// 手柄按钮上写的（和 Xbox 手柄一样）；方向键前面加个 D，和键盘的方向键分开
     private static let padNames = [
         "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT",
         "back": "Back", "start": "Start", "guide": "Xbox", "ls": "LS", "rs": "RS",
         "up": "D↑", "down": "D↓", "left": "D←", "right": "D→",
     ]
 
-    /// 手柄按钮的名字（`a`、`lt`……）；不是手柄的按钮时为 nil
     static func padButton(_ k: String) -> String? {
         guard k.hasPrefix("pad:") else { return nil }
         let b = String(k.dropFirst(4))
         return padButtons.contains(b) ? b : nil
     }
 
-    /// 用到了画面上的手柄（手柄的按钮、方向键、摇杆）
     var usesPad: Bool {
         analog != nil || keys.contains { GameItem.padButton($0) != nil } || sprint.flatMap(GameItem.padButton) != nil
     }
 
-    /// 摇杆推出边缘时可以加按的键：手柄的摇杆是按下摇杆（LS / RS），别的是 Shift、Ctrl、Alt、空格
     var sprintKeys: [String] { analog != nil ? ["pad:ls", "pad:rs"] : ["ShiftLeft", "ControlLeft", "AltLeft", "Space"] }
 
-    /// 摇杆的哪一种：`wasd`、`arrows`、`dpad`、`left`、`right`（设置里选）
     var stickKind: String {
         get {
             if let analog { return analog }
@@ -75,12 +54,10 @@ struct GameItem: Codable, Identifiable, Equatable {
             case "arrows": analog = nil; keys = GameItem.arrows
             default: analog = nil; keys = GameItem.wasd
             }
-            // 换了一种摇杆，原来加按的键不合适了就去掉
             if let s = sprint, !sprintKeys.contains(s) { sprint = nil }
         }
     }
 
-    /// 按钮上显示的文字
     func title(os: OsKind) -> String {
         if !label.isEmpty { return label }
         if kind == .stick {
@@ -118,11 +95,9 @@ struct GameLayout: Codable, Identifiable, Equatable {
     var haptics = true
     var items: [GameItem] = []
 
-    /// 有画面上的手柄的按钮、摇杆（没有了的话拔掉画面上的手柄）
     var usesPad: Bool { items.contains { $0.usesPad } }
 }
 
-/// 每台设备的选择：开没开、用哪个方案
 struct GamePref: Codable, Equatable {
     var enabled = false
     var layout: UUID?
@@ -156,7 +131,6 @@ final class GameStore {
 
     func pref(_ code: String) -> GamePref { prefs[code] ?? GamePref() }
 
-    /// 这台设备现在用的方案（开着才有）
     func active(_ code: String) -> GameLayout? {
         let p = pref(code)
         guard p.enabled else { return nil }
@@ -208,7 +182,6 @@ final class GameStore {
     }
 }
 
-/// 模板：射击、技能、方向键、手柄、空白（坐标按横屏摆）
 enum GameTemplates {
     static func button(_ x: Double, _ y: Double, _ size: Double, _ keys: [String], label: String = "", toggle: Bool = false, look: Bool = false) -> GameItem {
         GameItem(kind: .button, x: x, y: y, size: size, keys: keys, label: label, toggle: toggle, look: look)
@@ -266,8 +239,6 @@ enum GameTemplates {
         ])
     }
 
-    /// 画面上的 Xbox 360 手柄（和 Android 版的一样摆）：左手左摇杆、方向键，右手 A B X Y、右摇杆，
-    /// 肩键扳机在上面两角，Back / 西瓜键 / Start 在中间
     static func gamepad() -> GameLayout {
         func pad(_ x: Double, _ y: Double, _ size: Double, _ b: String) -> GameItem { button(x, y, size, ["pad:" + b]) }
         func analog(_ x: Double, _ y: Double, _ size: Double, _ side: String) -> GameItem {

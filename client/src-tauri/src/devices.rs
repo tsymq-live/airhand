@@ -35,13 +35,9 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, Datetime, InlineTable, Item, Table, Value};
 use tracing::warn;
 
-/// 每个账户最多保存多少台（控制台也按这个数截断）
 pub const MAX: usize = 50;
-/// 文件里最多多少项（含 Windows 上别的账户保存的）
 pub const MAX_IN_FILE: usize = 200;
-/// 名称等文字的长度上限（字符）
 const MAX_TEXT: usize = 200;
-/// 加密后的 `code` 的长度上限
 const MAX_CODE: usize = 1024;
 const VALID_MUTED_NOTICES: &[&str] = &[
     "audioFailed",
@@ -54,8 +50,6 @@ const VALID_MUTED_NOTICES: &[&str] = &[
     "androidNoInput",
 ];
 
-/// 单台设备的连接与会话偏好（和 `client/src/lib/device-prefs.ts` 及云端 `prefs_json` 对应）。
-/// `quality`、`mouse`、`swap_ctrl_command` 仍写在设备顶层，其余偏好与时间戳存在这里（`[device.prefs]` / `prefs = { ... }`）。
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DevicePrefs {
@@ -152,32 +146,24 @@ impl DevicePrefs {
     }
 }
 
-/// 一台设备。和控制台之间是 JSON（camelCase）；`code` 在内存里是 6 位数字，写进文件之前才加密（[`seal`]）
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub code: String,
-    /// 用户起的名字（为空时显示对方的设备名）
     #[serde(default)]
     pub alias: Option<String>,
-    /// 对方的设备名
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub os: String,
-    /// 重连凭证：对方不在线时等它上线，不算猜码
     #[serde(default)]
     pub resume: Option<ResumeToken>,
-    /// 对方的端到端加密公钥（64 位十六进制）
     #[serde(default)]
     pub host_key: Option<String>,
-    /// 最后一次连接的时间（Unix 毫秒）
     #[serde(default)]
     pub last_used: i64,
-    /// 上次用的画质
     #[serde(default)]
     pub quality: Option<QualitySettings>,
-    /// 上次用的鼠标模式："desktop" / "game"，`None` 是自动（不认识的也当自动，见 [`mouse_mode`]）
     #[serde(default)]
     pub mouse: Option<String>,
     #[serde(default)]
@@ -185,7 +171,6 @@ pub struct Device {
     /// Windows 自动解锁纯数字 PIN（仅保存在本机，不上传云端；Windows 上以当前用户 DPAPI 加密）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_pin: Option<String>,
-    /// 防窥、声音、麦克风、缩放、显示器等其余每台设备的独立配置
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefs: Option<DevicePrefs>,
 }
@@ -209,7 +194,6 @@ impl std::fmt::Debug for Device {
     }
 }
 
-/// 认识的鼠标模式（自动是默认，不记）
 fn mouse_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "desktop" => Some("desktop"),
@@ -218,7 +202,6 @@ fn mouse_mode(s: &str) -> Option<&'static str> {
     }
 }
 
-/// 认识的显示比例模式
 fn scale_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "fit" => Some("fit"),
@@ -227,7 +210,6 @@ fn scale_mode(s: &str) -> Option<&'static str> {
     }
 }
 
-/// 6 位数字、不以 0 开头（与 airhand_proto::parse_code 相同）
 pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0')
 }
@@ -236,7 +218,6 @@ fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
-/// 整理控制台发来的列表：去掉无效的、重复的，按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
@@ -260,15 +241,11 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list
 }
 
-/// 64 位十六进制的公钥（小写）；不像样的不要
 fn host_key(s: &str) -> Option<String> {
     let k = s.trim().to_ascii_lowercase();
     airhand_link::secure::unhex32(&k).map(|_| k)
 }
 
-// ───────────────────────────── 读 ─────────────────────────────
-
-/// 配置文件里本账户的设备（文件不存在、没有设备时为空）
 pub fn load() -> Vec<Device> {
     let Some(text) = crate::config::read_text() else {
         return Vec::new();
@@ -281,7 +258,6 @@ pub fn load() -> Vec<Device> {
     normalize(list)
 }
 
-/// 文件里的所有项（`code` 还没解密）
 pub fn entries(doc: &toml_edit::DocumentMut) -> Vec<Device> {
     let Some(arr) = doc.get("device").and_then(Item::as_array_of_tables) else {
         return Vec::new();
@@ -381,7 +357,6 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
 fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
-    // 和界面的 JSON 一样的名字（"h264"）；之前的版本写的是 "H264"，也认
     let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
@@ -391,13 +366,11 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         max_short: u16::try_from(int("max_short")?).ok()?,
         adaptive: t.get("adaptive").and_then(Item::as_bool)?,
         codec,
-        // 画不画光标跟着鼠标模式走（上面的 `mouse`），不算画质
         draw_cursor: false,
     })
 }
 
 /// 解开 `code` 与 `unlock_pin`：明文数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
-/// `code` 解不开（别的账户保存的、坏了的）返回 `None`；`unlock_pin` 解不开或无效时仅丢弃 `unlock_pin`
 fn open(mut d: Device) -> Option<Device> {
     if !valid_code(&d.code) {
         d.code = crate::config::secret::open_device_code(&d.code).ok()?;
@@ -421,16 +394,12 @@ fn open(mut d: Device) -> Option<Device> {
     Some(d)
 }
 
-// ───────────────────────────── 写 ─────────────────────────────
-
-/// 准备写进文件的完整列表：本账户的设备（`code` / `unlock_pin` 加密后），Windows 上再加上文件里别的账户的设备（原样）
 pub fn for_file(mine: Vec<Device>) -> Result<Vec<Device>> {
     let mine = normalize(mine);
     let mut out = Vec::with_capacity(mine.len());
     for d in &mine {
         out.push(seal(d.clone())?);
     }
-    // 别的账户保存的（本账户解不开）原样保留；本账户的以控制台发来的为准（删掉的就不要了）
     #[cfg(windows)]
     if let Some(doc) =
         crate::config::read_text().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
@@ -454,8 +423,6 @@ fn seal(mut d: Device) -> Result<Device> {
     Ok(d)
 }
 
-/// 写进 config.toml 的一项。文字太长、`code` / `unlock_pin` 不像样的直接丢掉
-/// （Windows 上这份列表来自命名管道，可能已是加密过的 base64 字符串，不在 SYSTEM 端要求纯数字）
 pub fn to_table(d: &Device) -> Option<Table> {
     let code = d.code.trim();
     if code.is_empty() || code.len() > MAX_CODE || code.contains(['\n', '\r']) {
@@ -560,10 +527,6 @@ pub fn to_table(d: &Device) -> Option<Table> {
     Some(t)
 }
 
-// ───────────────────────────── 时间 ─────────────────────────────
-// last_used 写成 TOML 的日期时间（UTC），人也看得懂。不为这点功能引入日期库：公历换算用的是
-// Howard Hinnant 的 days_from_civil / civil_from_days
-
 pub(crate) fn to_millis(d: &Datetime) -> Option<i64> {
     let date = d.date?;
     let (y, m, day) = (
@@ -662,7 +625,6 @@ mod tests {
             from_millis(1_762_597_230_000).unwrap().to_string(),
             "2025-11-08T10:20:30Z"
         );
-        // 别的时区写的也认
         let dt: Datetime = "2025-11-08T18:20:30+08:00".parse().unwrap();
         assert_eq!(to_millis(&dt), Some(1_762_597_230_000));
         assert_eq!(from_millis(0), None);
@@ -691,7 +653,6 @@ mod tests {
         });
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
-        // 没有可选项的也行
         let bare = Device {
             alias: None,
             os: String::new(),
@@ -710,7 +671,6 @@ mod tests {
         assert_eq!(from_table(&bare_table), Some(bare));
         assert!(t.to_string().contains("mouse = \"game\""));
         assert!(t.to_string().contains("privacy = true"));
-        // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
             let other = Device {
                 mouse: Some(m.into()),
@@ -772,7 +732,6 @@ updated_at = 1762597230000
             Some(&["audioFailed".to_string(), "awdl".to_string()][..])
         );
 
-        // 全部无效时 normalize 返回 None，写回 TOML 不出现空 prefs
         let empty = Device {
             prefs: Some(DevicePrefs {
                 scale_mode: Some("bad".into()),
@@ -814,7 +773,6 @@ name = "no code"
         assert_eq!(list[0].code, "123456");
         assert_eq!(list[1].name, "Mac");
         assert!(list[1].last_used > 0);
-        // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);
         assert_eq!(list[2].quality.map(|q| q.codec), Some(Codec::H265));
         assert!(list.into_iter().all(|d| open(d).is_some()));
@@ -844,7 +802,6 @@ name = "no code"
         assert_ne!(sealed.code, "482913");
         let back = from_table(&to_table(&sealed).unwrap()).unwrap();
         assert_eq!(open(back), Some(d));
-        // 坏了的解不开：不显示（Windows 上原样保留）
         let broken = Device {
             code: "AAAA".into(),
             ..device("482913", 1)
@@ -867,7 +824,6 @@ name = "no code"
         assert_eq!(back.prefs.as_ref().and_then(|p| p.virtual_width), Some(1920));
         assert_eq!(back.prefs.as_ref().and_then(|p| p.virtual_height), Some(1080));
 
-        // 有一边为 0 或缺失时两组自定义分辨率字段都清空（视为自动）
         let partial = DevicePrefs {
             virtual_display: Some(true),
             virtual_width: Some(1920),
@@ -913,7 +869,6 @@ name = "no code"
         let back = from_table(&tbl).unwrap();
         assert_eq!(open(back), Some(d));
 
-        // SYSTEM agent saves pre-sealed strings directly, which exceed 64 digits
         let mut pre_sealed = device("482913", 1_762_597_230_000);
         pre_sealed.unlock_pin = Some("A".repeat(400));
         let pre_tbl = to_table(&pre_sealed).unwrap();

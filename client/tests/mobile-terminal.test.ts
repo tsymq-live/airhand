@@ -1,4 +1,3 @@
-// 手机远程终端的按键换成的字节（mobile-terminal/keys.js，Android 和 iOS 的终端页面共用）：和 xterm.js 自己处理键盘时发的一样
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -10,7 +9,6 @@ type Keys = {
   text(s: string, mods?: Mods): string;
 };
 
-// 页面里的普通脚本（不是模块）：照页面那样运行，从全局拿
 function load(): Keys {
   const ctx: { globalThis?: unknown; AirhandKeys?: Keys } = {};
   ctx.globalThis = ctx;
@@ -42,7 +40,6 @@ test("编辑键、翻页键、功能键", () => {
 test("Esc、Tab、回车、退格", () => {
   assert.equal(keys.key("Escape"), "\x1b");
   assert.equal(keys.key("Tab"), "\t");
-  // Shift + Tab：反向（claude code 用它切换模式）
   assert.equal(keys.key("Tab", { shift: true }), "\x1b[Z");
   assert.equal(keys.key("Enter"), "\r");
   assert.equal(keys.key("Enter", { alt: true }), "\x1b\r");
@@ -61,7 +58,6 @@ test("打的字：换行变成回车，Ctrl 换成控制字符，Alt 前面加 E
   assert.equal(keys.text("?", { ctrl: true }), "\x7f");
   assert.equal(keys.text("b", { alt: true }), "\x1bb");
   assert.equal(keys.text("x", { ctrl: true, alt: true }), "\x1b\x18");
-  // 没有控制字符的照原样
   assert.equal(keys.text("好", { ctrl: true }), "好");
   assert.equal(keys.text("A", { shift: true }), "A");
 });

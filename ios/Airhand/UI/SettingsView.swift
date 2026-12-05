@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 设置：账号、服务器、本机、远程控制的默认值、数据、关于
 struct SettingsView: View {
     @Bindable var app: AppModel
     @State private var name = ""
@@ -99,7 +98,6 @@ struct SettingsView: View {
                 Section {
                     LabeledContent(L.t("version"), value: L.t("version_value", AppModel.version, Native.protocolVersion))
                     if app.updater.enabled {
-                        // 找到了新版本：打开发布页面（iOS 上只能从那里下载、重新签名后安装）；否则马上检查
                         Button {
                             if app.updater.state.release != nil { app.updater.openPage() } else { app.updater.check() }
                         } label: {

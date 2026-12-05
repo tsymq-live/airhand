@@ -1,15 +1,8 @@
-//! Device descriptors and what the link derives from them.
-//!
-//! Descriptors are kept as the exact bytes a real device returns: they are built once when the
-//! device is created and served by slicing, so answering GET_DESCRIPTOR never allocates.
-
 use std::time::Duration;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::usb::descriptor_type;
 
-/// Bus speed reported to the host. The values are those of the `usb_device_speed` enum that
-/// USB/IP carries on the wire (Linux `include/uapi/linux/usb/ch9.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum Speed {
@@ -20,8 +13,6 @@ pub enum Speed {
 }
 
 impl Speed {
-    /// One bus frame, the unit of isochronous frame numbers: 1 ms at low and full speed, a 125 µs
-    /// microframe at high and super speed.
     pub const fn frame(self) -> Duration {
         match self {
             Self::Low | Self::Full => Duration::from_millis(1),
@@ -30,7 +21,6 @@ impl Speed {
     }
 }
 
-/// Transfer type of an endpoint (`bmAttributes` bits 0..1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EndpointKind {
     Control,
@@ -39,57 +29,38 @@ pub enum EndpointKind {
     Interrupt,
 }
 
-/// One endpoint as declared in the configuration descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointInfo {
-    /// `bEndpointAddress`, direction bit included (0x81 = IN 1).
     pub address: u8,
     pub kind: EndpointKind,
     pub max_packet_size: u16,
     pub interval: u8,
-    /// Interface number the endpoint belongs to.
     pub interface: u8,
 }
 
 impl EndpointInfo {
-    /// Frames between two packets of an isochronous endpoint: `2^(bInterval-1)`, with `bInterval`
-    /// taken as 1-16 (USB 2.0 §9.6.6).
     pub fn iso_period(&self) -> u64 {
         1 << (self.interval.clamp(1, 16) - 1)
     }
 }
 
-/// Language ID list returned for string index 0: US English only.
 const LANGUAGES: [u8; 4] = [4, descriptor_type::STRING, 0x09, 0x04];
 
-/// Everything the link needs to know about a device: its descriptors, plus lookup tables derived
-/// from them once, when the device is created.
-///
-/// One configuration is supported, which covers every device this crate emulates.
 #[derive(Clone, Debug)]
 pub struct DeviceInfo {
     speed: Speed,
     device: [u8; 18],
     config: Box<[u8]>,
-    /// Encoded string descriptors by index; index 0 is the language list.
     strings: Vec<Option<Box<[u8]>>>,
-    /// Endpoints by [`endpoint_slot`].
     endpoints: [Option<EndpointInfo>; 32],
-    /// (interface, alternate setting) pairs present in the configuration.
     alternates: Vec<(u8, u8)>,
 }
 
-/// Index of an endpoint address in per-endpoint tables: OUT 0..15, IN 16..31.
 pub(crate) const fn endpoint_slot(address: u8) -> usize {
     ((address & 0x0F) | ((address & 0x80) >> 3)) as usize
 }
 
 impl DeviceInfo {
-    /// Validates the descriptors and builds the lookup tables.
-    ///
-    /// `device` is the 18-byte device descriptor and `config` the complete configuration
-    /// descriptor (`wTotalLength` bytes: configuration, interfaces, class-specific descriptors and
-    /// endpoints).
     pub fn new(speed: Speed, device: [u8; 18], config: impl Into<Box<[u8]>>) -> Result<Self> {
         let config = config.into();
         let bad = |what: &str| Error::new(ErrorKind::InvalidArgument, format!("invalid descriptor: {what}"));
@@ -155,8 +126,6 @@ impl DeviceInfo {
         Ok(Self { speed, device, config, strings: vec![Some(LANGUAGES.into())], endpoints, alternates })
     }
 
-    /// Sets string descriptor `index` (1..=255) to `text`. Strings longer than a descriptor can
-    /// hold (126 UTF-16 code units) are truncated.
     pub fn with_string(mut self, index: u8, text: &str) -> Self {
         assert_ne!(index, 0, "string index 0 is the language list");
         let mut d = vec![0, descriptor_type::STRING];
@@ -184,12 +153,10 @@ impl DeviceInfo {
         &self.config
     }
 
-    /// Encoded string descriptor `index`, if the device has one.
     pub fn string(&self, index: u8) -> Option<&[u8]> {
         self.strings.get(usize::from(index))?.as_deref()
     }
 
-    /// The endpoint with this address (direction bit included), if the configuration declares it.
     pub fn endpoint(&self, address: u8) -> Option<EndpointInfo> {
         self.endpoints[endpoint_slot(address)]
     }
@@ -206,7 +173,6 @@ impl DeviceInfo {
         u16::from_le_bytes([self.device[12], self.device[13]])
     }
 
-    /// `bDeviceClass`, `bDeviceSubClass`, `bDeviceProtocol`.
     pub fn class(&self) -> (u8, u8, u8) {
         (self.device[4], self.device[5], self.device[6])
     }
@@ -215,41 +181,32 @@ impl DeviceInfo {
         self.config[4]
     }
 
-    /// `bConfigurationValue` of the (only) configuration.
     pub fn config_value(&self) -> u8 {
         self.config[5]
     }
 
-    /// `bmAttributes` bit 6.
     pub fn self_powered(&self) -> bool {
         self.config[7] & 0x40 != 0
     }
 
-    /// Whether any endpoint is isochronous (the link then paces transfers on a frame clock).
     pub fn has_isochronous(&self) -> bool {
         self.isochronous_endpoints() > 0
     }
 
-    /// How many endpoints are isochronous.
     pub(crate) fn isochronous_endpoints(&self) -> usize {
         self.endpoints.iter().flatten().filter(|e| e.kind == EndpointKind::Isochronous).count()
     }
 
-    /// Whether the configuration has this alternate setting of this interface.
     pub fn has_alternate(&self, interface: u8, alternate: u8) -> bool {
         self.alternates.contains(&(interface, alternate))
     }
 
-    /// Class, subclass and protocol of each interface's alternate setting 0, in order
-    /// (the interface list of a USB/IP device record).
     pub(crate) fn interface_classes(&self) -> impl Iterator<Item = (u8, u8, u8)> + '_ {
         self.descriptors()
             .filter(|d| d[1] == descriptor_type::INTERFACE && d.len() >= 9 && d[3] == 0)
             .map(|d| (d[5], d[6], d[7]))
     }
 
-    /// The first descriptor of type `ty` inside the block of `interface` (alternate setting 0):
-    /// what GET_DESCRIPTOR addressed to an interface returns, e.g. a HID class descriptor.
     pub(crate) fn interface_descriptor(&self, interface: u8, ty: u8) -> Option<&[u8]> {
         let mut inside = false;
         for d in self.descriptors() {
@@ -265,7 +222,6 @@ impl DeviceInfo {
         None
     }
 
-    /// The descriptors of the configuration, one slice each (validated in [`DeviceInfo::new`]).
     fn descriptors(&self) -> impl Iterator<Item = &[u8]> + '_ {
         let mut at = 0;
         std::iter::from_fn(move || {
@@ -281,15 +237,14 @@ impl DeviceInfo {
 mod tests {
     use super::*;
 
-    /// A minimal HID-like device: one interface, IN 0x81 interrupt, OUT 0x02 bulk.
     fn sample() -> DeviceInfo {
         let device = [18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x34, 0x12, 0x78, 0x56, 0x00, 0x01, 1, 2, 0, 1];
         let config = vec![
-            9, 2, 41, 0, 1, 1, 0, 0xC0, 50, // configuration, total 41
-            9, 4, 0, 0, 2, 3, 0, 0, 0, // interface 0
-            9, 0x21, 0x11, 0x01, 0, 1, 0x22, 20, 0, // HID class descriptor
-            7, 5, 0x81, 3, 8, 0, 4, // EP 0x81 interrupt
-            7, 5, 0x02, 2, 64, 0, 0, // EP 0x02 bulk
+            9, 2, 41, 0, 1, 1, 0, 0xC0, 50,
+            9, 4, 0, 0, 2, 3, 0, 0, 0,
+            9, 0x21, 0x11, 0x01, 0, 1, 0x22, 20, 0,
+            7, 5, 0x81, 3, 8, 0, 4,
+            7, 5, 0x02, 2, 64, 0, 0,
         ];
         DeviceInfo::new(Speed::Full, device, config).unwrap().with_string(1, "Maker").with_string(2, "Thing ©")
     }
@@ -332,13 +287,13 @@ mod tests {
     fn rejects_inconsistent_descriptors() {
         let device = *sample().device_descriptor();
         let mut config = sample().config_descriptor().to_vec();
-        config[2] = 40; // wTotalLength off by one
+        config[2] = 40;
         assert!(DeviceInfo::new(Speed::Full, device, config.clone()).is_err());
         config[2] = 41;
-        config[4] = 2; // claims two interfaces
+        config[4] = 2;
         assert!(DeviceInfo::new(Speed::Full, device, config.clone()).is_err());
         config[4] = 1;
-        config[9] = 0; // zero-length descriptor
+        config[9] = 0;
         assert!(DeviceInfo::new(Speed::Full, device, config).is_err());
     }
 }

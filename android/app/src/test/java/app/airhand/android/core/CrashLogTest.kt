@@ -13,7 +13,6 @@ class CrashLogTest {
         val records = listOf("newest\n", "middle", "oldest")
         assertEquals("newest\n\nmiddle\n\noldest", CrashLog.joinRecords(records, 1000))
 
-        // 放不下的旧记录不要，说一声少了几条
         val a = "a".repeat(100)
         val b = "b".repeat(100)
         val c = "c".repeat(100)
@@ -30,7 +29,6 @@ class CrashLogTest {
         assertTrue(s.length <= 1000)
         assertTrue(s.startsWith("xxx"))
         assertTrue(s, s.contains("…\n\n(1 older record left out)"))
-        // 导出的总长度放得进 GitHub 的一条评论
         assertTrue(CrashLog.joinRecords(List(20) { huge }, CrashLog.MAX_EXPORT).length <= 65_536)
     }
 
@@ -44,18 +42,15 @@ class CrashLogTest {
         val fg = RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         val service = RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
         val cached = RunningAppProcessInfo.IMPORTANCE_CACHED
-        // 崩溃、无响应：在后台也记
         for (r in listOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR)) {
             assertTrue(CrashLog.worthRecording(r, fg))
             assertTrue(CrashLog.worthRecording(r, cached))
         }
-        // 内存不够、被信号杀掉：用户看着的时候（包括正在共享屏幕的前台服务）才算闪退，在后台被回收是正常的
         for (r in listOf(ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_SIGNALED)) {
             assertTrue(CrashLog.worthRecording(r, fg))
             assertTrue(CrashLog.worthRecording(r, service))
             assertFalse(CrashLog.worthRecording(r, cached))
         }
-        // 用户自己退出、强行停止、应用自己退出、升级：不记
         for (r in listOf(
             ApplicationExitInfo.REASON_USER_REQUESTED,
             ApplicationExitInfo.REASON_USER_STOPPED,

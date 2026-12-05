@@ -1,12 +1,3 @@
-//! Linux X11 屏幕采集。
-//!
-//! * MIT-SHM：X 服务器把画面直接写进共享内存（memfd，不产生文件），省去经过套接字传输的几 MB 数据；
-//!   服务器不支持时退回普通 `GetImage`；
-//! * DAMAGE：只有显示器范围内的画面有变化才采集，静止的桌面不产生帧；没有 DAMAGE 时按帧率采集并比较内容；
-//! * XFIXES：光标形状变化通知 + 光标图像（与 Windows 一样，画面里不含光标，由控制端本地绘制；控制端要带光标的画面时
-//!   自己画上去，指针的位置每一轮问一次，见 `super` 的"带光标的画面"）；
-//! * RandR：显示器布局或分辨率变化时报错，由采集线程重建采集器。
-
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +16,6 @@ use super::overlay::{self, CursorBitmap};
 use super::{CaptureUpdate, Capturer, CursorVisibility, FramePool};
 use crate::host::x11::{self, Monitor, X11};
 
-/// 共享内存段（memfd + mmap），Drop 时解除映射。
 struct Shm {
     seg: shm::Seg,
     ptr: *mut u8,
@@ -55,13 +45,11 @@ impl Shm {
             if ptr == libc::MAP_FAILED {
                 bail!("mmap: {}", std::io::Error::last_os_error());
             }
-            // 先构造出来：后面出错时由 Drop 解除映射
             let me = Self {
                 seg,
                 ptr: ptr.cast(),
                 len,
             };
-            // fd 交给服务器后在本进程关闭，映射仍然有效
             x.conn
                 .shm_attach_fd(me.seg, fd, false)?
                 .check()
@@ -84,27 +72,18 @@ pub struct X11Capturer {
     shm: Option<Shm>,
     damage: Option<damage::Damage>,
     cursor: bool,
-    /// 显示器范围内有未采集的变化
     dirty: bool,
     cursor_dirty: bool,
     first: bool,
-    /// 没有 DAMAGE 时用内容哈希判断画面是否变化
     last_hash: u64,
-    /// 上次检查显示器布局的时间（有些布局变化不会发 RandR 通知，例如 `xrandr --setmonitor`）
     layout_checked: Instant,
-    /// 带光标的画面用的光标图像和热点；光标隐藏了（全透明）时为 `None`
     bitmap: Option<(Arc<CursorBitmap>, (u16, u16))>,
-    /// 指针（热点）在根窗口上的位置：只在要带光标的画面时问（指针移动不产生 DAMAGE）
     pointer: Option<(i32, i32)>,
-    /// 最新的原始画面：只有光标动了的时候，带光标的画面画在它上面
     last: Option<Arc<super::Frame>>,
-    /// 上一帧带光标的画面是按现在的画面和光标画的
     drawn_fresh: bool,
 }
 
-/// 定期检查显示器布局的间隔
 const LAYOUT_CHECK: Duration = Duration::from_secs(2);
-/// 要带光标的画面、画面又静止时，多久问一次指针在哪
 const POINTER_POLL: Duration = Duration::from_millis(8);
 
 impl X11Capturer {
@@ -132,7 +111,6 @@ impl X11Capturer {
             None
         };
 
-        // DAMAGE 和光标通知都依赖 XFIXES
         let xfixes = x.has_extension(xfixes::X11_EXTENSION_NAME)
             && x.conn.xfixes_query_version(4, 0)?.reply().is_ok();
         let damage = if xfixes
@@ -183,7 +161,6 @@ impl X11Capturer {
         })
     }
 
-    /// 问一下指针在哪（要带光标的画面时）：变了返回 true。没有 XFIXES 时拿不到光标图像，不用问
     fn poll_pointer(&mut self) -> Result<bool> {
         if !self.cursor {
             return Ok(false);
@@ -195,7 +172,6 @@ impl X11Capturer {
         Ok(moved)
     }
 
-    /// 带光标的画面：把光标画在 `base` 的一份拷贝上（`base` 不动）；光标隐藏了、不在这块显示器上时就是 `base`
     fn draw_pointer(
         &self,
         base: &Arc<super::Frame>,
@@ -225,7 +201,6 @@ impl X11Capturer {
         Ok(frame)
     }
 
-    /// 处理已到达的事件，不阻塞。
     fn drain_events(&mut self) -> Result<()> {
         let mut layout_changed = false;
         while let Some(ev) = self
@@ -258,7 +233,6 @@ impl X11Capturer {
         let m = &self.mon;
         let (w, h) = (m.width as u32, m.height as u32);
         let len = w as usize * h as usize * 4;
-        // 先清空累积的变化再采集：采集过程中发生的变化会产生新的通知，不会漏掉
         if let Some(d) = self.damage {
             self.x.conn.damage_subtract(d, x11rb::NONE, x11rb::NONE)?;
         }
@@ -345,7 +319,6 @@ impl Capturer for X11Capturer {
             && !moved
             && (!draw || self.drawn_fresh)
         {
-            // 要带光标的画面时不能一直等 DAMAGE：指针移动不产生它，过一小会儿再问一次指针在哪
             let wait = if draw {
                 timeout.min(POINTER_POLL)
             } else {
@@ -362,7 +335,6 @@ impl Capturer for X11Capturer {
         if self.cursor && self.cursor_dirty {
             self.cursor_dirty = false;
             if let Some(shape) = self.cursor_shape()? {
-                // 全透明的光标就是隐藏了光标（例如播放视频时）
                 let shown = shape.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
                 update.cursor_visibility = Some(if shown {
                     CursorVisibility::Shown
@@ -411,7 +383,6 @@ fn intersects(m: &Monitor, x: i16, y: i16, w: u16, h: u16) -> bool {
     ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
 }
 
-/// 只支持最常见的 24/32 位 BGRX 小端格式（内存里就是 BGRA 排列，可以直接交给编码器）。
 fn check_format(x: &X11) -> Result<()> {
     let setup = x.conn.setup();
     let s = x.screen();
@@ -437,7 +408,6 @@ fn check_format(x: &X11) -> Result<()> {
     Ok(())
 }
 
-/// XFIXES 光标图像（每像素一个 u32：预乘 alpha 的 ARGB）→ RGBA。
 fn convert_cursor(w: u16, h: u16, hot_x: u16, hot_y: u16, argb: &[u32]) -> Option<CursorShape> {
     let (w, h) = (w as usize, h as usize);
     if w == 0 || h == 0 || w > 256 || h > 256 || argb.len() < w * h {
@@ -471,7 +441,6 @@ mod tests {
 
     #[test]
     fn cursor_unpremultiply() {
-        // 不透明红、半透明白（预乘后 0x80）、全透明
         let px = [0xffff0000u32, 0x80808080, 0x00000000, 0xff00ff00];
         let c = convert_cursor(2, 2, 5, 0, &px).unwrap();
         assert_eq!((c.hot_x, c.hot_y), (1, 0));
@@ -499,8 +468,6 @@ mod tests {
         assert!(!intersects(&m, 3200, 0, 10, 10));
     }
 
-    /// 需要 X 服务器（例如 `Xvfb :99 &` 然后 `DISPLAY=:99`）。会在屏幕左上角画一个色块。
-    /// `cargo test --lib x11_capture -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn x11_capture() {
@@ -521,9 +488,7 @@ mod tests {
         }
         drop(f);
 
-        // 画面不变：等到超时也不产生帧（有 DAMAGE 时）
         if cap.damage.is_some() {
-            // 先把其它程序（例如时钟）造成的变化消化掉
             for _ in 0..3 {
                 let _ = cap
                     .next(Duration::from_millis(20), &mut pool, false)
@@ -531,7 +496,6 @@ mod tests {
             }
         }
 
-        // 在显示器 (40,30) 处画一个 64x48 的纯色块，颜色 0x123456（R=12 G=34 B=56）
         let x = X11::connect().unwrap();
         let win = x.conn.generate_id().unwrap();
         let (mx, my) = (cap.mon.x + 40, cap.mon.y + 30);
@@ -598,7 +562,6 @@ mod tests {
             let i = (y * frame.width as usize + x) * 4;
             [d[i], d[i + 1], d[i + 2]]
         };
-        // 内存中是 BGRA 排列
         assert_eq!(px(40 + 32, 30 + 24), [0x56, 0x34, 0x12]);
         assert_eq!(px(40 + 2, 30 + 2), [0xef, 0xcd, 0xab]);
         println!(

@@ -1,18 +1,8 @@
 package app.airhand.android.core
 
-/**
- * 原生崩溃的 tombstone（Android 12+ 的 `ApplicationExitInfo.getTraceInputStream()` 给的 protobuf，格式见 AOSP 的
- * system/core/debuggerd/proto/tombstone.proto）：取出看得懂的部分，排成和 logcat 里 debuggerd 打的差不多的样子——
- * 信号、abort 消息、原因、崩溃的那个线程和它的调用栈。寄存器、内存映射、打开的文件、别的线程都不要。
- *
- * 只认用得到的几个字段，别的跳过。读的时候有上限（见 [CrashLog]），文件可能被截断：用已经读到的。
- * 本应用的 .so 是去掉了符号的，调用栈里只有偏移（`pc`）和 BuildId，要用同一次构建没去符号的 .so 才能对上函数名
- */
 internal object Tombstone {
-    /** 调用栈最多列这么多层 */
     const val MAX_FRAMES = 64
 
-    /** 看得懂的部分；不是 tombstone、什么也没读到时为 null */
     fun summary(data: ByteArray): String? = try {
         decode(data)
     } catch (e: RuntimeException) {
@@ -39,7 +29,6 @@ internal object Tombstone {
         var signal: String? = null
         var abort = ""
         val causes = ArrayList<String>()
-        // 线程是 map<uint32, Thread>：每一项是 {1: tid, 2: Thread}，先记下来，读完再挑崩溃的那个
         val threads = ArrayList<Pair<Long, ProtoReader>>()
         val r = ProtoReader(data)
         var cut = false
@@ -70,7 +59,6 @@ internal object Tombstone {
                 }
             }
         } catch (e: IllegalArgumentException) {
-            // 读到一半不对了（多半是被截断）：前面读到的照样用
             cut = true
         }
         if (signal == null && abort.isEmpty() && threads.isEmpty()) return null
@@ -99,7 +87,6 @@ internal object Tombstone {
         }.trimEnd()
     }
 
-    /** debuggerd 的样子：`signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000000000000000` */
     private fun signal(p: ProtoReader, arch: Int): String {
         var number = 0
         var name = ""
@@ -162,7 +149,6 @@ internal object Tombstone {
         return Frame(relPc, function, offset, file, mapOffset, buildId)
     }
 
-    /** debuggerd 的样子：`      #00 pc 000000000004f2c8  /path/libx.so (offset 0x1000) (func+12) (BuildId: …)` */
     private fun frame(i: Int, f: Frame, width: Int): String = buildString {
         append("      #").append(i.toString().padStart(2, '0'))
         append(" pc ").append(hex(f.relPc, width))
@@ -178,29 +164,22 @@ internal object Tombstone {
 
     private fun hex(v: Long, width: Int) = java.lang.Long.toHexString(v).padStart(width, '0')
 
-    // enum Architecture
     private const val ARM64 = 1
     private const val X86_64 = 3
     private const val RISCV64 = 4
 }
 
-/**
- * 最小的 protobuf 读取器：一个字段一个字段地读（[next]），按字段号取值。格式不对、越界时抛 IllegalArgumentException。
- * 类型对不上时取值给空的（`string()` 为 ""、`message()` 为空消息），不抛
- */
 internal class ProtoReader(private val b: ByteArray, private var pos: Int = 0, private val end: Int = b.size) {
     var field = 0
         private set
     var wire = 0
         private set
 
-    /** varint（wire 0）、fixed64（wire 1）、fixed32（wire 5）的值 */
     var varint = 0L
         private set
     private var start = 0
     private var stop = 0
 
-    /** 读下一个字段；读完了返回 false */
     fun next(): Boolean {
         if (pos >= end) return false
         val key = readVarint()

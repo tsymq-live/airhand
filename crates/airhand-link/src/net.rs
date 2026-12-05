@@ -1,21 +1,3 @@
-//! QUIC 连接与信令握手（被控端与控制端共用）。
-//!
-//! # 服务器证书
-//!
-//! 配置了指纹（[`Trust::Pinned`]）就只认那一个。没有配置时**第一次连上时记下服务器的指纹**（[`Trust::FirstUse`]，
-//! 由各端的 [`TrustStore`] 保存），之后只认它，证书变了就报 [`Problem::CertMismatch`]：
-//! 第一次连接之后，中间人就冒充不了服务器了。记下的指纹跟着服务器地址走，换了服务器重新记。
-//!
-//! # 地址
-//!
-//! 服务器的域名可能同时有 IPv6 和 IPv4 地址，而本机不一定能用 IPv6：按 RFC 8305（Happy Eyeballs）
-//! 把两种地址交替排好，每隔 250 ms 多试一个，先连上的那个胜出。
-//!
-//! # 直连
-//!
-//! 连中转的 UDP socket 也是打洞、直连用的那一个（服务器看到的就是它在 NAT 上的映射，见 [`crate::direct`]）：
-//! [`Signal`] 带着它的 [`Endpoint`] 和 [`Punch`]。被控端在它上面接受控制端连过来的直连（[`crate::direct::DirectHub`]）。
-
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,20 +26,13 @@ use crate::direct::Punch;
 use crate::problem::Problem;
 use crate::proxy::Socks5Proxy;
 
-/// 连接中转服务器所需的配置：桌面客户端编译进程序，网页控制台从环境变量读取。
 #[derive(Clone)]
 pub struct LinkConfig {
-    /// 中转服务器地址 `host:port`（UDP）
     pub server: String,
-    /// 怎样校验服务器的证书（见模块说明）
     pub trust: Trust,
-    /// 告诉服务器的本机名称（被控端的托盘里显示"谁在控制"），空字符串表示不知道
     pub name: String,
-    /// 本机操作系统，仅用于展示
     pub os: String,
-    /// 可选认证凭证：控制端为用户会话令牌（`ahs_...`），被控端为设备绑定令牌（`ahd_...`）。
     pub auth_token: Option<String>,
-    /// 可选 SOCKS5 代理配置（未命中绕过规则时用于 QUIC UDP ASSOCIATE）
     pub socks5_proxy: Option<Socks5Proxy>,
 }
 
@@ -74,29 +49,21 @@ impl std::fmt::Debug for LinkConfig {
     }
 }
 
-/// 怎样校验中转服务器的证书
 #[derive(Clone)]
 pub enum Trust {
-    /// 配置了指纹：只认这一个
     Pinned([u8; 32]),
-    /// 没有配置：第一次连上时记下服务器的指纹，之后只认它（Trust On First Use）
     FirstUse(Arc<dyn TrustStore>),
 }
 
-/// 第一次连上服务器时记下的证书指纹存在哪里（桌面版是 config.toml，Android 是应用的设置，网页控制台是数据目录里的文件）
 pub trait TrustStore: Send + Sync + 'static {
-    /// 之前为 `server` 记下的指纹
     fn load(&self, server: &str) -> Option<[u8; 32]>;
-    /// 第一次连上 `server`：记下它的指纹
     fn save(&self, server: &str, fp: [u8; 32]);
 }
 
-/// 只记在内存里的 [`TrustStore`]（本次运行有效；测试、没有地方保存时用）
 #[derive(Default)]
 pub struct MemoryTrust(Mutex<Option<(String, [u8; 32])>>);
 
 impl MemoryTrust {
-    /// 预先知道的指纹（之前保存下来的），`server` 换了就不算数
     pub fn with(server: &str, fp: Option<[u8; 32]>) -> Self {
         Self(Mutex::new(fp.map(|fp| (server.to_string(), fp))))
     }
@@ -116,8 +83,6 @@ impl TrustStore for MemoryTrust {
 }
 
 impl LinkConfig {
-    /// `fingerprint`：服务器日志里打印的 64 位十六进制指纹（允许用 `:` 或空白分隔）。
-    /// 空字符串表示没有配置：第一次连上时记下服务器的指纹（先只记在内存里，用 [`LinkConfig::with_store`] 换成能保存下来的）。
     pub fn new(
         server: impl Into<String>,
         fingerprint: &str,
@@ -138,19 +103,16 @@ impl LinkConfig {
         })
     }
 
-    /// 设置或清除认证凭证（控制端：`ahs_...`，被控端：`ahd_...`）。
     pub fn with_auth_token(mut self, token: Option<String>) -> Self {
         self.auth_token = token;
         self
     }
 
-    /// 设置或清除 SOCKS5 UDP 代理。
     pub fn with_socks5_proxy(mut self, proxy: Option<Socks5Proxy>) -> Self {
         self.socks5_proxy = proxy;
         self
     }
 
-    /// 没有配置指纹时，第一次连上时记下的指纹存进 `store`（配置了指纹时不用它）
     pub fn with_store(mut self, store: Arc<dyn TrustStore>) -> Self {
         if let Trust::FirstUse(_) = self.trust {
             self.trust = Trust::FirstUse(store);
@@ -158,12 +120,10 @@ impl LinkConfig {
         self
     }
 
-    /// 是否配置了固定的指纹（否则是第一次连上时记下的，见模块说明）
     pub fn pinned(&self) -> bool {
         matches!(self.trust, Trust::Pinned(_))
     }
 
-    /// 这次连接认哪个指纹：配置的，或者之前记下的；`None` 表示第一次连接，记下对方的
     fn expected(&self) -> Option<[u8; 32]> {
         match &self.trust {
             Trust::Pinned(fp) => Some(*fp),
@@ -172,12 +132,10 @@ impl LinkConfig {
     }
 }
 
-/// 指纹写成 64 位小写十六进制（保存、日志里用）
 pub fn format_fingerprint(fp: &[u8; 32]) -> String {
     fp.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 解析证书指纹：64 位十六进制，允许用 `:` 或空白分隔；空字符串表示没有配置（`None`）。
 pub fn parse_fingerprint(s: &str) -> Result<Option<[u8; 32]>> {
     if let Some(c) = s
         .chars()
@@ -202,70 +160,52 @@ pub fn parse_fingerprint(s: &str) -> Result<Option<[u8; 32]>> {
     Ok(Some(out))
 }
 
-/// 与服务器的连接状态（托盘 / 控制台按各自的界面语言显示）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum ServerState {
     Connecting,
     Connected,
-    /// 断开的原因（类型，由托盘 / 控制台按各自的界面语言显示）
     Disconnected {
         reason: Problem,
     },
 }
 
-/// 连接状态变化的回调
 pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
 pub struct Signal {
     pub conn: Connection,
     pub send: SendStream,
     pub recv: RecvStream,
-    /// 一次粘贴经中转最多传多少（剪贴板里的文件，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
-    /// 服务器 HTTP(S) 控制平面的公开地址（例如 `https://relay.example.com:8443`）
     pub api_url: Option<String>,
-    /// 服务端对当前认证凭证的确认结果
     pub account: Option<AccountInfo>,
-    /// 服务器下发的健康边缘中继节点摘要清单（供客户端 UDP 测速）
     pub relay_nodes: Vec<RelayNodeSummary>,
-    /// 连服务器的 endpoint：直连也用它（同一个 socket，见模块说明的"直连"）
     pub endpoint: Endpoint,
-    /// 从这个 socket 发打洞包
     pub punch: Punch,
 }
 
-/// 数据报的发送缓冲（见 [`transport_config`]），直连也一样
 pub(crate) const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
 
 pub fn transport_config() -> TransportConfig {
     let mut t = TransportConfig::default();
-    // 服务器不开双向流（信令流是客户端开的）；会话的通道是服务器转过来的单向流，每个会话每端几条，
-    // 画面每帧一条（见 airhand_proto::session 的"帧流"），控制台同时开着好几个会话
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(1024));
-    // 短保活间隔：既能防止 NAT 映射过期，也能让掉线在 10 秒内被发现并重连
     t.max_idle_timeout(Some(Duration::from_secs(10).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(2)));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));
     t.send_window(64 * 1024 * 1024);
-    // 限制声音和控制数据报的排队时延。
     t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     t
 }
 
-/// 一次连接尝试的证书校验结果（TLS 错误经过 QUIC 之后只剩一段文字，用这些来可靠地识别）
 #[derive(Default)]
 struct Seen {
-    /// 证书指纹不符
     mismatch: AtomicBool,
-    /// 服务器出示的证书的指纹
     fp: Mutex<Option<[u8; 32]>>,
 }
 
-/// `expected`：只认这个指纹；`None` 表示第一次连接，什么证书都接受（指纹记在 `seen` 里）
 fn client_config_with_alpn(
     expected: Option<[u8; 32]>,
     seen: Arc<Seen>,
@@ -291,7 +231,6 @@ fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientCo
     client_config_with_alpn(expected, seen, ALPN)
 }
 
-/// 边缘中继节点专用客户端 QUIC 配置：强制校验中心签发的证书指纹，ALPN 固定为 `airhand-relay/1`。
 pub(crate) fn relay_client_config(expected: [u8; 32]) -> Result<ClientConfig> {
     client_config_with_alpn(Some(expected), Arc::new(Seen::default()), RELAY_ALPN)
 }
@@ -300,7 +239,6 @@ pub(crate) async fn resolve_addr(addr: &str) -> Result<(Vec<SocketAddr>, String)
     resolve(addr).await
 }
 
-/// 解析服务器地址，返回 (全部地址，按连接的先后排好, SNI)。
 async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
     let host = addr
         .rsplit_once(':')
@@ -322,7 +260,6 @@ async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
     Ok((interleave(addrs), sni))
 }
 
-/// RFC 8305：去掉重复的地址，IPv6 和 IPv4 交替排列，系统给的第一个地址的类型排在前面
 fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     let mut unique: Vec<SocketAddr> = Vec::with_capacity(addrs.len());
     for a in addrs {
@@ -346,10 +283,8 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
-/// 连上了的一个地址：endpoint、打洞用的句柄、连接、对方证书的指纹
 type Attempt = (Endpoint, Punch, Connection, [u8; 32]);
 
-/// 连上服务器的一个地址（QUIC + TLS）
 async fn attempt(
     addr: SocketAddr,
     sni: Arc<str>,
@@ -381,8 +316,6 @@ async fn attempt(
     Ok((endpoint, punch, conn, fp))
 }
 
-/// Happy Eyeballs（RFC 8305）：按顺序每隔 250 ms 多试一个地址（前一个失败了马上试下一个），
-/// 先连上的胜出，其余的取消
 async fn connect_any(
     server: &str,
     addrs: Vec<SocketAddr>,
@@ -418,7 +351,6 @@ async fn connect_any(
                 return Err(last_err.unwrap_or_else(|| anyhow!("timed out connecting to {server}")));
             }
             Some(done) = tasks.join_next() => match done {
-                // 返回时 tasks 被丢掉，其它还在进行的尝试随之取消
                 Ok(Ok(won)) => return Ok(won),
                 Ok(Err(e)) => {
                     last_err = Some(e);
@@ -439,16 +371,8 @@ async fn connect_any(
     }
 }
 
-/// 连上服务器（QUIC + TLS，所有地址一起算）最多等这么久
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// 连接服务器并完成 Hello 握手。
-///
-/// `first`：紧跟着 Hello 发的第一条消息（被控端的 `Register`），不等服务器回答 Hello，省一个往返。
-/// 服务器按顺序读；版本不兼容时它回答完就关掉，这条消息也就没人看了。
-///
-/// 失败时返回的 [`Problem`]：证书指纹不符 → `CertMismatch`，版本不一致 → `Incompatible`，
-/// 其它（解析地址、网络、超时……）→ `ServerUnreachable`。
 pub async fn connect_signal(
     cfg: &LinkConfig,
     role: Role,
@@ -503,7 +427,6 @@ async fn handshake(
     }
     let resp: ServerHello =
         framing::decode_known(&buf).context("unexpected answer from the server")?;
-    // 对方说的是 Airhand 的协议（版本对不上也算）：第一次连接的话，记下它的指纹
     if let (Trust::FirstUse(store), None) = (&cfg.trust, expected) {
         info!(server = %cfg.server, fingerprint = %format_fingerprint(&fp), "first connection to this server, remembering its certificate");
         store.save(&cfg.server, fp);
@@ -528,8 +451,6 @@ async fn handshake(
     })
 }
 
-/// 证书固定校验器：只比较叶子证书的 SHA-256 指纹，但仍然校验 TLS 1.3 握手签名。
-/// `pin` 为 `None`（第一次连接）时什么证书都接受，指纹记进 `seen`。
 struct PinnedVerifier {
     provider: Arc<CryptoProvider>,
     pin: Option<[u8; 32]>,
@@ -635,15 +556,11 @@ impl Reconnect {
         }
     }
 
-    /// 开始一次连接
     pub fn begin(&mut self) {
         (self.report)(ServerState::Connecting);
         self.started = Instant::now();
     }
 
-    /// 一次连接结束。`Ok` 表示需要立即重连（例如更换控制码）；`Err` 表示掉线：记录原因，等待后返回。
-    ///
-    /// [`connect_signal`] 的错误本身就是 [`Problem`]；其它（连上之后的）错误算作"连接断开"。
     pub async fn end(&mut self, role: &str, result: Result<()>) {
         let Err(err) = result else {
             self.delay = Self::FIRST;
@@ -674,7 +591,6 @@ mod tests {
     fn fingerprint() {
         let hex = "3a".repeat(32);
         assert_eq!(parse_fingerprint(&hex).unwrap(), Some([0x3a; 32]));
-        // 冒号、空白分隔，大小写都可以
         let colons = ["3A"; 32].join(":");
         assert_eq!(parse_fingerprint(&colons).unwrap(), Some([0x3a; 32]));
         assert_eq!(
@@ -684,7 +600,6 @@ mod tests {
         assert_eq!(parse_fingerprint("").unwrap(), None);
         assert_eq!(parse_fingerprint("  ").unwrap(), None);
         assert!(parse_fingerprint(&"3a".repeat(31)).is_err());
-        // 整行日志粘贴进来：报错而不是从里面凑出 64 个"十六进制"字符
         assert!(parse_fingerprint(&format!("fingerprint: {hex}")).is_err());
         assert_eq!(format_fingerprint(&[0x3a; 32]), hex);
     }

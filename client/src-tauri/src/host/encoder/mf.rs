@@ -1,13 +1,3 @@
-//! Windows Media Foundation 硬件编码（NVENC / Intel Quick Sync / AMD AMF 都以硬件 MFT 形式提供）。
-//!
-//! * 低延迟模式、无 B 帧、超长 GOP（只在需要时插入关键帧）；
-//! * 硬件 MFT 通常是异步的，这里用事件轮询把它变成"一进一出"的同步调用；
-//! * 画面的两种来路：
-//!   * **GPU 零拷贝**（[`GpuInput`]）：采集的纹理在同一个 D3D11 设备上用视频处理器（`ID3D11VideoProcessor`）
-//!     缩放、旋转、转成 NV12，`MFCreateDXGISurfaceBuffer` 包起来直接交给编码器（`IMFDXGIDeviceManager` 共用设备）。
-//!     只用和采集同一块显卡上的编码器（双显卡的笔记本上另一块显卡的编码器拿不到这个设备的纹理）；
-//!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
-
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
@@ -30,14 +20,12 @@ use crate::host::gpu::{ResolvedWindowsGpu, resolved_windows_target};
 
 fn subtype(c: Codec) -> GUID {
     match c {
-        // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
         Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
         Codec::AV1 => MFVideoFormat_AV1,
     }
 }
 
-/// mfplat.dll 是延迟加载的：先确认系统里有它（Windows N 版可能没有），否则调用会直接崩溃。
 fn mf_available() -> bool {
     use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     static OK: OnceLock<bool> = OnceLock::new();
@@ -57,7 +45,6 @@ fn ensure_init() -> Result<()> {
         bail!("Media Foundation (mfplat.dll) is missing");
     }
     unsafe {
-        // 每个线程都需要初始化 COM（重复调用是安全的）
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     if *MF.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE).is_ok() }) {
@@ -100,8 +87,6 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     }
 }
 
-/// 枚举 Media Foundation 硬件编码器所在的适配器 LUID 集合（不激活编码器实例）。
-/// 第二个返回值表示存在未附带 `MFT_ENUM_ADAPTER_LUID` 的未知归属 MFT（按通用可用处理）。
 pub(crate) fn encoder_luids() -> (HashSet<u64>, bool) {
     let mut luids = HashSet::new();
     let mut any_without_luid = false;
@@ -216,7 +201,6 @@ fn probe_codec_in_process(
     Err(last_err)
 }
 
-/// 独立探测子进程入口（`airhand --probe-encoders <h265|av1> [--luid <hex>] [--vendor <hex>]`）。
 pub fn probe_cli(args: &[String]) -> i32 {
     use std::io::Write as _;
     crate::host::capture::ignore_gpu_preference();
@@ -333,14 +317,6 @@ fn friendly_name(a: &IMFActivate) -> String {
     "Media Foundation encoder".into()
 }
 
-/// 这个编码器的长期参考帧信得过吗。恢复帧在报告里说只参考了长期参考帧、实际上却还参考了被放弃的短期参考帧的话，
-/// 控制端解出来是花屏，而且看不出来（只看报告的冒烟测试也看不出来）。所以只用在：
-///
-/// * H.264：微软的文档只规定了 H.264 编码器怎么做，实测 NVIDIA、Intel 的编码器都照做；
-/// * NVIDIA 的 AV1：实测照做。
-///
-/// HEVC 不用：NVIDIA 的编码器恢复之后还在参考被放弃的帧（解出来和不丢帧时不一样），Intel 的不支持。
-/// 别的编码器用 `ltr_recovery_decodes_without_the_lost_frames` 测过之后再加
 fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
@@ -353,15 +329,9 @@ fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
-// ───────────────────────────── GPU 零拷贝 ─────────────────────────────
-
-/// 视频处理器输出的 NV12 纹理轮流用几个：编码器可能还拿着上一帧
 const GPU_TARGETS: usize = 3;
 
-/// GPU 零拷贝：采集的纹理（BGRA，没有旋转过）在同一个设备上用视频处理器缩放、旋转、转成 NV12（BT.709 有限范围，
-/// 和内存那条路一样），直接交给编码器。
 pub(crate) struct GpuInput {
-    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
     source: u64,
     manager: IMFDXGIDeviceManager,
     video_device: ID3D11VideoDevice,
@@ -373,8 +343,6 @@ pub(crate) struct GpuInput {
 }
 
 impl GpuInput {
-    /// 处理 `g` 这样的画面（同一路采集、同样的尺寸和旋转方向），输出 `w`×`h`。
-    /// 显卡的视频处理器不支持需要的格式、旋转时出错
     pub(crate) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
         let d3d: &D3dSource = g.d3d();
         let (in_w, in_h) = g.texture_size();
@@ -394,7 +362,6 @@ impl GpuInput {
                 OutputFrameRate: rate,
                 OutputWidth: w,
                 OutputHeight: h,
-                // 缩一帧画面在显卡上不到 1 毫秒，要质量好一点的缩放（驱动支持的话）
                 Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
             };
             let proc_enum = video_device
@@ -425,9 +392,7 @@ impl GpuInput {
                 0,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
-            // 不要驱动自作主张的"画质增强"（降噪、锐化、肤色……）
             video_ctx.VideoProcessorSetStreamAutoProcessingMode(vp, 0, false);
-            // 奇数尺寸多出来的 1 像素裁掉（和内存那条路一样），不为它缩放
             let (fw, fh) = if degrees % 180 == 90 {
                 (in_h, in_w)
             } else {
@@ -438,7 +403,6 @@ impl GpuInput {
             } else {
                 (fw, fh)
             };
-            // 源矩形是旋转之前的纹理坐标
             let (cw, ch) = if degrees % 180 == 90 {
                 (ch, cw)
             } else {
@@ -467,7 +431,6 @@ impl GpuInput {
                 };
                 video_ctx.VideoProcessorSetStreamRotation(vp, 0, true, r);
             }
-            // 桌面是全范围的 sRGB；输出 BT.709 有限范围（和内存那条路、控制端的解码器一致）
             match video_ctx.cast::<ID3D11VideoContext1>() {
                 Ok(c1) => {
                     c1.VideoProcessorSetStreamColorSpace1(
@@ -481,7 +444,6 @@ impl GpuInput {
                     );
                 }
                 Err(_) => {
-                    // 位域：Usage(1) RGB_Range(1) YCbCr_Matrix(1) YCbCr_xvYCC(1) Nominal_Range(2)
                     let rgb_full = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
                     let bt709_limited = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
                         _bitfield: (1 << 2) | (1 << 4),
@@ -529,7 +491,6 @@ impl GpuInput {
         }
     }
 
-    /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
     pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
         if g.source() != self.source {
             bail!("the frame comes from another capture device");
@@ -547,7 +508,6 @@ impl GpuInput {
             },
         };
         unsafe {
-            // 输入视图很便宜，每帧建一个（帧缓冲池里的纹理会轮流用，不必缓存）
             let mut in_view = None;
             self.video_device
                 .CreateVideoProcessorInputView(
@@ -575,7 +535,6 @@ impl GpuInput {
     }
 }
 
-/// 视频处理器的输出、编码器的输入
 fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
     let mut desc = D3D11_TEXTURE2D_DESC {
         Width: w,
@@ -588,7 +547,6 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        // 视频处理器的输出视图要 RENDER_TARGET；声明给编码器用（有的驱动据此放在编码器读起来快的地方），不认就不要
         BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0) as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
@@ -605,9 +563,6 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
     tex.ok_or_else(|| anyhow!("the NV12 texture is null"))
 }
 
-// ───────────────────────────── 编码器 ─────────────────────────────
-
-/// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
 
 pub struct MfEncoder {
@@ -624,19 +579,13 @@ pub struct MfEncoder {
     kbps: u32,
     fps: u8,
     epoch: Instant,
-    /// GPU 零拷贝（编码器关掉之后才释放，见 Drop）
     gpu: Option<GpuInput>,
-    /// 长期参考帧的槽位数：编码器认了 `CODECAPI_AVEncVideoLTRBufferControl`、输出的样本上又带着
-    /// `MFSampleExtension_LongTermReferenceFrameInfo`（说明它真的在控制）才不是 0
     ltr_slots: u8,
-    /// 下一帧的长期参考帧控制
     next_ltr: LtrControl,
-    /// 单帧编码超时（常规编码与子进程探测使用不同阈值）
     encode_timeout: Duration,
 }
 
 impl MfEncoder {
-    /// `gpu`：采集的画面在 GPU 上时，先试 GPU 零拷贝（同一块显卡上的编码器），不行再用内存里的画面
     pub fn new(
         codec: Codec,
         w: u32,
@@ -692,7 +641,6 @@ impl MfEncoder {
             target.map_or((None, None), |t| (Some(t.luid), Some(t.vendor_id)));
         for activate in filter_activates(enum_hardware(codec), target_luid, target_vendor) {
             let name = friendly_name(&activate);
-            // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu
                 && let Ok(luid) = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }
                 && luid != g.d3d().luid()
@@ -702,7 +650,6 @@ impl MfEncoder {
             }
             let input = match gpu.map(|g| GpuInput::new(g, w, h, fps)).transpose() {
                 Ok(i) => i,
-                // 视频处理器不行，换哪个编码器都一样
                 Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
             };
             match unsafe {
@@ -756,7 +703,6 @@ impl MfEncoder {
                     .context("ASYNC_UNLOCK")?;
             }
             let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            // GPU 零拷贝：编码器和采集共用一个设备（要在设置媒体类型之前）
             if let Some(input) = &gpu {
                 if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
                     bail!("the encoder can't take Direct3D 11 textures");
@@ -787,14 +733,8 @@ impl MfEncoder {
                     VARIANT::from(bps.saturating_mul(3) / 2),
                 );
                 set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
-                // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
                 set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
-                // 偏向速度（0=速度 100=质量）
                 set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(60u32));
-                // 长期参考帧（丢了帧时从控制端确认收到的那一帧接着编，不用编关键帧，见 airhand_link::refs）：
-                // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
-                // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
-                // 只用在信得过的地方（见 ltr_trusted）
                 ltr_slots = if run_ltr_probe
                     && ltr_trusted(codec, name)
                     && set(
@@ -805,14 +745,11 @@ impl MfEncoder {
                 } else {
                     0
                 };
-                // H.264 High 档次用 CABAC（比 CAVLC 省约一成码率）：大多数硬件编码器默认就开，但不保证，显式打开。
-                // 不支持这个属性的编码器忽略即可
                 if codec == Codec::H264 {
                     set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
                 }
             }
 
-            // 编码器必须先设置输出类型
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out.SetGUID(&MF_MT_SUBTYPE, &subtype(codec))?;
@@ -873,7 +810,6 @@ impl MfEncoder {
                     hardware: true,
                     width: w,
                     height: h,
-                    // 第几路画面由编码管线填（见 pipeline）
                     stream: 0,
                 },
                 seq_header,
@@ -889,7 +825,6 @@ impl MfEncoder {
                 next_ltr: LtrControl::default(),
                 encode_timeout,
             };
-            // 冒烟测试：至少编出 1 帧非空且带完整参数集的合法关键帧（最多喂 3 帧，GPU 零拷贝时就用第一帧画面）
             let gpu_first = first.filter(|_| enc.gpu.is_some());
             let black = vec![
                 0u8;
@@ -917,8 +852,6 @@ impl MfEncoder {
             if !smoke_ok {
                 bail!("test encode produced no valid keyframe");
             }
-            // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
-            // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
             if run_ltr_probe && enc.ltr_slots > 0 {
                 let slot = enc.ltr_slots - 1;
                 let probe = |enc: &mut Self, ctl| {
@@ -932,7 +865,6 @@ impl MfEncoder {
                         recover: None,
                     },
                 );
-                // 标的那一帧就没编出来（例如编码器卡住了，每次都要等到超时）：不用再试一次
                 let used = match &marked {
                     Ok(_) => probe(
                         &mut enc,
@@ -1006,7 +938,6 @@ impl MfEncoder {
         }
     }
 
-    /// 带上时间戳的输入样本
     fn sample(&self, buf: &IMFMediaBuffer) -> Result<IMFSample> {
         unsafe {
             let sample = MFCreateSample()?;
@@ -1018,12 +949,10 @@ impl MfEncoder {
         }
     }
 
-    /// GPU 上的 NV12 纹理（不复制，编码器直接读）
     fn texture_input(&self, tex: &ID3D11Texture2D) -> Result<IMFSample> {
         unsafe {
             let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, tex, 0, false)
                 .context("MFCreateDXGISurfaceBuffer")?;
-            // 不设置长度的话有的编码器当它是空的
             if let Ok(b2) = buf.cast::<IMF2DBuffer>()
                 && let Ok(len) = b2.GetContiguousLength()
             {
@@ -1066,7 +995,6 @@ impl MfEncoder {
         }
     }
 
-    /// 交给编码器一帧，等它编完
     fn submit(&mut self, sample: IMFSample, force_key: bool) -> Result<Option<EncodedFrame>> {
         let ltr = std::mem::take(&mut self.next_ltr);
         if let Some(api) = &self.codec_api {
@@ -1074,7 +1002,6 @@ impl MfEncoder {
                 if force_key {
                     let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32));
                 } else if self.ltr_slots > 0 {
-                    // 低 16 位是可以参考的槽位，高 16 位 1：之后的帧也不再参考这之前的短期参考帧、别的槽位
                     if let Some(i) = ltr.recover {
                         api.SetValue(
                             &CODECAPI_AVEncVideoUseLTRFrame,
@@ -1100,7 +1027,6 @@ impl MfEncoder {
         }
         unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
         self.need_input -= 1;
-        // 低延迟模式下每输入一帧都会立即输出一帧
         loop {
             while self.have_output == 0 {
                 self.pump(deadline)?;
@@ -1112,7 +1038,6 @@ impl MfEncoder {
         }
     }
 
-    /// 取一帧输出。`Ok(None)` 表示需要更多输入；流格式变化时会自动重新协商。
     fn pull(&mut self) -> Result<Option<EncodedFrame>> {
         for _ in 0..3 {
             let sample = if self.provides_samples {
@@ -1144,7 +1069,6 @@ impl MfEncoder {
                         self.seq_header = Self::sequence_header(&self.transform);
                     }
                     if self.events.is_some() {
-                        // 异步 MFT 会再发一次 HaveOutput
                         return Ok(None);
                     }
                     continue;
@@ -1168,7 +1092,6 @@ impl MfEncoder {
             let mut data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
             buf.Unlock()?;
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-            // 低 16 位：这一帧标进了哪个槽位（0xFFFF：没有标）；高 16 位：参考了哪些槽位
             let ltr = sample
                 .GetUINT32(&MFSampleExtension_LongTermReferenceFrameInfo)
                 .ok()
@@ -1184,7 +1107,6 @@ impl MfEncoder {
                 Codec::AV1 => super::av1_is_key_frame_with_sequence_header(&data),
                 Codec::Unknown(_) => clean,
             };
-            // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
                 let has_ps = match self.info.codec {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
@@ -1197,7 +1119,6 @@ impl MfEncoder {
                         }
                         vps && sps && pps
                     }
-                    // AV1 编码器会在关键帧中自带 Sequence Header OBU
                     Codec::AV1 | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
@@ -1291,7 +1212,6 @@ mod tests {
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
 
-    /// 每块显卡（不含软件渲染）上带视频支持的设备。没有显卡的机器上为空
     fn sources() -> Vec<(String, Arc<D3dSource>)> {
         let mut out = Vec::new();
         unsafe {
@@ -1320,7 +1240,6 @@ mod tests {
         out
     }
 
-    /// GPU 上的画面（没有旋转过的方向）：左半边红、右半边蓝
     fn two_colors(src: &Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> GpuFrame {
         let g = GpuFrame::new(src.clone(), w, h, rotation).unwrap();
         let mut px = vec![0u8; (w * h * 4) as usize];
@@ -1339,7 +1258,6 @@ mod tests {
         g
     }
 
-    /// NV12 纹理读回来：(Y 平面, UV 平面)，都是紧密排列的
     fn read_nv12(src: &D3dSource, tex: &ID3D11Texture2D, w: u32, h: u32) -> (Vec<u8>, Vec<u8>) {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -1377,18 +1295,14 @@ mod tests {
                     })
                     .collect()
             };
-            // UV 平面紧接在 Y 平面后面
             let planes = (rows(0, h), rows(pitch * h as usize, h / 2));
             ctx.Unmap(&staging, 0);
             planes
         }
     }
 
-    /// 视频处理器缩放、旋转、转换颜色：BT.709 有限范围（和内存那条路的 yuvutils 一样），
-    /// 旋转方向和读回内存时转的（`capture/dxgi.rs` 的 copy_rotated）一致
     #[test]
     fn video_processor_scales_rotates_and_converts() {
-        // BT.709 有限范围：红 Y=63 U=102 V=240；蓝 Y=32 U=240 V=118
         const RED: [u8; 3] = [63, 102, 240];
         const BLUE: [u8; 3] = [32, 240, 118];
         for (name, src) in sources() {
@@ -1398,7 +1312,6 @@ mod tests {
                 (Rotation::R180, (128, 64)),
                 (Rotation::R270, (64, 128)),
             ] {
-                // 256×128 的画面缩小一半
                 let g = two_colors(&src, 256, 128, rotation);
                 let mut input = match GpuInput::new(&g, w, h, 30) {
                     Ok(i) => i,
@@ -1414,7 +1327,6 @@ mod tests {
                     let c = ((yy / 2) * w + (x / 2) * 2) as usize;
                     [y[(yy * w + x) as usize], uv[c], uv[c + 1]]
                 };
-                // 用户看到的方向：顺时针转 90° 时画面的左边到了上边
                 let (first, second) = match rotation {
                     Rotation::None => ((w / 4, h / 2), (w * 3 / 4, h / 2)),
                     Rotation::R90 => ((w / 2, h / 4), (w / 2, h * 3 / 4)),
@@ -1432,7 +1344,6 @@ mod tests {
         }
     }
 
-    /// 每个硬件编码器的长期参考帧：打印它报告了什么（调查用）
     #[test]
     #[ignore]
     fn ltr_probe() {
@@ -1509,7 +1420,6 @@ mod tests {
         }
     }
 
-    /// ffmpeg 严格模式（`-err_detect explode`：码流有一点问题就报错）解出来的每一帧的 MD5。没装 ffmpeg 时为 `None`
     fn ffmpeg_md5(codec: Codec, stream: &[u8], tag: &str) -> Option<Vec<String>> {
         let path = std::env::temp_dir().join(format!("airhand-{}-{tag}.bin", std::process::id()));
         std::fs::write(&path, stream).unwrap();
@@ -1518,8 +1428,6 @@ mod tests {
             Codec::AV1 => "obu",
             _ => "h264",
         };
-        // HEVC 的参考帧集里可以列着不再用来预测、只是留着的帧（RefPicSetStFoll），恢复帧就列着被放弃的帧：标准允许它们不在，
-        // ffmpeg 的严格模式却当它是错。HEVC 只看解出来的对不对
         let strict: &[&str] = if codec == Codec::H265 {
             &[]
         } else {
@@ -1552,10 +1460,6 @@ mod tests {
         )
     }
 
-    /// 长期参考帧恢复（参考帧失效）：丢掉中间几帧，从长期参考帧恢复的那一帧和之后的帧照样解得出来，
-    /// 而且和一帧不丢时解出来的一模一样（它们只参考了那个长期参考帧）。每个支持长期参考帧的硬件编码器都检查它报告的；
-    /// 装了 ffmpeg 的话再用它解一遍（浏览器的软件 H.264 解码也是它）。OpenH264 的解码器不支持这样用长期参考帧
-    /// （一帧不丢也报参考帧丢了），不能拿来对照
     #[test]
     fn ltr_recovery_decodes_without_the_lost_frames() {
         ensure_init().unwrap();
@@ -1600,7 +1504,6 @@ mod tests {
                 println!("{name}: no long-term reference frames");
                 continue;
             }
-            // 第 6 帧标进 1 号槽位；第 7、8、9 帧"丢了"；第 10 帧只参考 1 号槽位（第 6 帧）
             let mut frames = Vec::new();
             for i in 0..15u32 {
                 let ctl = match i {
@@ -1649,7 +1552,6 @@ mod tests {
         println!("{tested} encoders decoded");
     }
 
-    /// 每块显卡上：同一块显卡的硬件编码器直接编码 GPU 上的画面；只要有硬件 H.264 编码器，至少一块显卡上要成功
     #[test]
     fn gpu_zero_copy_on_every_adapter() {
         let mut any = false;
@@ -1678,7 +1580,6 @@ mod tests {
                     }
                     sizes.push((f.data.len(), t.elapsed()));
                 }
-                // 内存里的画面不收
                 assert!(e.encode(&[0; 1280 * 720 * 4], false).is_err());
                 println!("{name} {codec:?}: {} {sizes:?}", e.info.name);
             }

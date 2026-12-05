@@ -11,12 +11,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.hypot
 
-/** 编辑方案：点选、拖动、对齐、撤销、添加 */
 class GameEditorTest {
-    /** 区域 840×390，1dp = 1px */
     private val geo = GameGeometry(1f).apply { set(0f, 0f, 840f, 390f) }
 
-    // A 在 (168, 195)，B 在 (504, 117)，半径都是 30
     private val a = GameKey(1, 0.2f, 0.5f, 60f, listOf("KeyA"))
     private val b = GameKey(2, 0.6f, 0.3f, 60f, listOf("KeyB"))
     private val original = GameLayout("l", "test", listOf(a, b))
@@ -43,7 +40,7 @@ class GameEditorTest {
     @Test
     fun dragMovesAndIsOneUndoStep() {
         ed.down(0, 168f, 195f)
-        ed.move(0, 172f, 195f) // 还没过 slop：不动
+        ed.move(0, 172f, 195f)
         assertEquals(168f, cx(a.id), 0.01f)
         ed.move(0, 230f, 250f)
         ed.move(0, 268f, 255f)
@@ -59,7 +56,6 @@ class GameEditorTest {
 
     @Test
     fun grabbingOffCenterDoesNotJump() {
-        // 按在按钮边上拖：按钮跟着手指平移，不是中心跳到手指下面
         ed.down(0, 188f, 195f)
         ed.move(0, 288f, 255f)
         assertEquals(268f, cx(a.id), 0.01f)
@@ -69,12 +65,12 @@ class GameEditorTest {
     @Test
     fun dragSnapsToOtherButtonsAndTheMiddle() {
         ed.down(0, 168f, 195f)
-        ed.move(0, 300f, 121f) // y 离 B 的中心 4px：吸过去
+        ed.move(0, 300f, 121f)
         assertEquals(117f, cy(a.id), 0.01f)
         assertEquals(117f, ed.guideY!!, 0.01f)
         assertNull(ed.guideX)
         assertEquals(1, ticks)
-        ed.move(0, 416f, 160f) // x 离区域中线 4px
+        ed.move(0, 416f, 160f)
         assertEquals(420f, cx(a.id), 0.01f)
         assertEquals(420f, ed.guideX!!, 0.01f)
         assertNull(ed.guideY)
@@ -90,7 +86,6 @@ class GameEditorTest {
         ed.up(0)
         assertEquals(30f, cx(a.id), 0.01f)
         assertEquals(360f, cy(a.id), 0.01f)
-        // 变大了也拉回来
         ed.update(a.id) { it.sized(120f) }
         assertEquals(60f, cx(a.id), 0.01f)
         assertEquals(330f, cy(a.id), 0.01f)
@@ -131,7 +126,6 @@ class GameEditorTest {
         assertEquals(original, ed.layout)
         ed.undo()
         assertEquals(3, ed.layout.controls.size)
-        // 撤销到选中的按钮不存在了：取消选中
         ed.selected = copy.id
         ed.undo()
         assertNull(ed.selected)
@@ -141,7 +135,6 @@ class GameEditorTest {
     fun pinchResizesTheSelectedButtonInOneUndoStep() {
         ed.down(0, 168f, 195f)
         ed.up(0)
-        // 在空白处捏合：调的是选中的 A，中心不动
         ed.down(0, 400f, 300f)
         ed.down(1, 500f, 300f)
         assertEquals(a.id, ed.resizing)
@@ -149,12 +142,10 @@ class GameEditorTest {
         ed.move(0, 400f, 300f)
         assertEquals(90f, ed.layout.control(a.id)!!.size, 0.01f)
         assertEquals(168f, cx(a.id), 0.01f)
-        // 不会超过上限
         ed.move(1, 900f, 300f)
         assertEquals(GameKey.MAX, ed.layout.control(a.id)!!.size, 0.01f)
         ed.up(1)
         assertNull(ed.resizing)
-        // 剩下的手指不再拖动，抬起也不取消选中
         ed.move(0, 100f, 100f)
         ed.up(0)
         assertEquals(168f, cx(a.id), 0.01f)
@@ -166,14 +157,13 @@ class GameEditorTest {
     @Test
     fun pinchWhileDraggingResizesTheDraggedButton() {
         ed.down(0, 504f, 117f)
-        ed.move(0, 524f, 117f) // 拖了 20px
+        ed.move(0, 524f, 117f)
         ed.down(1, 624f, 117f)
         assertEquals(b.id, ed.resizing)
-        ed.move(1, 574f, 117f) // 两指距离 100 → 50
+        ed.move(1, 574f, 117f)
         assertEquals(GameKey.MIN, ed.layout.control(b.id)!!.size, 0.01f)
         ed.up(1)
         ed.up(0)
-        // 拖动和捏合各算一步
         ed.undo()
         assertEquals(60f, ed.layout.control(b.id)!!.size, 0.01f)
         assertEquals(524f, cx(b.id), 0.01f)

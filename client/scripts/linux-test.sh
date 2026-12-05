@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Linux 上跑全部测试：单元测试（含网页控制台） + X11 采集/输入 + 声音环回 + 端到端 + 前端。
-#
-# X11 相关的测试会开全屏窗口、注入键鼠，所以一律放在单独的 Xvfb 虚拟屏幕上跑，不影响当前桌面。
-# 声音测试需要 PulseAudio 或 PipeWire（WSLg 自带），没有时跳过。
-#
-#   bash client/scripts/linux-test.sh
-#
-# 需要：Xvfb（xvfb 包）、Node.js 20+，以及 README"构建客户端"一节里的 Linux 依赖。
-# 在 WSL 里使用时，建议先把仓库复制到 WSL 自己的磁盘上（例如 ~/airhand）再运行，/mnt 下编译很慢。
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,16 +10,13 @@ cleanup() {
 trap cleanup EXIT
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
-# 找一个空闲的显示编号，启动虚拟屏幕
 n=99
 while [ -e /tmp/.X11-unix/X$n ] || [ -e /tmp/.X$n-lock ]; do n=$((n + 1)); done
 Xvfb :$n -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 &
 PIDS+=($!)
 export DISPLAY=:$n
-# 原生 Wayland 的 GTK 程序不会出现在 Xvfb 上
 export WAYLAND_DISPLAY=
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X$n ] && break; sleep 0.1; done
-# 让屏幕上有东西在动（端到端测试要收到画面变化）
 if command -v xclock >/dev/null; then
   xclock -update 1 -geometry 300x300+100+100 >/dev/null 2>&1 &
   PIDS+=($!)
@@ -72,7 +60,6 @@ if command -v parec >/dev/null && command -v pw-cli >/dev/null && pw-cli info 0 
 fi
 kill $SERVER
 wait $SERVER 2>/dev/null || true
-# 这个测试自己启动/重启服务器
 cargo test --quiet --lib e2e_reconnect -- --ignored
 
 step "前端"

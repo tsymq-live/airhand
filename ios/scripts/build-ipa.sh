@@ -1,16 +1,6 @@
 #!/bin/bash
-# 编译 Airhand.ipa（Release，真机 arm64），见 docs/ios.zh-CN.md 的“构建”。
-#
-#   AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> ios/scripts/build-ipa.sh
-#
-# 不设 TEAM_ID：生成没有正式签名的 build/Airhand.ipa（只做了 ad-hoc 签名，带着 App Group 等权限），
-#   用 Sideloadly / AltStore 之类的工具，或者 `codesign`、企业证书重新签名之后才能装到手机上；
-# 设了 TEAM_ID（Apple 开发者账号的团队 ID，Xcode 里登录过这个账号）：用 Xcode 自动签名，
-#   EXPORT_METHOD 选 development（默认）/ ad-hoc / app-store-connect / enterprise，生成签好名、能直接安装的 build/export/Airhand.ipa。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# xcodebuild 的输出只留错误和结果。标准错误输出也并进来（2>&1）：Xcode 在里面打很多无关的 [MT] 日志
-# （如没装运行时的模拟器的 DVTAssertions 警告），真正的错误都带“error:”
 export PATH="$HOME/.cargo/bin:$PATH"
 
 XCODEGEN="$(command -v xcodegen || echo "$HOME/airhand-ios-setup/xcodegen/bin/xcodegen")"
@@ -18,11 +8,9 @@ XCODEGEN="$(command -v xcodegen || echo "$HOME/airhand-ios-setup/xcodegen/bin/xc
 
 SERVER="${AIRHAND_SERVER:-}"
 FP="${AIRHAND_SERVER_FP:-}"
-# 检查更新用的 GitHub 仓库（owner/repo）：发布流程设成仓库自己，不设置就不检查更新
 UPDATE_REPO="${AIRHAND_UPDATE_REPO:-}"
 [ -z "$SERVER" ] && echo "提示：没有设置 AIRHAND_SERVER，安装后要在“设置”里填服务器地址" >&2
 
-# Rust 核心（真机）
 scripts/build-rust.sh iphoneos release
 
 if [ -n "${TEAM_ID:-}" ]; then
@@ -57,7 +45,6 @@ APP=build/dd-release/Build/Products/Release-iphoneos/Airhand.app
 mkdir -p build/Payload
 cp -R "$APP" build/Payload/
 APP=build/Payload/Airhand.app
-# ad-hoc 签名并写进权限（App Group）：重新签名的工具据此给扩展和 App 申请同一个 App Group
 codesign --force --sign - --entitlements Broadcast/Broadcast.entitlements "$APP/PlugIns/AirhandBroadcast.appex"
 codesign --force --sign - --entitlements Airhand/Airhand.entitlements "$APP"
 (cd build && zip -qry Airhand.ipa Payload)

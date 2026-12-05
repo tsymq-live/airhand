@@ -1,5 +1,3 @@
-// Publish a client-owned PipeWire source for this session. Closing our connection (including
-// process death) removes the node. No server module, saved WirePlumber rule or default change.
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>

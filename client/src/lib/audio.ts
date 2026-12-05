@@ -1,8 +1,3 @@
-// 远程声音的输出：Worker 解码 Opus（audio-decoder.ts）→ AudioWorklet 抖动缓冲（audio-worklet.ts）→ 扬声器。
-//
-// * 所有会话共用一个 AudioContext，每个正在播放的会话一个 AudioWorkletNode；
-// * 解码后的 PCM 由 Worker 经 MessageChannel 直接交给音频线程，主线程不经手；
-// * 音频线程定期报告"正在播放的是被控端哪一刻的声音"，这里换算成本地时间后交给音画同步（在 Worker 里）。
 import type { ControlMessage, WorkletMessage } from "./audio-worklet";
 import workletUrl from "./audio-worklet?worker&url";
 import { CHANNELS, OPUS, SAMPLE_RATE } from "./audio-decoder";
@@ -19,7 +14,6 @@ function audioContext() {
     ctx = new AudioContext({ latencyHint: "interactive" });
   }
   const ready = ctx.audioWorklet.addModule(workletUrl);
-  // 自动播放策略：没有用户操作时 AudioContext 可能处于 suspended，在第一次点击/按键时恢复
   const resume = () => {
     if (ctx.state === "suspended") void ctx.resume().catch(() => {});
   };
@@ -32,7 +26,6 @@ function audioContext() {
 
 let support: Promise<boolean> | null = null;
 
-/** 本机能否解码 Opus（WebView2 自带软件解码器，正常都支持） */
 export function opusSupported(): Promise<boolean> {
   support ??= (async () => {
     if (typeof AudioDecoder === "undefined") return false;
@@ -46,17 +39,14 @@ export function opusSupported(): Promise<boolean> {
 }
 
 export class AudioOutput {
-  /** 最近一次统计（约每秒更新） */
   stats: JitterStats | null = null;
   onUnsupported: (() => void) | null = null;
-  /** 被控端 `hostUs`（微秒）采集的声音在本地 `localMs`（performance.now() 时基）被听到 */
   onClock: ((hostUs: number, localMs: number, appliedMs: number) => void) | null = null;
 
   private enabled = false;
   private gen = 0;
   private node: AudioWorkletNode | null = null;
   private ctx: AudioContext | null = null;
-  /** 把解码那边（Worker）接到音频线程的端口上；null = 停止播放 */
   private readonly attach: (port: MessagePort | null) => void;
 
   constructor(attach: (port: MessagePort | null) => void) {
@@ -113,7 +103,6 @@ export class AudioOutput {
     if (m.type === "stats") {
       this.stats = m;
     } else if (m.type === "clock" && this.ctx && this.onClock) {
-      // 音频上下文时间 → 本地时间：getOutputTimestamp 给出"此刻扬声器正在播放的位置"，已含输出延迟
       const ts = this.ctx.getOutputTimestamp();
       if (!ts.performanceTime || ts.contextTime === undefined) return;
       this.onClock(m.hostUs, ts.performanceTime + (m.ctxTime - ts.contextTime) * 1000, m.appliedMs);

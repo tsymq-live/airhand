@@ -48,22 +48,16 @@ use crate::client_settings::{
 };
 use crate::i18n::Lang;
 
-/// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
     Some(v) => v,
     None => "airhand.rw2.cc:4433",
 };
 
-/// 编译进程序的服务器证书 SHA-256 指纹（64 位十六进制，允许用 `:` 或空白分隔），`config.toml` 里没有设置时使用。
-///
-/// * 非空：严格校验，指纹不符直接拒绝连接（防中间人）。
-/// * 为空：第一次连上服务器时记下它的指纹（`[server_trust]`），之后只认它。
 pub const DEFAULT_SERVER_FP: &str = match option_env!("AIRHAND_SERVER_FP") {
     Some(v) => v,
     None => "",
 };
 
-// 指纹写错了在编译时就报错，而不是等到运行时连不上服务器（规则与 airhand_link::net::parse_fingerprint 相同）
 const _: () = assert!(
     fingerprint_is_valid(DEFAULT_SERVER_FP),
     "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed)"
@@ -83,39 +77,29 @@ const fn fingerprint_is_valid(s: &str) -> bool {
     digits == 0 || digits == 64
 }
 
-/// 产品版本
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 配置文件名
 #[cfg_attr(test, allow(dead_code))]
 pub const FILE_NAME: &str = "config.toml";
 
-/// 与 tauri.conf.json 的 `identifier` 相同：macOS 上配置目录以它命名（Apple 的建议）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const BUNDLE_ID: &str = "app.airhandplus.client";
 
-/// 卸载中（见 [`freeze`]）：不再写配置文件，删掉了也不再重新生成
 static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 运行中多久检查一次配置文件还在不在
 const KEEP_CHECK: Duration = if cfg!(test) {
     Duration::from_millis(50)
 } else {
     Duration::from_secs(3)
 };
 
-/// Linux 硬件编码器选择（`hw_encoder`，`config.toml` 可选，也可用环境变量 `AIRHAND_HW_ENCODER` 覆盖）。
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HwEncoderPref {
-    /// 自动：优先选正在驱动已连接显示器的那一侧显卡（VA-API / NVENC），缺失时按策略回退
     #[default]
     Auto,
-    /// 只使用 VA-API（Intel / AMD）
     Vaapi,
-    /// 只使用 NVIDIA NVENC
     Nvenc,
-    /// 禁用硬件编码，只使用 OpenH264 软件编码
     Software,
 }
 
@@ -141,61 +125,31 @@ impl HwEncoderPref {
     }
 }
 
-/// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// 中转服务器地址（`server`）。控制台里改了之后以 [`link`] 为准
     pub server: String,
-    /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）。同上
     pub server_fp: String,
-    /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
-    /// 界面语言（`language`）：托盘菜单、控制台里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
-    /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
-    /// 见 `host::virtual_display`）。
-    /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
     pub privacy_mode: bool,
-    /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
-    /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
-    /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
-    /// （[`save_remote_terminal`]，马上生效）
     pub remote_terminal: bool,
-    /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
-    /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
-    /// 不自动睡眠（`prevent_sleep`，macOS 被控端，见 `host::power`）。模板里没有它：在菜单栏图标的菜单里切换时写入
-    /// （[`save_prevent_sleep`]，马上生效，不用重新启动）
     pub prevent_sleep: bool,
-    /// 远程控制时暂停隔空投送（`pause_awdl`，macOS，见 `awdl`）。模板里没有它：在菜单栏图标的菜单里切换时写入
-    /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
-    /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
-    /// 控制台里切换时写入（[`save_update`]，马上生效）
     pub update_channel: crate::update::Channel,
-    /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
-    /// Linux 硬件编码后端偏好（`hw_encoder`，模板里没有它：默认 `"auto"`）
     #[cfg(target_os = "linux")]
     pub hw_encoder: HwEncoderPref,
-    /// Linux VA-API 指定渲染节点路径（`vaapi_device`，例如 `"/dev/dri/renderD128"`，模板里没有它）
     #[cfg(target_os = "linux")]
     pub vaapi_device: Option<String>,
-    /// 本机控制端显示与操控偏好（`[display]`）
     pub display: DisplaySettings,
-    /// 热键穿透与 macOS 键盘映射设置（`[keyboard]`）
     pub keyboard: KeyboardSettings,
-    /// 本机安全策略、勿扰时段与软件锁屏设置（`[security]`）
     pub security: StoredSecurityConfig,
-    /// 网络代理设置（`[proxy]`）
     pub proxy: ProxyConfig,
-    /// 上一次更换/初始化配对码的时间戳（Unix 秒，`[host].pairing_updated_at`）
     pub pairing_updated_at: u64,
-    /// 编码显卡偏好（`gpu`，模板里没有它：默认 `"auto"`；可用 `AIRHAND_GPU` 环境变量覆盖）
     pub gpu: crate::host::gpu::GpuPreference,
-    /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
 
@@ -230,8 +184,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 保存的控制码和取回它用的密钥。密钥只有保存它的账户（安装版是服务里的被控端，SYSTEM）解得开，
-    /// 解不开（例如配置文件是从别的电脑拷来的）时返回 `None`：让服务器重新分配一个
     pub fn code(&self) -> Option<Reclaim> {
         let (code, secret) = self.saved_code.as_ref()?;
         match (u32::try_from(*code), secret::open(secret)) {
@@ -248,14 +200,6 @@ impl Settings {
     }
 }
 
-/// 配置文件的路径：
-/// * Windows：程序所在目录（安装目录）下的 `config.toml`。为所有用户安装时被控端（系统服务）和所有账户共用，
-///   仅为当前用户安装时只有这个用户用；
-/// * macOS：`~/Library/Application Support/app.airhandplus.client/config.toml`（Apple 的建议：
-///   Application Support 下以 bundle ID 命名的目录）；
-/// * Linux：`$XDG_CONFIG_HOME/airhand-plus/config.toml`，默认 `~/.config/airhand-plus/config.toml`（XDG 基础目录规范）。
-///
-/// 找不到用户目录时（极少见）返回 `None`：这次运行不保存任何东西
 pub fn path() -> Option<PathBuf> {
     #[cfg(all(windows, not(test)))]
     {
@@ -271,7 +215,6 @@ pub fn path() -> Option<PathBuf> {
         let dir = base.join("airhand-plus");
         Some(dir.join(FILE_NAME))
     }
-    // 测试默认不读写配置文件（每次都是新的控制码）；测试配置文件本身时在那个测试的线程里指定一个临时路径
     #[cfg(test)]
     TEST_PATH.with(|p| p.borrow().clone())
 }
@@ -280,23 +223,17 @@ pub fn path() -> Option<PathBuf> {
 thread_local! {
     static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
-/// 测试结束时让 [`keep_file`] 的线程退出
 #[cfg(test)]
 static STOP_KEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 配置文件现在的内容（不存在、读不了时为 `None`）
 pub fn read_text() -> Option<String> {
     std::fs::read_to_string(path()?).ok()
 }
 
-/// 控制码会不会保存下来（有配置文件）：保存的话，注册时请服务器一直为它保留（`Register::keep`）
 pub fn persistent() -> bool {
     path().is_some()
 }
 
-/// 进程启动时读到的配置（之后的修改，例如更换控制码，由各自的模块记在内存里）。
-///
-/// 第一次用到界面语言时也会读它（[`crate::i18n::current`]），所以读配置时不能用 `tr!`
 pub fn settings() -> &'static Settings {
     static SETTINGS: LazyLock<Settings> = LazyLock::new(|| {
         let Some(path) = path() else {
@@ -403,7 +340,6 @@ fn parse(text: &str) -> Result<Settings> {
     Ok(s)
 }
 
-/// 现在用的网络代理配置：启动时按配置文件，之后在设置页修改时立即更新（[`set_proxy`] / [`apply_proxy`]）
 static PROXY: LazyLock<RwLock<ProxyConfig>> =
     LazyLock::new(|| RwLock::new(settings().proxy.clone()));
 
@@ -419,12 +355,10 @@ static SECURITY_CACHE: LazyLock<RwLock<StoredSecurityConfig>> =
 static PAIRING_UPDATED_AT: LazyLock<std::sync::atomic::AtomicU64> =
     LazyLock::new(|| std::sync::atomic::AtomicU64::new(settings().pairing_updated_at));
 
-/// 当前生效的网络代理设置（供 HTTP 客户端和代理测试读取）
 pub fn proxy_config() -> ProxyConfig {
     PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// 当前保存的显示与操控偏好
 pub fn display_settings() -> DisplaySettings {
     DISPLAY_CACHE
         .read()
@@ -432,7 +366,6 @@ pub fn display_settings() -> DisplaySettings {
         .clone()
 }
 
-/// 当前保存的键盘与热键设置
 pub fn keyboard_settings() -> KeyboardSettings {
     KEYBOARD_CACHE
         .read()
@@ -440,7 +373,6 @@ pub fn keyboard_settings() -> KeyboardSettings {
         .clone()
 }
 
-/// 当前保存的安全设置（含锁屏密码哈希）
 pub fn security_config() -> StoredSecurityConfig {
     SECURITY_CACHE
         .read()
@@ -448,12 +380,10 @@ pub fn security_config() -> StoredSecurityConfig {
         .clone()
 }
 
-/// 当前配对码最后更新时间（Unix 秒）
 pub fn pairing_updated_at() -> u64 {
     PAIRING_UPDATED_AT.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]、[`set_proxy`]）
 static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
     let s = settings();
     watch::Sender::new(new_link_with_proxy(&s.server, &s.server_fp, &s.proxy))
@@ -474,7 +404,6 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
                     .with_socks5_proxy(socks5.clone())
             })
             .unwrap_or_else(|e| {
-                // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
                 LinkConfig {
                     server: server.to_string(),
@@ -488,15 +417,12 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
     )
 }
 
-/// 保存并应用新的网络代理设置：HTTP/HTTPS 代理马上用于下一次账号/更新请求；
-/// 仅当有效的 SOCKS5 代理配置发生变化时才重建 [`LINK`] 并触发中转重连。
 pub fn set_proxy(cfg: &ProxyConfig) -> Result<()> {
     save_proxy(cfg)?;
     apply_proxy(cfg);
     Ok(())
 }
 
-/// 仅应用网络代理设置到本进程（不写文件；Windows 服务模式下由服务端写盘后同步调用）。
 pub fn apply_proxy(cfg: &ProxyConfig) {
     *PROXY.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     LINK.send_if_modified(|link| {
@@ -514,45 +440,33 @@ pub fn apply_proxy(cfg: &ProxyConfig) {
     });
 }
 
-/// 仅更新本进程内存中的显示偏好缓存（Windows 服务模式下配合 IPC 使用）
 pub fn apply_display(d: &DisplaySettings) {
     *DISPLAY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = d.sanitized();
 }
 
-/// 仅更新本进程内存中的键盘设置缓存（Windows 服务模式下配合 IPC 使用）
 pub fn apply_keyboard(k: &KeyboardSettings) {
     *KEYBOARD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = k.sanitized();
 }
 
-/// 仅更新本进程内存中的安全设置缓存（Windows 服务模式下配合 IPC 使用）
 pub fn apply_security(sec: &StoredSecurityConfig) {
     *SECURITY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = sec.sanitized();
 }
 
-/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）。
-/// 每次连接前取一次：控制台里换了服务器之后就是新的（见 [`watch_link`]）
 pub fn link() -> Arc<LinkConfig> {
     LINK.borrow().clone()
 }
 
-/// 服务器设置换了的时候收到通知：被控端、控制台据此断开，用新的设置重新连接
 pub fn watch_link() -> watch::Receiver<Arc<LinkConfig>> {
     LINK.subscribe()
 }
 
-/// 中转服务器的设置：地址和固定的证书指纹（控制台里改的，见 [`set_server`]）。
-/// 也经命名管道在托盘和 Windows 服务里的被控端之间传（见 `winsvc::ipc`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerChoice {
-    /// `host:port`（UDP）
     pub server: String,
-    /// 固定的证书指纹（64 位小写十六进制）；空字符串：不固定，第一次连接时记住服务器的证书（见 [`FileTrust`]）
     pub fingerprint: String,
 }
 
 impl ServerChoice {
-    /// 检查、整理用户填的：地址去掉两头的空白（规则见 [`check_server`]）；
-    /// 指纹可以带 `:` 和空白、大小写都行，整理成 64 位小写十六进制
     pub fn new(server: &str, fingerprint: &str) -> Result<Self> {
         let server = server.trim();
         check_server(server)?;
@@ -565,7 +479,6 @@ impl ServerChoice {
         })
     }
 
-    /// `link` 用的设置
     pub fn of(link: &LinkConfig) -> Self {
         Self {
             server: link.server.clone(),
@@ -577,8 +490,6 @@ impl ServerChoice {
     }
 }
 
-/// 服务器地址要写成 `host:port`：端口 1~65535，主机名里不能有空白，IPv6 地址写在方括号里
-/// （和 Android 的设置、控制台的 `validServer` 一样）
 fn check_server(s: &str) -> Result<()> {
     let Some((host, port)) = s.rsplit_once(':') else {
         bail!("the server address must be host:port, got {s:?}");
@@ -599,22 +510,16 @@ fn check_server(s: &str) -> Result<()> {
     Ok(())
 }
 
-/// 控制台的服务器设置里显示的
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
-    /// 现在用的地址
     pub server: String,
-    /// 固定的证书指纹（64 位小写十六进制），空字符串：没有固定
     pub fingerprint: String,
-    /// 没有固定指纹时，第一次连上这个服务器时记住的证书指纹（还没连上过时没有）
     pub remembered: Option<String>,
-    /// 编译进程序的地址和指纹（"恢复默认"用）
     pub default_server: String,
     pub default_fingerprint: String,
 }
 
-/// 现在的服务器设置（要读配置文件里记住的证书：不在主线程、异步任务里调用）
 pub fn server_config() -> ServerConfig {
     let link = link();
     let now = ServerChoice::of(&link);
@@ -631,7 +536,6 @@ pub fn server_config() -> ServerConfig {
     }
 }
 
-/// 编译进程序的指纹，整理成 64 位小写十六进制（没有就是空字符串）
 fn default_fingerprint() -> String {
     parse_fingerprint(DEFAULT_SERVER_FP)
         .ok()
@@ -640,8 +544,6 @@ fn default_fingerprint() -> String {
         .unwrap_or_default()
 }
 
-/// 换中转服务器的设置（控制台里改的）：先写进配置文件，写进去了再换（写不进去就不换，不然重新启动之后又变回去），
-/// 本进程里的被控端和控制台随之用新的设置重新连接（见 [`watch_link`]）。要写文件：不在主线程、异步任务里调用
 pub fn set_server(c: &ServerChoice) -> Result<()> {
     edit(|doc| {
         put_server(doc, c);
@@ -651,8 +553,6 @@ pub fn set_server(c: &ServerChoice) -> Result<()> {
     Ok(())
 }
 
-/// 只换本进程用的，不写配置文件（Windows 安装版的托盘：配置文件由服务里的被控端写，它换好了托盘跟着换，
-/// 见 `winsvc::ipc`）。和现在的一样时什么也不做，返回有没有换
 pub fn apply_server(c: &ServerChoice) -> bool {
     LINK.send_if_modified(|link| {
         if ServerChoice::of(link) == *c {
@@ -668,7 +568,6 @@ pub fn apply_server(c: &ServerChoice) -> bool {
     })
 }
 
-/// 写入 `server` 和 `server_fp`。和编译进程序的一样时去掉这一项：之后跟着程序里的走
 fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
     if c.server == DEFAULT_SERVER.trim() {
         remove_setting(doc, "server");
@@ -678,7 +577,6 @@ fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
     if c.fingerprint == default_fingerprint() {
         remove_setting(doc, "server_fp");
     } else {
-        // 空字符串也要写上：编译进程序的有指纹时，它表示"不固定"
         put_setting(
             doc,
             "server_fp",
@@ -688,7 +586,6 @@ fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
     }
 }
 
-/// `server` 前面的说明（控制台里改的时候加上；模板里只有注释掉的示例）
 fn server_note() -> String {
     tr!(
         "# 中转服务器地址 host:port（UDP），在控制台里修改时记下（点标签栏右侧的服务器状态）。删掉这一项就用编译进程序的地址\n",
@@ -696,7 +593,6 @@ fn server_note() -> String {
     )
 }
 
-/// `server_fp` 前面的说明
 fn server_fp_note() -> String {
     tr!(
         "# 中转服务器证书的 SHA-256 指纹，在控制台里修改时记下。\"\" 表示不固定：第一次连接时记住服务器的证书。删掉这一项就用编译进程序的指纹\n",
@@ -704,14 +600,10 @@ fn server_fp_note() -> String {
     )
 }
 
-/// 现在是否固定了服务器证书指纹（否则第一次连接时记下，控制台据此说明）
 pub fn pinned() -> bool {
     link().pinned()
 }
 
-/// 第一次连上服务器时记下的证书指纹：存在 config.toml 的 `[server_trust]` 里（服务器地址 + 指纹，
-/// 换了服务器就重新记）。每次连接前重新读文件：Windows 上配置文件由系统服务里的被控端维护，
-/// 控制台（用户进程）写不进去，它自己记下的只在内存里，之后用被控端记下的那一个
 #[derive(Default)]
 struct FileTrust(MemoryTrust);
 
@@ -731,13 +623,11 @@ impl TrustStore for FileTrust {
             put_trust(doc, server, &fp);
             Ok(())
         }) {
-            // Windows 的控制台进程：配置文件在安装目录里，由服务里的被控端记下
             info!("can't save the server certificate fingerprint ({e:#}), keeping it in memory");
         }
     }
 }
 
-/// `[server_trust]` 里为 `server` 记下的指纹
 fn saved_trust(text: &str, server: &str) -> Option<[u8; 32]> {
     let doc: DocumentMut = text.parse().ok()?;
     let t = doc.get("server_trust")?.as_table_like()?;
@@ -760,7 +650,6 @@ fn put_trust(doc: &mut DocumentMut, server: &str, fp: &[u8; 32]) {
     item["fp"] = toml_edit::value(format_fingerprint(fp));
 }
 
-/// 写在 `[server_trust]` 前面的说明
 fn trust_comment() -> String {
     tr!(
         "# 第一次连上中转服务器时记下的证书指纹（没有设置 server_fp 时使用）：之后服务器的证书变了就拒绝连接，防止有人冒充服务器。\n# 服务器确实换了证书时，删掉这一段（或者写上新的 server_fp），然后重新启动 Airhand Plus\n",
@@ -768,9 +657,6 @@ fn trust_comment() -> String {
     )
 }
 
-// ───────────────────────────── 写配置 ─────────────────────────────
-
-/// 新建配置文件时的内容（按系统语言写注释）
 fn template() -> String {
     let fp = if DEFAULT_SERVER_FP.is_empty() {
         tr!(
@@ -791,7 +677,6 @@ fn template() -> String {
     }
 }
 
-/// Windows 的模板：文件在安装目录里，由系统服务（仅为当前用户安装时是托盘进程）维护
 #[cfg(windows)]
 fn template_windows(server: &str, fp: &str) -> String {
     tr!(
@@ -840,7 +725,6 @@ autostart = true
     )
 }
 
-/// macOS / Linux 的模板：文件在用户自己的目录里，没有开机自动启动
 #[cfg(not(windows))]
 fn template_user(server: &str, fp: &str) -> String {
     let quit = if cfg!(target_os = "macos") {
@@ -891,7 +775,6 @@ fn template_user(server: &str, fp: &str) -> String {
     )
 }
 
-/// 写在第一台设备前面的说明
 fn devices_comment() -> String {
     #[cfg(windows)]
     let how = tr!(
@@ -909,23 +792,17 @@ fn devices_comment() -> String {
     )
 }
 
-/// 本进程最近一次读到 / 写入的配置文件内容。文件被删掉时从这里接着用控制码、开机自动启动、我的设备（见 [`regenerate`]）。
-/// 同时也是读改写配置文件的锁：被控端保存控制码、控制台保存设备可能同时发生
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 
 fn last() -> MutexGuard<'static, Option<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、
-/// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
     let Some(old) = before.and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return Ok(doc);
     };
-    // 服务器设置：丢了的话本机就连不上原来的服务器了
     if let Some(v) = old
         .get("server")
         .and_then(Item::as_str)
@@ -937,7 +814,6 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(v) = old.get("server_fp").and_then(Item::as_str) {
         put_setting(&mut doc, "server_fp", toml_edit::value(v), server_fp_note);
     }
-    // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
         && (doc.contains_key("autostart") || cfg!(target_os = "macos"))
     {
@@ -1014,7 +890,6 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
             to.insert(k, v.clone());
         }
     }
-    // 记下的服务器指纹：不重新记（重新记的话，那一次连接就防不了中间人）
     if let Some((server, fp)) = old.get("server_trust").and_then(|t| {
         let server = t.get("server")?.as_str()?.to_string();
         let fp = parse_fingerprint(t.get("fp")?.as_str()?).ok()??;
@@ -1022,7 +897,6 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }) {
         put_trust(&mut doc, &server, &fp);
     }
-    // 端到端加密的身份、配对码、配对过的控制端、以及客户端设置：重新生成时一并保留
     for key in [
         "host",
         "controller",
@@ -1039,14 +913,12 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(item) = old.get("paired").filter(|i| i.is_array_of_tables()) {
         doc["paired"] = item.clone();
     }
-    // 设备写在最后，前面有自己的说明
     if let Some(item) = old.get("device").filter(|i| i.is_array_of_tables()) {
         doc["device"] = item.clone();
     }
     Ok(doc)
 }
 
-/// 修改配置文件（不存在时按默认配置重新生成）。没有配置文件时什么也不做
 fn edit(f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
     match path() {
         Some(path) => edit_at(&path, f),
@@ -1060,7 +932,6 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
         return Ok(());
     }
     let mut doc = match std::fs::read_to_string(path) {
-        // 用户写坏了的文件不覆盖：这次就不保存了
         Ok(text) => text.parse::<DocumentMut>().map_err(|e| {
             anyhow::anyhow!("{} isn't valid TOML, leaving it alone: {e}", path.display())
         })?,
@@ -1074,8 +945,6 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     Ok(())
 }
 
-/// 先写临时文件再改名：写到一半断电也不会把配置文件弄坏。目录不存在时创建（macOS / Linux 第一次运行、
-/// 整个目录被删掉了）；macOS / Linux 上目录只有本账户能进（700），文件只有本账户能读写（600）
 fn write(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
@@ -1100,7 +969,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        // umask 只会去掉权限，这里再明确设一次
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
@@ -1111,8 +979,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// 配置文件不存在时按默认配置新建，存在时记下它的内容（见 [`keep_file`]）。
-/// 维护配置文件的进程启动时调用（Windows 安装版是服务里的被控端，其它情况是托盘进程），安装时也调用
 pub fn ensure_file() -> Result<()> {
     let Some(path) = path() else {
         return Ok(());
@@ -1133,8 +999,6 @@ pub fn ensure_file() -> Result<()> {
     }
 }
 
-/// 运行中配置文件被删掉了（文件或者整个目录）：几秒之内按默认配置重新生成，控制码、开机自动启动、
-/// 我的设备从删掉之前的内容接着用。只在维护配置文件的进程里调用（见 [`ensure_file`]）
 pub fn keep_file() {
     let Some(path) = path() else {
         return;
@@ -1154,7 +1018,6 @@ pub fn keep_file() {
                 }
                 match std::fs::metadata(&path) {
                     Ok(m) => {
-                        // 文件变了（包括手动修改）：记下新的内容，删掉之后接着用的是最新的
                         let modified = m.modified().ok();
                         if modified != seen {
                             seen = modified;
@@ -1182,16 +1045,12 @@ pub fn keep_file() {
     }
 }
 
-/// 卸载（macOS 菜单里的"卸载 Airhand…"）、Windows 仅为当前用户安装的那一份给为所有用户安装的那份让开时：
-/// 从现在起不再写配置文件，配置文件被删掉也不再重新生成。还在运行的东西（例如正在停下来的被控端保存控制码）
-/// 也写不回去。返回时，正在写的那一次已经写完
 #[cfg(any(target_os = "macos", windows))]
 pub fn freeze() {
     let _wait = last();
     FROZEN.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// 保存服务器分配的控制码；`None` 表示放弃了原来的控制码（下次启动时重新分配）
 pub fn save_code(code: Option<Reclaim>) -> Result<()> {
     edit(|doc| {
         let table = doc
@@ -1213,20 +1072,11 @@ pub fn save_code(code: Option<Reclaim>) -> Result<()> {
     })
 }
 
-/// 保存开机自动启动的设置（macOS：登录时自动启动的记录）
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn save_autostart(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_autostart(doc, on);
-        Ok(())
-    })
+    save_setting("autostart", toml_edit::value(on), autostart_note)
 }
 
-/// macOS：还没有按默认打开过登录时自动启动（配置文件里还没有 `autostart`）。
-///
-/// macOS 的模板里没有这一项：第一次从"应用程序"文件夹运行时，Airhand 和 Windows 一样默认打开登录时自动启动，
-/// 然后记下 `autostart`，之后再也不会自己打开——用户关掉了就一直关着（见 [`crate::login_item`]）。
-/// 配置文件不存在、写坏了时返回 `false`：判断不了，宁可不打开
 #[cfg(target_os = "macos")]
 pub fn autostart_default_pending() -> bool {
     read_text()
@@ -1234,20 +1084,14 @@ pub fn autostart_default_pending() -> bool {
         .is_some_and(|doc| !doc.contains_key("autostart"))
 }
 
-/// 写入 `autostart`（macOS 的模板里没有，加上时带一段说明）
 fn put_autostart(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "autostart", toml_edit::value(on), autostart_note);
 }
 
-/// 保存选的界面语言（托盘菜单、控制台里切换的）
 pub fn save_language(lang: Lang) -> Result<()> {
-    edit(|doc| {
-        put_language(doc, lang);
-        Ok(())
-    })
+    save_setting("language", toml_edit::value(lang.code()), language_note)
 }
 
-/// 写入 `language`（模板里没有：没选过就跟随系统语言。加上时带一段说明）
 fn put_language(doc: &mut DocumentMut, lang: Lang) {
     put_setting(
         doc,
@@ -1257,20 +1101,14 @@ fn put_language(doc: &mut DocumentMut, lang: Lang) {
     );
 }
 
-/// 保存"结束远程后锁屏"（托盘菜单里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_lock_on_end(doc, on);
-        Ok(())
-    })
+    save_setting("lock_on_end", toml_edit::value(on), lock_on_end_note)
 }
 
-/// 写入 `lock_on_end`（模板里没有：默认锁屏。加上时带一段说明）
 fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "lock_on_end", toml_edit::value(on), lock_on_end_note);
 }
 
-/// `lock_on_end` 前面的说明
 fn lock_on_end_note() -> String {
     tr!(
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单\"结束远程后锁屏\"里切换时记下\n",
@@ -1278,15 +1116,14 @@ fn lock_on_end_note() -> String {
     )
 }
 
-/// 保存"允许远程终端"（托盘菜单里切换的）
 pub fn save_remote_terminal(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_remote_terminal(doc, on);
-        Ok(())
-    })
+    save_setting(
+        "remote_terminal",
+        toml_edit::value(on),
+        remote_terminal_note,
+    )
 }
 
-/// 写入 `remote_terminal`（模板里没有：默认允许。加上时带一段说明）
 fn put_remote_terminal(doc: &mut DocumentMut, on: bool) {
     put_setting(
         doc,
@@ -1296,7 +1133,6 @@ fn put_remote_terminal(doc: &mut DocumentMut, on: bool) {
     );
 }
 
-/// `remote_terminal` 前面的说明
 fn remote_terminal_note() -> String {
     tr!(
         "# 允许远程终端：配对过的控制端不看画面，以登录的用户的身份在这台电脑上开命令行终端。在托盘菜单\"允许远程终端\"里切换时记下。\n# 终端里跑什么 shell 可以用 terminal_shell 改（Windows 是一整条命令行，macOS / Linux 是 shell 的路径），重新启动后生效\n",
@@ -1304,15 +1140,10 @@ fn remote_terminal_note() -> String {
     )
 }
 
-/// 保存"不自动睡眠"（菜单栏图标的菜单里切换的，macOS）
 pub fn save_prevent_sleep(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_prevent_sleep(doc, on);
-        Ok(())
-    })
+    save_setting("prevent_sleep", toml_edit::value(on), prevent_sleep_note)
 }
 
-/// 写入 `prevent_sleep`（模板里没有：默认照常睡眠。加上时带一段说明）
 fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
     put_setting(
         doc,
@@ -1322,7 +1153,6 @@ fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
     );
 }
 
-/// `prevent_sleep` 前面的说明
 fn prevent_sleep_note() -> String {
     tr!(
         "# 不自动睡眠（macOS）：Airhand Plus 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏图标的菜单\"不自动睡眠\"里切换时记下\n",
@@ -1330,21 +1160,15 @@ fn prevent_sleep_note() -> String {
     )
 }
 
-/// 保存"远程控制时暂停隔空投送"（菜单栏图标的菜单里切换的，macOS）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn save_pause_awdl(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_pause_awdl(doc, on);
-        Ok(())
-    })
+    save_setting("pause_awdl", toml_edit::value(on), pause_awdl_note)
 }
 
-/// 写入 `pause_awdl`（模板里没有：默认不暂停。加上时带一段说明）
 fn put_pause_awdl(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "pause_awdl", toml_edit::value(on), pause_awdl_note);
 }
 
-/// `pause_awdl` 前面的说明
 fn pause_awdl_note() -> String {
     tr!(
         "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏图标的菜单\"远程控制时暂停隔空投送\"里打开、关掉时记下\n",
@@ -1352,7 +1176,6 @@ fn pause_awdl_note() -> String {
     )
 }
 
-/// 保存更新的设置：更新通道、要不要自动检查（托盘菜单、控制台里切换的，见 [`crate::update`]）
 pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
     edit(|doc| {
         put_update_channel(doc, channel);
@@ -1361,7 +1184,6 @@ pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
     })
 }
 
-/// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）
 fn put_update_channel(doc: &mut DocumentMut, channel: crate::update::Channel) {
     put_setting(
         doc,
@@ -1371,7 +1193,6 @@ fn put_update_channel(doc: &mut DocumentMut, channel: crate::update::Channel) {
     );
 }
 
-/// 写入 `check_updates`（模板里没有：默认自动检查。加上时带一段说明）
 fn put_check_updates(doc: &mut DocumentMut, on: bool) {
     put_setting(
         doc,
@@ -1381,7 +1202,6 @@ fn put_check_updates(doc: &mut DocumentMut, on: bool) {
     );
 }
 
-/// `update_channel` 前面的说明
 fn update_channel_note() -> String {
     tr!(
         "# 更新通道：\"stable\"（正式版，默认）或 \"prerelease\"（预发布版：也升级到正在测试的 -rc 版本，新功能来得早，可能不稳定）。在托盘菜单、控制台的设置里切换时记下。只往新版本升级：换回正式版不会降级\n",
@@ -1389,7 +1209,6 @@ fn update_channel_note() -> String {
     )
 }
 
-/// `check_updates` 前面的说明
 fn check_updates_note() -> String {
     tr!(
         "# 自动检查更新（启动后和每 6 小时问一次 GitHub）。发现新版本只提示，点了\"更新\"才下载安装。在托盘菜单、控制台的设置里切换时记下\n",
@@ -1397,7 +1216,6 @@ fn check_updates_note() -> String {
     )
 }
 
-/// `language` 前面的说明
 fn language_note() -> String {
     tr!(
         "# 界面语言：\"zh\"（简体中文）或 \"en\"（English），在托盘菜单或控制台里切换时记下。删掉这一项就跟随系统语言\n",
@@ -1421,7 +1239,6 @@ fn vaapi_device_note() -> String {
     )
 }
 
-/// 保存编码显卡偏好（托盘菜单、控制台里切换的）；切回自动选择时移除 `gpu` 并清理旧版 Linux 硬编配置。
 pub fn save_gpu(pref: &crate::host::gpu::GpuPreference) -> Result<()> {
     edit(|doc| {
         if *pref == crate::host::gpu::GpuPreference::Auto {
@@ -1434,7 +1251,6 @@ pub fn save_gpu(pref: &crate::host::gpu::GpuPreference) -> Result<()> {
     })
 }
 
-/// 写入 `gpu`（模板里没有：默认 `"auto"`。加上时带一段说明）
 fn put_gpu(doc: &mut DocumentMut, pref: &crate::host::gpu::GpuPreference) {
     put_setting(
         doc,
@@ -1449,7 +1265,6 @@ fn clear_legacy_linux_gpu(doc: &mut DocumentMut) {
     remove_setting(doc, "vaapi_device");
 }
 
-/// `gpu` 前面的说明
 fn gpu_note() -> String {
     tr!(
         "# 编码显卡偏好：\"auto\"（默认自动选择）、\"software\"（仅 CPU 软件编码），或指定显卡 ID（在托盘菜单或控制台设置里切换，可用 AIRHAND_GPU 覆盖）\n",
@@ -1457,17 +1272,12 @@ fn gpu_note() -> String {
     )
 }
 
-/// 写入文件开头的一项设置（`key = value`）。已经有了就只改值；没有（模板里没有）时加上 `note()` 这段说明，
-/// 排在已有的设置后面；一项设置都没有时放在文件开头的说明后面
-/// （直接插入的话 toml_edit 会把它排在整个文件的第一行，开头的说明前面）
 fn put_setting(doc: &mut DocumentMut, key: &str, value: Item, note: fn() -> String) {
     if let Some(item) = doc.get_mut(key) {
         *item = value;
         return;
     }
     let note = note();
-    // 文件开头的说明属于排在最前面的那一项：已经有别的值（例如用户写了 server）时是那个值，
-    // 否则是第一个表（模板里的 [code]），这时在最后一个空行处分开，前半段（开头的说明）移到这一项前面
     let has_values = doc.iter().any(|(_, item)| item.is_value());
     let mut prefix = format!("\n{note}");
     if !has_values
@@ -1494,8 +1304,13 @@ fn put_setting(doc: &mut DocumentMut, key: &str, value: Item, note: fn() -> Stri
     }
 }
 
-/// 去掉文件开头的一项设置（连同它前面的说明）。文件开头的说明属于排在最前面的那一项（见 [`put_setting`]）：
-/// 去掉的是它的话，开头的说明（最后一个空行之前的部分）留给新的第一项（下一项设置，没有了就是第一个表）
+fn save_setting(key: &str, value: Item, note: fn() -> String) -> Result<()> {
+    edit(|doc| {
+        put_setting(doc, key, value, note);
+        Ok(())
+    })
+}
+
 fn remove_setting(doc: &mut DocumentMut, key: &str) {
     let first = doc
         .iter()
@@ -1548,7 +1363,6 @@ fn remove_setting(doc: &mut DocumentMut, key: &str) {
     }
 }
 
-/// macOS 上 `autostart` 前面的说明
 fn autostart_note() -> String {
     tr!(
         "# 登录时自动启动（\"系统设置 → 通用 → 登录项\"里的\"登录时打开\"）。第一次从\"应用程序\"文件夹运行时默认打开。\n# 以系统设置为准：在菜单栏图标的菜单里切换、或者在系统设置里改，这里都会跟着更新；只改这一项不起作用\n",
@@ -1556,7 +1370,6 @@ fn autostart_note() -> String {
     )
 }
 
-/// 保存控制台的"我的设备"：整个列表换成 `list`（[`crate::devices::for_file`] 整理过的，`code` 已经加密）
 pub fn save_devices(list: &[crate::devices::Device]) -> Result<()> {
     edit(|doc| {
         put_devices(doc, list);
@@ -1584,19 +1397,13 @@ fn put_devices(doc: &mut DocumentMut, list: &[crate::devices::Device]) {
     }
 }
 
-// ───────────────────────────── 端到端加密的身份和配对 ─────────────────────────────
-
 pub use airhand_link::host::{Paired, PairingState};
 
-/// 本机作为被控端的端到端状态（`[host]` 和 `[[paired]]`）
 #[derive(Debug, Default)]
 pub struct HostSecurity {
-    /// 身份密钥（私钥）；没有、解不开时为 `None`
     pub key: Option<[u8; 32]>,
-    /// 配对码（没有、解不开时是空的：换一个新的，配对过的控制端照样记得）、有没有暂停、配对过的控制端
     pub pairing: PairingState,
 }
-/// 写在 `[host]` 前面的说明
 fn host_comment() -> String {
     tr!(
         "# 本机作为被控端的端到端加密身份（key）和配对码（pairing），由 Airhand Plus 维护，都是加密保存的。\n# 删掉 key 会生成新的身份：连过本机的控制端会提示本机的身份变了\n",
@@ -1604,7 +1411,6 @@ fn host_comment() -> String {
     )
 }
 
-/// 写在第一个 `[[paired]]` 前面的说明
 fn paired_comment() -> String {
     tr!(
         "# 配对过的控制端（它们的公钥）：不用配对码就能连本机。删掉一项就是忘掉那个控制端\n",
@@ -1612,7 +1418,6 @@ fn paired_comment() -> String {
     )
 }
 
-/// 本机作为被控端的端到端状态（每次重新读文件）。密钥解不开（例如配置文件是从别的电脑拷来的）当作没有
 pub fn host_security() -> HostSecurity {
     let Some(doc) = read_text().and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return HostSecurity::default();
@@ -1671,7 +1476,6 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
     s
 }
 
-/// 保存本机作为被控端的身份密钥
 pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
     let sealed = secret::seal_bytes(key, secret::Kind::HostKey)?;
     edit(|doc| {
@@ -1680,8 +1484,6 @@ pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
     })
 }
 
-/// 保存配对状态：配对码和它有没有暂停（`[host]`），配对过的控制端（`[[paired]]`，整个换掉）；
-/// 当配对码发生变化或尚未记录更新时间时刷新 `pairing_updated_at`
 pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     let sealed = secret::seal_bytes(s.code.as_bytes(), secret::Kind::Pairing)?;
     let now = now_unix_secs();
@@ -1703,12 +1505,8 @@ pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     })
 }
 
-/// 写入并保存 `privacy_mode`
 pub fn save_privacy_mode(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_privacy_mode(doc, on);
-        Ok(())
-    })
+    save_setting("privacy_mode", toml_edit::value(on), privacy_mode_note)
 }
 
 fn put_privacy_mode(doc: &mut DocumentMut, on: bool) {
@@ -2104,7 +1902,6 @@ fn host_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
         .ok_or_else(|| anyhow::anyhow!("`host` in config.toml must be a table"))
 }
 
-/// 账号登录会话（控制端使用的 `ahs_...` 凭证，按服务器地址隔离，用 [`secret::Kind::UserSession`] 加密保存在 `[account].sessions`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountAuth {
@@ -2120,7 +1917,6 @@ pub struct AccountAuth {
     pub role: String,
 }
 
-/// 本机被控端与账号的绑定凭证（`ahd_...`，加密保存在 `[host].binding`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostBinding {
@@ -2177,7 +1973,6 @@ fn prepare_account_sessions_in_doc(
                         entries.push(raw.to_string());
                     }
                 }
-                // 其它 Windows 用户的会话：保留原文
                 Err(_) => entries.push(raw.to_string()),
             }
         }
@@ -2215,13 +2010,11 @@ pub fn account_session(server: &str) -> Option<AccountAuth> {
     read_account_session_from_doc(&doc, server)
 }
 
-/// 生成更新后的 `[account].sessions` 密文列表（保留其它服务器与其它 Windows 用户的密文）
 pub fn prepare_account_sessions(server: &str, next: Option<&AccountAuth>) -> Result<Vec<String>> {
     let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok());
     prepare_account_sessions_in_doc(doc.as_ref(), server, next)
 }
 
-/// 把已经密封好的 `[account].sessions` 写入配置文件
 pub fn save_account_sessions(entries: &[String]) -> Result<()> {
     edit(|doc| put_account_sessions_in_doc(doc, entries))
 }
@@ -2260,18 +2053,15 @@ fn clear_host_binding_in_doc(doc: &mut DocumentMut, server: Option<&str>) {
     }
 }
 
-/// 读取本机作为被控端在指定中转服务器上的绑定凭证
 pub fn host_binding(server: &str) -> Option<HostBinding> {
     let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok())?;
     read_host_binding_from_doc(&doc, server)
 }
 
-/// 保存本机作为被控端的绑定凭证到 `[host].binding`
 pub fn save_host_binding(binding: &HostBinding) -> Result<()> {
     edit(|doc| put_host_binding_in_doc(doc, binding))
 }
 
-/// 清除 `[host].binding`；传入 `Some(server)` 时只清除对应服务器的绑定
 pub fn clear_host_binding(server: Option<&str>) -> Result<()> {
     edit(|doc| {
         clear_host_binding_in_doc(doc, server);
@@ -2279,7 +2069,6 @@ pub fn clear_host_binding(server: Option<&str>) -> Result<()> {
     })
 }
 
-/// 当前正在使用的中转服务器证书 SHA-256 指纹（来自固定设置或 `[server_trust]` TOFU 记录）
 pub fn current_server_fingerprint() -> Option<[u8; 32]> {
     let l = link();
     match l.trust {
@@ -2306,11 +2095,7 @@ pub fn current_server_fingerprint() -> Option<[u8; 32]> {
     }
 }
 
-/// 控制台的身份（端到端握手里的静态密钥）：`[controller]` 里这个账户解得开的那一把。
-///
 /// Windows 上配置文件是所有账户共用的，每个账户一把，用各自的 DPAPI 加密（和我的设备里的控制码一样）。
-/// 没有就生成一把，返回要保存的那一项（加密过的）：调用方自己写进去（[`save_controller_key`]），
-/// Windows 安装版经命名管道交给服务里的被控端写
 pub fn controller_identity() -> (Identity, Option<String>) {
     let doc = read_text().and_then(|t| t.parse::<DocumentMut>().ok());
     let found = doc.as_ref().and_then(|doc| {
@@ -2336,10 +2121,8 @@ pub fn controller_identity() -> (Identity, Option<String>) {
     (id, sealed)
 }
 
-/// `[controller]` 里最多这么多把（Windows 上每个账户一把）
 const MAX_CONTROLLER_KEYS: usize = 32;
 
-/// 记下控制台的身份（[`controller_identity`] 返回的那一项）。别的账户的原样保留
 pub fn save_controller_key(sealed: &str) -> Result<()> {
     let sealed = sealed.trim();
     anyhow::ensure!(
@@ -2372,7 +2155,6 @@ pub fn save_controller_key(sealed: &str) -> Result<()> {
     })
 }
 
-/// 写在 `[controller]` 前面的说明
 fn controller_comment() -> String {
     tr!(
         "# 控制台的端到端加密身份（加密保存，Windows 上每个账户一把）。配对过的电脑靠它认出这个控制台；删掉了就要重新配对\n",
@@ -2380,11 +2162,7 @@ fn controller_comment() -> String {
     )
 }
 
-/// 加密保存的东西：取回控制码用的密钥、"我的设备"里的控制码、端到端加密的身份密钥和配对码。
-///
 /// Windows：config.toml 在安装目录里，本机所有账户都能读，所以用 DPAPI 加密（只有同一个账户能解开：
-/// 被控端的密钥是 SYSTEM，设备的控制码是保存它的用户），配置文件被别人读到、拷走也没用。
-/// macOS / Linux：文件只有本账户能读（600），不加密。
 pub(crate) mod secret {
     use anyhow::{Result, bail};
     use base64::Engine;
@@ -2402,7 +2180,6 @@ pub(crate) mod secret {
     pub enum Kind {
         /// 本机作为被控端的身份密钥（Windows：SYSTEM 的 DPAPI）
         HostKey,
-        /// 配对码（同上）
         Pairing,
         /// 控制台的身份密钥（Windows：用户的 DPAPI）
         ControllerKey,
@@ -2469,7 +2246,6 @@ pub(crate) mod secret {
         }
     }
 
-    /// "我的设备"里的控制码写进文件之前（macOS / Linux 原样）
     pub fn seal_device_code(code: &str) -> Result<String> {
         #[cfg(windows)]
         {
@@ -2481,7 +2257,6 @@ pub(crate) mod secret {
         }
     }
 
-    /// 解开加密过的控制码（6 位数字的不用解，调用方直接用）。macOS / Linux 不加密，这里总是失败
     pub fn open_device_code(text: &str) -> Result<String> {
         #[cfg(windows)]
         {
@@ -2510,7 +2285,6 @@ pub(crate) mod secret {
         }
     }
 
-    /// 解开加密过的自动解锁 PIN（绝不在错误日志中回显原文或密文）
     pub fn open_device_unlock_pin(text: &str) -> Result<String> {
         #[cfg(windows)]
         {
@@ -2576,7 +2350,6 @@ pub(crate) mod secret {
 mod tests {
     use super::*;
 
-    /// 第一次连上服务器时记下的指纹：跟着服务器地址走，再记只改值，文件被删掉重新生成时接着用
     #[test]
     fn server_trust_roundtrip_and_survives_regeneration() {
         let mut doc: DocumentMut = template().parse().unwrap();
@@ -2618,13 +2391,11 @@ mod tests {
         }
     }
 
-    /// 模板就是默认配置；保存控制码、开关自动启动之后能读回来，用户的修改和注释都还在
     #[test]
     fn template_and_edits_roundtrip() {
         let mut text = template();
         assert_eq!(parse(&text).unwrap(), Settings::default());
 
-        // 用户改了服务器地址，加了自己的注释
         text = text.replacen(
             "# server = \"relay.example.com:4433\"",
             "# 我的服务器\nserver = \"relay.example.com:4433\"",
@@ -2652,7 +2423,6 @@ mod tests {
         assert!(!s.autostart);
         assert!(text.contains("# 我的服务器"));
 
-        // 放弃控制码：表还在（注释也在），只是没有内容
         text = edit(&text, &|doc| {
             let t = doc["code"].as_table_mut().unwrap();
             t.remove("code");
@@ -2662,13 +2432,10 @@ mod tests {
         assert_eq!(parse(&text).unwrap().code(), None);
         assert!(text.contains("[code]"));
 
-        // 别的账户 / 别的电脑加密的密钥打不开：当作没有控制码
         let foreign = "[code]\ncode = 123456\nsecret = \"AAAA\"\n";
         assert_eq!(parse(foreign).unwrap().code(), None);
     }
 
-    /// 远程控制结束后默认锁屏（模板里没有这一项）；在托盘菜单里关掉时记下，带一段说明，之后只改值；
-    /// 文件被删掉重新生成时接着用
     #[test]
     fn lock_on_end_is_saved() {
         let tpl = template();
@@ -2696,8 +2463,6 @@ mod tests {
         assert!(!parse(&again).unwrap().lock_on_end);
     }
 
-    /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。
-    /// 手动写的 shell 原样读出来
     #[test]
     fn remote_terminal_is_saved() {
         let tpl = template();
@@ -2721,7 +2486,6 @@ mod tests {
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(!parse(&again).unwrap().remote_terminal);
 
-        // 顶层的设置要写在表之前
         let shell = format!("terminal_shell = '\"C:\\Git\\bin\\bash.exe\" --login'\n{tpl}");
         assert_eq!(
             parse(&shell).unwrap().terminal_shell.as_deref(),
@@ -2729,8 +2493,6 @@ mod tests {
         );
     }
 
-    /// 不自动睡眠默认关（模板里没有这一项）；在菜单里打开时记下，带一段说明，之后只改值；
-    /// 文件被删掉重新生成时接着用
     #[test]
     fn prevent_sleep_is_saved() {
         let tpl = template();
@@ -2758,8 +2520,6 @@ mod tests {
         assert!(parse(&again).unwrap().prevent_sleep);
     }
 
-    /// 远程控制时暂停隔空投送默认关（模板里没有这一项）；在菜单里打开时记下，带一段说明，之后只改值；
-    /// 文件被删掉重新生成时接着用
     #[test]
     fn pause_awdl_is_saved() {
         let tpl = template();
@@ -2787,8 +2547,6 @@ mod tests {
         assert!(parse(&again).unwrap().pause_awdl);
     }
 
-    /// 更新的设置默认是正式版、自动检查（模板里没有）；切换时记下，带说明，之后只改值；
-    /// 文件被删掉重新生成时接着用；认不出来的通道当作正式版
     #[test]
     fn update_settings_are_saved() {
         use crate::update::Channel;
@@ -2846,7 +2604,6 @@ mod tests {
         }
     }
 
-    /// 被控端的身份、配对码、配对过的控制端、控制台的身份：保存之后读得回来，文件被删掉重新生成时接着用
     #[test]
     fn security_state_roundtrip_and_survives_regeneration() {
         let mut doc: DocumentMut = template().parse().unwrap();
@@ -2874,15 +2631,12 @@ mod tests {
             paired: paired.clone(),
         };
         assert_eq!(s.pairing, state);
-        // 设置不受影响
         assert_eq!(parse(&text).unwrap(), Settings::default());
-        // 文件被删掉之后重新生成：身份和配对都还在
         let again = regenerate(Some(&text)).unwrap();
         let s = host_security_in(&again);
         assert_eq!(s.key, Some(key));
         assert_eq!(s.pairing, state);
 
-        // 一次保存整个配对状态：更换控制码之后没有配对过的了，[[paired]] 也没了，身份不动
         let mut doc = again;
         let next = PairingState {
             code: "731205".into(),
@@ -2900,7 +2654,6 @@ mod tests {
         assert_eq!((s.key, s.pairing), (Some(key), next));
     }
 
-    /// 选过的界面语言：写在设置后面、带一段说明，再选只改值；文件被删掉重新生成时接着用；没写、写错了就跟随系统语言
     #[test]
     fn language_is_saved() {
         assert_eq!(parse("").unwrap().language, None);
@@ -2924,7 +2677,6 @@ mod tests {
         );
         assert!(at(note) < at("language = \"en\""));
         assert!(at("language = \"en\"") < at("[code]"));
-        // Windows 的模板里有 autostart：排在它后面
         #[cfg(windows)]
         assert!(at("autostart = true") < at(note));
         for line in tpl.lines().filter(|l| !l.is_empty()) {
@@ -2951,7 +2703,6 @@ mod tests {
         assert_eq!(again.matches("language = ").count(), 1);
     }
 
-    /// 我的设备写在 [code] 后面，带一段说明；再次保存时整个换掉，说明只有一份；删光了就没有 [[device]]
     #[test]
     fn devices_in_the_file() {
         let mut doc: DocumentMut = template().parse().unwrap();
@@ -2967,7 +2718,6 @@ mod tests {
             crate::devices::entries(&reread),
             vec![device("482913"), device("731205")]
         );
-        // 设置不受影响
         assert_eq!(parse(&text).unwrap(), Settings::default());
 
         let mut doc = reread;
@@ -2982,7 +2732,6 @@ mod tests {
         assert!(doc.to_string().contains("[code]"));
     }
 
-    /// 文件被删掉后重新生成：服务器设置、控制码、开机自动启动、我的设备接着用
     #[test]
     fn regenerate_keeps_state() {
         let mut doc: DocumentMut = template().parse().unwrap();
@@ -3003,19 +2752,16 @@ mod tests {
         assert_eq!(s.server, "relay.example.com:4433");
         assert_eq!(s.server_fp, DEFAULT_SERVER_FP);
         assert_eq!(s.code(), Some(code));
-        // 开机自动启动（Windows）、登录时自动启动的记录（macOS）接着用；Linux 没有这一项，是默认值
         assert_eq!(s.autostart, cfg!(target_os = "linux"));
         assert_eq!(
             crate::devices::entries(&after.parse().unwrap()),
             vec![device("482913")]
         );
-        // 模板的注释都还在，而且在原来的位置
         let tpl = template();
         let secret_note = tpl.lines().find(|l| l.starts_with("# secret")).unwrap();
         assert!(after.lines().next().unwrap().starts_with("# Airhand Plus"));
         assert!(after.find(secret_note).unwrap() < after.find("[code]").unwrap());
 
-        // 之前的文件是手写的、没有注释：生成的文件照样有说明
         let bare = format!(
             "[code]\ncode = 654321\nsecret = \"{}\"\n",
             secret::seal(&code.secret).unwrap()
@@ -3024,13 +2770,10 @@ mod tests {
         assert!(after.contains(secret_note));
         assert_eq!(parse(&after).unwrap().code(), Some(code));
 
-        // 不知道之前的内容（或者之前的内容坏了）：就是默认配置
         assert_eq!(regenerate(None).unwrap().to_string(), template());
         assert_eq!(regenerate(Some("[code")).unwrap().to_string(), template());
     }
 
-    /// macOS / Linux 的模板里没有 autostart（macOS 上有没有它表示是否已经按默认打开过登录时自动启动）。
-    /// 加上时带一段说明，排在文件开头的说明后面、[code] 的说明前面；之后只改值
     #[test]
     #[cfg(not(windows))]
     fn autostart_goes_after_the_header() {
@@ -3058,22 +2801,18 @@ mod tests {
         assert!(at(note) < at("autostart = true"));
         assert!(at("autostart = true") < at(code_note));
         assert!(at(code_note) < at("[code]"));
-        // 空行隔开，不和前后的说明挤在一起
         assert!(text.contains(&format!("\n\n{note}")));
         assert!(text.contains(&format!("autostart = true\n\n{code_note}")));
-        // 模板里原有的说明一行都不少
         for line in tpl.lines().filter(|l| !l.is_empty()) {
             assert!(text.contains(line), "少了 {line:?}");
         }
         assert!(parse(&text).unwrap().autostart);
 
-        // 再改只改值，说明只有一份
         put_autostart(&mut doc, false);
         let text = doc.to_string();
         assert_eq!(text.matches(note).count(), 1);
         assert!(!parse(&text).unwrap().autostart);
 
-        // 用户自己写了 server：加在它后面，开头的说明不动
         let mine = tpl.replacen(
             "# server = \"relay.example.com:4433\"",
             "server = \"relay.example.com:4433\"",
@@ -3089,9 +2828,6 @@ mod tests {
         assert_eq!(s.server, "relay.example.com:4433");
     }
 
-    /// 真正的文件：
-    /// * 没有时按默认配置生成（macOS / Linux：目录 700、文件 600），保存的控制码和设备读得回来；
-    /// * 运行中文件、或者整个目录被删掉，很快就按默认配置重新生成，控制码和设备还在，删之前手动改过的也在
     #[test]
     fn file_lifecycle() {
         use std::time::Instant;
@@ -3115,7 +2851,6 @@ mod tests {
             std::fs::metadata(p).unwrap().permissions().mode() & 0o777
         };
 
-        // 第一次运行：目录和文件都没有
         ensure_file().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), template());
         #[cfg(unix)]
@@ -3133,7 +2868,6 @@ mod tests {
         save_devices(&crate::devices::for_file(vec![d.clone()]).unwrap()).unwrap();
         assert_eq!(crate::devices::load(), vec![d.clone()]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
-        // Windows：文件里没有明文的控制码
         #[cfg(windows)]
         assert!(!read_text().unwrap().contains("code = \"482913\""));
         #[cfg(not(windows))]
@@ -3147,7 +2881,6 @@ mod tests {
         assert_eq!(parse(&text).unwrap().code(), Some(code));
         assert_eq!(crate::devices::load(), vec![d.clone()]);
 
-        // 手动给设备起了个名字，然后整个目录被删掉
         let edited = text.replace(
             "name = \"PC-482913\"",
             "name = \"PC-482913\"\nalias = \"书房\"",
@@ -3173,7 +2906,6 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// 服务器地址：host:port，端口 1~65535，IPv6 写在方括号里（和控制台的 validServer、Android 的设置一样）
     #[test]
     fn server_address_rules() {
         for ok in [
@@ -3199,7 +2931,6 @@ mod tests {
         ] {
             assert!(check_server(bad).is_err(), "{bad}");
         }
-        // 填的时候带了空白、指纹带冒号和大写：整理之后再用
         let c = ServerChoice::new(" relay:4433 \n", &["AB"; 32].join(":")).unwrap();
         assert_eq!(c.server, "relay:4433");
         assert_eq!(c.fingerprint, "ab".repeat(32));
@@ -3211,8 +2942,6 @@ mod tests {
         assert!(ServerChoice::new("relay", "").is_err());
     }
 
-    /// 控制台里改的服务器设置：写在开头的设置里、带说明，读得回来；再改只改值；改回编译进程序的就去掉这一项，
-    /// 文件开头的说明和模板里原有的说明一行都不少
     #[test]
     fn server_settings_are_saved() {
         let tpl = template();
@@ -3239,7 +2968,6 @@ mod tests {
             ("relay.example.net:4433", fp.as_str())
         );
 
-        // 再改：只改值，说明只有一份。不固定指纹也要写上（编译进程序的可能有指纹）
         let mut doc: DocumentMut = text.parse().unwrap();
         put_server(
             &mut doc,
@@ -3259,11 +2987,9 @@ mod tests {
             assert!(text.contains("\nserver_fp = \"\""));
             assert_eq!(s.server_fp, "");
         }
-        // 文件被删掉重新生成：服务器设置还在
         let again = parse(&regenerate(Some(&text)).unwrap().to_string()).unwrap();
         assert_eq!((again.server, again.server_fp), (s.server, s.server_fp));
 
-        // 改回编译进程序的：两项都去掉，文件回到原来的样子
         let mut doc: DocumentMut = text.parse().unwrap();
         put_server(
             &mut doc,
@@ -3273,7 +2999,6 @@ mod tests {
         assert_eq!(text, tpl);
         assert_eq!(parse(&text).unwrap(), Settings::default());
 
-        // 前面已经有别的设置（界面语言）时也一样：去掉之后开头的说明还在第一行，别的设置不动
         let mut doc: DocumentMut = tpl.parse().unwrap();
         put_server(&mut doc, &mine);
         put_language(&mut doc, Lang::En);
@@ -3296,7 +3021,6 @@ mod tests {
         assert_eq!(s.language, Some(Lang::En));
         assert_eq!(s.server, DEFAULT_SERVER);
 
-        // 用户自己写的 server（没有我们的说明）：改的时候只改值，留着他的注释
         let hand = tpl.replacen(
             "# server = \"relay.example.com:4433\"",
             "# 我的服务器\nserver = \"relay.example.com:4433\"",
@@ -3308,7 +3032,6 @@ mod tests {
         assert!(text.contains("# 我的服务器\nserver = \"relay.example.net:4433\""));
     }
 
-    /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致
     #[test]
     fn bundle_id_matches_tauri_conf() {
         let conf = include_str!("../tauri.conf.json");
@@ -3374,7 +3097,6 @@ mod tests {
             prepare_account_sessions_in_doc(Some(&doc), &auth_b.server, Some(&auth_b)).unwrap();
         put_account_sessions_in_doc(&mut doc, &entries).unwrap();
 
-        // 加一条别的 Windows 用户无法解开的密文：改写当前服务器时必须保留它
         if let Some(arr) = doc
             .get_mut("account")
             .and_then(|t| t.get_mut("sessions"))
@@ -3410,7 +3132,6 @@ mod tests {
         );
         assert_eq!(read_host_binding_from_doc(&doc, "b.example.com:4433"), None);
 
-        // 重建配置文件时保留 [account] 和 [host].binding
         let regen = regenerate(Some(&doc.to_string())).unwrap();
         assert_eq!(
             read_account_session_from_doc(&regen, "a.example.com:4433"),
@@ -3425,7 +3146,6 @@ mod tests {
             Some(binding.clone())
         );
 
-        // 清除 a 的会话：保留 b 的会话和那条其它用户的密文
         let after_logout_a =
             prepare_account_sessions_in_doc(Some(&regen), "a.example.com:4433", None).unwrap();
         assert_eq!(after_logout_a.len(), 2);
@@ -3440,7 +3160,6 @@ mod tests {
             Some(auth_b)
         );
 
-        // 对其它服务器 clear_host_binding 不应删掉 a 的绑定；对 a 才会清除
         let mut binding_doc = regen;
         clear_host_binding_in_doc(&mut binding_doc, Some("b.example.com:4433"));
         assert_eq!(

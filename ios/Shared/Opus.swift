@@ -1,7 +1,6 @@
 import AudioToolbox
 import Foundation
 
-/// Opus 编解码（系统的 AudioToolbox，48 kHz，每包 20 ms = 960 帧）。和桌面版、Android 的声音包是同一个格式
 private final class ConverterInput {
     var data: UnsafeRawPointer?
     var size: UInt32 = 0
@@ -12,8 +11,7 @@ private final class ConverterInput {
     deinit { desc.deallocate() }
 }
 
-/// 数据给完了（不是错误）：AudioConverterFillComplexBuffer 会把它原样返回
-private let noMoreData: OSStatus = 0x6e6f6d6f // 'nomo'
+private let noMoreData: OSStatus = 0x6e6f6d6f
 
 private let inputProc: AudioConverterComplexInputDataProc = { _, ioPackets, ioData, outDesc, user in
     let st = Unmanaged<ConverterInput>.fromOpaque(user!).takeUnretainedValue()
@@ -51,12 +49,10 @@ struct OpusError: Error, CustomStringConvertible {
     var description: String { "Opus (AudioToolbox) error \(status)" }
 }
 
-/// Opus 解码 → 交错的 Int16 PCM
 final class OpusDecoder {
     private var conv: AudioConverterRef?
     private let input = ConverterInput()
     let channels: UInt32
-    /// 一包最多 120 ms
     private(set) var pcm = [Int16](repeating: 0, count: 5760 * 2)
 
     init(channels: UInt32 = 2) throws {
@@ -70,7 +66,6 @@ final class OpusDecoder {
 
     deinit { if let conv { AudioConverterDispose(conv) } }
 
-    /// 解一包，返回帧数（结果在 `pcm` 里）
     func decode(_ packet: UnsafeRawBufferPointer) -> Int {
         guard let conv, packet.count > 0 else { return 0 }
         input.data = packet.baseAddress
@@ -88,7 +83,6 @@ final class OpusDecoder {
     }
 }
 
-/// 交错的 Int16 PCM（每次正好 960 帧）→ Opus 包
 final class OpusEncoder {
     private var conv: AudioConverterRef?
     private let input = ConverterInput()
@@ -112,7 +106,6 @@ final class OpusEncoder {
         desc.deallocate()
     }
 
-    /// 编一包（`pcm` 是 960 帧），编码器还没攒够时返回 nil
     func encode(_ pcm: UnsafeBufferPointer<Int16>) -> Data? {
         guard let conv, pcm.count >= 960 * Int(channels) else { return nil }
         input.data = UnsafeRawPointer(pcm.baseAddress)

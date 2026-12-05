@@ -1,14 +1,3 @@
-//! Windows：让当前线程跟随"输入桌面"。
-//!
-//! 同一个会话里有好几个桌面：平时是用户的 `Default`，UAC 提权确认框、锁屏、登录界面、Ctrl+Alt+Del 界面在安全桌面
-//! `Winlogon` 上，屏幕保护在 `Screen-saver` 上。DXGI 桌面复制和 `SendInput` 都只对**调用线程所在的桌面**有效，
-//! 而线程默认待在进程启动时的桌面上，所以采集线程和注入线程在用之前都要切到当前接收输入的桌面上。
-//!
-//! 只有 SYSTEM 账户能打开安全桌面：Windows 安装版的被控端以 SYSTEM 身份运行在用户的会话里（见 `crate::winsvc`），
-//! 所以能采集和操作 UAC 确认框、锁屏和登录界面；直接运行的调试构建打不开它们，切换失败时保持原样。
-//!
-//! 线程上有窗口或者钩子时不能切换桌面，所以只在专用的线程上调用（采集线程、注入线程）。
-
 use std::cell::Cell;
 
 use tracing::debug;
@@ -20,7 +9,6 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 thread_local! {
-    /// 本线程切换过去的桌面（切到下一个桌面之后才能关闭它）
     static ATTACHED: Cell<Option<HDESK>> = const { Cell::new(None) };
 }
 
@@ -41,8 +29,6 @@ fn name(desk: HDESK) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-/// 当前线程是不是已经在输入桌面上（打不开输入桌面时当作在：换不过去，也就不用换）。
-/// 线程上有钩子时不能切换桌面（见模块说明）：先用它看一眼，要换的话先卸掉钩子再 [`follow`]
 pub fn on_input_desktop() -> bool {
     unsafe {
         let Ok(input) = OpenInputDesktop(
@@ -59,8 +45,6 @@ pub fn on_input_desktop() -> bool {
     }
 }
 
-/// 输入桌面是不是安全桌面 `Winlogon`（锁屏、登录界面、UAC 确认框）。打不开输入桌面时也当作是：
-/// 只有 SYSTEM 打得开安全桌面（见模块说明）
 pub fn input_is_secure() -> bool {
     unsafe {
         let Ok(input) = OpenInputDesktop(
@@ -76,7 +60,6 @@ pub fn input_is_secure() -> bool {
     }
 }
 
-/// 把当前线程切到输入桌面。返回线程现在是否在输入桌面上（打不开输入桌面、切换失败时为 false）。
 pub fn follow() -> bool {
     unsafe {
         let Ok(input) = OpenInputDesktop(

@@ -1,5 +1,3 @@
-//! 管理后台 HTTP 接口：系统概览、用户与邀请码管理、设备解绑、会话强制踢下线、热配置及审计/连接日志。
-
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{self, ACCEPT_LANGUAGE};
@@ -15,7 +13,7 @@ use crate::store::{
     UserFilter,
 };
 
-use super::{AdminUser, ApiError, ClientCtx, HttpState};
+use super::{AdminUser, ApiError, ClientCtx, HttpState, write_admin_audit};
 
 fn normalize_os_label(raw: &str) -> &'static str {
     let lower = raw.trim().to_ascii_lowercase();
@@ -200,8 +198,8 @@ pub async fn list_users(
         query: clean_opt(query.q),
         role: clean_opt(query.role).filter(|r| r != "all"),
         status: clean_opt(query.status).filter(|s| s != "all"),
-        limit: parse_opt_usize(query.limit.as_deref(), "limit")?,
-        offset: parse_opt_usize(query.offset.as_deref(), "offset")?.unwrap_or(0),
+        limit: parse_opt::<usize>(query.limit.as_deref(), "limit")?,
+        offset: parse_opt::<usize>(query.offset.as_deref(), "offset")?.unwrap_or(0),
     };
     let (users, total) = state.store.list_users_filtered(filter).await?;
     Ok(Json(serde_json::json!({ "users": users, "total": total })))
@@ -236,17 +234,15 @@ pub async fn create_user(
         )
         .await?;
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_create_user".into(),
-            user.id.clone(),
-            ctx.ip.to_string(),
-            format!("created user '{}' (role={})", user.username, user.role),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_create_user",
+        user.id.clone(),
+        format!("created user '{}' (role={})", user.username, user.role),
+    )
+    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -292,20 +288,18 @@ pub async fn update_user(
         state.broker.kick_user_sessions(&id);
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_update_user".into(),
-            user.id.clone(),
-            ctx.ip.to_string(),
-            format!(
-                "updated '{}' (role={}, disabled={}, passwordReset={})",
-                user.username, user.role, user.disabled, password_reset
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_update_user",
+        user.id.clone(),
+        format!(
+            "updated '{}' (role={}, disabled={}, passwordReset={})",
+            user.username, user.role, user.disabled, password_reset
+        ),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "user": user })))
 }
@@ -323,17 +317,15 @@ pub async fn delete_user(
         state.broker.unbind_device(did);
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_delete_user".into(),
-            id,
-            ctx.ip.to_string(),
-            format!("deleted user and {} bound devices", deleted_devices.len()),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_delete_user",
+        id,
+        format!("deleted user and {} bound devices", deleted_devices.len()),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -383,17 +375,15 @@ pub async fn revoke_user_sessions(
     state.broker.disconnect_user(&id);
     let kicked_active = state.broker.kick_user_sessions(&id);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_revoke_user_sessions".into(),
-            id,
-            ctx.ip.to_string(),
-            format!("revoked {revoked} login sessions, kicked {kicked_active} active sessions"),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_revoke_user_sessions",
+        id,
+        format!("revoked {revoked} login sessions, kicked {kicked_active} active sessions"),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -417,17 +407,15 @@ pub async fn revoke_single_user_session(
     }
     state.broker.disconnect_user_session(&id, &session_id);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_revoke_user_session".into(),
-            format!("{id}:{session_id}"),
-            ctx.ip.to_string(),
-            "revoked single user session".into(),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_revoke_user_session",
+        format!("{id}:{session_id}"),
+        "revoked single user session",
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -474,20 +462,18 @@ pub async fn batch_users(
         }
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_batch_users".into(),
-            req.action.clone(),
-            ctx.ip.to_string(),
-            format!(
-                "action={}, affected={}, skipped={}",
-                req.action, result.affected, result.skipped
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_batch_users",
+        req.action.clone(),
+        format!(
+            "action={}, affected={}, skipped={}",
+            req.action, result.affected, result.skipped
+        ),
+    )
+    .await;
 
     Ok(Json(serde_json::json!(result)))
 }
@@ -526,17 +512,15 @@ pub async fn create_invite(
         )
         .await?;
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_create_invite".into(),
-            invite.code.clone(),
-            ctx.ip.to_string(),
-            format!("maxUses={}, note={}", invite.max_uses, invite.note),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_create_invite",
+        invite.code.clone(),
+        format!("maxUses={}, note={}", invite.max_uses, invite.note),
+    )
+    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -559,17 +543,15 @@ pub async fn delete_invite(
         ));
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_delete_invite".into(),
-            code,
-            ctx.ip.to_string(),
-            "deleted invite code".into(),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_delete_invite",
+        code,
+        "deleted invite code",
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -607,8 +589,8 @@ pub async fn list_devices(
         .filter(|s| s != "all")
         .map(|s| s.to_ascii_lowercase());
     let owner_type = clean_opt(query.owner_type);
-    let limit = parse_opt_usize(query.limit.as_deref(), "limit")?.map(|n| n.clamp(1, 200));
-    let offset = parse_opt_usize(query.offset.as_deref(), "offset")?.unwrap_or(0);
+    let limit = parse_opt::<usize>(query.limit.as_deref(), "limit")?.map(|n| n.clamp(1, 200));
+    let offset = parse_opt::<usize>(query.offset.as_deref(), "offset")?.unwrap_or(0);
 
     let bound = state.store.list_all_bound_devices().await?;
     let live = state.broker.online_device_lives();
@@ -747,17 +729,15 @@ pub async fn batch_unbind_devices(
         }
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_batch_unbind_devices".into(),
-            unbound_ids.join(","),
-            ctx.ip.to_string(),
-            format!("unbound={}, skipped={skipped}", unbound_ids.len()),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_batch_unbind_devices",
+        unbound_ids.join(","),
+        format!("unbound={}, skipped={skipped}", unbound_ids.len()),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -775,17 +755,15 @@ pub async fn unbind_device(
     let (owner_uid, code) = state.store.unbind_device(None, &id).await?;
     state.broker.unbind_device(&id);
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_unbind_device".into(),
-            id,
-            ctx.ip.to_string(),
-            format!("unbound device (ownerUserId={owner_uid}, code={code})"),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_unbind_device",
+        id,
+        format!("unbound device (ownerUserId={owner_uid}, code={code})"),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -847,17 +825,15 @@ pub async fn kick_host_sessions(
         ));
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_kick_host_sessions".into(),
-            format!("{code:06}"),
-            ctx.ip.to_string(),
-            format!("kicked {kicked} active sessions for host {code:06}"),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_kick_host_sessions",
+        format!("{code:06}"),
+        format!("kicked {kicked} active sessions for host {code:06}"),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -879,17 +855,15 @@ pub async fn disconnect_host(
         ));
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_disconnect_host".into(),
-            format!("{code:06}"),
-            ctx.ip.to_string(),
-            format!("forced host {code:06} offline and closed active sessions"),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_disconnect_host",
+        format!("{code:06}"),
+        format!("forced host {code:06} offline and closed active sessions"),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1021,17 +995,15 @@ pub async fn batch_kick_sessions(
         }
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_batch_kick_sessions".into(),
-            unique.join(","),
-            ctx.ip.to_string(),
-            format!("kicked={kicked}, skipped={skipped}"),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_batch_kick_sessions",
+        unique.join(","),
+        format!("kicked={kicked}, skipped={skipped}"),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -1055,17 +1027,15 @@ pub async fn kick_session(
         ));
     }
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_kick_session".into(),
-            format!("{sid:016x}"),
-            ctx.ip.to_string(),
-            "kicked active relay/signaling session".into(),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_kick_session",
+        format!("{sid:016x}"),
+        "kicked active relay/signaling session",
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1108,17 +1078,15 @@ pub async fn update_settings(
 
     state.store.save_settings(next).await?;
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_update_settings".into(),
-            "settings".into(),
-            ctx.ip.to_string(),
-            audit_detail,
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_update_settings",
+        "settings",
+        audit_detail,
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "settings": state.settings.snapshot().masked(),
@@ -1192,46 +1160,38 @@ pub async fn test_smtp(
     )
     .await;
 
-    match result {
-        Ok(log) => {
-            let _ = state
-                .store
-                .write_audit(
-                    Some(admin.user_id),
-                    admin.username,
-                    "admin_test_smtp".into(),
-                    to_email,
-                    ctx.ip.to_string(),
-                    "sent".into(),
-                )
-                .await;
-            Ok(Json(serde_json::json!({ "ok": true, "log": log })).into_response())
-        }
+    let (audit_detail, resp) = match result {
+        Ok(log) => (
+            "sent".to_string(),
+            Json(serde_json::json!({ "ok": true, "log": log })).into_response(),
+        ),
         Err((log, err)) => {
             let err_msg = format!("{err:#}");
-            let _ = state
-                .store
-                .write_audit(
-                    Some(admin.user_id),
-                    admin.username,
-                    "admin_test_smtp".into(),
-                    to_email,
-                    ctx.ip.to_string(),
-                    format!("failed: {err_msg}"),
+            (
+                format!("failed: {err_msg}"),
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "error": "smtp_test_failed",
+                        "message": err_msg,
+                        "log": log,
+                    })),
                 )
-                .await;
-            Ok((
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "error": "smtp_test_failed",
-                    "message": err_msg,
-                    "log": log,
-                })),
+                    .into_response(),
             )
-                .into_response())
         }
-    }
+    };
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_test_smtp",
+        to_email,
+        audit_detail,
+    )
+    .await;
+    Ok(resp)
 }
 
 const EXPORT_MAX_ROWS: usize = 50_000;
@@ -1256,17 +1216,17 @@ impl AuditLogsQuery {
         default_limit: usize,
         max_limit: usize,
     ) -> Result<AuditLogFilter, ApiError> {
-        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+        let limit = parse_opt::<usize>(self.limit.as_deref(), "limit")?
             .unwrap_or(default_limit)
             .clamp(1, max_limit);
-        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        let offset = parse_opt::<usize>(self.offset.as_deref(), "offset")?.unwrap_or(0);
         Ok(AuditLogFilter {
             query: clean_opt(self.q),
             actor: clean_opt(self.actor),
             action: clean_opt(self.action).filter(|a| a != "all"),
             ip: clean_opt(self.ip),
-            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
-            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            from_ts: parse_opt::<i64>(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt::<i64>(self.to_ts.as_deref(), "toTs")?,
             limit,
             offset,
         })
@@ -1283,13 +1243,12 @@ pub async fn list_audit_logs(
     Ok(Json(serde_json::json!({ "logs": logs, "total": total })))
 }
 
-pub async fn export_audit_logs(
-    State(state): State<HttpState>,
-    AdminUser(admin): AdminUser,
-    ctx: ClientCtx,
-    Query(mut q): Query<AuditLogsQuery>,
-) -> Result<Response, ApiError> {
-    let fmt = clean_opt(q.format.take())
+fn prepare_export(
+    format: &mut Option<String>,
+    limit: &mut Option<String>,
+    offset: &mut Option<String>,
+) -> Result<String, ApiError> {
+    let fmt = clean_opt(format.take())
         .unwrap_or_else(|| "csv".to_string())
         .to_ascii_lowercase();
     if fmt != "csv" && fmt != "json" {
@@ -1298,32 +1257,37 @@ pub async fn export_audit_logs(
             "format must be csv or json",
         ));
     }
-    q.limit = Some(EXPORT_MAX_ROWS.to_string());
-    q.offset = Some("0".to_string());
-    let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
-    let (logs, total) = state.store.list_audit_logs_filtered(filter).await?;
+    *limit = Some(EXPORT_MAX_ROWS.to_string());
+    *offset = Some("0".to_string());
+    Ok(fmt)
+}
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_export_audit_logs".into(),
-            fmt.clone(),
-            ctx.ip.to_string(),
-            format!("exported {} of {total} audit logs ({fmt})", logs.len()),
-        )
-        .await;
-
+#[allow(clippy::too_many_arguments)]
+async fn finish_export_download(
+    state: &HttpState,
+    admin: crate::store::VerifiedUser,
+    ctx: ClientCtx,
+    action: &str,
+    label: &str,
+    prefix: &str,
+    fmt: &str,
+    count: usize,
+    total: usize,
+    json_payload: impl FnOnce(i64) -> serde_json::Value,
+    csv_builder: impl FnOnce() -> String,
+) -> Result<Response, ApiError> {
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        action,
+        fmt,
+        format!("exported {count} of {total} {label} ({fmt})"),
+    )
+    .await;
     let ts = crate::store::now_secs();
     if fmt == "json" {
-        let payload = serde_json::to_vec_pretty(&serde_json::json!({
-            "exportedAt": ts,
-            "total": total,
-            "truncated": total > logs.len(),
-            "logs": logs,
-        }))
-        .map_err(|e| {
+        let payload = serde_json::to_vec_pretty(&json_payload(ts)).map_err(|e| {
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
@@ -1332,31 +1296,77 @@ pub async fn export_audit_logs(
         })?;
         return Ok(download_response(
             "application/json; charset=utf-8",
-            &format!("airhand-plus-audit-logs-{ts}.json"),
+            &format!("airhand-plus-{prefix}-{ts}.json"),
             payload,
-        ));
-    }
-
-    let mut csv =
-        String::from("\u{FEFF}id,createdAt,actorUserId,actorUsername,action,target,ip,detail\r\n");
-    for row in &logs {
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\r\n",
-            csv_cell(&row.id.to_string()),
-            csv_cell(&row.created_at.to_string()),
-            csv_cell(row.actor_user_id.as_deref().unwrap_or("")),
-            csv_cell(&row.actor_username),
-            csv_cell(&row.action),
-            csv_cell(&row.target),
-            csv_cell(&row.ip),
-            csv_cell(&row.detail),
         ));
     }
     Ok(download_response(
         "text/csv; charset=utf-8",
-        &format!("airhand-plus-audit-logs-{ts}.csv"),
-        csv.into_bytes(),
+        &format!("airhand-plus-{prefix}-{ts}.csv"),
+        csv_builder().into_bytes(),
     ))
+}
+
+fn push_csv_row(out: &mut String, cells: &[&str]) {
+    for (i, c) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&csv_cell(c));
+    }
+    out.push_str("\r\n");
+}
+
+pub async fn export_audit_logs(
+    State(state): State<HttpState>,
+    AdminUser(admin): AdminUser,
+    ctx: ClientCtx,
+    Query(mut q): Query<AuditLogsQuery>,
+) -> Result<Response, ApiError> {
+    let fmt = prepare_export(&mut q.format, &mut q.limit, &mut q.offset)?;
+    let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
+    let (logs, total) = state.store.list_audit_logs_filtered(filter).await?;
+    finish_export_download(
+        &state,
+        admin,
+        ctx,
+        "admin_export_audit_logs",
+        "audit logs",
+        "audit-logs",
+        &fmt,
+        logs.len(),
+        total,
+        |ts| {
+            serde_json::json!({
+                "exportedAt": ts,
+                "total": total,
+                "truncated": total > logs.len(),
+                "logs": logs,
+            })
+        },
+        || {
+            let mut csv = String::from(
+                "\u{FEFF}id,createdAt,actorUserId,actorUsername,action,target,ip,detail\r\n",
+            );
+            for r in &logs {
+                push_csv_row(
+                    &mut csv,
+                    &[
+                        &r.id.to_string(),
+                        &r.created_at.to_string(),
+                        r.actor_user_id.as_deref().unwrap_or(""),
+                        &r.actor_username,
+                        &r.action,
+                        &r.target,
+                        &r.ip,
+                        &r.detail,
+                    ],
+                );
+            }
+            csv
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1381,19 +1391,19 @@ impl ConnectionLogsQuery {
         default_limit: usize,
         max_limit: usize,
     ) -> Result<ConnectionLogFilter, ApiError> {
-        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+        let limit = parse_opt::<usize>(self.limit.as_deref(), "limit")?
             .unwrap_or(default_limit)
             .clamp(1, max_limit);
-        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        let offset = parse_opt::<usize>(self.offset.as_deref(), "offset")?.unwrap_or(0);
         Ok(ConnectionLogFilter {
             query: clean_opt(self.q),
             user: clean_opt(self.user),
-            host_code: parse_opt_u32(self.host_code.as_deref(), "hostCode")?,
+            host_code: parse_opt::<u32>(self.host_code.as_deref(), "hostCode")?,
             ip: clean_opt(self.ip),
             node_id: clean_opt(self.node_id).filter(|n| n != "all"),
             end_reason: clean_opt(self.end_reason).filter(|r| r != "all"),
-            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
-            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            from_ts: parse_opt::<i64>(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt::<i64>(self.to_ts.as_deref(), "toTs")?,
             limit,
             offset,
         })
@@ -1416,85 +1426,60 @@ pub async fn export_connection_logs(
     ctx: ClientCtx,
     Query(mut q): Query<ConnectionLogsQuery>,
 ) -> Result<Response, ApiError> {
-    let fmt = clean_opt(q.format.take())
-        .unwrap_or_else(|| "csv".to_string())
-        .to_ascii_lowercase();
-    if fmt != "csv" && fmt != "json" {
-        return Err(ApiError::bad_request(
-            "invalid_format",
-            "format must be csv or json",
-        ));
-    }
-    q.limit = Some(EXPORT_MAX_ROWS.to_string());
-    q.offset = Some("0".to_string());
+    let fmt = prepare_export(&mut q.format, &mut q.limit, &mut q.offset)?;
     let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
     let (logs, total) = state.store.list_connection_logs_filtered(filter).await?;
-
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_export_connection_logs".into(),
-            fmt.clone(),
-            ctx.ip.to_string(),
-            format!("exported {} of {total} connection logs ({fmt})", logs.len()),
-        )
-        .await;
-
-    let ts = crate::store::now_secs();
-    if fmt == "json" {
-        let payload = serde_json::to_vec_pretty(&serde_json::json!({
-            "exportedAt": ts,
-            "total": total,
-            "truncated": total > logs.len(),
-            "logs": logs,
-        }))
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                e.to_string(),
-            )
-        })?;
-        return Ok(download_response(
-            "application/json; charset=utf-8",
-            &format!("airhand-plus-connection-logs-{ts}.json"),
-            payload,
-        ));
-    }
-
-    let mut csv = String::from(
-        "\u{FEFF}id,sessionId,hostCode,hostDeviceId,hostUserId,hostName,controllerUserId,controllerName,controllerIp,sameAccount,guestThrottled,relayNodeId,relayNodeName,startedAt,endedAt,relayBytes,fileBytes,endReason\r\n",
-    );
-    for row in &logs {
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
-            csv_cell(&row.id.to_string()),
-            csv_cell(&row.session_id),
-            csv_cell(&format!("{:06}", row.host_code)),
-            csv_cell(row.host_device_id.as_deref().unwrap_or("")),
-            csv_cell(row.host_user_id.as_deref().unwrap_or("")),
-            csv_cell(&row.host_name),
-            csv_cell(row.controller_user_id.as_deref().unwrap_or("")),
-            csv_cell(&row.controller_name),
-            csv_cell(&row.controller_ip),
-            csv_cell(if row.same_account { "true" } else { "false" }),
-            csv_cell(if row.guest_throttled { "true" } else { "false" }),
-            csv_cell(row.relay_node_id.as_deref().unwrap_or("")),
-            csv_cell(&row.relay_node_name),
-            csv_cell(&row.started_at.to_string()),
-            csv_cell(&row.ended_at.map_or_else(String::new, |v| v.to_string())),
-            csv_cell(&row.relay_bytes.to_string()),
-            csv_cell(&row.file_bytes.to_string()),
-            csv_cell(row.end_reason.as_deref().unwrap_or("active")),
-        ));
-    }
-    Ok(download_response(
-        "text/csv; charset=utf-8",
-        &format!("airhand-plus-connection-logs-{ts}.csv"),
-        csv.into_bytes(),
-    ))
+    finish_export_download(
+        &state,
+        admin,
+        ctx,
+        "admin_export_connection_logs",
+        "connection logs",
+        "connection-logs",
+        &fmt,
+        logs.len(),
+        total,
+        |ts| {
+            serde_json::json!({
+                "exportedAt": ts,
+                "total": total,
+                "truncated": total > logs.len(),
+                "logs": logs,
+            })
+        },
+        || {
+            let mut csv = String::from(
+                "\u{FEFF}id,sessionId,hostCode,hostDeviceId,hostUserId,hostName,controllerUserId,controllerName,controllerIp,sameAccount,guestThrottled,relayNodeId,relayNodeName,startedAt,endedAt,relayBytes,fileBytes,endReason\r\n",
+            );
+            for r in &logs {
+                push_csv_row(
+                    &mut csv,
+                    &[
+                        &r.id.to_string(),
+                        &r.session_id,
+                        &format!("{:06}", r.host_code),
+                        r.host_device_id.as_deref().unwrap_or(""),
+                        r.host_user_id.as_deref().unwrap_or(""),
+                        &r.host_name,
+                        r.controller_user_id.as_deref().unwrap_or(""),
+                        &r.controller_name,
+                        &r.controller_ip,
+                        if r.same_account { "true" } else { "false" },
+                        if r.guest_throttled { "true" } else { "false" },
+                        r.relay_node_id.as_deref().unwrap_or(""),
+                        &r.relay_node_name,
+                        &r.started_at.to_string(),
+                        &r.ended_at.map_or_else(String::new, |v| v.to_string()),
+                        &r.relay_bytes.to_string(),
+                        &r.file_bytes.to_string(),
+                        r.end_reason.as_deref().unwrap_or("active"),
+                    ],
+                );
+            }
+            csv
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1517,17 +1502,17 @@ impl EmailLogsQuery {
         default_limit: usize,
         max_limit: usize,
     ) -> Result<EmailLogFilter, ApiError> {
-        let limit = parse_opt_usize(self.limit.as_deref(), "limit")?
+        let limit = parse_opt::<usize>(self.limit.as_deref(), "limit")?
             .unwrap_or(default_limit)
             .clamp(1, max_limit);
-        let offset = parse_opt_usize(self.offset.as_deref(), "offset")?.unwrap_or(0);
+        let offset = parse_opt::<usize>(self.offset.as_deref(), "offset")?.unwrap_or(0);
         Ok(EmailLogFilter {
             query: clean_opt(self.q),
             to_email: clean_opt(self.to_email),
             purpose: clean_opt(self.purpose).filter(|p| p != "all"),
             status: clean_opt(self.status).filter(|s| s != "all"),
-            from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
-            to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
+            from_ts: parse_opt::<i64>(self.from_ts.as_deref(), "fromTs")?,
+            to_ts: parse_opt::<i64>(self.to_ts.as_deref(), "toTs")?,
             limit,
             offset,
         })
@@ -1554,81 +1539,56 @@ pub async fn export_email_logs(
     ctx: ClientCtx,
     Query(mut q): Query<EmailLogsQuery>,
 ) -> Result<Response, ApiError> {
-    let fmt = clean_opt(q.format.take())
-        .unwrap_or_else(|| "csv".to_string())
-        .to_ascii_lowercase();
-    if fmt != "csv" && fmt != "json" {
-        return Err(ApiError::bad_request(
-            "invalid_format",
-            "format must be csv or json",
-        ));
-    }
-    q.limit = Some(EXPORT_MAX_ROWS.to_string());
-    q.offset = Some("0".to_string());
+    let fmt = prepare_export(&mut q.format, &mut q.limit, &mut q.offset)?;
     let filter = q.into_filter(EXPORT_MAX_ROWS, EXPORT_MAX_ROWS)?;
     let (logs, total, summary) = state.store.list_email_logs_filtered(filter).await?;
-
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_export_email_logs".into(),
-            fmt.clone(),
-            ctx.ip.to_string(),
-            format!("exported {} of {total} email logs ({fmt})", logs.len()),
-        )
-        .await;
-
-    let ts = crate::store::now_secs();
-    if fmt == "json" {
-        let payload = serde_json::to_vec_pretty(&serde_json::json!({
-            "exportedAt": ts,
-            "total": total,
-            "summary": summary,
-            "truncated": total > logs.len(),
-            "logs": logs,
-        }))
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                e.to_string(),
-            )
-        })?;
-        return Ok(download_response(
-            "application/json; charset=utf-8",
-            &format!("airhand-plus-email-logs-{ts}.json"),
-            payload,
-        ));
-    }
-
-    let mut csv = String::from(
-        "\u{FEFF}id,createdAt,purpose,status,toEmail,fromEmail,subject,userId,username,ip,smtpHost,durationMs,errorMessage\r\n",
-    );
-    for row in &logs {
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
-            csv_cell(&row.id.to_string()),
-            csv_cell(&row.created_at.to_string()),
-            csv_cell(&row.purpose),
-            csv_cell(&row.status),
-            csv_cell(&row.to_email),
-            csv_cell(&row.from_email),
-            csv_cell(&row.subject),
-            csv_cell(row.user_id.as_deref().unwrap_or("")),
-            csv_cell(&row.username),
-            csv_cell(&row.ip),
-            csv_cell(&row.smtp_host),
-            csv_cell(&row.duration_ms.to_string()),
-            csv_cell(&row.error_message),
-        ));
-    }
-    Ok(download_response(
-        "text/csv; charset=utf-8",
-        &format!("airhand-plus-email-logs-{ts}.csv"),
-        csv.into_bytes(),
-    ))
+    finish_export_download(
+        &state,
+        admin,
+        ctx,
+        "admin_export_email_logs",
+        "email logs",
+        "email-logs",
+        &fmt,
+        logs.len(),
+        total,
+        |ts| {
+            serde_json::json!({
+                "exportedAt": ts,
+                "total": total,
+                "summary": summary,
+                "truncated": total > logs.len(),
+                "logs": logs,
+            })
+        },
+        || {
+            let mut csv = String::from(
+                "\u{FEFF}id,createdAt,purpose,status,toEmail,fromEmail,subject,userId,username,ip,smtpHost,durationMs,errorMessage\r\n",
+            );
+            for r in &logs {
+                push_csv_row(
+                    &mut csv,
+                    &[
+                        &r.id.to_string(),
+                        &r.created_at.to_string(),
+                        &r.purpose,
+                        &r.status,
+                        &r.to_email,
+                        &r.from_email,
+                        &r.subject,
+                        r.user_id.as_deref().unwrap_or(""),
+                        &r.username,
+                        &r.ip,
+                        &r.smtp_host,
+                        &r.duration_ms.to_string(),
+                        &r.error_message,
+                    ],
+                );
+            }
+            csv
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1648,20 +1608,18 @@ pub async fn purge_logs(
     let target = req.target.unwrap_or_else(|| "all".to_string());
     let res = state.store.purge_logs(&target, req.older_than_days).await?;
 
-    let _ = state
-        .store
-        .write_audit(
-            Some(admin.user_id),
-            admin.username,
-            "admin_purge_logs".into(),
-            target,
-            ctx.ip.to_string(),
-            format!(
-                "olderThanDays={:?}, deletedAudit={}, deletedConnections={}, deletedEmail={}",
-                req.older_than_days, res.deleted_audit, res.deleted_connections, res.deleted_email
-            ),
-        )
-        .await;
+    write_admin_audit(
+        &state,
+        &admin,
+        &ctx,
+        "admin_purge_logs",
+        target,
+        format!(
+            "olderThanDays={:?}, deletedAudit={}, deletedConnections={}, deletedEmail={}",
+            req.older_than_days, res.deleted_audit, res.deleted_connections, res.deleted_email
+        ),
+    )
+    .await;
 
     Ok(Json(serde_json::json!(res)))
 }
@@ -1678,29 +1636,11 @@ fn clean_opt(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn parse_opt_usize(raw: Option<&str>, field: &str) -> Result<Option<usize>, ApiError> {
+fn parse_opt<T: std::str::FromStr>(raw: Option<&str>, field: &str) -> Result<Option<T>, ApiError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    s.parse::<usize>()
-        .map(Some)
-        .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
-}
-
-fn parse_opt_u32(raw: Option<&str>, field: &str) -> Result<Option<u32>, ApiError> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    s.parse::<u32>()
-        .map(Some)
-        .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
-}
-
-fn parse_opt_i64(raw: Option<&str>, field: &str) -> Result<Option<i64>, ApiError> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    s.parse::<i64>()
+    s.parse::<T>()
         .map(Some)
         .map_err(|_| ApiError::bad_request("invalid_query", format!("invalid {field}")))
 }

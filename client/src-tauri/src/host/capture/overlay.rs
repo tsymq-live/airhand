@@ -1,27 +1,15 @@
-//! 把光标画进画面（控制端的游戏模式要的，见 `airhand_proto::session` 的"鼠标"和 `QualitySettings::draw_cursor`）。
-//!
-//! 采集到的画面里没有硬件光标（Windows 的桌面复制、X11 的 GetImage 都不带）：按系统自己画光标的方式把它叠上去，
-//! 包括反色的部分（文本输入的 I 形光标、黑白光标）——这里有画面的像素，可以真的和它异或，
-//! 不用像控制端的本地光标那样画成黑色加白边。只处理光标那一小块，和平台无关：Windows 只把那一块从显卡上读回来
-//! （见 `dxgi.rs`），X11 直接画在内存里的画面上。
-
-/// 一个光标图像。画的时候给的位置是它的左上角（热点已经算进位置里了）
 #[derive(Clone, Debug, PartialEq)]
 pub enum CursorBitmap {
-    /// 带透明度的彩色：RGBA，非预乘，按透明度混合（Windows 的彩色光标、X11 的光标）
     Rgba {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
     },
-    /// Windows 的带掩码彩色：每像素 B、G、R、掩码。掩码 0：直接用这个颜色；0xFF：和画面异或（颜色是 0 就是透明）
     MaskedColor {
         width: u32,
         height: u32,
         bgrm: Vec<u8>,
     },
-    /// Windows 的黑白光标：上半是 AND 掩码、下半是 XOR 掩码，每像素 1 位（高位在前），每行 `pitch` 字节。
-    /// `height` 是光标的高（掩码的一半）。画面 = (画面 AND 掩码) XOR 掩码：黑、白、透明、反色四种
     Monochrome {
         width: u32,
         height: u32,
@@ -31,7 +19,6 @@ pub enum CursorBitmap {
 }
 
 impl CursorBitmap {
-    /// 光标的宽、高
     pub fn size(&self) -> (u32, u32) {
         match *self {
             Self::Rgba { width, height, .. }
@@ -40,7 +27,6 @@ impl CursorBitmap {
         }
     }
 
-    /// 数据够不够这么大（采集到的不对就不画，不越界）
     pub fn valid(&self) -> bool {
         let (w, h) = self.size();
         let (w, h) = (w as usize, h as usize);
@@ -55,7 +41,6 @@ impl CursorBitmap {
             }
     }
 
-    /// 把光标的 (cx, cy) 这个像素叠到画面的一个像素（BGRA）上
     fn apply(&self, cx: usize, cy: usize, px: &mut [u8]) {
         match self {
             Self::Rgba { width, rgba, .. } => {
@@ -107,7 +92,6 @@ impl CursorBitmap {
     }
 }
 
-/// 左上角在 `(x, y)` 的光标落在 `w`×`h` 的画面上的部分：`(x0, y0, x1, y1)`（不含 x1、y1）。完全在画面外时为 `None`
 pub fn bounds(
     cursor: &CursorBitmap,
     (x, y): (i32, i32),
@@ -121,11 +105,6 @@ pub fn bounds(
     (x0 < x1 && y0 < y1).then_some((x0 as u32, y0 as u32, x1 as u32, y1 as u32))
 }
 
-/// 把左上角在 `(x, y)` 的光标画进 `w`×`h` 的画面（坐标可以是负的、超出画面，只画落在画面上的部分）。
-///
-/// 画面的像素在 `buf` 里：`pixel(x, y)` 是画面上 (x, y)（BGRA）在 `buf` 里的下标，只会问 [`bounds`] 范围里的；
-/// 返回 `None` 的跳过。这样 `buf` 可以是整幅画面，也可以只是光标那一小块（Windows 从显卡上读回来的、
-/// 显示器转过方向时还要换算坐标，见 `dxgi.rs`）
 pub fn draw(
     cursor: &CursorBitmap,
     (x, y): (i32, i32),
@@ -157,7 +136,6 @@ pub fn draw(
 mod tests {
     use super::*;
 
-    /// `w`×`h` 的画面，每个像素都是 `bgra`
     fn frame(w: u32, h: u32, bgra: [u8; 4]) -> Vec<u8> {
         bgra.repeat((w * h) as usize)
     }
@@ -171,13 +149,11 @@ mod tests {
         move |x, y| Some(((y * w + x) * 4) as usize)
     }
 
-    /// 彩色光标：不透明的盖上去、半透明的混合、全透明的不动；只画落在画面上的部分
     #[test]
     fn rgba_blends_and_clips() {
         let c = CursorBitmap::Rgba {
             width: 3,
             height: 1,
-            // 不透明红、半透明白、全透明
             rgba: vec![255, 0, 0, 255, 255, 255, 255, 128, 9, 9, 9, 0],
         };
         let (w, h) = (4, 2);
@@ -192,7 +168,6 @@ mod tests {
         assert_eq!(px(&buf, w, 3, 1), [0, 0, 0, 255], "transparent");
         assert_eq!(px(&buf, w, 0, 0), [0, 0, 0, 255], "outside the cursor");
 
-        // 一半在画面左边外面、一半在上边外面
         let mut buf = frame(w, h, [7, 7, 7, 255]);
         draw(&c, (-2, 0), (w, h), &mut buf, whole(w));
         assert_eq!(
@@ -207,7 +182,6 @@ mod tests {
         assert_eq!(bounds(&c, (-1, 1), (w, h)), Some((0, 1, 2, 2)));
     }
 
-    /// 带掩码的彩色：掩码 0 用颜色，0xFF 和画面异或（颜色 0 就是透明）
     #[test]
     fn masked_color_xors() {
         let c = CursorBitmap::MaskedColor {
@@ -222,10 +196,8 @@ mod tests {
         assert_eq!(px(&buf, 3, 2, 0), [0x10, 0x20, 0x30, 255], "transparent");
     }
 
-    /// 黑白光标：(AND, XOR) = (0,0) 黑、(0,1) 白、(1,0) 透明、(1,1) 反色
     #[test]
     fn monochrome_masks() {
-        // 4×1，每行 1 字节：AND 0b0011_0000、XOR 0b0101_0000
         let c = CursorBitmap::Monochrome {
             width: 4,
             height: 1,
@@ -240,7 +212,6 @@ mod tests {
         assert_eq!(px(&buf, 4, 3, 0), [0xEF, 0xDF, 0xCF, 255], "inverted");
     }
 
-    /// 只给了光标那一小块：按换算出来的下标画，换算不了的跳过；数据不够的光标不画
     #[test]
     fn draws_into_a_region() {
         let c = CursorBitmap::Rgba {
@@ -248,7 +219,6 @@ mod tests {
             height: 2,
             rgba: [255, 255, 255, 255].repeat(4),
         };
-        // 画面 10×10，光标在 (4, 5)；只读回了 (4, 5)..(6, 7) 这一块
         let mut region = vec![0u8; 2 * 2 * 4];
         draw(&c, (4, 5), (10, 10), &mut region, |x, y| {
             (x != 5 || y != 6).then(|| (((y - 5) * 2 + (x - 4)) * 4) as usize)

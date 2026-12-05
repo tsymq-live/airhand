@@ -6,7 +6,6 @@ import { isDesktop, store, useSession, useSessionBadge, useSessionTitle, useStor
 import { IconClose, IconGrid, IconPlus } from "./Icons";
 import { CanvasHost } from "./SessionView";
 
-/** 多屏总览：所有桌面会话的实时画面（终端不在这里），点击进入控制 */
 export function GridView() {
   const t = useT();
   const all = useStore((s) => s.sessions);

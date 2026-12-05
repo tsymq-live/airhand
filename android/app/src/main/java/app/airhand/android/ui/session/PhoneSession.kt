@@ -142,10 +142,8 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** 手机上看到的操作方式：触控板 / 触屏（控制手机时"触屏"就是直通） */
 private enum class UiMode { TRACKPAD, TOUCH }
 
-/** 实际的手势方式："触屏"在对方是手机时是直通，对方能接收多点触摸时每个手指都传过去 */
 private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
     m == UiMode.TRACKPAD -> Gestures.Mode.TRACKPAD
     touch -> Gestures.Mode.MULTITOUCH
@@ -161,18 +159,6 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
 
 private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
 
-/**
- * 手机上的远程画面。
- *
- * 画面占满屏幕，只有一个可以拖动的小圆钮（点开是菜单），尽量不挡画面。
- * 打开键盘时上面多一排特殊键（Esc、Tab、Ctrl、方向键……）。画面不缩小：键盘上面放得下就挪到键盘上面，
- * 放不下（横屏、对方是竖着的手机）就跟着光标挪，光标所在的地方一直在键盘上面（[RemoteView.setKeyboardInset]）。
- * 控制手机时底部有返回 / 主页 / 最近任务三个键。第一次使用某种操作方式时先说明手势。
- * 控制电脑时可以在画面上叠一层游戏按键（菜单 → 屏幕按键，见 [GameControls]），编辑方案时盖上 [GameEditOverlay]。
- * 设置里打开状态信息时画面上方显示它（[StatsHud]）。
- * 横屏还是竖屏：默认跟着手机的方向，设置里关掉自动旋转则跟着对方画面走，菜单里都可以换
- * （[landscape] 是现在的方向，[onRotate] 换到另一个方向，见 [SessionActivity]）。
- */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneSession(
@@ -199,7 +185,6 @@ fun PhoneSession(
     val privacyDetail by session.privacyDetail.collectAsState()
     val phase by session.phase.collectAsState()
     val preferredTouchMode by session.preferredTouchMode.collectAsState()
-    // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
     val actions = hello?.actions ?: emptyList()
@@ -214,19 +199,16 @@ fun PhoneSession(
         )
     }
     var menu by remember { mutableStateOf(false) }
-    // 键盘换成了快捷键面板（控制电脑时）；关了键盘再打开是系统键盘
     var shortcutsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) shortcutsOpen = false }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
-    // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
-    // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
     val gameOn = os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
@@ -247,7 +229,6 @@ fun PhoneSession(
     LaunchedEffect(settings.touchScrollSpeed, settings.touchScrollFling) {
         view.setTouchScroll(settings.touchScrollSpeed, settings.touchScrollFling)
     }
-    // 相对移动按对方屏幕的像素换算
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
@@ -257,8 +238,6 @@ fun PhoneSession(
         view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
     }
 
-    // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
-    // 控制电脑时特殊键那一排上有“快捷键”：把系统键盘换成快捷键面板，再点换回来
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     val hasShortcuts = ShortcutDefaults.supports(os)
@@ -267,20 +246,16 @@ fun PhoneSession(
         if (keyboardOpen.value && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
     }
     LaunchedEffect(imeVisible) {
-        // 换成快捷键面板时系统键盘是我们收起来的，不算关键盘
         if (imeWasVisible && !imeVisible && !shortcutPanel) keyboardOpen.value = false
         imeWasVisible = imeVisible
     }
-    // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
     val inputBar = if (hasShortcuts) keyboardOpen.value else imeVisible
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
-    // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
     BackHandler(enabled = inputBar && !imeVisible && !menu && editor == null) { keyboardOpen.value = false }
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keyRow = if (landscape) 36.dp else 44.dp
-    // 快捷键面板和刚才的系统键盘一样高，换的时候画面不跳；这个方向上还没弹出过系统键盘时用个差不多的高度
     var imeHeight by remember(landscape) { mutableStateOf(0.dp) }
     LaunchedEffect(imeBottom) { if (imeVisible && imeBottom > imeHeight) imeHeight = imeBottom }
     val panelHeight = if (imeHeight >= 120.dp) imeHeight else if (landscape) 180.dp else 260.dp
@@ -289,11 +264,9 @@ fun PhoneSession(
         inputBar -> keyRow
         else -> 0.dp
     }
-    // 特殊键下面是系统键盘；快捷键面板时它们在最下面
     val barBottom = if (shortcutPanel) 0.dp else imeBottom
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
     val navBar = if (navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
-    // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (inputBar) with(density) { (barBottom + keysBar).toPx() } else 0f
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
@@ -308,15 +281,12 @@ fun PhoneSession(
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
 
-        // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
         val showGame = gameOn && live && !covered && !inputBar && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
-        // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
-        // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
@@ -331,7 +301,6 @@ fun PhoneSession(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
                 messages.forEach { (key, text) ->
                     Box(Modifier.padding(horizontal = 44.dp)) {
@@ -341,7 +310,6 @@ fun PhoneSession(
             }
         }
 
-        // 组字中的文字（拼音等），显示在特殊键上方
         if (imeVisible && kb.composing.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -421,7 +389,6 @@ fun PhoneSession(
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
         } else if (showGame && GAME_TIPS !in settings.tipsSeen) {
-            // 第一次打开游戏按键：说明怎么按、空白处怎么转视角、在哪里改
             GameTips(onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + GAME_TIPS) }
             })
@@ -559,15 +526,10 @@ fun PhoneSession(
     }
 }
 
-/** 看过游戏按键的说明（Settings.tipsSeen） */
 private const val GAME_TIPS = "game"
 
-/** 画面上方“防窥模式没能打开”的提示（关掉了就记在 dismissed 里） */
 private const val PRIVACY_NOTICE = "privacy"
 
-// ───────────────────────────── 浮动圆钮 ─────────────────────────────
-
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
@@ -578,8 +540,8 @@ private fun MenuHandle(
     val density = LocalDensity.current
     val currentClick by rememberUpdatedState(onClick)
     val currentDoubleTap by rememberUpdatedState(onDoubleTap)
-    var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
-    var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
+    var side by rememberSaveable { mutableFloatStateOf(1f) }
+    var fy by rememberSaveable { mutableFloatStateOf(0.35f) }
     var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     val size = 48.dp
     BoxWithConstraints(
@@ -640,13 +602,6 @@ private fun MenuHandle(
     }
 }
 
-// ───────────────────────────── 画面上方的状态信息 ─────────────────────────────
-
-/**
- * 远程画面上方的状态信息（设置里打开）：走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧；
- * 还不知道的是 "--"。会话的状态自己取：每秒、每半秒都在变，放在 [PhoneSession] 里取的话整个画面跟着重组（关着也一样）。
- * 没有接着点击的东西，按在上面照样落到下面的画面上。
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatsHud(session: RemoteSession) {
@@ -658,7 +613,6 @@ private fun StatsHud(session: RemoteSession) {
     val dec = decoder
     val none = "--"
     val (w, h) = video ?: st?.takeIf { it.width > 0 }?.let { it.width to it.height } ?: (0 to 0)
-    // 走的路：收到画面之后才知道
     val link = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
     val codec = (dec?.codec ?: encoder?.codec)?.label ?: none
     val fps = st?.let { "%.1f fps".format(Locale.US, it.fps) } ?: none
@@ -720,8 +674,6 @@ private fun HudItem(label: String, value: String) {
     }
 }
 
-// ───────────────────────────── 菜单 ─────────────────────────────
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainMenu(
@@ -756,7 +708,6 @@ private fun MainMenu(
                 stats?.let { "${it.fps.roundToInt()} fps" },
                 stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
                 stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
-                // 画面走的路：收到画面之后才知道
                 stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
             )
             Text(
@@ -764,7 +715,6 @@ private fun MainMenu(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 安全码：对方显示的是同一个（电脑在托盘里，手机在"共享本机"页），不一样就是中间有人
             safety?.let {
                 Text(
                     stringResource(R.string.session_safety, it),
@@ -777,7 +727,6 @@ private fun MainMenu(
     }
     Spacer(Modifier.height(8.dp))
 
-    // 4 个最高频单步快捷动作
     FlowRow(
         Modifier.padding(horizontal = 8.dp),
         maxItemsInEachRow = 4,
@@ -801,7 +750,6 @@ private fun MainMenu(
 
     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 
-    // 固定 6 个一级分类（2×3），与首页「设置」完全对齐，后续新增细分项不再膨胀主菜单
     FlowRow(
         Modifier.padding(horizontal = 12.dp),
         maxItemsInEachRow = 3,
@@ -885,7 +833,6 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     content()
 }
 
-/** 控制 Mac 时互换外接键盘的 Ctrl 和 ⌘：只换键盘上的键，下面的快捷键和键盘上方的特殊键不变。按设备记住 */
 @Composable
 private fun SwapCtrlCommand(session: RemoteSession) {
     val on by session.swapCtrlCommand.collectAsState()
@@ -902,10 +849,6 @@ private fun SwapCtrlCommand(session: RemoteSession) {
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
 }
 
-/**
- * 快捷键（控制电脑时）：菜单 → 键盘与输入里是一列，键盘的快捷键面板（[panel]）里是一格格的按钮，点了就发。
- * 两处都能添加、编辑（点名字改名字和按键、上下移、删自己加的）；按被控端的系统分开存，两处看的是同一份（[ShortcutStore]）
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Shortcuts(os: OsKind, onSend: (List<String>) -> Unit, panel: Boolean = false) {
@@ -979,7 +922,6 @@ private fun Shortcuts(os: OsKind, onSend: (List<String>) -> Unit, panel: Boolean
     }
 }
 
-/** 添加 / 编辑一个快捷键：名字和按键（选键时名字还空着就先填上按键）。名字和内置的一样时不存，换了语言跟着变 */
 @Composable
 private fun ShortcutDialog(
     os: OsKind,
@@ -1040,7 +982,6 @@ private fun ShortcutDialog(
     )
 }
 
-/** 系统操作的名字 */
 @Composable
 fun actionLabel(a: SystemAction): String = stringResource(
     when (a) {
@@ -1146,7 +1087,6 @@ private fun Quality(session: RemoteSession) {
     }
 }
 
-/** 分类 1：视频与画面（状态浮窗、自动旋转、适应屏幕、画质/编码、多屏切换、防窥模式） */
 @Composable
 private fun VideoCategoryPage(
     session: RemoteSession,
@@ -1190,7 +1130,6 @@ private fun VideoCategoryPage(
     }
 }
 
-/** 分类 2：音频（声音开关、音画同步） */
 @Composable
 private fun AudioCategoryPage(session: RemoteSession) {
     val audioOn by session.audioOn.collectAsState()
@@ -1208,7 +1147,6 @@ private fun AudioCategoryPage(session: RemoteSession) {
     ) { v -> session.setAvSync(v) }
 }
 
-/** 分类 3：鼠标与触控（操作方式、锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MouseTouchCategoryPage(
@@ -1302,7 +1240,6 @@ private fun MouseTouchCategoryPage(
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
 }
 
-/** 分类 4：键盘与输入（双击浮标开关键盘、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
 @Composable
 private fun KeyboardCategoryPage(
     session: RemoteSession,
@@ -1334,10 +1271,6 @@ private fun KeyboardCategoryPage(
     GamepadSection(session, os)
 }
 
-/**
- * 手柄：对方说了它能不能接才显示（和桌面版工具栏的手柄菜单一样）：开关、现在怎么样（接不了的话为什么）、
- * 这里用过的手柄
- */
 @Composable
 private fun GamepadSection(session: RemoteSession, os: OsKind) {
     val state by session.gamepadState.collectAsState()
@@ -1376,7 +1309,6 @@ private fun GamepadSection(session: RemoteSession, os: OsKind) {
     )
 }
 
-/** 菜单二级页里的一节：分隔线加标题 */
 @Composable
 private fun MenuSection(title: String) {
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
@@ -1388,10 +1320,6 @@ private fun MenuSection(title: String) {
     )
 }
 
-/**
- * 百分比滑块（[min]..[max]，按 [step] 取整）。拖动时只改显示的值，松手才交给 [onChange]：
- * 设置每改一次就写一次文件，拖一下不该写几十次
- */
 @Composable
 private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step: Int, onChange: (Int) -> Unit) {
     var shown by remember(value, min, max) { mutableIntStateOf(value.coerceIn(min, max)) }
@@ -1452,15 +1380,10 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     }
 }
 
-/**
- * 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
- * 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
- */
 @Composable
 private fun Privacy(session: RemoteSession, os: OsKind) {
     val state by session.privacyState.collectAsState()
     val detail by session.privacyDetail.collectAsState()
-    // 会话断了：对方还没重新说（重连上了接着显示，要不要开着已经在握手里告诉它了）
     val s = state ?: run {
         Text(
             stringResource(R.string.session_reconnecting),
@@ -1515,8 +1438,6 @@ private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     }
 }
 
-// ───────────────────────────── 手势说明 ─────────────────────────────
-
 private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode) {
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
@@ -1561,7 +1482,6 @@ private fun GestureHelp(mode: Gestures.Mode) {
     }
 }
 
-/** 第一次用某种操作方式时的手势说明 */
 @Composable
 private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
     Box(
@@ -1600,12 +1520,6 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
     }
 }
 
-// ───────────────────────────── 键盘上方的特殊键 / 手机导航键 ─────────────────────────────
-
-/**
- * 键盘上方的特殊键。控制电脑时右边多一个“快捷键”（[onShortcuts]）：点了把系统键盘换成快捷键面板
- * （[shortcuts]，在特殊键下面），这时它变成“键盘”，再点换回来
- */
 @Composable
 private fun KeysBar(
     kb: KeyboardController,
@@ -1632,15 +1546,7 @@ private fun KeysBar(
                 ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
                 ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
                 ModKey(meta, kb, KeyboardController.Mod.META, compact)
-                Key("←", compact) { kb.press("ArrowLeft") }
-                Key("↑", compact) { kb.press("ArrowUp") }
-                Key("↓", compact) { kb.press("ArrowDown") }
-                Key("→", compact) { kb.press("ArrowRight") }
-                Key("Del", compact) { kb.press("Delete") }
-                Key("Home", compact) { kb.press("Home") }
-                Key("End", compact) { kb.press("End") }
-                Key("PgUp", compact) { kb.press("PageUp") }
-                Key("PgDn", compact) { kb.press("PageDown") }
+                for ((label, code) in NAV_BAR_KEYS) Key(label, compact) { kb.press(code) }
                 for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
             }
             if (onShortcuts != null) {
@@ -1651,7 +1557,6 @@ private fun KeysBar(
             }
         }
         if (shortcuts) {
-            // 没套 Surface：面板里没写颜色的字和图标用白色（不然是黑色）
             CompositionLocalProvider(LocalContentColor provides Color.White) {
                 Column(
                     Modifier
@@ -1665,6 +1570,34 @@ private fun KeysBar(
             }
         }
     }
+}
+
+private val NAV_BAR_KEYS = listOf(
+    "←" to "ArrowLeft", "↑" to "ArrowUp", "↓" to "ArrowDown", "→" to "ArrowRight",
+    "Del" to "Delete", "Home" to "Home", "End" to "End", "PgUp" to "PageUp", "PgDn" to "PageDown",
+)
+
+@Composable
+private fun KeyChipBox(
+    compact: Boolean,
+    minWidth: androidx.compose.ui.unit.Dp,
+    bg: Color,
+    border: Modifier = Modifier,
+    click: Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        Modifier
+            .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 4.dp)
+            .widthIn(min = minWidth)
+            .height(if (compact) 30.dp else 36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .then(border)
+            .then(click)
+            .padding(horizontal = if (compact) 8.dp else 10.dp),
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }
 
 @Composable
@@ -1684,16 +1617,11 @@ private fun Key(label: String, compact: Boolean = false, feedback: Boolean = fal
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         flashSerial++
     } else Modifier.clickable(onClick = onClick)
-    Box(
-        Modifier
-            .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 4.dp)
-            .widthIn(min = if (compact) 40.dp else 44.dp)
-            .height(if (compact) 30.dp else 36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (feedback && (pressed || flashSerial > 0)) Color(0xFF474A53) else Color(0xFF2C3244))
-            .then(click)
-            .padding(horizontal = if (compact) 8.dp else 10.dp),
-        contentAlignment = Alignment.Center,
+    KeyChipBox(
+        compact = compact,
+        minWidth = if (compact) 40.dp else 44.dp,
+        bg = if (feedback && (pressed || flashSerial > 0)) Color(0xFF474A53) else Color(0xFF2C3244),
+        click = click,
     ) {
         Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp)
     }
@@ -1702,29 +1630,21 @@ private fun Key(label: String, compact: Boolean = false, feedback: Boolean = fal
 @Composable
 private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.Mod, compact: Boolean = false) {
     val st = kb.state(m)
-    Box(
-        Modifier
-            .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 4.dp)
-            .widthIn(min = if (compact) 44.dp else 48.dp)
-            .height(if (compact) 30.dp else 36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when (st) {
-                    KeyboardController.Sticky.LOCK -> Brand.accent
-                    KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.45f)
-                    KeyboardController.Sticky.OFF -> Color(0xFF2C3244)
-                },
-            )
-            .then(if (st == KeyboardController.Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier)
-            .clickable { kb.toggle(m) }
-            .padding(horizontal = if (compact) 8.dp else 10.dp),
-        contentAlignment = Alignment.Center,
+    KeyChipBox(
+        compact = compact,
+        minWidth = if (compact) 44.dp else 48.dp,
+        bg = when (st) {
+            KeyboardController.Sticky.LOCK -> Brand.accent
+            KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.45f)
+            KeyboardController.Sticky.OFF -> Color(0xFF2C3244)
+        },
+        border = if (st == KeyboardController.Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier,
+        click = Modifier.clickable { kb.toggle(m) },
     ) {
         Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp, fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Normal)
     }
 }
 
-/** 控制手机时的返回 / 主页 / 最近任务（对方能执行哪些就显示哪些） */
 @Composable
 private fun AndroidNavBar(actions: List<SystemAction>, onAction: (SystemAction) -> Unit, modifier: Modifier) {
     Row(

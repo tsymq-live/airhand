@@ -44,34 +44,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
 
-/**
- * 远程画面：TextureView 显示解码出来的画面，上面一层画指针和点按反馈。
- *
- * * 画面按比例缩放到视图里（[content] 是画面在视图里的位置），可以双指放大 / 移动；
- * * 触摸交给 [Gestures]；外接鼠标、键盘直接对应远端的鼠标、键盘；
- * * 被控端的光标隐藏了（游戏里转视角等）或者打开了锁定鼠标：发相对移动（[relative]）。
- *   外接鼠标这时被抓住（Android 8+ 的 pointer capture：系统指针隐藏、不会碰到屏幕边停下），
- *   发鼠标的原始移动量；触摸按画面大小换算成被控端的像素；
- * * 软键盘的输入经 [RemoteInputConnection] 交给 [KeyboardController]；
- * * 开着游戏按键（[setGame]）时，落在按钮上的手指归 [GameControls]，其余的手指照常交给 [Gestures]
- *   （[split]：左手按着摇杆、右手在空白处转视角，对 Gestures 来说只有一个手指）；编辑方案时（[editor]）
- *   触摸都交给 [LayoutEditor]，不发给对方。
- */
 @SuppressLint("ViewConstructor")
 class RemoteView(context: Context, private val host: Host) : FrameLayout(context), TextureView.SurfaceTextureListener {
 
     interface Host {
         fun onSurface(surface: Surface?)
 
-        /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
         fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
 
-        /**
-         * 游戏按键里画面上的手柄现在的样子（交给 Gamepads，和接着的手柄一样插到对方电脑上）；null：方案里没有手柄了，拔掉。
-         * [rumble]：游戏让它震动时手机跟着震（方案里的"按下时振动"）
-         */
         fun onScreenPad(state: PadState?, rumble: Boolean)
         val keyboard: KeyboardController
     }
@@ -86,10 +68,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private val content = RectF()
     private val density = resources.displayMetrics.density
 
-    /** 只看画面（电视）：不处理触摸、不发送输入 */
     var interactive = true
 
-    /** 弹出软键盘时为 true（这时视图才是一个"编辑框"） */
     var keyboardWanted = false
 
     private val main = Handler(Looper.getMainLooper())
@@ -118,7 +98,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
 
         override fun delta(nx: Float, ny: Float) {
-            // 画面宽 / 高的几分之几 → 被控端的像素（不知道对方屏幕多大时按画面的大小）
             val (w, h) = remoteSize ?: (videoW to videoH)
             sendDelta(nx * w, ny * h)
         }
@@ -135,17 +114,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         override fun ripple(x: Float, y: Float) = overlay.ripple(x, y)
         override fun toggleKeyboard() = host.onToggleKeyboard()
 
-        // 按下 / 抬起马上发，移动和别的移动一起合并着发（8 ms 一批）
         override fun touch(id: Int, phase: String, nx: Float, ny: Float) =
             host.onInput(listOf(Input.touch(id, phase, nx, ny)), phase != Gestures.MOVE)
     }, timers, ViewConfiguration.get(context).scaledTouchSlop.toFloat(), density)
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
-    /** 游戏按钮可以放的地方：视图去掉刘海，留一点边（[updateGameArea]） */
     private val gameGeo = GameGeometry(density)
 
-    /** 游戏按键发出去的输入：按键、点击马上发；转视角和别的相对移动一样换算、合并 */
     val game: GameControls = GameControls(object : GameControls.Out {
         override fun key(code: String, down: Boolean) = host.onInput(listOf(Input.key(code, down)), true)
         override fun button(button: String, down: Boolean) = host.onInput(listOf(Input.button(button, down)), true)
@@ -158,7 +134,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
         override fun changed() {
             gameLayer.invalidate()
-            // 按着鼠标键的按钮（开火、右键转视角）和按着外接鼠标的键一样算（updateRelative）
             if (gameMouse != game.holdsMouse) {
                 gameMouse = game.holdsMouse
                 updateRelative()
@@ -168,10 +143,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private var gameMouse = false
 
-    /** 转视角的灵敏度（方案里的） */
     private var lookGain = 1f
 
-    /** 正在编辑的方案：触摸都交给它，不发给对方 */
     var editor: LayoutEditor? = null
         set(v) {
             if (field === v) return
@@ -195,8 +168,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         isFocusableInTouchMode = true
     }
 
-    // ───────────────────────────── 画面 ─────────────────────────────
-
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
         surface = Surface(st)
         host.onSurface(surface)
@@ -215,7 +186,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     fun setVideoSize(w: Int, h: Int) {
         if (w == videoW && h == videoH) return
-        // 放大着、画面只是换了分辨率（放大之后向对方要了更清楚的画面，宽高比没变）：保持放大倍数和位置
         val keep = zoomed && scaleMode == ScaleMode.FIT && w > 0 && h > 0 && videoW > 0 && videoH > 0 &&
             content.width() > 0f && abs(w.toFloat() / h - videoW.toFloat() / videoH) < 0.02f * videoW / videoH
         val cx = if (keep) (width / 2f - content.left) / content.width() else 0f
@@ -225,10 +195,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (keep) zoomAround(cx, cy) else fit()
     }
 
-    /**
-     * 画面怎样放进视图（电视用）：完整显示 / 铺满（裁掉超出的部分）/ 拉伸。
-     * 只有完整显示时才能双指放大（手机一直是完整显示）
-     */
     var scaleMode = ScaleMode.FIT
         set(v) {
             if (field == v) return
@@ -236,7 +202,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             fit()
         }
 
-    /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
         if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
         if (scaleMode == ScaleMode.STRETCH) {
@@ -254,7 +219,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         apply()
     }
 
-    /** 底部被软键盘和快捷键栏占用的高度（像素）：不压缩画面，竖屏上移居中、横屏或放大时平移跟随光标 */
     private var keyboardInset = 0f
 
     private fun visibleHeight(): Float = (height - keyboardInset).coerceAtLeast(1f)
@@ -273,7 +237,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    /** 键盘盖住画面下半部分时，把当前光标位置平移到键盘正上方可视区（不缩小画面） */
     private fun ensureCursorVisibleAboveKeyboard() {
         val vh = visibleHeight()
         if (content.height() <= vh) {
@@ -291,7 +254,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         apply()
     }
 
-    /** 用户放大的倍数（相对于完整显示） */
     private var rel = 1f
 
     val zoomed: Boolean get() = rel > 1.01f
@@ -310,11 +272,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             fit()
             return
         }
-        // 放大着（例如弹出键盘、旋转）：保持放大倍数，视图中心对着的还是原来那一点
         zoomAround((oldw / 2f - content.left) / content.width(), (oldh / 2f - content.top) / content.height())
     }
 
-    /** 保持放大倍数 [rel]，画面上的 (`cx`, `cy`)（相对位置）对着视图中心 */
     private fun zoomAround(cx: Float, cy: Float) {
         val s = fitScale() * rel
         val cw = videoW * s
@@ -347,7 +307,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         apply()
     }
 
-    /** 画面比可视区域小的方向居中，比可视区域大的方向不留黑边（弹键盘时以键盘上方为底边） */
     private fun clamp() {
         val w = width.toFloat()
         val vh = visibleHeight()
@@ -365,7 +324,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    /** 触控板模式放大时，或弹键盘遮挡画面下半部分时：指针快到可视区边上就挪动画面 */
     private fun followCursor() {
         val vh = visibleHeight()
         if (!zoomed && !(keyboardInset > 0f && content.height() > vh)) return
@@ -394,16 +352,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         host.onZoom(zoomed, content.width(), content.height())
     }
 
-    // ───────────────────────────── 指针 ─────────────────────────────
-
-    /** 本机画不画远端指针：触控板 / 触屏模式画，直通（控制手机）和电视不画 */
     var showCursor = true
         set(v) {
             field = v
             overlay.invalidate()
         }
 
-    /** 对方把光标画进了画面里时（[CursorState.inFrame]）也画本机的：跟手，只是有两个（设置里的 localCursor） */
     var localCursor = true
         set(v) {
             field = v
@@ -418,35 +372,23 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         overlay.invalidate()
     }
 
-    // ───────────────────────────── 相对移动 ─────────────────────────────
-
-    /** 锁定鼠标：不管被控端的光标是否隐藏，一直发相对移动 */
     var mouseLock = false
         set(v) {
             field = v
             updateRelative()
         }
 
-    /** 被控端当前显示器的大小（像素），触摸的相对移动按它换算 */
     private var remoteSize: Pair<Int, Int>? = null
 
     fun setRemoteSize(w: Int, h: Int) {
         remoteSize = if (w > 0 && h > 0) w to h else null
     }
 
-    /** 还不够一个像素的移动量 */
     private var fracX = 0f
     private var fracY = 0f
 
-    /**
-     * 按着键（外接鼠标的键、触摸拖动）期间被控端隐藏过光标：松开之前一直当作隐藏。这是防御性的：万一转视角时
-     * 光标隐藏 / 出现来回跳（被控端的检测抖动、个别游戏自己在闪），跟着它改回发位置，视角会乱跳，外接鼠标也来回
-     * 抓住、放开。实际游戏里还没见过这样跳（以前魔兽世界里的反复锁定是控制台把按着的键当成了松开，见
-     * client/src/lib/input.ts 的 buttonsAfter）。代价：游戏在按着键时真的把光标显示出来，要等松开才改回发位置
-     */
     private var hiddenWhilePressed = false
 
-    /** 发相对移动：被控端的光标隐藏了（按着键时见 [hiddenWhilePressed]），或者打开了锁定鼠标。按键变了也要调用 */
     private fun updateRelative() {
         val pressed = mouseButtons != 0 || gestures.pressing || game.holdsMouse
         val held = pressed && (hiddenWhilePressed || !cursor.visible)
@@ -474,17 +416,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         host.onInput(listOf(Input.delta(ix, iy)), false)
     }
 
-    /** 游戏按键转视角：手指移动了多少像素，和触屏拖动一样按画面大小换算，再乘上灵敏度 */
     private fun lookBy(dx: Float, dy: Float) {
         if (content.width() <= 0f || content.height() <= 0f) return
         val (w, h) = remoteSize ?: (videoW to videoH)
         sendDelta(dx / content.width() * w * lookGain, dy / content.height() * h * lookGain)
     }
 
-    /** 用过外接鼠标（才去抓鼠标：只用触摸屏时没必要） */
     private var mouseSeen = false
 
-    /** 相对移动时抓住外接鼠标：系统指针隐藏，鼠标事件都交给 [onCapturedPointerEvent]（原始移动量） */
     private fun updateCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null
@@ -495,10 +434,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    /**
-     * 外接鼠标在画面上时不显示系统指针：对方的光标本机已经画了（[Overlay]，或者画在画面里），再叠一个系统的就有两个。
-     * 直通（控制手机）不画光标，系统指针照常显示；抓住鼠标时系统自己会隐藏
-     */
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         if (interactive && showCursor && editor == null && content.contains(event.getX(pointerIndex), event.getY(pointerIndex))) {
             return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
@@ -512,7 +447,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             scroll(e)
             return true
         }
-        // 抓住时的坐标就是移动量（一个事件里可能带着几次采样）
         var dx = e.x
         var dy = e.y
         for (i in 0 until e.historySize) {
@@ -527,7 +461,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private inner class Overlay(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val arrow = Path().apply {
-            // 默认箭头（对方还没发光标形状时）
             moveTo(0f, 0f); lineTo(0f, 17f); lineTo(4.2f, 13f); lineTo(7f, 19.5f); lineTo(9.6f, 18.4f)
             lineTo(6.9f, 12.2f); lineTo(12.4f, 12.2f); close()
         }
@@ -540,7 +473,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
         override fun onDraw(canvas: Canvas) {
             val now = SystemClock.uptimeMillis()
-            // 点按反馈：一个淡出的圆
             val it = ripples.iterator()
             while (it.hasNext()) {
                 val (x, y, t) = it.next()
@@ -556,13 +488,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             }
             if (ripples.isNotEmpty()) postInvalidateOnAnimation()
 
-            // 光标已经画在画面里了（对方拖动、缩放窗口等）：默认照样画（跟手），设置里关掉了就只看画面里的
             if (!showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return
             val x = content.left + gestures.cursorX * content.width()
             val y = content.top + gestures.cursorY * content.height()
             val bmp: Bitmap? = cursor.bitmap
             if (bmp != null) {
-                // 按画面的缩放比例画，但不小于 22dp、不大于 44dp
                 val s = (content.width() / max(1, videoW)).coerceIn(22 * density / bmp.height, 44 * density / bmp.height)
                 canvas.save()
                 canvas.translate(x - cursor.hotX * s, y - cursor.hotY * s)
@@ -587,11 +517,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    // ───────────────────────────── 触摸 / 鼠标 ─────────────────────────────
-
     private var mouseButtons = 0
 
-    /** 被系统改成单指滑动的外接鼠标滚轮（[SwipeWheel]）；编辑方案时和真的滚轮一样不发 */
     private val swipeWheel = SwipeWheel(SwipeWheel.NOTCH_DP * density) { h, v, t ->
         if (editor == null) wheelBy(h.toFloat(), v.toFloat(), t)
     }
@@ -601,7 +528,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!interactive) return false
         val fromMouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
         if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
-        // 先认被系统改成滑动的滚轮：编辑方案时也不能拿它拖按钮
         if (!fromMouse && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
         editor?.let {
             edit(it, e)
@@ -631,13 +557,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    /** 交给 [gestures] 的手指（没有落在游戏按钮上的），按落下的先后 */
     private val freeIds = ArrayList<Int>()
 
-    /**
-     * 开着游戏按键时分手指：落在按钮上的从按下到抬起都归 [game]，其余的交给 [gestures]。
-     * Gestures 只看得到它自己的手指：第一个是 `down`，之后的是 `pointerDown`，最后一个抬起是 `up`
-     */
     private fun split(e: MotionEvent) {
         val t = e.eventTime
         fun pt(i: Int) = Gestures.P(e.getPointerId(i), e.getX(i), e.getY(i))
@@ -645,7 +566,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-                    // 新的一次触摸：上一次漏掉的抬起（不应该发生）不再算
                     game.lift()
                     freeIds.clear()
                 }
@@ -683,7 +603,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    /** 编辑方案：手指（和外接鼠标）都用来摆放按钮 */
     private fun edit(ed: LayoutEditor, e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
@@ -694,12 +613,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
-    // ───────────────────────────── 游戏按键 ─────────────────────────────
-
-    /**
-     * 显示游戏按键用的方案；null 收起。换了、收起都先把按着的松开；开 / 关之间正在进行的手势作废
-     * （手指不会一半算按钮、一半算手势）
-     */
     fun setGame(layout: GameLayout?) {
         if ((layout == null) != (game.layout == null)) {
             gestures.cancel()
@@ -711,13 +624,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         updateGestureExclusion()
     }
 
-    /** 画面上的手柄不用了（关掉了游戏按键、换了没有手柄的方案）：对方拔掉它。只是收起（打开键盘、编辑）时不拔 */
     fun screenPadGone() = host.onScreenPad(null, false)
 
-    /**
-     * 摇杆、贴着屏幕边的按钮不让系统的返回手势抢走（Android 10+ 的手势导航：从左右边缘滑入是返回，
-     * 拇指推摇杆时很容易碰到）。系统每条边最多让出 200dp，从下往上算，摇杆一般在下面
-     */
     private fun updateGestureExclusion() {
         val l = game.layout
         val rects = if (l == null || !gameGeo.ready) emptyList() else l.controls.map { c ->
@@ -729,13 +637,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         ViewCompat.setSystemGestureExclusionRects(this, rects)
     }
 
-    /** 开始编辑一个方案（设到 [editor] 才生效） */
     fun newEditor(layout: GameLayout): LayoutEditor =
         LayoutEditor(layout, gameGeo, touchSlop, redraw = { gameLayer.invalidate() }, tick = {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         })
 
-    /** 按钮可以放的地方：去掉刘海（画面铺到了刘海里），再留 6dp 的边 */
     private fun updateGameArea() {
         val cut = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.displayCutout())
         val m = 6 * density
@@ -751,9 +657,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
-        // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
-        // 编辑方案时不操作对方
         if (editor != null) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE -> {
@@ -768,7 +672,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return super.onGenericMotionEvent(e)
     }
 
-    /** 外接鼠标的滚轮（方向、速度、滚动模式和平滑滚动看设置，[setWheel]） */
     private val wheel = MouseWheel()
     private var smoothWheel = false
     private val smooth = SmoothWheel(timers) { dx, dy ->
@@ -791,13 +694,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private fun scroll(e: MotionEvent) =
         wheelBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.eventTime)
 
-    /** 滚轮滚了 [h] / [v] 格（AXIS_HSCROLL / AXIS_VSCROLL，向右 / 向上为正），[t] 是事件的时间 */
     private fun wheelBy(h: Float, v: Float, t: Long) {
         val (dx, dy) = wheel.steps(h, v, t) ?: return
         if (smoothWheel) smooth.add(dx, dy) else host.onInput(listOf(Input.wheel(dx, dy)), true)
     }
 
-    /** 看着像被系统改成滑动的滚轮：触屏来的、工具类型 UNKNOWN、只有一个点、没有按键（见 [SwipeWheel]） */
     private fun swipeLike(e: MotionEvent) = e.pointerCount == 1 && e.buttonState == 0 &&
         e.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
 
@@ -807,7 +708,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             updateCapture()
         }
         if (gestures.relative) {
-            // 还没抓住鼠标（Android 7、窗口刚拿到焦点）：用鼠标的原始移动量
             val dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
             val dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
             if (dx != 0f || dy != 0f) sendDelta(dx, dy)
@@ -821,14 +721,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         host.onInput(listOf(Input.move(nx, ny)), false)
     }
 
-    /** 外接鼠标：位置一一对应（相对移动时发移动量），按键原样发过去 */
     private fun mouse(e: MotionEvent): Boolean {
         moveMouse(e)
         mouseButtons(e)
         return true
     }
 
-    /** 鼠标按键变了：发按下 / 松开 */
     private fun mouseButtons(e: MotionEvent) {
         val now = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState
         val changed = now xor mouseButtons
@@ -838,11 +736,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
         mouseButtons = now
         if (events.isNotEmpty()) host.onInput(events, true)
-        // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在改回发位置
         if (changed != 0) updateRelative()
     }
-
-    // ───────────────────────────── 键盘 ─────────────────────────────
 
     override fun onCheckIsTextEditor(): Boolean = keyboardWanted
 
@@ -854,7 +749,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private var showPending = false
 
-    /** 弹出软键盘。菜单（另一个窗口）刚关上时窗口还没拿回焦点，等拿到焦点再弹 */
     fun showKeyboard() {
         keyboardWanted = true
         requestFocus()
@@ -876,10 +770,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             showPending = false
             post { doShowKeyboard() }
         }
-        // 拿到焦点才能抓住鼠标（失去焦点时系统自己会放开）
         updateCapture()
-        // 菜单、通知栏、切到后台：游戏按键按着的都松开（手指的抬起不一定会送到这里），切换着的也松开，
-        // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
             smooth.cancel()
             game.releaseAll()
@@ -901,20 +792,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         keyboardWanted = false
     }
 
-    /**
-     * 外接键盘的按键（[SessionActivity.dispatchKeyEvent] 把窗口收到的都先交给这里）：焦点不在画面上也发给对方。
-     * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
-     */
     fun hardwareKey(e: KeyEvent): Boolean {
         if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
         if (e.device?.isVirtual != false) return false
         return host.keyboard.key(e)
     }
 
-    /** 外接键盘在输入法之前发的按键 */
     private val imeBypass = ImeBypass()
 
-    /** 输入法之前：Ctrl / ⌘ 的组合键先发，抬起跟着按下走（见 [ImeBypass]） */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
@@ -926,7 +811,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return super.onKeyPreIme(keyCode, event)
     }
 
-    /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（返回、音量键留给本机） */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
         if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyDown(keyCode, event)
 
@@ -952,21 +836,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
         )
 
-        /** 在输入法之前发的修饰键（见 [onKeyPreIme]） */
         private val SHORTCUT_MODIFIERS = setOf(
             KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
         )
     }
 }
 
-/**
- * 外接鼠标的滚轮 → 发给对方的滚轮量（120 = 一格，向右 / 向上为正）。高精度滚轮、触控板一次只滚零点几格，
- * 不够 1 的余量留到下一次，换方向时丢掉（和 macOS 被控端一样）。
- *
- * [mode] 为 [WheelMode.ADAPTIVE] 时按拨动速率自动调节增益：慢滚单格 0.5× 精细定位，
- * 连续快速拨动平滑加速至 2.0×，更贴近 macOS 原生鼠标手感；[WheelMode.LINEAR] 保持固定等距步进。
- * 这里默认固定（换算本身）；会话里用的是设置里的（[RemoteView.setWheel]）。
- */
 internal class MouseWheel {
     var reverse = false
     var percent = 100
@@ -978,7 +853,6 @@ internal class MouseWheel {
     private var lastDirY = 0
     private var vel = 0f
 
-    /** `h` / `v`：AXIS_HSCROLL / AXIS_VSCROLL（一格是 1，向右 / 向上为正）。两个方向都不够 1 时是 null */
     fun steps(h: Float, v: Float, nowMs: Long = 0L): Pair<Int, Int>? {
         val gain = adaptiveGain(h, v, nowMs)
         val k = 120f * (percent / 100f) * gain * (if (reverse) -1 else 1)
@@ -1013,49 +887,30 @@ internal class MouseWheel {
     private fun add(rest: Float, d: Float) = if (rest * d < 0f) d else rest + d
 
     companion object {
-        /** 两次滚轮超过这个间隔视为重新慢滚，速度归零 */
         private const val ADAPTIVE_RESET_MS = 300L
     }
 }
 
-/**
- * 被系统改成单指滑动的外接鼠标滚轮 → 滚轮格数。
- *
- * 有的平板（华为 MatePad 的一些固件）不把外接鼠标的滚轮报成 ACTION_SCROLL，而是从鼠标指针那里合成一段单指滑动：
- * 来源是触屏，工具类型 UNKNOWN，没有按键，滚动轴都是 0；内容跟着“手指”走，一格滑 [NOTCH_DP] 左右（分两次移动）。
- * 当成触摸的话，对方的指针会跟着上下动，停下时还可能点一下。
- *
- * 按下的事件像这样（触屏来的、工具类型 UNKNOWN、只有一个点、没有按键：`swipeLike`），并且正好按在鼠标指针最后停的
- * 地方（[pointerAt]）才算；真的手指、触控笔是 FINGER / STYLUS，鼠标自己的按键是 MOUSE，都不会被认错。
- * 认出来以后到抬起为止的事件都归这里，不再交给手势。移动量攒够一格发一格（和真的滚轮一样一格一个，自适应加速才算得对），
- * 不够的留到下一次（一格滑得短一些的机器也能滚，只是慢一点），换方向时丢掉。
- */
 internal class SwipeWheel(
-    /** 一格滑多少像素 */
     private val notchPx: Float,
-    /** 滚了 h / v 格（向右 / 向上为正，和 AXIS_HSCROLL / AXIS_VSCROLL 一样），t 是事件的时间 */
     private val emit: (h: Int, v: Int, t: Long) -> Unit,
 ) {
     private var pointerX = Float.NaN
     private var pointerY = Float.NaN
 
-    /** 这一串（按下到抬起）是滚轮：事件都吃掉 */
     private var active = false
 
-    /** 中途不像滚轮了（又按下一个点等）：照样吃掉，只是不再滚 */
     private var broken = false
     private var lastX = 0f
     private var lastY = 0f
     private var restX = 0f
     private var restY = 0f
 
-    /** 鼠标指针停在 ([x], [y])：悬停、按着键移动、松开都算 */
     fun pointerAt(x: Float, y: Float) {
         pointerX = x
         pointerY = y
     }
 
-    /** 一个触摸事件，[swipeLike] 见类的说明。返回 true：是滚轮，这个事件不用再处理了 */
     fun touch(action: Int, x: Float, y: Float, t: Long, swipeLike: Boolean): Boolean {
         if (action == MotionEvent.ACTION_DOWN) {
             active = swipeLike && abs(x - pointerX) <= POINTER_SLOP_PX && abs(y - pointerY) <= POINTER_SLOP_PX
@@ -1067,7 +922,6 @@ internal class SwipeWheel(
         if (!active) return false
         if (!swipeLike) broken = true
         if (!broken && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
-            // 内容跟着手指走：手指往上滑是往下滚，往左滑是往右滚
             restX = add(restX, lastX - x)
             restY = add(restY, y - lastY)
             lastX = x
@@ -1084,22 +938,15 @@ internal class SwipeWheel(
 
     private fun add(rest: Float, d: Float) = if (rest * d < 0f) d else rest + d
 
-    /** 攒够了几格（差一点点也算一格，免得换算的误差吞掉一格） */
     private fun notches(rest: Float) = ((rest + sign(rest) * notchPx * 0.01f) / notchPx).toInt()
 
     companion object {
-        /** 一格滑多远：MatePad 上实测 144 像素（360 dpi，即 2.25 倍） */
         const val NOTCH_DP = 64f
 
-        /** 合成的滑动从鼠标指针所在的位置开始，留 1 像素的余量 */
         private const val POINTER_SLOP_PX = 1f
     }
 }
 
-/**
- * 平滑滚轮插值器：把外接鼠标的离散滚轮量拆成 ~60fps 微步平滑发送（总增量严格守恒，首步立即发出零起手延迟）。
- * 仅在滚轮滚动时运行，静止后立刻停止定时器；换方向时丢弃反方向余量，避免回弹。
- */
 internal class SmoothWheel(
     private val timers: Gestures.Timers,
     private val emit: (Int, Int) -> Unit,

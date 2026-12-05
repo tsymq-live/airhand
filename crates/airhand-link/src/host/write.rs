@@ -1,10 +1,3 @@
-//! 被控端会话的写任务。每个显示器用自己的密钥，每一帧独立开流。声音使用数据报。
-//! 画面、声音走哪条路由直连任务决定（[`Paths::media`]，见 `crate::direct`），这里每一帧、每一包看一眼。
-//!
-//! 画面的每一路（多屏同时显示时每个显示器一路，见 `airhand_proto::session` 的"多屏"）一个写任务、一个加密端，
-//! 写在自己的通道上（`SessionLane::Video(第几路)`）；一路的写法和只有一路时一样。
-//!
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -27,18 +20,15 @@ use crate::secure::Sealer;
 use crate::tasks::try_join_all;
 use crate::transport::{WRITE_TIMEOUT, seal, write_lane};
 
-/// 本端各条通道的写任务要的东西
 pub(super) struct Writers {
     pub session_id: u64,
     pub paths: Paths,
     pub control: (SendStream, LaneReceiver, Sealer),
     pub bulk: (SendStream, LaneReceiver, Sealer),
-    /// 画面的每一路（第 `i` 项是第 `i` 路）
     pub video: Vec<(Arc<FrameStreams>, mpsc::Receiver<Bytes>, Sealer)>,
     pub audio: (mpsc::Receiver<Bytes>, Sealer),
 }
 
-/// 所有的写任务，一个出错就都结束
 pub(super) async fn write_all(w: Writers) -> Result<()> {
     let Writers {
         session_id,
@@ -69,13 +59,10 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
     Ok(())
 }
 
-/// 直连上一帧画面这么久写不进去，就当它断了（这一帧改从中转发）
 const DIRECT_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// 忘掉确认丢失的旧流句柄后 QUIC 仍会送完它。
 const MAX_FRAME_STREAMS: usize = 4 * crate::flow::MAX_WINDOW as usize;
 
-/// 在途的帧流（见模块说明）：按发出的先后，带着帧序号
 #[derive(Default)]
 pub(crate) struct FrameStreams(Mutex<VecDeque<(u32, SendStream)>>);
 
@@ -88,7 +75,6 @@ impl FrameStreams {
         q.push_back((seq, s));
     }
 
-    /// 控制端确认到了第 `seq` 帧（累积）：它和它之前的帧流不用管了
     pub(crate) fn acked(&self, seq: u32) {
         let mut q = self.0.lock().unwrap();
         while q
@@ -109,7 +95,6 @@ impl FrameStreams {
         self.0.lock().unwrap().len()
     }
 
-    /// 控制端等不到了：第 `after` 帧之后的帧流都放弃（reset，不再重传）。返回放弃了几条
     pub(crate) fn abandon(&self, after: u32) -> usize {
         let mut q = self.0.lock().unwrap();
         let before = q.len();
@@ -124,17 +109,12 @@ impl FrameStreams {
     }
 }
 
-/// 画面发给谁、是第几路、走哪条路
 struct Target {
     session_id: u64,
     stream: u8,
     paths: Paths,
 }
 
-/// 帧流（见模块说明）：每一帧加密后开一条帧流写进去、结束这条流，记进 `streams`。
-/// 直连上写不进去：这一帧改从中转发，告诉直连任务。
-/// 中转上开不了流（连接断了、对方一直不给开新流）是错误，会话结束；开了流却写不进去（对方叫停了这条流）只是丢了这一帧，
-/// 控制端会报告等不到它。
 async fn write_frames(
     streams: &FrameStreams,
     mut rx: mpsc::Receiver<Bytes>,
@@ -155,7 +135,6 @@ async fn write_frames(
         let seq = h.seq;
         let sealed = seal(frame, &mut sealer)?;
         if let Some(conn) = paths.media() {
-            // 开流、写这一帧加起来最多等这么久：直连卡住了就改从中转发，不先在开流上等好几秒
             let deadline = Instant::now() + DIRECT_WRITE_TIMEOUT;
             let written = async {
                 let mut s = tokio::time::timeout_at(deadline, open_lane(&conn, session_id, lane))
@@ -187,9 +166,6 @@ async fn write_frames(
     Ok(())
 }
 
-/// 往一条帧流写完这一帧、结束这条流，最多等到 `deadline`。写不完就 reset：没发出去的丢掉、不再重传。
-/// 只是丢掉流句柄的话 quinn 会正常结束它：已经排进去的半帧照样在（卡住了的）路上发完，对方读到半截就结束了，
-/// 白占一份带宽
 async fn write_frame(s: &mut SendStream, sealed: Bytes, deadline: Instant) -> Result<()> {
     let written = match tokio::time::timeout_at(deadline, s.write_chunk(sealed)).await {
         Ok(r) => r.map_err(anyhow::Error::from),
@@ -202,12 +178,8 @@ async fn write_frame(s: &mut SendStream, sealed: Bytes, deadline: Instant) -> Re
     written
 }
 
-/// 声音的数据报：发送缓冲排满了最多等这么久，等不到这一包就丢了
 const AUDIO_WAIT: Duration = Duration::from_millis(40);
 
-/// 声音：`rx` 里排好队的声音包（`media::frame` 编好的，带长度前缀）连同之前几包的副本（[`Bundler`]）
-/// 加密后发成数据报，发在画面走的那条路上（[`Paths::media`]）。单独一包都放不进一个数据报的
-/// （`media::MAX_AUDIO_PACKET`）丢掉
 async fn write_audio(
     paths: Paths,
     session_id: u64,
@@ -227,7 +199,6 @@ async fn write_audio(
         match send_datagram(conn, Bytes::from(d), AUDIO_WAIT).await {
             Ok(()) => {}
             Err(SendDatagramError::ConnectionLost(e)) if direct.is_none() => return Err(e.into()),
-            // 直连断了（直连任务会把路改回中转）、发送缓冲满了：这一包丢了就丢了
             Err(e) => debug!("dropped an audio packet: {e}"),
         }
     }
@@ -243,7 +214,6 @@ mod tests {
     use airhand_proto::session::Codec;
     use tokio::time::Instant;
 
-    /// 一帧画面（带长度前缀的明文，写任务收的那种）
     fn video(seq: u32, key: bool, reference: Option<u32>, size: usize) -> Bytes {
         let h = VideoHeader {
             seq,
@@ -258,7 +228,6 @@ mod tests {
         Bytes::from(media::frame(&h.encode(), &[&vec![seq as u8; size]]))
     }
 
-    /// 多屏交替发送，每个显示器的关键帧和增量帧在各自的通道上按依赖交付。
     #[tokio::test]
     async fn two_streams_travel_independently() {
         const SID: u64 = 78;
@@ -290,7 +259,6 @@ mod tests {
                 write_frames(&streams, rx, sealer, to).await
             }));
         }
-        // 两路交替发送，每一路先发关键帧。
         for seq in 1..=5u32 {
             for (stream, tx) in senders.iter().enumerate() {
                 let key = seq == 1;
@@ -322,8 +290,6 @@ mod tests {
         }
     }
 
-    /// 直连卡住了（对方不读，流量控制的额度用完了）：这一帧的流要 reset，不能正常结束
-    /// （正常结束的话已经排进去的半帧照样在卡住的路上发完，对方读到半截），这一帧改从中转完整地发
     #[tokio::test]
     async fn a_stalled_direct_write_is_reset_and_the_frame_goes_through_the_relay() {
         use crate::lanes::Via;
@@ -346,7 +312,6 @@ mod tests {
         let _writer = crate::tasks::OwnedTask(tokio::spawn(async move {
             write_frames(&FrameStreams::default(), rx, sealer, to).await
         }));
-        // 比直连上一条流的接收窗口（16 MiB）大
         let frame = video(1, true, None, 20 << 20);
         let sealed_len = frame.len() + airhand_proto::handshake::SEAL_OVERHEAD;
         tx.send(frame).await.unwrap();
@@ -355,14 +320,12 @@ mod tests {
             recv.read_exact(&mut b).await.ok()?;
             SessionHeader::decode(&b)
         }
-        // 直连上：读完会话头就不读了。attach 拿的那条控制流（上面丢掉了，没有数据就结束了）先到，跳过它
         let mut stalled = loop {
             let mut s = direct_peer.accept_uni().await.unwrap();
             if header(&mut s).await == Some(SessionHeader::new(SID, SessionLane::Video(0))) {
                 break s;
             }
         };
-        // 中转上：完整的一帧
         let got = tokio::time::timeout(Duration::from_secs(10), async {
             let mut r = relay_peer.accept_uni().await.unwrap();
             assert_eq!(
@@ -378,7 +341,6 @@ mod tests {
             broken.has_changed().unwrap(),
             "the direct path wasn't reported"
         );
-        // 直连上的那条被放弃了：读下去是 reset，不是正常结束的半帧
         let rest = tokio::time::timeout(Duration::from_secs(5), stalled.read_to_end(usize::MAX))
             .await
             .expect("the stalled stream neither ended nor was reset");
@@ -392,9 +354,6 @@ mod tests {
         );
     }
 
-    /// 帧流，真的 QUIC 走一条丢 2% 的包、往返 60 ms 的路：丢了包的帧等 QUIC 重传就到了，控制端不能抢在重传之前报告
-    /// 等不到（报告了被控端就要放弃在途的帧、编恢复帧，编码器没有长期参考帧时还是关键帧）。
-    /// 这里被控端不理会报告，每一帧最后都会到：报告了的都是报早了的
     #[tokio::test]
     async fn losses_are_not_reported_before_the_retransmission() {
         use airhand_proto::session::REPORT_EVERY;
@@ -419,7 +378,6 @@ mod tests {
                 write_frames(&FrameStreams::default(), rx, sealer, to).await
             }))
         };
-        // 60 fps，每帧 15 KB（十几个包），只有第一帧是关键帧
         let _source = crate::tasks::OwnedTask(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(16));
             for seq in 1u32.. {
@@ -433,7 +391,6 @@ mod tests {
         let started = Instant::now();
         let mut report_at = started + REPORT_EVERY;
         let (mut frames, mut stalled, mut reported, mut keyframes) = (0u32, 0u32, 0u32, 0u32);
-        // 一次缺帧只算一次报告（之后定时重报的不算）
         let mut reporting = false;
         while started.elapsed() < Duration::from_secs(6) {
             match tokio::time::timeout_at(report_at, m.next_video()).await {
@@ -470,8 +427,6 @@ mod tests {
         assert_eq!(keyframes, 0);
     }
 
-    /// 帧流，真的 QUIC，往返 60 ms：丢 2% 的包时，帧等前面的帧重传、到达时刻跟着晚（和以前一条有序流时一样，
-    /// 见 crate::merge 的"到达时刻"），码率控制当它是排队、把码率降下来；同一条路不丢包时一直是画质设置的码率
     #[tokio::test]
     async fn waiting_for_retransmissions_lowers_the_bitrate() {
         use crate::flow::{Flow, frame_bytes};
@@ -482,8 +437,6 @@ mod tests {
         for loss in [0.0, 0.02] {
             let (client, server, _relay) =
                 crate::tests::lossy_quic_pair(loss, Duration::from_millis(30)).await;
-            // 先跑一阵大块数据：拥塞窗口从很小开始涨，画面一开始就按 8 Mbps 发的话头几帧要在发送端排队、
-            // 码率降下来再慢慢涨回去（本来就是排队，以前一条有序流时也一样），不是这个测试要看的
             let drain = {
                 let server = server.clone();
                 tokio::spawn(async move {
@@ -512,7 +465,6 @@ mod tests {
                     write_frames(&FrameStreams::default(), rx, sealer, to).await
                 }))
             };
-            // 被控端：60 fps，一帧的大小按码率控制给的码率，在途窗口不够就跳过这一帧（和编码管线一样）
             let _source = {
                 let flow = flow.clone();
                 crate::tasks::OwnedTask(tokio::spawn(async move {
@@ -534,7 +486,6 @@ mod tests {
                     }
                 }))
             };
-            // 控制端：交出来的帧（和跳过的）带着到达时刻确认
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(5) {
                 let Ok(v) = tokio::time::timeout(Duration::from_millis(500), m.next_video()).await
@@ -557,12 +508,9 @@ mod tests {
             got[0], got[1]
         );
         assert_eq!(got[0], TARGET);
-        // 只看每帧自己开始到达的时刻时也会降一些（丢了帧开头的包时它自己晚到），大约到 3.6 Mbps；
-        // 加上等前面的帧之后降到 1.5～2.3 Mbps
         assert!(got[1] * 10 <= TARGET * 3, "{got:?}");
     }
 
-    /// 确认了的帧流不用管了（序号会绕回）；放弃的是控制端解到的那一帧之后的
     #[tokio::test]
     async fn frame_streams_are_forgotten_when_acked_and_reset_when_abandoned() {
         let (client, _server) = crate::tests::quic_pair().await;

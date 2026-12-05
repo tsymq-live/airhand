@@ -1,5 +1,3 @@
-//! 控制码登记、账号身份绑定、在线状态推送与会话准入控制。
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -26,13 +24,10 @@ use super::{Broker, OnlineDeviceLive, OnlineHostSnapshot, SignalTx, close};
 use crate::codes::{Barrier, Owner, RETIRED_HOLD};
 use crate::store::{NewConnectionLog, now_secs};
 
-/// 被控端掉线后，控制码保留的时长（期间只有原设备能取回）。固定的控制码（`keep`）一直保留，见 [`crate::codes`]。
 pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// 每条控制端连接最多同时等这么多个被控端上线，再多就忘掉最早的
 pub(super) const MAX_WAITING: usize = 32;
 
-/// 节点 RTT 探测上报超过 15 分钟视为过期。
 const LATENCY_STALE: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone)]
@@ -59,10 +54,8 @@ pub(super) struct ControllerConn {
 
 pub(super) struct HostEntry {
     conn_id: u64,
-    /// 登记完了、告诉过它控制码（[`Broker::announce`]）：之前的连接请求和控制码不存在时答得一样
     pub(super) ready: bool,
     secrets: Secrets,
-    /// 被控端发过 [`ClientMsg::Release`]：断开后不再保留这个控制码
     pub(super) released: bool,
     name: String,
     os: String,
@@ -79,16 +72,13 @@ pub(super) struct Reserved {
     until: Instant,
 }
 
-/// 等被控端上线的控制端
 pub(super) struct Waiter {
     conn_id: u64,
     tx: SignalTx,
 }
 
-/// 发起连接请求的控制端（一条连接）
 struct Ctrl<'a> {
     conn_id: u64,
-    /// 限速按这个来源统计（[`limiter_key`]）
     ip: IpAddr,
     peer: SocketAddr,
     name: &'a str,
@@ -103,24 +93,15 @@ fn observed(conn: &quinn::Connection) -> SocketAddr {
     SocketAddr::new(a.ip().to_canonical(), a.port())
 }
 
-/// 连接请求被拒绝的原因（发给控制端的是 [`Denied::error`]）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Denied {
-    /// 控制码不存在，或者被控端还没准备好（正在注册、正在断开）：算一次猜错，晚一点回答。
     Unknown,
-    /// 回答带凭证的请求或已登录本人离线设备：被控端不在线
     Offline,
-    /// 重连凭证作废了，或者不是本服务器为这个控制码发的
     Revoked,
-    /// 猜错次数过多
     Limited,
-    /// 短时间内向这台被控端发起了太多会话
     Flooding,
-    /// 对方会话数已满
     Busy,
-    /// 服务器禁止双方均未登录的纯游客中转连接
     GuestDisabled,
-    /// 当前无健康可用的边缘中继节点
     NoRelay,
 }
 
@@ -157,7 +138,6 @@ impl Denied {
     }
 }
 
-/// 注册被拒绝的原因（关闭连接时告诉被控端）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
     Limited,
@@ -731,7 +711,6 @@ impl Broker {
                                         .await
                                         .unwrap_or(false) =>
                             {
-                                // 本人账号下目前离线的设备：不计猜错、不罚时 400ms，立即登记等待上线通知
                                 match self.connect_or_wait_owned(
                                     &ctrl,
                                     code,
@@ -1104,8 +1083,6 @@ impl Broker {
         }
     }
 
-    // ───────────────────────────── 管理端与个人门户状态接口 ─────────────────────────────
-
     pub fn online_device_lives(&self) -> HashMap<String, OnlineDeviceLive> {
         let hosts = self.hosts.lock();
         let mut map = HashMap::new();
@@ -1147,7 +1124,6 @@ impl Broker {
         out
     }
 
-    /// 解绑一台在线或离线的绑定设备：清除其内存账号身份，通知被控端清除绑定，并通知主人离线。
     pub fn unbind_device(&self, device_id: &str) {
         let mut offline_note = None;
         {

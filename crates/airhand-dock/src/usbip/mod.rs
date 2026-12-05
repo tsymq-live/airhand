@@ -1,6 +1,3 @@
-//! USB/IP: the wire format, the per-device link that answers URBs, and a TCP server that exports
-//! devices to USB/IP clients (usbip-win2's kernel driver, Linux `usbip attach`).
-
 pub(crate) mod link;
 pub mod proto;
 pub(crate) mod server;
@@ -8,8 +5,6 @@ pub(crate) mod stream;
 
 use std::fmt;
 
-/// Where a device sits on the virtual bus: the USB/IP bus id `"<bus>-<dev>"` and device id
-/// `bus << 16 | dev`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId {
     pub bus: u16,
@@ -21,12 +16,10 @@ impl DeviceId {
         (self.bus as u32) << 16 | self.dev as u32
     }
 
-    /// Parses `"<bus>-<dev>"`.
     pub fn parse(busid: &[u8]) -> Option<Self> {
         let s = std::str::from_utf8(busid).ok()?;
         let (bus, dev) = s.split_once('-')?;
         let id = Self { bus: bus.parse().ok()?, dev: dev.parse().ok()? };
-        // Only the canonical spelling ("1-02" or "+1-2" name nothing).
         (id.to_string() == s).then_some(id)
     }
 }

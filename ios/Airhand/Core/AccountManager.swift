@@ -868,47 +868,36 @@ final class AccountManager {
     }
 
     @MainActor
-    func renameOwnedDevice(_ id: String, alias: String) async throws {
+    private func rpcRefresh(_ op: String, params: JSON, requireObj: Bool = true, bestEffortRefresh: Bool = false) async throws {
         do {
-            _ = try await rpcObj("updateOwned", params: ["id": id, "alias": alias.trimmingCharacters(in: .whitespacesAndNewlines)])
-            _ = try await refreshDevices()
+            if requireObj { _ = try await rpcObj(op, params: params) } else { _ = try await rpc(op, params: params) }
+            if bestEffortRefresh { _ = try? await refreshDevices() } else { _ = try await refreshDevices() }
         } catch {
             handleError(error)
             throw error
         }
+    }
+
+    private func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @MainActor
+    func renameOwnedDevice(_ id: String, alias: String) async throws {
+        try await rpcRefresh("updateOwned", params: ["id": id, "alias": trimmed(alias)])
     }
 
     @MainActor
     func moveOwnedDevice(_ id: String, groupId: String?) async throws {
-        do {
-            _ = try await rpcObj("updateOwned", params: ["id": id, "groupId": groupId ?? NSNull()])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("updateOwned", params: ["id": id, "groupId": groupId ?? NSNull()])
     }
 
     @MainActor
     func renameSavedDevice(_ id: String, alias: String) async throws {
-        do {
-            _ = try await rpcObj("updateSaved", params: ["id": id, "alias": alias.trimmingCharacters(in: .whitespacesAndNewlines)])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("updateSaved", params: ["id": id, "alias": trimmed(alias)])
     }
 
     @MainActor
     func moveSavedDevice(_ id: String, groupId: String?) async throws {
-        do {
-            _ = try await rpcObj("updateSaved", params: ["id": id, "groupId": groupId ?? NSNull()])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("updateSaved", params: ["id": id, "groupId": groupId ?? NSNull()])
     }
 
     @MainActor
@@ -925,35 +914,17 @@ final class AccountManager {
 
     @MainActor
     func createGroup(_ name: String) async throws {
-        do {
-            _ = try await rpcObj("createGroup", params: ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("createGroup", params: ["name": trimmed(name)])
     }
 
     @MainActor
     func renameGroup(_ id: String, name: String) async throws {
-        do {
-            _ = try await rpcObj("updateGroup", params: ["id": id, "name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("updateGroup", params: ["id": id, "name": trimmed(name)])
     }
 
     @MainActor
     func deleteGroup(_ id: String) async throws {
-        do {
-            _ = try await rpc("deleteGroup", params: ["id": id])
-            _ = try await refreshDevices()
-        } catch {
-            handleError(error)
-            throw error
-        }
+        try await rpcRefresh("deleteGroup", params: ["id": id], requireObj: false)
     }
 
     private struct PendingPrefs {

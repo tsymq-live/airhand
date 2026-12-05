@@ -1,10 +1,3 @@
-//! macOS / Linux 的伪终端：`openpty` 开一对，shell 在新的会话里（`setsid`），从终端那一头（slave）读写，
-//! 以伪终端为控制终端（`TIOCSCTTY`）。shell 是登录 shell（argv[0] 前面加 `-`，和 login(1)、终端程序一样）：
-//! `~/.zprofile`、`~/.bash_profile` 这些都读，`PATH` 和平时打开终端时一样（Homebrew、nvm……）。
-//!
-//! 读输出的一端用 `poll` 等着、隔一会儿看一眼结束了没有：结束终端时读线程马上读到结尾、放开伪终端（后台还拿着终端的程序
-//! 收到挂断），不会一直卡在 `read` 里。
-
 use std::ffi::{CStr, OsString};
 use std::fs::File;
 use std::io::Read;
@@ -21,9 +14,7 @@ use airhand_link::host::{Pty, PtyControl, SpawnError};
 use airhand_proto::terminal::TermSize;
 use tracing::info;
 
-/// 结束终端时先挂断，这么久还没退出就强制结束
 const KILL_WAIT: Duration = Duration::from_secs(2);
-/// 读输出时多久看一眼终端结束了没有
 const POLL_MS: i32 = 250;
 
 fn winsize(size: TermSize) -> libc::winsize {
@@ -43,7 +34,6 @@ fn cloexec(fd: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 登录的用户的 shell 和主目录（passwd 里的；没有就看环境变量）
 fn user_shell() -> (PathBuf, Option<PathBuf>) {
     let mut shell = None;
     let mut home = None;
@@ -77,7 +67,6 @@ fn user_shell() -> (PathBuf, Option<PathBuf>) {
     (shell, home.or_else(dirs::home_dir))
 }
 
-/// 伪终端的读端（见模块说明）：结束了（`closed`）就读到结尾
 struct Reader {
     fd: File,
     closed: Arc<AtomicBool>,
@@ -106,7 +95,6 @@ impl Read for Reader {
                 continue;
             }
             return match self.fd.read(buf) {
-                // Linux：终端那一头都关了（程序都退出了）时读到 EIO：就是结尾
                 Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(0),
                 r => r,
             };
@@ -117,13 +105,10 @@ impl Read for Reader {
 struct Control {
     master: OwnedFd,
     pid: libc::pid_t,
-    /// shell 退出了（等到了）：之后不再给这个进程号发信号（可能已经给了别的进程）
     exited: Arc<AtomicBool>,
-    /// 结束了：读端读到结尾
     closed: Arc<AtomicBool>,
 }
 
-/// 给 shell 的进程组（`pid`）和终端现在的前台进程组发信号
 fn signal(master: RawFd, pid: libc::pid_t, sig: libc::c_int) {
     unsafe {
         let fg = libc::tcgetpgrp(master);
@@ -137,7 +122,6 @@ fn signal(master: RawFd, pid: libc::pid_t, sig: libc::c_int) {
 impl PtyControl for Control {
     fn resize(&self, size: TermSize) -> std::io::Result<()> {
         let ws = winsize(size);
-        // 终端的前台进程组随之收到 SIGWINCH
         if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -163,7 +147,6 @@ impl PtyControl for Control {
             return;
         }
         signal(self.master.as_raw_fd(), self.pid, libc::SIGHUP);
-        // 不理挂断的：过一会儿强制结束
         let (pid, master, exited) = (self.pid, self.master.try_clone().ok(), self.exited.clone());
         let _ = std::thread::Builder::new()
             .name("terminal-kill".into())
@@ -178,7 +161,6 @@ impl PtyControl for Control {
     }
 }
 
-/// 开一个伪终端，跑登录的用户的 shell（`configured`：config.toml 的 `terminal_shell`，一个 shell 的路径）
 pub fn spawn(size: TermSize, configured: Option<&str>) -> Result<Pty, SpawnError> {
     spawn_shell(size, configured).map_err(SpawnError::failed)
 }
@@ -203,7 +185,6 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         return Err(std::io::Error::last_os_error());
     }
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    // shell 不要拿着本进程这一头（也不要多拿一份终端那一头）
     cloexec(master.as_raw_fd())?;
     cloexec(slave.as_raw_fd())?;
 
@@ -212,7 +193,6 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sh".into());
     let mut cmd = Command::new(&shell);
-    // 登录 shell：argv[0] 前面加 `-`
     cmd.arg0(format!("-{name}"))
         .env("TERM", super::TERM)
         .env("COLORTERM", "truecolor")
@@ -220,7 +200,6 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
-    // 本进程的环境里可能没有语言设置（macOS 从启动台、登录项启动的程序没有 LANG）：命令行程序按 UTF-8 输出
     let has_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
@@ -240,7 +219,6 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
     }
     unsafe {
         cmd.pre_exec(|| {
-            // 新的会话，伪终端是它的控制终端（标准输入已经是终端那一头）
             if libc::setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -251,10 +229,8 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         });
     }
     let child = cmd.spawn()?;
-    // 终端那一头只留在 shell 里（Command 拿着的几份随它放开）
     drop(cmd);
     let pid = child.id() as libc::pid_t;
-    // 进程由 Control::wait 等（waitpid），Child 不用了
     drop(child);
     info!(pid, shell = %shell.display(), "started a shell in a pseudo terminal");
     let closed = Arc::new(AtomicBool::new(false));
@@ -280,7 +256,6 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// 真的开一个 sh：输入一条命令，输出里有它的结果；改得了大小；退出码对得上，之后读得到结尾
     #[test]
     fn runs_a_shell() {
         let pty = spawn(TermSize { cols: 80, rows: 25 }, Some("/bin/sh")).unwrap();
@@ -315,7 +290,6 @@ mod tests {
         control.kill();
     }
 
-    /// 结束终端：shell 收到挂断退出，读端读到结尾
     #[test]
     fn kill_hangs_up() {
         let pty = spawn(TermSize::default(), Some("/bin/sh")).unwrap();

@@ -1,4 +1,3 @@
-// 标题栏右侧的账号入口：未登录时打开原生登录 / 注册弹窗，已登录时展开账号、本机绑定与登出菜单。
 import { useEffect, useRef, useState } from "react";
 import {
   bindCurrentHost,

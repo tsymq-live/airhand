@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import UIKit
 
-/// 远端光标：形状由被控端发来，位置由本机决定（触控板模式下本机画出来）
 struct CursorState {
     var visible = true
     var image: CGImage? = nil
@@ -12,13 +11,6 @@ struct CursorState {
     var inFrame = false
 }
 
-/// 一个远程会话（看 / 操作一台设备）。连接、断线重连、等对方上线都在这里，界面只观察状态。
-///
-/// * 第一次连接失败（控制码不对、对方不在线、要配对码……）：`.failed`，回到首页显示原因；
-/// * 连上之后断了：带着重连凭证自动重连（`.reconnecting`）；对方离线了就等它上线（`.waitingHost`）；
-/// * 对方断开了我们 / 换了控制码：`.ended`，不再重连。
-///
-/// 和 Android 的 RemoteSession.kt 是同一套逻辑。
 @Observable
 final class RemoteSession {
     enum Phase: Equatable {
@@ -41,53 +33,36 @@ final class RemoteSession {
     private(set) var currentDisplay = 0
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
-    /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
     private(set) var notices: [String: Notice] = [:]
     private(set) var videoSize: CGSize?
     private(set) var audioOn: Bool
     private(set) var avSyncOn: Bool
-    /// 锁定鼠标：一直只发移动了多少（被控端隐藏光标时会自动这样，这是手动打开的）
     var mouseLock = false
     private(set) var audioError: String?
     private(set) var quality: Quality
-    /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
     private(set) var guestThrottled = false
-    /// 被控端能不能接本机的麦克风（ready / busy / noDevice ...），nil：不支持
     private(set) var micState: String?
     private(set) var micOn = false
-    /// 对方的防窥模式（Hello 之后对方会说，之后有变化再说）。对方不支持（Linux、手机、旧版本）、还没说、
-    /// 重连的间隙里为 nil：不显示这个开关。整台被控端一个状态，别的控制端打开 / 关掉了这里也跟着变
     private(set) var privacyState: PrivacyState?
-    /// 没能打开防窥的原因（英文技术信息，对方给的）
     private(set) var privacyDetail: String?
-    /// 对方能不能接这里的手柄（Hello 之后对方会说，见 Gamepads.swift）。对方不能接（手机、旧版本）、还没说、
-    /// 重连的间隙里为 nil：不读手柄
     private(set) var gamepadState: GamepadSupport?
-    /// 对方插不上虚拟手柄的原因（英文技术信息）
     private(set) var gamepadDetail: String?
-    /// 把这里的手柄插到对方电脑上（开关，默认开）
     private(set) var gamepadEnabled: Bool
     private(set) var preferredCodec: String?
     private(set) var preferredTouchMode: String?
-    /// 游戏让第 pad 个手柄震动（大、小马达 0-255；在会话的线程上）：界面交给 Gamepads
     @ObservationIgnored var onRumble: ((Int, Int, Int) -> Void)?
-    /// 让对方释放了所有按键（对方也把手柄放回了原位）：界面让 Gamepads 重新发一遍手柄现在的样子
     @ObservationIgnored var onReleaseAll: (() -> Void)?
-    /// 这里接着的手柄（会话界面建的，菜单里列出来）
     @ObservationIgnored weak var gamepads: Gamepads?
-    /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
     @ObservationIgnored private(set) var cursor = CursorState()
 
-    /// 对方的平台：连上之后以对方报告的为准，之前按系统名称猜
     var os: OsKind {
         if let p = hello?.platform, p != .unknown { return p }
         return OsKind.of(hostOs)
     }
 
-    /// 只能看（对方是 iPhone / iPad）
     var viewOnly: Bool { os == .ios }
 
     @ObservationIgnored private weak var app: AppModel?
@@ -100,7 +75,6 @@ final class RemoteSession {
     @ObservationIgnored private var woken = false
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var background = false
-    /// 远程画面不在屏幕上（回到了首页）：降到 5 fps，声音照常
     @ObservationIgnored private var hidden = false
     @ObservationIgnored private var connectedOnce = false
     @ObservationIgnored private var handle: Int64 = 0
@@ -116,7 +90,6 @@ final class RemoteSession {
     @ObservationIgnored private var sentSettings: Quality?
     @ObservationIgnored private var sentAudio = false
     @ObservationIgnored private var privacyPref = false
-    /// 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。只在主线程上用
     @ObservationIgnored private var privacyWanted = false
     @ObservationIgnored private var micPref = false
     @ObservationIgnored private var preferredDisplayName: String?
@@ -224,8 +197,6 @@ final class RemoteSession {
         t.start()
     }
 
-    // ───────────────────────────── 连接 ─────────────────────────────
-
     private func signal() {
         wake.lock()
         woken = true
@@ -265,12 +236,10 @@ final class RemoteSession {
             }
             if closed { break }
             let h = client.handle
-            // 画质、显示器、防窥这些状态都在主线程上改：在主线程上读
             let (settings, privacy) = DispatchQueue.main.sync { (currentSettings(), privacyWanted) }
             sentSettings = settings
             let withAudio = audioOn && !background
             sentAudio = withAudio
-            // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
                                        privacy: privacy)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
@@ -283,7 +252,6 @@ final class RemoteSession {
                 onConnected(h, ok, UInt32(s))
                 guard let end = pump(h, UInt32(s)) else { break }
                 sid = -1
-                // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
                     self.privacyState = nil
                     self.privacyDetail = nil
@@ -326,7 +294,6 @@ final class RemoteSession {
         }
     }
 
-    /// 等到连上服务器。返回 nil 表示连上了；第一次连接时等不到就返回原因
     private func waitServer(_ limit: Double) -> Problem? {
         let start = Date()
         while !closed {
@@ -363,7 +330,6 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
-            // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
             self.privacyDetail = nil
             self.gamepadState = nil
@@ -390,7 +356,6 @@ final class RemoteSession {
         setPhase(.live)
     }
 
-    /// 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 nil
     private func pump(_ h: Int64, _ s: UInt32) -> (problem: Problem, retry: Bool)? {
         while !closed {
             if client.handle != h { return (Problem(kind: "serverLost", detail: "connection restarted"), true) }
@@ -518,7 +483,6 @@ final class RemoteSession {
                 case "captureFailed": m["capture"] = n
                 case "audioFailed": m["audio"] = n
                 case "missingPermissions": m["permissions"] = (!n.screen && !n.input) ? nil : n
-                // 对方 Mac 走 Wi-Fi、AWDL 开着：插上网线、暂停了 AWDL 时撤下
                 case "awdl": m["awdl"] = n.active ? n : nil
                 default: m[n.kind] = n
                 }
@@ -556,11 +520,9 @@ final class RemoteSession {
             let detail = e.str("detail")
             main {
                 let was = self.privacyState
-                // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 self.privacyWanted = state.active
                 self.privacyState = state
                 self.privacyDetail = detail
-                // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
             }
         case "gamepad":
@@ -575,8 +537,6 @@ final class RemoteSession {
         default: break
         }
     }
-
-    // ───────────────────────────── 画质 ─────────────────────────────
 
     private func currentSettings() -> Quality {
         var q = quality
@@ -614,9 +574,6 @@ final class RemoteSession {
         command { Commands.settings($0, s) }
     }
 
-    // ───────────────────────────── 命令 ─────────────────────────────
-
-    /// 给当前会话发命令。没连上时丢掉
     func command(_ make: @escaping (UInt32) -> JSON) {
         let h = handle
         let s = sid
@@ -626,19 +583,16 @@ final class RemoteSession {
         if r.contains("\"err\"") { Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)") }
     }
 
-    /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
         guard !viewOnly, phase == .live else { return }
         sender.send(events, now: now)
         if events.contains(where: { $0.str("type") == "releaseAll" }) { onReleaseAll?() }
     }
 
-    /// 这里的手柄的输入（Gamepads 拼好的）。`now=false` 的和后面的合并
     func gamepad(_ events: [JSON], now: Bool) {
         if phase == .live, gamepadEnabled { sender.send(events, now: now) }
     }
 
-    /// 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们
     func setGamepadEnabled(_ on: Bool) {
         guard on != gamepadEnabled else { return }
         if !on, phase == .live, gamepadState != nil {
@@ -654,7 +608,6 @@ final class RemoteSession {
         if fromUser { persistPrefs() }
     }
 
-    /// 画面放大了 / 缩回去了：放大时向对方要放大后看得清的分辨率，手指停下来一会儿才发
     func setZoom(_ zoomed: Bool, shown: CGSize) {
         let want = zoomed ? shown : nil
         if want == zoomWanted { return }
@@ -668,7 +621,6 @@ final class RemoteSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
-    /// 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低
     var usableCodecs: [Codec] { Codec.priority.filter { (hello?.codecs ?? []).contains($0) && VideoDecoder.decodable.contains($0) } }
 
     private func pickCodec(_ host: [Codec]) -> Codec {
@@ -677,7 +629,6 @@ final class RemoteSession {
         return usable.first ?? .h264
     }
 
-    /// 选编码格式（nil = 自动）：只记住当前设备的偏好
     func setCodec(_ c: Codec?) {
         preferredCodec = c?.wire ?? ""
         if let host = hello?.codecs {
@@ -752,9 +703,6 @@ final class RemoteSession {
         decoder.refreshTiming()
     }
 
-    // ── 麦克风 ──
-
-    /// 打开 / 关闭本机麦克风（转发给被控端，它那边的程序当作一个麦克风用）
     func setMic(_ on: Bool) {
         if on == micOn { return }
         if on {
@@ -814,10 +762,6 @@ final class RemoteSession {
         main { self.micOn = false }
     }
 
-    // ── 防窥模式 ──
-
-    /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
-    /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
         guard !viewOnly else { return }
         if let s = privacyState, !s.usable { return }
@@ -830,9 +774,6 @@ final class RemoteSession {
         privacyState = on ? .starting : .off
     }
 
-    // ── 其他 ──
-
-    /// 系统操作（只有对方在 Hello 里列出的才发）
     func system(_ a: SystemAction) {
         if hello?.actions.contains(a) == true { input([Input.system(a)]) }
     }
@@ -841,7 +782,6 @@ final class RemoteSession {
         if !text.isEmpty { command { Commands.clipboard($0, text) } }
     }
 
-    /// 以键盘输入的方式把文本打到对方当前的输入框里
     func typeText(_ text: String) {
         var rest = Substring(text)
         while !rest.isEmpty {
@@ -851,8 +791,6 @@ final class RemoteSession {
         }
     }
 
-    /// 把本机的文件放进对方的剪贴板（对方粘贴时才传）。文件描述符不管成不成都归这里：
-    /// 交给 Rust 就由 Rust 关（出错时也是），没连着时在这里关
     func offerFiles(_ files: [JSON]) -> Bool {
         let h = handle
         let s = sid
@@ -872,7 +810,6 @@ final class RemoteSession {
         sendSettings()
     }
 
-    /// 画面不在屏幕上（应用切到后台）：降到很低的帧率，回来时恢复
     func setBackground(_ bg: Bool) {
         if background == bg { return }
         background = bg
@@ -887,7 +824,6 @@ final class RemoteSession {
         } else if audioOn {
             startAudio()
         }
-        // 回到前台：系统可能已经让解码器失效了，从关键帧重新开始
         if !background { decoder.restart() }
     }
 
@@ -912,7 +848,6 @@ final class RemoteSession {
         if case .failed = phase {} else { phase = .closed }
     }
 
-    /// 光标形状：头后面的 RGBA（非预乘）→ CGImage
     static func cursorImage(_ b: UnsafeRawBufferPointer, _ w: Int, _ h: Int) -> CGImage? {
         let o = Media.headerLen(b)
         guard w > 0, h > 0, w <= 256, h <= 256, b.count >= o + w * h * 4 else { return nil }
@@ -924,11 +859,9 @@ final class RemoteSession {
     }
 }
 
-/// 向对方要多大的画面（被控端只认“短边上限”），和 Android 的 VideoFit 一样
 enum VideoFit {
     static let zoomSteps = [720, 1080, 1440, 2160]
 
-    /// 双指放大之后要的短边上限（按档位往上取，够到对方屏幕的短边就是原始分辨率 0）
     static func zoomMaxShort(_ srcW: Int, _ srcH: Int, _ shownW: CGFloat, _ shownH: CGFloat) -> Int {
         let short = min(srcW, srcH)
         guard short > 0, shownW > 0, shownH > 0 else { return 0 }

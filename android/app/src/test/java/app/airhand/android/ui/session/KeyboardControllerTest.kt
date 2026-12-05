@@ -5,7 +5,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** 软键盘的文字、粘滞修饰键、外接键盘的按键变成什么输入事件 */
 class KeyboardControllerTest {
     private val sent = ArrayList<String>()
     private var swap = false
@@ -60,8 +59,6 @@ class KeyboardControllerTest {
         assertEquals(listOf("ControlLeft↓", "ShiftLeft↓", "Slash↓", "Slash↑", "ShiftLeft↑", "ControlLeft↑"), sent)
     }
 
-    // ───────────── 外接键盘 ─────────────
-
     @Test
     fun physicalKeysAreSentAsPressed() {
         kb.keyDown("ShiftLeft", KeyEvent.META_SHIFT_ON)
@@ -72,7 +69,6 @@ class KeyboardControllerTest {
         assertEquals(listOf("ShiftLeft↓", "KeyA↓", "KeyA↓", "KeyA↑", "ShiftLeft↑"), sent)
     }
 
-    /** Ctrl 的按下被输入法或者系统拿走了，只能从 C 的 metaState 看出来：和 C 一起按一下，C 的抬起不再发 */
     @Test
     fun modifierMissedByTheAppIsAddedFromMetaState() {
         kb.keyDown("KeyC", KeyEvent.META_CTRL_ON)
@@ -107,7 +103,6 @@ class KeyboardControllerTest {
         assertEquals(listOf("MetaLeft↓", "KeyC↓", "KeyC↑", "MetaLeft↑"), sent)
     }
 
-    /** 按着时改了开关：松开的还是按下时发的那个，对方那边不会卡着 ⌘ */
     @Test
     fun releaseMatchesWhatWasPressed() {
         swap = true
@@ -117,7 +112,6 @@ class KeyboardControllerTest {
         assertEquals(listOf("MetaLeft↓", "MetaLeft↑"), sent)
     }
 
-    /** 快捷键栏上的修饰键写的是什么就发什么，不跟着互换 */
     @Test
     fun stickyKeysAreNotSwapped() {
         swap = true
@@ -142,7 +136,6 @@ class KeyboardControllerTest {
         assertEquals(KeyboardController.Sticky.OFF, kb.state(KeyboardController.Mod.CTRL))
     }
 
-    /** 窗口失去焦点：按着的都松开（后按的先松），之后才到的抬起不再发 */
     @Test
     fun releaseKeysLetsGoOfEverything() {
         swap = true

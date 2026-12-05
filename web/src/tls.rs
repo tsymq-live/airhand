@@ -1,8 +1,3 @@
-//! 网页的 HTTPS 证书。
-//!
-//! 浏览器只在安全的页面（HTTPS 或 localhost）上提供 WebCodecs 视频解码，所以从其它电脑打开控制台必须用 HTTPS。
-//! 默认用自签名证书（浏览器第一次打开时会提示不受信任，确认继续即可）；也可以换成自己的证书。
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,11 +10,9 @@ use tracing::info;
 
 pub struct Tls {
     pub acceptor: TlsAcceptor,
-    /// 叶子证书的 SHA-256 指纹（浏览器的证书详情里能看到，可以核对）
     pub fingerprint: String,
 }
 
-/// 读取证书；文件不存在时生成一张自签名证书写进去（之后重启都用它，浏览器就不会每次都提示）。
 pub fn load_or_generate(cert_path: &Path, key_path: &Path, names: &[String]) -> Result<Tls> {
     if !cert_path.exists() || !key_path.exists() {
         info!(
@@ -59,7 +52,6 @@ pub fn load_or_generate(cert_path: &Path, key_path: &Path, names: &[String]) -> 
     build(chain, key)
 }
 
-/// 临时生成一张自签名证书（只在内存里，重启后会换一张）。
 pub fn generate(names: &[String]) -> Result<Tls> {
     let ck = rcgen::generate_simple_self_signed(names.to_vec())
         .context("can't generate the certificate")?;
@@ -78,7 +70,6 @@ fn build(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Re
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .context("the certificate and private key don't match")?;
-    // WebSocket 走 HTTP/1.1 的 Upgrade
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Tls {
         acceptor: TlsAcceptor::from(Arc::new(config)),
@@ -98,7 +89,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("airhand-web-tls-{}", std::process::id()));
         let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
         let first = load_or_generate(&cert, &key, &["localhost".into()]).unwrap();
-        // 第二次读取同一张证书
         let again = load_or_generate(&cert, &key, &["localhost".into()]).unwrap();
         assert_eq!(first.fingerprint, again.fingerprint);
         let _ = std::fs::remove_dir_all(&dir);

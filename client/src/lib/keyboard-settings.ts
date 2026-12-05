@@ -1,4 +1,3 @@
-// 键盘与热键设置：热键穿透（系统热键 / 控制台标签热键 / 自定义规则）、macOS 键位映射、Keyboard Lock。
 import type { Platform } from "./api";
 
 export type ModifierTarget = "ctrl" | "alt" | "meta" | "capsLock";
@@ -88,12 +87,6 @@ export const DEFAULT_MAC_KEYMAP: MacKeymapSettings = {
   localMacOptMode: "alt",
 };
 
-export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
-  passthrough: DEFAULT_HOTKEY_PASSTHROUGH,
-  mac: DEFAULT_MAC_KEYMAP,
-  customHotkeys: [],
-};
-
 export function defaultKeyboardSettings(): KeyboardSettings {
   return {
     passthrough: { ...DEFAULT_HOTKEY_PASSTHROUGH },
@@ -106,44 +99,18 @@ function normMod(v: unknown, fallback: ModifierTarget): ModifierTarget {
   return v === "ctrl" || v === "alt" || v === "meta" || v === "capsLock" ? v : fallback;
 }
 
-export function applyMacRemotePreset(
-  mac: MacKeymapSettings,
-  preset: MacRemotePreset,
-): MacKeymapSettings {
-  switch (preset) {
-    case "default":
-      return {
-        ...mac,
-        remotePreset: "default",
-        remoteCtrl: "ctrl",
-        remoteAlt: "alt",
-        remoteMeta: "meta",
-        remoteCapsLock: "capsLock",
-      };
-    case "swapCtrlCmd":
-      return {
-        ...mac,
-        remotePreset: "swapCtrlCmd",
-        remoteCtrl: "meta",
-        remoteAlt: "alt",
-        remoteMeta: "ctrl",
-        remoteCapsLock: "capsLock",
-      };
-    case "swapAltCmd":
-      return {
-        ...mac,
-        remotePreset: "swapAltCmd",
-        remoteCtrl: "ctrl",
-        remoteAlt: "meta",
-        remoteMeta: "alt",
-        remoteCapsLock: "capsLock",
-      };
-    case "custom":
-      return {
-        ...mac,
-        remotePreset: "custom",
-      };
-  }
+const MAC_REMOTE_PRESETS: Record<
+  Exclude<MacRemotePreset, "custom">,
+  Pick<MacKeymapSettings, "remoteCtrl" | "remoteAlt" | "remoteMeta">
+> = {
+  default: { remoteCtrl: "ctrl", remoteAlt: "alt", remoteMeta: "meta" },
+  swapCtrlCmd: { remoteCtrl: "meta", remoteAlt: "alt", remoteMeta: "ctrl" },
+  swapAltCmd: { remoteCtrl: "ctrl", remoteAlt: "meta", remoteMeta: "alt" },
+};
+
+export function applyMacRemotePreset(mac: MacKeymapSettings, preset: MacRemotePreset): MacKeymapSettings {
+  if (preset === "custom") return { ...mac, remotePreset: "custom" };
+  return { ...mac, remotePreset: preset, ...MAC_REMOTE_PRESETS[preset], remoteCapsLock: "capsLock" };
 }
 
 export function sanitizeKeyboardSettings(raw?: Partial<KeyboardSettings> | null): KeyboardSettings {
@@ -215,9 +182,6 @@ function targetCode(target: ModifierTarget, side: "Left" | "Right"): string {
   }
 }
 
-/**
- * 构造物理键码 → 远端键码的修饰键映射表（不包含恒等映射）。
- */
 export function buildModifierMap(opts: {
   localIsMac: boolean;
   remotePlatform: Platform | null;
@@ -270,9 +234,6 @@ export function buildModifierMap(opts: {
   return map;
 }
 
-/**
- * 判定远程画面获得焦点时，某一快捷键是穿透到远端还是留给本机/控制台处理。
- */
 export function classifyHotkey(
   e: KeyEventLike,
   settings: KeyboardSettings,
@@ -363,64 +324,27 @@ export function classifyHotkey(
   return "passthrough";
 }
 
-/**
- * 全屏时向浏览器 Keyboard Lock API 申请锁定的物理键位列表。
- */
 export function keyboardLockCodes(settings: KeyboardSettings): string[] {
   const pt = settings.passthrough;
   if (!pt.enabled) return [];
 
   const codes = new Set<string>();
-  if (pt.altTab) {
-    codes.add("Tab");
-    codes.add("AltLeft");
-    codes.add("AltRight");
-  }
-  if (pt.metaKey) {
-    codes.add("MetaLeft");
-    codes.add("MetaRight");
-  }
-  if (pt.altF4) {
-    codes.add("F4");
-    codes.add("AltLeft");
-    codes.add("AltRight");
-    codes.add("KeyQ");
-  }
-  if (pt.printScreen) {
-    codes.add("PrintScreen");
-  }
-  if (pt.ctrlShiftEsc) {
-    codes.add("Escape");
-    codes.add("ControlLeft");
-    codes.add("ControlRight");
-    codes.add("ShiftLeft");
-    codes.add("ShiftRight");
-  }
-  if (pt.f11) {
-    codes.add("F11");
-  }
-  if (pt.spotlight) {
-    codes.add("Space");
-    codes.add("MetaLeft");
-    codes.add("MetaRight");
-  }
-  if (pt.escape) {
-    codes.add("Escape");
-  }
+  const add = (...keys: string[]) => keys.forEach((k) => codes.add(k));
+  if (pt.altTab) add("Tab", "AltLeft", "AltRight");
+  if (pt.metaKey) add("MetaLeft", "MetaRight");
+  if (pt.altF4) add("F4", "AltLeft", "AltRight", "KeyQ");
+  if (pt.printScreen) add("PrintScreen");
+  if (pt.ctrlShiftEsc) add("Escape", "ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight");
+  if (pt.f11) add("F11");
+  if (pt.spotlight) add("Space", "MetaLeft", "MetaRight");
+  if (pt.escape) add("Escape");
   if (pt.consoleTabSwitch) {
-    codes.add("Tab");
-    codes.add("PageUp");
-    codes.add("PageDown");
-    for (let i = 1; i <= 9; i++) codes.add(`Digit${i}`);
+    add("Tab", "PageUp", "PageDown");
+    for (let i = 1; i <= 9; i++) add(`Digit${i}`);
   }
-  if (pt.consoleTabManage) {
-    codes.add("KeyT");
-    codes.add("KeyW");
-  }
+  if (pt.consoleTabManage) add("KeyT", "KeyW");
   for (const rule of settings.customHotkeys) {
-    if (rule.enabled && rule.action === "passthrough" && rule.code) {
-      codes.add(rule.code);
-    }
+    if (rule.enabled && rule.action === "passthrough" && rule.code) add(rule.code);
   }
   return [...codes];
 }

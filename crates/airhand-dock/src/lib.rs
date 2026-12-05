@@ -49,5 +49,4 @@ pub use dock::{Dock, DockOptions, Plugged};
 pub use error::{Error, ErrorKind, Result};
 pub use usb::{Pluggable, UsbDevice, VirtualDevice};
 
-/// Version of this library (`CARGO_PKG_VERSION`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

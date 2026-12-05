@@ -1,17 +1,3 @@
-//! Windows DXGI Desktop Duplication 采集。
-//!
-//! * 只在桌面有变化时才产生新帧；
-//! * 显卡支持视频处理器时（几乎都支持），画面复制进自己的纹理，留在显卡上（[`GpuFrame`]）：硬件编码器在同一个
-//!   设备上缩放、转换颜色、编码（见 `encoder/mf.rs`），需要像素时才读回内存（[`GpuFrame::read_pixels`]）。
-//!   不支持时每帧复制到 staging 纹理、读回内存；
-//! * `DuplicateOutput1` 可直接交付 BGRA8 或 FP16 桌面纹理。FP16 在显卡上转成下游共用的 SDR BGRA8；
-//! * 打开前先切到当前的输入桌面（见 [`crate::host::desktop`]）：UAC 确认框、锁屏出现时桌面复制会中断
-//!   （`DXGI_ERROR_ACCESS_LOST`），重新打开时就跟着切过去了；
-//! * 旋转了的显示器（竖屏）：桌面复制给出的是没有旋转的画面，复制时转成用户看到的方向（见 [`Rotation`]），
-//!   画面的宽高、方向与 [`DisplayInfo`]（桌面坐标）一致，控制端的鼠标坐标才能对上；
-//! * 双显卡电脑：DXGI 不管本进程的显卡偏好（[`ignore_gpu_preference`]），每块显示器留在真正接着它的显卡下面，
-//!   在那块显卡上建设备复制它。
-
 mod hdr;
 mod hybrid;
 
@@ -54,28 +40,18 @@ use windows::core::Interface;
 use super::overlay::{self, CursorBitmap};
 use super::{CaptureUpdate, Capturer, CursorVisibility, Frame, FramePool};
 
-// ───────────────────────────── GPU 上的画面 ─────────────────────────────
-
-/// 一次打开桌面复制所用的 D3D11 设备。GPU 上的画面属于它，编码器在同一个设备上处理这些画面。
-///
-/// 采集线程、各个会话的编码线程（视频处理器、读回）和硬件编码器都用这个设备的立即上下文，所以打开了多线程保护。
 pub struct D3dSource {
-    /// 见 [`super::next_source`]
     id: u64,
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    /// 显卡的 LUID（硬件编码器要在同一块显卡上）
     luid: u64,
-    /// 读回用的 staging 纹理
     staging: Mutex<Option<(ID3D11Texture2D, u32, u32)>>,
 }
 
-// D3D11 设备本身是线程安全的；立即上下文打开了多线程保护（见 `D3dSource::new`）
 unsafe impl Send for D3dSource {}
 unsafe impl Sync for D3dSource {}
 
 impl D3dSource {
-    /// 设备要带 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` 创建（视频处理器要用）
     pub(crate) fn new(device: ID3D11Device, ctx: ID3D11DeviceContext) -> Result<Self> {
         unsafe {
             device
@@ -107,15 +83,12 @@ impl D3dSource {
     }
 }
 
-/// 显卡的 LUID，按 `MFT_ENUM_ADAPTER_LUID` 的方式拼成 64 位（低 32 位是 LowPart）
 pub(crate) fn adapter_luid(adapter: &IDXGIAdapter) -> Result<u64> {
     let desc = unsafe { adapter.GetDesc() }.context("IDXGIAdapter::GetDesc")?;
     let l = desc.AdapterLuid;
     Ok(((l.HighPart as u32 as u64) << 32) | l.LowPart as u64)
 }
 
-/// GPU 上的一帧画面：没有旋转过的 BGRA 纹理（桌面复制给出的方向），转成用户看到的方向由用的一方做
-/// （视频处理器转，或者读回时转，见 [`Rotation`]）。
 #[derive(Clone)]
 pub struct GpuFrame {
     source: Arc<D3dSource>,
@@ -125,12 +98,10 @@ pub struct GpuFrame {
     rotation: Rotation,
 }
 
-// 纹理只在打开了多线程保护的设备上使用（见 D3dSource）
 unsafe impl Send for GpuFrame {}
 unsafe impl Sync for GpuFrame {}
 
 impl GpuFrame {
-    /// 在 `source` 的设备上新建一个 `w`×`h` 的纹理（还没有画面）
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -143,7 +114,6 @@ impl GpuFrame {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            // 和桌面复制给出的纹理一样；视频处理器的输入视图要求其一
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
@@ -160,7 +130,6 @@ impl GpuFrame {
         })
     }
 
-    /// 采集的编号（见 [`super::next_source`]）
     pub fn source(&self) -> u64 {
         self.source.id
     }
@@ -173,12 +142,10 @@ impl GpuFrame {
         &self.texture
     }
 
-    /// 纹理的尺寸（没有旋转的）
     pub fn texture_size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
-    /// 要顺时针转多少度才是用户看到的方向（0、90、180、270）
     pub fn rotation_degrees(&self) -> u32 {
         match self.rotation {
             Rotation::None => 0,
@@ -188,12 +155,10 @@ impl GpuFrame {
         }
     }
 
-    /// 这个纹理能不能装 `source` 下一帧 `w`×`h` 的画面
     fn reusable(&self, source: &D3dSource, w: u32, h: u32) -> bool {
         self.source.id == source.id && (self.width, self.height) == (w, h)
     }
 
-    /// 读回内存：转成用户看到的方向、紧密排列的 BGRA（`out` 的大小是转过之后的宽 × 高 × 4）
     pub(super) fn read_pixels(&self, out: &mut [u8]) -> Result<()> {
         let src = &*self.source;
         let (w, h) = (self.width, self.height);
@@ -240,10 +205,6 @@ fn staging_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Textur
     tex.ok_or_else(|| anyhow!("staging texture is null"))
 }
 
-/// 把映射出来的 `w`×`h` 原始画面转成用户看到的方向，紧密排列地写进 `dst`
-///
-/// # Safety
-/// `mapped` 是一个 `w`×`h` 的 BGRA 纹理映射出来的、还没有 Unmap
 unsafe fn copy_mapped(
     mapped: &D3D11_MAPPED_SUBRESOURCE,
     w: u32,
@@ -274,7 +235,6 @@ unsafe fn copy_mapped(
     }
 }
 
-/// 在 `adapter` 上创建 D3D11 设备：先要视频支持（视频处理器、画面留在显卡上），不行再不要
 pub(crate) fn create_device(
     adapter: &IDXGIAdapter1,
 ) -> Result<(ID3D11Device, ID3D11DeviceContext, bool)> {
@@ -313,8 +273,6 @@ pub(crate) fn create_device(
     }
 }
 
-// ───────────────────────────── 桌面复制 ─────────────────────────────
-
 struct Output {
     adapter: IDXGIAdapter1,
     output: IDXGIOutput1,
@@ -322,7 +280,6 @@ struct Output {
 }
 
 fn outputs() -> Result<Vec<Output>> {
-    // 被控端一启动就已经换掉了（见调用处），这里是保险：DXGI 按显卡偏好搬过的显示器复制不了
     ignore_gpu_preference();
     let mut list = Vec::new();
     unsafe {
@@ -348,7 +305,6 @@ fn outputs() -> Result<Vec<Output>> {
             }
         }
     }
-    // 主显示器排第一，其余按桌面坐标从左到右
     list.sort_by_key(|o| {
         let r = o.desc.DesktopCoordinates;
         (!is_primary(&o.desc), r.left, r.top)
@@ -363,7 +319,7 @@ fn is_primary(desc: &DXGI_OUTPUT_DESC) -> bool {
     };
     unsafe {
         if GetMonitorInfoW(desc.Monitor, &mut mi).as_bool() {
-            return mi.dwFlags & 1 != 0; // MONITORINFOF_PRIMARY
+            return mi.dwFlags & 1 != 0;
         }
     }
     let r = desc.DesktopCoordinates;
@@ -402,33 +358,23 @@ pub struct DxgiCapturer {
     ctx: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
     pixels: hdr::DesktopPixels,
-    /// 画面留在显卡上（显卡支持视频处理器时）；`None` 时每帧读回内存
     gpu: Option<Arc<D3dSource>>,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     first: bool,
     shape_buf: Vec<u8>,
-    /// 桌面复制上一次报告的硬件光标是否可见（不可见时每一帧都用 [`software_cursor`] 再看一次）
     hw_cursor: bool,
-    /// 这块显示器在桌面上的范围（物理像素）
     desktop: RECT,
-    /// 显示器的旋转方向（旋转方向变了桌面复制会中断，重新打开时更新）
     rotation: Rotation,
-    /// 硬件光标：带光标的画面把它画上去（见 `super` 的"带光标的画面"）
     pointer: Pointer,
-    /// 最新的原始画面：只有光标动了的时候，带光标的画面画在它上面
     last: Option<Arc<Frame>>,
-    /// 上一帧带光标的画面是按现在的画面和光标画的（不要带光标的画面时不再跟着更新）
     drawn_fresh: bool,
-    /// 把光标那一块读回来用的 staging 纹理
     pointer_staging: PointerStaging,
 }
 
-/// 把光标那一块从显卡上读回来用的 staging 纹理（够大就接着用）
 #[derive(Default)]
 struct PointerStaging(Option<(ID3D11Texture2D, u32, u32)>);
 
 impl PointerStaging {
-    /// 至少 `w`×`h` 的
     fn get(&mut self, device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
         if let Some((t, sw, sh)) = &self.0
             && *sw >= w
@@ -436,7 +382,6 @@ impl PointerStaging {
         {
             return Ok(t.clone());
         }
-        // 光标大小差不多：按 64 取整，形状变一点点不用重建
         let (w, h) = (w.div_ceil(64) * 64, h.div_ceil(64) * 64);
         let t = staging_texture(device, w, h)?;
         self.0 = Some((t.clone(), w, h));
@@ -444,9 +389,6 @@ impl PointerStaging {
     }
 }
 
-/// 桌面复制报的硬件光标。按微软的文档，位置就是形状左上角的位置（画的时候不用热点），
-/// 是用户看到的方向、这块显示器的画面坐标。光标在别的显示器上、隐藏了、改用了软件光标（已经在画面里了）
-/// 时都是不可见
 #[derive(Default)]
 struct Pointer {
     visible: bool,
@@ -454,12 +396,10 @@ struct Pointer {
     bitmap: Option<Arc<CursorBitmap>>,
 }
 
-// D3D11 设备只在采集线程内使用
 unsafe impl Send for DxgiCapturer {}
 
 impl DxgiCapturer {
     pub fn open(index: u8) -> Result<Self> {
-        // 没有权限打开安全桌面时（不是以 SYSTEM 运行）留在原来的桌面上，DuplicateOutput 会报 E_ACCESSDENIED
         crate::host::desktop::follow();
         let outs = outputs()?;
         let o = outs
@@ -538,7 +478,6 @@ impl DxgiCapturer {
         Ok(tex)
     }
 
-    /// 把桌面复制给出的纹理复制一份：显卡上的复制进帧缓冲池里的纹理，否则复制进 staging 纹理（之后读回）
     fn copy(&mut self, tex: &ID3D11Texture2D, pool: &mut FramePool) -> Result<Copied> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { tex.GetDesc(&mut desc) };
@@ -559,13 +498,11 @@ impl DxgiCapturer {
         g.rotation = self.rotation;
         self.pixels
             .copy(&self.device, &self.ctx, tex, &desc, &g.texture, false)?;
-        // 马上交给显卡去复制，不等用的一方提交
         unsafe { self.ctx.Flush() };
         Ok(Copied::Gpu(frame))
     }
 }
 
-/// 这一帧复制到哪里了
 enum Copied {
     Gpu(Arc<Frame>),
     Staging(ID3D11Texture2D, u32, u32),
@@ -583,7 +520,6 @@ impl Capturer for DxgiCapturer {
         } else if !self.drawn_fresh
             && let Some(base) = self.last.clone()
         {
-            // 刚开始要带光标的画面：用最新的画面马上给一帧，不等画面变化
             let drawn = self.draw_pointer(&base, Instant::now(), pool)?;
             self.drawn_fresh = true;
             return Ok(CaptureUpdate {
@@ -604,10 +540,6 @@ impl Capturer for DxgiCapturer {
         }
         let mut update = CaptureUpdate::default();
 
-        // 光标：位置由控制端本地光标负责，这里只同步可见性与形状。
-        // 硬件光标不可见时不一定是隐藏了，可能是改成了画进画面里的软件光标（见 software_cursor）：
-        // 这期间每一帧都再看一次，软件光标期间程序隐藏了光标（画面会变）也能发现
-        // 带光标的画面要不要重画：光标动了、出现 / 隐藏了、换了形状
         let mut pointer_changed = false;
         if info.LastMouseUpdateTime != 0 {
             self.hw_cursor = info.PointerPosition.Visible.as_bool();
@@ -627,8 +559,6 @@ impl Capturer for DxgiCapturer {
                 software_cursor(&self.desktop)
             };
             update.cursor_visibility = Some(visibility);
-            // 硬件光标不在这块显示器上、显示着：它在别的显示器上（见 software_cursor）。同时看好几个显示器时
-            // 这块显示器报的不算数（见 CursorSnapshot::here）
             update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
         }
         if info.PointerShapeBufferSize > 0 {
@@ -636,7 +566,6 @@ impl Capturer for DxgiCapturer {
             pointer_changed = true;
         }
 
-        // 仅鼠标移动（画面未变）时 LastPresentTime 为 0
         let copied = if info.LastPresentTime == 0 && !self.first {
             Ok(None)
         } else {
@@ -647,10 +576,8 @@ impl Capturer for DxgiCapturer {
                 .map(Some)
         };
         drop(res);
-        // 尽早释放，让 DWM 继续合成
         let _ = unsafe { self.dup.ReleaseFrame() };
         let Some(copied) = copied? else {
-            // 画面没变：光标动了的话，把它画在最新的画面上
             if draw
                 && (pointer_changed || !self.drawn_fresh)
                 && let Some(base) = self.last.clone()
@@ -681,8 +608,6 @@ impl Capturer for DxgiCapturer {
                 frame
             }
         };
-        // 采集时间用画面真正呈现的时刻（LastPresentTime），比"复制完成的时刻"更准，
-        // 声音包也用同一个时钟（QPC），音画同步就靠这两个时间戳对齐
         if let Some(t) = crate::host::clock::from_qpc(info.LastPresentTime) {
             Arc::get_mut(&mut frame).expect("unique frame").captured = t;
         }
@@ -698,8 +623,6 @@ impl Capturer for DxgiCapturer {
 }
 
 impl DxgiCapturer {
-    /// 带光标的画面：把硬件光标画在 `base` 上（另外一帧，`base` 不动：只有光标动了的时候还要画在它上面，
-    /// 不要光标的会话也在用它）。光标不可见、不在画面里时就是 `base` 本身。`captured`：这一帧的采集时间
     fn draw_pointer(
         &mut self,
         base: &Arc<Frame>,
@@ -734,8 +657,6 @@ impl DxgiCapturer {
     }
 }
 
-/// 显卡上的画面画上光标：复制一份（显卡上复制，很快），只把光标那一块（`rect`，见 [`overlay::bounds`]）
-/// 读回来画上光标、写回去。纹理是没有旋转的方向，光标的位置是用户看到的方向：按 [`Rotation::texel`] 换算
 fn draw_on_gpu(
     staging: &mut PointerStaging,
     src: &GpuFrame,
@@ -755,7 +676,6 @@ fn draw_on_gpu(
     }
     let dst = f.gpu.as_mut().expect("just set");
     dst.rotation = rot;
-    // 光标那一块在纹理上的范围：两个角换算过去
     let (ax, ay) = rot.texel((x0, y0), size);
     let (bx, by) = rot.texel((x1 - 1, y1 - 1), size);
     let (sx0, sy0) = (ax.min(bx), ay.min(by));
@@ -801,17 +721,11 @@ fn draw_on_gpu(
             rw * 4,
             0,
         );
-        // 马上交给显卡去做，不等用的一方提交
         ctx.Flush();
     }
     Ok(frame)
 }
 
-/// 显示器的旋转方向（`DXGI_OUTDUPL_DESC::Rotation`）。
-///
-/// 显示器旋转后，桌面复制给出的画面仍然是没有旋转的方向（例如 1080×1920 的竖屏给出 1920×1080 的画面），
-/// 需要自己转过来。对应关系与微软的 DXGIDesktopDuplication 示例（DisplayManager::SetDirtyVert）相同。
-/// 光标的形状和位置已经是用户看到的方向，不用转。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rotation {
     None,
@@ -830,7 +744,6 @@ impl Rotation {
         }
     }
 
-    /// `w`×`h` 的原始画面转过来之后的尺寸
     fn rotated_size(self, w: u32, h: u32) -> (u32, u32) {
         match self {
             Self::R90 | Self::R270 => (h, w),
@@ -838,7 +751,6 @@ impl Rotation {
         }
     }
 
-    /// 用户看到的画面（`dw`×`dh`）上的 (x, y) 是没有旋转的原始画面上的哪个像素（和 [`copy_rotated`] 一样的对应）
     fn texel(self, (x, y): (u32, u32), (dw, dh): (u32, u32)) -> (u32, u32) {
         match self {
             Self::None => (x, y),
@@ -849,9 +761,6 @@ impl Rotation {
     }
 }
 
-/// 把 `sw`×`sh` 的原始 BGRA 画面（每行 `pitch` 字节）转成用户看到的方向，紧密排列地写进 `dst`。
-///
-/// 按 32×32 的小块处理：转 90° 时读源图是按列跳着读的，分块后读到的缓存行能在块内用完。
 fn copy_rotated(src: &[u8], sw: usize, sh: usize, pitch: usize, rot: Rotation, dst: &mut [u8]) {
     let (dw, dh) = match rot {
         Rotation::R90 | Rotation::R270 => (sh, sw),
@@ -859,7 +768,6 @@ fn copy_rotated(src: &[u8], sw: usize, sh: usize, pitch: usize, rot: Rotation, d
     };
     assert!(sw > 0 && sh > 0 && pitch >= sw * 4);
     assert!(src.len() >= pitch * (sh - 1) + sw * 4 && dst.len() >= dw * dh * 4);
-    // 目标像素 (dx, dy) 来自源图的哪个像素（字节偏移）
     let source = |dx: usize, dy: usize| -> usize {
         let (sx, sy) = match rot {
             Rotation::None => (dx, dy),
@@ -869,7 +777,6 @@ fn copy_rotated(src: &[u8], sw: usize, sh: usize, pitch: usize, rot: Rotation, d
         };
         sy * pitch + sx * 4
     };
-    // 目标向右走一个像素时，源图的字节偏移怎么变
     let step: isize = match rot {
         Rotation::None => 4,
         Rotation::R90 => -(pitch as isize),
@@ -908,13 +815,11 @@ impl DxgiCapturer {
                 )
                 .ok()?;
         }
-        // 画进画面用原样的（反色的部分真的和画面异或），控制端的本地光标用转成 RGBA 的
         self.pointer.bitmap = pointer_bitmap(&self.shape_buf, &si).map(Arc::new);
         convert_pointer(&self.shape_buf, &si)
     }
 }
 
-/// 桌面复制的光标形状 → 画进画面用的图像（见 [`overlay`]）
 fn pointer_bitmap(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<CursorBitmap> {
     let (w, pitch) = (si.Width as usize, si.Pitch as usize);
     let ty = si.Type as i32;
@@ -931,7 +836,6 @@ fn pointer_bitmap(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<Cu
         if pitch < w * 4 || buf.len() < pitch * h {
             return None;
         }
-        // 每行去掉填充，紧密排列
         let mut px = Vec::with_capacity(w * h * 4);
         for row in buf.chunks(pitch).take(h) {
             px.extend_from_slice(&row[..w * 4]);
@@ -943,7 +847,6 @@ fn pointer_bitmap(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<Cu
                 bgrm: px,
             }
         } else {
-            // 彩色：BGRA，和 convert_pointer 一样当成非预乘的
             for p in px.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
@@ -957,20 +860,6 @@ fn pointer_bitmap(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<Cu
     (w > 0 && w <= 256 && bitmap.valid()).then_some(bitmap)
 }
 
-/// 硬件光标不可见时，光标到底怎么样了（`desktop`：这块显示器在桌面上的范围）。
-///
-/// 桌面复制的 `PointerPosition.Visible` 说的是**硬件光标**：拖动窗口、改变窗口大小时（还有放大镜、
-/// 某些显卡驱动和虚拟显示器）系统改用软件光标，直接画进桌面画面里，这时它也是 FALSE，光标却没有隐藏。
-/// 把它当成隐藏，控制端就会改发相对移动、锁定指针，每拖一次窗口锁一次（浏览器每次都提示"按 Esc 显示光标"）。
-/// 用 `GetCursorInfo` 区分：
-///
-/// * 游戏等真的隐藏了光标（`ShowCursor(FALSE)`、`SetCursor(NULL)`），它也说不显示：隐藏；
-/// * 显示着、在这块显示器上：画在画面里了，控制端照常发绝对坐标（本地光标显示不显示看控制端的设置）；
-/// * 显示着、在别的显示器上（这块显示器的硬件光标也是不可见）：控制端照常显示本地光标、发绝对坐标，
-///   一动就回到这块屏幕上。
-///
-/// 采集线程跟着输入桌面走（见 [`crate::host::desktop`]），看到的是用户正在用的那个桌面的光标；
-/// 线程按每显示器 DPI 感知运行，坐标和 `DesktopCoordinates` 一样是物理像素
 fn software_cursor(desktop: &RECT) -> CursorVisibility {
     let mut ci = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
@@ -992,7 +881,6 @@ fn software_cursor(desktop: &RECT) -> CursorVisibility {
     }
 }
 
-/// DXGI 光标形状 → RGBA。
 fn convert_pointer(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<CursorShape> {
     let (w, pitch) = (si.Width as usize, si.Pitch as usize);
     let ty = si.Type as i32;
@@ -1006,7 +894,6 @@ fn convert_pointer(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<C
     }
     let mut rgba = vec![0u8; w * h * 4];
     if ty == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 {
-        // AND 掩码在上半部分，XOR 掩码在下半部分，各 1bpp
         if buf.len() < pitch * h * 2 {
             return None;
         }
@@ -1037,7 +924,6 @@ fn convert_pointer(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<C
                 let (b, g, r, a) = (buf[i], buf[i + 1], buf[i + 2], buf[i + 3]);
                 let o = (y * w + x) * 4;
                 if masked {
-                    // alpha=0：直接显示颜色；alpha=0xFF：与屏幕异或（颜色为 0 则透明）
                     if a == 0 {
                         rgba[o..o + 4].copy_from_slice(&[r, g, b, 255]);
                     } else if r | g | b != 0 {
@@ -1061,7 +947,6 @@ fn convert_pointer(buf: &[u8], si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> Option<C
     })
 }
 
-/// "反色"像素无法用普通图片表示：画成黑色并加白色描边，在任何背景上都清晰可见。
 fn outline_inverted(rgba: &mut [u8], invert: &[bool], w: usize, h: usize) {
     for y in 0..h {
         for x in 0..w {
@@ -1088,7 +973,6 @@ fn outline_inverted(rgba: &mut [u8], invert: &[bool], w: usize, h: usize) {
 mod tests {
     use super::*;
 
-    /// `w`×`h` 的测试画面：每个像素记着自己的坐标，每行末尾有 `pad` 字节填充（模拟 RowPitch）
     fn image(w: usize, h: usize, pad: usize) -> (Vec<u8>, usize) {
         let pitch = w * 4 + pad;
         let mut v = vec![0xEE; pitch * h];
@@ -1113,13 +997,11 @@ mod tests {
         (dst, dw as usize, dh as usize)
     }
 
-    /// 目标图 (x, y) 处的像素来自原图的哪个坐标
     fn from(img: &[u8], w: usize, x: usize, y: usize) -> (u8, u8) {
         let p = &img[(y * w + x) * 4..][..4];
         (p[0], p[1])
     }
 
-    /// 与微软示例的对应关系一致：转 90° 时画面顺时针转，原图左下角到左上角；转 270° 逆时针转
     #[test]
     fn corners() {
         let (w, h) = (3, 2);
@@ -1146,7 +1028,6 @@ mod tests {
         assert_eq!(d, tight);
     }
 
-    /// 跨多个分块、宽高不是分块大小的整数倍：90° 再 270° 回到原图，90° 两次等于 180°
     #[test]
     fn round_trip() {
         let (w, h) = (77, 45);
@@ -1162,7 +1043,6 @@ mod tests {
         assert_eq!(twice, r180);
     }
 
-    /// GPU 上的画面按需读回：和每帧读回一样转成用户看到的方向；只读回一次，帧缓冲池复用纹理和读回的缓冲
     #[test]
     fn gpu_frames_read_back_on_demand() {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.unwrap();
@@ -1207,12 +1087,9 @@ mod tests {
             assert_eq!(frame.pixels().unwrap().as_ptr(), first, "read back twice");
             pool.keep(&frame);
         }
-        // 池里只有一帧：同一个纹理一直在用
         assert_eq!(pool.frames.len(), 1);
     }
 
-    /// 真的采集第 0 个显示器（要有桌面，光标在这块显示器上、显示着；不会动鼠标）：带光标的画面只在光标那一块
-    /// 和原始画面不一样。`cargo test --lib live_pointer -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live_pointer() {
@@ -1264,7 +1141,6 @@ mod tests {
         assert!(inside > 0, "the pointer was drawn");
     }
 
-    /// [`Rotation::texel`] 和 [`copy_rotated`] 的对应关系一样
     #[test]
     fn texel_matches_copy_rotated() {
         let (w, h) = (7usize, 4usize);
@@ -1289,8 +1165,6 @@ mod tests {
         }
     }
 
-    /// 显卡上的画面画上光标：和先转成用户看到的方向、再在内存里画的一样（显示器转过方向也一样）；
-    /// 原来的那一帧不动，光标一半在画面外也行
     #[test]
     fn pointer_drawn_on_the_gpu() {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.unwrap();
@@ -1304,7 +1178,6 @@ mod tests {
         let source = Arc::new(D3dSource::new(device, ctx).unwrap());
         let (w, h) = (77usize, 45usize);
         let (img, _) = image(w, h, 0);
-        // 半透明的白、不透明的红、反色：5×3
         let mut bgrm = Vec::new();
         for i in 0..15 {
             bgrm.extend_from_slice(if i % 2 == 0 {
