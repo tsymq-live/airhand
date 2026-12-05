@@ -855,7 +855,7 @@ struct AuthSheet: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .frame(minWidth: 84, height: 46)
+                    .frame(minWidth: 84, minHeight: 46, maxHeight: 46)
                     .foregroundStyle(canSend ? Theme.accent : Theme.faint)
                     .background(canSend ? Theme.accentSoft : Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
