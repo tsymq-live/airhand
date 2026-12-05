@@ -478,11 +478,16 @@ export interface ProxyTestResult {
 
 export interface HostRuntimeView {
   code: number | null;
+  hostKey?: string | null;
   pairing: string | null;
   pairingLocked: boolean;
   paired: number;
   activeControllers: number;
   serviceMode: boolean;
+  serviceConnected?: boolean | null;
+  serviceRunning?: boolean | null;
+  serviceElsewhere?: boolean | null;
+  server?: ServerState | null;
   autostart: boolean | null;
   preventSleep: boolean | null;
   pauseAwdl: boolean | null;
@@ -502,6 +507,7 @@ export type HostSettingsAction =
   | "newCode"
   | "newPairingCode"
   | "forgetPaired"
+  | "startService"
   | "setAutostart"
   | "setPreventSleep"
   | "setPauseAwdl"

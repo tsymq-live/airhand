@@ -96,8 +96,10 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.data.AccountState
 import app.airhand.android.data.CloudSavedDevice
 import app.airhand.android.data.DeviceGroup
+import app.airhand.android.data.LocalDeviceIdentity
 import app.airhand.android.data.OwnedDevice
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.host.HostState
 import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.CodeInput
@@ -128,6 +130,15 @@ fun ConnectTab(
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val acct by app.account.state.collectAsState()
+    val hostStatus by HostState.flow.collectAsState()
+    val savedHostCode = remember(hostStatus.code) {
+        app.hostCodes.load()?.code?.takeIf { it > 0 }?.toString()?.padStart(6, '0')
+    }
+    val localIdentity = LocalDeviceIdentity(
+        deviceId = acct.hostBinding?.deviceId,
+        code = hostStatus.code?.padStart(6, '0') ?: savedHostCode,
+        hostKey = acct.hostKey ?: acct.hostBinding?.hostKey ?: hostStatus.hostKey,
+    )
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val terminal by app.terminal.collectAsState()
@@ -519,6 +530,7 @@ fun ConnectTab(
                 acct = acct,
                 app = app,
                 snackbar = snackbar,
+                localIdentity = localIdentity,
                 selectedGroup = selectedGroup,
                 waitingCode = waitingCode,
                 termWaitingCode = termWaitingCode,
@@ -544,7 +556,9 @@ fun ConnectTab(
         } else {
             emptySet()
         }
-        val visibleLocal = if (acct.signedIn) devices.filter { it.code !in cloudCodes } else devices
+        val visibleLocal = devices.filter {
+            !localIdentity.matches(code = it.code, hostKey = it.hostKey) && (!acct.signedIn || it.code !in cloudCodes)
+        }
         if (!acct.signedIn || visibleLocal.isNotEmpty()) {
             item {
                 SectionTitle(
@@ -808,6 +822,7 @@ private fun LazyListScope.cloudConnectSection(
     acct: AccountState,
     app: AirhandApp,
     snackbar: SnackbarHostState,
+    localIdentity: LocalDeviceIdentity,
     selectedGroup: String?,
     waitingCode: String?,
     termWaitingCode: String?,
@@ -925,7 +940,9 @@ private fun LazyListScope.cloudConnectSection(
         }
     }
 
-    val filteredOwned = acct.cloud.ownedDevices.filter { matchesGroup(it.groupId, selectedGroup) }
+    val filteredOwned = acct.cloud.ownedDevices.filter {
+        !localIdentity.matches(deviceId = it.id, code = it.code, hostKey = it.hostKey) && matchesGroup(it.groupId, selectedGroup)
+    }
     if (filteredOwned.isNotEmpty()) {
         item(key = "owned-header") { SectionTitle(stringResource(R.string.account_bound_hosts)) }
         items(filteredOwned, key = { "owned-${it.id}" }) { d ->
@@ -969,7 +986,9 @@ private fun LazyListScope.cloudConnectSection(
         }
     }
 
-    val filteredSaved = acct.cloud.savedDevices.filter { matchesGroup(it.groupId, selectedGroup) }
+    val filteredSaved = acct.cloud.savedDevices.filter {
+        !localIdentity.matches(code = it.code, hostKey = it.hostKey) && matchesGroup(it.groupId, selectedGroup)
+    }
     if (filteredSaved.isNotEmpty()) {
         item(key = "cloud-saved-header") { SectionTitle(stringResource(R.string.account_cloud_saved)) }
         items(filteredSaved, key = { "csaved-${it.id}" }) { d ->

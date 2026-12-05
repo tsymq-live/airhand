@@ -191,3 +191,31 @@ final class DeviceStore {
         SharedStore.write(file, list)
     }
 }
+
+struct LocalDeviceIdentity: Equatable {
+    var deviceId: String? = nil
+    var code: String? = nil
+    var hostKey: String? = nil
+
+    private static func normalizeCode(_ raw: String?) -> String {
+        guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              s.count == 6, s.allSatisfy(\.isNumber), s != "000000" else { return "" }
+        return s
+    }
+
+    func matches(deviceId: String? = nil, code: String? = nil, hostKey: String? = nil) -> Bool {
+        let localId = self.deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let candId = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !localId.isEmpty && !candId.isEmpty && candId == localId { return true }
+
+        let localKey = self.hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let candKey = hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if !localKey.isEmpty && !candKey.isEmpty && candKey == localKey { return true }
+
+        let localCode = Self.normalizeCode(self.code)
+        let candCode = Self.normalizeCode(code)
+        if !localCode.isEmpty && !candCode.isEmpty && candCode == localCode { return true }
+
+        return false
+    }
+}

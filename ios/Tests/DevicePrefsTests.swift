@@ -85,4 +85,17 @@ final class DevicePrefsTests: XCTestCase {
         let roundTrip = try JSONDecoder().decode(SavedDevice.self, from: encoded)
         XCTAssertEqual(roundTrip, withPrefs)
     }
+
+    func testLocalDeviceIdentityMatchesByIdKeyAndCode() {
+        let local = LocalDeviceIdentity(deviceId: "dev-self", code: "482913", hostKey: "AA11BB22")
+
+        XCTAssertTrue(local.matches(deviceId: "dev-self", code: "000000", hostKey: nil))
+        XCTAssertTrue(local.matches(deviceId: "other-id", code: "999999", hostKey: "aa11bb22"))
+        XCTAssertTrue(local.matches(deviceId: nil, code: "482913", hostKey: "cc33"))
+        XCTAssertFalse(local.matches(deviceId: nil, code: "123456", hostKey: "cc33"))
+
+        let partial = LocalDeviceIdentity(deviceId: "", code: "000000", hostKey: "")
+        XCTAssertFalse(partial.matches(deviceId: "", code: "000000", hostKey: ""))
+        XCTAssertFalse(partial.matches(deviceId: "dev-other", code: "482913", hostKey: "aa11bb22"))
+    }
 }

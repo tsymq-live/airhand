@@ -73,7 +73,9 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.LocalDeviceIdentity
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.host.HostState
 import app.airhand.android.ui.AuthDialog
 import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.Logo
@@ -109,6 +111,15 @@ private fun TvHome(onSettings: () -> Unit) {
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val acct by app.account.state.collectAsState()
+    val hostStatus by HostState.flow.collectAsState()
+    val savedHostCode = remember(hostStatus.code) {
+        app.hostCodes.load()?.code?.takeIf { it > 0 }?.toString()?.padStart(6, '0')
+    }
+    val localIdentity = LocalDeviceIdentity(
+        deviceId = acct.hostBinding?.deviceId,
+        code = hostStatus.code?.padStart(6, '0') ?: savedHostCode,
+        hostKey = acct.hostKey ?: acct.hostBinding?.hostKey ?: hostStatus.hostKey,
+    )
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
@@ -299,11 +310,19 @@ private fun TvHome(onSettings: () -> Unit) {
                 TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = update is UpdateState.Available, wide = true) { onSettings() }
             }
             Spacer(Modifier.height(16.dp))
-            val cloudOwned = if (acct.signedIn) acct.cloud.ownedDevices else emptyList()
-            val ownedCodes = cloudOwned.mapTo(HashSet()) { it.code }
-            val cloudSaved = if (acct.signedIn) acct.cloud.savedDevices.filter { it.code !in ownedCodes } else emptyList()
-            val cloudCodes = (ownedCodes + cloudSaved.map { it.code }).toSet()
-            val localOnly = devices.filter { it.code !in cloudCodes }
+            val allOwnedCodes = if (acct.signedIn) acct.cloud.ownedDevices.mapTo(HashSet()) { it.code } else emptySet()
+            val cloudOwned = if (acct.signedIn) {
+                acct.cloud.ownedDevices.filter { !localIdentity.matches(deviceId = it.id, code = it.code, hostKey = it.hostKey) }
+            } else {
+                emptyList()
+            }
+            val cloudSaved = if (acct.signedIn) {
+                acct.cloud.savedDevices.filter { it.code !in allOwnedCodes && !localIdentity.matches(code = it.code, hostKey = it.hostKey) }
+            } else {
+                emptyList()
+            }
+            val cloudCodes = if (acct.signedIn) (allOwnedCodes + acct.cloud.savedDevices.map { it.code }).toSet() else emptySet()
+            val localOnly = devices.filter { it.code !in cloudCodes && !localIdentity.matches(code = it.code, hostKey = it.hostKey) }
             if (cloudOwned.isEmpty() && cloudSaved.isEmpty() && localOnly.isEmpty()) {
                 Text(stringResource(R.string.tv_recent_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

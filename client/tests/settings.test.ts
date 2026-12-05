@@ -51,11 +51,16 @@ function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record
     },
     host: {
       code: null,
+      hostKey: null,
       pairing: null,
       pairingLocked: false,
       paired: 0,
       activeControllers: 0,
       serviceMode: false,
+      serviceConnected: null,
+      serviceRunning: null,
+      serviceElsewhere: null,
+      server: null,
       autostart: null,
       preventSleep: null,
       pauseAwdl: null,
@@ -232,6 +237,51 @@ test("runHostSettingsAction 调用 hostAction 更换控制码与配对码并更�
     { action: "newCode", value: undefined },
     { action: "newPairingCode", value: undefined },
   ]);
+
+  unlisten();
+});
+
+test("HostRuntimeView 同步 hostKey、Windows 服务状态，并支持 startService 动作", async () => {
+  const h = settingsHarness();
+  h.setGetImpl(async () =>
+    mkSnapshot({
+      code: null,
+      hostKey: "deadbeef",
+      serviceMode: true,
+      serviceConnected: false,
+      serviceRunning: false,
+      serviceElsewhere: false,
+      server: { state: "connecting" },
+    }),
+  );
+  h.setHostActionImpl(async () =>
+    mkSnapshot({
+      code: 456789,
+      hostKey: "deadbeef",
+      serviceMode: true,
+      serviceConnected: true,
+      serviceRunning: true,
+      serviceElsewhere: false,
+      server: { state: "connected" },
+    }),
+  );
+
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  const initialHost = h.sandbox.store.get().settings.host;
+  assert.equal(initialHost.hostKey, "deadbeef");
+  assert.equal(initialHost.serviceMode, true);
+  assert.equal(initialHost.serviceConnected, false);
+  assert.equal(initialHost.serviceRunning, false);
+  assert.equal(initialHost.serviceElsewhere, false);
+  assert.deepEqual(initialHost.server, { state: "connecting" });
+
+  const afterStart = await h.sandbox.runHostSettingsAction("startService");
+  assert.equal(afterStart.host.serviceConnected, true);
+  assert.equal(afterStart.host.serviceRunning, true);
+  assert.equal(afterStart.host.code, 456789);
+  assert.deepEqual(h.hostActionCalls, [{ action: "startService", value: undefined }]);
 
   unlisten();
 });

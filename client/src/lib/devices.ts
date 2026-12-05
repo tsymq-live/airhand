@@ -122,3 +122,37 @@ export function relativeTime(ms: number, now: number, locale: string): string {
   if (s < 86400 * 30) return rtf.format(-Math.floor(s / 86400), "day");
   return new Date(ms).toLocaleDateString(locale);
 }
+
+export interface LocalDeviceIdentity {
+  deviceId?: string | null;
+  code?: string | number | null;
+  hostKey?: string | null;
+}
+
+export function normalizeDeviceCode(code: string | number | null | undefined): string {
+  if (typeof code === "number") {
+    return Number.isFinite(code) && code > 0 ? String(Math.trunc(code)).padStart(6, "0") : "";
+  }
+  if (typeof code !== "string") return "";
+  const trimmed = code.trim();
+  return /^\d{6}$/.test(trimmed) && trimmed !== "000000" ? trimmed : "";
+}
+
+export function isLocalDevice(
+  candidate: { id?: string | null; code?: string | number | null; hostKey?: string | null },
+  local: LocalDeviceIdentity,
+): boolean {
+  const localId = local.deviceId?.trim() || "";
+  const candId = candidate.id?.trim() || "";
+  if (localId && candId && candId === localId) return true;
+
+  const localKey = local.hostKey?.trim().toLowerCase() || "";
+  const candKey = candidate.hostKey?.trim().toLowerCase() || "";
+  if (localKey && candKey && candKey === localKey) return true;
+
+  const localCode = normalizeDeviceCode(local.code);
+  const candCode = normalizeDeviceCode(candidate.code);
+  if (localCode && candCode && candCode === localCode) return true;
+
+  return false;
+}

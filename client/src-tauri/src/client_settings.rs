@@ -698,11 +698,21 @@ pub struct ProxyTestResult {
 #[serde(rename_all = "camelCase")]
 pub struct HostRuntimeView {
     pub code: Option<u32>,
+    #[serde(default)]
+    pub host_key: Option<String>,
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
     pub active_controllers: usize,
     pub service_mode: bool,
+    #[serde(default)]
+    pub service_connected: Option<bool>,
+    #[serde(default)]
+    pub service_running: Option<bool>,
+    #[serde(default)]
+    pub service_elsewhere: Option<bool>,
+    #[serde(default)]
+    pub server: Option<airhand_link::ServerState>,
     pub autostart: Option<bool>,
     pub prevent_sleep: Option<bool>,
     pub pause_awdl: Option<bool>,
