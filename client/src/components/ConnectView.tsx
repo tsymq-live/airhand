@@ -9,12 +9,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CloudSavedDevice, Codec, DeviceGroup, OwnedDevice, SavedDevice } from "../lib/api";
 import { api } from "../lib/api";
 import {
+  bindCurrentHost,
   createCloudGroup,
   deleteCloudGroup,
   fmtCode,
   forgetDevice,
   loadCloudDevices,
   loadDevices,
+  logoutAccount,
   moveCloudSavedGroup,
   moveOwnedDeviceGroup,
   openSession,
@@ -27,6 +29,7 @@ import {
   resetDraft,
   restoreDevice,
   toAccountError,
+  unbindCurrentHost,
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
@@ -51,6 +54,8 @@ import {
   IconFolder,
   IconGridFilled,
   IconInfo,
+  IconLink,
+  IconLogout,
   IconMonitor,
   IconMoreVertical,
   IconPencil,
@@ -61,6 +66,8 @@ import {
   IconSettings,
   IconSort,
   IconTerminal,
+  IconUser,
+  IconUserPlus,
   IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -629,11 +636,22 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       {(cloudError || noticeText) && (
         <div className="undo-bar" role="status">
           <span>{cloudError || noticeText}</span>
-          {cloudError && (
+          {cloudError ? (
             <button type="button" className="text-btn" onClick={() => void loadCloudDevices()}>
               {t("cloud.retry")}
             </button>
-          )}
+          ) : !signedIn && api.account && noticeText === t("home.signInGroupHint") ? (
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => {
+                setNoticeText(null);
+                store.openAuth("login");
+              }}
+            >
+              {t("account.signInNow")}
+            </button>
+          ) : null}
         </div>
       )}
       {removedLocal && (
@@ -661,10 +679,22 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
             </div>
             <div className="dl-empty-title">{t("home.emptyTitle")}</div>
             <p className="muted small">{t("home.emptyHint")}</p>
-            <button type="button" className="primary-btn small" onClick={onGoAssist}>
-              <IconAssist size={15} />
-              <span>{t("home.goAssist")}</span>
-            </button>
+            <div className="dl-empty-actions">
+              {!signedIn && api.account && (
+                <button type="button" className="primary-btn small" onClick={() => store.openAuth("login")}>
+                  <IconUser size={15} />
+                  <span>{t("account.signInNow")} / {t("account.registerNow")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={!signedIn && api.account ? "secondary-btn small" : "primary-btn small"}
+                onClick={onGoAssist}
+              >
+                <IconAssist size={15} />
+                <span>{t("home.goAssist")}</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="dl-table" role="table" aria-label={t("home.nav.devices")}>
@@ -1221,14 +1251,48 @@ function RemoteAssistPage() {
 function AdvancedSettingsPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const enhance = useStore((s) => s.enhance);
   const localCursor = useStore((s) => s.localCursor);
   const scrollStyle = useStore((s) => s.scrollStyle);
   const [editingServer, setEditingServer] = useState(false);
+  const [acctBusy, setAcctBusy] = useState(false);
+  const [acctError, setAcctError] = useState<string | null>(null);
   const cursorId = useId();
   const web = api.kind === "web";
+  const signedIn = Boolean(account?.signedIn && account.user);
+  const user = account?.user ?? null;
+  const hostBound = account?.hostBound ?? null;
+  const canBindHost = Boolean(api.account?.bindHost && api.account?.unbindHost);
+
+  const handleBind = async () => {
+    if (acctBusy) return;
+    setAcctBusy(true);
+    setAcctError(null);
+    try {
+      if (hostBound) await unbindCurrentHost();
+      else await bindCurrentHost();
+    } catch (err) {
+      setAcctError(toAccountError(err).message);
+    } finally {
+      setAcctBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (acctBusy) return;
+    setAcctBusy(true);
+    setAcctError(null);
+    try {
+      await logoutAccount();
+    } catch (err) {
+      setAcctError(toAccountError(err).message);
+    } finally {
+      setAcctBusy(false);
+    }
+  };
 
   return (
     <div className="settings-page">
@@ -1240,6 +1304,89 @@ function AdvancedSettingsPage() {
       </div>
 
       <div className="settings-grid">
+        {/* 账号与登录 */}
+        {api.account && (
+          <section className="settings-card">
+            <div className="settings-card-title">{t("account.title")}</div>
+            <div className="am-group">
+              {signedIn && user ? (
+                <>
+                  <div className="am-row settings-account-row">
+                    <div className="settings-account-info">
+                      <div className="account-avatar settings-avatar">
+                        {(user.displayName || user.username).slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="settings-account-meta">
+                        <div className="am-value">{user.displayName || user.username}</div>
+                        <div className="muted small">
+                          @{user.username}
+                          {user.role ? ` · ${user.role}` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      disabled={acctBusy}
+                      onClick={() => void handleLogout()}
+                    >
+                      <IconLogout size={13} />
+                      <span>{t("account.logout")}</span>
+                    </button>
+                  </div>
+                  {canBindHost && (
+                    <div className="am-row">
+                      <span className="am-label">
+                        <IconLink size={14} />
+                        <span>{t("account.hostBinding")}</span>
+                      </span>
+                      <span className="sp-tools">
+                        <span className="muted small">
+                          {hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}
+                        </span>
+                        <button
+                          type="button"
+                          className={hostBound ? "chip-btn" : "chip-btn accent"}
+                          disabled={acctBusy}
+                          onClick={() => void handleBind()}
+                        >
+                          {hostBound ? t("account.unbindHost") : t("account.bindHost")}
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="am-row settings-account-row">
+                  <div className="settings-account-info">
+                    <span className="settings-account-badge">
+                      <IconUser size={18} />
+                    </span>
+                    <div className="settings-account-meta">
+                      <div className="am-value">{t("account.notSignedIn")}</div>
+                      <div className="muted small">{t("account.notSignedInHint")}</div>
+                    </div>
+                  </div>
+                  <div className="settings-account-actions">
+                    <button type="button" className="chip-btn accent" onClick={() => store.openAuth("login")}>
+                      {t("account.signInNow")}
+                    </button>
+                    <button type="button" className="chip-btn" onClick={() => store.openAuth("register")}>
+                      <IconUserPlus size={12} />
+                      <span>{t("account.registerNow")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+              {acctError && (
+                <div className="am-row">
+                  <span className="sp-invalid">{acctError}</span>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* 常规设置 */}
         <section className="settings-card">
           <div className="settings-card-title">{t("home.settingsGeneral")}</div>

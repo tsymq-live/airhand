@@ -186,10 +186,10 @@ class TerminalActivity : ComponentActivity() {
     }
 }
 
-private val BG = Color(0xFF0B0D14)
-private val BAR = Color(0xFF151925)
-private val KEY = Color(0xFF2C3244)
-private val KEY_DOWN = Color(0xFF474A53)
+private val BG = Color(0xFF111815)
+private val BAR = Color(0xFF171E1B)
+private val KEY = Color(0xFF232E29)
+private val KEY_DOWN = Color(0xFF33423B)
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable

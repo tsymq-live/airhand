@@ -2,8 +2,11 @@ package app.airhand.android.ui.phone
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,11 +49,15 @@ import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -66,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -86,11 +97,13 @@ import app.airhand.android.core.Preset
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AccountAuthRules
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
+import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
@@ -118,7 +131,11 @@ private enum class SettingsCategory {
 
 /** "设置"页：一级分类导航 + 二级详情页，所有设置保存在应用私有目录里 */
 @Composable
-fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
+fun SettingsTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onOpenAuth: (AuthModalMode) -> Unit = {},
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -230,7 +247,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         host = host,
                         app = app,
                         snackbar = snackbar,
-                        onOpenLogin = { dialog = "accountLogin" },
+                        onOpenAuth = onOpenAuth,
                         onSignOut = { dialog = "signOut" },
                         onUnbindThis = { dialog = "unbindThis" },
                     )
@@ -557,14 +574,6 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 app.devices.clear()
             },
         )
-        "accountLogin" -> AccountLoginDialog(
-            busy = acct.loading,
-            onDismiss = { dialog = null },
-            onLogin = { user, pass ->
-                app.account.loginPassword(user, pass)
-                dialog = null
-            },
-        )
         "signOut" -> ConfirmDialog(
             title = stringResource(R.string.account_sign_out_title),
             text = stringResource(R.string.account_sign_out_text),
@@ -602,7 +611,7 @@ private fun AccountSettingsPanel(
     host: app.airhand.android.host.HostStatus,
     app: AirhandApp,
     snackbar: SnackbarHostState,
-    onOpenLogin: () -> Unit,
+    onOpenAuth: (AuthModalMode) -> Unit,
     onSignOut: () -> Unit,
     onUnbindThis: () -> Unit,
 ) {
@@ -622,10 +631,7 @@ private fun AccountSettingsPanel(
             stringResource(R.string.account_setup_needed),
             warn = true,
         ) {
-            scope.launch {
-                val url = acct.apiUrl ?: acct.serverInfo.publicApiUrl ?: app.account.resolveApiUrl()
-                if (url != null) openExternal(url)
-            }
+            onOpenAuth(AuthModalMode.LOGIN)
         }
     }
 
@@ -684,24 +690,77 @@ private fun AccountSettingsPanel(
             onClick = onSignOut,
         )
     } else {
-        val regText = when (acct.serverInfo?.registrationMode) {
-            "invite_only" -> stringResource(R.string.account_registration_invite)
-            "closed" -> stringResource(R.string.account_registration_closed)
+        val needsSetup = acct.serverInfo?.needsSetup == true
+        val regText = when (AccountAuthRules.normalizeRegistrationMode(acct.serverInfo?.registrationMode)) {
+            "invite" -> stringResource(R.string.account_registration_invite)
+            "admin_only" -> stringResource(R.string.account_registration_closed)
             else -> stringResource(R.string.account_registration_open)
         }
-        Item(
-            Icons.Outlined.Person,
-            stringResource(R.string.settings_account),
-            acct.error ?: regText,
-            warn = acct.error != null,
-        )
-        Item(
-            Icons.Outlined.VerifiedUser,
-            stringResource(R.string.account_sign_in_password),
-            stringResource(R.string.account_signed_out_summary),
-            enabled = !acct.loading,
-            onClick = onOpenLogin,
-        )
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Person, null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            stringResource(R.string.settings_account),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = acct.error ?: regText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (acct.error != null) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    stringResource(R.string.account_signed_out_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onOpenAuth(AuthModalMode.LOGIN) },
+                        enabled = !acct.loading,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            stringResource(if (needsSetup) R.string.account_setup_submit else R.string.account_sign_in_now),
+                            maxLines = 1,
+                        )
+                    }
+                    if (!needsSetup) {
+                        OutlinedButton(
+                            onClick = { onOpenAuth(AuthModalMode.REGISTER) },
+                            enabled = !acct.loading,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.account_register_now), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
         Item(
             Icons.Outlined.Sync,
             if (acct.browserLoginPending) stringResource(R.string.account_browser_waiting) else stringResource(R.string.account_sign_in_browser),
@@ -747,64 +806,6 @@ private fun AccountSettingsPanel(
             }
         }
     }
-}
-
-@Composable
-private fun AccountLoginDialog(
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onLogin: suspend (String, String) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var submitting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = { if (!submitting && !busy) onDismiss() },
-        title = { Text(stringResource(R.string.account_sign_in_password)) },
-        text = {
-            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                androidx.compose.material3.OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text(stringResource(R.string.account_username)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                androidx.compose.material3.OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.account_password)) },
-                    singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = username.isNotBlank() && password.isNotEmpty() && !submitting && !busy,
-                onClick = {
-                    submitting = true
-                    error = null
-                    scope.launch {
-                        val err = runCatching { onLogin(username, password) }.exceptionOrNull()
-                        submitting = false
-                        if (err != null) error = err.message
-                    }
-                },
-            ) { Text(stringResource(R.string.account_sign_in)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !submitting && !busy) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
 }
 
 /**

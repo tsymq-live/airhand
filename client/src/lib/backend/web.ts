@@ -129,6 +129,22 @@ class WebConsole extends ConsoleLink implements Backend {
       this.notifyAccount(st, true);
       return st;
     },
+    registerPassword: async (input) => {
+      const st = await accountFetch<AccountState>("register", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      this.notifyAccount(st, true);
+      return st;
+    },
+    completeSetup: async (input) => {
+      const st = await accountFetch<AccountState>("setup", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      this.notifyAccount(st, true);
+      return st;
+    },
     startBrowserLogin: async () => {
       const res = await accountFetch<BrowserLoginStart>("browser-login/start", { method: "POST" });
       if (res.loginUrl) {

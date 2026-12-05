@@ -158,4 +158,24 @@ class AccountStoreTest {
         assertEquals("stretch", savedPrefs.tvScale)
         assertEquals(6000L, savedPrefs.updatedAt)
     }
+
+    @Test
+    fun accountAuthRulesValidationAndModeNormalization() {
+        assertTrue(AccountAuthRules.isValidUsername("alice_01"))
+        assertTrue(AccountAuthRules.isValidUsername("a.b-c"))
+        assertFalse(AccountAuthRules.isValidUsername("_alice"))
+        assertFalse(AccountAuthRules.isValidUsername("ab"))
+        assertFalse(AccountAuthRules.isValidUsername("user@name"))
+
+        assertFalse(AccountAuthRules.isValidPassword("1234567"))
+        assertTrue(AccountAuthRules.isValidPassword("12345678"))
+        assertFalse(AccountAuthRules.isValidPassword("x".repeat(129)))
+
+        assertEquals("invite", AccountAuthRules.normalizeRegistrationMode("invite"))
+        assertEquals("invite", AccountAuthRules.normalizeRegistrationMode("invite_only"))
+        assertEquals("admin_only", AccountAuthRules.normalizeRegistrationMode("admin_only"))
+        assertEquals("admin_only", AccountAuthRules.normalizeRegistrationMode("closed"))
+        assertEquals("open", AccountAuthRules.normalizeRegistrationMode("open"))
+        assertEquals("open", AccountAuthRules.normalizeRegistrationMode(null))
+    }
 }

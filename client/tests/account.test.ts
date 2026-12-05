@@ -214,6 +214,30 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
             pendingTicket: false,
           };
         },
+        registerPassword: async (input: any) => {
+          calls.push({ method: "registerPassword", args: [plain(input)] });
+          return {
+            server: "relay.example.com:4433",
+            apiUrl: "https://relay.example.com:8443",
+            resolvedApiUrl: "https://relay.example.com:8443",
+            signedIn: true,
+            user: { id: "u2", username: input.username, displayName: input.displayName ?? input.username, email: "", role: "user" },
+            hostBound: null,
+            pendingTicket: false,
+          };
+        },
+        completeSetup: async (input: any) => {
+          calls.push({ method: "completeSetup", args: [plain(input)] });
+          return {
+            server: "relay.example.com:4433",
+            apiUrl: "https://relay.example.com:8443",
+            resolvedApiUrl: "https://relay.example.com:8443",
+            signedIn: true,
+            user: { id: "u0", username: input.username, displayName: input.displayName ?? input.username, email: "", role: "admin" },
+            hostBound: null,
+            pendingTicket: false,
+          };
+        },
       },
     },
     toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
@@ -525,7 +549,48 @@ test("WebConsole account 代理使用同源凭证与 X-Airhand-Web 头并透传 
   await backend.account.listDevices();
   assert.equal(requests[2].url, "https://web.example.com/sub/api/account/devices");
 
+  await backend.account.registerPassword({ username: "bob", password: "password123", inviteCode: "INV-1" });
+  assert.equal(requests[3].method, "POST");
+  assert.equal(requests[3].url, "https://web.example.com/sub/api/account/register");
+  assert.deepEqual(JSON.parse(requests[3].body!), { username: "bob", password: "password123", inviteCode: "INV-1" });
+  assert.equal(events.length, 2);
+
+  await backend.account.completeSetup({ username: "admin", password: "password123", displayName: "Admin" });
+  assert.equal(requests[4].method, "POST");
+  assert.equal(requests[4].url, "https://web.example.com/sub/api/account/setup");
+  assert.deepEqual(JSON.parse(requests[4].body!), { username: "admin", password: "password123", displayName: "Admin" });
+  assert.equal(events.length, 3);
+
   nextError = { status: 401, body: { code: "unauthorized", message: "expired" } };
   await assert.rejects(() => backend.account.listDevices(), { code: "unauthorized", message: "expired" });
   off();
+});
+
+test("registerWithPassword 与 completeServerSetup 登录后自动关闭 authModal 并加载云端设备", async () => {
+  const h = accountHarness({ signedIn: false });
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  assert.equal(h.sandbox.store.get().authModal, null);
+  h.sandbox.store.openAuth("register");
+  assert.equal(h.sandbox.store.get().authModal, "register");
+
+  h.calls.length = 0;
+  await h.sandbox.registerWithPassword({ username: "bob", password: "password123", displayName: "Bob", inviteCode: "CODE1" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.signedIn, true);
+  assert.equal(h.sandbox.store.get().account.user.username, "bob");
+  assert.equal(h.sandbox.store.get().authModal, null);
+  assert.ok(h.calls.some((c) => c.method === "listDevices"));
+
+  await h.sandbox.logoutAccount();
+  h.sandbox.store.openAuth("login");
+  assert.equal(h.sandbox.store.get().authModal, "login");
+  await h.sandbox.completeServerSetup({ username: "rootadmin", password: "password123", displayName: "Root" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.signedIn, true);
+  assert.equal(h.sandbox.store.get().account.user.role, "admin");
+  assert.equal(h.sandbox.store.get().authModal, null);
+
+  stop();
 });

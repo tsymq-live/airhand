@@ -986,6 +986,41 @@ async fn account_login_password(
 }
 
 #[tauri::command]
+async fn account_register_password(
+    state: tauri::State<'_, AppState>,
+    username: String,
+    password: String,
+    display_name: Option<String>,
+    invite_code: Option<String>,
+) -> Result<account::AccountState, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+        acct.register_password(username, password, display_name, invite_code)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    persist_account_sessions(&state, entries).await?;
+    Ok(st)
+}
+
+#[tauri::command]
+async fn account_complete_setup(
+    state: tauri::State<'_, AppState>,
+    username: String,
+    password: String,
+    display_name: Option<String>,
+) -> Result<account::AccountState, account::AccountError> {
+    let acct = Arc::clone(&state.account);
+    let (st, _server, entries) = tauri::async_runtime::spawn_blocking(move || {
+        acct.complete_setup(username, password, display_name)
+    })
+    .await
+    .map_err(|e| account::AccountError::new("internal_error", e.to_string()))??;
+    persist_account_sessions(&state, entries).await?;
+    Ok(st)
+}
+
+#[tauri::command]
 async fn account_start_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginStart, account::AccountError> {
@@ -1348,6 +1383,8 @@ pub fn run() {
             account_state,
             account_server_info,
             account_login_password,
+            account_register_password,
+            account_complete_setup,
             account_start_browser_login,
             account_poll_browser_login,
             account_cancel_browser_login,

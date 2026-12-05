@@ -238,6 +238,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.addSubview(video)
         cursorLayer.zPosition = 10
         cursorLayer.isHidden = true

@@ -41,6 +41,7 @@ final class TerminalController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = TerminalWebView.background
         keys.session = session
 

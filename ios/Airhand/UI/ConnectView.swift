@@ -200,23 +200,45 @@ struct ConnectView: View {
     }
 
     private var background: some View {
-        ZStack(alignment: .top) {
-            Theme.bg.ignoresSafeArea()
-            RadialGradient(colors: [Theme.c1.opacity(0.35), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
-                .ignoresSafeArea()
-            RadialGradient(colors: [Theme.c3.opacity(0.16), .clear], center: .topTrailing, startRadius: 0, endRadius: 360)
-                .ignoresSafeArea()
-        }
+        Theme.bg.ignoresSafeArea()
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 8) {
             HStack(spacing: 10) {
-                Image("Logo").resizable().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text("Airhand").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(Theme.text)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.surface)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Theme.stroke)
+                    Image("Logo").resizable().scaledToFit().frame(width: 24, height: 24)
+                }
+                .frame(width: 34, height: 34)
+                Text("Airhand").font(.system(size: 24, weight: .medium, design: .rounded)).foregroundStyle(Theme.text)
             }
             Spacer()
             ServerPill(app: app)
+            Button {
+                if app.account.signedIn {
+                    app.tab = .settings
+                } else {
+                    app.authModal = .login
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person")
+                        .font(.caption.weight(.medium))
+                    Text(app.account.session?.user.label ?? L.t("account_sign_in_short"))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(app.account.signedIn ? Theme.text : Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(app.account.signedIn ? Theme.cardHi : Theme.accentSoft, in: Capsule())
+                .overlay(Capsule().stroke(app.account.signedIn ? Theme.stroke : .clear))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.top, 12)
     }
@@ -224,9 +246,9 @@ struct ConnectView: View {
     private var setupCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
-                Label(L.t("setup_server_title"), systemImage: "server.rack").font(.headline).foregroundStyle(Theme.text)
+                Label(L.t("setup_server_title"), systemImage: "server.rack").font(.headline.weight(.medium)).foregroundStyle(Theme.text)
                 Text(L.t("setup_server_body")).font(.subheadline).foregroundStyle(Theme.sub)
-                Button(L.t("go_settings")) { app.tab = .settings }.buttonStyle(SecondaryButtonStyle(tint: Theme.c3))
+                Button(L.t("go_settings")) { app.tab = .settings }.buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
             }
         }
     }
@@ -234,10 +256,10 @@ struct ConnectView: View {
     private func liveCard(_ s: RemoteSession) -> some View {
         Button { app.showingSession = true } label: {
             HStack(spacing: 12) {
-                DeviceIcon(os: s.os, size: 40)
+                DeviceIcon(os: s.os, size: 40, onAccent: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.hostName).font(.headline).foregroundStyle(.white)
-                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    Text(s.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
+                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
                 Spacer()
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
@@ -321,7 +343,7 @@ struct ConnectView: View {
                         if connectingTerminal { app.closeTerminal() } else { choose(terminal: true) }
                     } label: {
                         HStack(spacing: 8) {
-                            if connectingTerminal { ProgressView().tint(preferTerminal ? .white : Theme.c3) } else { Image(systemName: "terminal") }
+                            if connectingTerminal { ProgressView().tint(preferTerminal ? .white : Theme.accent) } else { Image(systemName: "terminal") }
                             Text(L.t("terminal"))
                         }
                     }
@@ -330,7 +352,7 @@ struct ConnectView: View {
                         if connecting { app.closeSession() } else { choose(terminal: false) }
                     } label: {
                         HStack(spacing: 8) {
-                            if connecting { ProgressView().tint(preferTerminal ? Theme.c3 : .white) }
+                            if connecting { ProgressView().tint(preferTerminal ? Theme.accent : .white) }
                             Text(connecting ? L.t("connecting") : L.t("connect"))
                         }
                     }
@@ -394,7 +416,7 @@ struct ConnectView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if let u = acct.session?.user {
-                    Text(L.t("account_badge", u.label)).font(.caption.weight(.semibold)).foregroundStyle(Theme.c3)
+                    Text(L.t("account_badge", u.label)).font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
                 }
                 Spacer()
                 Button {
@@ -405,7 +427,7 @@ struct ConnectView: View {
                     if acct.loading {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label(L.t("account_refresh"), systemImage: "arrow.clockwise").font(.caption.weight(.semibold))
+                        Label(L.t("account_refresh"), systemImage: "arrow.clockwise").font(.caption.weight(.medium))
                     }
                 }
                 .disabled(acct.loading)
@@ -488,12 +510,12 @@ struct ConnectView: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let systemImage { Image(systemName: systemImage).font(.caption) }
-                Text(title).font(.caption.weight(.semibold))
+                Text(title).font(.caption.weight(.medium))
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .foregroundStyle(selected ? .white : Theme.text)
-            .background(selected ? Theme.c2.opacity(0.45) : Theme.card, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Theme.c3.opacity(0.7) : Theme.stroke))
+            .foregroundStyle(selected ? Theme.accent : Theme.text)
+            .background(selected ? Theme.accentSoft : Theme.card, in: Capsule())
+            .overlay(Capsule().stroke(selected ? Theme.accent.opacity(0.35) : Theme.stroke))
         }
         .buttonStyle(.plain)
     }
@@ -518,21 +540,21 @@ struct ConnectView: View {
                         if let online {
                             Circle().fill(online ? Theme.good : Theme.faint).frame(width: 8, height: 8)
                         }
-                        Text(title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
                     }
                     Text(subtitle).font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if busy {
-                    ProgressView().tint(Theme.c3)
+                    ProgressView().tint(Theme.accent)
                 } else {
                     Button { onTerminal() } label: {
-                        Image(systemName: "terminal").font(.body.weight(.semibold)).foregroundStyle(Theme.c3)
+                        Image(systemName: "terminal").font(.body.weight(.medium)).foregroundStyle(Theme.accent)
                             .frame(width: 40, height: 40).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L.t("terminal_open"))
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(Theme.faint)
                 }
             }
             .padding(14)
@@ -554,10 +576,18 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionTitle(text: L.t(app.account.signedIn ? "account_local_devices" : "my_devices"))
                     if localOnly.isEmpty {
-                        Card {
-                            HStack(spacing: 12) {
-                                Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
-                                Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
+                        Card(padding: 18) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.accent)
+                                    Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
+                                }
+                                Button {
+                                    app.authModal = .login
+                                } label: {
+                                    Label(L.t("account_sign_in_or_register"), systemImage: "person")
+                                }
+                                .buttonStyle(PrimaryButtonStyle())
                             }
                         }
                     } else {
@@ -600,12 +630,12 @@ struct CodeBoxes: View {
                 let active = focused && i == min(digits.count, 5)
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Theme.cardHi)
+                        .fill(Theme.surface)
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(error ? Theme.bad.opacity(0.8) : (active ? Theme.c2 : Theme.stroke), lineWidth: active || error ? 2 : 1)
-                    Text(ch).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Theme.text)
+                        .stroke(error ? Theme.bad.opacity(0.85) : (active ? Theme.accent : Theme.stroke), lineWidth: active || error ? 1.75 : 1)
+                    Text(ch).font(.system(size: 26, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(Theme.text)
                     if active && ch.isEmpty {
-                        RoundedRectangle(cornerRadius: 1).fill(Theme.c3).frame(width: 2, height: 24)
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.accent).frame(width: 2, height: 24)
                             .modifier(Blink())
                     }
                 }
@@ -638,7 +668,7 @@ struct ServerPill: View {
     }
 }
 
-/// 首页的“终端” / “连接”：输满控制码时用的那种是实心的（渐变），另一种是描边的
+/// 首页的“终端” / “连接”：输满控制码时用的那种是实心的（翡翠绿），另一种是描边的
 private struct ModeButtonStyle: ButtonStyle {
     var primary: Bool
     var enabled: Bool
@@ -646,12 +676,12 @@ private struct ModeButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return configuration.label
-            .font(.headline)
+            .font(.headline.weight(.medium))
             .foregroundStyle(primary ? Color.white : Theme.text)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.gradient.opacity(primary ? (enabled ? 1 : 0.35) : 0), in: shape)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.gradient.opacity(primary ? (enabled ? 1 : 0.38) : 0), in: shape)
             .background(Theme.cardHi, in: shape)
-            .overlay(shape.stroke(Theme.c2.opacity(primary ? 0 : 0.6)))
+            .overlay(shape.stroke(primary ? .clear : Theme.accent.opacity(0.45)))
             .opacity(!primary && !enabled ? 0.6 : 1)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.spring(duration: 0.2), value: configuration.isPressed)
@@ -687,7 +717,7 @@ struct DeviceRow: View {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(device.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(device.title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
                     if waiting {
                         Text(L.t("device_waiting")).font(.caption).foregroundStyle(Theme.warn)
                     } else {
@@ -698,7 +728,7 @@ struct DeviceRow: View {
                 }
                 Spacer(minLength: 8)
                 if connecting {
-                    ProgressView().tint(Theme.c3)
+                    ProgressView().tint(Theme.accent)
                 } else if waiting {
                     Button(L.t("cancel")) {
                         if terminalWaiting { app.closeTerminal() } else { app.closeSession() }
@@ -706,12 +736,12 @@ struct DeviceRow: View {
                     .buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
                 } else {
                     Button { openTerminal(device.code) } label: {
-                        Image(systemName: "terminal").font(.body.weight(.semibold)).foregroundStyle(Theme.c3)
+                        Image(systemName: "terminal").font(.body.weight(.medium)).foregroundStyle(Theme.accent)
                             .frame(width: 40, height: 40).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L.t("terminal_open"))
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(Theme.faint)
                 }
             }
             .padding(14)

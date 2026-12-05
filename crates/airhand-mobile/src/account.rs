@@ -219,6 +219,24 @@ pub enum AccountOp {
         #[serde(default)]
         client_name: Option<String>,
     },
+    RegisterPassword {
+        username: String,
+        password: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        #[serde(default)]
+        invite_code: Option<String>,
+        #[serde(default)]
+        client_type: Option<String>,
+        #[serde(default)]
+        client_name: Option<String>,
+    },
+    CompleteSetup {
+        username: String,
+        password: String,
+        #[serde(default)]
+        display_name: Option<String>,
+    },
     StartBrowserLogin {
         #[serde(default)]
         client_name: Option<String>,
@@ -880,6 +898,77 @@ fn dispatch(req: AccountCall) -> Result<serde_json::Value, AccountError> {
             )?;
             Ok(serde_json::to_value(resp).unwrap())
         }
+        AccountOp::RegisterPassword {
+            username,
+            password,
+            display_name,
+            invite_code,
+            client_type,
+            client_name,
+        } => {
+            let urls = urls()?;
+            let mut body = serde_json::json!({
+                "username": username.trim(),
+                "password": password,
+                "clientType": client_type.unwrap_or_else(|| "mobile".into()),
+                "clientName": client_name.unwrap_or_default(),
+            });
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(name) = display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("displayName".into(), serde_json::Value::String(name.into()));
+                }
+                if let Some(code) = invite_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("inviteCode".into(), serde_json::Value::String(code.into()));
+                }
+            }
+            let resp: LoginResponse = request_json(
+                &urls,
+                fp,
+                Method::POST,
+                "/api/auth/register",
+                None,
+                None,
+                Some(&body),
+            )?;
+            Ok(serde_json::to_value(resp).unwrap())
+        }
+        AccountOp::CompleteSetup {
+            username,
+            password,
+            display_name,
+        } => {
+            let urls = urls()?;
+            let mut body = serde_json::json!({
+                "username": username.trim(),
+                "password": password,
+            });
+            if let Some(obj) = body.as_object_mut()
+                && let Some(name) = display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                obj.insert("displayName".into(), serde_json::Value::String(name.into()));
+            }
+            let resp: LoginResponse = request_json(
+                &urls,
+                fp,
+                Method::POST,
+                "/api/setup",
+                None,
+                None,
+                Some(&body),
+            )?;
+            Ok(serde_json::to_value(resp).unwrap())
+        }
         AccountOp::StartBrowserLogin { client_name } => {
             let urls = urls()?;
             let body = serde_json::json!({
@@ -1422,6 +1511,104 @@ mod tests {
         .unwrap();
         assert_eq!(polled["ok"]["status"], "approved");
         assert_eq!(polled["ok"]["token"], "ahs_ticket");
+
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn mock_http_roundtrip_covers_register_and_setup() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let req_body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let payload = if req_line.starts_with("POST /api/auth/register ") {
+                    assert_eq!(req_body["username"], "bob");
+                    assert_eq!(req_body["password"], "secret1234");
+                    assert_eq!(req_body["displayName"], "Bob");
+                    assert_eq!(req_body["inviteCode"], "INV-123");
+                    assert_eq!(req_body["clientType"], "android");
+                    assert_eq!(req_body["clientName"], "Pixel");
+                    serde_json::json!({
+                        "user": { "id": "u2", "username": "bob", "displayName": "Bob", "email": "", "role": "user" },
+                        "sessionToken": "ahs_reg_mobile"
+                    })
+                    .to_string()
+                } else if req_line.starts_with("POST /api/setup ") {
+                    assert_eq!(req_body["username"], "admin");
+                    assert_eq!(req_body["password"], "admin1234");
+                    assert_eq!(req_body["displayName"], "Owner");
+                    serde_json::json!({
+                        "user": { "id": "u0", "username": "admin", "displayName": "Owner", "email": "", "role": "admin" },
+                        "sessionToken": "ahs_setup_mobile"
+                    })
+                    .to_string()
+                } else {
+                    panic!("unexpected request line: {req_line}");
+                };
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let api_url = format!("http://{addr}");
+        let reg: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "registerPassword",
+                "username": "bob",
+                "password": "secret1234",
+                "displayName": "Bob",
+                "inviteCode": "INV-123",
+                "clientType": "android",
+                "clientName": "Pixel"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(reg["ok"]["sessionToken"], "ahs_reg_mobile");
+        assert_eq!(reg["ok"]["user"]["username"], "bob");
+
+        let setup: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": api_url,
+                "op": "completeSetup",
+                "username": "admin",
+                "password": "admin1234",
+                "displayName": "Owner"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(setup["ok"]["sessionToken"], "ahs_setup_mobile");
+        assert_eq!(setup["ok"]["user"]["role"], "admin");
 
         srv.join().unwrap();
     }

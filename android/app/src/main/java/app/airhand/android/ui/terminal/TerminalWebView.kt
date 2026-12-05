@@ -175,7 +175,7 @@ class TerminalWebView(app: Context, fontSize: Int, private val listener: Listene
         private const val TAG = "airhand"
 
         /** 和页面的背景一样（index.html），页面出来之前不闪白 */
-        const val BACKGROUND = 0xFF0B0D14.toInt()
+        const val BACKGROUND = 0xFF111815.toInt()
 
         /** Kotlin 的值 → JS 字面量 */
         private fun js(v: Any?): String = when (v) {

@@ -429,6 +429,36 @@ final class AccountManager {
         }
     }
 
+    static let usernamePattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$"
+
+    static func isValidUsername(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: usernamePattern, options: .regularExpression) != nil
+    }
+
+    static func isValidPassword(_ value: String) -> Bool {
+        value.count >= 8 && value.count <= 128
+    }
+
+    static func normalizedRegistrationMode(_ raw: String?) -> String {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "invite", "invite_only": return "invite"
+        case "admin_only", "closed": return "admin_only"
+        default: return "open"
+        }
+    }
+
+    @MainActor
+    private func finishAuthResponse(_ res: JSON) async throws {
+        guard let tok = res.str("sessionToken"), !tok.isEmpty, let uObj = res.obj("user") else {
+            throw AccountError(code: "invalid_response", message: "Invalid authentication response")
+        }
+        let api = await resolveApiUrl()
+        applySession(token: tok, user: parseUser(uObj), resolvedApi: api)
+        loading = false
+        try await refreshDevices()
+    }
+
     @MainActor
     func loginPassword(username: String, password: String) async throws {
         cancelBrowserLogin()
@@ -445,13 +475,55 @@ final class AccountManager {
                 ],
                 explicitToken: true,
             )
-            guard let tok = res.str("sessionToken"), !tok.isEmpty, let uObj = res.obj("user") else {
-                throw AccountError(code: "invalid_response", message: "Invalid login response")
+            try await finishAuthResponse(res)
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func registerPassword(username: String, password: String, displayName: String? = nil, inviteCode: String? = nil) async throws {
+        cancelBrowserLogin()
+        loading = true
+        error = nil
+        do {
+            var params: JSON = [
+                "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+                "password": password,
+                "clientType": "ios",
+                "clientName": AppModel.deviceName(settings()),
+            ]
+            if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                params["displayName"] = name
             }
-            let api = await resolveApiUrl()
-            applySession(token: tok, user: parseUser(uObj), resolvedApi: api)
-            loading = false
-            try await refreshDevices()
+            if let code = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+                params["inviteCode"] = code
+            }
+            let res = try await rpcObj("registerPassword", params: params, explicitToken: true)
+            try await finishAuthResponse(res)
+        } catch {
+            handleError(error, clearOnUnauthorized: false)
+            throw error
+        }
+    }
+
+    @MainActor
+    func completeSetup(username: String, password: String, displayName: String? = nil) async throws {
+        cancelBrowserLogin()
+        loading = true
+        error = nil
+        do {
+            var params: JSON = [
+                "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+                "password": password,
+            ]
+            if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                params["displayName"] = name
+            }
+            let res = try await rpcObj("completeSetup", params: params, explicitToken: true)
+            try await finishAuthResponse(res)
+            _ = try? await refreshServerInfo()
         } catch {
             handleError(error, clearOnUnauthorized: false)
             throw error

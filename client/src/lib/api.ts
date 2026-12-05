@@ -732,11 +732,26 @@ export interface AccountError {
   message: string;
 }
 
+export interface RegisterPasswordInput {
+  username: string;
+  password: string;
+  displayName?: string;
+  inviteCode?: string;
+}
+
+export interface SetupAccountInput {
+  username: string;
+  password: string;
+  displayName?: string;
+}
+
 export interface AccountBackend {
   state(refresh?: boolean): Promise<AccountState>;
   onChanged(cb: (s: AccountState) => void): () => void;
   serverInfo(): Promise<ServerAuthInfo>;
   loginPassword(username: string, password: string): Promise<AccountState>;
+  registerPassword(input: RegisterPasswordInput): Promise<AccountState>;
+  completeSetup(input: SetupAccountInput): Promise<AccountState>;
   startBrowserLogin(): Promise<BrowserLoginStart>;
   pollBrowserLogin(): Promise<BrowserLoginPoll>;
   cancelBrowserLogin(): Promise<void>;

@@ -440,7 +440,7 @@ fun TvMenuItem(
     ) {
         val fg = when {
             focused && danger -> Brand.bad
-            focused -> Color(0xFF0B0D14)
+            focused -> Color(0xFF101412)
             danger -> Brand.bad
             else -> Color.White
         }

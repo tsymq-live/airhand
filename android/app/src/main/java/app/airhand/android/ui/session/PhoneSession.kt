@@ -633,8 +633,8 @@ private fun MenuHandle(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF5FBF7)), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(painterResource(R.drawable.ic_airhand_logo), stringResource(R.string.menu), Modifier.size(22.dp))
             }
         }
     }

@@ -11,7 +11,7 @@ struct AirhandApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(.light)
                 .tint(Theme.accent)
                 .task { await app.account.restore() }
         }
@@ -103,6 +103,10 @@ struct RootView: View {
         .sheet(item: $app.pairingFor) { req in
             PairingSheet(app: app, request: req)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $app.authModal) { mode in
+            AuthSheet(app: app, initialMode: mode)
+                .presentationDetents([.large])
         }
     }
 }

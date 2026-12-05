@@ -86,6 +86,19 @@ const account: AccountBackend = {
   onChanged: (cb) => unlistenLater(listen<AccountState>("account-changed", (e) => cb(e.payload))),
   serverInfo: () => invoke<ServerAuthInfo>("account_server_info"),
   loginPassword: (username, password) => invoke<AccountState>("account_login_password", { username, password }),
+  registerPassword: (input) =>
+    invoke<AccountState>("account_register_password", {
+      username: input.username,
+      password: input.password,
+      displayName: input.displayName,
+      inviteCode: input.inviteCode,
+    }),
+  completeSetup: (input) =>
+    invoke<AccountState>("account_complete_setup", {
+      username: input.username,
+      password: input.password,
+      displayName: input.displayName,
+    }),
   startBrowserLogin: () => invoke<BrowserLoginStart>("account_start_browser_login"),
   pollBrowserLogin: () => invoke<BrowserLoginPoll>("account_poll_browser_login"),
   cancelBrowserLogin: () => invoke<void>("account_cancel_browser_login"),

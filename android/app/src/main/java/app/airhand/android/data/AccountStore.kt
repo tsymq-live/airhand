@@ -348,6 +348,22 @@ data class AccountState(
 
 class AccountException(val code: String, override val message: String) : Exception(message)
 
+object AccountAuthRules {
+    val USERNAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$")
+    const val MIN_PASSWORD_LEN = 8
+    const val MAX_PASSWORD_LEN = 128
+
+    fun isValidUsername(username: String): Boolean = USERNAME_REGEX.matches(username.trim())
+
+    fun isValidPassword(password: String): Boolean = password.length in MIN_PASSWORD_LEN..MAX_PASSWORD_LEN
+
+    fun normalizeRegistrationMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "invite", "invite_only" -> "invite"
+        "admin_only", "closed" -> "admin_only"
+        else -> "open"
+    }
+}
+
 class AccountManager(context: Context, private val settings: SettingsStore) {
     private val sessionFile = File(context.filesDir, "account_session.json")
     private val bindingFile = File(context.filesDir, "host_binding.json")
@@ -552,10 +568,22 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         }
     }
 
+    private suspend fun finishAuthResponse(res: JSONObject): AccountSession {
+        val token = res.optStr("sessionToken")
+        val userObj = res.optJSONObject("user")
+            ?: throw AccountException("invalid_response", "Missing user in auth response")
+        if (token.isBlank()) throw AccountException("invalid_response", "Missing session token")
+        val api = resolveApiUrl()
+        applyAuthenticatedSession(token, AccountUser.parse(userObj), api)
+        refreshDevices()
+        _state.update { it.copy(loading = false, error = null) }
+        return _state.value.session!!
+    }
+
     suspend fun loginPassword(username: String, password: String): AccountSession {
         cancelBrowserLogin()
         _state.update { it.copy(loading = true, error = null) }
-        try {
+        return try {
             val res = rpcObj(
                 "loginPassword",
                 JSONObject()
@@ -565,15 +593,53 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                     .put("clientName", settings.deviceName()),
                 token = null,
             )
-            val token = res.optStr("sessionToken")
-            val userObj = res.optJSONObject("user")
-                ?: throw AccountException("invalid_response", "Missing user in login response")
-            if (token.isBlank()) throw AccountException("invalid_response", "Missing session token")
-            val api = resolveApiUrl()
-            applyAuthenticatedSession(token, AccountUser.parse(userObj), api)
-            refreshDevices()
-            _state.update { it.copy(loading = false, error = null) }
-            return _state.value.session!!
+            finishAuthResponse(res)
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun registerPassword(
+        username: String,
+        password: String,
+        displayName: String? = null,
+        inviteCode: String? = null,
+    ): AccountSession {
+        cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        return try {
+            val body = JSONObject()
+                .put("username", username.trim())
+                .put("password", password)
+                .put("clientType", "android")
+                .put("clientName", settings.deviceName())
+            displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("displayName", it) }
+            inviteCode?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("inviteCode", it) }
+            val res = rpcObj("registerPassword", body, token = null)
+            finishAuthResponse(res)
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    suspend fun completeSetup(
+        username: String,
+        password: String,
+        displayName: String? = null,
+    ): AccountSession {
+        cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        return try {
+            val body = JSONObject()
+                .put("username", username.trim())
+                .put("password", password)
+            displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("displayName", it) }
+            val res = rpcObj("completeSetup", body, token = null)
+            val sess = finishAuthResponse(res)
+            runCatching { refreshServerInfo() }
+            sess
         } catch (e: AccountException) {
             _state.update { it.copy(loading = false, error = e.message) }
             throw e

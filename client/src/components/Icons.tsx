@@ -437,3 +437,55 @@ export function DeviceOsIcon({ os, name, size = 24 }: { os?: string | null; name
     </svg>
   );
 }
+
+/** 密码锁图标 */
+export const IconLock = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="5" y="11" width="14" height="9.5" rx="2.4" />
+      <path d="M8.2 11V7.8a3.8 3.8 0 0 1 7.6 0V11" />
+    </>,
+  );
+
+/** 显示密码 */
+export const IconEye = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" />
+      <circle cx="12" cy="12" r="2.7" />
+    </>,
+  );
+
+/** 隐藏密码 */
+export const IconEyeOff = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 6.2A9.4 9.4 0 0 1 12 6c6 0 9.5 6 9.5 6a16.8 16.8 0 0 1-3.3 4.2M6.7 8A16.6 16.6 0 0 0 2.5 12s3.5 6 9.5 6a9.6 9.6 0 0 0 4.2-.9" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </>,
+  );
+
+/** 邀请码 / 钥匙图标 */
+export const IconKey = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="8" cy="14" r="4" />
+      <path d="M11.1 11.4L19.5 3M17 5.5l2.5 2.5M14.8 7.7l2 2" />
+    </>,
+  );
+
+/** 创建账号 / 注册用户图标 */
+export const IconUserPlus = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="9.5" cy="8.2" r="3.6" />
+      <path d="M3.5 19.5a6 6 0 0 1 12 0" />
+      <path d="M18.5 8v5M16 10.5h5" />
+    </>,
+  );

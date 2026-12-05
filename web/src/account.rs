@@ -742,7 +742,7 @@ impl WebSession {
             g.user = Some(user);
             g.pending_ticket = None;
         }
-        let _ = self.auth_tx.send(Some(token));
+        self.auth_tx.send_replace(Some(token));
     }
 
     fn clear_auth(&self, clear_ticket: bool) {
@@ -755,7 +755,7 @@ impl WebSession {
                 g.pending_ticket = None;
             }
         }
-        let _ = self.auth_tx.send(None);
+        self.auth_tx.send_replace(None);
     }
 
     fn set_pending_ticket(&self, ticket: Option<PendingTicket>) {
@@ -1024,11 +1024,33 @@ struct LoginPayload {
     password: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterPayload {
+    username: String,
+    password: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    invite_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupPayload {
+    username: String,
+    password: String,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/state", get(get_state))
         .route("/server-info", get(get_server_info))
         .route("/login", post(post_login))
+        .route("/register", post(post_register))
+        .route("/setup", post(post_setup))
         .route("/browser-login/start", post(post_browser_start))
         .route("/browser-login/poll", post(post_browser_poll))
         .route("/browser-login/cancel", post(post_browser_cancel))
@@ -1097,15 +1119,16 @@ async fn get_server_info(
     Ok(Json(info))
 }
 
-async fn post_login(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    req_sid: Option<axum::Extension<WebSid>>,
-    req_conn: Option<axum::Extension<Conn>>,
-    Json(body): Json<LoginPayload>,
+async fn forward_auth_session(
+    app: &Arc<App>,
+    headers: &HeaderMap,
+    req_sid: Option<&WebSid>,
+    req_conn: Option<&Conn>,
+    upstream_path: &str,
+    payload: serde_json::Value,
 ) -> Result<Response, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    let (session, new_cookie) = match req_sid.as_ref().map(|e| &e.0) {
+    verify_mutation_csrf(headers)?;
+    let (session, new_cookie) = match req_sid {
         Some(sid) if is_valid_sid(&sid.0) => (app.account.get_or_create_session(&sid.0), None),
         _ => {
             let sid = generate_sid();
@@ -1115,17 +1138,11 @@ async fn post_login(
     };
     let urls = app.account.candidate_urls()?;
     let fp = app.account.current_fingerprint();
-    let payload = serde_json::json!({
-        "username": body.username.trim(),
-        "password": body.password,
-        "clientType": "web",
-        "clientName": app.link.name,
-    });
     let resp: LoginResponse = request_json(
         &urls,
         fp,
         Method::POST,
-        "/api/auth/login",
+        upstream_path,
         None,
         None,
         Some(&payload),
@@ -1134,11 +1151,117 @@ async fn post_login(
     session.set_auth(resp.session_token, resp.user);
     let mut res = Json(app.account.state_for(&session)).into_response();
     if let Some(sid) = new_cookie {
-        let secure = req_conn.is_some_and(|c| c.0.tls);
+        let secure = req_conn.is_some_and(|c| c.tls);
         res.headers_mut()
             .append(SET_COOKIE, build_sid_cookie(&sid, secure));
     }
     Ok(res)
+}
+
+async fn post_login(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_sid: Option<axum::Extension<WebSid>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    Json(body): Json<LoginPayload>,
+) -> Result<Response, ApiRejection> {
+    let payload = serde_json::json!({
+        "username": body.username.trim(),
+        "password": body.password,
+        "clientType": "web",
+        "clientName": app.link.name,
+    });
+    forward_auth_session(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        req_conn.as_ref().map(|e| &e.0),
+        "/api/auth/login",
+        payload,
+    )
+    .await
+}
+
+async fn post_register(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_sid: Option<axum::Extension<WebSid>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    Json(body): Json<RegisterPayload>,
+) -> Result<Response, ApiRejection> {
+    let mut payload = serde_json::json!({
+        "username": body.username.trim(),
+        "password": body.password,
+        "clientType": "web",
+        "clientName": app.link.name,
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(name) = body
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "displayName".into(),
+                serde_json::Value::String(name.to_string()),
+            );
+        }
+        if let Some(code) = body
+            .invite_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "inviteCode".into(),
+                serde_json::Value::String(code.to_string()),
+            );
+        }
+    }
+    forward_auth_session(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        req_conn.as_ref().map(|e| &e.0),
+        "/api/auth/register",
+        payload,
+    )
+    .await
+}
+
+async fn post_setup(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_sid: Option<axum::Extension<WebSid>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    Json(body): Json<SetupPayload>,
+) -> Result<Response, ApiRejection> {
+    let mut payload = serde_json::json!({
+        "username": body.username.trim(),
+        "password": body.password,
+    });
+    if let Some(obj) = payload.as_object_mut()
+        && let Some(name) = body
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        obj.insert(
+            "displayName".into(),
+            serde_json::Value::String(name.to_string()),
+        );
+    }
+    forward_auth_session(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        req_conn.as_ref().map(|e| &e.0),
+        "/api/setup",
+        payload,
+    )
+    .await
 }
 
 async fn post_browser_start(
@@ -1690,6 +1813,143 @@ mod tests {
             .unwrap();
         assert_eq!(logout.status(), StatusCode::OK);
         assert_eq!(*rx.borrow(), None);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn web_account_register_and_setup_proxy() {
+        let upstream = Router::new()
+            .route(
+                "/api/auth/register",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["username"], "newuser");
+                    assert_eq!(body["inviteCode"], "INV-99");
+                    (
+                        StatusCode::CREATED,
+                        Json(serde_json::json!({
+                            "user": {
+                                "id": "u2",
+                                "username": "newuser",
+                                "displayName": "New User",
+                                "email": "",
+                                "role": "user"
+                            },
+                            "sessionToken": "ahs_reg_456"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/setup",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(body["username"], "admin");
+                    (
+                        StatusCode::CREATED,
+                        Json(serde_json::json!({
+                            "user": {
+                                "id": "u0",
+                                "username": "admin",
+                                "displayName": "Admin",
+                                "email": "",
+                                "role": "admin"
+                            },
+                            "sessionToken": "ahs_setup_789"
+                        })),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let link = Arc::new(LinkConfig::new("127.0.0.1:4433", "", "Airhand Web", "linux").unwrap());
+        let hub = Arc::new(AccountHub::new(
+            link.clone(),
+            Some(format!("http://{addr}")),
+        ));
+        let app = Arc::new(App {
+            link,
+            auth: None,
+            identity: airhand_link::secure::Identity::generate(),
+            account: hub,
+        });
+        let tmp = std::env::temp_dir().join(format!("airhand-web-reg-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let router = crate::http::router(app.clone(), &tmp);
+
+        // 1. 缺少 X-Airhand-Web 时注册请求被拒绝
+        let bad_reg = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/register")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        r#"{"username":"newuser","password":"password123","inviteCode":"INV-99"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_reg.status(), StatusCode::FORBIDDEN);
+
+        // 2. 携带 X-Airhand-Web 注册并自动下发会话 Cookie 与 watch 令牌
+        let ok_reg = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/register")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"username":"newuser","password":"password123","displayName":"New User","inviteCode":"INV-99"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_reg.status(), StatusCode::OK);
+        let set_cookie = ok_reg
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let sid = set_cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
+            .unwrap()
+            .to_string();
+        let rx = app.account.get_or_create_session(&sid).subscribe_token();
+        assert_eq!(rx.borrow().as_deref(), Some("ahs_reg_456"));
+
+        // 3. 首次初始化接口转发到 /api/setup 并更新令牌
+        let cookie_pair = format!("{SESSION_COOKIE_NAME}={sid}");
+        let ok_setup = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/setup")
+                    .header(COOKIE, &cookie_pair)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-airhand-web", "1")
+                    .body(axum::body::Body::from(
+                        r#"{"username":"admin","password":"password123","displayName":"Admin"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_setup.status(), StatusCode::OK);
+        assert_eq!(rx.borrow().as_deref(), Some("ahs_setup_789"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
