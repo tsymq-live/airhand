@@ -229,4 +229,18 @@ class AccountStoreTest {
         assertEquals("mia@example.com", user.email)
         assertTrue(user.emailVerified)
     }
+
+    @Test
+    fun localDeviceIdentityMatchesByIdKeyAndCode() {
+        val local = LocalDeviceIdentity(deviceId = "dev-self", code = "482913", hostKey = "AA11BB22")
+
+        assertTrue(local.matches(deviceId = "dev-self", code = "000000", hostKey = null))
+        assertTrue(local.matches(deviceId = "other-id", code = "999999", hostKey = "aa11bb22"))
+        assertTrue(local.matches(deviceId = null, code = "482913", hostKey = "cc33"))
+        assertFalse(local.matches(deviceId = null, code = "123456", hostKey = "cc33"))
+
+        val partial = LocalDeviceIdentity(deviceId = "", code = "000000", hostKey = "")
+        assertFalse(partial.matches(deviceId = "", code = "000000", hostKey = ""))
+        assertFalse(partial.matches(deviceId = "dev-other", code = "482913", hostKey = "aa11bb22"))
+    }
 }

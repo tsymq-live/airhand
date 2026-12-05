@@ -5,8 +5,10 @@ import {
   MAX_DEVICES,
   deviceTitle,
   forgetDevice,
+  isLocalDevice,
   isValidUnlockPin,
   matchDevice,
+  normalizeDeviceCode,
   patchDevice,
   relativeTime,
   remember,
@@ -159,4 +161,37 @@ test("Windows 自动解锁 PIN：校验 4~64 位纯数字、本地写入/更新/
   list = upsertUnlockPin(list, { code: "482913" }, null);
   assert.equal(list.length, 1);
   assert.equal(list[0].unlockPin, null);
+});
+
+test("本机排除匹配：按 deviceId、hostKey（忽略大小写）与 6 位控制码识别，忽略无效值", () => {
+  assert.equal(normalizeDeviceCode(482913), "482913");
+  assert.equal(normalizeDeviceCode(12345), "012345");
+  assert.equal(normalizeDeviceCode(" 482913 "), "482913");
+  assert.equal(normalizeDeviceCode(0), "");
+  assert.equal(normalizeDeviceCode("000000"), "");
+  assert.equal(normalizeDeviceCode("12345"), "");
+
+  const local = { deviceId: "dev-self", code: 482913, hostKey: "AA11BB22" };
+
+  // Matches owned device by deviceId even when code is 0 or changed
+  assert.equal(isLocalDevice({ id: "dev-self", code: 0, hostKey: null }, local), true);
+  assert.equal(isLocalDevice({ id: "dev-self", code: "999999", hostKey: "other" }, local), true);
+
+  // Matches by hostKey case-insensitively
+  assert.equal(isLocalDevice({ id: "other", code: 999999, hostKey: "aa11bb22" }, local), true);
+
+  // Matches by 6-digit code (number or string)
+  assert.equal(isLocalDevice({ code: "482913", hostKey: "cc33" }, local), true);
+  assert.equal(isLocalDevice({ code: 482913, hostKey: "cc33" }, local), true);
+
+  // Does not match unrelated devices
+  assert.equal(isLocalDevice({ id: "other", code: "123456", hostKey: "cc33" }, local), false);
+
+  // cloudSaved / local rows omit id so they cannot accidentally match deviceId
+  assert.equal(isLocalDevice({ code: "123456", hostKey: "cc33" }, local), false);
+
+  // Ignores empty strings, 0, "000000"
+  const emptyLocal = { deviceId: " ", code: 0, hostKey: "" };
+  assert.equal(isLocalDevice({ id: "", code: "000000", hostKey: "" }, emptyLocal), false);
+  assert.equal(isLocalDevice({ id: "dev-self", code: "482913", hostKey: "aa11bb22" }, emptyLocal), false);
 });

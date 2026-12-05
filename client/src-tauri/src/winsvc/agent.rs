@@ -25,10 +25,10 @@ pub fn run(args: &[String]) -> i32 {
     crate::host::capture::ignore_gpu_preference();
 
     let _single = unsafe {
-        match CreateMutexW(None, true, w!("Global\\Airhand.Host")) {
+        match CreateMutexW(None, true, w!("Global\\AirhandPlus.Host")) {
             Ok(h) if GetLastError() != ERROR_ALREADY_EXISTS => h,
             _ => {
-                warn!("another Airhand host is already running");
+                warn!("another Airhand Plus host is already running");
                 return 1;
             }
         }

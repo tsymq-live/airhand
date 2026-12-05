@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CloudSavedDevice, Codec, DeviceGroup, HostSettingsAction, OwnedDevice, SavedDevice } from "../lib/api";
-import { api } from "../lib/api";
+import { api, toProblem } from "../lib/api";
 import {
   createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
   loadDevices, lockApp, moveCloudSavedGroup, moveOwnedDeviceGroup, openSession,
@@ -9,7 +9,7 @@ import {
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
-import { UNLOCK_PIN_MAX_LEN, deviceTitle, isValidUnlockPin, relativeTime } from "../lib/devices";
+import { UNLOCK_PIN_MAX_LEN, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
@@ -137,6 +137,9 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const cloudLoading = useStore((s) => s.cloudLoading);
   const cloudError = useStore((s) => s.cloudError);
   const sessions = useStore((s) => s.sessions);
+  const localDeviceId = useStore((s) => s.account?.hostBound?.deviceId ?? null);
+  const localHostCode = useStore((s) => s.settings?.host.code ?? null);
+  const localHostKey = useStore((s) => s.settings?.host.hostKey ?? null);
 
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
@@ -172,6 +175,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   }, [groups, groupFilter]);
 
   const allRows = useMemo<UnifiedDevice[]>(() => {
+    const localIdentity = { deviceId: localDeviceId, code: localHostCode, hostKey: localHostKey };
     const localByCode = new Map(devices.map((d) => [d.code, d]));
     const seen = new Set<string>();
     const list: UnifiedDevice[] = [];
@@ -179,6 +183,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       for (const d of cloud.ownedDevices) {
         const code = padCode(d.code);
         if (code) seen.add(code);
+        if (isLocalDevice({ id: d.id, code, hostKey: d.hostKey }, localIdentity)) continue;
         const local = code ? localByCode.get(code) : undefined;
         list.push({
           key: `owned:${d.id}`, source: "owned", id: d.id, code, title: ownedTitle(d),
@@ -188,6 +193,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       }
       for (const d of cloud.savedDevices) {
         const code = padCode(d.code);
+        if (isLocalDevice({ code, hostKey: d.hostKey }, localIdentity)) {
+          if (code) seen.add(code);
+          continue;
+        }
         if (code && seen.has(code)) continue;
         if (code) seen.add(code);
         const local = code ? localByCode.get(code) : undefined;
@@ -199,7 +208,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       }
     }
     for (const d of devices) {
-      if (seen.has(d.code)) continue;
+      if (seen.has(d.code) || isLocalDevice({ code: d.code, hostKey: d.hostKey }, localIdentity)) continue;
       seen.add(d.code);
       list.push({
         key: `local:${d.code}`, source: "local", id: d.code, code: d.code, title: deviceTitle(d),
@@ -207,7 +216,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       });
     }
     return list;
-  }, [signedIn, cloud, devices]);
+  }, [signedIn, cloud, devices, localDeviceId, localHostCode, localHostKey]);
 
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -585,7 +594,7 @@ function HostCodeCard() {
     setBusyAction(action);
     setHostError(null);
     void runHostSettingsAction(action)
-      .catch((err) => setHostError(err instanceof Error ? err.message : String(err)))
+      .catch((err) => setHostError(err instanceof Error ? err.message : problemText(toProblem(err))))
       .finally(() => setBusyAction(null));
   };
 
@@ -596,6 +605,10 @@ function HostCodeCard() {
   const disabledRemote = Boolean(sec && !sec.allowRemoteControl);
   const dndActive = Boolean(sec?.dndActive);
   const activeControllers = host?.activeControllers ?? 0;
+  const serviceDisconnected = Boolean(host?.serviceMode && host.serviceConnected === false);
+  const serviceStopped = serviceDisconnected && host?.serviceRunning === false;
+  const serviceElsewhere = serviceDisconnected && Boolean(host?.serviceElsewhere);
+  const hostServer = host?.server ?? null;
 
   let statusKind: "good" | "warn" | "offline";
   let statusLabel: string;
@@ -612,7 +625,17 @@ function HostCodeCard() {
   } else if (rawCode) {
     statusKind = "good";
     statusLabel = t("assist.hostReady");
-  } else if (server.state === "disconnected") {
+  } else if (serviceElsewhere) {
+    statusKind = "offline";
+    statusLabel = t("assist.hostServiceElsewhere");
+  } else if (serviceStopped) {
+    statusKind = "offline";
+    statusLabel = t("assist.hostServiceStopped");
+  } else if (serviceDisconnected) {
+    statusKind = "warn";
+    statusLabel = t("assist.hostServiceStarting");
+    fetching = true;
+  } else if (hostServer?.state === "disconnected" || server.state === "disconnected") {
     statusKind = "offline";
     statusLabel = t("server.disconnected");
   } else {
@@ -733,9 +756,30 @@ function HostCodeCard() {
         </div>
       )}
       {!disabledRemote && !rawCode && (
-        <div className="assist-notice soft" role="status">
-          <span>{t("assist.hostOfflineHint")}</span>
-        </div>
+        serviceElsewhere ? (
+          <div className="assist-notice warn" role="status">
+            <span>{t("assist.hostServiceElsewhereHint")}</span>
+          </div>
+        ) : serviceStopped ? (
+          <div className="assist-notice warn" role="status">
+            <span>{t("assist.hostServiceStoppedHint")}</span>
+            <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("startService")}>
+              {t("assist.startService")}
+            </button>
+          </div>
+        ) : serviceDisconnected ? (
+          <div className="assist-notice soft" role="status">
+            <span>{t("assist.hostServiceStartingHint")}</span>
+          </div>
+        ) : hostServer?.state === "disconnected" ? (
+          <div className="assist-notice warn" role="status">
+            <span>{problemText(hostServer.reason)}</span>
+          </div>
+        ) : (
+          <div className="assist-notice soft" role="status">
+            <span>{t("assist.hostOfflineHint")}</span>
+          </div>
+        )
       )}
 
       <div className="assist-host-foot">

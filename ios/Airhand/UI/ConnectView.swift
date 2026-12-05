@@ -437,11 +437,23 @@ struct ConnectView: View {
         }
     }
 
+    private var localIdentity: LocalDeviceIdentity {
+        let acct = app.account
+        let codeInt = app.hostLive?.code ?? SavedHostCode.load()?.code
+        let codeStr = codeInt.flatMap { $0 > 0 ? String(format: "%06d", $0) : nil }
+        return LocalDeviceIdentity(
+            deviceId: acct.hostBinding?.deviceId,
+            code: codeStr,
+            hostKey: acct.hostKey ?? acct.hostBinding?.hostKey ?? app.hostLive?.hostKey
+        )
+    }
+
     @ViewBuilder
     private var cloudSection: some View {
         let acct = app.account
-        let owned = acct.cloud.ownedDevices.filter { matchesGroup($0.groupId) }
-        let saved = acct.cloud.savedDevices.filter { matchesGroup($0.groupId) }
+        let local = localIdentity
+        let owned = acct.cloud.ownedDevices.filter { !local.matches(deviceId: $0.id, code: $0.code, hostKey: $0.hostKey) && matchesGroup($0.groupId) }
+        let saved = acct.cloud.savedDevices.filter { !local.matches(code: $0.code, hostKey: $0.hostKey) && matchesGroup($0.groupId) }
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -635,7 +647,10 @@ struct ConnectView: View {
         let cloudCodes: Set<String> = app.account.signedIn
             ? Set(app.account.cloud.ownedDevices.map(\.code) + app.account.cloud.savedDevices.map(\.code))
             : []
-        let localOnly = app.account.signedIn ? app.devices.list.filter { !cloudCodes.contains($0.code) } : app.devices.list
+        let local = localIdentity
+        let localOnly = app.devices.list.filter {
+            !local.matches(code: $0.code, hostKey: $0.hostKey) && (!app.account.signedIn || !cloudCodes.contains($0.code))
+        }
         return Group {
             if !app.account.signedIn || !localOnly.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {

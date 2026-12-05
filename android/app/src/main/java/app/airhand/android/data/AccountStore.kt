@@ -409,6 +409,33 @@ data class AccountState(
     val signedIn: Boolean get() = session != null
 }
 
+data class LocalDeviceIdentity(
+    val deviceId: String? = null,
+    val code: String? = null,
+    val hostKey: String? = null,
+) {
+    private val normDeviceId = deviceId?.trim().orEmpty()
+    private val normCode = normalizeCode(code)
+    private val normHostKey = hostKey?.trim()?.lowercase().orEmpty()
+
+    fun matches(deviceId: String? = null, code: String? = null, hostKey: String? = null): Boolean {
+        val candId = deviceId?.trim().orEmpty()
+        if (normDeviceId.isNotEmpty() && candId.isNotEmpty() && candId == normDeviceId) return true
+        val candKey = hostKey?.trim()?.lowercase().orEmpty()
+        if (normHostKey.isNotEmpty() && candKey.isNotEmpty() && candKey == normHostKey) return true
+        val candCode = normalizeCode(code)
+        if (normCode.isNotEmpty() && candCode.isNotEmpty() && candCode == normCode) return true
+        return false
+    }
+
+    companion object {
+        private fun normalizeCode(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            return if (trimmed.length == 6 && trimmed.all(Char::isDigit) && trimmed != "000000") trimmed else ""
+        }
+    }
+}
+
 class AccountException(val code: String, override val message: String) : Exception(message)
 
 object AccountAuthRules {

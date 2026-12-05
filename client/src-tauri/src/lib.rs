@@ -1371,11 +1371,16 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         proxy,
         host: client_settings::HostRuntimeView {
             code: st.host.code,
+            host_key: st.host.host_key,
             pairing: st.host.pairing,
             pairing_locked: st.host.pairing_locked,
             paired: st.host.paired,
             active_controllers: st.host.controllers.len(),
             service_mode: state.service_mode,
+            service_connected: st.service.map(|s| s.connected),
+            service_running: st.service.map(|s| s.running),
+            service_elsewhere: st.service.map(|s| s.elsewhere),
+            server: Some(st.host.server),
             autostart,
             prevent_sleep: st.host.prevent_sleep,
             pause_awdl,
@@ -1760,6 +1765,12 @@ async fn settings_host_action(
                     }
                     Err(e) => return Err(Problem::failed(format!("{e:#}"))),
                 }
+            }
+        }
+        "startService" => {
+            #[cfg(windows)]
+            if state.service_mode {
+                run_blocking_problem(winsvc::start).await?;
             }
         }
         other => return Err(Problem::failed(format!("unknown host action: {other}"))),

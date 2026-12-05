@@ -510,11 +510,13 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
+    let mut last_open_err: Option<std::io::ErrorKind> = None;
     let mut lang = None;
     let mut update = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
+                last_open_err = None;
                 let first = [lang.take(), update.take()];
                 if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
                     debug!("lost the connection to the host: {e:#}");
@@ -530,7 +532,13 @@ async fn run(
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
-            Err(_) => {}
+            Err(e) => {
+                let kind = e.kind();
+                if last_open_err != Some(kind) {
+                    debug!(pipe = %name, error = %e, "can't open the host pipe yet");
+                    last_open_err = Some(kind);
+                }
+            }
         }
         while let Ok(msg) = rx.try_recv() {
             match msg {
