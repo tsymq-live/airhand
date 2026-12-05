@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
@@ -52,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +92,7 @@ import app.airhand.android.data.CloudSavedDevice
 import app.airhand.android.data.DeviceGroup
 import app.airhand.android.data.OwnedDevice
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
@@ -112,7 +117,12 @@ import kotlinx.coroutines.launch
  * 连接的过程和远程画面一样留在这一页。同一时间一个终端，和远程画面互不影响。
  */
 @Composable
-fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
+fun ConnectTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onOpenSettings: () -> Unit,
+    onOpenAuth: (AuthModalMode) -> Unit = {},
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -245,11 +255,44 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 ServerPill(server) { serverDetails = true }
+                val signedInUser = acct.session?.user
+                Surface(
+                    shape = CircleShape,
+                    color = if (signedInUser != null) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.primaryContainer,
+                    border = if (signedInUser != null) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            if (signedInUser != null) onOpenSettings() else onOpenAuth(AuthModalMode.LOGIN)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Person,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = if (signedInUser != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = signedInUser?.label ?: stringResource(R.string.account_sign_in_short),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (signedInUser != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 88.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -259,7 +302,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(Modifier.padding(20.dp)) {
                     Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
@@ -424,7 +468,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 )
             }
             if (!acct.signedIn && visibleLocal.isEmpty()) {
-                item { EmptyDevices() }
+                item { EmptyDevices(onSignIn = { onOpenAuth(AuthModalMode.LOGIN) }) }
             }
         }
         items(visibleLocal, key = { it.code }) { d ->
@@ -1085,7 +1129,7 @@ private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun EmptyDevices() {
+private fun EmptyDevices(onSignIn: () -> Unit = {}) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -1104,6 +1148,12 @@ private fun EmptyDevices() {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = onSignIn, shape = CircleShape) {
+            Icon(Icons.Outlined.Person, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.account_sign_in_or_register))
+        }
     }
 }
 

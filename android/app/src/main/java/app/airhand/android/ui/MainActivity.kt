@@ -15,9 +15,12 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -29,10 +32,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
@@ -99,6 +105,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val host by HostState.flow.collectAsState()
     val session by app.session.collectAsState()
     val terminal by app.terminal.collectAsState()
+    var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面
     LaunchedEffect(session) {
@@ -153,41 +160,72 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
     }
 
+    val navItemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_CONNECT,
-                    onClick = { onTab(MainActivity.TAB_CONNECT) },
-                    icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                    label = { Text(stringResource(R.string.tab_connect)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SHARE,
-                    onClick = { onTab(MainActivity.TAB_SHARE) },
-                    icon = {
-                        BadgedBox(badge = { if (host.running) Badge() }) {
-                            @Suppress("DEPRECATION")
-                            Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.tab_share)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SETTINGS,
-                    onClick = { onTab(MainActivity.TAB_SETTINGS) },
-                    icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
-                    label = { Text(stringResource(R.string.tab_settings)) },
-                )
+            androidx.compose.foundation.layout.Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp,
+                ) {
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_CONNECT,
+                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
+                        label = { Text(stringResource(R.string.tab_connect)) },
+                        colors = navItemColors,
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SHARE,
+                        onClick = { onTab(MainActivity.TAB_SHARE) },
+                        icon = {
+                            BadgedBox(badge = { if (host.running) Badge() }) {
+                                @Suppress("DEPRECATION")
+                                Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
+                            }
+                        },
+                        label = { Text(stringResource(R.string.tab_share)) },
+                        colors = navItemColors,
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SETTINGS,
+                        onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                        icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
+                        label = { Text(stringResource(R.string.tab_settings)) },
+                        colors = navItemColors,
+                    )
+                }
             }
         },
     ) { padding ->
         val m = Modifier.padding(padding)
         when (tab) {
-            MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
-            else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+            MainActivity.TAB_SHARE -> ShareTab(m, snackbar, onOpenAuth = { authModal = it })
+            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
+            else -> ConnectTab(
+                m,
+                snackbar,
+                onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                onOpenAuth = { authModal = it },
+            )
         }
+    }
+
+    authModal?.let { mode ->
+        AuthDialog(
+            initialMode = mode,
+            showBrowserOAuth = true,
+            onDismiss = { authModal = null },
+        )
     }
 }

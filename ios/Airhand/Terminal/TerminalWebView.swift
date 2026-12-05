@@ -13,7 +13,7 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
     var onGone: (() -> Void)?
 
     /// 和页面的背景一样（index.html），页面出来之前不闪白
-    static let background = UIColor(red: 11 / 255, green: 13 / 255, blue: 20 / 255, alpha: 1)
+    static let background = UIColor(red: 17 / 255, green: 24 / 255, blue: 21 / 255, alpha: 1)
 
     private let web: WKWebView
     private var ready = false

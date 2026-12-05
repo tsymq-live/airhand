@@ -52,8 +52,15 @@ final class AppModel {
     }
     var toast: Toast?
     var tab: Tab = .connect
+    var authModal: AuthModalMode? = nil
 
     enum Tab: Hashable { case connect, share, settings }
+
+    enum AuthModalMode: String, Identifiable {
+        case login
+        case register
+        var id: String { rawValue }
+    }
 
     struct PairingRequest: Identifiable {
         var code: String

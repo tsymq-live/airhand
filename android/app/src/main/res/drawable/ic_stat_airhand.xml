@@ -1,29 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 通知栏小图标（单色） -->
+<!-- 通知栏小图标（单色缎带 A 剪影） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="800"
-    android:viewportHeight="800">
-    <group
-        android:translateX="-95"
-        android:translateY="-96">
-        <path
-            android:pathData="M 330 409 A 154 154 0 0 1 484 255"
-            android:strokeWidth="54"
-            android:strokeColor="#FFFFFF"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M 226 409 A 258 258 0 0 1 484 151"
-            android:strokeWidth="54"
-            android:strokeColor="#FFFFFF"
-            android:strokeAlpha="0.6"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M 484 409 L 484 783 L 583 700 L 645 846 L 708 820 L 645 674 L 770 674 Z"
-            android:fillColor="#FFFFFF"
-            android:strokeColor="#FFFFFF"
-            android:strokeWidth="44"
-            android:strokeLineJoin="round" />
-    </group>
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M10.4,3.4 C11.1,2.2 12.9,2.2 13.6,3.4 L20.1,19.1 C20.6,20.3 19.7,21.5 18.4,21.5 L15.8,21.5 C15.0,21.5 14.3,21.0 14.0,20.2 L12.0,15.1 L10.0,20.2 C9.7,21.0 9.0,21.5 8.2,21.5 L5.6,21.5 C4.3,21.5 3.4,20.3 3.9,19.1 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.68"
+        android:pathData="M7.6,15.0 C10.0,13.5 14.0,13.5 16.4,15.0 L17.3,17.2 C14.5,16.1 9.5,16.1 6.7,17.2 Z" />
 </vector>

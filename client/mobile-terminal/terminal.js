@@ -23,29 +23,29 @@
 (function () {
   "use strict";
 
-  /** 终端的配色：和桌面控制台一样 */
+  /** 终端的配色：深松石板底色配薄荷绿光标，与桌面控制台一致 */
   var THEME = {
-    background: "#0b0d14",
-    foreground: "#e3e6ef",
-    cursor: "#aab8ff",
-    cursorAccent: "#0b0d14",
-    selectionBackground: "rgba(124, 149, 255, 0.35)",
-    black: "#1b1e28",
-    red: "#ff5d6c",
-    green: "#35d49a",
-    yellow: "#f5b84a",
-    blue: "#7c95ff",
-    magenta: "#c792ea",
-    cyan: "#5ccfe6",
-    white: "#d5d8e2",
-    brightBlack: "#5c6370",
-    brightRed: "#ff7a86",
-    brightGreen: "#5ee3b0",
-    brightYellow: "#ffcc6b",
-    brightBlue: "#9aaeff",
-    brightMagenta: "#dcb0f5",
-    brightCyan: "#86e1f0",
-    brightWhite: "#ffffff",
+    background: "#111815",
+    foreground: "#E4EFE8",
+    cursor: "#6DE0A4",
+    cursorAccent: "#111815",
+    selectionBackground: "rgba(109, 224, 164, 0.28)",
+    black: "#1C2621",
+    red: "#F27474",
+    green: "#5CD696",
+    yellow: "#EBC06D",
+    blue: "#6FB3F2",
+    magenta: "#C79CE8",
+    cyan: "#5ED3C6",
+    white: "#D6E3DB",
+    brightBlack: "#64766C",
+    brightRed: "#FF9292",
+    brightGreen: "#84EAB4",
+    brightYellow: "#F6D48E",
+    brightBlue: "#93C9FA",
+    brightMagenta: "#DAB7F5",
+    brightCyan: "#89E6DC",
+    brightWhite: "#FFFFFF",
   };
   var FONT_MIN = 8;
   var FONT_MAX = 28;

@@ -77,6 +77,8 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.AuthDialog
+import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
@@ -573,7 +575,7 @@ private fun TvKey(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val fg = when {
-        focused -> Color(0xFF0B0D14)
+        focused -> Color(0xFF101412)
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
         else -> MaterialTheme.colorScheme.onSurface
     }
@@ -606,10 +608,7 @@ private fun TvSettings(onBack: () -> Unit) {
     var server by remember { mutableStateOf(s.server) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
-    var showLogin by remember { mutableStateOf(false) }
-    var loginUser by remember { mutableStateOf("") }
-    var loginPass by remember { mutableStateOf("") }
-    var loginError by remember { mutableStateOf<String?>(null) }
+    var tvAuthMode by remember { mutableStateOf<AuthModalMode?>(null) }
     val serverOk = validServer(server)
     val fpError = Native.checkFingerprint(fp)
     val first = remember { FocusRequester() }
@@ -695,11 +694,25 @@ private fun TvSettings(onBack: () -> Unit) {
                 }
             }
         } else {
-            Text(stringResource(R.string.account_signed_out_summary), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val needsSetup = acct.serverInfo?.needsSetup == true
+            Text(
+                stringResource(if (needsSetup) R.string.account_setup_needed else R.string.account_signed_out_summary),
+                color = if (needsSetup) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(12.dp))
-            TvKey(stringResource(R.string.account_sign_in_password), accent = true, wide = true) {
-                loginError = null
-                showLogin = true
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvKey(
+                    stringResource(if (needsSetup) R.string.account_setup_submit else R.string.account_sign_in_password),
+                    accent = true,
+                    wide = true,
+                ) {
+                    tvAuthMode = AuthModalMode.LOGIN
+                }
+                if (!needsSetup) {
+                    TvKey(stringResource(R.string.account_register_now), wide = true) {
+                        tvAuthMode = AuthModalMode.REGISTER
+                    }
+                }
             }
         }
         if (app.updater.enabled) TvUpdate()
@@ -711,52 +724,11 @@ private fun TvSettings(onBack: () -> Unit) {
         )
     }
 
-    if (showLogin) {
-        AlertDialog(
-            onDismissRequest = { if (!acct.loading) showLogin = false },
-            title = { Text(stringResource(R.string.account_sign_in_password)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = loginUser,
-                        onValueChange = { loginUser = it },
-                        label = { Text(stringResource(R.string.account_username)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = loginPass,
-                        onValueChange = { loginPass = it },
-                        label = { Text(stringResource(R.string.account_password)) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    loginError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = loginUser.isNotBlank() && loginPass.isNotEmpty() && !acct.loading,
-                    onClick = {
-                        loginError = null
-                        scope.launch {
-                            val err = runCatching { app.account.loginPassword(loginUser, loginPass) }.exceptionOrNull()
-                            if (err == null) {
-                                loginPass = ""
-                                showLogin = false
-                            } else {
-                                loginError = err.message
-                            }
-                        }
-                    },
-                ) { Text(stringResource(R.string.account_sign_in)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogin = false }, enabled = !acct.loading) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+    tvAuthMode?.let { mode ->
+        AuthDialog(
+            initialMode = mode,
+            showBrowserOAuth = false,
+            onDismiss = { tvAuthMode = null },
         )
     }
 }

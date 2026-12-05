@@ -997,6 +997,26 @@ impl AccountManager {
         Ok(info)
     }
 
+    fn finish_auth_session(
+        &self,
+        server: String,
+        resp: LoginResponse,
+    ) -> Result<(AccountState, String, Vec<String>), AccountError> {
+        let advertised = self.inner.lock().unwrap().advertised_api_url.clone();
+        let auth = AccountAuth {
+            server: server.clone(),
+            api_url: advertised,
+            token: resp.session_token,
+            user_id: resp.user.id,
+            username: resp.user.username,
+            display_name: resp.user.display_name,
+            role: resp.user.role,
+        };
+        let entries = self.prepare_session_update(&server, Some(&auth))?;
+        self.apply_session(&server, Some(auth));
+        Ok((self.state(), server, entries))
+    }
+
     pub fn login_password(
         &self,
         username: String,
@@ -1019,19 +1039,90 @@ impl AccountManager {
             None,
             Some(&body),
         )?;
-        let advertised = self.inner.lock().unwrap().advertised_api_url.clone();
-        let auth = AccountAuth {
-            server: server.clone(),
-            api_url: advertised,
-            token: resp.session_token,
-            user_id: resp.user.id,
-            username: resp.user.username,
-            display_name: resp.user.display_name,
-            role: resp.user.role,
-        };
-        let entries = self.prepare_session_update(&server, Some(&auth))?;
-        self.apply_session(&server, Some(auth));
-        Ok((self.state(), server, entries))
+        self.finish_auth_session(server, resp)
+    }
+
+    pub fn register_password(
+        &self,
+        username: String,
+        password: String,
+        display_name: Option<String>,
+        invite_code: Option<String>,
+    ) -> Result<(AccountState, String, Vec<String>), AccountError> {
+        let (server, urls, fp) = self.base_urls_and_fp()?;
+        let (host_name, _) = crate::sysinfo::host_identity();
+        let mut body = serde_json::json!({
+            "username": username.trim(),
+            "password": password,
+            "clientType": "desktop",
+            "clientName": host_name,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(name) = display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "displayName".into(),
+                    serde_json::Value::String(name.to_string()),
+                );
+            }
+            if let Some(code) = invite_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "inviteCode".into(),
+                    serde_json::Value::String(code.to_string()),
+                );
+            }
+        }
+        let resp: LoginResponse = self.client.request_json(
+            &urls,
+            fp,
+            Method::POST,
+            "/api/auth/register",
+            None,
+            None,
+            Some(&body),
+        )?;
+        self.finish_auth_session(server, resp)
+    }
+
+    pub fn complete_setup(
+        &self,
+        username: String,
+        password: String,
+        display_name: Option<String>,
+    ) -> Result<(AccountState, String, Vec<String>), AccountError> {
+        let (server, urls, fp) = self.base_urls_and_fp()?;
+        let mut body = serde_json::json!({
+            "username": username.trim(),
+            "password": password,
+        });
+        if let Some(obj) = body.as_object_mut()
+            && let Some(name) = display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "displayName".into(),
+                serde_json::Value::String(name.to_string()),
+            );
+        }
+        let resp: LoginResponse = self.client.request_json(
+            &urls,
+            fp,
+            Method::POST,
+            "/api/setup",
+            None,
+            None,
+            Some(&body),
+        )?;
+        self.finish_auth_session(server, resp)
     }
 
     pub fn start_browser_login(&self) -> Result<BrowserLoginStart, AccountError> {

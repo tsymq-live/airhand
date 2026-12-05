@@ -1,24 +1,44 @@
 import SwiftUI
+import UIKit
 
-/// 配色和图标的渐变一致（#7B5CFF → #4C7DFF → #12D3EE），深色界面，和 Android 版一样
+/// 配色与桌面端统一（Google 极简白底 + 克制淡绿点缀），远程桌面/终端等深色页通过 `overrideUserInterfaceStyle = .dark` 自动切换深松石板底
 enum Theme {
-    static let c1 = Color(hex: 0x7B5CFF)
-    static let c2 = Color(hex: 0x4C7DFF)
-    static let c3 = Color(hex: 0x12D3EE)
-    static let accent = Color(hex: 0x5B7CFF)
-    static let good = Color(hex: 0x35D49A)
-    static let warn = Color(hex: 0xF5B84A)
-    static let bad = Color(hex: 0xFF5D6C)
-    static let bg = Color(hex: 0x0B0D14)
-    static let card = Color(hex: 0x151925)
-    static let cardHi = Color(hex: 0x1D2231)
-    static let stroke = Color.white.opacity(0.07)
-    static let text = Color(hex: 0xE9ECF5)
-    static let sub = Color(hex: 0xA9B0C3)
-    static let faint = Color(hex: 0x6B7389)
+    private static func dynamic(light: UInt32, dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
+        Color(uiColor: UIColor { traits in
+            let darkMode = traits.userInterfaceStyle == .dark
+            let hex = darkMode ? dark : light
+            let alpha = darkMode ? darkAlpha : lightAlpha
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: alpha,
+            )
+        })
+    }
 
-    static let gradient = LinearGradient(colors: [c1, c2, c3], startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let softGradient = LinearGradient(colors: [c1.opacity(0.28), c2.opacity(0.18), c3.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let c1 = Color(hex: 0x18A654)
+    static let c2 = dynamic(light: 0x16B364, dark: 0x22B565)
+    static let c3 = dynamic(light: 0x18A654, dark: 0x4AD182)
+    static let accent = dynamic(light: 0x18A654, dark: 0x3AD07E)
+    static let accentSoft = dynamic(light: 0xE8F8EE, dark: 0x143D26)
+    static let good = dynamic(light: 0x18A654, dark: 0x3AD07E)
+    static let warn = dynamic(light: 0xD97706, dark: 0xF5B84A)
+    static let warnSoft = dynamic(light: 0xFEF3E2, dark: 0x3A2A0E)
+    static let bad = dynamic(light: 0xD93025, dark: 0xF27474)
+    static let badSoft = dynamic(light: 0xFCE8E6, dark: 0x4A1A1E)
+
+    static let bg = dynamic(light: 0xFFFFFF, dark: 0x101412)
+    static let surface = dynamic(light: 0xF7FAF8, dark: 0x141916)
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x181E1B)
+    static let cardHi = dynamic(light: 0xF4F7F5, dark: 0x202824)
+    static let stroke = dynamic(light: 0xE4EAE6, dark: 0xFFFFFF, lightAlpha: 1, darkAlpha: 0.08)
+    static let text = dynamic(light: 0x1F2328, dark: 0xE8EFEA)
+    static let sub = dynamic(light: 0x5F6368, dark: 0xA3B0A8)
+    static let faint = dynamic(light: 0x8C939A, dark: 0x6F7E75)
+
+    static let gradient = LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let softGradient = LinearGradient(colors: [accentSoft, accentSoft], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 extension Color {
@@ -39,28 +59,29 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.stroke))
+            .shadow(color: .black.opacity(0.04), radius: 10, y: 2)
     }
 }
 
 struct SectionTitle: View {
     let text: String
     var body: some View {
-        Text(text).font(.footnote.weight(.semibold)).foregroundStyle(Theme.sub).textCase(nil)
+        Text(text).font(.footnote.weight(.medium)).foregroundStyle(Theme.sub).textCase(nil)
             .padding(.horizontal, 4)
     }
 }
 
-/// 渐变的主按钮
+/// 翠绿胶囊主按钮
 struct PrimaryButtonStyle: ButtonStyle {
     var enabled = true
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.headline)
+            .font(.body.weight(.medium))
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.gradient.opacity(enabled ? 1 : 0.35), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Theme.gradient.opacity(enabled ? 1 : 0.38), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .opacity(configuration.isPressed ? 0.9 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
             .animation(.spring(duration: 0.2), value: configuration.isPressed)
     }
 }
@@ -69,7 +90,7 @@ struct SecondaryButtonStyle: ButtonStyle {
     var tint: Color = Theme.text
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(tint)
             .padding(.horizontal, 14)
             .frame(minHeight: 40)
@@ -92,12 +113,11 @@ struct StatusPill: View {
                 ProgressView().controlSize(.mini).tint(color)
             } else {
                 Circle().fill(color).frame(width: 7, height: 7)
-                    .shadow(color: color.opacity(0.8), radius: 4)
             }
             Text(text).font(.caption.weight(.medium)).foregroundStyle(Theme.sub).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Theme.card, in: Capsule())
+        .background(Theme.cardHi, in: Capsule())
         .overlay(Capsule().stroke(Theme.stroke))
     }
 }
@@ -106,12 +126,17 @@ struct StatusPill: View {
 struct DeviceIcon: View {
     let os: OsKind
     var size: CGFloat = 44
+    var onAccent = false
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).fill(Theme.softGradient)
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).stroke(Color.white.opacity(0.08))
-            Image(systemName: os.symbol).font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                .fill(onAccent ? Color.white.opacity(0.2) : Theme.accentSoft)
+            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                .stroke(onAccent ? Color.white.opacity(0.24) : Theme.stroke)
+            Image(systemName: os.symbol)
+                .font(.system(size: size * 0.42, weight: .medium))
+                .foregroundStyle(onAccent ? .white : Theme.accent)
         }
         .frame(width: size, height: size)
     }
@@ -127,13 +152,12 @@ struct ToastView: View {
             Text(toast.text).font(.subheadline).foregroundStyle(.white).lineLimit(3)
             if let a = toast.action {
                 Spacer(minLength: 4)
-                Button(a, action: action).font(.subheadline.weight(.bold)).foregroundStyle(Theme.c3)
+                Button(a, action: action).font(.subheadline.weight(.medium)).foregroundStyle(Color(hex: 0x6DE0A4))
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.1)))
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+        .background(Color(hex: 0x202124), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
         .padding(.horizontal, 16)
     }
 }

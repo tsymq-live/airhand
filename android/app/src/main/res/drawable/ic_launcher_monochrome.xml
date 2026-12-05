@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 单色版缎带 A 剪影（Android 13+ 主题图标，置于 66dp 安全区内） -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M49.5,31 C52,27.5 56,27.5 58.5,31 L75.5,73.5 C76.6,76.4 74.5,79.5 71.3,79.5 L65.2,79.5 C63.2,79.5 61.4,78.3 60.6,76.4 L54,59.5 L47.4,76.4 C46.6,78.3 44.8,79.5 42.8,79.5 L36.7,79.5 C33.5,79.5 31.4,76.4 32.5,73.5 Z" />
+    <path
+        android:fillColor="#000000"
+        android:fillAlpha="0.68"
+        android:pathData="M43.2,62.5 C48.5,58.8 59.5,58.8 64.8,62.5 L66.8,67.6 C60.4,64.8 47.6,64.8 41.2,67.6 Z" />
+</vector>

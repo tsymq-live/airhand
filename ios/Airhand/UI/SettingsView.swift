@@ -12,10 +12,6 @@ struct SettingsView: View {
     @State private var confirmClear = false
     @State private var confirmSignOut = false
     @State private var confirmUnbind = false
-    @State private var showLogin = false
-    @State private var loginUser = ""
-    @State private var loginPass = ""
-    @State private var loginError: String?
     @State private var showTips = false
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
@@ -160,7 +156,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.surface.ignoresSafeArea())
             .navigationTitle(L.t("tab_settings"))
         }
         .onAppear(perform: load)
@@ -206,7 +202,6 @@ struct SettingsView: View {
             }
         } message: { Text(L.t("clear_devices_confirm")) }
         .sheet(isPresented: $showTips) { GestureTips(mode: .trackpad, os: .windows).presentationDetents([.large]) }
-        .sheet(isPresented: $showLogin) { loginSheet }
     }
 
     @ViewBuilder
@@ -215,15 +210,7 @@ struct SettingsView: View {
         Section {
             if acct.serverInfo?.needsSetup == true {
                 Button {
-                    Task {
-                        var resolved = acct.apiUrl ?? acct.serverInfo?.publicApiUrl
-                        if resolved == nil {
-                            resolved = await acct.resolveApiUrl()
-                        }
-                        if let u = resolved, let url = URL(string: u) {
-                            _ = await UIApplication.shared.open(url)
-                        }
-                    }
+                    app.authModal = .login
                 } label: {
                     Text(L.t("account_setup_needed")).font(.caption).foregroundStyle(Theme.warn)
                 }
@@ -231,7 +218,7 @@ struct SettingsView: View {
             if let sess = acct.session {
                 let role = L.t(sess.user.role == "admin" ? "account_role_admin" : "account_role_user")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(sess.user.label).font(.headline).foregroundStyle(Theme.text)
+                    Text(sess.user.label).font(.headline.weight(.medium)).foregroundStyle(Theme.text)
                     Text("@\(sess.user.username) · \(role)").font(.caption).foregroundStyle(Theme.sub)
                 }
                 Button {
@@ -272,7 +259,7 @@ struct SettingsView: View {
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L.t("account_bind_this")).foregroundStyle(Theme.c3)
+                            Text(L.t("account_bind_this")).foregroundStyle(Theme.accent)
                             Text(L.t("share_unbound_desc", sess.user.label)).font(.caption).foregroundStyle(Theme.sub)
                         }
                     }
@@ -288,14 +275,34 @@ struct SettingsView: View {
                 }
                 Button(L.t("account_sign_out"), role: .destructive) { confirmSignOut = true }
             } else {
+                let needsSetup = acct.serverInfo?.needsSetup == true
                 if let err = acct.error {
                     Text(err).font(.caption).foregroundStyle(Theme.bad)
                 }
-                Button(L.t("account_sign_in_password")) {
-                    loginError = nil
-                    showLogin = true
+                Button {
+                    app.authModal = .login
+                } label: {
+                    HStack {
+                        Text(L.t(needsSetup ? "account_setup_submit" : "account_sign_in_now"))
+                            .fontWeight(.medium)
+                            .foregroundStyle(Theme.accent)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.faint)
+                    }
                 }
                 .disabled(acct.loading)
+                if !needsSetup {
+                    Button {
+                        app.authModal = .register
+                    } label: {
+                        HStack {
+                            Text(L.t("account_register_now")).foregroundStyle(Theme.text)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.faint)
+                        }
+                    }
+                    .disabled(acct.loading)
+                }
                 if acct.browserLoginPending {
                     Button(role: .cancel) { acct.cancelBrowserLogin() } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -355,50 +362,11 @@ struct SettingsView: View {
     }
 
     private var registrationText: String {
-        switch app.account.serverInfo?.registrationMode {
-        case "invite_only": return L.t("account_registration_invite")
-        case "closed": return L.t("account_registration_closed")
+        switch AccountManager.normalizedRegistrationMode(app.account.serverInfo?.registrationMode) {
+        case "invite": return L.t("account_registration_invite")
+        case "admin_only": return L.t("account_registration_closed")
         default: return L.t("account_registration_open")
         }
-    }
-
-    private var loginSheet: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(L.t("account_username"), text: $loginUser)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField(L.t("account_password"), text: $loginPass)
-                }
-                if let e = loginError {
-                    Section { Text(e).foregroundStyle(Theme.bad).font(.footnote) }
-                }
-            }
-            .navigationTitle(L.t("account_sign_in_password"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L.t("cancel")) { showLogin = false }.disabled(app.account.loading)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L.t("account_sign_in")) {
-                        loginError = nil
-                        Task {
-                            do {
-                                try await app.account.loginPassword(username: loginUser, password: loginPass)
-                                loginPass = ""
-                                showLogin = false
-                            } catch {
-                                loginError = error.localizedDescription
-                            }
-                        }
-                    }
-                    .disabled(loginUser.trimmingCharacters(in: .whitespaces).isEmpty || loginPass.isEmpty || app.account.loading)
-                }
-            }
-        }
-        .presentationDetents([.medium])
     }
 
     private var currentCode: String {

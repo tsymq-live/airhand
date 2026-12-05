@@ -1,5 +1,6 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,17 +65,18 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
-/** 应用标志：渐变圆角方块 + 光标 */
+/** 应用标志：微雾浅绿底 + 居中缎带 A 图标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.24f))
-            .background(Brand.gradient),
+            .clip(RoundedCornerShape(size * 0.28f))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(size * 0.28f)),
         contentAlignment = Alignment.Center,
     ) {
-        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))
+        Image(painterResource(R.drawable.ic_airhand_logo), null, Modifier.size(size * 0.72f))
     }
 }
 
@@ -87,7 +89,7 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Icons.Outlined.Computer
 }
 
-/** 设备图标（按系统），放在圆形的底色里 */
+/** 设备图标（按系统），放在圆形的浅底色里 */
 @Composable
 fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
     Box(
@@ -117,13 +119,14 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     }
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(state)))
             Spacer(Modifier.width(8.dp))
-            Text(text, style = MaterialTheme.typography.labelMedium)
+            Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -194,15 +197,15 @@ fun CodeInput(
                                 .weight(1f)
                                 .height(56.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                                .border(if (active || isError) 2.dp else 1.dp, border, RoundedCornerShape(12.dp)),
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .border(if (active || isError) 1.5.dp else 1.dp, border, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 c?.toString() ?: "",
                                 fontFamily = Mono,
                                 fontSize = 26.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }

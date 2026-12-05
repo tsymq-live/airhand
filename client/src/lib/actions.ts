@@ -10,8 +10,11 @@ import {
   type CloudSavedDevice,
   type OwnedDevice,
   type QualitySettings,
+  type RegisterPasswordInput,
   type ResumeToken,
   type SavedDevice,
+  type ServerAuthInfo,
+  type SetupAccountInput,
 } from "./api";
 import {
   deleteLocalDevicePrefs,
@@ -757,9 +760,30 @@ export function initAccount(): () => void {
   };
 }
 
+export async function fetchServerAuthInfo(): Promise<ServerAuthInfo> {
+  if (!api.account) throw new Error("account backend unavailable");
+  return api.account.serverInfo();
+}
+
 export async function loginWithPassword(username: string, password: string): Promise<AccountState> {
   if (!api.account) throw new Error("account backend unavailable");
   const st = await api.account.loginPassword(username, password);
+  store.setAccount(st);
+  if (st.signedIn) void loadCloudDevices();
+  return st;
+}
+
+export async function registerWithPassword(input: RegisterPasswordInput): Promise<AccountState> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const st = await api.account.registerPassword(input);
+  store.setAccount(st);
+  if (st.signedIn) void loadCloudDevices();
+  return st;
+}
+
+export async function completeServerSetup(input: SetupAccountInput): Promise<AccountState> {
+  if (!api.account) throw new Error("account backend unavailable");
+  const st = await api.account.completeSetup(input);
   store.setAccount(st);
   if (st.signedIn) void loadCloudDevices();
   return st;

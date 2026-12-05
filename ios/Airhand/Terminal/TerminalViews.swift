@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-private let barColor = Color(red: 21 / 255, green: 25 / 255, blue: 37 / 255)
+private let barColor = Color(red: 23 / 255, green: 30 / 255, blue: 27 / 255)
 
 /// 终端上面的标题栏：返回（终端保持打开）、连的是哪台、延迟、菜单
 struct TerminalTopBar: View {

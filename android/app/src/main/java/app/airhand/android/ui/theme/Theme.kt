@@ -1,96 +1,119 @@
 package app.airhand.android.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
-/** 品牌色：与桌面控制台和图标一致 */
+/** 品牌色：与桌面端（Google 极简白底 + 克制淡绿点缀）保持一致 */
 object Brand {
-    val c1 = Color(0xFF7B5CFF)
-    val c2 = Color(0xFF4C7DFF)
-    val c3 = Color(0xFF12D3EE)
-    val accent = Color(0xFF5B7CFF)
-    val good = Color(0xFF35D49A)
-    val warn = Color(0xFFF5B84A)
-    val bad = Color(0xFFFF5D6C)
-    val gradient = Brush.linearGradient(listOf(c1, c2, c3))
+    val c1 = Color(0xFF18A654)
+    val c2 = Color(0xFF16B364)
+    val c3 = Color(0xFF2CC87C)
+    val accent = Color(0xFF18A654)
+    val accentSoft = Color(0xFFE8F8EE)
+    val good = Color(0xFF18A654)
+    val warn = Color(0xFFD97706)
+    val bad = Color(0xFFD93025)
+    val gradient = Brush.linearGradient(listOf(c1, c2))
 }
 
 private val Dark = darkColorScheme(
-    primary = Brand.accent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF26305E),
-    onPrimaryContainer = Color(0xFFDDE1FF),
-    secondary = Brand.c3,
-    onSecondary = Color(0xFF00363D),
-    secondaryContainer = Color(0xFF173A45),
-    onSecondaryContainer = Color(0xFFB8EEF7),
-    background = Color(0xFF0B0D14),
-    onBackground = Color(0xFFE9ECF5),
-    surface = Color(0xFF0B0D14),
-    onSurface = Color(0xFFE9ECF5),
-    surfaceVariant = Color(0xFF1B1F2B),
-    onSurfaceVariant = Color(0xFFA9B0C3),
-    surfaceContainerLowest = Color(0xFF07090E),
-    surfaceContainerLow = Color(0xFF11141D),
-    surfaceContainer = Color(0xFF151925),
-    surfaceContainerHigh = Color(0xFF1B1F2D),
-    surfaceContainerHighest = Color(0xFF232838),
-    outline = Color(0xFF3A4054),
-    outlineVariant = Color(0xFF262B3A),
-    error = Brand.bad,
-    onError = Color.White,
-    errorContainer = Color(0xFF4A1A22),
-    onErrorContainer = Color(0xFFFFDADC),
+    primary = Color(0xFF3AD07E),
+    onPrimary = Color(0xFF062815),
+    primaryContainer = Color(0xFF143D26),
+    onPrimaryContainer = Color(0xFFC6F6DA),
+    secondary = Color(0xFF5EE0A0),
+    onSecondary = Color(0xFF072917),
+    secondaryContainer = Color(0xFF193629),
+    onSecondaryContainer = Color(0xFFC4F5DC),
+    background = Color(0xFF101412),
+    onBackground = Color(0xFFE8EFEA),
+    surface = Color(0xFF101412),
+    onSurface = Color(0xFFE8EFEA),
+    surfaceVariant = Color(0xFF1E2622),
+    onSurfaceVariant = Color(0xFFA3B0A8),
+    surfaceContainerLowest = Color(0xFF0B0E0C),
+    surfaceContainerLow = Color(0xFF141916),
+    surfaceContainer = Color(0xFF181E1B),
+    surfaceContainerHigh = Color(0xFF1F2723),
+    surfaceContainerHighest = Color(0xFF27312C),
+    outline = Color(0xFF45524B),
+    outlineVariant = Color(0xFF2B3530),
+    error = Color(0xFFF27474),
+    onError = Color(0xFF3D0609),
+    errorContainer = Color(0xFF4A1A1E),
+    onErrorContainer = Color(0xFFFFDAD6),
 )
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF4256E0),
+    primary = Color(0xFF18A654),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDEE1FF),
-    onPrimaryContainer = Color(0xFF00105B),
-    secondary = Color(0xFF00838F),
-    secondaryContainer = Color(0xFFCCF2F7),
-    onSecondaryContainer = Color(0xFF002024),
-    background = Color(0xFFF7F8FC),
-    onBackground = Color(0xFF151824),
-    surface = Color(0xFFF7F8FC),
-    onSurface = Color(0xFF151824),
-    surfaceVariant = Color(0xFFE3E5F0),
-    onSurfaceVariant = Color(0xFF4A5063),
+    primaryContainer = Color(0xFFE8F8EE),
+    onPrimaryContainer = Color(0xFF0E6E37),
+    secondary = Color(0xFF158F48),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFEDF7F1),
+    onSecondaryContainer = Color(0xFF14532D),
+    background = Color.White,
+    onBackground = Color(0xFF1F2328),
+    surface = Color.White,
+    onSurface = Color(0xFF1F2328),
+    surfaceVariant = Color(0xFFEFF3F1),
+    onSurfaceVariant = Color(0xFF5F6368),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF1F2F8),
-    surfaceContainer = Color(0xFFEBEDF5),
-    surfaceContainerHigh = Color(0xFFE5E7F0),
-    surfaceContainerHighest = Color(0xFFDFE1EB),
-    outline = Color(0xFF7A8095),
-    outlineVariant = Color(0xFFCACEDC),
-    error = Color(0xFFD32F45),
+    surfaceContainerLow = Color(0xFFF7FAF8),
+    surfaceContainer = Color(0xFFF5F7F6),
+    surfaceContainerHigh = Color(0xFFEEF2F0),
+    surfaceContainerHighest = Color(0xFFE6ECE8),
+    outline = Color(0xFF8C939A),
+    outlineVariant = Color(0xFFE2E8E4),
+    error = Color(0xFFD93025),
+    onError = Color.White,
+    errorContainer = Color(0xFFFCE8E6),
+    onErrorContainer = Color(0xFFA50E0E),
 )
 
 val Mono = FontFamily.Monospace
 
 @Composable
 fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val base = Typography()
     MaterialTheme(
         colorScheme = if (dark) Dark else Light,
         typography = base.copy(
-            headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
-            titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.Medium),
+            titleLarge = base.titleLarge.copy(fontWeight = FontWeight.Medium),
+            titleMedium = base.titleMedium.copy(fontWeight = FontWeight.Medium),
+            titleSmall = base.titleSmall.copy(fontWeight = FontWeight.Medium),
+            labelLarge = base.labelLarge.copy(fontWeight = FontWeight.Medium),
         ),
         content = content,
     )
 }
 
 /** 大号的控制码数字 */
-val CodeStyle = TextStyle(fontFamily = Mono, fontWeight = FontWeight.SemiBold, fontSize = 40.sp, letterSpacing = 2.sp)
+val CodeStyle = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = 40.sp, letterSpacing = 2.sp)

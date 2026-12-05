@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色模式：深松石板底 + 柔和薄荷绿强调 -->
+    <color name="bg">#FF101412</color>
+    <color name="accent">#FF3AD07E</color>
+    <color name="brand1">#FF18A654</color>
+    <color name="brand2">#FF22B565</color>
+    <color name="brand3">#FF4AD182</color>
+</resources>

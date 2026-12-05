@@ -29,12 +29,7 @@ struct ShareView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .background(
-                ZStack {
-                    Theme.bg
-                    RadialGradient(colors: [Theme.c3.opacity(0.22), .clear], center: .top, startRadius: 0, endRadius: 420)
-                }.ignoresSafeArea()
-            )
+            .background(Theme.bg.ignoresSafeArea())
             .navigationTitle(L.t("tab_share"))
         }
         .onAppear {
@@ -81,7 +76,7 @@ struct ShareView: View {
                     Image(systemName: acct.hostBinding != nil ? "link.circle.fill" : "link.badge.plus")
                         .foregroundStyle(acct.hostBinding != nil ? Theme.good : Theme.sub)
                     Text(L.t(acct.hostBinding != nil ? "share_bound_title" : "share_unbound_title"))
-                        .font(.headline).foregroundStyle(Theme.text)
+                        .font(.headline.weight(.medium)).foregroundStyle(Theme.text)
                 }
                 Text(
                     acct.hostBinding != nil
@@ -105,7 +100,13 @@ struct ShareView: View {
                             }
                         }
                     }
-                    .buttonStyle(SecondaryButtonStyle(tint: Theme.c3))
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    .disabled(acct.loading)
+                } else if acct.session == nil {
+                    Button(L.t("account_sign_in_now")) {
+                        app.authModal = .login
+                    }
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
                     .disabled(acct.loading)
                 }
             }
@@ -119,10 +120,10 @@ struct ShareView: View {
             Card(padding: 20) {
                 VStack(alignment: .leading, spacing: 14) {
                     ZStack {
-                        Circle().fill(Theme.softGradient).frame(width: 64, height: 64)
-                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
+                        Circle().fill(Theme.accentSoft).frame(width: 60, height: 60)
+                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 26, weight: .medium)).foregroundStyle(Theme.accent)
                     }
-                    Text(L.t("share_intro_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
+                    Text(L.t("share_intro_title")).font(.title3.weight(.medium)).foregroundStyle(Theme.text)
                     Text(L.t("share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
                     Label(L.t("share_view_only"), systemImage: "eye").font(.footnote).foregroundStyle(Theme.sub)
                     Label(L.t("share_audio_note"), systemImage: "speaker.wave.2").font(.footnote).foregroundStyle(Theme.sub)
@@ -132,14 +133,14 @@ struct ShareView: View {
                 Label(L.t("share_no_group"), systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Theme.warn)
             }
             BroadcastButton(title: L.t("share_start"))
-                .frame(height: 56)
+                .frame(height: 54)
             Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub).frame(maxWidth: .infinity)
             if let c = SavedHostCode.load() {
                 Card {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L.t("share_your_code")).font(.caption).foregroundStyle(Theme.sub)
-                            Text(Code.format(String(c.code))).font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
+                            Text(Code.format(String(c.code))).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle(Theme.text)
                         }
                         Spacer()
@@ -181,11 +182,11 @@ struct ShareView: View {
                     Text(L.t("share_your_code")).font(.subheadline).foregroundStyle(Theme.sub)
                     if let c = live.code {
                         Text(Code.format(String(c)))
-                            .font(.system(size: 46, weight: .heavy, design: .rounded)).monospacedDigit()
+                            .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
                             .foregroundStyle(Theme.gradient)
                             .textSelection(.enabled)
                     } else {
-                        ProgressView().tint(Theme.c3).frame(height: 54)
+                        ProgressView().tint(Theme.accent).frame(height: 54)
                     }
                 }
                 Divider().overlay(Theme.stroke)
@@ -193,15 +194,15 @@ struct ShareView: View {
                     HStack {
                         Text(L.t("share_pairing")).font(.subheadline).foregroundStyle(Theme.sub)
                         Spacer()
-                        Button(L.t("share_pairing_new")) { HostCommand.send("newPairingCode") }.font(.caption.weight(.semibold))
+                        Button(L.t("share_pairing_new")) { HostCommand.send("newPairingCode") }.font(.caption.weight(.medium))
                     }
                     Text(live.pairingCode.map { Code.format($0) } ?? "— — —")
-                        .font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
+                        .font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
                         .foregroundStyle(live.pairingLocked ? Theme.faint : Theme.text)
                     Text(live.pairingLocked ? L.t("share_pairing_locked") : L.t("share_pairing_desc"))
                         .font(.caption).foregroundStyle(live.pairingLocked ? Theme.warn : Theme.sub)
                     if live.pairedCount > 0 {
-                        Button(L.t("share_forget_paired", live.pairedCount)) { confirmForget = true }.font(.caption.weight(.semibold))
+                        Button(L.t("share_forget_paired", live.pairedCount)) { confirmForget = true }.font(.caption.weight(.medium))
                     }
                 }
                 HStack(spacing: 10) {
@@ -227,7 +228,7 @@ struct ShareView: View {
                 SectionTitle(text: L.t("share_viewers"))
                 Spacer()
                 if !live.viewers.isEmpty {
-                    Button(L.t("share_kick_all")) { confirmKick = true }.font(.footnote.weight(.semibold)).foregroundStyle(Theme.bad)
+                    Button(L.t("share_kick_all")) { confirmKick = true }.font(.footnote.weight(.medium)).foregroundStyle(Theme.bad)
                 }
             }
             if live.viewers.isEmpty {
@@ -239,10 +240,10 @@ struct ShareView: View {
                             DeviceIcon(os: .unknown, size: 40)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
-                                    Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline).foregroundStyle(Theme.text)
+                                    Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline.weight(.medium)).foregroundStyle(Theme.text)
                                     if v.justPaired {
-                                        Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Theme.c2.opacity(0.3), in: Capsule()).foregroundStyle(Theme.c3)
+                                        Text(L.t("share_paired_badge")).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
                                     }
                                 }
                                 Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)

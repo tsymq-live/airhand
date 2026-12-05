@@ -1,0 +1,662 @@
+import SwiftUI
+import UIKit
+
+/// 原生登录、注册与首次管理员初始化 Sheet（Google 极简白底 + 克制浅绿点缀风格）
+struct AuthSheet: View {
+    @Bindable var app: AppModel
+    let initialMode: AppModel.AuthModalMode
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var mode: AppModel.AuthModalMode
+    @State private var username = ""
+    @State private var displayName = ""
+    @State private var password = ""
+    @State private var confirmPassword = ""
+    @State private var inviteCode = ""
+    @State private var showPwd = false
+    @State private var showConfirmPwd = false
+    @State private var busy = false
+    @State private var error: String?
+
+    init(app: AppModel, initialMode: AppModel.AuthModalMode) {
+        self.app = app
+        self.initialMode = initialMode
+        _mode = State(initialValue: initialMode)
+    }
+
+    private var acct: AccountManager { app.account }
+    private var isSetup: Bool { acct.serverInfo?.needsSetup == true }
+    private var regMode: String { AccountManager.normalizedRegistrationMode(acct.serverInfo?.registrationMode) }
+    private var serverHost: String { acct.apiUrl ?? acct.serverInfo?.publicApiUrl ?? app.settings.server }
+    private var portalUrl: String? { acct.apiUrl ?? acct.serverInfo?.publicApiUrl }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    header
+                    if !isSetup && !acct.browserLoginPending {
+                        modeTabs
+                    }
+                    if let error {
+                        errorBanner(error)
+                    }
+                    if acct.browserLoginPending {
+                        browserPendingCard
+                    } else if isSetup {
+                        setupForm
+                    } else if mode == .register && regMode == "admin_only" {
+                        registerDisabledCard
+                    } else if mode == .register {
+                        registerForm
+                    } else {
+                        loginForm
+                    }
+                    if !isSetup && !acct.browserLoginPending {
+                        footerBar
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 460)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("cancel")) { dismiss() }.disabled(busy)
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+        .tint(Theme.accent)
+        .task {
+            _ = try? await acct.refreshServerInfo()
+        }
+        .onChange(of: acct.signedIn) { _, signedIn in
+            if signedIn { dismiss() }
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(Theme.surface)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(Theme.stroke)
+                Image("Logo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+            }
+            .frame(width: 54, height: 54)
+
+            if isSetup {
+                Text(L.t("account_setup_badge"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Theme.accentSoft, in: Capsule())
+            }
+
+            Text(titleText)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+
+            Text(subtitleText)
+                .font(.footnote)
+                .foregroundStyle(Theme.sub)
+                .multilineTextAlignment(.center)
+
+            if !serverHost.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "server.rack")
+                        .font(.caption2)
+                    Text(serverHost)
+                        .font(.caption2.monospaced())
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Theme.sub)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.cardHi, in: Capsule())
+                .overlay(Capsule().stroke(Theme.stroke))
+            }
+        }
+    }
+
+    private var titleText: String {
+        if isSetup { return L.t("account_setup_title") }
+        return mode == .register ? L.t("account_register_title") : L.t("account_login_title")
+    }
+
+    private var subtitleText: String {
+        if isSetup { return L.t("account_setup_sub") }
+        return mode == .register ? L.t("account_register_sub") : L.t("account_login_sub")
+    }
+
+    // MARK: - Tabs
+
+    private var modeTabs: some View {
+        HStack(spacing: 4) {
+            tabPill(L.t("account_tab_login"), active: mode == .login) { switchMode(.login) }
+            tabPill(L.t("account_tab_register"), active: mode == .register) { switchMode(.register) }
+        }
+        .padding(3)
+        .background(Theme.surface, in: Capsule())
+        .overlay(Capsule().stroke(Theme.stroke))
+    }
+
+    private func tabPill(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(active ? Theme.accent : Theme.sub)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(active ? Theme.accentSoft : .clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func switchMode(_ next: AppModel.AuthModalMode) {
+        error = nil
+        confirmPassword = ""
+        showPwd = false
+        showConfirmPwd = false
+        mode = next
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .padding(.top, 2)
+            Text(message)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.bad)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - Forms
+
+    private var loginForm: some View {
+        VStack(spacing: 12) {
+            inputField(
+                label: L.t("account_username_or_email"),
+                placeholder: L.t("account_username_or_email"),
+                icon: "person",
+                text: $username,
+                contentType: .username,
+            )
+            passwordField(
+                label: L.t("account_password"),
+                placeholder: L.t("account_password"),
+                text: $password,
+                visible: $showPwd,
+                contentType: .password,
+            )
+            Button {
+                submitLogin()
+            } label: {
+                HStack(spacing: 8) {
+                    if busy { ProgressView().tint(.white) }
+                    Text(L.t("account_sign_in"))
+                }
+            }
+            .buttonStyle(PrimaryButtonStyle(enabled: !busy && !username.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty))
+            .disabled(busy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            .padding(.top, 2)
+
+            HStack(spacing: 10) {
+                Rectangle().fill(Theme.stroke).frame(height: 1)
+                Text(L.t("account_or")).font(.caption).foregroundStyle(Theme.faint)
+                Rectangle().fill(Theme.stroke).frame(height: 1)
+            }
+            .padding(.vertical, 2)
+
+            oauthButtons
+        }
+    }
+
+    private var registerForm: some View {
+        VStack(spacing: 11) {
+            inputField(
+                label: L.t("account_username"),
+                placeholder: L.t("account_username_hint"),
+                icon: "person",
+                text: $username,
+                contentType: .username,
+            )
+            inputField(
+                label: L.t("account_display_name"),
+                placeholder: L.t("account_display_name_hint"),
+                icon: "person.text.rectangle",
+                text: $displayName,
+                contentType: .name,
+                autocap: .words,
+            )
+            passwordField(
+                label: L.t("account_password"),
+                placeholder: L.t("account_password_hint"),
+                text: $password,
+                visible: $showPwd,
+                contentType: .newPassword,
+            )
+            passwordField(
+                label: L.t("account_confirm_password"),
+                placeholder: L.t("account_confirm_password_hint"),
+                text: $confirmPassword,
+                visible: $showConfirmPwd,
+                contentType: .newPassword,
+            )
+            if regMode == "invite" {
+                inputField(
+                    label: L.t("account_invite_code"),
+                    placeholder: L.t("account_invite_code_hint"),
+                    icon: "key",
+                    text: $inviteCode,
+                    contentType: nil,
+                )
+            }
+            let canSubmit = !busy
+                && !username.trimmingCharacters(in: .whitespaces).isEmpty
+                && !password.isEmpty
+                && !confirmPassword.isEmpty
+                && (regMode != "invite" || !inviteCode.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button {
+                submitRegister()
+            } label: {
+                HStack(spacing: 8) {
+                    if busy { ProgressView().tint(.white) }
+                    Text(L.t("account_register_submit"))
+                }
+            }
+            .buttonStyle(PrimaryButtonStyle(enabled: canSubmit))
+            .disabled(!canSubmit)
+            .padding(.top, 4)
+        }
+    }
+
+    private var setupForm: some View {
+        VStack(spacing: 11) {
+            inputField(
+                label: L.t("account_username"),
+                placeholder: L.t("account_username_hint"),
+                icon: "person",
+                text: $username,
+                contentType: .username,
+            )
+            inputField(
+                label: L.t("account_display_name"),
+                placeholder: L.t("account_display_name_hint"),
+                icon: "person.text.rectangle",
+                text: $displayName,
+                contentType: .name,
+                autocap: .words,
+            )
+            passwordField(
+                label: L.t("account_password"),
+                placeholder: L.t("account_password_hint"),
+                text: $password,
+                visible: $showPwd,
+                contentType: .newPassword,
+            )
+            passwordField(
+                label: L.t("account_confirm_password"),
+                placeholder: L.t("account_confirm_password_hint"),
+                text: $confirmPassword,
+                visible: $showConfirmPwd,
+                contentType: .newPassword,
+            )
+            let canSubmit = !busy
+                && !username.trimmingCharacters(in: .whitespaces).isEmpty
+                && !password.isEmpty
+                && !confirmPassword.isEmpty
+            Button {
+                submitSetup()
+            } label: {
+                HStack(spacing: 8) {
+                    if busy { ProgressView().tint(.white) }
+                    Text(L.t("account_setup_submit"))
+                }
+            }
+            .buttonStyle(PrimaryButtonStyle(enabled: canSubmit))
+            .disabled(!canSubmit)
+            .padding(.top, 4)
+        }
+    }
+
+    private var registerDisabledCard: some View {
+        Card(padding: 18) {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(Theme.warnSoft).frame(width: 44, height: 44)
+                    Image(systemName: "info.circle").font(.title3).foregroundStyle(Theme.warn)
+                }
+                Text(L.t("account_register_disabled_title"))
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                Text(L.t("account_register_disabled_desc"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.sub)
+                    .multilineTextAlignment(.center)
+                Button(L.t("account_back_to_login")) { switchMode(.login) }
+                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    .padding(.top, 4)
+                oauthButtons
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var browserPendingCard: some View {
+        Card(padding: 20) {
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.regular)
+                Text(L.t("account_browser_waiting"))
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                Text(L.t("account_browser_hint"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.sub)
+                    .multilineTextAlignment(.center)
+                Button(L.t("cancel")) {
+                    acct.cancelBrowserLogin()
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var oauthButtons: some View {
+        VStack(spacing: 8) {
+            oauthButtonRow(title: L.t("account_sign_in_browser"), systemImage: "arrow.up.right.square") {
+                startBrowserOAuth(provider: nil)
+            }
+            if acct.serverInfo?.oauth.google == true {
+                oauthButtonRow(title: L.t("account_oauth_google"), systemImage: nil) {
+                    startBrowserOAuth(provider: "google")
+                }
+            }
+            if acct.serverInfo?.oauth.github == true {
+                oauthButtonRow(title: L.t("account_oauth_github"), systemImage: nil) {
+                    startBrowserOAuth(provider: "github")
+                }
+            }
+            if acct.serverInfo?.oauth.wechat == true {
+                oauthButtonRow(title: L.t("account_oauth_wechat"), systemImage: nil) {
+                    startBrowserOAuth(provider: "wechat")
+                }
+            }
+        }
+    }
+
+    private func oauthButtonRow(title: String, systemImage: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(.subheadline)
+                }
+                Text(title).font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(Theme.text)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(Theme.card, in: Capsule())
+            .overlay(Capsule().stroke(Theme.stroke))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private var footerBar: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Theme.stroke).padding(.bottom, 10)
+            HStack {
+                if mode == .login {
+                    HStack(spacing: 4) {
+                        Text(L.t("account_no_account")).font(.footnote).foregroundStyle(Theme.sub)
+                        Button(L.t("account_switch_to_register")) { switchMode(.register) }
+                            .font(.footnote.weight(.medium))
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Text(L.t("account_has_account")).font(.footnote).foregroundStyle(Theme.sub)
+                        Button(L.t("account_switch_to_login")) { switchMode(.login) }
+                            .font(.footnote.weight(.medium))
+                    }
+                }
+                Spacer()
+                if let portalUrl, let url = URL(string: portalUrl) {
+                    Button(L.t("account_open_portal")) {
+                        UIApplication.shared.open(url)
+                    }
+                    .font(.footnote.weight(.medium))
+                }
+            }
+        }
+    }
+
+    // MARK: - Field Helpers
+
+    private func inputField(
+        label: String,
+        placeholder: String,
+        icon: String,
+        text: Binding<String>,
+        contentType: UITextContentType?,
+        autocap: TextInputAutocapitalization = .never,
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(Theme.sub)
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+                TextField(placeholder, text: text)
+                    .textInputAutocapitalization(autocap)
+                    .autocorrectionDisabled()
+                    .textContentType(contentType)
+                    .disabled(busy)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+        }
+    }
+
+    private func passwordField(
+        label: String,
+        placeholder: String,
+        text: Binding<String>,
+        visible: Binding<Bool>,
+        contentType: UITextContentType?,
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(Theme.sub)
+            HStack(spacing: 10) {
+                Image(systemName: "lock").font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+                Group {
+                    if visible.wrappedValue {
+                        TextField(placeholder, text: text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(placeholder, text: text)
+                    }
+                }
+                .textContentType(contentType)
+                .disabled(busy)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+
+                Button {
+                    visible.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: visible.wrappedValue ? "eye.slash" : "eye")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t(visible.wrappedValue ? "account_hide_password" : "account_show_password"))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+        }
+    }
+
+    // MARK: - Actions
+
+    private func submitLogin() {
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !u.isEmpty, !password.isEmpty else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await acct.loginPassword(username: u, password: password)
+                password = ""
+                busy = false
+                dismiss()
+            } catch {
+                self.error = mapError(error)
+                busy = false
+            }
+        }
+    }
+
+    private func submitRegister() {
+        guard !busy else { return }
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AccountManager.isValidUsername(u) else {
+            error = L.t("account_err_username_rule")
+            return
+        }
+        guard AccountManager.isValidPassword(password) else {
+            error = L.t("account_err_password_length")
+            return
+        }
+        guard password == confirmPassword else {
+            error = L.t("account_err_password_mismatch")
+            return
+        }
+        if regMode == "invite", inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            error = L.t("account_err_invite_required")
+            return
+        }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await acct.registerPassword(
+                    username: u,
+                    password: password,
+                    displayName: displayName,
+                    inviteCode: inviteCode,
+                )
+                password = ""
+                confirmPassword = ""
+                busy = false
+                dismiss()
+            } catch {
+                self.error = mapError(error)
+                busy = false
+            }
+        }
+    }
+
+    private func submitSetup() {
+        guard !busy else { return }
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AccountManager.isValidUsername(u) else {
+            error = L.t("account_err_username_rule")
+            return
+        }
+        guard AccountManager.isValidPassword(password) else {
+            error = L.t("account_err_password_length")
+            return
+        }
+        guard password == confirmPassword else {
+            error = L.t("account_err_password_mismatch")
+            return
+        }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await acct.completeSetup(
+                    username: u,
+                    password: password,
+                    displayName: displayName,
+                )
+                password = ""
+                confirmPassword = ""
+                busy = false
+                dismiss()
+            } catch {
+                self.error = mapError(error)
+                busy = false
+                if let ae = error as? AccountError, ae.code == "setup_completed" {
+                    _ = try? await acct.refreshServerInfo()
+                }
+            }
+        }
+    }
+
+    private func startBrowserOAuth(provider: String?) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                let start = try await acct.startBrowserLogin()
+                let urlStr = provider.map { acct.oauthUrl($0, start: start) } ?? start.loginUrl
+                if let url = URL(string: urlStr) {
+                    _ = await UIApplication.shared.open(url)
+                }
+                busy = false
+            } catch {
+                self.error = mapError(error)
+                busy = false
+            }
+        }
+    }
+
+    private func mapError(_ err: Error) -> String {
+        guard let ae = err as? AccountError else { return err.localizedDescription }
+        switch ae.code {
+        case "invalid_credentials": return L.t("account_err_invalid_credentials")
+        case "username_taken": return L.t("account_err_username_taken")
+        case "invalid_username": return L.t("account_err_username_rule")
+        case "invalid_password": return L.t("account_err_password_length")
+        case "invite_required": return L.t("account_err_invite_required")
+        case "invalid_invite_code": return L.t("account_err_invalid_invite")
+        case "invite_expired": return L.t("account_err_invite_expired")
+        case "invite_exhausted": return L.t("account_err_invite_exhausted")
+        case "registration_disabled": return L.t("account_err_registration_disabled")
+        case "account_disabled": return L.t("account_err_account_disabled")
+        case "rate_limited": return L.t("account_err_rate_limited")
+        case "setup_completed": return L.t("account_err_setup_completed")
+        case "network_error", "tls_error", "invalid_server": return L.t("account_err_network")
+        default: return ae.message
+        }
+    }
+}

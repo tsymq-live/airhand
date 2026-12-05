@@ -55,6 +55,9 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台会断开所有会话 */
 export type Confirm = null | { kind: "close"; sessions: number };
 
+/** 原生登录 / 注册弹窗模式 */
+export type AuthModalMode = "login" | "register";
+
 interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
@@ -67,6 +70,7 @@ interface State {
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
   confirm: Confirm;
+  authModal: AuthModalMode | null;
   server: ServerState;
   /**
    * 最近一次连不上服务器的原因。断开后会自动重试（状态在 disconnected 和 connecting 之间来回），
@@ -159,6 +163,7 @@ let state: State = {
   devices: [],
   devicesSaved: false,
   confirm: null,
+  authModal: null,
   server: { state: "connecting" },
   serverProblem: null,
   switchingServer: false,
@@ -344,9 +349,15 @@ export const store = {
   setDevices: (devices: SavedDevice[], saved = state.devicesSaved) => set({ devices, devicesSaved: saved }),
 
   setConfirm: (confirm: Confirm) => set({ confirm }),
+  openAuth: (mode: AuthModalMode = "login") => set({ authModal: mode }),
+  closeAuth: () => set({ authModal: null }),
 
   setAccount: (account: AccountState | null) =>
-    set(account?.signedIn ? { account } : { account, cloud: null, cloudLoading: false, cloudError: null }),
+    set(
+      account?.signedIn
+        ? { account, authModal: null }
+        : { account, cloud: null, cloudLoading: false, cloudError: null },
+    ),
   setCloud: (cloud: CloudDevicesSnapshot | null) => set({ cloud, cloudError: null }),
   setCloudLoading: (cloudLoading: boolean) => set({ cloudLoading }),
   setCloudError: (cloudError: string | null) => set({ cloudError }),

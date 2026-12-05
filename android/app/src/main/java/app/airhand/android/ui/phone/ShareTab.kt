@@ -83,6 +83,7 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
+import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
@@ -100,7 +101,11 @@ import kotlinx.coroutines.launch
  * 下面始终是需要的权限，每一项说明用途、状态和"去开启"。
  */
 @Composable
-fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
+fun ShareTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onOpenAuth: (AuthModalMode) -> Unit = {},
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,17 +164,22 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
-                            .size(72.dp)
+                            .size(68.dp)
                             .clip(CircleShape)
-                            .background(Brand.gradient),
+                            .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(36.dp))
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ScreenShare,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(34.dp),
+                        )
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -289,6 +299,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             },
             signedInUser = acct.session?.user?.label,
             busy = bindingBusy || acct.loading,
+            onSignIn = { onOpenAuth(AuthModalMode.LOGIN) },
             onBind = {
                 bindingBusy = true
                 scope.launch {
@@ -433,6 +444,7 @@ private fun HostBindingCard(
     boundOwner: String?,
     signedInUser: String?,
     busy: Boolean,
+    onSignIn: () -> Unit,
     onBind: () -> Unit,
     onUnbind: () -> Unit,
 ) {
@@ -442,7 +454,7 @@ private fun HostBindingCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -476,6 +488,10 @@ private fun HostBindingCard(
             } else if (boundOwner == null && signedInUser != null) {
                 FilledTonalButton(onClick = onBind, enabled = !busy) {
                     Text(stringResource(R.string.account_bind_this))
+                }
+            } else if (signedInUser == null) {
+                FilledTonalButton(onClick = onSignIn, enabled = !busy) {
+                    Text(stringResource(R.string.account_sign_in_now))
                 }
             }
         }
