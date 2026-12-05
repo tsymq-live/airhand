@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import { BandwidthChart } from "../../components/BandwidthChart";
-import { IconCopy, IconRefresh } from "../../components/Icons";
+import {
+  IconCopy,
+  IconDatabase,
+  IconDevices,
+  IconNodes,
+  IconRefresh,
+  IconSessions,
+  IconUsers,
+} from "../../components/Icons";
+import {
+  CompositionDonutChart,
+  ConnectionTrendChart,
+  NodeLoadChart,
+  OsDistributionChart,
+  RecentConnectionsCard,
+} from "../../components/OverviewCharts";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
-import {
-  formatBytes,
-  formatUptime,
-} from "../../lib/format";
+import { formatBytes, formatUptime } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { AdminOverview, HealthInfo } from "../../lib/types";
 
@@ -49,18 +61,21 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const overview = await api.adminOverview();
-      setData(overview);
-      setError(null);
-    } catch (err) {
-      setError(apiErrorMessage(err, t));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const overview = await api.adminOverview();
+        setData(overview);
+        setError(null);
+      } catch (err) {
+        setError(apiErrorMessage(err, t));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     void load(false);
@@ -91,6 +106,13 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
     toast(ok ? t.common.copied : t.common.copyFailed, ok ? "good" : "danger");
   };
 
+  const kpiKeyHandler = (to: string) => (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      navigate(to);
+    }
+  };
+
   const nodesSummary = data?.nodesSummary ?? {
     total: 0,
     online: 0,
@@ -103,7 +125,7 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-header" style={{ marginBottom: "18px" }}>
         <div>
           <h1 className="page-title">{t.overview.title}</h1>
           <p className="page-desc">{t.overview.desc}</p>
@@ -143,28 +165,61 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
         </div>
       ) : data ? (
         <div className="form-stack" style={{ gap: "18px" }}>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">{t.overview.kpiOnlineHosts}</div>
+          <div className="kpi-grid kpi-grid-5">
+            <div
+              className="kpi-card kpi-card-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("/admin/devices")}
+              onKeyDown={kpiKeyHandler("/admin/devices")}
+            >
+              <div className="kpi-card-top">
+                <div className="kpi-label">{t.overview.kpiOnlineHosts}</div>
+                <span className="kpi-icon-pill" aria-hidden="true">
+                  <IconDevices />
+                </span>
+              </div>
               <div className="kpi-value num">{data.onlineHostCount}</div>
               <div className="kpi-sub">
                 {t.overview.fixedCodes}: {data.stats.fixed} / {data.stats.retired}
               </div>
             </div>
 
-            <div className="kpi-card">
-              <div className="kpi-label">{t.overview.kpiActiveSessions}</div>
+            <div
+              className="kpi-card kpi-card-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("/admin/sessions")}
+              onKeyDown={kpiKeyHandler("/admin/sessions")}
+            >
+              <div className="kpi-card-top">
+                <div className="kpi-label">{t.overview.kpiActiveSessions}</div>
+                <span className="kpi-icon-pill" aria-hidden="true">
+                  <IconSessions />
+                </span>
+              </div>
               <div className="kpi-value num">{data.activeSessionCount}</div>
               <div className="kpi-sub">
                 {t.overview.kpiStartingSuffix.replace(
                   "{n}",
-                  String(data.stats.starting)
+                  String(data.stats.starting),
                 )}
               </div>
             </div>
 
-            <div className="kpi-card">
-              <div className="kpi-label">{t.overview.kpiRegisteredUsers}</div>
+            <div
+              className="kpi-card kpi-card-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("/admin/users")}
+              onKeyDown={kpiKeyHandler("/admin/users")}
+            >
+              <div className="kpi-card-top">
+                <div className="kpi-label">{t.overview.kpiRegisteredUsers}</div>
+                <span className="kpi-icon-pill" aria-hidden="true">
+                  <IconUsers />
+                </span>
+              </div>
               <div className="kpi-value num">{data.userCount}</div>
               <div className="kpi-sub">
                 {t.overview.registrationMode}:{" "}
@@ -174,8 +229,19 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
               </div>
             </div>
 
-            <div className="kpi-card">
-              <div className="kpi-label">{t.overview.kpiBoundDevices}</div>
+            <div
+              className="kpi-card kpi-card-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("/admin/devices")}
+              onKeyDown={kpiKeyHandler("/admin/devices")}
+            >
+              <div className="kpi-card-top">
+                <div className="kpi-label">{t.overview.kpiBoundDevices}</div>
+                <span className="kpi-icon-pill" aria-hidden="true">
+                  <IconDatabase />
+                </span>
+              </div>
               <div className="kpi-value num">{data.boundDeviceCount}</div>
               <div className="kpi-sub num">
                 {t.overview.kpiRelayTraffic}
@@ -189,14 +255,14 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
               role="button"
               tabIndex={0}
               onClick={() => navigate("/admin/nodes")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  navigate("/admin/nodes");
-                }
-              }}
+              onKeyDown={kpiKeyHandler("/admin/nodes")}
             >
-              <div className="kpi-label">{t.overview.kpiRelayNodes}</div>
+              <div className="kpi-card-top">
+                <div className="kpi-label">{t.overview.kpiRelayNodes}</div>
+                <span className="kpi-icon-pill" aria-hidden="true">
+                  <IconNodes />
+                </span>
+              </div>
               <div className="kpi-value num">
                 {nodesSummary.online} / {nodesSummary.total}
               </div>
@@ -209,15 +275,54 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
             </div>
           </div>
 
-          <div className="overview-split">
+          <div className="overview-grid-primary">
             <BandwidthChart
               points={data.bandwidthHistory}
               currentBps={data.bandwidthCurrentBps}
               title={t.overview.bandwidthTitle}
               currentLabel={t.overview.bandwidthCurrent}
               peakLabel={t.overview.bandwidthPeak}
+              avgLabel={t.overview.bandwidthAvg}
               emptyLabel={t.common.empty}
               locale={locale}
+            />
+
+            <ConnectionTrendChart
+              stats={data.connectionStats}
+              locale={locale}
+              t={t.overview}
+            />
+          </div>
+
+          <div className="overview-grid-triple">
+            <CompositionDonutChart
+              relayTotalBytes={data.relayTotalBytes}
+              relayedFileBytes={data.relayedFileBytes}
+              activeSessionCount={data.activeSessionCount}
+              sessionBreakdown={data.sessionBreakdown}
+              connectionStats={data.connectionStats}
+              t={t.overview}
+            />
+
+            <OsDistributionChart
+              items={data.osDistribution}
+              t={t.overview}
+            />
+
+            <NodeLoadChart
+              nodes={data.nodeLoads}
+              navigate={(to) => navigate(to)}
+              t={t.overview}
+              common={t.common}
+            />
+          </div>
+
+          <div className="overview-grid-bottom">
+            <RecentConnectionsCard
+              logs={data.recentConnections}
+              locale={locale}
+              navigate={(to) => navigate(to)}
+              t={t.overview}
             />
 
             <div className="card">
@@ -261,7 +366,7 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
                       ? t.overview.guestDisabledLabel
                       : t.overview.guestKbpsLabel.replace(
                           "{kbps}",
-                          String(data.settings.guestRelayKbps)
+                          String(data.settings.guestRelayKbps),
                         )}
                   </span>
                 </div>
@@ -272,6 +377,28 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
                     {formatFileLimit(data.settings.fileLimitBytes)}
                   </span>
                 </div>
+                {data.storageStats ? (
+                  <div className="kv-row">
+                    <span className="kv-key">{t.overview.storageUsage}</span>
+                    <span className="kv-val num">
+                      {t.overview.storageLogsSummary
+                        .replace(
+                          "{size}",
+                          formatBytes(
+                            data.storageStats.dbBytes + data.storageStats.walBytes,
+                          ),
+                        )
+                        .replace(
+                          "{audit}",
+                          String(data.storageStats.auditLogCount),
+                        )
+                        .replace(
+                          "{conn}",
+                          String(data.storageStats.connectionLogCount),
+                        )}
+                    </span>
+                  </div>
+                ) : null}
               </div>
 
               <div style={{ marginTop: "14px" }}>

@@ -269,6 +269,38 @@ pub struct ConnectionLogEntry {
     pub end_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewTrendBucket {
+    pub bucket_ts: i64,
+    pub connections: u64,
+    pub account_connections: u64,
+    pub guest_connections: u64,
+    pub relay_bytes: u64,
+    pub file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewCountItem {
+    pub key: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewConnectionStats {
+    pub hourly_24h: Vec<OverviewTrendBucket>,
+    pub daily_7d: Vec<OverviewTrendBucket>,
+    pub connections_24h: u64,
+    pub connections_7d: u64,
+    pub account_connections_7d: u64,
+    pub guest_connections_7d: u64,
+    pub relay_bytes_7d: u64,
+    pub file_bytes_7d: u64,
+    pub end_reasons_7d: Vec<OverviewCountItem>,
+}
+
 pub struct BindDeviceParams {
     pub user_id: String,
     pub hostname: String,
@@ -2415,7 +2447,6 @@ impl Store {
         .await
     }
 
-    #[allow(dead_code)]
     pub async fn list_connection_logs(
         &self,
         limit: usize,
@@ -3256,6 +3287,163 @@ impl Store {
                 wal_bytes,
                 audit_log_count,
                 connection_log_count,
+            })
+        })
+        .await
+    }
+
+    pub async fn overview_connection_stats(
+        &self,
+        now: i64,
+    ) -> StoreResult<OverviewConnectionStats> {
+        let now = now.max(0);
+        let end_hour = (now / 3600) * 3600;
+        let start_24h = end_hour - 23 * 3600;
+        let end_day = (now / 86400) * 86400;
+        let start_7d = end_day - 6 * 86400;
+
+        self.db_task(move |conn| {
+            let mut hourly_map: HashMap<i64, OverviewTrendBucket> = HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT (started_at / 3600) * 3600 AS bucket_ts,
+                            COUNT(*) AS cnt,
+                            COALESCE(SUM(CASE WHEN controller_user_id IS NOT NULL OR same_account = 1 THEN 1 ELSE 0 END), 0) AS acct_cnt,
+                            COALESCE(SUM(relay_bytes), 0) AS rbytes,
+                            COALESCE(SUM(file_bytes), 0) AS fbytes
+                     FROM connection_logs
+                     WHERE started_at >= ?1
+                     GROUP BY bucket_ts
+                     ORDER BY bucket_ts ASC",
+                )?;
+                let rows = stmt.query_map(params![start_24h], |r| {
+                    let bucket_ts: i64 = r.get(0)?;
+                    let total = r.get::<_, i64>(1)?.max(0) as u64;
+                    let acct = (r.get::<_, i64>(2)?.max(0) as u64).min(total);
+                    let relay_bytes = r.get::<_, i64>(3)?.max(0) as u64;
+                    let file_bytes = r.get::<_, i64>(4)?.max(0) as u64;
+                    Ok(OverviewTrendBucket {
+                        bucket_ts,
+                        connections: total,
+                        account_connections: acct,
+                        guest_connections: total - acct,
+                        relay_bytes,
+                        file_bytes,
+                    })
+                })?;
+                for row in rows {
+                    let b = row?;
+                    hourly_map.insert(b.bucket_ts, b);
+                }
+            }
+
+            let mut hourly_24h = Vec::with_capacity(24);
+            let mut connections_24h: u64 = 0;
+            for i in 0..24 {
+                let ts = start_24h + i * 3600;
+                let bucket = hourly_map.remove(&ts).unwrap_or(OverviewTrendBucket {
+                    bucket_ts: ts,
+                    connections: 0,
+                    account_connections: 0,
+                    guest_connections: 0,
+                    relay_bytes: 0,
+                    file_bytes: 0,
+                });
+                connections_24h = connections_24h.saturating_add(bucket.connections);
+                hourly_24h.push(bucket);
+            }
+
+            let mut daily_map: HashMap<i64, OverviewTrendBucket> = HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT (started_at / 86400) * 86400 AS bucket_ts,
+                            COUNT(*) AS cnt,
+                            COALESCE(SUM(CASE WHEN controller_user_id IS NOT NULL OR same_account = 1 THEN 1 ELSE 0 END), 0) AS acct_cnt,
+                            COALESCE(SUM(relay_bytes), 0) AS rbytes,
+                            COALESCE(SUM(file_bytes), 0) AS fbytes
+                     FROM connection_logs
+                     WHERE started_at >= ?1
+                     GROUP BY bucket_ts
+                     ORDER BY bucket_ts ASC",
+                )?;
+                let rows = stmt.query_map(params![start_7d], |r| {
+                    let bucket_ts: i64 = r.get(0)?;
+                    let total = r.get::<_, i64>(1)?.max(0) as u64;
+                    let acct = (r.get::<_, i64>(2)?.max(0) as u64).min(total);
+                    let relay_bytes = r.get::<_, i64>(3)?.max(0) as u64;
+                    let file_bytes = r.get::<_, i64>(4)?.max(0) as u64;
+                    Ok(OverviewTrendBucket {
+                        bucket_ts,
+                        connections: total,
+                        account_connections: acct,
+                        guest_connections: total - acct,
+                        relay_bytes,
+                        file_bytes,
+                    })
+                })?;
+                for row in rows {
+                    let b = row?;
+                    daily_map.insert(b.bucket_ts, b);
+                }
+            }
+
+            let mut daily_7d = Vec::with_capacity(7);
+            let mut connections_7d: u64 = 0;
+            let mut account_connections_7d: u64 = 0;
+            let mut guest_connections_7d: u64 = 0;
+            let mut relay_bytes_7d: u64 = 0;
+            let mut file_bytes_7d: u64 = 0;
+            for i in 0..7 {
+                let ts = start_7d + i * 86400;
+                let bucket = daily_map.remove(&ts).unwrap_or(OverviewTrendBucket {
+                    bucket_ts: ts,
+                    connections: 0,
+                    account_connections: 0,
+                    guest_connections: 0,
+                    relay_bytes: 0,
+                    file_bytes: 0,
+                });
+                connections_7d = connections_7d.saturating_add(bucket.connections);
+                account_connections_7d =
+                    account_connections_7d.saturating_add(bucket.account_connections);
+                guest_connections_7d =
+                    guest_connections_7d.saturating_add(bucket.guest_connections);
+                relay_bytes_7d = relay_bytes_7d.saturating_add(bucket.relay_bytes);
+                file_bytes_7d = file_bytes_7d.saturating_add(bucket.file_bytes);
+                daily_7d.push(bucket);
+            }
+
+            let end_reasons_7d = {
+                let mut stmt = conn.prepare(
+                    "SELECT COALESCE(NULLIF(TRIM(end_reason), ''), CASE WHEN ended_at IS NULL THEN 'active' ELSE 'normal' END) AS reason,
+                            COUNT(*) AS cnt
+                     FROM connection_logs
+                     WHERE started_at >= ?1
+                     GROUP BY reason
+                     ORDER BY cnt DESC
+                     LIMIT 6",
+                )?;
+                let rows = stmt
+                    .query_map(params![start_7d], |r| {
+                        Ok(OverviewCountItem {
+                            key: r.get(0)?,
+                            count: r.get::<_, i64>(1)?.max(0) as u64,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+
+            Ok(OverviewConnectionStats {
+                hourly_24h,
+                daily_7d,
+                connections_24h,
+                connections_7d,
+                account_connections_7d,
+                guest_connections_7d,
+                relay_bytes_7d,
+                file_bytes_7d,
+                end_reasons_7d,
             })
         })
         .await

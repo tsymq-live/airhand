@@ -13,6 +13,23 @@ use crate::store::{
 
 use super::{AdminUser, ApiError, ClientCtx, HttpState};
 
+fn normalize_os_label(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("mac") || lower.contains("darwin") {
+        "macOS"
+    } else if lower.contains("win") {
+        "Windows"
+    } else if lower.contains("android") {
+        "Android"
+    } else if lower.contains("linux") {
+        "Linux"
+    } else if lower.contains("ios") || lower.contains("iphone") || lower.contains("ipad") {
+        "iOS"
+    } else {
+        "Other"
+    }
+}
+
 pub async fn overview(
     State(state): State<HttpState>,
     AdminUser(_admin): AdminUser,
@@ -23,10 +40,106 @@ pub async fn overview(
     let (bandwidth_current_bps, bandwidth_history) = state.broker.cluster_bandwidth_snapshot();
     let (_, edge_relay_total, edge_file_total, _) = state.broker.nodes().aggregate_runtime_stats();
     let node_records = state.store.list_relay_nodes().await?;
-    let (_, nodes_summary) = state.broker.nodes().merge_admin_views(node_records);
+    let (merged_nodes, nodes_summary) = state.broker.nodes().merge_admin_views(node_records);
     let user_count = state.store.user_count().await?;
     let bound_devices = state.store.list_all_bound_devices().await?;
     let settings = state.settings.snapshot().masked();
+
+    let direct_sessions = active_sessions
+        .iter()
+        .filter(|s| s.path_mode == "direct")
+        .count();
+    let relay_sessions = active_sessions.len().saturating_sub(direct_sessions);
+    let same_account_sessions = active_sessions.iter().filter(|s| s.same_account).count();
+    let guest_throttled_sessions = active_sessions
+        .iter()
+        .filter(|s| s.guest_throttled)
+        .count();
+    let authenticated_sessions = active_sessions
+        .iter()
+        .filter(|s| s.controller_user_id.is_some() || s.same_account)
+        .count();
+    let guest_sessions = active_sessions.len().saturating_sub(authenticated_sessions);
+
+    let mut os_counts: std::collections::HashMap<&'static str, (u64, u64)> =
+        std::collections::HashMap::new();
+    for host in &online_hosts {
+        let entry = os_counts
+            .entry(normalize_os_label(&host.os))
+            .or_insert((0, 0));
+        entry.0 += 1;
+    }
+    for dev in &bound_devices {
+        let entry = os_counts
+            .entry(normalize_os_label(&dev.os))
+            .or_insert((0, 0));
+        entry.1 += 1;
+    }
+    let mut os_distribution: Vec<(&'static str, u64, serde_json::Value)> = os_counts
+        .into_iter()
+        .map(|(os, (online, bound))| {
+            (
+                os,
+                online + bound,
+                serde_json::json!({
+                    "os": os,
+                    "online": online,
+                    "bound": bound,
+                }),
+            )
+        })
+        .collect();
+    os_distribution.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let os_distribution: Vec<serde_json::Value> =
+        os_distribution.into_iter().map(|(_, _, val)| val).collect();
+
+    let mut node_loads: Vec<serde_json::Value> = Vec::new();
+    if state.broker.mode() != crate::nodes::ServerMode::Control {
+        let center_sessions = active_sessions
+            .iter()
+            .filter(|s| {
+                s.relay_node_id.is_none()
+                    || s.relay_node_id.as_deref() == Some(airhand_proto::CENTER_NODE_ID)
+            })
+            .count();
+        node_loads.push(serde_json::json!({
+            "id": airhand_proto::CENTER_NODE_ID,
+            "name": "center",
+            "region": "",
+            "status": "online",
+            "connected": true,
+            "draining": false,
+            "activeSessions": center_sessions,
+            "maxSessions": 0,
+            "currentBps": bandwidth_current_bps.saturating_sub(nodes_summary.total_bps),
+            "maxBandwidthMbps": 0,
+            "relayTotalBytes": state.broker.relay_total_bytes(),
+            "fileTotalBytes": state.broker.relayed_file_bytes(),
+        }));
+    }
+    for n in merged_nodes {
+        node_loads.push(serde_json::json!({
+            "id": n.record.id,
+            "name": n.record.name,
+            "region": n.record.region,
+            "status": n.record.status,
+            "connected": n.connected,
+            "draining": n.record.draining,
+            "activeSessions": n.active_sessions,
+            "maxSessions": n.record.max_sessions,
+            "currentBps": n.current_bps,
+            "maxBandwidthMbps": n.record.max_bandwidth_mbps,
+            "relayTotalBytes": n.relay_total_bytes,
+            "fileTotalBytes": n.file_total_bytes,
+        }));
+    }
+
+    let connection_stats = state
+        .store
+        .overview_connection_stats(crate::store::now_secs())
+        .await?;
+    let recent_connections = state.store.list_connection_logs(6, 0).await?;
+    let storage_stats = state.store.storage_stats().await?;
 
     Ok(Json(serde_json::json!({
         "uptimeSecs": state.broker.uptime_secs(),
@@ -48,6 +161,19 @@ pub async fn overview(
         "relayedFileBytes": state.broker.relayed_file_bytes().saturating_add(edge_file_total),
         "bandwidthCurrentBps": bandwidth_current_bps,
         "bandwidthHistory": bandwidth_history,
+        "connectionStats": connection_stats,
+        "sessionBreakdown": {
+            "direct": direct_sessions,
+            "relay": relay_sessions,
+            "sameAccount": same_account_sessions,
+            "guestThrottled": guest_throttled_sessions,
+            "authenticated": authenticated_sessions,
+            "guest": guest_sessions,
+        },
+        "osDistribution": os_distribution,
+        "nodeLoads": node_loads,
+        "recentConnections": recent_connections,
+        "storageStats": storage_stats,
         "settings": settings,
     })))
 }
