@@ -216,7 +216,7 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
     cmd.arg0(format!("-{name}"))
         .env("TERM", super::TERM)
         .env("COLORTERM", "truecolor")
-        .env("TERM_PROGRAM", "Airhand")
+        .env("TERM_PROGRAM", "Airhand Plus")
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));

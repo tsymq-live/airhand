@@ -17,8 +17,8 @@
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
-//!   * macOS：`~/Library/Application Support/app.airhand.client/`；Linux：`~/.config/airhand/`。只有本账户能读写（600）。
-//! * 文件由 Airhand 维护，手动修改的内容和注释都会保留；手动改了设置要重新启动 Airhand 才生效。
+//!   * macOS：`~/Library/Application Support/app.airhandplus.client/`；Linux：`~/.config/airhand-plus/`。只有本账户能读写（600）。
+//! * 文件由 Airhand Plus 维护，手动修改的内容和注释都会保留；手动改了设置要重新启动 Airhand Plus 才生效。
 //! * 文件不存在时（第一次运行、被删掉了）按默认配置重新生成：启动时检查一次，运行中每隔几秒检查一次（[`keep_file`]），
 //!   控制码、服务器设置、开机自动启动、界面语言、我的设备、记下的服务器指纹从删掉之前的内容接着用，不会丢。
 //! * 没有设置服务器证书指纹时，第一次连上服务器时记下它的指纹（`[server_trust]`，见 [`FileTrust`]），
@@ -92,7 +92,7 @@ pub const FILE_NAME: &str = "config.toml";
 
 /// 与 tauri.conf.json 的 `identifier` 相同：macOS 上配置目录以它命名（Apple 的建议）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const BUNDLE_ID: &str = "app.airhand.client";
+pub(crate) const BUNDLE_ID: &str = "app.airhandplus.client";
 
 /// 卸载中（见 [`freeze`]）：不再写配置文件，删掉了也不再重新生成
 static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -251,9 +251,9 @@ impl Settings {
 /// 配置文件的路径：
 /// * Windows：程序所在目录（安装目录）下的 `config.toml`。为所有用户安装时被控端（系统服务）和所有账户共用，
 ///   仅为当前用户安装时只有这个用户用；
-/// * macOS：`~/Library/Application Support/app.airhand.client/config.toml`（Apple 的建议：
+/// * macOS：`~/Library/Application Support/app.airhandplus.client/config.toml`（Apple 的建议：
 ///   Application Support 下以 bundle ID 命名的目录）；
-/// * Linux：`$XDG_CONFIG_HOME/airhand/config.toml`，默认 `~/.config/airhand/config.toml`（XDG 基础目录规范）。
+/// * Linux：`$XDG_CONFIG_HOME/airhand-plus/config.toml`，默认 `~/.config/airhand-plus/config.toml`（XDG 基础目录规范）。
 ///
 /// 找不到用户目录时（极少见）返回 `None`：这次运行不保存任何东西
 pub fn path() -> Option<PathBuf> {
@@ -268,7 +268,7 @@ pub fn path() -> Option<PathBuf> {
         #[cfg(target_os = "macos")]
         let dir = base.join(BUNDLE_ID);
         #[cfg(not(target_os = "macos"))]
-        let dir = base.join("airhand");
+        let dir = base.join("airhand-plus");
         Some(dir.join(FILE_NAME))
     }
     // 测试默认不读写配置文件（每次都是新的控制码）；测试配置文件本身时在那个测试的线程里指定一个临时路径
@@ -763,8 +763,8 @@ fn put_trust(doc: &mut DocumentMut, server: &str, fp: &[u8; 32]) {
 /// 写在 `[server_trust]` 前面的说明
 fn trust_comment() -> String {
     tr!(
-        "# 第一次连上中转服务器时记下的证书指纹（没有设置 server_fp 时使用）：之后服务器的证书变了就拒绝连接，防止有人冒充服务器。\n# 服务器确实换了证书时，删掉这一段（或者写上新的 server_fp），然后重新启动 Airhand\n",
-        "# Certificate fingerprint remembered on the first connection to the relay server (used when server_fp isn't set): if the server's certificate changes later, Airhand refuses to connect, so nobody can impersonate the server.\n# If the server really got a new certificate, delete this section (or set the new server_fp) and restart Airhand\n"
+        "# 第一次连上中转服务器时记下的证书指纹（没有设置 server_fp 时使用）：之后服务器的证书变了就拒绝连接，防止有人冒充服务器。\n# 服务器确实换了证书时，删掉这一段（或者写上新的 server_fp），然后重新启动 Airhand Plus\n",
+        "# Certificate fingerprint remembered on the first connection to the relay server (used when server_fp isn't set): if the server's certificate changes later, Airhand Plus refuses to connect, so nobody can impersonate the server.\n# If the server really got a new certificate, delete this section (or set the new server_fp) and restart Airhand Plus\n"
     )
 }
 
@@ -795,9 +795,9 @@ fn template() -> String {
 #[cfg(windows)]
 fn template_windows(server: &str, fp: &str) -> String {
     tr!(
-        r#"# Airhand 配置文件。修改后要重新启动 Airhand 才生效（托盘菜单"退出"，然后再打开 Airhand）。
-# 这个文件由 Airhand 维护（保存控制码、开机自动启动、界面语言、控制台的"我的设备"），手动修改的内容和注释都会保留。
-# 不小心删掉了也没关系：Airhand 会按默认配置重新生成，控制码和我的设备不会丢。
+        r#"# Airhand Plus 配置文件。修改后要重新启动 Airhand Plus 才生效（托盘菜单"退出"，然后再打开 Airhand Plus）。
+# 这个文件由 Airhand Plus 维护（保存控制码、开机自动启动、界面语言、控制台的"我的设备"），手动修改的内容和注释都会保留。
+# 不小心删掉了也没关系：Airhand Plus 会按默认配置重新生成，控制码和我的设备不会丢。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
 # 服务器地址和下面的证书指纹也可以在控制台里修改（点标签栏右侧的服务器状态），马上生效
@@ -808,17 +808,17 @@ fn template_windows(server: &str, fp: &str) -> String {
 # server_fp = ""
 
 # 开机自动启动。为所有用户安装时：开机后被控端服务自动运行（登录之前也能被控制），登录后显示托盘图标；
-# 仅为当前用户安装时：这个用户登录后自动打开 Airhand。托盘菜单里也可以切换
+# 仅为当前用户安装时：这个用户登录后自动打开 Airhand Plus。托盘菜单里也可以切换
 autostart = true
 
 # 控制码：第一次连上服务器时由服务器分配，之后一直使用同一个（重启、掉线、升级都不变）。
 # 托盘菜单"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
-# secret 是取回这个控制码的凭据，用 Windows DPAPI 加密过，只有这台电脑上的 Airhand 能解开
+# secret 是取回这个控制码的凭据，用 Windows DPAPI 加密过，只有这台电脑上的 Airhand Plus 能解开
 [code]
 "#,
-        r#"# Airhand configuration. Restart Airhand after editing it (tray menu "Quit", then open Airhand again).
-# Airhand maintains this file (it saves the control code, the autostart setting, the UI language and the console's "My devices"); your edits and comments are kept.
-# If it gets deleted by accident, Airhand recreates it with the default settings, keeping the control code and your devices.
+        r#"# Airhand Plus configuration. Restart Airhand Plus after editing it (tray menu "Quit", then open Airhand Plus again).
+# Airhand Plus maintains this file (it saves the control code, the autostart setting, the UI language and the console's "My devices"); your edits and comments are kept.
+# If it gets deleted by accident, Airhand Plus recreates it with the default settings, keeping the control code and your devices.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
 # The address and the certificate fingerprint below can also be changed in the console (click the server status on the right of the tab bar), taking effect right away
@@ -829,12 +829,12 @@ autostart = true
 # server_fp = ""
 
 # Start with Windows. Installed for all users: the host service runs after boot (the computer can be controlled before anyone signs in),
-# and the tray icon shows up after signing in. Installed just for one user: Airhand opens when that user signs in. Can also be changed in the tray menu
+# and the tray icon shows up after signing in. Installed just for one user: Airhand Plus opens when that user signs in. Can also be changed in the tray menu
 autostart = true
 
 # Control code: assigned by the server the first time, then always the same (across restarts, disconnects and upgrades).
 # "Change control code" in the tray menu gets a new one; delete code and secret to get a new one at the next start.
-# secret proves to the server that this computer owns the code. It's encrypted with Windows DPAPI, only Airhand on this computer can read it
+# secret proves to the server that this computer owns the code. It's encrypted with Windows DPAPI, only Airhand Plus on this computer can read it
 [code]
 "#
     )
@@ -852,9 +852,9 @@ fn template_user(server: &str, fp: &str) -> String {
         tr!("托盘菜单\"退出\"", "tray menu \"Quit\"")
     };
     tr!(
-        r#"# Airhand 配置文件。修改后要重新启动 Airhand 才生效（{quit}，然后再打开 Airhand）。
-# 这个文件由 Airhand 维护（保存控制码、界面语言和控制台的"我的设备"），手动修改的内容和注释都会保留。
-# 不小心删掉了也没关系：Airhand 会按默认配置重新生成，控制码和我的设备不会丢。
+        r#"# Airhand Plus 配置文件。修改后要重新启动 Airhand Plus 才生效（{quit}，然后再打开 Airhand Plus）。
+# 这个文件由 Airhand Plus 维护（保存控制码、界面语言和控制台的"我的设备"），手动修改的内容和注释都会保留。
+# 不小心删掉了也没关系：Airhand Plus 会按默认配置重新生成，控制码和我的设备不会丢。
 # 里面的控制码能用来控制电脑，所以只有你的账户能读写这个文件（权限 600），不要发给别人。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
@@ -870,9 +870,9 @@ fn template_user(server: &str, fp: &str) -> String {
 # secret 是取回这个控制码的凭据
 [code]
 "#,
-        r#"# Airhand configuration. Restart Airhand after editing it ({quit}, then open Airhand again).
-# Airhand maintains this file (it saves the control code, the UI language and the console's "My devices"); your edits and comments are kept.
-# If it gets deleted by accident, Airhand recreates it with the default settings, keeping the control code and your devices.
+        r#"# Airhand Plus configuration. Restart Airhand Plus after editing it ({quit}, then open Airhand Plus again).
+# Airhand Plus maintains this file (it saves the control code, the UI language and the console's "My devices"); your edits and comments are kept.
+# If it gets deleted by accident, Airhand Plus recreates it with the default settings, keeping the control code and your devices.
 # The control codes in it can be used to control computers, so only your account can read and write it (mode 600). Don't share it.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
@@ -1325,8 +1325,8 @@ fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
 /// `prevent_sleep` 前面的说明
 fn prevent_sleep_note() -> String {
     tr!(
-        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏图标的菜单\"不自动睡眠\"里切换时记下\n",
-        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch \"Prevent automatic sleeping\" in the menu bar icon's menu\n"
+        "# 不自动睡眠（macOS）：Airhand Plus 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏图标的菜单\"不自动睡眠\"里切换时记下\n",
+        "# Prevent automatic sleeping (macOS): while Airhand Plus runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch \"Prevent automatic sleeping\" in the menu bar icon's menu\n"
     )
 }
 
@@ -1408,16 +1408,16 @@ fn language_note() -> String {
 #[cfg(target_os = "linux")]
 fn hw_encoder_note() -> String {
     tr!(
-        "# Linux 硬件编码后端：\"auto\"（默认）、\"vaapi\"、\"nvenc\" 或 \"software\"，修改后需重启 Airhand\n",
-        "# Linux hardware encoder backend: \"auto\" (default), \"vaapi\", \"nvenc\" or \"software\" (restart Airhand after changing)\n"
+        "# Linux 硬件编码后端：\"auto\"（默认）、\"vaapi\"、\"nvenc\" 或 \"software\"，修改后需重启 Airhand Plus\n",
+        "# Linux hardware encoder backend: \"auto\" (default), \"vaapi\", \"nvenc\" or \"software\" (restart Airhand Plus after changing)\n"
     )
 }
 
 #[cfg(target_os = "linux")]
 fn vaapi_device_note() -> String {
     tr!(
-        "# Linux VA-API 指定渲染节点（如 \"/dev/dri/renderD128\"），修改后需重启 Airhand\n",
-        "# Linux VA-API render node override (e.g. \"/dev/dri/renderD128\"; restart Airhand after changing)\n"
+        "# Linux VA-API 指定渲染节点（如 \"/dev/dri/renderD128\"），修改后需重启 Airhand Plus\n",
+        "# Linux VA-API render node override (e.g. \"/dev/dri/renderD128\"; restart Airhand Plus after changing)\n"
     )
 }
 
@@ -1552,7 +1552,7 @@ fn remove_setting(doc: &mut DocumentMut, key: &str) {
 fn autostart_note() -> String {
     tr!(
         "# 登录时自动启动（\"系统设置 → 通用 → 登录项\"里的\"登录时打开\"）。第一次从\"应用程序\"文件夹运行时默认打开。\n# 以系统设置为准：在菜单栏图标的菜单里切换、或者在系统设置里改，这里都会跟着更新；只改这一项不起作用\n",
-        "# Open at login (\"Open at Login\" in System Settings → General → Login Items). Turned on the first time Airhand runs from the Applications folder.\n# System Settings is what counts: switch it in the menu bar icon's menu or in System Settings and this line follows; editing only this line has no effect\n"
+        "# Open at login (\"Open at Login\" in System Settings → General → Login Items). Turned on the first time Airhand Plus runs from the Applications folder.\n# System Settings is what counts: switch it in the menu bar icon's menu or in System Settings and this line follows; editing only this line has no effect\n"
     )
 }
 
@@ -1599,8 +1599,8 @@ pub struct HostSecurity {
 /// 写在 `[host]` 前面的说明
 fn host_comment() -> String {
     tr!(
-        "# 本机作为被控端的端到端加密身份（key）和配对码（pairing），由 Airhand 维护，都是加密保存的。\n# 删掉 key 会生成新的身份：连过本机的控制端会提示本机的身份变了\n",
-        "# This computer's end-to-end encryption identity as a host (key) and its pairing code (pairing). Maintained by Airhand, stored encrypted.\n# Deleting key creates a new identity: controllers that connected before will warn that this computer's identity changed\n"
+        "# 本机作为被控端的端到端加密身份（key）和配对码（pairing），由 Airhand Plus 维护，都是加密保存的。\n# 删掉 key 会生成新的身份：连过本机的控制端会提示本机的身份变了\n",
+        "# This computer's end-to-end encryption identity as a host (key) and its pairing code (pairing). Maintained by Airhand Plus, stored encrypted.\n# Deleting key creates a new identity: controllers that connected before will warn that this computer's identity changed\n"
     )
 }
 
@@ -2545,7 +2545,7 @@ pub(crate) mod secret {
             if protect {
                 CryptProtectData(
                     &input,
-                    windows::core::w!("Airhand"),
+                    windows::core::w!("Airhand Plus"),
                     Some(&entropy),
                     None,
                     None,
@@ -3012,7 +3012,7 @@ mod tests {
         // 模板的注释都还在，而且在原来的位置
         let tpl = template();
         let secret_note = tpl.lines().find(|l| l.starts_with("# secret")).unwrap();
-        assert!(after.lines().next().unwrap().starts_with("# Airhand"));
+        assert!(after.lines().next().unwrap().starts_with("# Airhand Plus"));
         assert!(after.find(secret_note).unwrap() < after.find("[code]").unwrap());
 
         // 之前的文件是手写的、没有注释：生成的文件照样有说明
@@ -3143,7 +3143,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         wait_for("the file to be recreated", &|| file.exists());
         let text = read_text().unwrap();
-        assert!(text.starts_with("# Airhand"));
+        assert!(text.starts_with("# Airhand Plus"));
         assert_eq!(parse(&text).unwrap().code(), Some(code));
         assert_eq!(crate::devices::load(), vec![d.clone()]);
 
@@ -3337,7 +3337,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(
-            regen.starts_with("# Airhand"),
+            regen.starts_with("# Airhand Plus"),
             "regenerated config must keep the file header banner first:\n{regen}"
         );
         let parsed = parse(&regen).unwrap();

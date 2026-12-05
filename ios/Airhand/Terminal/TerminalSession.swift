@@ -353,8 +353,8 @@ final class TerminalSession {
         openTimeout?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.termId == id, self.termState == .opening, self.sid >= 0 else { return }
-            // 对方的 Airhand 多半太旧，不认识终端的消息
-            self.termError = TermError(error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)")
+            // 对方的 Airhand Plus 多半太旧，不认识终端的消息
+            self.termError = TermError(error: "unavailable", detail: "no answer (the remote Airhand Plus may be too old for terminals)")
             self.termState = .failed
         }
         openTimeout = w

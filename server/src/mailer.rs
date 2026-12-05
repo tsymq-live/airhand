@@ -69,54 +69,54 @@ pub fn build_code_email(
     let (subject, heading, intro, ignore_note) = if zh {
         match purpose {
             EmailPurpose::Register => (
-                "Airhand 注册邮箱验证码".to_string(),
+                "Airhand Plus 注册邮箱验证码".to_string(),
                 "验证你的注册邮箱",
-                "你正在注册 Airhand 账号，请使用下方 6 位数字验证码完成验证：",
+                "你正在注册 Airhand Plus 账号，请使用下方 6 位数字验证码完成验证：",
                 "如果不是你本人发起的注册操作，请直接忽略此邮件。",
             ),
             EmailPurpose::Login => (
-                "Airhand 登录安全验证码".to_string(),
+                "Airhand Plus 登录安全验证码".to_string(),
                 "登录安全验证",
-                "你正在登录 Airhand 账号，请输入下方 6 位数字验证码继续：",
+                "你正在登录 Airhand Plus 账号，请输入下方 6 位数字验证码继续：",
                 "如果不是你本人正在登录，请立即修改账号密码并检查登录设备。",
             ),
             EmailPurpose::ResetPassword => (
-                "Airhand 重置密码验证码".to_string(),
+                "Airhand Plus 重置密码验证码".to_string(),
                 "找回 / 重置密码",
-                "我们收到了重置你 Airhand 账号密码的请求，请使用下方验证码完成操作：",
+                "我们收到了重置你 Airhand Plus 账号密码的请求，请使用下方验证码完成操作：",
                 "如果不是你本人发起的密码重置，请忽略此邮件，你的密码不会被更改。",
             ),
             EmailPurpose::VerifyEmail | EmailPurpose::Test => (
-                "Airhand 邮箱绑定验证码".to_string(),
+                "Airhand Plus 邮箱绑定验证码".to_string(),
                 "绑定并验证邮箱",
-                "你正在为 Airhand 账号验证邮箱地址，请输入下方 6 位数字验证码：",
+                "你正在为 Airhand Plus 账号验证邮箱地址，请输入下方 6 位数字验证码：",
                 "如果不是你本人操作，请忽略此邮件。",
             ),
         }
     } else {
         match purpose {
             EmailPurpose::Register => (
-                "Airhand Registration Verification Code".to_string(),
+                "Airhand Plus Registration Verification Code".to_string(),
                 "Verify your email address",
-                "You are registering a new Airhand account. Enter this 6-digit verification code to continue:",
+                "You are registering a new Airhand Plus account. Enter this 6-digit verification code to continue:",
                 "If you did not request this registration, you can safely ignore this email.",
             ),
             EmailPurpose::Login => (
-                "Airhand Sign-in Verification Code".to_string(),
+                "Airhand Plus Sign-in Verification Code".to_string(),
                 "Sign-in verification",
-                "Use this 6-digit verification code to complete signing in to your Airhand account:",
+                "Use this 6-digit verification code to complete signing in to your Airhand Plus account:",
                 "If you did not try to sign in, we recommend changing your password immediately.",
             ),
             EmailPurpose::ResetPassword => (
-                "Airhand Password Reset Code".to_string(),
+                "Airhand Plus Password Reset Code".to_string(),
                 "Reset your password",
-                "We received a request to reset your Airhand password. Enter this 6-digit code to set a new password:",
+                "We received a request to reset your Airhand Plus password. Enter this 6-digit code to set a new password:",
                 "If you did not request a password reset, you can safely ignore this email.",
             ),
             EmailPurpose::VerifyEmail | EmailPurpose::Test => (
-                "Airhand Email Verification Code".to_string(),
+                "Airhand Plus Email Verification Code".to_string(),
                 "Verify your email address",
-                "Use this 6-digit verification code to verify your Airhand account email:",
+                "Use this 6-digit verification code to verify your Airhand Plus account email:",
                 "If you did not initiate this request, you can safely ignore this email.",
             ),
         }
@@ -129,7 +129,7 @@ pub fn build_code_email(
     };
 
     let text = format!(
-        "{heading}\n\n{intro}\n\n    {code}\n\n{ttl_line}\n{ignore_note}\n\n— Airhand"
+        "{heading}\n\n{intro}\n\n    {code}\n\n{ttl_line}\n{ignore_note}\n\n— Airhand Plus"
     );
 
     let html = render_html_card(
@@ -156,12 +156,12 @@ pub fn build_test_email(cfg: &SmtpConfig, lang: Option<&str>) -> (String, String
         SmtpSecurity::None => "Plain",
     };
     if zh {
-        let subject = "Airhand SMTP 发信测试".to_string();
+        let subject = "Airhand Plus SMTP 发信测试".to_string();
         let heading = "SMTP 发信配置测试成功";
-        let intro = "如果你收到了这封邮件，说明 Airhand 管理后台的发信邮箱配置已经可以正常工作。";
+        let intro = "如果你收到了这封邮件，说明 Airhand Plus 管理后台的发信邮箱配置已经可以正常工作。";
         let detail = format!("SMTP 服务器：{}:{}（{}）", cfg.host, cfg.port, security);
-        let footer = "这是一封来自 Airhand 管理后台的测试邮件。";
-        let text = format!("{heading}\n\n{intro}\n{detail}\n\n{footer}\n— Airhand");
+        let footer = "这是一封来自 Airhand Plus 管理后台的测试邮件。";
+        let text = format!("{heading}\n\n{intro}\n{detail}\n\n{footer}\n— Airhand Plus");
         let html = render_html_card(
             heading,
             intro,
@@ -174,13 +174,13 @@ pub fn build_test_email(cfg: &SmtpConfig, lang: Option<&str>) -> (String, String
         );
         (subject, text, html)
     } else {
-        let subject = "Airhand SMTP Test Email".to_string();
+        let subject = "Airhand Plus SMTP Test Email".to_string();
         let heading = "SMTP configuration is working";
         let intro =
-            "If you received this message, your Airhand outgoing SMTP settings are configured properly.";
+            "If you received this message, your Airhand Plus outgoing SMTP settings are configured properly.";
         let detail = format!("SMTP Server: {}:{} ({})", cfg.host, cfg.port, security);
-        let footer = "This is a test email sent from the Airhand admin console.";
-        let text = format!("{heading}\n\n{intro}\n{detail}\n\n{footer}\n— Airhand");
+        let footer = "This is a test email sent from the Airhand Plus admin console.";
+        let text = format!("{heading}\n\n{intro}\n{detail}\n\n{footer}\n— Airhand Plus");
         let html = render_html_card(
             heading,
             intro,
@@ -218,7 +218,7 @@ fn render_html_card(
   <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.04);">
     <div style="height:4px;background:#10b981;"></div>
     <div style="padding:28px 28px 24px;">
-      <div style="font-size:13px;font-weight:700;letter-spacing:0.4px;color:#059669;margin-bottom:10px;">Airhand</div>
+      <div style="font-size:13px;font-weight:700;letter-spacing:0.4px;color:#059669;margin-bottom:10px;">Airhand Plus</div>
       <h1 style="margin:0 0 12px;font-size:20px;line-height:1.35;color:#111827;">{heading}</h1>
       <p style="margin:0;font-size:14px;line-height:1.65;color:#374151;">{intro}</p>
       {center_html}
@@ -226,7 +226,7 @@ fn render_html_card(
       {extra}
     </div>
     <div style="padding:14px 28px;background:#f9fafb;border-top:1px solid #f1f5f9;font-size:12px;color:#94a3b8;">
-      Sent automatically by Airhand
+      Sent automatically by Airhand Plus
     </div>
   </div>
 </body>

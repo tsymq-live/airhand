@@ -89,7 +89,7 @@ jobs:
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           {
-            echo "### Airhand Windows x64 Build ($version)"
+            echo "### Airhand Plus Windows x64 Build ($version)"
             echo "- Server: \`$effective_server\`"
             echo "- Fingerprint: $fp_mode"
             echo "- Update repo: \`$AIRHAND_UPDATE_REPO\`"
@@ -106,14 +106,14 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
-          (cd dist && sha256sum "Airhand_${VERSION}_windows-x64-setup.exe" > SHA256SUMS.txt)
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/AirhandPlus_${VERSION}_windows-x64-setup.exe"
+          (cd dist && sha256sum "AirhandPlus_${VERSION}_windows-x64-setup.exe" > SHA256SUMS.txt)
           ls -lh dist
           cat dist/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v7
         with:
-          name: Airhand-windows-x64-${{ steps.meta.outputs.version }}
+          name: AirhandPlus-windows-x64-${{ steps.meta.outputs.version }}
           path: dist/*
           if-no-files-found: error
           retention-days: 30

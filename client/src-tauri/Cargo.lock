@@ -53,7 +53,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "airhand"
+name = "airhand-dock"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "log",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "airhand-link"
+version = "0.4.1"
+dependencies = [
+ "airhand-proto",
+ "anyhow",
+ "bytes",
+ "curve25519-dalek",
+ "futures-util",
+ "if-addrs",
+ "libc",
+ "quinn",
+ "rand 0.9.5",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "snow",
+ "socket2",
+ "spake2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "airhand-plus"
 version = "0.4.1"
 dependencies = [
  "airhand-dock",
@@ -112,42 +148,6 @@ dependencies = [
  "winreg",
  "x11rb",
  "yuvutils-rs",
-]
-
-[[package]]
-name = "airhand-dock"
-version = "0.3.0"
-dependencies = [
- "libc",
- "log",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "airhand-link"
-version = "0.4.1"
-dependencies = [
- "airhand-proto",
- "anyhow",
- "bytes",
- "curve25519-dalek",
- "futures-util",
- "if-addrs",
- "libc",
- "quinn",
- "rand 0.9.5",
- "rcgen",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "snow",
- "socket2",
- "spake2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
 ]
 
 [[package]]

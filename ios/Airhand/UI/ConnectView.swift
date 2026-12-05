@@ -211,7 +211,7 @@ struct ConnectView: View {
                     Image("Logo").resizable().scaledToFit().frame(width: 24, height: 24)
                 }
                 .frame(width: 34, height: 34)
-                Text("Airhand").font(.system(size: 24, weight: .medium, design: .rounded)).foregroundStyle(Theme.text)
+                Text("Airhand Plus").font(.system(size: 24, weight: .medium, design: .rounded)).foregroundStyle(Theme.text)
             }
             Spacer()
             ServerPill(app: app)

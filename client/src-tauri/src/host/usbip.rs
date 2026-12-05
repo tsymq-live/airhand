@@ -6,13 +6,13 @@
 //! 不打包完整的 ~25 MB 官方 Inno Setup 安装程序（里面绝大多数是 VC++ 运行库、GUI、SDK 和 PDB）。
 //! `airhand-dock` 直接通过设备接口 IOCTL 与 `usbip2_ude` 内核驱动通信，不依赖 `usbip.exe` 或 VC++ 运行库。
 //!
-//! * 安装（`airhand.exe --install-usbip`，需要管理员权限）：
+//! * 安装（`airhand-plus.exe --install-usbip`，需要管理员权限）：
 //!   1. 若本机已安装官方 usbip-win2 或其他来源创建的 `ROOT\USBIP_WIN2\UDE` 设备，不改动它（返回 [`Installed::Foreign`]）；
 //!   2. 用系统自带的 `pnputil.exe /add-driver usbip2_filter.inf /install` 注册 USB 3.0 根集线器的上层过滤扩展驱动；
 //!   3. 用 SetupAPI 创建根设备节点并调用 `UpdateDriverForPlugAndPlayDevicesW` 安装 `usbip2_ude.inf`；
-//!   4. 在注册表 [`RECORD`] 中记下由 Airhand 创建的设备实例 ID 及 OEM INF 名称，方便后续升级与可选卸载。
-//! * 卸载（`airhand.exe --uninstall-usbip`，需要管理员权限）：
-//!   只移除 Airhand 自己安装并在 [`RECORD`] 中记录的设备与驱动包，不影响用户自行安装的官方 usbip-win2。
+//!   4. 在注册表 [`RECORD`] 中记下由 Airhand Plus 创建的设备实例 ID 及 OEM INF 名称，方便后续升级与可选卸载。
+//! * 卸载（`airhand-plus.exe --uninstall-usbip`，需要管理员权限）：
+//!   只移除 Airhand Plus 自己安装并在 [`RECORD`] 中记录的设备与驱动包，不影响用户自行安装的官方 usbip-win2。
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -46,8 +46,8 @@ use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 
 /// `usbip2_ude.inf` 匹配的硬件 ID
 pub const HARDWARE_ID: &str = r"ROOT\USBIP_WIN2\UDE";
-/// Airhand 记录的 usbip-win2 安装状态（与 `windows/hooks.nsh` 的 `AIRHAND_USBIPKEY` 一致）
-pub const RECORD: &str = r"SOFTWARE\Airhand\Usbip";
+/// Airhand Plus 记录的 usbip-win2 安装状态（与 `windows/hooks.nsh` 的 `AIRHAND_USBIPKEY` 一致）
+pub const RECORD: &str = r"SOFTWARE\AirhandPlus\Usbip";
 /// 内置内核驱动对应的 usbip-win2 版本
 pub const VERSION: &str = "0.9.8.1";
 
@@ -418,12 +418,12 @@ pub fn install(dir: &Path) -> Result<Installed> {
     Ok(Installed::Done)
 }
 
-/// `--uninstall-usbip`：仅删除由 Airhand 安装的最小 usbip-win2 驱动和设备节点；不影响用户自行安装的官方版本。
+/// `--uninstall-usbip`：仅删除由 Airhand Plus 安装的最小 usbip-win2 驱动和设备节点；不影响用户自行安装的官方版本。
 #[cfg(windows)]
 pub fn uninstall() -> Result<()> {
     ensure!(elevated(), "administrator rights are needed");
     let Some(instance) = recorded_value("Instance") else {
-        info!("Airhand didn't install the usbip-win2 driver, nothing to remove");
+        info!("Airhand Plus didn't install the usbip-win2 driver, nothing to remove");
         return Ok(());
     };
     let recorded_filter = recorded_value("FilterInf");
@@ -445,7 +445,7 @@ pub fn uninstall() -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => bail!("can't delete {RECORD}: {e}"),
         _ => {}
     }
-    info!("the usbip-win2 kernel driver installed by Airhand is removed");
+    info!("the usbip-win2 kernel driver installed by Airhand Plus is removed");
     Ok(())
 }
 

@@ -118,8 +118,8 @@ def generate(res_dir: Path) -> None:
     banner.alpha_composite(badge, (badge_x, badge_y))
 
     d = ImageDraw.Draw(banner)
-    font = load_font(34)
-    text = "Airhand"
+    font = load_font(26)
+    text = "Airhand Plus"
     tw = d.textlength(text, font=font)
     tx = min(badge_x + badge.width + 18, w - tw - 24)
     d.text((tx, h / 2), text, font=font, fill=(31, 41, 55, 255), anchor="lm")

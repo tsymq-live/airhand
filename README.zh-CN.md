@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand"></p>
+<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand Plus"></p>
 
-<h1 align="center">Airhand</h1>
+<h1 align="center">Airhand Plus</h1>
 
 <p align="center"><b>高性能、低延迟的远程桌面</b><br>QUIC 传输 · 硬件编解码 · 最高 120 fps<br>Windows · macOS · Linux · Android · iOS · 浏览器</p>
 
@@ -8,7 +8,7 @@
 
 ---
 
-Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
+Airhand Plus 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
 
 同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。两端通过你自己部署的**中转服务器**相连（支持单机一体部署或多节点边缘中继），服务器很小，用 Docker Compose 一条命令就能部署。输入对方的 6 位**控制码**就能连上，也可以登录账号直连名下已绑定的主机。
 
@@ -45,11 +45,11 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 - **远程终端**：只想在对方电脑上跑 `claude`、`codex`、`pi` 这类命令行程序时，不传画面、只开一个终端（Windows / macOS / Linux 被控端，以登录的用户的身份运行），电脑和手机（Android / iOS）上都能开：几乎不占带宽，断线重连后接回原来的终端，里面的程序一直在跑。[详细说明](docs/usage.zh-CN.md#远程终端)
 - **Android**：统一浅绿界面设计，支持原生应用内登录注册、本机绑定、云端分组与单设备偏好同步；可在手机上用触控板或触屏控制电脑、手机，也能共享自己的屏幕让别人协助（对方第一次连接时要输入手机上显示的配对码，有设备连上来时会提醒你）；支持在电视上用遥控器观看画面
 - **iPhone / iPad**：统一浅绿界面设计，支持原生应用内登录注册、本机绑定、云端分组与单设备偏好同步；与 Android 一样全面控制电脑、手机（触控板 / 触屏手势、键盘、外接鼠标，iPad 上可锁定指针、游戏按键），也能用系统屏幕广播共享屏幕（只能被看：iOS 不允许别的应用操作本机）
-- **声音**：被控端的系统声音同步到控制端（Opus + 自适应抖动缓冲），看视频时可以打开音画同步。反过来，控制端的麦克风可以转发给 Windows、macOS 14.2+ 和 Linux（PipeWire）被控端，在那里是录音设备 **Airhand Microphone**，供会议软件和语音输入使用：Windows 上是和手柄一样经仓库内置 `airhand-dock`（`crates/airhand-dock`）和 `usbip-win2` 插上的虚拟 USB 麦克风。[详情](docs/usage.zh-CN.md#麦克风)
-- **手柄**：控制端接着的手柄（桌面和网页控制台、Android 手机和电视、iPhone / iPad）经仓库内置的 `airhand-dock`（`crates/airhand-dock`）作为有线 Xbox 360 手柄插到 Windows、Linux 被控端上，所有游戏看到的都是真手柄，游戏的震动也传回你的手柄。手机上的游戏按键也可以是屏幕上的手柄。Windows 被控端使用 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动——Airhand 安装包已离线内置最小微软 WHCP 签名内核驱动文件（约 241 KB，无需 VC++ 运行库），并在安装/卸载时提供清晰的可选安装与清理。[详情](docs/usage.zh-CN.md#手柄)
+- **声音**：被控端的系统声音同步到控制端（Opus + 自适应抖动缓冲），看视频时可以打开音画同步。反过来，控制端的麦克风可以转发给 Windows、macOS 14.2+ 和 Linux（PipeWire）被控端，在那里是录音设备 **Airhand Plus Microphone**，供会议软件和语音输入使用：Windows 上是和手柄一样经仓库内置 `airhand-dock`（`crates/airhand-dock`）和 `usbip-win2` 插上的虚拟 USB 麦克风。[详情](docs/usage.zh-CN.md#麦克风)
+- **手柄**：控制端接着的手柄（桌面和网页控制台、Android 手机和电视、iPhone / iPad）经仓库内置的 `airhand-dock`（`crates/airhand-dock`）作为有线 Xbox 360 手柄插到 Windows、Linux 被控端上，所有游戏看到的都是真手柄，游戏的震动也传回你的手柄。手机上的游戏按键也可以是屏幕上的手柄。Windows 被控端使用 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动——Airhand Plus 安装包已离线内置最小微软 WHCP 签名内核驱动文件（约 241 KB，无需 VC++ 运行库），并在安装/卸载时提供清晰的可选安装与清理。[详情](docs/usage.zh-CN.md#手柄)
 - **实用工具**：剪贴板双向同步（文字，以及文件、文件夹：粘贴时才传）、以键盘输入方式发送剪贴板、系统快捷键（Win、Alt+Tab、Ctrl+Shift+Esc……）、多显示器（可以同时显示、同时操作对方的几个显示器，也可以每个显示器单独一个窗口，放到本机的各个显示器上全屏）、全屏时锁定键盘、画质预设
 - **默认安全**：会话端到端加密，中转服务器看不到画面和键盘输入；第一次连接要输入对方托盘里的配对码（不经过服务器），之后认得出对方的身份；TLS 1.3 + 证书指纹固定，控制码防暴力猜测；被控端随时能看到谁连着，一键断开
-- **不留痕迹**：被控端只有一个托盘图标，不启动 WebView；要保存的东西都在一个 `config.toml` 里，其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动和 `usbip-win2` 驱动删不删由你选；macOS 在菜单里选“卸载 Airhand…”，Linux 两条命令）
+- **不留痕迹**：被控端只有一个托盘图标，不启动 WebView；要保存的东西都在一个 `config.toml` 里，其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动和 `usbip-win2` 驱动删不删由你选；macOS 在菜单里选“卸载 Airhand Plus…”，Linux 两条命令）
 - **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 打开下载页面。[详情](docs/usage.zh-CN.md#自动更新)
 - **中英双语**：跟随系统语言；对方电脑和服务器发来的提示也按**你**的语言显示
 
@@ -100,7 +100,7 @@ flowchart LR
 git clone https://github.com/tsymq-live/airhand.git
 cd airhand
 docker compose up -d
-docker compose logs airhand | grep fingerprint   # 记下证书的 SHA-256 指纹
+docker compose logs airhand-plus | grep fingerprint   # 记下证书的 SHA-256 指纹
 ```
 
 证书和数据库（`airhand.db`，包含控制码、账号、云端设备与节点配置）都在 `data/` 目录里，**请保留这个目录**：证书换了，固定过指纹的客户端就连不上了。首次启动后，用浏览器打开 `https://<服务器地址>:8091`（同端口同时支持 `http://`）初始化首个管理员账号。如需多节点部署，可通过 `AIRHAND_MODE=full|control|relay`（或命令行 `--mode`）指定角色。服务器的配置项见[部署](docs/deploy.zh-CN.md#中转服务器)。
@@ -133,15 +133,15 @@ npm run tauri build
 
 | 系统 | 安装包 |
 |---|---|
-| Windows | `nsis/Airhand_<版本>_x64-setup.exe` |
-| macOS | `macos/Airhand.app`、`dmg/Airhand_<版本>_<架构>.dmg` |
-| Linux | `deb/Airhand_<版本>_amd64.deb` |
+| Windows | `nsis/AirhandPlus_<版本>_x64-setup.exe` |
+| macOS | `macos/Airhand Plus.app`、`dmg/AirhandPlus_<版本>_<架构>.dmg` |
+| Linux | `deb/AirhandPlus_<版本>_amd64.deb` |
 
 服务器地址和证书指纹在构建时通过 `AIRHAND_SERVER` / `AIRHAND_SERVER_FP` 写入（若留空 `AIRHAND_SERVER_FP`，客户端将在首次连接时通过 TOFU 记住服务器证书），桌面端也可以在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 里调整。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
 
 ### 3. 连接
 
-1. 两台电脑都装上 Airhand（Windows 运行安装程序，为所有用户安装需要管理员权限，也可以仅为自己安装，只是不能控制锁屏和 UAC；macOS 第一次打开时按提示授予权限）
+1. 两台电脑都装上 Airhand Plus（Windows 运行安装程序，为所有用户安装需要管理员权限，也可以仅为自己安装，只是不能控制锁屏和 UAC；macOS 第一次打开时按提示授予权限）。Airhand Plus 使用独立的应用标识、安装目录、系统服务名与配置路径，可与原版 Airhand 并存安装、互不冲突或覆盖。
 2. 在**被控**的电脑上右键托盘图标（macOS 是单击菜单栏图标），看到 6 位**控制码**
 3. 在**你自己**的电脑上，从托盘菜单选择**打开控制台**，输入控制码（控制台开着时本机照样能被控制）。第一次连接这台电脑时还要输入它托盘菜单里的 6 位**配对码**，之后就不用了（若两端登录同一个账号并绑定被控主机，可直接免配对码连接）
 

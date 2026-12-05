@@ -6,7 +6,7 @@ import Foundation
 /// * 本机的文件（菜单 → 发送文件）：打开文件交给 Rust，公告给对方，对方粘贴时才来取。
 enum ClipFiles {
     static var folder: URL {
-        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Airhand", isDirectory: true)
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Airhand Plus", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -46,7 +46,7 @@ enum ClipFiles {
         case "dir":
             try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
             let r = Json.parse(Native.filesList(key, Json.string(path), recursive: true))
-            if let e = r?.str("error") { throw NSError(domain: "airhand", code: 1, userInfo: [NSLocalizedDescriptionKey: e]) }
+            if let e = r?.str("error") { throw NSError(domain: "airhandplus", code: 1, userInfo: [NSLocalizedDescriptionKey: e]) }
             for entry in (r?.arr("entries") ?? []).compactMap({ $0 as? JSON }) {
                 let rel = entry.strings("path")
                 guard !rel.isEmpty, rel.allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." && !$0.contains("/") }) else { continue }

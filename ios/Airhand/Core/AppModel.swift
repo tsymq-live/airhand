@@ -280,9 +280,9 @@ final class AppModel {
         connectingTerminalCode = nil
     }
 
-    /// 链接：`airhand://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
+    /// 链接：`airhandplus://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
     func open(_ url: URL) {
-        guard url.scheme == "airhand", url.host == "connect" || url.host == "c" else { return }
+        guard url.scheme == "airhandplus", url.host == "connect" || url.host == "c" else { return }
         let code = Code.parse(url.lastPathComponent) ?? Code.find(url.absoluteString)
         guard let code else { return }
         let pairing = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "pairing" }?.value

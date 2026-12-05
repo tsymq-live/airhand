@@ -12,30 +12,30 @@
 - 正在控制本机的控制端（连接后面是**安全码**），以及**断开所有控制端**
 - **更换控制码**：旧码立即失效，已连接的控制端会被断开；配对码也换一个，配对过的控制端全部忘掉
 - **忘掉已配对的控制端**：它们下次连接要重新输入配对码
-- 打开控制台、**开机自动启动**（Windows；仅为自己安装时是**登录时自动启动**）/ **登录时自动启动**（macOS）/ **结束远程后锁屏**（见下面）/ **不自动睡眠**（macOS，见下面）/ **远程控制时暂停隔空投送**（macOS，见下面）/ **编码显卡** / 语言 / **卸载 Airhand…**（macOS，见[卸载](#卸载)）/ 退出
+- 打开控制台、**开机自动启动**（Windows；仅为自己安装时是**登录时自动启动**）/ **登录时自动启动**（macOS）/ **结束远程后锁屏**（见下面）/ **不自动睡眠**（macOS，见下面）/ **远程控制时暂停隔空投送**（macOS，见下面）/ **编码显卡** / 语言 / **卸载 Airhand Plus…**（macOS，见[卸载](#卸载)）/ 退出
 
 掉线后会按指数退避自动重连，并且**取回原来的控制码**（服务器重启后也能取回）。控制码是**固定的**：保存在 `config.toml` 里，服务器为这台电脑一直保留它，离线多久都不会分给别人（180 天没有上线才释放），所以重启、升级之后都不变，直到你主动更换。
 
 **配对**：控制码是中转服务器分配的，服务器知道所有控制码，所以只凭控制码不能连上本机（否则服务器自己就能连上来）。一台控制端第一次连接本机时，要输入托盘菜单里的 6 位**配对码**；配对码不经过服务器。配对之后本机记住这台控制端，以后只要控制码。有人连续输错 5 次配对码时配对会暂停，托盘里会提示，换一个配对码就恢复。配对不能关掉。详见[安全 → 端到端加密](security.zh-CN.md#端到端加密)。
 
-**结束远程后锁屏**（默认开启）：远程控制结束后本机自动锁屏，[防窥模式](#防窥模式)也随之退出（先锁屏、再恢复显示器，本机的桌面不会露出来）。控制端断开时马上锁；断线时等它重连 30 秒，没连回来才锁；还有别的控制端连着时不锁。本机断开所有控制端、退出 Airhand 时有控制端连着也会锁屏。不想锁屏：在托盘菜单里取消勾选**结束远程后锁屏**，马上生效（记在 `config.toml` 的 `lock_on_end` 里，见[配置文件](#配置文件)）。
+**结束远程后锁屏**（默认开启）：远程控制结束后本机自动锁屏，[防窥模式](#防窥模式)也随之退出（先锁屏、再恢复显示器，本机的桌面不会露出来）。控制端断开时马上锁；断线时等它重连 30 秒，没连回来才锁；还有别的控制端连着时不锁。本机断开所有控制端、退出 Airhand Plus 时有控制端连着也会锁屏。不想锁屏：在托盘菜单里取消勾选**结束远程后锁屏**，马上生效（记在 `config.toml` 的 `lock_on_end` 里，见[配置文件](#配置文件)）。
 
 > Linux 的托盘图标走 AppIndicator：Ubuntu、KDE、Xfce 等开箱即用，原版 GNOME 需要装 “AppIndicator and KStatusNotifierItem Support” 扩展。没有 AppIndicator 库时程序照常作为被控端运行，控制码打印在日志（stderr）里。
 
-> macOS 上被控端需要两项系统权限：**屏幕与系统录音**（采集画面和声音）和**辅助功能**（操作键盘鼠标）。第一次启动时系统会弹窗询问；没有授权时菜单里会有提示，点一下就打开“系统设置 → 隐私与安全性”里对应的页面；连上来的控制端也会看到对方缺少哪一项权限（按控制端自己的语言显示），对方授权后提示自动消失。授予“屏幕与系统录音”后需要重新打开 Airhand。Airhand 平时只在菜单栏里，打开控制台时才出现在程序坞中。
+> macOS 上被控端需要两项系统权限：**屏幕与系统录音**（采集画面和声音）和**辅助功能**（操作键盘鼠标）。第一次启动时系统会弹窗询问；没有授权时菜单里会有提示，点一下就打开“系统设置 → 隐私与安全性”里对应的页面；连上来的控制端也会看到对方缺少哪一项权限（按控制端自己的语言显示），对方授权后提示自动消失。授予“屏幕与系统录音”后需要重新打开 Airhand Plus。Airhand Plus 平时只在菜单栏里，打开控制台时才出现在程序坞中。
 
-> macOS 上的**登录时自动启动**（菜单栏图标的菜单里切换）：登录后 Airhand 自动在菜单栏里运行，本机重启之后照样能被控制（macOS 上程序只能在登录之后运行，登录界面本来也采集不了；Mac 设置了自动登录的话就相当于开机启动）。它就是“系统设置 → 通用 → 登录项”（有的系统版本叫“登录项与扩展”）里“登录时打开”的那一项，在那里关掉也一样，菜单会跟着变。**第一次从“应用程序”文件夹运行时默认打开**（系统会弹出“已添加登录项”的通知），只打开这一次：之后你关掉了就一直关着，Airhand 不会自己再打开。只有放在“应用程序”文件夹（`/Applications` 或 `~/Applications`）里的 Airhand 才能打开它：从下载目录、磁盘映像里直接打开的，系统会把它挪到临时位置运行，登记了下次也找不到，菜单里会提示先拖进“应用程序”文件夹。
+> macOS 上的**登录时自动启动**（菜单栏图标的菜单里切换）：登录后 Airhand Plus 自动在菜单栏里运行，本机重启之后照样能被控制（macOS 上程序只能在登录之后运行，登录界面本来也采集不了；Mac 设置了自动登录的话就相当于开机启动）。它就是“系统设置 → 通用 → 登录项”（有的系统版本叫“登录项与扩展”）里“登录时打开”的那一项，在那里关掉也一样，菜单会跟着变。**第一次从“应用程序”文件夹运行时默认打开**（系统会弹出“已添加登录项”的通知），只打开这一次：之后你关掉了就一直关着，Airhand Plus 不会自己再打开。只有放在“应用程序”文件夹（`/Applications` 或 `~/Applications`）里的 Airhand Plus 才能打开它：从下载目录、磁盘映像里直接打开的，系统会把它挪到临时位置运行，登记了下次也找不到，菜单里会提示先拖进“应用程序”文件夹。
 
-> macOS 上的**锁屏和睡眠**：有控制端连着时 Mac 不会因为没人碰键盘鼠标而熄屏、睡眠。Mac 锁着屏也能控制：屏幕熄了的话，控制端连上来时 Airhand 会叫醒它，你看到的是锁屏界面，输入密码就解锁了（开着**结束远程后锁屏**的话，断开之后又会锁上）。但 Mac **睡眠**了就离线了（程序被冻结，和服务器的连接也断了），控制端连不上，只能等它醒来。想让它一直能被连接：在菜单栏图标的菜单里勾选**不自动睡眠**（默认关，马上生效，记在 `config.toml` 的 `prevent_sleep` 里），Airhand 作为被控端运行、接着电源时 Mac 不因为空闲而睡眠，合上笔记本的盖子也不睡，显示器照常熄灭；用电池时照常睡眠。效果和系统设置里的“防止在显示器关闭时自动进入睡眠”（台式机在“节能”里，笔记本在“电池 → 选项”里）差不多，只是只在 Airhand 运行时生效，合盖也管，不改系统设置。在苹果菜单里选“睡眠”、用电池时合上盖子、电量低时照样睡眠。
+> macOS 上的**锁屏和睡眠**：有控制端连着时 Mac 不会因为没人碰键盘鼠标而熄屏、睡眠。Mac 锁着屏也能控制：屏幕熄了的话，控制端连上来时 Airhand Plus 会叫醒它，你看到的是锁屏界面，输入密码就解锁了（开着**结束远程后锁屏**的话，断开之后又会锁上）。但 Mac **睡眠**了就离线了（程序被冻结，和服务器的连接也断了），控制端连不上，只能等它醒来。想让它一直能被连接：在菜单栏图标的菜单里勾选**不自动睡眠**（默认关，马上生效，记在 `config.toml` 的 `prevent_sleep` 里），Airhand Plus 作为被控端运行、接着电源时 Mac 不因为空闲而睡眠，合上笔记本的盖子也不睡，显示器照常熄灭；用电池时照常睡眠。效果和系统设置里的“防止在显示器关闭时自动进入睡眠”（台式机在“节能”里，笔记本在“电池 → 选项”里）差不多，只是只在 Airhand Plus 运行时生效，合盖也管，不改系统设置。在苹果菜单里选“睡眠”、用电池时合上盖子、电量低时照样睡眠。
 >
-> **防窥模式**：控制端打开后（见[防窥模式](#防窥模式)），本机所有的显示器变黑（背光还亮着），每个显示器上还盖着一个黑色的窗口；本机的键盘、鼠标、触控板不起作用，控制端照样看得到、操作得了。要允许 Airhand 使用**辅助功能**（被控端操作键盘鼠标本来就要它），没有的话控制端的开关是灰的。不改显示设置：Airhand 退出（包括崩溃）时显示器、键盘鼠标马上恢复。
+> **防窥模式**：控制端打开后（见[防窥模式](#防窥模式)），本机所有的显示器变黑（背光还亮着），每个显示器上还盖着一个黑色的窗口；本机的键盘、鼠标、触控板不起作用，控制端照样看得到、操作得了。要允许 Airhand Plus 使用**辅助功能**（被控端操作键盘鼠标本来就要它），没有的话控制端的开关是灰的。不改显示设置：Airhand Plus 退出（包括崩溃）时显示器、键盘鼠标马上恢复。
 >
-> **远程控制时合上盖子**（MacBook）：接着电源的话 Mac 接着运行，照样能控制。接着电源、没接外接显示器的 MacBook 有控制端连着时（开着**不自动睡眠**的话，Airhand 作为被控端运行期间一直都是，合上盖子之后才连上来也有画面），Airhand 备着一块镜像内建显示器的虚拟显示器（系统设置 → 显示器里叫 “Airhand”；加上、撤掉它时屏幕可能闪一下；镜像期间 120 Hz 的屏幕可能只有 60 Hz），平时看不出来，控制端看到的也还是一个显示器。合上盖子时系统换到它上面，窗口挪过去，控制端照样看得到、操作得了，声音也照常；打开盖子系统又换回来。没接显示器的 Mac（Mac mini）也会补上一块。没开**不自动睡眠**的话，最后一个控制端断开之后它再留 30 秒（等重连），之后合着盖子的 Mac 照常睡眠。用电池时合上盖子照样睡眠。
+> **远程控制时合上盖子**（MacBook）：接着电源的话 Mac 接着运行，照样能控制。接着电源、没接外接显示器的 MacBook 有控制端连着时（开着**不自动睡眠**的话，Airhand Plus 作为被控端运行期间一直都是，合上盖子之后才连上来也有画面），Airhand Plus 备着一块镜像内建显示器的虚拟显示器（系统设置 → 显示器里叫 “Airhand Plus”；加上、撤掉它时屏幕可能闪一下；镜像期间 120 Hz 的屏幕可能只有 60 Hz），平时看不出来，控制端看到的也还是一个显示器。合上盖子时系统换到它上面，窗口挪过去，控制端照样看得到、操作得了，声音也照常；打开盖子系统又换回来。没接显示器的 Mac（Mac mini）也会补上一块。没开**不自动睡眠**的话，最后一个控制端断开之后它再留 30 秒（等重连），之后合着盖子的 Mac 照常睡眠。用电池时合上盖子照样睡眠。
 
 > **走 Wi-Fi 时画面周期性地卡顿**（macOS）：隔空投送、隔空播放、随航、通用控制等功能用的 Wi-Fi 直连（AWDL）和 Wi-Fi 共用 Mac 的无线网卡，开着的时候每隔一会儿就把网卡切到自己的信道上待一小会儿，这期间远程控制的画面和操作只能等着。被控制的 Mac 用的是 Wi-Fi、AWDL 又开着时，控制端会提示（点一下关掉，这个标签页里不再提示）。办法有三个：
 >
 > - **插网线**（最好）：网线不经过无线网卡，也就不受影响。
-> - 在菜单栏图标的菜单里勾选**远程控制时暂停隔空投送**（默认关，马上生效，记在 `config.toml` 的 `pause_awdl` 里）：这台 Mac 用 Wi-Fi 联网、正在被远程控制或者控制别的电脑时，Airhand 暂停 AWDL，最后一个连接断开 20 秒之后恢复（断线重连时不来回开关）；插着网线时不暂停。暂停期间菜单里显示“隔空投送已暂停”，这台 Mac 的隔空投送、隔空播放到这台 Mac、随航、通用控制、连续互通相机、iPhone 镜像等用不了。第一次打开时 Airhand 先说明这些，再安装一个只做这件事的小组件：它以系统权限运行，要输入一次管理员密码。装好后系统会通知“已添加后台项目”，它列在“系统设置 → 通用 → 登录项与扩展”的“允许在后台”里，在那里关掉的话就暂停不了，菜单里会提示。关掉这一项时组件留着（没有远程控制时它不运行），卸载 Airhand 时一起移除（见[卸载](#卸载)）。
+> - 在菜单栏图标的菜单里勾选**远程控制时暂停隔空投送**（默认关，马上生效，记在 `config.toml` 的 `pause_awdl` 里）：这台 Mac 用 Wi-Fi 联网、正在被远程控制或者控制别的电脑时，Airhand Plus 暂停 AWDL，最后一个连接断开 20 秒之后恢复（断线重连时不来回开关）；插着网线时不暂停。暂停期间菜单里显示“隔空投送已暂停”，这台 Mac 的隔空投送、隔空播放到这台 Mac、随航、通用控制、连续互通相机、iPhone 镜像等用不了。第一次打开时 Airhand Plus 先说明这些，再安装一个只做这件事的小组件：它以系统权限运行，要输入一次管理员密码。装好后系统会通知“已添加后台项目”，它列在“系统设置 → 通用 → 登录项与扩展”的“允许在后台”里，在那里关掉的话就暂停不了，菜单里会提示。关掉这一项时组件留着（没有远程控制时它不运行），卸载 Airhand Plus 时一起移除（见[卸载](#卸载)）。
 > - 把路由器的 5 GHz 信道设成 **149**（不行就 44；2.4 GHz 用 6）：AWDL 本来就在这几个信道上，和 Wi-Fi 在同一个信道时切来切去的代价小得多。iPhone、iPad 作为控制端时没法暂停它们自己的 AWDL，这个办法对它们也有用。
 
 ## Windows 安装版
@@ -45,7 +45,7 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 | | 为所有用户安装（推荐） | 仅为我安装 |
 |---|---|---|
 | 管理员权限 | 需要 | 不需要 |
-| 装到 | `C:\Program Files\Airhand`，所有用户共用 | `%LOCALAPPDATA%\Programs\Airhand`，只有你用 |
+| 装到 | `C:\Program Files\Airhand Plus`，所有用户共用 | `%LOCALAPPDATA%\Programs\Airhand Plus`，只有你用 |
 | 被控端 | 系统服务：锁屏、登录界面和 UAC 确认框也能控制 | 在托盘进程里、以你的身份运行：锁屏、登录界面和 UAC 确认框不能控制，以管理员身份运行的窗口只能看、不能操作 |
 | 自动启动 | 开机自动启动，登录之前就能被控制 | 你登录时自动启动 |
 | 安装目录 | 只能在 Program Files 里：服务以 SYSTEM 身份运行这里的程序，别的位置普通用户可能改得了它 | 不能在 Program Files、Windows 文件夹里：设置要保存在程序旁边 |
@@ -57,10 +57,10 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 
 ### 为所有用户安装
 
-被控端作为系统服务 **Airhand** 运行：以 SYSTEM 身份运行在当前坐在屏幕前的用户的会话里，所以锁屏、登录界面和 UAC 确认框上也能照常控制，切换用户时也会跟过去。托盘图标是一个普通程序，显示服务的状态、操作服务：
+被控端作为系统服务 **AirhandPlus**（显示名称 **Airhand Plus**）运行：以 SYSTEM 身份运行在当前坐在屏幕前的用户的会话里，所以锁屏、登录界面和 UAC 确认框上也能照常控制，切换用户时也会跟过去。托盘图标是一个普通程序，显示服务的状态、操作服务：
 
-- 打开 Airhand 时启动服务；托盘里**退出**时停止服务（和以前一样，退出后本机不能再被控制）；服务停止（或者被卸载）时托盘也随之退出
-- **开机自动启动**（托盘菜单，默认开启）：开机时启动服务，登录之前就能被控制；登录后出现托盘图标。在任务管理器的“启动应用”里禁用 Airhand 只是登录后不打开托盘（服务照样开机启动），托盘菜单里的勾不会跟着变：在菜单里关掉再打开开机自动启动，就恢复了
+- 打开 Airhand Plus 时启动服务；托盘里**退出**时停止服务（和以前一样，退出后本机不能再被控制）；服务停止（或者被卸载）时托盘也随之退出
+- **开机自动启动**（托盘菜单，默认开启）：开机时启动服务，登录之前就能被控制；登录后出现托盘图标。在任务管理器的“启动应用”里禁用 Airhand Plus 只是登录后不打开托盘（服务照样开机启动），托盘菜单里的勾不会跟着变：在菜单里关掉再打开开机自动启动，就恢复了
 - 配置文件 `config.toml` 在安装目录里（安装时生成，见[配置文件](#配置文件)），由服务维护；要用管理员身份修改
 - **卸载**（设置 → 应用）会停止并删除服务、开机启动项、`config.toml` 和程序，不留下任何东西（虚拟显示器驱动由你选择删不删，见[卸载](#卸载)）。在旧版本上安装新版本时保留 `config.toml`（也就保留了控制码和我的设备），选择“先卸载旧版本”也一样
 - **虚拟显示器驱动**：第一次安装时安装程序会问要不要装，见下面的[虚拟显示器](#虚拟显示器)
@@ -68,37 +68,37 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 ### 仅为我安装
 
 - 被控端在托盘进程里运行：托盘里**退出**后本机不能再被控制；打开控制台时照常运行，和为所有用户安装时一样。托盘菜单最上面写着“仅为当前用户安装”
-- **登录时自动启动**（托盘菜单，默认开启）：你登录后 Airhand 自动运行。在任务管理器的“启动应用”里禁用了 Airhand 的话，托盘菜单里的勾不会跟着变：在菜单里关掉再打开，就恢复了
+- **登录时自动启动**（托盘菜单，默认开启）：你登录后 Airhand Plus 自动运行。在任务管理器的“启动应用”里禁用了 Airhand Plus 的话，托盘菜单里的勾不会跟着变：在菜单里关掉再打开，就恢复了
 - 配置文件 `config.toml` 也在安装目录里（见[配置文件](#配置文件)），由托盘维护，可以直接修改
 - 卸载、升级和为所有用户安装时一样（见[卸载](#卸载)）
-- 别的用户又为所有用户安装了 Airhand 的话，仅为你安装的这一份不再运行（否则两个被控端同时运行），也不再登录时自动启动，并问你要不要卸载它。正在运行时也一样：发现之后马上停下被控端
+- 别的用户又为所有用户安装了 Airhand Plus 的话，仅为你安装的这一份不再运行（否则两个被控端同时运行），也不再登录时自动启动，并问你要不要卸载它。正在运行时也一样：发现之后马上停下被控端
 
 ### 虚拟显示器
 
 为所有用户安装时，安装程序会问要不要装**虚拟显示器驱动**（来自开源项目 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)，MIT 许可，随安装包带着）。它平时停用着、不显示任何东西，只在下面两种情况下由被控端临时启用：
 
-- **显示器关了电源也能远程控制**：很多显示器（尤其是 DP 接口的）关了电源，Windows 就把它从桌面上移走，没有桌面可以采集。装了驱动以后，有控制端连着、本机又没有显示器在桌面上时（关了电源、拔了线、根本没接），Airhand 自动启用一块虚拟显示器补上，分辨率和刚才的显示器一样；控制端的画面几秒钟之后就换到它上面。显示器重新打开、最后一个控制端断开 30 秒后，虚拟显示器自己停用
+- **显示器关了电源也能远程控制**：很多显示器（尤其是 DP 接口的）关了电源，Windows 就把它从桌面上移走，没有桌面可以采集。装了驱动以后，有控制端连着、本机又没有显示器在桌面上时（关了电源、拔了线、根本没接），Airhand Plus 自动启用一块虚拟显示器补上，分辨率和刚才的显示器一样；控制端的画面几秒钟之后就换到它上面。显示器重新打开、最后一个控制端断开 30 秒后，虚拟显示器自己停用
 - **防窥模式**：控制端打开后，本机所有的显示器都黑屏（没有信号），本机的键盘鼠标不起作用，只有控制端看得到、操作得了（见控制端的[防窥模式](#防窥模式)）
 
 另外，有控制端连着的时候 Windows 不会因为没人碰键盘鼠标而熄屏、睡眠（这一条不需要驱动）：熄了屏画面就停住了，支持现代待机的电脑熄屏就进入待机、连接也就断了。合上笔记本的盖子、按电源键这些你自己让电脑睡眠的照样睡眠；要合着盖子也能控制，在“电源选项 → 选择关闭笔记本计算机盖的功能”里选“不采取任何操作”。
 
-- **安装**：第一次为所有用户安装时问一次（升级时不再问）。选“是”之后 Windows 可能还会问是否安装发布者为“SignPath Foundation”的设备软件（驱动的签名不是微软的），选安装。当时没装的话，以后以管理员身份运行 `"C:\Program Files\Airhand\airhand.exe" --install-vdd` 就能装上（装好后在托盘里退出 Airhand 再打开）；仅为我安装时用不了（启用、停用设备要管理员权限）
-- **卸载**：卸载 Airhand 时有一页“同时删除虚拟显示器驱动”，默认不勾（留着的话，重新安装时不用再装）。不勾也会先把它停用，不会多出一块显示器。留下的驱动以后可以在设备管理器的“显示适配器”里卸载（勾选“删除此设备的驱动程序”）
-- 这台电脑上已经有别的程序（例如 Sunshine）装的 Virtual Display Driver 时，Airhand 不动它，也就用不了上面这两样
-- 驱动的设置在 `%ProgramData%\Airhand\VirtualDisplay` 里，由 Airhand 维护
+- **安装**：第一次为所有用户安装时问一次（升级时不再问）。选“是”之后 Windows 可能还会问是否安装发布者为“SignPath Foundation”的设备软件（驱动的签名不是微软的），选安装。当时没装的话，以后以管理员身份运行 `"C:\Program Files\Airhand Plus\airhand-plus.exe" --install-vdd` 就能装上（装好后在托盘里退出 Airhand Plus 再打开）；仅为我安装时用不了（启用、停用设备要管理员权限）
+- **卸载**：卸载 Airhand Plus 时有一页“同时删除虚拟显示器驱动”，默认不勾（留着的话，重新安装时不用再装）。不勾也会先把它停用，不会多出一块显示器。留下的驱动以后可以在设备管理器的“显示适配器”里卸载（勾选“删除此设备的驱动程序”）
+- 这台电脑上已经有别的程序（例如 Sunshine）装的 Virtual Display Driver 时，Airhand Plus 不动它，也就用不了上面这两样
+- 驱动的设置在 `%ProgramData%\AirhandPlus\VirtualDisplay` 里，由 Airhand Plus 维护
 
-没有安装的 `airhand.exe` 不能直接运行：发布版会提示运行安装程序。调试构建（`npm run tauri dev`）和 macOS、Linux 一样在托盘进程里运行被控端，`config.toml` 放在程序旁边（`client/src-tauri/target/debug/`）
+没有安装的 `airhand-plus.exe` 不能直接运行：发布版会提示运行安装程序。调试构建（`npm run tauri dev`）和 macOS、Linux 一样在托盘进程里运行被控端，`config.toml` 放在程序旁边（`client/src-tauri/target/debug/`）
 
 ## 自动更新
 
-发布的 Airhand 从 GitHub Releases（[sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
+发布的 Airhand Plus 从 GitHub Releases（[sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
 
 - **更新通道**：**正式版**（默认）只更新到正式发布的版本；**预发布版**也更新到正在测试的版本（`-rc.N`，GitHub 上标成 Pre-release 的），新功能来得早，可能不稳定。只往新版本升级：从预发布版换回正式版不会降级，等比现在新的正式版出来再升级
 - **自动检查更新**（默认打开）：启动 1 分钟后检查一次，之后每 6 小时一次；也可以随时点**立即检查更新**。用的是 GitHub 的 API，不用登录（每个 IP 每小时 60 次）。连 GitHub 要代理的话设置环境变量 `HTTPS_PROXY`，Windows 上也认系统的代理设置
-- **找到新版本**：托盘菜单最上面出现“有新版本 vX.Y.Z（点击更新）”，托盘图标的提示文字和控制台的齿轮上也有提示。不会自己装：装新版本要停下 Airhand，正在进行的远程控制会断开（控制端随后自动重连）
+- **找到新版本**：托盘菜单最上面出现“有新版本 vX.Y.Z（点击更新）”，托盘图标的提示文字和控制台的齿轮上也有提示。不会自己装：装新版本要停下 Airhand Plus，正在进行的远程控制会断开（控制端随后自动重连）
 - **安装**：下载的安装包按 GitHub 记下的 SHA-256（没有时按发布里的 `SHA256SUMS.txt`）校验，对不上不装：
   - Windows：以被动模式运行安装包（只有进度条，不问问题），按原来的方式升级。为所有用户安装的那一份要管理员权限，会弹出用户账户控制的确认（远程控制时也能在画面上点）；装好后托盘自动重新打开
-  - macOS：用新版本换掉 `Airhand.app`，退出后自动打开新的。App 要放在你有写权限的地方（管理员账户的“应用程序”文件夹可以），否则提示手动下载。程序是临时签名的，换了版本后系统不认之前给的“屏幕与系统录音”“辅助功能”权限，要重新允许一次。旧的权限记录在退出后、打开新版本之前自动清除（和用菜单卸载时一样），不用先到“系统设置 → 隐私与安全性”里手动删掉；手动更新的话要先自己清除，见[卸载](#macos)第 2 步的命令
+  - macOS：用新版本换掉 `Airhand Plus.app`，退出后自动打开新的。App 要放在你有写权限的地方（管理员账户的“应用程序”文件夹可以），否则提示手动下载。程序是临时签名的，换了版本后系统不认之前给的“屏幕与系统录音”“辅助功能”权限，要重新允许一次。旧的权限记录在退出后、打开新版本之前自动清除（和用菜单卸载时一样），不用先到“系统设置 → 隐私与安全性”里手动删掉；手动更新的话要先自己清除，见[卸载](#macos)第 2 步的命令
   - Linux（deb）：用 `pkexec apt-get install` 安装（弹出输入管理员密码的对话框），装好后自动重新打开
   - 不能自己更新的（调试构建、不是用安装包装的）：“更新”打开发布页面，手动下载
 - 选的通道、要不要自动检查记在 `config.toml` 的 `update_channel`、`check_updates` 里（为所有用户安装时本机所有账户共用）。下载的文件放在临时目录里，之后启动时删除
@@ -106,122 +106,122 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 
 ## 配置文件
 
-Airhand 要保存的东西都在一个 `config.toml` 里（里面有注释）。控制台左上角的菜单里也能看到它的位置：
+Airhand Plus 要保存的东西都在一个 `config.toml` 里（里面有注释）。控制台左上角的菜单里也能看到它的位置：
 
 | 系统 | 位置 |
 |---|---|
-| Windows | 安装目录：`C:\Program Files\Airhand\config.toml`，仅为我安装时是 `%LOCALAPPDATA%\Programs\Airhand\config.toml`（没有安装的调试构建在程序旁边） |
-| macOS | `~/Library/Application Support/app.airhand.client/config.toml` |
-| Linux | `$XDG_CONFIG_HOME/airhand/config.toml`，默认 `~/.config/airhand/config.toml` |
+| Windows | 安装目录：`C:\Program Files\Airhand Plus\config.toml`，仅为我安装时是 `%LOCALAPPDATA%\Programs\Airhand Plus\config.toml`（没有安装的调试构建在程序旁边） |
+| macOS | `~/Library/Application Support/app.airhandplus.client/config.toml` |
+| Linux | `$XDG_CONFIG_HOME/airhand-plus/config.toml`，默认 `~/.config/airhand-plus/config.toml` |
 
 | 键 | 说明 |
 |---|---|
 | `server` | 中转服务器 `host:port`；不设置时使用编译进程序的地址。也可以在控制台里改（见[控制端](#控制端)的“中转服务器”），马上生效；改回编译进程序的地址时这一项会被去掉 |
 | `server_fp` | 中转服务器的证书指纹；`""` 表示不固定指纹：第一次连接时记住服务器的证书（`[server_trust]`），之后证书变了就拒绝连接；不设置时使用编译进程序的指纹。也可以在控制台里改，同上 |
-| `[server_trust]` | 由 Airhand 写入：没有设置指纹时，第一次连上中转服务器时记下的证书指纹。服务器确实换了证书时删掉这一段，或者在控制台里填上新证书的指纹 |
+| `[server_trust]` | 由 Airhand Plus 写入：没有设置指纹时，第一次连上中转服务器时记下的证书指纹。服务器确实换了证书时删掉这一段，或者在控制台里填上新证书的指纹 |
 | `autostart` | Windows：开机自动启动，仅为我安装时是登录时自动启动（托盘菜单里也可以切换）。macOS：登录时自动启动的记录，以系统设置为准，只改这一项不起作用；没有这一项表示还没有按默认打开过（见上面） |
 | `language` | 界面语言，`"zh"` 或 `"en"`：在托盘菜单或控制台里选语言时写入（见[界面语言](#界面语言)）。没有这一项就跟随系统语言。Windows 上为所有用户安装时本机所有账户共用（文件是共用的） |
 | `privacy_mode` | Windows、macOS：允许控制端打开[防窥模式](#防窥模式)，默认 `true`。文件里默认没有这一项：不想让别人开防窥模式时手动写上 `privacy_mode = false` |
 | `lock_on_end` | 远程控制结束后锁屏（见[被控端](#被控端默认)）：在托盘菜单里切换**结束远程后锁屏**时写入。没有这一项就是 `true`（锁屏） |
 | `remote_terminal` | 允许[远程终端](#远程终端)：在托盘菜单里切换**允许远程终端**时写入。没有这一项就是 `true`（允许） |
-| `terminal_shell` | [远程终端](#远程终端)里跑什么 shell。Windows 是一整条命令行（例如 `'"C:\Program Files\Git\bin\bash.exe" --login -i'`），macOS / Linux 是 shell 的路径（例如 `"/bin/zsh"`）。没有这一项：Windows 用 PowerShell 7（装了的话）或 Windows PowerShell，macOS / Linux 用登录的用户平时用的 shell。改了要重新启动 Airhand |
+| `terminal_shell` | [远程终端](#远程终端)里跑什么 shell。Windows 是一整条命令行（例如 `'"C:\Program Files\Git\bin\bash.exe" --login -i'`），macOS / Linux 是 shell 的路径（例如 `"/bin/zsh"`）。没有这一项：Windows 用 PowerShell 7（装了的话）或 Windows PowerShell，macOS / Linux 用登录的用户平时用的 shell。改了要重新启动 Airhand Plus |
 | `prevent_sleep` | macOS：不自动睡眠（见[被控端](#被控端默认)的“锁屏和睡眠”）：在菜单栏图标的菜单里切换**不自动睡眠**时写入。打开时接着电源的 Mac 不因为空闲睡眠，合上盖子也不睡。没有这一项就是 `false`（照常睡眠） |
 | `pause_awdl` | macOS：远程控制时暂停隔空投送（见[被控端](#被控端默认)的“走 Wi-Fi 时画面周期性地卡顿”）：在菜单栏图标的菜单里切换**远程控制时暂停隔空投送**时写入。没有这一项就是 `false`（不暂停）。手动改成 `true` 不会安装组件，要在菜单里打开 |
 | `update_channel` | [自动更新](#自动更新)的通道：`"stable"`（正式版）或 `"prerelease"`（预发布版），在托盘菜单、控制台里切换时写入。没有这一项就是正式版 |
 | `check_updates` | 自动检查更新，在托盘菜单、控制台里切换时写入。没有这一项就是 `true` |
 | `gpu` | 编码显卡偏好：`"auto"`（默认自动选择）、`"software"`（仅 CPU OpenH264 软件编码），或指定显卡 ID（如 `dxgi:10de:2786:0`、`vaapi:pci:0000:00:02.0`、`nvenc:pci:0000:01:00.0`、`vt:1000003a4`）。可在托盘菜单（**编码显卡**）或桌面端控制台设置里切换，立即生效无需重启；也可用环境变量 `AIRHAND_GPU` 覆盖。Linux 上修改该设置会自动清理旧版 `hw_encoder` / `vaapi_device` |
-| `hw_encoder` | Linux 旧版硬件编码后端偏好（`"auto"`、`"vaapi"`、`"nvenc"` 或 `"software"`），已被 `gpu` 取代；仅在未通过 `gpu` / `AIRHAND_GPU` 显式指定显卡时保留兼容，也可用 `AIRHAND_HW_ENCODER` 覆盖（修改配置文件后需重启） |
-| `vaapi_device` | Linux 旧版 VA-API 渲染节点路径（如 `"/dev/dri/renderD128"`），已被 `gpu` 取代；仅在未通过 `gpu` / `AIRHAND_GPU` 显式指定显卡时保留兼容，也可用 `AIRHAND_VAAPI_DEVICE` 覆盖（修改配置文件后需重启） |
+| `hw_encoder` | Linux 旧版硬件编码后端偏好（`"auto"`、`"vaapi"`、`"nvenc"` 或 `"software"`），已被 `gpu` 取代；仅在未通过 `gpu` / `AIRHAND_GPU` 显式指定显卡时保留兼容，也可用 `AIRHAND_HW_ENCODER` 覆盖（修改配置文件后需重启 Airhand Plus） |
+| `vaapi_device` | Linux 旧版 VA-API 渲染节点路径（如 `"/dev/dri/renderD128"`），已被 `gpu` 取代；仅在未通过 `gpu` / `AIRHAND_GPU` 显式指定显卡时保留兼容，也可用 `AIRHAND_VAAPI_DEVICE` 覆盖（修改配置文件后需重启 Airhand Plus） |
 | `[code]` | 本机的控制码，以及取回它用的密钥。删掉 `code` 和 `secret` 就会重新分配 |
-| `[host]` | 由 Airhand 维护：本机作为被控端的端到端加密身份（`key`）、配对码和它有没有暂停，都是加密保存的。删掉 `key` 会生成新的身份：连过本机的控制端会提示本机的身份变了 |
-| `[[paired]]` | 由 Airhand 维护：配对过的控制端（公钥、名称、配对的时间），不用配对码就能连。删掉一项就是忘掉那个控制端 |
-| `[controller]` | 由 Airhand 维护：控制台的端到端加密身份（加密保存，Windows 上每个账户一把）。配对过的电脑靠它认出这个控制台，删掉了就要重新配对 |
+| `[host]` | 由 Airhand Plus 维护：本机作为被控端的端到端加密身份（`key`）、配对码和它有没有暂停，都是加密保存的。删掉 `key` 会生成新的身份：连过本机的控制端会提示本机的身份变了 |
+| `[[paired]]` | 由 Airhand Plus 维护：配对过的控制端（公钥、名称、配对的时间），不用配对码就能连。删掉一项就是忘掉那个控制端 |
+| `[controller]` | 由 Airhand Plus 维护：控制台的端到端加密身份（加密保存，Windows 上每个账户一把）。配对过的电脑靠它认出这个控制台，删掉了就要重新配对 |
 | `[account]` | 当前登录账号资料、控制面令牌、`device_id`、本机被控端绑定凭证（`[account.host_binding]`，加密保存）以及“同账号免配对”偏好开关 |
 | `[[device]]` | 控制台的**我的设备**：本机连接过的电脑（控制码、对方的名字、自己起的名字、上次的画质、最后连接的时间、对方的公钥 `host_key`，最多 50 台），登录账号后还会与云端保存的设备及设备分组同步。手动添加时 `code` 写 6 位数字就行 |
 
-- 手动改了设置要重新启动 Airhand 才生效（退出，再打开）；在托盘菜单、控制台里改的马上生效。Airhand 保存控制码和设备时会保留你改过的内容和注释
+- 手动改了设置要重新启动 Airhand Plus 才生效（退出，再打开）；在托盘菜单、控制台里改的马上生效。Airhand Plus 保存控制码和设备时会保留你改过的内容和注释
 - **不小心删掉了**（这个文件或者整个目录）：启动时、以及运行中几秒之内，按默认配置重新生成；本机的控制码、服务器地址和指纹、开机自动启动（macOS 是登录时自动启动的记录）、界面语言、端到端加密的身份、账号会话、配对过的控制端和我的设备从删掉之前的内容接着用，不会丢，其余设置回到默认
 - 控制码能直接控制对应的电脑，相当于钥匙。macOS / Linux 上只有你的账户能读写这个文件（权限 600，目录 700）。Windows 上文件在安装目录里，为所有用户安装时本机的所有账户都能读：本机的被控端密钥与绑定令牌用 SYSTEM 账户（仅为我安装时是你的账户）的 DPAPI 加密，我的设备里的控制码与登录会话令牌用保存它的那个 Windows 账户加密，别的账户、别的电脑都解不开（同一台电脑上每个账户只看得到自己的设备和账号会话）
 - Windows 卸载时删除；macOS / Linux 上删掉程序后它还在（系统的惯例），要一起删掉，见[卸载](#卸载)
 
 ## 卸载
 
-按下面的步骤做完，Airhand 在这台电脑上不会留下什么（macOS 上有两样受系统保护的东西 Airhand 删不掉，见 [macOS](#macos) 的最后）。配置文件里有本机的控制码和“我的设备”里别的电脑的控制码（相当于钥匙），不再用 Airhand 的话请一定删掉。
+按下面的步骤做完，Airhand Plus 在这台电脑上不会留下什么（macOS 上有两样受系统保护的东西 Airhand Plus 删不掉，见 [macOS](#macos) 的最后）。配置文件里有本机的控制码和“我的设备”里别的电脑的控制码（相当于钥匙），不再用 Airhand Plus 的话请一定删掉。
 
 ### Windows
 
-设置 → 应用 → Airhand → 卸载。卸载程序会停止并删除系统服务 Airhand（仅为我安装时是让托盘退出）、开机（登录时）启动项（包括任务管理器“启动应用”里对它的启用 / 禁用记录，不删的话重新安装后它还是被禁用的），删除安装目录（包括 `config.toml`）、安装程序写的注册表项、Windows 防火墙里为 `airhand.exe` 添加的规则，以及控制台的临时目录。不用再手动做什么。
+设置 → 应用 → Airhand Plus → 卸载。卸载程序会停止并删除系统服务 `AirhandPlus`（仅为我安装时是让托盘退出）、开机（登录时）启动项（包括任务管理器“启动应用”里对它的启用 / 禁用记录，不删的话重新安装后它还是被禁用的），删除安装目录（包括 `config.toml`）、安装程序写的注册表项、Windows 防火墙里为 `airhand-plus.exe` 添加的规则，以及控制台的临时目录。不用再手动做什么。
 
-装过[虚拟显示器](#虚拟显示器)驱动的话，卸载程序在确认卸载之前有一页“同时删除虚拟显示器驱动”，默认不勾：不勾就留着停用了的驱动（还有注册表里认得它的记录 `HKLM\SOFTWARE\Airhand\VirtualDisplay` 和它的设置 `%ProgramData%\Airhand\VirtualDisplay`），重新安装 Airhand 时接着用；勾上就一起删掉。
+装过[虚拟显示器](#虚拟显示器)驱动的话，卸载程序在确认卸载之前有一页“同时删除虚拟显示器驱动”，默认不勾：不勾就留着停用了的驱动（还有注册表里认得它的记录 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay` 和它的设置 `%ProgramData%\AirhandPlus\VirtualDisplay`），重新安装 Airhand Plus 时接着用；勾上就一起删掉。
 
-安装时装上的[手柄和麦克风的驱动 usbip-win2](#手柄)是单独的程序，卸载 Airhand 时留着；不用了的话在“设置 → 应用”里卸载 USBip（卸载时所有 USB 设备会断开一下，它建议之后重新启动）。
+安装时装上的[手柄和麦克风的驱动 usbip-win2](#手柄)是单独的程序，卸载 Airhand Plus 时留着；不用了的话在“设置 → 应用”里卸载 USBip（卸载时所有 USB 设备会断开一下，它建议之后重新启动）。
 
 （升级时选择“先卸载旧版本”不算卸载：会保留 `config.toml`，见 [Windows 安装版](#windows-安装版)。）
 
 ### macOS
 
-macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。除了程序，Airhand 在 macOS 上还会留下这几样（按卸载的顺序）：
+macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。除了程序，Airhand Plus 在 macOS 上还会留下这几样（按卸载的顺序）：
 
 | 项目 | 位置 | 说明 |
 |---|---|---|
-| 未完成的文件接收 | 所选文件夹下的 `.airhand-receive-<随机编号>`，配置目录里对应的 `pending-receive-<随机编号>` 指向它 | 取消、退出或卸载会清理临时内容，保留已接收的项目。强制退出后下次启动会重试。若接收时拔掉了外置盘，请先重新接上。 |
-| 暂停隔空投送的组件 | `/Library/PrivilegedHelperTools/app.airhand.awdl`、`/Library/LaunchDaemons/app.airhand.awdl.plist` | 打开过**远程控制时暂停隔空投送**才有。属于 root：删除要输入管理员密码，用菜单卸载时会弹出输入密码的对话框。`/Library/PrivilegedHelperTools` 是安装时建的（里面没有别的程序的东西）的话也一起删掉。“系统设置 → 通用 → 登录项与扩展 → 允许在后台”里的 `app.airhand.awdl` 由系统维护，删掉之后一般跟着消失，有时要重新启动一次 |
-| Airhand Microphone | Core Audio 录音设备和对应的音频 tap | 退出时移除；若曾强制退出，下次启动或从菜单卸载时会清理当前用户的残留 |
-| 登录时自动启动 | “系统设置 → 通用 → 登录项”（有的系统版本叫“登录项与扩展”）里“登录时打开”和“后台 App 活动”两处 | 要由 Airhand 自己注销：先删掉 App 的话，两处都会留下一个失效的 Airhand |
+| 未完成的文件接收 | 所选文件夹下的 `.airhand-plus-receive-<随机编号>`，配置目录里对应的 `pending-receive-<随机编号>` 指向它 | 取消、退出或卸载会清理临时内容，保留已接收的项目。强制退出后下次启动会重试。若接收时拔掉了外置盘，请先重新接上。 |
+| 暂停隔空投送的组件 | `/Library/PrivilegedHelperTools/app.airhandplus.awdl`、`/Library/LaunchDaemons/app.airhandplus.awdl.plist` | 打开过**远程控制时暂停隔空投送**才有。属于 root：删除要输入管理员密码，用菜单卸载时会弹出输入密码的对话框。`/Library/PrivilegedHelperTools` 是安装时建的（里面没有别的程序的东西）的话也一起删掉。“系统设置 → 通用 → 登录项与扩展 → 允许在后台”里的 `app.airhandplus.awdl` 由系统维护，删掉之后一般跟着消失，有时要重新启动一次 |
+| Airhand Plus Microphone | Core Audio 录音设备和对应的音频 tap | 退出时移除；若曾强制退出，下次启动或从菜单卸载时会清理当前用户的残留 |
+| 登录时自动启动 | “系统设置 → 通用 → 登录项”（有的系统版本叫“登录项与扩展”）里“登录时打开”和“后台 App 活动”两处 | 要由 Airhand Plus 自己注销：先删掉 App 的话，两处都会留下一个失效的 Airhand Plus |
 | 权限记录 | “系统设置 → 隐私与安全性”里的“屏幕与系统录音”“辅助功能”等 | 要在 App 还在的时候清除，App 删掉之后系统就找不到它了 |
-| 配置文件 | `~/Library/Application Support/app.airhand.client/` | 里面有控制码，一定要删 |
-| 系统为它生成的缓存 | 系统的缓存目录和临时目录（`getconf DARWIN_USER_CACHE_DIR`、`DARWIN_USER_TEMP_DIR`）里的 `*app.airhand.client` | Metal、WebKit 以 Airhand 的名字建的，大多是空的，最多是一点 GPU 着色器缓存。临时目录里 WebKit 的几个删不掉，见最后 |
-| 崩溃报告 | `~/Library/Logs/DiagnosticReports/airhand-*.ips`、`~/Library/Application Support/CrashReporter/airhand_*.plist` | 只有 Airhand 崩溃过才有 |
-| 菜单栏图标的设置 | `~/Library/Preferences/app.airhand.client.plist` | Airhand 自己不用这个文件，平时也没有：按住 ⌘ 拖动过菜单栏图标（记下位置）、或者在“系统设置 → 菜单栏”里关掉过它（记下不显示）时由系统写入。不删的话，重新安装后图标还是藏着的 |
+| 配置文件 | `~/Library/Application Support/app.airhandplus.client/` | 里面有控制码，一定要删 |
+| 系统为它生成的缓存 | 系统的缓存目录和临时目录（`getconf DARWIN_USER_CACHE_DIR`、`DARWIN_USER_TEMP_DIR`）里的 `*app.airhandplus.client` | Metal、WebKit 以 Airhand Plus 的名字建的，大多是空的，最多是一点 GPU 着色器缓存。临时目录里 WebKit 的几个删不掉，见最后 |
+| 崩溃报告 | `~/Library/Logs/DiagnosticReports/airhand-plus-*.ips`、`~/Library/Application Support/CrashReporter/airhand-plus_*.plist` | 只有 Airhand Plus 崩溃过才有 |
+| 菜单栏图标的设置 | `~/Library/Preferences/app.airhandplus.client.plist` | Airhand Plus 自己不用这个文件，平时也没有：按住 ⌘ 拖动过菜单栏图标（记下位置）、或者在“系统设置 → 菜单栏”里关掉过它（记下不显示）时由系统写入。不删的话，重新安装后图标还是藏着的 |
 
-**用菜单卸载**：点菜单栏里的 Airhand 图标，选**卸载 Airhand…**，确认之后会按上表的顺序全部清掉（受系统保护、删不掉的跳过，见最后），再把 Airhand 移到废纸篓并退出，清空废纸篓就彻底删掉了。哪一项没做成，最后的提示里会列出来，用下面手动卸载里对应的命令补上。
+**用菜单卸载**：点菜单栏里的 Airhand Plus 图标，选**卸载 Airhand Plus…**，确认之后会按上表的顺序全部清掉（受系统保护、删不掉的跳过，见最后），再把 Airhand Plus 移到废纸篓并退出，清空废纸篓就彻底删掉了。哪一项没做成，最后的提示里会列出来，用下面手动卸载里对应的命令补上。
 
-**手动卸载**：Airhand 打不开、或者想自己动手时用。前两步要在删掉 App 之前做，**顺序不能乱**。
+**手动卸载**：Airhand Plus 打不开、或者想自己动手时用。前两步要在删掉 App 之前做，**顺序不能乱**。
 
-1. 点菜单栏里的 Airhand 图标，**关掉“登录时自动启动”**，然后选**退出**（旧版本的菜单里没有这一项，也就没有登记过登录项，直接退出）。
-2. 打开“终端”，清除权限记录（只影响 Airhand）：
+1. 点菜单栏里的 Airhand Plus 图标，**关掉“登录时自动启动”**，然后选**退出**（旧版本的菜单里没有这一项，也就没有登记过登录项，直接退出）。
+2. 打开“终端”，清除权限记录（只影响 Airhand Plus）：
 
    ```bash
-   tccutil reset All app.airhand.client
+   tccutil reset All app.airhandplus.client
    ```
 
-   看到 `Successfully reset All approval status for app.airhand.client` 就好了。如果提示 `No such bundle identifier`，说明 App 已经删掉了，见下面的“已经直接删掉了 App”。
-3. 若上次接收文件时强制退出，先打开 Airhand 一次让它清理未完成的传输，再退出。手动清理时可用 `find "$HOME/Library/Application Support/app.airhand.client" -maxdepth 1 -type l -name 'pending-receive-*' -exec readlink {} \;` 查看此次传输的隐藏临时目录，可在访达里前往并删除该临时目录。保留同级的已接收文件。
+   看到 `Successfully reset All approval status for app.airhandplus.client` 就好了。如果提示 `No such bundle identifier`，说明 App 已经删掉了，见下面的“已经直接删掉了 App”。
+3. 若上次接收文件时强制退出，先打开 Airhand Plus 一次让它清理未完成的传输，再退出。手动清理时可用 `find "$HOME/Library/Application Support/app.airhandplus.client" -maxdepth 1 -type l -name 'pending-receive-*' -exec readlink {} \;` 查看此次传输的隐藏临时目录，可在访达里前往并删除该临时目录。保留同级的已接收文件。
 4. 删除其余几样和程序：
 
    ```bash
-   rm -rf ~/Library/Application\ Support/app.airhand.client
-   find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.client' -exec rm -rf {} + 2>/dev/null
-   find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand[-_]*' -delete 2>/dev/null
-   defaults delete app.airhand.client 2>/dev/null; rm -f ~/Library/Preferences/app.airhand.client.plist
-   rm -rf /Applications/Airhand.app ~/Applications/Airhand.app
+   rm -rf ~/Library/Application\ Support/app.airhandplus.client
+   find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhandplus.client' -exec rm -rf {} + 2>/dev/null
+   find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand-plus[-_]*' -delete 2>/dev/null
+   defaults delete app.airhandplus.client 2>/dev/null; rm -f ~/Library/Preferences/app.airhandplus.client.plist
+   rm -rf "/Applications/Airhand Plus.app" "$HOME/Applications/Airhand Plus.app"
    ```
 
    打开过**远程控制时暂停隔空投送**的话，还要删掉它的组件（要输入管理员密码；`bootout` 时它把暂停的 AWDL 恢复了再退出；最后一行只在目录空了时删掉它）：
 
    ```bash
-   sudo launchctl bootout system/app.airhand.awdl
-   sudo rm -f /Library/LaunchDaemons/app.airhand.awdl.plist /Library/PrivilegedHelperTools/app.airhand.awdl
+   sudo launchctl bootout system/app.airhandplus.awdl
+   sudo rm -f /Library/LaunchDaemons/app.airhandplus.awdl.plist /Library/PrivilegedHelperTools/app.airhandplus.awdl
    sudo rmdir /Library/PrivilegedHelperTools 2>/dev/null
    ```
 
-   第一段命令一行一项，依次是配置文件、系统为它生成的缓存、崩溃报告、菜单栏图标的设置和程序。最后一行也可以换成在“应用程序”文件夹里把 Airhand 拖进废纸篓（再清空废纸篓）。`find` 会碰到别的 App 受保护的目录，那些报错已经忽略了，不影响结果。菜单栏图标的设置先用 `defaults delete` 经过系统的偏好设置服务删，它会留下一个空文件，再用 `rm` 删掉。
+   第一段命令一行一项，依次是配置文件、系统为它生成的缓存、崩溃报告、菜单栏图标的设置和程序。最后一行也可以换成在“应用程序”文件夹里把 Airhand Plus 拖进废纸篓（再清空废纸篓）。`find` 会碰到别的 App 受保护的目录，那些报错已经忽略了，不影响结果。菜单栏图标的设置先用 `defaults delete` 经过系统的偏好设置服务删，它会留下一个空文件，再用 `rm` 删掉。
 
-**检查**：下面的命令除了临时目录里 WebKit 的几个空目录（删不掉，见最后）之外什么都不输出，并且“系统设置 → 通用 → 登录项”（包括“允许在后台”里的 `app.airhand.awdl`，刚删掉时可能要重新启动一次才消失）和“隐私与安全性 → 屏幕与系统录音 / 辅助功能”里都没有 Airhand，就是删干净了。
+**检查**：下面的命令除了临时目录里 WebKit 的几个空目录（删不掉，见最后）之外什么都不输出，并且“系统设置 → 通用 → 登录项”（包括“允许在后台”里的 `app.airhandplus.awdl`，刚删掉时可能要重新启动一次才消失）和“隐私与安全性 → 屏幕与系统录音 / 辅助功能”里都没有 Airhand Plus，就是删干净了。
 
 ```bash
-ls -d ~/Library/Application\ Support/app.airhand.client ~/Library/Preferences/app.airhand.client.plist /Applications/Airhand.app ~/Applications/Airhand.app 2>/dev/null
-ls -d /Library/PrivilegedHelperTools/app.airhand.awdl /Library/LaunchDaemons/app.airhand.awdl.plist 2>/dev/null
-find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.client' 2>/dev/null
-find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand[-_]*' 2>/dev/null
+ls -d ~/Library/Application\ Support/app.airhandplus.client ~/Library/Preferences/app.airhandplus.client.plist "/Applications/Airhand Plus.app" "$HOME/Applications/Airhand Plus.app" 2>/dev/null
+ls -d /Library/PrivilegedHelperTools/app.airhandplus.awdl /Library/LaunchDaemons/app.airhandplus.awdl.plist 2>/dev/null
+find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhandplus.client' 2>/dev/null
+find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand-plus[-_]*' 2>/dev/null
 ```
 
-**已经直接删掉了 App**（没有先做第 1、2 步）：把 Airhand.app 重新放回原来的位置（例如从下载的 `.dmg` 里再拖进“应用程序”文件夹），打开它，再从第 1 步做起。系统还记着原来的登录项，在菜单里关掉就会把“登录时打开”和“后台 App 活动”里的两处一起删掉。不想再装一次的话也可以手动删：“登录项”里在“登录时打开”中选中 Airhand 点“−”，“隐私与安全性 → 屏幕与系统录音 / 辅助功能”里选中 Airhand 点“−”，然后做第 3、4 步。
+**已经直接删掉了 App**（没有先做第 1、2 步）：把 `Airhand Plus.app` 重新放回原来的位置（例如从下载的 `.dmg` 里再拖进“应用程序”文件夹），打开它，再从第 1 步做起。系统还记着原来的登录项，在菜单里关掉就会把“登录时打开”和“后台 App 活动”里的两处一起删掉。不想再装一次的话也可以手动删：“登录项”里在“登录时打开”中选中 Airhand Plus 点“−”，“隐私与安全性 → 屏幕与系统录音 / 辅助功能”里选中 Airhand Plus 点“−”，然后做第 3、4 步。
 
-**Airhand 删不掉的**：下面两样受系统保护。
+**Airhand Plus 删不掉的**：下面两样受系统保护。
 
-- 系统临时目录里 WebKit 的几个目录 `com.apple.WebKit.*+app.airhand.client`（打开过控制台才有）：有系统完整性保护（SIP），谁都删不掉，删除时提示 `Operation not permitted`，用菜单卸载时会跳过它们。里面是空的；用到 WebKit 的 App（包括 Safari）在这里都有这样的目录。
-- macOS 26 起，“系统设置 → 菜单栏”里允许在菜单栏显示的 App 列表（Allow in the Menu Bar）可能还有 Airhand。这份列表由系统记在受保护的文件里，系统没有提供删除单个 App 的办法，只能按下面的方法把整个列表重置。它只是一条记录，不重置也不影响什么；以后重新安装时，如果之前在这里关掉过 Airhand，菜单栏里不会出现它的图标，在这里重新打开就行。
+- 系统临时目录里 WebKit 的几个目录 `com.apple.WebKit.*+app.airhandplus.client`（打开过控制台才有）：有系统完整性保护（SIP），谁都删不掉，删除时提示 `Operation not permitted`，用菜单卸载时会跳过它们。里面是空的；用到 WebKit 的 App（包括 Safari）在这里都有这样的目录。
+- macOS 26 起，“系统设置 → 菜单栏”里允许在菜单栏显示的 App 列表（Allow in the Menu Bar）可能还有 Airhand Plus。这份列表由系统记在受保护的文件里，系统没有提供删除单个 App 的办法，只能按下面的方法把整个列表重置。它只是一条记录，不重置也不影响什么；以后重新安装时，如果之前在这里关掉过 Airhand Plus，菜单栏里不会出现它的图标，在这里重新打开就行。
 
 **重置菜单栏的 App 列表**（可选，macOS 26 起）：这个列表记在 `~/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist` 的 `trackedApplications` 一项里。删掉这一项、注销再登录之后列表就清空了，以后有菜单栏图标的 App 运行时会重新加进来，已经删掉的 App 不会再出现。这不是苹果提供的功能，而是改系统自己的文件，**会把所有 App 在这个列表里的选择一起清掉**：之前关掉的菜单栏图标会重新出现，要再到“系统设置 → 菜单栏”里关一遍。
 
@@ -243,11 +243,11 @@ find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReport
 ### Linux
 
 ```bash
-sudo apt remove airhand     # 删除程序（.deb 安装的）
-rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配置和配对记录
+sudo apt remove airhand-plus     # 删除程序（.deb 安装的）
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand-plus"  # 删除当前用户的配置和配对记录
 ```
 
-卸载 `.deb` 时会先停止已安装的 Airhand 进程，PipeWire 随连接关闭移除虚拟麦克风。Linux 上没有开机启动项和系统权限要清理。托盘图标、控制台的临时目录（`$XDG_RUNTIME_DIR/airhand-run-*`、`/tmp/airhand-webview-*`）在 Airhand 退出时就删掉了，对方复制过来的文件所在的 FUSE 挂载点（`$XDG_RUNTIME_DIR/airhand-clip/<进程号>`）也在退出时卸掉；只有进程被强制结束过才会留下（下次启动时会清理），通常注销 / 重启时系统也会清空它们，也可以手动清理（先卸掉挂载点再删）：`fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-clip/* 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"/airhand-run-* "$XDG_RUNTIME_DIR"/airhand-clip /tmp/airhand-webview-*`。
+卸载 `.deb` 时会先停止已安装的 Airhand Plus 进程，PipeWire 随连接关闭移除虚拟麦克风。Linux 上没有开机启动项和系统权限要清理。托盘图标、控制台的临时目录（`$XDG_RUNTIME_DIR/airhand-plus-run-*`、`/tmp/airhand-plus-webview-*`）在 Airhand Plus 退出时就删掉了，对方复制过来的文件所在的 FUSE 挂载点（`$XDG_RUNTIME_DIR/airhand-plus-clip/<进程号>`）也在退出时卸掉；只有进程被强制结束过才会留下（下次启动时会清理），通常注销 / 重启时系统也会清空它们，也可以手动清理（先卸掉挂载点再删）：`fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"/airhand-plus-run-* "$XDG_RUNTIME_DIR"/airhand-plus-clip /tmp/airhand-plus-webview-*`。
 
 ### Android
 
@@ -255,10 +255,10 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 
 ## 控制端
 
-托盘 → **打开控制台**（Windows 上也可以双击 Airhand 托盘图标；控制台已打开时，双击会将窗口带到前台）。被控端和控制台互不影响：被控端一直照常运行，控制台开着时本机照样能被控制，不需要切换，忘了关控制台也不会让本机连不上；关掉控制台只是断开控制台里的连接。
+托盘 → **打开控制台**（Windows 上也可以双击 Airhand Plus 托盘图标；控制台已打开时，双击会将窗口带到前台）。被控端和控制台互不影响：被控端一直照常运行，控制台开着时本机照样能被控制，不需要切换，忘了关控制台也不会让本机连不上；关掉控制台只是断开控制台里的连接。
 
 - 界面和浏览器一样：每台电脑一个**标签**，可以拖动排序，中键或 × 关闭（= 断开）。点 **+** 新建连接，输入 6 位控制码（可以直接粘贴 `123 456`），连上后这个标签就变成那台电脑。连着两台以上时最左边有**多屏总览**标签
-- **第一次连接一台电脑或手机**：对方默认会要求配对码（除非对方绑定到同一账号且开启了**允许同账号免配对**），新建连接页上多出一栏“配对码”，输入对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）再连（也可以一次粘贴 12 位：控制码 + 配对码）。配对之后对方记住本机，以后不用再输
+- **第一次连接一台电脑或手机**：对方默认会要求配对码（除非对方绑定到同一账号且开启了**允许同账号免配对**），新建连接页上多出一栏“配对码”，输入对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand Plus 的“共享本机”页）再连（也可以一次粘贴 12 位：控制码 + 配对码）。配对之后对方记住本机，以后不用再输
 - **端到端加密**：会话是端到端加密的，中转服务器看不到画面和键盘输入。第一次连上一台电脑时记下它的身份；之后它的身份变了（重装过，或者有人冒充它），控制台会提示、不会自动重连，确认是对方重装了之后，输入对方现在的配对码（电脑在托盘里，手机在“共享本机”页）重新配对。鼠标停在工具栏的控制码上能看到**安全码**，和对方显示的一样（电脑在托盘里，手机在“谁在看”列表里）就说明中间没有人
 - **账号与云端同步**：点标签栏右侧的账号入口（或从桌面托盘菜单进入），可通过用户名密码、**浏览器一次性登录票据**或管理员开启的 **OAuth 第三方登录**（Google、GitHub、微信）登录或注册：
   - **绑定本机与同账号免配对**：桌面版、Android 与 iOS 均支持将本机被控端绑定到当前账号，在所有设备上的**我绑定的设备**列表中显示，并可选择是否允许同一账号下的控制端免输配对码直连
@@ -330,7 +330,7 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 - 文件夹里的快捷方式、符号链接不会把它指向的东西带过去
 - **网页控制台**：在远程画面上按 Ctrl+V（Mac 上 ⌘V）把本机复制的文件粘贴过去，也可以把文件、文件夹拖到画面上；对方复制了文件时画面上方出现提示，点**下载**取下来（Chrome / Edge 可以选存到哪个文件夹）
 - **Android**：对方复制的文件进手机的剪贴板，可以在别的应用里粘贴；通知里可以**保存到下载**（文件夹只能这样）。手机上的文件在文件管理器、相册里**分享 → 发给对方**，再到对方那里粘贴
-- **Mac 接收文件**：连接期间在 Windows 等对端复制文件或文件夹，在 Mac 屏幕顶部点 **Airhand → 接收文件到…**，选好目标文件夹再点**接收**。传输期间可在同一菜单取消。每个顶层项目完整接收后才显示，同名项目自动编号。Mac 上复制的文件仍可到对方的文件管理器粘贴。
+- **Mac 接收文件**：连接期间在 Windows 等对端复制文件或文件夹，在 Mac 屏幕顶部点 **Airhand Plus → 接收文件到…**，选好目标文件夹再点**接收**。传输期间可在同一菜单取消。每个顶层项目完整接收后才显示，同名项目自动编号。Mac 上复制的文件仍可到对方的文件管理器粘贴。
 
 具体的限制见[已知限制](limitations.zh-CN.md)。
 
@@ -338,35 +338,35 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 
 把这台电脑的麦克风发给对方：对方电脑上的程序（开会、语音输入、发语音消息）把录音设备选成它的虚拟麦克风，就能听到你说话。默认关闭，每个连接单独打开（工具栏的麦克风按钮 → **把本机麦克风发给对方**），只在正在查看那个连接时发送；第一次打开时浏览器会问能不能用麦克风（桌面版不问）。
 
-- **Windows 被控端**插上一个虚拟的 USB 麦克风 **Airhand Microphone**，Windows 用自带的声卡驱动驱动它，经的是和[手柄](#手柄)同一个 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动（Airhand 的安装包里带着；对方没装时麦克风菜单会提示，装好后不用重启 Airhand）。不用再装别的东西，不要管理员权限，也不改声音设置。第一次打开转发时插上，一秒左右就绪（一台电脑上的第一次约 6 秒，Windows 要先装好它）。关掉转发、切到别的连接时不拔掉，选了它的会议软件不会换成对方电脑自己的麦克风，只是录到静音。断开连接时拔掉（连接断掉了的，30 秒内没连回来再拔）
-- 在对方电脑的程序里把录音设备选成“麦克风 (Airhand Microphone)”（英文系统是 “Microphone (Airhand Microphone)”），或者在那台电脑的“声音设置 → 输入”里把它设为默认，Windows 的语音输入（Win+H）等用默认麦克风的程序就直接听得到。Windows 记得它，下次插上时这些选择都还在
+- **Windows 被控端**插上一个虚拟的 USB 麦克风 **Airhand Plus Microphone**，Windows 用自带的声卡驱动驱动它，经的是和[手柄](#手柄)同一个 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动（Airhand Plus 的安装包里带着；对方没装时麦克风菜单会提示，装好后不用重启 Airhand Plus）。不用再装别的东西，不要管理员权限，也不改声音设置。第一次打开转发时插上，一秒左右就绪（一台电脑上的第一次约 6 秒，Windows 要先装好它）。关掉转发、切到别的连接时不拔掉，选了它的会议软件不会换成对方电脑自己的麦克风，只是录到静音。断开连接时拔掉（连接断掉了的，30 秒内没连回来再拔）
+- 在对方电脑的程序里把录音设备选成“麦克风 (Airhand Plus Microphone)”（英文系统是 “Microphone (Airhand Plus Microphone)”），或者在那台电脑的“声音设置 → 输入”里把它设为默认，Windows 的语音输入（Win+H）等用默认麦克风的程序就直接听得到。Windows 记得它，下次插上时这些选择都还在
 - 同一时刻只给一个控制端；别的控制端打开时会显示“另一个控制端正在用”，那个关掉之后自动换过来
-- **macOS 14.2+ 和 Linux（PipeWire）**：打开转发后，在对方的会议或录音软件里选择 **Airhand Microphone**。Mac 首次使用时可能要允许该软件录制系统音频。关闭转发或断开连接后设备会移除。Linux 结束 Airhand 进程后由 PipeWire 自动移除；Mac 强制退出后，重新打开 Airhand 或使用菜单里的“卸载 Airhand…”会清理残留。
+- **macOS 14.2+ 和 Linux（PipeWire）**：打开转发后，在对方的会议或录音软件里选择 **Airhand Plus Microphone**。Mac 首次使用时可能要允许该软件录制系统音频。关闭转发或断开连接后设备会移除。Linux 结束 Airhand Plus 进程后由 PipeWire 自动移除；Mac 强制退出后，重新打开 Airhand Plus 或使用菜单里的“卸载 Airhand Plus…”会清理残留。
 - Android 被控端和 Android 控制端目前还不支持麦克风转发。
 
 ### 防窥模式
 
 让对方电脑前的人看不到你在做什么：对方所有的显示器黑屏，对方的键盘鼠标不起作用，只有你看得到、操作得了。工具栏的盾牌按钮 → **防窥模式**；手机上（Android、iPhone / iPad）是画面边上的圆钮 → **防窥模式**，开关下面写着现在的状态。
 
-- Windows 被控端要为所有用户安装、安装时装上了[虚拟显示器](#虚拟显示器)驱动；Mac 被控端要允许 Airhand 使用“辅助功能”（操作它的键盘鼠标本来就要）。不满足时开关是灰的，菜单里写着为什么。对方是 Linux、手机时没有这个按钮
+- Windows 被控端要为所有用户安装、安装时装上了[虚拟显示器](#虚拟显示器)驱动；Mac 被控端要允许 Airhand Plus 使用“辅助功能”（操作它的键盘鼠标本来就要）。不满足时开关是灰的，菜单里写着为什么。对方是 Linux、手机时没有这个按钮
 - **Windows**：打开时对方启用一块虚拟显示器（分辨率和对方的主显示器一样），只留它在桌面上，把本机的显示器都撤下来（没有信号），要几秒钟；你看到、操作的就是这块虚拟显示器。开始菜单、UAC 确认框、锁屏、鼠标指针也都在它上面，对方的显示器上什么都没有。对方的键盘鼠标被挡住，但 Ctrl+Alt+Del 挡不住（Windows 的安全键）：按了只是切到安全桌面，对方的显示器上也看不到
 - **Mac**：马上就打开，你看到、操作的还是对方原来的显示器，画面不变；对方的显示器调成全黑（背光还亮着），每个显示器上还盖着一个黑色的窗口（只有你这边看不到它）。对方的键盘、鼠标、触控板（包括媒体键、手势）被挡住。挡不住的情况见[已知限制](limitations.zh-CN.md#macos)
 - 整台电脑一个开关：几个控制端同时连着时看到的是同一个状态，哪一个都能关
 - **自动结束**：远程控制结束时自动关闭（你断开时马上关；断线时等你重连 30 秒），而且先锁屏、再恢复对方的显示器，对方的显示器亮起来时已经是锁屏界面（对方在托盘菜单里取消了**结束远程后锁屏**时不锁屏，见[被控端](#被控端默认)）。断线重连时控制台在连接的时候就告诉对方接着开着，对方的屏幕不会在重连的间隙里露出来
-- 控制端没断开就没了（例如手机上直接划掉了 Airhand）：对方大约 10 秒后发现连接断了。这时对方电脑前的人按一下键盘、点一下鼠标就马上结束（先锁屏、再恢复显示器），不用等 30 秒；发现之前就按过的也算
-- 对方电脑前的人要结束它：断开那台电脑的网络，会话断开之后按一下键盘（锁着屏），或者重启它（Windows 上 Airhand 启动时会把显示器恢复原样；Mac 上 Airhand 一退出就恢复了）
+- 控制端没断开就没了（例如手机上直接划掉了 Airhand Plus）：对方大约 10 秒后发现连接断了。这时对方电脑前的人按一下键盘、点一下鼠标就马上结束（先锁屏、再恢复显示器），不用等 30 秒；发现之前就按过的也算
+- 对方电脑前的人要结束它：断开那台电脑的网络，会话断开之后按一下键盘（锁着屏），或者重启它（Windows 上 Airhand Plus 启动时会把显示器恢复原样；Mac 上 Airhand Plus 一退出就恢复了）
 - 不想让别人对这台电脑开防窥模式：在它的 `config.toml` 里写上 `privacy_mode = false`（见[配置文件](#配置文件)）
 
 ### 手柄
 
 接在你这边的电脑或手机上的手柄（Xbox、PlayStation、Switch Pro、掌机自带的手柄……）会作为有线的 **Xbox 360 手柄**插到对方电脑上：游戏看到的就是一个真的 USB 手柄（XInput、DirectInput、Windows.Gaming.Input、SDL、Steam、evdev），游戏让它震动时，你手里的手柄跟着震。默认打开，每个连接各有一个开关。
 
-- **Windows 被控端**要装一次 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（免费的开源 USB/IP 驱动，BSD 许可，有微软的签名；[麦克风](#麦克风)也用它），**Airhand 的安装包里带着它**：这台电脑还没装、是 x64 的 Windows 10 1903 以上时，安装 Airhand 时会问要不要装（仅为我安装时也问，Windows 会要求管理员权限）。装的时候这台电脑的 USB 设备会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑
-  - 当时没装的话，重新运行 Airhand 的安装程序会再问；也可以从它的 [Releases](https://github.com/vadimgrn/usbip-win2/releases) 下载安装。静默（`/S`）、被动（`/P`，自动更新用的）安装不问也不装，命令行里加上 `/USBIP` 就不问直接装
-  - 它是单独的程序（“设置 → 应用”里的 USBip），已经装了的不动它，卸载 Airhand 时也留着。装好之后不需要管理员权限，锁屏界面、系统服务里也能用；Airhand 自己会发现装好了，不用重启
-- **Linux 被控端**：Airhand 以 root 运行时用内核的 `vhci-hcd`，否则用 `uinput`，需要能读写 `/dev/uinput`。装了 Steam 的手柄规则（`steam-devices`）就已经给了坐在电脑前的用户；否则加一条 udev 规则：
+- **Windows 被控端**要装一次 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（免费的开源 USB/IP 驱动，BSD 许可，有微软的签名；[麦克风](#麦克风)也用它），**Airhand Plus 的安装包里带着它**：这台电脑还没装、是 x64 的 Windows 10 1903 以上时，安装 Airhand Plus 时会问要不要装（仅为我安装时也问，Windows 会要求管理员权限）。装的时候这台电脑的 USB 设备会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑
+  - 当时没装的话，重新运行 Airhand Plus 的安装程序会再问；也可以从它的 [Releases](https://github.com/vadimgrn/usbip-win2/releases) 下载安装。静默（`/S`）、被动（`/P`，自动更新用的）安装不问也不装，命令行里加上 `/USBIP` 就不问直接装
+  - 它是单独的程序（“设置 → 应用”里的 USBip），已经装了的不动它，卸载 Airhand Plus 时也留着。装好之后不需要管理员权限，锁屏界面、系统服务里也能用；Airhand Plus 自己会发现装好了，不用重启
+- **Linux 被控端**：Airhand Plus 以 root 运行时用内核的 `vhci-hcd`，否则用 `uinput`，需要能读写 `/dev/uinput`。装了 Steam 的手柄规则（`steam-devices`）就已经给了坐在电脑前的用户；否则加一条 udev 规则：
   ```bash
-  echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-airhand-uinput.rules
+  echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-airhand-plus-uinput.rules
   sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
   ```
 - **macOS、Android、iOS 被控端**不能接手柄（macOS 没有办法让应用插上虚拟手柄）
@@ -380,7 +380,7 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 
 只想在对方电脑上跑命令行程序（`claude`、`codex`、`pi`、编译、看日志……）时不用传整个桌面：新建连接页里输入控制码后点**终端**（不点**连接**），或者在我的设备里点那台电脑右边的终端图标，就在对方电脑上开一个命令行终端，显示在一个新的标签里。不采集、不编码画面，几乎不占带宽，对方的屏幕也不会因此亮起来。
 
-- 终端以对方电脑上**登录的用户**的身份运行，和他自己打开终端一样（同样的 `PATH`、主目录、配置）：Windows 上是 PowerShell 7（装了的话）或 Windows PowerShell，macOS / Linux 上是他平时用的 shell（登录 shell，`~/.zprofile`、`~/.bash_profile` 都会读）。想换一个 shell，在对方的 `config.toml` 里写 `terminal_shell`（见[配置文件](#配置文件)）。Windows 上为所有用户安装时，被控端是系统服务（SYSTEM），它以登录的用户的身份开一个助手进程来跑终端；对方停在登录界面、没有人登录时开不了
+- 终端以对方电脑上**登录的用户**的身份运行，和他自己打开终端一样（同样的 `PATH`、主目录、配置）：Windows 上是 PowerShell 7（装了的话）或 Windows PowerShell，macOS / Linux 上是他平时用的 shell（登录 shell，`~/.zprofile`、`~/.bash_profile` 都会读）。想换一个 shell，在对方的 `config.toml` 里写 `terminal_shell`（见[配置文件](#配置文件)）。Airhand Plus 在 Windows 上为所有用户安装时，被控端是系统服务（SYSTEM），它以登录的用户的身份开一个助手进程来跑终端；对方停在登录界面、没有人登录时开不了
 - 认证和远程桌面一样：配对过的控制端才能开，第一次要输对方的配对码。对方电脑前的人可以在托盘菜单里取消**允许远程终端**：之后终端连接都被拒绝，开着的终端马上结束；托盘的“正在控制本机”列表里，开终端的控制端后面写着“（终端）”
 - **复制粘贴**：选中文字后按 Ctrl+C（macOS 是 ⌘C）复制，没有选中时 Ctrl+C 照常中断程序；Ctrl+V（⌘V）或者右键粘贴（选中了文字时右键是复制）。工具栏里可以调字号，按钮还有全屏
 - **断线不丢**：网络断了照常自动重连，对方的终端在这期间留着（最多 30 分钟），里面的程序照常运行；重连之后接回原来的终端，断开期间的输出补上（太多的话只留最近的 1 MiB）。关掉标签、对方断开所有控制端时，终端连同里面的程序马上结束

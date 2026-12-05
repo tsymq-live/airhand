@@ -1099,7 +1099,7 @@ function micProblem(s: RemoteSession): boolean {
 
 function micHint(s: RemoteSession): string {
   if (s.micError !== null) return t(`mic.local.${s.micError}` as const);
-  const device = "Airhand Microphone";
+  const device = "Airhand Plus Microphone";
   switch (s.micState) {
     case "noDriver":
       return t("mic.noDriver");

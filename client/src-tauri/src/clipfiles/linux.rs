@@ -369,7 +369,7 @@ fn base() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("airhand-clip")
+        .join("airhand-plus-clip")
 }
 
 /// 本程序上次没退干净留下的挂载点：进程已经不在了的卸掉、删掉
@@ -462,7 +462,7 @@ fn mount_at(base: &Path) -> Option<Mounted> {
     // 不用 AutoUnmount：fuser 会为它加上 allow_other，要 /etc/fuse.conf 里开了 user_allow_other 才挂得上
     let options = [
         MountOption::RO,
-        MountOption::FSName("airhand".into()),
+        MountOption::FSName("airhand-plus".into()),
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::NoExec,

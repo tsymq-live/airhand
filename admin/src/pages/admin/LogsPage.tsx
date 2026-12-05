@@ -270,7 +270,7 @@ export function LogsPage({ initialTab }: LogsPageProps = {}) {
           : tab === "connections"
             ? adminExportLogsUrl("connections", buildConnQuery(false), format)
             : adminExportLogsUrl("email", buildEmailQuery(false), format);
-      await downloadFile(url, `airhand-${tab}-logs.${format}`);
+      await downloadFile(url, `airhand-plus-${tab}-logs.${format}`);
     } catch (err) {
       toast(
         t.logs.exportFailedToast.replace("{msg}", apiErrorMessage(err, t)),

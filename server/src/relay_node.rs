@@ -1070,7 +1070,7 @@ pub async fn start_relay_node(mut cfg: RelayNodeConfig) -> Result<RelayNodeHandl
 
 pub async fn run_relay_node(cfg: RelayNodeConfig) -> Result<()> {
     let handle = start_relay_node(cfg).await?;
-    info!(addr = %handle.local_addr, fp = %handle.cert_fp, "Airhand edge relay node started");
+    info!(addr = %handle.local_addr, fp = %handle.cert_fp, "Airhand Plus edge relay node started");
     shutdown_signal().await;
     info!("shutting down edge relay node");
     let _ = handle.shutdown.send(true);

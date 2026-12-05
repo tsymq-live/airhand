@@ -196,7 +196,7 @@ impl SckCapturer {
             &target,
             &config,
             &[SCStreamOutputType::Screen],
-            "app.airhand.capture",
+            "app.airhandplus.capture",
             move |sb, kind| {
                 if kind != SCStreamOutputType::Screen
                     || sck::frame_status(sb) != Some(SCFrameStatus::Complete.0)

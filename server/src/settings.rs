@@ -93,7 +93,7 @@ impl Default for SmtpConfig {
             username: String::new(),
             password: String::new(),
             from_email: String::new(),
-            from_name: "Airhand".to_string(),
+            from_name: "Airhand Plus".to_string(),
         }
     }
 }
@@ -223,7 +223,7 @@ pub fn merge_smtp(cur: &SmtpConfig, upd: SmtpConfigUpdate) -> Result<SmtpConfig,
         password,
         from_email,
         from_name: if from_name.is_empty() {
-            "Airhand".to_string()
+            "Airhand Plus".to_string()
         } else {
             from_name
         },

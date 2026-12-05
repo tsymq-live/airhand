@@ -22,7 +22,7 @@ pub fn acquire() -> Option<Guard> {
     use windows::core::w;
 
     unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\Airhand.SingleInstance")).ok()?;
+        let handle = CreateMutexW(None, true, w!("Local\\AirhandPlus.SingleInstance")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return None;
         }
@@ -48,7 +48,7 @@ pub fn acquire() -> Option<Guard> {
     use std::os::unix::net::{SocketAddr, UnixListener};
 
     // 每个用户一个实例
-    let name = format!("airhand.single-instance.{}", unsafe { libc::getuid() });
+    let name = format!("airhand-plus.single-instance.{}", unsafe { libc::getuid() });
     let socket =
         match SocketAddr::from_abstract_name(name).and_then(|a| UnixListener::bind_addr(&a)) {
             Ok(s) => Some(s),
@@ -67,9 +67,10 @@ pub fn acquire() -> Option<Guard> {
     use objc2_core_foundation::{CFMessagePort, CFString};
 
     // 每个用户一个实例（不同用户的 bootstrap 命名空间本来就是分开的，带上 uid 更保险）
-    let name = CFString::from_str(&format!("app.airhand.single-instance.{}", unsafe {
-        libc::getuid()
-    }));
+    let name = CFString::from_str(&format!(
+        "app.airhandplus.single-instance.{}",
+        unsafe { libc::getuid() }
+    ));
     let running = || CFMessagePort::new_remote(None, Some(&name)).is_some();
     if running() {
         return None;
@@ -112,7 +113,7 @@ mod tests {
     #[test]
     fn only_one_instance() {
         let first =
-            super::acquire().expect("第一个实例应该能运行（是不是已经有 Airhand 在运行？）");
+            super::acquire().expect("第一个实例应该能运行（是不是已经有 Airhand Plus 在运行？）");
         assert!(super::acquire().is_none(), "第二个实例不应该运行");
         drop(first);
         assert!(super::acquire().is_some(), "第一个实例退出后应该可以再运行");

@@ -279,7 +279,7 @@ pub fn helper_main(args: &[String]) -> i32 {
         Err(e) => {
             // 告诉控制端为什么（输出里显示）
             let mut out = std::io::stdout();
-            let _ = writeln!(out, "\r\nAirhand: {}\r", e.detail.unwrap_or_default());
+            let _ = writeln!(out, "\r\nAirhand Plus: {}\r", e.detail.unwrap_or_default());
             let _ = out.flush();
             return 1;
         }

@@ -500,14 +500,14 @@ fun SettingsTab(
             onDismiss = { dialog = null },
             onCopy = { text ->
                 dialog = null
-                app.clipboard.write(text, "Airhand crash log")
+                app.clipboard.write(text, "Airhand Plus crash log")
                 scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
             },
             onShare = { text ->
                 dialog = null
                 val send = Intent(Intent.ACTION_SEND)
                     .setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Airhand crash log")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Airhand Plus crash log")
                     .putExtra(Intent.EXTRA_TEXT, text)
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
             },

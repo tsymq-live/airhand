@@ -31,19 +31,19 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Clipboard file transfer: the most one paste may send through the relay (`512KiB`, `2GiB` or a byte count; `0`: the relay carries no files; `unlimited`: no limit). Doesn't apply while the two ends have a direct path. The server only sees ciphertext and enforces it per stream: it's a resource limit, not a security boundary |
 | `RUST_LOG` | `info` | Log level |
 
-The image (`ghcr.io/sqlpxc/airhand-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
+The image (`ghcr.io/tsymq-live/airhand-plus-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
 
 **UDP buffers**: the server sets its socket's send and receive buffers to 8 MiB (the system default is only about 208 KB, which a burst of video at a few tens of Mbps fills up, dropping whole batches of packets: stutter and latency spikes). The Linux kernel silently caps anything above `net.core.rmem_max` / `wmem_max` (this can't be changed from inside the container; set it on the host), and the server logs a warning at startup when that happens:
 
 ```bash
 sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 # to keep it after a reboot:
-echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand.conf
+echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand-plus.conf
 ```
 
 ## Web console (Docker)
 
-The controller can also run in a container: start it with Docker Compose and open one port in a browser to get the console, with nothing to install or build on the computer you control from. It's the same console as the desktop one (several sessions, multi-screen overview, quality, sound, clipboard…); the computers being controlled still run the Airhand client.
+The controller can also run in a container: start it with Docker Compose and open one port in a browser to get the console, with nothing to install or build on the computer you control from. It's the same console as the desktop one (several sessions, multi-screen overview, quality, sound, clipboard…); the computers being controlled still run the Airhand Plus client.
 
 ```bash
 cd web
@@ -65,7 +65,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 | `AIRHAND_SERVER` | (required) | Relay server address `host:port` |
 | `AIRHAND_API_URL` | empty (learned from signaling) | Explicit HTTP/HTTPS URL for the relay's control plane when accessed through the web console (proxies account login, device binding, and cloud device sync) |
 | `AIRHAND_SERVER_FP` | empty | Relay certificate fingerprint. Empty means the relay's certificate is remembered on the first connection (`data/server-trust.txt`) and a different one is refused later; delete that file if the relay really gets a new certificate |
-| `AIRHAND_NAME` | `Airhand Web` | The name shown in the host's tray under who is controlling it |
+| `AIRHAND_NAME` | `Airhand Plus Web` | The name shown in the host's tray under who is controlling it |
 | `AIRHAND_WEB_IDENTITY` | `controller-key.txt` next to `AIRHAND_WEB_CERT` (`/data/controller-key.txt` in the image) | The web console's end-to-end identity (one private key shared by all tabs, file mode 600). Computers paired with the web console recognize it by this key; without a place to keep it the key lives in memory and every restart needs pairing again. Account sessions and cloud device lists are isolated per browser via `HttpOnly` session cookies and protected against CSRF by a same-origin `X-Airhand-Web: 1` header. End-to-end encryption ends at the web console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |
 | `AIRHAND_WEB_PASSWORD` | empty | Access password: the browser shows a login prompt, any user name works. Empty means anyone who can reach the port can use the console (connecting to a computer still needs its control code) |
 | `AIRHAND_WEB_PORT` | `8090` | Port published on the Docker host |
@@ -79,7 +79,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 - The clipboard is the browser's: text copied on the remote computer is written to this computer's clipboard (while the page is in front); text copied here is sent when you come back to the page, which needs the browser's permission to read the clipboard (Chrome / Edge ask the first time). Firefox doesn't let pages read the clipboard on their own, so there it only syncs from the remote side
 - Outside fullscreen the browser keeps some shortcuts (Ctrl+W, Ctrl+T…) for itself; in fullscreen Chrome / Edge lock the keyboard, so the Win key, Alt+Tab and the like go to the remote computer
 - Behind a reverse proxy (for your own domain and certificate): proxy to the container's `http://…:8080`, forward WebSockets (`/ws`) and keep the `Host` header (or set `X-Forwarded-Host`), otherwise the WebSocket is rejected as cross-site. A sub-path works too
-- The image (`ghcr.io/sqlpxc/airhand-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It needs outbound UDP (to the relay), outbound TCP HTTP/HTTPS (to the relay control plane on TCP 8091 or `AIRHAND_API_URL` when account features are used), and this one inbound TCP port
+- The image (`ghcr.io/tsymq-live/airhand-plus-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It needs outbound UDP (to the relay), outbound TCP HTTP/HTTPS (to the relay control plane on TCP 8091 or `AIRHAND_API_URL` when account features are used), and this one inbound TCP port
 
 ## Images and upgrades
 
@@ -87,8 +87,8 @@ Every release also publishes the Docker images of the relay server and the web c
 
 | Image | For |
 |---|---|
-| `ghcr.io/sqlpxc/airhand-server` | Relay server (`docker-compose.yml`) |
-| `ghcr.io/sqlpxc/airhand-web` | Web console (`web/docker-compose.yml`) |
+| `ghcr.io/tsymq-live/airhand-plus-server` | Relay server (`docker-compose.yml`) |
+| `ghcr.io/tsymq-live/airhand-plus-web` | Web console (`web/docker-compose.yml`) |
 
 Every release is tagged with its version (`0.4.2`; pre-releases `0.4.2-rc.1`); stable releases also move the minor-version tag (such as `0.4`) and `latest`.
 
@@ -107,6 +107,6 @@ Both Compose files use `latest`, the newest stable release, by default. `docker 
 - Without Compose, run the image directly, e.g. the relay (pass environment variables with `-e`):
 
   ```bash
-  docker run -d --name airhand-server --restart unless-stopped \
-    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+  docker run -d --name airhand-plus-server --restart unless-stopped \
+    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest
   ```

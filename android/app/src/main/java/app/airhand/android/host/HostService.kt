@@ -302,7 +302,7 @@ class HostService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(
             PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "airhand:viewers",
+            "airhandplus:viewers",
         ).apply { acquire(4 * 60 * 60 * 1000L) }
     }
 
@@ -387,9 +387,9 @@ class HostService : Service() {
 
     companion object {
         private const val TAG = "airhand"
-        private const val ACTION_START = "app.airhand.android.START"
-        private const val ACTION_STOP = "app.airhand.android.STOP"
-        private const val ACTION_KICK_ALL = "app.airhand.android.KICK_ALL"
+        private const val ACTION_START = "app.airhandplus.android.START"
+        private const val ACTION_STOP = "app.airhandplus.android.STOP"
+        private const val ACTION_KICK_ALL = "app.airhandplus.android.KICK_ALL"
         private const val CONNECTION_CHANNEL = "connections"
         private const val CONNECTION_NOTIFICATION = 1000
         private const val EXTRA_RESULT_CODE = "resultCode"

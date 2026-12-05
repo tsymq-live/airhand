@@ -2,7 +2,7 @@ import type { LocaleMessages } from "./zh.ts";
 
 export const en: LocaleMessages = {
   common: {
-    appName: "Airhand Control",
+    appName: "Airhand Plus Control",
     adminSubtitle: "Relay & Account Admin",
     portalSubtitle: "Account Portal",
     loading: "Loading...",
@@ -82,7 +82,7 @@ export const en: LocaleMessages = {
     setupTitle: "Initialize Administrator",
     setupSubtitle: "Create the first administrator account for this server (one-time setup).",
     setupSubmit: "Create Admin & Continue",
-    loginTitle: "Sign in to Airhand",
+    loginTitle: "Sign in to Airhand Plus",
     loginSubtitle: "Access the admin dashboard, cloud device portal, or authorize desktop login.",
     registerTitle: "Create Account",
     registerSubtitle: "Register an account to sync bound devices and manage active sessions.",
@@ -131,12 +131,12 @@ export const en: LocaleMessages = {
     registrationDisabled: "Public registration is disabled on this server. Contact an administrator.",
     inviteRequiredNotice: "An invite code is required to register on this server.",
     desktopBannerTitle: "Desktop Client Login Request",
-    desktopBannerDesc: "Signing in or approving below will grant access directly to your Airhand desktop app.",
+    desktopBannerDesc: "Signing in or approving below will grant access directly to your Airhand Plus desktop app.",
     desktopSignedInAs: "Currently signed in as: {user}",
     desktopApproveBtn: "Approve Desktop Sign-in",
     desktopSwitchBtn: "Use a Different Account",
     desktopApprovedTitle: "Desktop Login Approved",
-    desktopApprovedDesc: "Authorization succeeded. You may close this browser tab and return to Airhand.",
+    desktopApprovedDesc: "Authorization succeeded. You may close this browser tab and return to Airhand Plus.",
   },
   overview: {
     title: "Overview",

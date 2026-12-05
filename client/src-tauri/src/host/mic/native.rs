@@ -1,4 +1,4 @@
-//! 会话期间发布的 Airhand Microphone。原生回调只从单生产者、单消费者的环形缓冲区取样本。
+//! 会话期间发布的 Airhand Plus Microphone。原生回调只从单生产者、单消费者的环形缓冲区取样本。
 //! 设备和回调的生命周期由播放线程持有，所有阻塞的系统调用都在打开或关闭设备时执行。
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -66,15 +66,15 @@ pub(super) fn identifiers() -> (CString, CString) {
     #[cfg(not(test))]
     let scope = 0u32;
     let domain = if cfg!(test) {
-        format!("app.airhand.test.{scope}")
+        format!("app.airhandplus.test.{scope}")
     } else {
-        "app.airhand.client".to_owned()
+        "app.airhandplus.client".to_owned()
     };
     (
         CString::new(format!("{domain}.microphone.{user}")).unwrap(),
         CString::new(format!(
-            "{:08X}-E1B1-43A0-BBC7-0000{user:08X}",
-            0x0bee_d0b4 ^ scope
+            "{:08X}-E1B2-43A0-BBC8-0000{user:08X}",
+            0x1cee_d0b4 ^ scope
         ))
         .unwrap(),
     )
@@ -109,9 +109,9 @@ pub(super) fn open() -> Result<Box<dyn Output>> {
     let (uid, tap) = identifiers();
     let mut error = [0; 256];
     let name = if cfg!(test) {
-        c"Airhand Test Microphone"
+        c"Airhand Plus Test Microphone"
     } else {
-        c"Airhand Microphone"
+        c"Airhand Plus Microphone"
     };
     let ptr = unsafe {
         ah_mic_open(

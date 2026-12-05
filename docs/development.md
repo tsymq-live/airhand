@@ -103,7 +103,7 @@ cargo run --release --example headless_host
 cargo run --release --example encode_bench
 # macOS: log of the helper that pauses AirDrop during remote control (src/awdl/helper.c, runs as root). While it pauses, `ifconfig awdl0` shows no UP flag
 # (cargo test --lib awdl runs the embedded helper as an ordinary user and only checks the protocol: without root it can't take awdl0 down)
-log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug
 ```
 
 Use release builds when judging smoothness or A/V sync: if the host falls back to CPU scaling, a debug build can take about 0.5 s per frame to shrink 4K to 1080p.
@@ -114,12 +114,12 @@ Debug builds run the host inside the tray process, so `npm run tauri dev` needs 
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # register and start the service for this airhand.exe (creates config.toml next to it)
-target\release\airhand.exe --stop          # stop the service and the tray before rebuilding: the exe is in use
-target\release\airhand.exe --uninstall     # remove the service and the startup entry
+target\release\airhand-plus.exe --install       # register and start the service for this airhand-plus.exe (creates config.toml next to it)
+target\release\airhand-plus.exe --stop          # stop the service and the tray before rebuilding: the exe is in use
+target\release\airhand-plus.exe --uninstall     # remove the service and the startup entry
 ```
 
-The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug` to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` and restart the service. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
+The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug` to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus` and restart the service. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
 
 ## Web console
 

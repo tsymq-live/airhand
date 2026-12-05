@@ -12,8 +12,8 @@ final class UpdateTests: XCTestCase {
         var assets: [JSON] = [["name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/\(repo)/releases/download/\(tag)/SHA256SUMS.txt"]]
         if ipa {
             assets.append([
-                "name": "Airhand_\(ver)_ios-unsigned.ipa",
-                "browser_download_url": "https://github.com/\(repo)/releases/download/\(tag)/Airhand_\(ver)_ios-unsigned.ipa",
+                "name": "AirhandPlus_\(ver)_ios-unsigned.ipa",
+                "browser_download_url": "https://github.com/\(repo)/releases/download/\(tag)/AirhandPlus_\(ver)_ios-unsigned.ipa",
             ])
         }
         return ["tag_name": tag, "draft": draft, "prerelease": prerelease,
@@ -72,7 +72,7 @@ final class UpdateTests: XCTestCase {
     func testIpaMustComeFromTheRepo() {
         var r = release("v0.4.1", prerelease: false)
         var assets = r["assets"] as! [JSON]
-        assets[1]["browser_download_url"] = "https://example.com/Airhand.ipa"
+        assets[1]["browser_download_url"] = "https://example.com/AirhandPlus.ipa"
         r["assets"] = assets
         XCTAssertNil(picked([r], .stable, "0.4.0"))
     }

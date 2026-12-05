@@ -18,7 +18,7 @@ The UI follows the system language (Chinese / English), dark theme.
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows (unless that host is bound to the same signed-in account with **Allow pairing-free same-account access** enabled); afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
 - **My devices & cloud sync**: devices you connected to are saved locally — one tap to connect. When signed in under Settings → Account, your bound hosts, saved cloud devices, **Device Groups**, and live **Online / Offline** status badges sync automatically. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to edit custom names or assign groups, copy the code, or delete (with undo)
 - **Guest bandwidth notice**: when the relay applies a guest bandwidth limit for unauthenticated sessions, signed-out tabs and sessions display a guest-throttling notice with a quick sign-in action
-- **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
+- **Links**: `airhandplus://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **Terminal**: next to **Connect** there's **Terminal**, and a terminal icon on each device in My devices: it opens just a command-line terminal on the computer, without its screen (for `claude`, `codex`, `pi`, builds…). The filled one of the two buttons is the one you tapped last, and it's what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
 - The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (multi-monitor), privacy mode (when the remote is Windows or a Mac) and game controls
 - On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
@@ -38,7 +38,7 @@ Two **input modes** (switch any time in the menu; the default is set in Settings
 | Pinch | Zoom, the picture follows the pointer | Zoom / move the picture | 〃 |
 | Three-finger tap | Show / hide the keyboard | Same | 〃 (keyboard is in the menu) |
 
-After zooming in, Airhand asks the remote for a sharper picture once your fingers stop (720p / 1080p / 1440p / 4K steps, up to the remote's native resolution), and goes back to the quality setting when you zoom out.
+After zooming in, Airhand Plus asks the remote for a sharper picture once your fingers stop (720p / 1080p / 1440p / 4K steps, up to the remote's native resolution), and goes back to the quality setting when you zoom out.
 
 - **Keyboard**: the picture shrinks above it; an extra row has Esc, Tab, Ctrl, Alt, Shift, Win (⌘ for Macs), arrows, Home / End, PgUp / PgDn, Del, F1–F12. Modifiers are sticky: tap once for the next key, twice to lock. IME composition (pinyin…) shows above the row and is sent when committed
 - **Hardware keyboard**: physical keys are sent as key down / up (hold W in a game). Shortcuts the system keeps (⌘Tab, ⌘Space, Globe) can't be passed — use the shortcuts page
@@ -47,7 +47,7 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 - For a remote computer, the shortcuts page lets you add your own key combinations, change them with the pencil, reorder them after tapping Edit, and delete the ones you added. The list is saved on this iPhone or iPad separately for each remote OS (Mac uses ⌘C for Copy, Windows and Linux use Ctrl+C); built-in shortcuts added in later versions show up at the end
 - With the keyboard open for a remote computer, **Shortcuts** at the right end of the extra keys row swaps the system keyboard for the same list as buttons (with Add and Edit), at the keyboard's height; it turns into **Keyboard**, which switches back. The extra keys stay above both
 - **Clipboard**: text copied on the remote lands in this device's clipboard; the menu can send this device's text to the remote clipboard or type it (iOS asks once to allow pasting)
-- **Files**: files copied on the remote show a prompt; “Save to Files” transfers them into Files › On My iPhone › Airhand. “Send files” puts files from this device on the remote clipboard to paste there (only a list is sent until pasted)
+- **Files**: files copied on the remote show a prompt; “Save to Files” transfers them into Files › On My iPhone › Airhand Plus. “Send files” puts files from this device on the remote clipboard to paste there (only a list is sent until pasted)
 - **Sound** with adaptive jitter buffer; **A/V sync** for videos; **microphone** forwarding to Windows, macOS 14.2+ and Linux hosts, with system echo cancellation
 - **Privacy mode** (Windows and Mac hosts): blanks all of the remote monitors and disables its keyboard and mouse, so only you can see and control it. The page shows the current state (turning on, on, why it isn't available), and a failure also pops up a message. It turns off by itself after you disconnect and stays on while reconnecting. See [Usage → Privacy mode](usage.md#privacy-mode)
 - A quick trip to another app keeps the session; after a longer time in the background iOS suspends the app and the session reconnects when you return (with its resume token — no pairing code needed). On the home page the picture drops to 5 fps; the card at the top returns to it
@@ -74,13 +74,13 @@ Tap **Start sharing the screen** on the Share page and choose “Start Broadcast
 
 ## Updates
 
-Like computers and Android, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are under About in Settings: **Update channel** (**Stable** by default; **Pre-release** also announces the `-rc.N` versions being tested, and switching back to stable doesn't downgrade), **Check automatically** (on by default: when you return to Airhand, at most every 6 hours, announcing a new version once) and Check for updates.
+Like computers and Android, Airhand Plus checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are under About in Settings: **Update channel** (**Stable** by default; **Pre-release** also announces the `-rc.N` versions being tested, and switching back to stable doesn't downgrade), **Check automatically** (on by default: when you return to Airhand Plus, at most every 6 hours, announcing a new version once) and Check for updates.
 
 iOS doesn't let apps install updates themselves, and the released IPA has no real signature: when there's a new version, Download opens the release page; re-sign the IPA and install it over the old one like the first time (settings and saved devices are kept). Only released IPAs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates).
 
 ## Data
 
-Settings, saved devices, the end-to-end identity, control code, pairing state, signed-in account session (`account-session.json`), host binding credentials (`host-binding.json`), and game layouts live in the App Group (`group.app.airhand.ios`) container, readable only by Airhand and its broadcast extension, not backed up, deleted with the app. Received files are in the app's Documents/Airhand (visible in Files). Logs go to the system log (subsystem `app.airhand`).
+Settings, saved devices, the end-to-end identity, control code, pairing state, signed-in account session (`account-session.json`), host binding credentials (`host-binding.json`), and game layouts live in the App Group (`group.app.airhandplus.ios`) container, readable only by Airhand Plus and its broadcast extension, not backed up, deleted with the app. Received files are in the app's Documents/Airhand Plus (visible in Files). Logs go to the system log (subsystem `app.airhandplus`).
 
 ## Building
 

@@ -2,9 +2,9 @@ import AirhandCore
 import Foundation
 import os
 
-/// 日志：Rust 的 tracing 和 Swift 的都写进系统日志（子系统 app.airhand，Console.app 里能看到）
+/// 日志：Rust 的 tracing 和 Swift 的都写进系统日志（子系统 app.airhandplus，Console.app 里能看到）
 enum Log {
-    static let logger = Logger(subsystem: "app.airhand", category: "airhand")
+    static let logger = Logger(subsystem: "app.airhandplus", category: "airhand-plus")
 
     static func info(_ s: String) { logger.info("\(s, privacy: .public)") }
     static func warn(_ s: String) { logger.warning("\(s, privacy: .public)") }

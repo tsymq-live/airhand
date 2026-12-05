@@ -39,7 +39,7 @@ object ClipFiles {
     private const val TAG = "ClipFiles"
     private const val CHANNEL = "clipfiles"
     private const val NOTIFICATION = 7301
-    const val ACTION_SAVE = "app.airhand.android.SAVE_CLIP_FILES"
+    const val ACTION_SAVE = "app.airhandplus.android.SAVE_CLIP_FILES"
     const val EXTRA_KEY = "key"
     private const val CHUNK = 1 shl 20
 
@@ -174,7 +174,7 @@ object ClipFiles {
     /** 下载目录里的一个新文件：写的地方，写完时调用的（Android 10 起经 MediaStore，之前写进应用自己的下载目录） */
     private fun open(context: Context, dirs: List<String>, name: String): Pair<OutputStream, () -> Unit> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val rel = (listOf(Environment.DIRECTORY_DOWNLOADS, "Airhand") + dirs).joinToString("/")
+            val rel = (listOf(Environment.DIRECTORY_DOWNLOADS, "Airhand Plus") + dirs).joinToString("/")
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
@@ -195,7 +195,7 @@ object ClipFiles {
 
     /** Android 9 及更早存在哪里（应用自己的下载目录，不要存储权限） */
     private fun legacyDir(context: Context) =
-        File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "Airhand")
+        File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "Airhand Plus")
 
     /** 把对方的文件一块一块取下来写进 out */
     private fun copy(key: Long, path: List<String>, e: Entry, out: OutputStream) {

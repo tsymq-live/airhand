@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
 
-const PREFIX: &str = "airhand-webview-";
+const PREFIX: &str = "airhand-plus-webview-";
 #[cfg(target_os = "linux")]
-const PROCESS_PREFIX: &str = "airhand-run-";
+const PROCESS_PREFIX: &str = "airhand-plus-run-";
 
 /// 控制台 WebView 的数据目录（Windows / Linux；macOS 的 WKWebView 不需要）。
 #[cfg_attr(target_os = "macos", allow(dead_code))]

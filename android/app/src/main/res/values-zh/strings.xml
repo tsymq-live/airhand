@@ -44,7 +44,7 @@
 
     <!-- 远程页 -->
     <string name="connect_title">连接到设备</string>
-    <string name="connect_hint">输入对方 Airhand 上显示的 6 位控制码</string>
+    <string name="connect_hint">输入对方 Airhand Plus 上显示的 6 位控制码</string>
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
@@ -60,13 +60,13 @@
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
     <string name="share_intro_title">让别人远程协助这台手机</string>
-    <string name="share_intro_body">开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
+    <string name="share_intro_body">开始共享后，对方在 Airhand Plus 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
     <string name="share_start">开始共享屏幕</string>
     <string name="share_cancelled">已取消，没有开始共享</string>
     <string name="share_your_code">本机控制码</string>
     <string name="share_ready">等待对方连接</string>
-    <string name="share_code_message">用 Airhand 连接我的手机，控制码：%1$s</string>
-    <string name="share_codes_message">用 Airhand 连接我的手机，控制码：%1$s，配对码（只在第一次连接时要）：%2$s</string>
+    <string name="share_code_message">用 Airhand Plus 连接我的手机，控制码：%1$s</string>
+    <string name="share_codes_message">用 Airhand Plus 连接我的手机，控制码：%1$s，配对码（只在第一次连接时要）：%2$s</string>
     <string name="share_pairing">配对码</string>
     <string name="share_pairing_desc">第一次连接本机的设备还要输入这个配对码，配对之后只用控制码就能连</string>
     <string name="share_pairing_locked">有人多次输错配对码，配对已暂停。换一个配对码就恢复</string>
@@ -113,13 +113,13 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand Plus 托盘菜单里，手机在 Airhand Plus 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
-    <string name="a11y_guide_steps">1. 点“打开设置”，在无障碍里找到“Airhand 远程操作”（可能在“已下载的应用”或“已安装的服务”里）\n2. 打开开关并确认\n3. 返回 Airhand</string>
+    <string name="a11y_guide_steps">1. 点“打开设置”，在无障碍里找到“Airhand Plus 远程操作”（可能在“已下载的应用”或“已安装的服务”里）\n2. 打开开关并确认\n3. 返回 Airhand Plus</string>
     <string name="a11y_guide_restricted">如果开关是灰色的、提示“受限制的设置”：先点“应用信息”，再点右上角 ⋮ →“允许受限制的设置”，然后回来重新打开。</string>
-    <string name="accessibility_label">Airhand 远程操作</string>
+    <string name="accessibility_label">Airhand Plus 远程操作</string>
 
     <!-- 剪贴板里的文件（core/ClipFiles.kt） -->
     <string name="share_label">发给对方</string>
@@ -127,13 +127,13 @@
     <string name="clip_files_title">对方复制了 %1$d 项</string>
     <string name="clip_files_text">%1$s\n可以在别的应用里粘贴，或者保存到“下载”</string>
     <string name="clip_files_save">保存到下载</string>
-    <string name="clip_files_saved">已保存到“下载/Airhand”</string>
+    <string name="clip_files_saved">已保存到“下载/Airhand Plus”</string>
     <string name="clip_files_saved_app">已保存到 %1$s</string>
     <string name="clip_files_failed">%1$s 没有保存成功</string>
     <string name="clip_files_offered">已放进对方的剪贴板，到对方那里粘贴即可</string>
     <string name="clip_files_no_target">没有连着的设备</string>
     <string name="accessibility_summary">让正在查看本机的设备可以操作这台手机</string>
-    <string name="accessibility_description">开启后，通过 Airhand 连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。Airhand 不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
+    <string name="accessibility_description">开启后，通过 Airhand Plus 连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。Airhand Plus 不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
 
     <!-- 通知 -->
     <string name="notification_channel">屏幕共享</string>
@@ -219,9 +219,9 @@
     <plurals name="crash_log_count">
         <item quantity="other">%1$d 条 · 最近一次：%2$s</item>
     </plurals>
-    <string name="crash_log_text">Airhand 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
+    <string name="crash_log_text">Airhand Plus 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
     <string name="crash_log_cleared">已清除崩溃日志</string>
-    <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
+    <string name="crash_log_notice">Airhand Plus 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
 
     <!-- 更新（见 core/Update.kt） -->
@@ -235,14 +235,14 @@
     <string name="update_install">更新到 %1$s</string>
     <string name="update_download">从发布页面下载 %1$s</string>
     <string name="update_downloading">正在下载 %1$s… %2$d%%</string>
-    <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开 Airhand</string>
+    <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开 Airhand Plus</string>
     <string name="update_continue">继续安装</string>
     <string name="update_failed_check">没能检查更新：%1$s</string>
     <string name="update_failed_install">没能更新到 %1$s：%2$s</string>
     <string name="update_retry">点按重试</string>
     <string name="update_notes">更新说明</string>
     <string name="update_notes_desc">在浏览器里打开发布页面</string>
-    <string name="update_restart_note">安装时 Airhand 会关闭，正在进行的远程控制和屏幕共享会断开</string>
+    <string name="update_restart_note">安装时 Airhand Plus 会关闭，正在进行的远程控制和屏幕共享会断开</string>
     <string name="update_debug_note">调试版不能自己更新：请从发布页面下载新版本。</string>
     <string name="update_channel">更新通道</string>
     <string name="update_channel_stable">正式版</string>
@@ -250,13 +250,13 @@
     <string name="update_channel_prerelease">预发布版</string>
     <string name="update_channel_prerelease_desc">也更新到正在测试的版本（-rc）：新功能来得早，可能不稳定。换回正式版不会降级</string>
     <string name="update_auto">自动检查更新</string>
-    <string name="update_auto_desc">打开 Airhand 时检查（最多 6 小时一次）。点了“更新”才会安装</string>
-    <string name="update_found">Airhand 有新版本 %1$s</string>
+    <string name="update_auto_desc">打开 Airhand Plus 时检查（最多 6 小时一次）。点了“更新”才会安装</string>
+    <string name="update_found">Airhand Plus 有新版本 %1$s</string>
     <string name="update_now">更新</string>
     <string name="update_problem_network">连不上 GitHub（%1$s）</string>
     <string name="update_problem_corrupted">下载的文件校验不对</string>
     <string name="update_problem_declined">安装被取消了</string>
-    <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand，再从发布页面安装</string>
+    <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand Plus，再从发布页面安装</string>
     <string name="update_problem_install">安装失败（%1$s）</string>
 
     <!-- 画质预设（与桌面控制台相同） -->
@@ -375,8 +375,8 @@
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">已打开：对方的显示器全部黑屏、键盘鼠标不起作用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
     <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
-    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
+    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand Plus，并在安装时装上虚拟显示器驱动</string>
+    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand Plus（挡住它的键盘鼠标要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
@@ -384,9 +384,9 @@
     <string name="gamepads">手柄</string>
     <string name="gamepad_toggle">把手柄插到对方电脑上</string>
     <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
-    <string name="gamepad_no_driver_windows">对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand</string>
+    <string name="gamepad_no_driver_windows">对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand Plus 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand Plus</string>
     <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
-    <string name="gamepad_no_permission">对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则</string>
+    <string name="gamepad_no_permission">对方电脑上的 Airhand Plus 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand Plus 文档加一条 udev 规则</string>
     <string name="gamepad_failed">对方电脑没能插上虚拟手柄（%1$s），再用手柄时会重试</string>
     <string name="gamepad_unsupported">对方电脑不能接手柄</string>
     <string name="gamepad_unsupported_mac">对方是 Mac：macOS 不允许插虚拟手柄</string>
@@ -397,7 +397,7 @@
     <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
     <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
     <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：菜单 → 键盘与输入里的“手柄”关着</string>
-    <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
+    <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand Plus 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>
@@ -573,17 +573,17 @@
     <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
-    <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>
-    <string name="notice_mac_no_screen_input">对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作</string>
-    <string name="notice_mac_no_input">对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标</string>
-    <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand 菜单里打开“远程控制时暂停隔空投送”</string>
+    <string name="notice_android_no_input">对方手机没有开启 Airhand Plus 的“远程操作”（无障碍服务），只能看不能操作</string>
+    <string name="notice_mac_no_screen_input">对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作</string>
+    <string name="notice_mac_no_input">对方 Mac 没有允许 Airhand Plus 使用“辅助功能”，不能操作键盘和鼠标</string>
+    <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand Plus 菜单里打开“远程控制时暂停隔空投送”</string>
     <string name="notice_windows_to_go">对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码，帧率低。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启</string>
-    <string name="notice_mac_no_screen">对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
+    <string name="notice_mac_no_screen">对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
 
     <!-- 问题（类型，见 Rust 的 problem.rs） -->
     <string name="problem_server_unreachable">无法连接服务器：%1$s</string>
     <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，在设置里重新保存一次证书指纹</string>
-    <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand</string>
+    <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand Plus</string>
     <string name="problem_incompatible_update_server">与服务器版本不兼容：服务器较旧，请更新服务器</string>
     <string name="problem_server_lost">与服务器的连接已断开：%1$s</string>
     <string name="problem_not_connected">尚未连接到服务器，请稍候重试</string>
@@ -594,13 +594,13 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_guest_relay_disabled">服务器已禁止双方均未登录的游客连接，请先登录账号</string>
-    <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页</string>
+    <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand Plus，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
+    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand Plus 托盘菜单里，手机在对方 Airhand Plus 的“共享本机”页</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
-    <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
-    <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
-    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持</string>
+    <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand Plus</string>
+    <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand Plus</string>
+    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand Plus 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持</string>
     <string name="problem_remote_control_disabled">对方已关闭“允许远程控制本机”</string>
     <string name="problem_do_not_disturb">对方当前处于勿扰时段</string>
     <string name="problem_host_ended">对方结束了会话</string>
@@ -638,7 +638,7 @@
     <string name="account_oauth_github">使用 GitHub 登录</string>
     <string name="account_oauth_wechat">使用微信登录</string>
     <string name="account_browser_waiting">等待浏览器完成登录…</string>
-    <string name="account_browser_hint">请在打开的浏览器页面完成登录，完成后返回 Airhand 即可。</string>
+    <string name="account_browser_hint">请在打开的浏览器页面完成登录，完成后返回 Airhand Plus 即可。</string>
     <string name="account_username">用户名</string>
     <string name="account_password">密码</string>
     <string name="account_role_admin">管理员</string>
@@ -658,9 +658,9 @@
     <string name="account_sign_in_now">立即登录</string>
     <string name="account_sign_in_or_register">立即登录 / 注册账号</string>
     <string name="account_register_now">注册账号</string>
-    <string name="account_login_title">登录 Airhand</string>
+    <string name="account_login_title">登录 Airhand Plus</string>
     <string name="account_login_sub">同步云端设备与分组，解除访客中转限速</string>
-    <string name="account_register_title">创建 Airhand 账号</string>
+    <string name="account_register_title">创建 Airhand Plus 账号</string>
     <string name="account_register_sub">注册后自动登录，立即管理你的远程设备</string>
     <string name="account_setup_title">创建管理员账号</string>
     <string name="account_setup_sub">首次部署服务器，请创建初始管理员账号</string>

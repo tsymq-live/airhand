@@ -4,7 +4,7 @@
 import type { Msg } from "../lib/i18n.ts";
 
 export default {
-  "app.title": "Airhand 控制台",
+  "app.title": "Airhand Plus 控制台",
 
   // 通用
   "common.connecting": "连接中…",
@@ -94,7 +94,7 @@ export default {
   "update.upToDate": "已是最新版本",
   "update.available": "发现新版本 v{version}",
   "update.downloading": "正在下载 v{version}… {pct}%",
-  "update.installing": "正在安装 v{version}，装好后 Airhand 自动重新打开…",
+  "update.installing": "正在安装 v{version}，装好后 Airhand Plus 自动重新打开…",
   "update.failedCheck": "没能检查更新：{reason}",
   "update.failedInstall": "没能更新到 v{version}：{reason}",
   "update.prereleaseBadge": "预发布",
@@ -103,8 +103,8 @@ export default {
   "update.download": "去下载",
   "update.retry": "重试",
   "update.notes": "更新说明",
-  "update.restartHint": "更新时 Airhand 会重新启动，正在进行的远程连接会断开",
-  "update.manualHint": "这一份 Airhand 不能自己更新（不是用安装包装的），请从发布页面下载",
+  "update.restartHint": "更新时 Airhand Plus 会重新启动，正在进行的远程连接会断开",
+  "update.manualHint": "这一份 Airhand Plus 不能自己更新（不是用安装包装的），请从发布页面下载",
   "update.channel": "更新通道",
   "update.channel.stable": "正式版",
   "update.channel.prerelease": "预发布版",
@@ -115,7 +115,7 @@ export default {
   "update.problem.network": "连不上 GitHub（{detail}）",
   "update.problem.corrupted": "下载的文件校验不对，没有安装",
   "update.problem.declined": "没有得到允许（需要管理员权限）",
-  "update.problem.noPermission": "没有权限替换 Airhand，请用管理员账户更新，或者从发布页面手动下载",
+  "update.problem.noPermission": "没有权限替换 Airhand Plus，请用管理员账户更新，或者从发布页面手动下载",
   "update.problem.install": "安装失败（{detail}）",
 
   // 关闭控制台之前确认
@@ -126,7 +126,7 @@ export default {
 
   // 新建连接
   "connect.title": "连接到远程电脑",
-  "connect.hint": "打开对方电脑上 Airhand 托盘图标的菜单（Windows 在右下角点右键，macOS 在屏幕顶部的菜单栏），即可看到 6 位控制码",
+  "connect.hint": "打开对方电脑上 Airhand Plus 托盘图标的菜单（Windows 在右下角点右键，macOS 在屏幕顶部的菜单栏），即可看到 6 位控制码",
   "connect.prefer": "优先使用 {codec}",
   "connect.busy": "正在连接…",
   "connect.waitServer": "等待服务器连接…",
@@ -135,7 +135,7 @@ export default {
   "connect.quality": "画质",
   "connect.clear": "清空",
   "connect.pairing": "配对码",
-  "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
+  "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand Plus 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
   "connect.customQuality": "自定义画质",
   "connect.terminal": "终端",
   "connect.terminalTip": "不传画面，只在对方电脑上开一个命令行终端（适合运行 claude、codex、pi 这类程序）",
@@ -365,11 +365,11 @@ export default {
   "mic.ready": "打开后，在对方电脑的程序里选 {device} 作为录音设备。只在查看这个连接时发送",
   "mic.live": "正在发送，请在对方的程序里选择 {device} 录音",
   "mic.macPermission": "Mac 可能会要求允许使用这个设备的程序录制系统音频。",
-  "mic.noDriver": "对方电脑要先装驱动 usbip-win2（和手柄用的是同一个）：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",
-  "mic.preparing": "正在对方电脑上创建 Airhand Microphone，就绪后会自动开始转发",
+  "mic.noDriver": "对方电脑要先装驱动 usbip-win2（和手柄用的是同一个）：在那台电脑上重新运行 Airhand Plus 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand Plus",
+  "mic.preparing": "正在对方电脑上创建 Airhand Plus Microphone，就绪后会自动开始转发",
   // 旧版本的 Windows 被控端（用 Steam Streaming Microphone）
-  "mic.noDevice": "打开转发后，Airhand 会在对方电脑上安装 Steam 自带的虚拟麦克风驱动",
-  "mic.steamMissing": "请先在对方电脑上安装 Steam，Airhand 会用它自带的驱动转发麦克风",
+  "mic.noDevice": "打开转发后，Airhand Plus 会在对方电脑上安装 Steam 自带的虚拟麦克风驱动",
+  "mic.steamMissing": "请先在对方电脑上安装 Steam，Airhand Plus 会用它自带的驱动转发麦克风",
   "mic.setupFailed": "对方电脑上的 Steam 虚拟麦克风未就绪（{detail}）。处理后可重新打开转发来重试",
   "mic.busy": "另一个控制端正在用对方的麦克风，它关掉之后自动换成你",
   "mic.failed": "对方电脑打不开 {device}，正在重试（{detail}）",
@@ -387,7 +387,7 @@ export default {
   "virtual.on": "已开启（{w}×{h}），画面已自动切换到此虚拟屏幕",
   "virtual.onAuto": "已开启，画面已自动切换到此虚拟屏幕",
   "virtual.failed": "打开虚拟屏幕失败（{detail}），可以重试",
-  "virtual.unavailable": "对方电脑用不了虚拟屏幕：需要为所有用户安装 Airhand 并装上虚拟显示器驱动",
+  "virtual.unavailable": "对方电脑用不了虚拟屏幕：需要为所有用户安装 Airhand Plus 并装上虚拟显示器驱动",
   "virtual.resolution": "自定义分辨率",
   "virtual.auto": "自动",
   "virtual.width": "宽",
@@ -405,20 +405,20 @@ export default {
   "privacy.starting": "正在打开：对方电脑正在换成虚拟显示器并锁定本机屏幕，要几秒钟",
   "privacy.on": "已打开：对方电脑的显示器全部黑屏、键盘鼠标不起作用。断开连接 30 秒后自动恢复（期间重连会接着保持）",
   "privacy.failed": "没能打开（{detail}），对方的屏幕已经恢复。可以再试一次",
-  "privacy.unavailable": "对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动",
+  "privacy.unavailable": "对方电脑用不了：需要为所有用户安装 Airhand Plus，并在安装时装上虚拟显示器驱动",
   "privacy.notAllowed": "对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）",
   "privacy.note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
   // 对方是 Mac：显示器调黑、盖上黑窗口（依赖虚拟显示器与辅助功能）
   "privacy.offMac": "打开后将自动开启虚拟屏幕并调黑对方 Mac 实体显示器，锁住键盘鼠标与触控板",
   "privacy.startingMac": "正在打开",
-  "privacy.unavailableMac": "对方 Mac 用不了：需要先支持虚拟显示器，并在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand",
+  "privacy.unavailableMac": "对方 Mac 用不了：需要先支持虚拟显示器，并在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand Plus",
 
   // 手柄：这里接着的手柄插到对方电脑上，成为虚拟的 Xbox 360 手柄（见 lib/gamepad.ts）
   "gamepad.send": "把手柄插到对方电脑上",
   "gamepad.ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上（正在查看这个连接时），游戏可以让它震动",
-  "gamepad.noDriverWindows": "对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",
+  "gamepad.noDriverWindows": "对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand Plus 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand Plus",
   "gamepad.noDriverLinux": "对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput",
-  "gamepad.noPermission": "对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则",
+  "gamepad.noPermission": "对方电脑上的 Airhand Plus 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand Plus 文档加一条 udev 规则",
   "gamepad.failed": "对方电脑没能插上虚拟手柄（{detail}），再用手柄时会重试",
   "gamepad.unsupported": "对方电脑不能接手柄",
   "gamepad.unsupportedMac": "对方是 Mac：macOS 不允许插虚拟手柄",
@@ -457,12 +457,12 @@ export default {
   // 对方是 Mac 且缺少系统权限（两项都已授予时控制台直接撤下提示，不会显示）
   "notice.missingPermissions": (p) =>
     p.screen && p.input
-      ? "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作。需要那台电脑的用户在“系统设置 → 隐私与安全性”里允许这两项，然后重新打开 Airhand"
+      ? "对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作。需要那台电脑的用户在“系统设置 → 隐私与安全性”里允许这两项，然后重新打开 Airhand Plus"
       : p.input
-        ? "对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand"
-        : "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 屏幕与系统录音”里允许 Airhand，然后重新打开 Airhand",
+        ? "对方 Mac 没有允许 Airhand Plus 使用“辅助功能”，不能操作键盘和鼠标。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand Plus"
+        : "对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”，看不到画面，也听不到声音。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 屏幕与系统录音”里允许 Airhand Plus，然后重新打开 Airhand Plus",
   "notice.awdl":
-    "对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand 菜单里打开“远程控制时暂停隔空投送”",
+    "对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand Plus 菜单里打开“远程控制时暂停隔空投送”",
   "notice.windowsToGo":
     "对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码：帧率低、占 CPU。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启",
   // 本机产生的提示
@@ -471,9 +471,9 @@ export default {
   "notice.encoderFallback": "对方电脑无法正常使用 {codec} 编码，已改用 {to}",
   "notice.noOpus": "本机不支持 Opus 解码，无法播放远程声音",
   "notice.iosViewOnly": "对方是 iPhone / iPad：iOS 不允许别的应用操作它，只能看不能操作",
-  "notice.androidNoInput": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在 Airhand 的“共享本机”页里开启",
+  "notice.androidNoInput": "对方手机没有开启 Airhand Plus 的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在 Airhand Plus 的“共享本机”页里开启",
   "notice.fileError": "“{name}”传不了：{reason}",
-  "notice.filesUnsupported": "对方的 Airhand 版本较旧，不能通过剪贴板传文件",
+  "notice.filesUnsupported": "对方的 Airhand Plus 版本较旧，不能通过剪贴板传文件",
   "notice.gamepadUnavailable": "手柄没有发给对方：{reason}",
   "notice.unlockSucceeded": "已自动输入 PIN 解锁电脑",
   "notice.unlockFailed": "自动解锁未成功，请在画面中手动解锁或检查保存的 PIN",
@@ -509,7 +509,7 @@ export default {
   "problem.serverUnreachable": "无法连接服务器：{detail}",
   "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，请更新配置文件中固定的证书指纹（桌面版修改 config.toml 或删掉其中记住的 [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
   "problem.incompatible": (p) =>
-    Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
+    Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand Plus" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",
   // 连接被控端
   "problem.notConnected": "尚未连接到服务器，请稍候重试",
@@ -524,13 +524,13 @@ export default {
   "problem.doNotDisturb": "对方当前处于勿扰时段，暂时拒绝新的远程控制",
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   "problem.hostKeyChanged":
-    "对方的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
-  "problem.pairingRequired": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
+    "对方的身份和上次连接时不一样：可能是对方重装了 Airhand Plus，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
+  "problem.pairingRequired": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand Plus 托盘菜单里，手机在对方 Airhand Plus 的“共享本机”页",
   "problem.pairingFailed": "配对码不对，请核对对方显示的配对码",
   "problem.pairingUnavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
   "problem.peerIncompatible": (p) =>
-    Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的 Airhand" : "与对方电脑的版本不兼容：对方较旧，请对方更新 Airhand",
-  "problem.terminalUnavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持",
+    Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的 Airhand Plus" : "与对方电脑的版本不兼容：对方较旧，请对方更新 Airhand Plus",
+  "problem.terminalUnavailable": "对方没有开启远程终端（请对方在 Airhand Plus 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持",
   // 会话
   "problem.hostEnded": "对方结束了会话",
   "problem.hostUnresponsive": "对方电脑无响应",
@@ -541,7 +541,7 @@ export default {
   "problem.noSession": "会话不存在",
   "problem.noClipboardText": "本机剪贴板没有文本",
   "problem.failed": "出错了：{detail}",
-  "problem.consoleLost": "与 Airhand 控制端服务的连接断开了",
+  "problem.consoleLost": "与 Airhand Plus 控制端服务的连接断开了",
   "problem.clipboardBlocked": "浏览器不允许读取剪贴板，请在地址栏的网站设置里允许访问剪贴板",
 
   // 账号、网页授权、云端设备与分组
@@ -560,9 +560,9 @@ export default {
   "account.unbound": "未绑定",
   "account.bindHost": "绑定本机到此账号",
   "account.unbindHost": "解除本机绑定",
-  "account.authLoginTitle": "登录 Airhand",
+  "account.authLoginTitle": "登录 Airhand Plus",
   "account.authLoginSub": "同步云端设备与分组，解除游客中转限速",
-  "account.authRegisterTitle": "创建 Airhand 账号",
+  "account.authRegisterTitle": "创建 Airhand Plus 账号",
   "account.authRegisterSub": "注册后自动登录，立即管理你的远程设备",
   "account.authSetupTitle": "初始化管理员账号",
   "account.authSetupSub": "此服务器尚未初始化，创建首个管理员账号后即可开始使用",
@@ -674,7 +674,7 @@ export default {
   "home.nav.devices": "设备列表",
   "home.nav.assist": "远程协助",
   "home.nav.settings": "高级设置",
-  "home.nav.about": "关于 airhand",
+  "home.nav.about": "关于 Airhand Plus",
   "home.searchPlaceholder": "搜索设备名称或控制码…",
   "home.allDevices": "全部设备",
   "home.createGroup": "创建分组",
@@ -702,7 +702,7 @@ export default {
   "home.sortHint": "切换排序方式",
 
   // 软件锁屏弹窗
-  "appLock.title": "Airhand 已锁定",
+  "appLock.title": "Airhand Plus 已锁定",
   "appLock.subtitle": "请输入软件锁屏密码以继续操作",
   "appLock.placeholder": "输入锁屏密码",
   "appLock.showPassword": "显示密码",
@@ -720,7 +720,7 @@ export default {
 
   // 常规设置
   "settings.general.autostart": "开机自动启动",
-  "settings.general.autostartHint": "登录系统后自动运行 Airhand（保证随时可以被远程连接）",
+  "settings.general.autostartHint": "登录系统后自动运行 Airhand Plus（保证随时可以被远程连接）",
   "settings.general.preventSleep": "不自动睡眠",
   "settings.general.preventSleepHint": "被控端运行期间保持本机唤醒，避免锁屏或盒盖后断线",
   "settings.general.pauseAwdl": "远程控制时暂停隔空投送（AWDL）",

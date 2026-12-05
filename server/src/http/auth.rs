@@ -935,7 +935,7 @@ pub async fn create_ticket(
 ) -> Result<Response, ApiError> {
     let client_name = body
         .and_then(|Json(b)| b.client_name)
-        .unwrap_or_else(|| "Airhand Desktop".into())
+        .unwrap_or_else(|| "Airhand Plus Desktop".into())
         .trim()
         .chars()
         .take(64)
@@ -1011,7 +1011,7 @@ pub async fn approve_ticket(
     }
     let client_name = body
         .and_then(|Json(b)| b.client_name)
-        .unwrap_or_else(|| "Airhand Desktop".into());
+        .unwrap_or_else(|| "Airhand Plus Desktop".into());
     let (token, session) = state
         .store
         .create_session(&user.user_id, "desktop", &client_name, &ctx.ip.to_string())
@@ -1286,7 +1286,7 @@ pub async fn oauth_callback(
             }
             return Ok(Html(oauth_done_html(
                 "Account Linked",
-                "Your third-party identity has been linked. You can return to Airhand.",
+                "Your third-party identity has been linked. You can return to Airhand Plus.",
             ))
             .into_response());
         }
@@ -1307,7 +1307,7 @@ pub async fn oauth_callback(
                     .create_session(
                         &user.id,
                         "desktop",
-                        "Airhand Desktop (OAuth)",
+                        "Airhand Plus Desktop (OAuth)",
                         &ctx.ip.to_string(),
                     )
                     .await?;
@@ -1325,12 +1325,12 @@ pub async fn oauth_callback(
                     let _ = state.store.revoke_session(&user.id, &session.id).await;
                     return Err(ApiError::bad_request(
                         "invalid_ticket",
-                        "desktop login ticket expired; please restart login from Airhand",
+                        "desktop login ticket expired; please restart login from Airhand Plus",
                     ));
                 }
                 return Ok(Html(oauth_done_html(
                     "Sign-in Complete",
-                    "You are signed in. You may close this browser tab and return to the Airhand app.",
+                    "You are signed in. You may close this browser tab and return to the Airhand Plus app.",
                 ))
                 .into_response());
             }
@@ -1352,7 +1352,7 @@ pub async fn oauth_callback(
                 [(SET_COOKIE, cookie)],
                 Html(oauth_done_html(
                     "Sign-in Complete",
-                    "You are now signed in to Airhand.",
+                    "You are now signed in to Airhand Plus.",
                 )),
             )
                 .into_response());

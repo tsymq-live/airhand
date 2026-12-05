@@ -280,7 +280,7 @@ export async function download(
     zip.file(name, parts, want.mtime);
   }
   const first = items[0]?.path[0] ?? "files";
-  save(zip.finish(), `${items.length === 1 ? first : "airhand-files"}.zip`);
+  save(zip.finish(), `${items.length === 1 ? first : "airhand-plus-files"}.zip`);
   return true;
 }
 

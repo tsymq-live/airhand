@@ -1,18 +1,18 @@
-// macOS：Airhand 的 AWDL 助手（Airhand 这边的说明见 awdl/mod.rs）。
+// macOS：Airhand Plus 的 AWDL 助手（Airhand Plus 这边的说明见 awdl/mod.rs）。
 //
-// 由 launchd 以 root 身份按需启动（/Library/LaunchDaemons/app.airhand.awdl.plist，有连接来了才启动），
+// 由 launchd 以 root 身份按需启动（/Library/LaunchDaemons/app.airhandplus.awdl.plist，有连接来了才启动），
 // 只做一件事：有远程控制会话"拿着"它的时候让 awdl0 一直关着——系统（隔空投送、接力、随航……）随时会把它打开，
-// 路由套接字一报接口变了就再关上；最后一个拿着的连接断开（会话结束，Airhand 退出或者崩溃也一样）时恢复成
+// 路由套接字一报接口变了就再关上；最后一个拿着的连接断开（会话结束，Airhand Plus 退出或者崩溃也一样）时恢复成
 // 拿着之前的样子。没有连接 30 秒之后退出，下一次连接来了 launchd 再启动它。
 //
 // 协议（Unix 套接字，一行一条，都是 ASCII）：
-//   助手 → 连上来的：  "airhand-awdl <版本>\n"
+//   助手 → 连上来的：  "airhand-plus-awdl <版本>\n"
 //   连上来的 → 助手：  "hold\n"           拿着：这条连接开着期间 awdl0 一直关着
 //   助手 → 连上来的：  "ok\n"             已经关上了（或者这台 Mac 没有 awdl0）
 //                     "error <errno>\n"  没关上（之后照样一直在关）
 // 别的输入、太长的一行：断开这条连接。不接受任何参数（接口名、路径……都是写死的）。
 //
-// 调试：`app.airhand.awdl --socket <路径>` 不经过 launchd，自己监听这个路径（不是 root 时关不上 awdl0，回答 error）。
+// 调试：`app.airhandplus.awdl --socket <路径>` 不经过 launchd，自己监听这个路径（不是 root 时关不上 awdl0，回答 error）。
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,8 +33,8 @@
 #include <time.h>
 #include <unistd.h>
 
-// 改了协议或者行为就加一：Airhand 读已安装的助手里的这一行，旧了就提示更新（见 awdl/helper.rs）
-#define GREETING "airhand-awdl 1\n"
+// 改了协议或者行为就加一：Airhand Plus 读已安装的助手里的这一行，旧了就提示更新（见 awdl/helper.rs）
+#define GREETING "airhand-plus-awdl 1\n"
 #define IFNAME "awdl0"
 // 同时连着的最多这么多（每个远程控制会话一条，再多的直接断开）
 #define MAX_CLIENTS 16
@@ -257,7 +257,7 @@ static int listen_at(const char *path) {
 }
 
 int main(int argc, char **argv) {
-    logger = os_log_create("app.airhand.awdl", "helper");
+    logger = os_log_create("app.airhandplus.awdl", "helper");
     signal(SIGPIPE, SIG_IGN);
 
     int listeners[MAX_LISTENERS];

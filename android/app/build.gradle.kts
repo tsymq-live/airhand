@@ -62,7 +62,7 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "app.airhand.android"
+        applicationId = "app.airhandplus.android"
         minSdk = 24
         targetSdk = 35
         versionCode = appVersionCode
@@ -141,7 +141,7 @@ android {
 }
 
 base {
-    archivesName.set("Airhand-$appVersion")
+    archivesName.set("AirhandPlus-$appVersion")
 }
 
 // ───────────── Rust 核心：用 cargo-ndk 编译 ../native，输出到 build/rustJniLibs/<abi>/ ─────────────
