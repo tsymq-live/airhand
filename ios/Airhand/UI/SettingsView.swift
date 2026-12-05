@@ -216,9 +216,11 @@ struct SettingsView: View {
             if acct.serverInfo?.needsSetup == true {
                 Button {
                     Task {
-                        if let u = acct.apiUrl ?? acct.serverInfo?.publicApiUrl ?? (await acct.resolveApiUrl()),
-                           let url = URL(string: u)
-                        {
+                        var resolved = acct.apiUrl ?? acct.serverInfo?.publicApiUrl
+                        if resolved == nil {
+                            resolved = await acct.resolveApiUrl()
+                        }
+                        if let u = resolved, let url = URL(string: u) {
                             _ = await UIApplication.shared.open(url)
                         }
                     }
