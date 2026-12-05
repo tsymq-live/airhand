@@ -920,6 +920,14 @@ function disableClipboardSyncIfDisallowed(sec: SecuritySettingsView) {
   }
 }
 
+let settingsEventSeq = 0;
+
+function applySettingsSnapshot(snap: AllSettingsSnapshot) {
+  store.setSettings(snap);
+  disableClipboardSyncIfDisallowed(snap.security);
+  if (store.get().immersive) void syncKeyboardLock(true);
+}
+
 export function initSettings(): () => void {
   sessionHotkeys.onConsoleShortcut = (e) => handleConsoleShortcut(e, true);
   sessionHotkeys.onToggleFullscreen = () => { void toggleFullscreen(); };
@@ -927,19 +935,38 @@ export function initSettings(): () => void {
   if (!sb) return () => {};
   let checkedInitialLock = false;
   const applySnap = (snap: AllSettingsSnapshot) => {
-    store.setSettings(snap);
+    applySettingsSnapshot(snap);
     if (!checkedInitialLock) {
       checkedInitialLock = true;
       if (snap.security.appLockEnabled && snap.security.appLockOnOpen && snap.security.hasLockPassword) {
         store.setAppLocked(true);
       }
     }
-    disableClipboardSyncIfDisallowed(snap.security);
-    if (store.get().immersive) void syncKeyboardLock(true);
   };
-  const unChanged = sb.onChanged(applySnap);
-  void sb.get().then(applySnap).catch((e) => console.warn("can't load client settings", e));
+  const unChanged = sb.onChanged((snap) => {
+    settingsEventSeq += 1;
+    applySnap(snap);
+  });
+  const seq = settingsEventSeq;
+  void sb.get()
+    .then((snap) => {
+      if (seq === settingsEventSeq) applySnap(snap);
+    })
+    .catch((e) => console.warn("can't load client settings", e));
   return unChanged;
+}
+
+export async function refreshSettings(): Promise<AllSettingsSnapshot | null> {
+  const sb = api.settings;
+  if (!sb) return null;
+  const seq = settingsEventSeq;
+  try {
+    const snap = await sb.get();
+    if (seq === settingsEventSeq) applySettingsSnapshot(snap);
+    return snap;
+  } catch {
+    return null;
+  }
 }
 
 export async function saveKeyboardSettings(keyboard: KeyboardSettings): Promise<KeyboardSettings | null> {

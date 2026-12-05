@@ -10,7 +10,7 @@ import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
-  IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
+  IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMinimize,
 } from "./Icons";
 import { Logo } from "./Logo";
 
@@ -234,17 +234,10 @@ function CloseButton({ view, title }: { view: string; title: string }) {
 export function WindowButtons() {
   const t = useT();
   const frame = api.frame!;
-  const [maximized, setMaximized] = useState(false);
-  useEffect(() => {
-    const update = () => void frame.isMaximized().then((m) => { setMaximized(m); document.documentElement.classList.toggle("maximized", m); });
-    update();
-    return frame.onResized(update);
-  }, [frame]);
   return (
     <div className="win-buttons">
-      <button className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}><IconWinMinimize /></button>
-      <button className="win-btn" title={t(maximized ? "window.restore" : "window.maximize")} onMouseDown={keepFocus} onClick={() => void frame.toggleMaximize()}>{maximized ? <IconWinRestore /> : <IconWinMaximize />}</button>
-      <button className="win-btn close" title={t("window.close")} onClick={() => void frame.close()}><IconWinClose /></button>
+      <button type="button" className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}><IconWinMinimize /></button>
+      <button type="button" className="win-btn close" title={t("window.close")} onClick={() => void frame.close()}><IconWinClose /></button>
     </div>
   );
 }

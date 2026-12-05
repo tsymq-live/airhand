@@ -2,6 +2,12 @@ package app.airhand.android.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Close
@@ -38,18 +46,21 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,8 +69,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -411,44 +425,160 @@ fun AuthDialog(
         }
     }
 
+    val scrollState = rememberScrollState()
+    val showBarTitle by remember { derivedStateOf { scrollState.value > 140 } }
+    LaunchedEffect(mode, challenge, resetDone) {
+        scrollState.animateScrollTo(0)
+    }
+
+    val title = when {
+        isSetup -> stringResource(R.string.account_setup_title)
+        challenge != null -> stringResource(R.string.account_verify_login_title)
+        mode == AuthModalMode.FORGOT -> stringResource(R.string.account_forgot_title)
+        mode == AuthModalMode.REGISTER -> stringResource(R.string.account_register_title)
+        else -> stringResource(R.string.account_login_title)
+    }
+    val subtitle = when {
+        isSetup -> stringResource(R.string.account_setup_sub)
+        challenge != null -> {
+            val ch = challenge!!
+            if (ch.needsEmailBinding) {
+                stringResource(R.string.account_verify_login_bind_sub)
+            } else {
+                stringResource(R.string.account_verify_login_sent_sub, ch.maskedEmail)
+            }
+        }
+        mode == AuthModalMode.FORGOT -> stringResource(R.string.account_forgot_sub)
+        mode == AuthModalMode.REGISTER -> stringResource(R.string.account_register_sub)
+        else -> stringResource(R.string.account_login_sub)
+    }
+
     Dialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = !busy,
+            dismissOnClickOutside = !busy,
+        ),
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 420.dp),
-            shape = RoundedCornerShape(24.dp),
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .imePadding()
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 0.dp,
-            shadowElevation = 12.dp,
+            shadowElevation = 16.dp,
         ) {
-            Box(Modifier.fillMaxWidth()) {
-                IconButton(
-                    onClick = { if (!busy) onDismiss() },
-                    enabled = !busy,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+            ) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
                 ) {
-                    Icon(
-                        Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.cancel),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!isSetup && !acct.browserLoginPending && (challenge != null || mode == AuthModalMode.FORGOT)) {
+                            IconButton(
+                                onClick = {
+                                    error = null
+                                    password = ""
+                                    resetEmailState()
+                                    if (mode == AuthModalMode.FORGOT) switchMode(AuthModalMode.LOGIN)
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = stringResource(R.string.account_back_to_login),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.size(40.dp))
+                        }
+
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showBarTitle,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                            ) {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { if (!busy) onDismiss() },
+                            enabled = !busy,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.close),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState)
+                        .padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Logo(48.dp)
+                    Logo(52.dp)
 
                     if (isSetup) {
                         Surface(
@@ -465,38 +595,19 @@ fun AuthDialog(
                         }
                     }
 
-                    val title = when {
-                        isSetup -> stringResource(R.string.account_setup_title)
-                        challenge != null -> stringResource(R.string.account_verify_login_title)
-                        mode == AuthModalMode.FORGOT -> stringResource(R.string.account_forgot_title)
-                        mode == AuthModalMode.REGISTER -> stringResource(R.string.account_register_title)
-                        else -> stringResource(R.string.account_login_title)
-                    }
-                    val subtitle = when {
-                        isSetup -> stringResource(R.string.account_setup_sub)
-                        challenge != null -> {
-                            val ch = challenge!!
-                            if (ch.needsEmailBinding) {
-                                stringResource(R.string.account_verify_login_bind_sub)
-                            } else {
-                                stringResource(R.string.account_verify_login_sent_sub, ch.maskedEmail)
-                            }
-                        }
-                        mode == AuthModalMode.FORGOT -> stringResource(R.string.account_forgot_sub)
-                        mode == AuthModalMode.REGISTER -> stringResource(R.string.account_register_sub)
-                        else -> stringResource(R.string.account_login_sub)
-                    }
                     Text(
                         title,
                         style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
                     Text(
                         subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp),
                     )
 
                     if (!isSetup && !acct.browserLoginPending && mode != AuthModalMode.FORGOT && challenge == null) {
@@ -506,28 +617,35 @@ fun AuthDialog(
                         )
                     }
 
-                    error?.let { msg ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    AnimatedVisibility(
+                        visible = error != null,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        error?.let { msg ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                             ) {
-                                Icon(
-                                    Icons.Outlined.WarningAmber,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    msg,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.WarningAmber,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        msg,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
                             }
                         }
                     }
@@ -569,7 +687,7 @@ fun AuthDialog(
                         isSetup -> {
                             AuthTextField(
                                 value = username,
-                                onValueChange = { username = it },
+                                onValueChange = { username = it; error = null },
                                 label = stringResource(R.string.account_username),
                                 placeholder = stringResource(R.string.account_username_hint),
                                 leading = Icons.Outlined.Person,
@@ -578,16 +696,17 @@ fun AuthDialog(
                             )
                             AuthTextField(
                                 value = displayName,
-                                onValueChange = { displayName = it },
+                                onValueChange = { displayName = it; error = null },
                                 label = stringResource(R.string.account_display_name),
                                 placeholder = stringResource(R.string.account_display_name_hint),
                                 leading = Icons.Outlined.Badge,
                                 enabled = !busy,
                                 imeAction = ImeAction.Next,
+                                autoCorrectEnabled = true,
                             )
                             AuthPasswordField(
                                 value = password,
-                                onValueChange = { password = it },
+                                onValueChange = { password = it; error = null },
                                 label = stringResource(R.string.account_password),
                                 placeholder = stringResource(R.string.account_password_hint),
                                 visible = showPwd,
@@ -597,7 +716,7 @@ fun AuthDialog(
                             )
                             AuthPasswordField(
                                 value = confirmPassword,
-                                onValueChange = { confirmPassword = it },
+                                onValueChange = { confirmPassword = it; error = null },
                                 label = stringResource(R.string.account_confirm_password),
                                 placeholder = stringResource(R.string.account_confirm_password_hint),
                                 visible = showConfirmPwd,
@@ -620,16 +739,17 @@ fun AuthDialog(
                             if (needAddress) {
                                 AuthEmailField(
                                     value = email,
-                                    onValueChange = { email = it },
+                                    onValueChange = { email = it; error = null },
                                     label = stringResource(R.string.account_email),
                                     enabled = !busy,
                                 )
                             }
                             EmailCodeRow(
                                 code = emailCode,
-                                onCodeChange = { emailCode = it },
+                                onCodeChange = { emailCode = it; error = null },
                                 enabled = !busy,
                                 canSend = !busy && !sendingCode && cooldown == 0 && (!needAddress || AccountAuthRules.isValidEmail(email.trim())),
+                                sendingCode = sendingCode,
                                 cooldown = cooldown,
                                 codeSent = codeSent,
                                 imeAction = ImeAction.Done,
@@ -726,15 +846,16 @@ fun AuthDialog(
                         mode == AuthModalMode.FORGOT -> {
                             AuthEmailField(
                                 value = email,
-                                onValueChange = { email = it },
+                                onValueChange = { email = it; error = null },
                                 label = stringResource(R.string.account_email),
                                 enabled = !busy,
                             )
                             EmailCodeRow(
                                 code = emailCode,
-                                onCodeChange = { emailCode = it },
+                                onCodeChange = { emailCode = it; error = null },
                                 enabled = !busy,
                                 canSend = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
+                                sendingCode = sendingCode,
                                 cooldown = cooldown,
                                 codeSent = codeSent,
                                 imeAction = ImeAction.Next,
@@ -767,7 +888,7 @@ fun AuthDialog(
                             }
                             AuthPasswordField(
                                 value = password,
-                                onValueChange = { password = it },
+                                onValueChange = { password = it; error = null },
                                 label = stringResource(R.string.account_new_password),
                                 placeholder = stringResource(R.string.account_password_hint),
                                 visible = showPwd,
@@ -777,7 +898,7 @@ fun AuthDialog(
                             )
                             AuthPasswordField(
                                 value = confirmPassword,
-                                onValueChange = { confirmPassword = it },
+                                onValueChange = { confirmPassword = it; error = null },
                                 label = stringResource(R.string.account_confirm_password),
                                 placeholder = stringResource(R.string.account_confirm_password_hint),
                                 visible = showConfirmPwd,
@@ -849,7 +970,7 @@ fun AuthDialog(
                         mode == AuthModalMode.REGISTER -> {
                             AuthTextField(
                                 value = username,
-                                onValueChange = { username = it },
+                                onValueChange = { username = it; error = null },
                                 label = stringResource(R.string.account_username),
                                 placeholder = stringResource(R.string.account_username_hint),
                                 leading = Icons.Outlined.Person,
@@ -858,25 +979,27 @@ fun AuthDialog(
                             )
                             AuthTextField(
                                 value = displayName,
-                                onValueChange = { displayName = it },
+                                onValueChange = { displayName = it; error = null },
                                 label = stringResource(R.string.account_display_name),
                                 placeholder = stringResource(R.string.account_display_name_hint),
                                 leading = Icons.Outlined.Badge,
                                 enabled = !busy,
                                 imeAction = ImeAction.Next,
+                                autoCorrectEnabled = true,
                             )
                             AuthEmailField(
                                 value = email,
-                                onValueChange = { email = it },
+                                onValueChange = { email = it; error = null },
                                 label = stringResource(if (verifyEmailOnRegister) R.string.account_email else R.string.account_email_optional),
                                 enabled = !busy,
                             )
                             if (verifyEmailOnRegister) {
                                 EmailCodeRow(
                                     code = emailCode,
-                                    onCodeChange = { emailCode = it },
+                                    onCodeChange = { emailCode = it; error = null },
                                     enabled = !busy,
                                     canSend = !busy && !sendingCode && cooldown == 0 && AccountAuthRules.isValidEmail(email.trim()),
+                                    sendingCode = sendingCode,
                                     cooldown = cooldown,
                                     codeSent = codeSent,
                                     imeAction = ImeAction.Next,
@@ -885,7 +1008,7 @@ fun AuthDialog(
                             }
                             AuthPasswordField(
                                 value = password,
-                                onValueChange = { password = it },
+                                onValueChange = { password = it; error = null },
                                 label = stringResource(R.string.account_password),
                                 placeholder = stringResource(R.string.account_password_hint),
                                 visible = showPwd,
@@ -895,7 +1018,7 @@ fun AuthDialog(
                             )
                             AuthPasswordField(
                                 value = confirmPassword,
-                                onValueChange = { confirmPassword = it },
+                                onValueChange = { confirmPassword = it; error = null },
                                 label = stringResource(R.string.account_confirm_password),
                                 placeholder = stringResource(R.string.account_confirm_password_hint),
                                 visible = showConfirmPwd,
@@ -907,7 +1030,7 @@ fun AuthDialog(
                             if (regMode == "invite") {
                                 AuthTextField(
                                     value = inviteCode,
-                                    onValueChange = { inviteCode = it },
+                                    onValueChange = { inviteCode = it; error = null },
                                     label = stringResource(R.string.account_invite_code),
                                     placeholder = stringResource(R.string.account_invite_code_hint),
                                     leading = Icons.Outlined.Key,
@@ -932,7 +1055,7 @@ fun AuthDialog(
                         else -> {
                             AuthTextField(
                                 value = username,
-                                onValueChange = { username = it },
+                                onValueChange = { username = it; error = null },
                                 label = stringResource(R.string.account_username_or_email),
                                 placeholder = stringResource(R.string.account_username_or_email),
                                 leading = Icons.Outlined.Person,
@@ -941,7 +1064,7 @@ fun AuthDialog(
                             )
                             AuthPasswordField(
                                 value = password,
-                                onValueChange = { password = it },
+                                onValueChange = { password = it; error = null },
                                 label = stringResource(R.string.account_password),
                                 placeholder = stringResource(R.string.account_password),
                                 visible = showPwd,
@@ -955,16 +1078,16 @@ fun AuthDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                 ) {
-                                    TextButton(
-                                        onClick = { switchMode(AuthModalMode.FORGOT) },
-                                        enabled = !busy,
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.account_forgot_password),
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
+                                    Text(
+                                        stringResource(R.string.account_forgot_password),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !busy) { switchMode(AuthModalMode.FORGOT) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    )
                                 }
                             }
                             AuthPrimaryButton(
@@ -999,53 +1122,92 @@ fun AuthDialog(
 
                     if (!isSetup && !acct.browserLoginPending && challenge == null) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (mode == AuthModalMode.LOGIN) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        stringResource(R.string.account_no_account),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    TextButton(
-                                        onClick = { switchMode(AuthModalMode.REGISTER) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            when (mode) {
+                                AuthModalMode.LOGIN -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
                                     ) {
-                                        Text(stringResource(R.string.account_switch_to_register), style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            stringResource(R.string.account_no_account),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            stringResource(R.string.account_switch_to_register),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !busy) { switchMode(AuthModalMode.REGISTER) }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        )
                                     }
                                 }
-                            } else if (mode == AuthModalMode.FORGOT) {
-                                TextButton(
-                                    onClick = { switchMode(AuthModalMode.LOGIN) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) {
-                                    Text(stringResource(R.string.account_back_to_login), style = MaterialTheme.typography.bodySmall)
-                                }
-                            } else {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                AuthModalMode.FORGOT -> {
                                     Text(
-                                        stringResource(R.string.account_has_account),
+                                        stringResource(R.string.account_back_to_login),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !busy) { switchMode(AuthModalMode.LOGIN) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
                                     )
-                                    TextButton(
-                                        onClick = { switchMode(AuthModalMode.LOGIN) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                }
+                                AuthModalMode.REGISTER -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
                                     ) {
-                                        Text(stringResource(R.string.account_switch_to_login), style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            stringResource(R.string.account_has_account),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            stringResource(R.string.account_switch_to_login),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !busy) { switchMode(AuthModalMode.LOGIN) }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        )
                                     }
                                 }
                             }
                             if (showBrowserOAuth && !portalUrl.isNullOrBlank()) {
-                                TextButton(
-                                    onClick = { openExternal(portalUrl) },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !busy) { openExternal(portalUrl) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
-                                    Text(stringResource(R.string.account_open_portal), style = MaterialTheme.typography.bodySmall)
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.OpenInNew,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        stringResource(R.string.account_open_portal),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                         }
@@ -1067,13 +1229,13 @@ private fun AuthPrimaryButton(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(46.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp),
     ) {
         if (busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
             Spacer(Modifier.width(8.dp))
         }
-        Text(text)
+        Text(text, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1102,6 +1264,7 @@ private fun EmailCodeRow(
     onCodeChange: (String) -> Unit,
     enabled: Boolean,
     canSend: Boolean,
+    sendingCode: Boolean,
     cooldown: Int,
     codeSent: Boolean,
     imeAction: ImeAction,
@@ -1110,7 +1273,7 @@ private fun EmailCodeRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AuthTextField(
@@ -1125,20 +1288,35 @@ private fun EmailCodeRow(
             keyboardType = KeyboardType.Number,
             modifier = Modifier.weight(1f),
         )
-        OutlinedButton(
+        FilledTonalButton(
             onClick = onSend,
             enabled = canSend,
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.height(56.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .height(56.dp),
         ) {
-            Text(
-                when {
-                    cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
-                    codeSent -> stringResource(R.string.account_resend_code)
-                    else -> stringResource(R.string.account_send_code)
-                },
-                maxLines = 1,
-            )
+            if (sendingCode) {
+                CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            } else {
+                Text(
+                    when {
+                        cooldown > 0 -> stringResource(R.string.account_resend_in, cooldown)
+                        codeSent -> stringResource(R.string.account_resend_code)
+                        else -> stringResource(R.string.account_send_code)
+                    },
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -1151,35 +1329,53 @@ private fun AuthSegmentedTabs(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Row(modifier = Modifier.padding(3.dp)) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             listOf(
                 AuthModalMode.LOGIN to stringResource(R.string.account_tab_login),
                 AuthModalMode.REGISTER to stringResource(R.string.account_tab_register),
             ).forEach { (item, label) ->
                 val active = item == mode
-                Box(
+                Surface(
                     modifier = Modifier
                         .weight(1f)
+                        .height(38.dp)
                         .clip(CircleShape)
-                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                        .clickable { onSelect(item) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                        .clickable { onSelect(item) },
+                    shape = CircleShape,
+                    color = if (active) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                    shadowElevation = if (active) 1.dp else 0.dp,
+                    border = if (active) BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                 ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun authFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
+    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
+    unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    focusedLabelColor = MaterialTheme.colorScheme.primary,
+)
 
 @Composable
 private fun AuthTextField(
@@ -1192,8 +1388,10 @@ private fun AuthTextField(
     imeAction: ImeAction,
     onDone: () -> Unit = {},
     keyboardType: KeyboardType = KeyboardType.Text,
+    autoCorrectEnabled: Boolean = false,
     modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1203,8 +1401,19 @@ private fun AuthTextField(
         placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(leading, contentDescription = null, modifier = Modifier.size(18.dp)) },
         shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        colors = authFieldColors(),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType,
+            imeAction = imeAction,
+            autoCorrectEnabled = autoCorrectEnabled,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            onDone = {
+                focusManager.clearFocus()
+                onDone()
+            },
+        ),
         modifier = modifier,
     )
 }
@@ -1221,6 +1430,7 @@ private fun AuthPasswordField(
     imeAction: ImeAction,
     onDone: () -> Unit = {},
 ) {
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1240,8 +1450,19 @@ private fun AuthPasswordField(
         },
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        colors = authFieldColors(),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = imeAction,
+            autoCorrectEnabled = false,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            onDone = {
+                focusManager.clearFocus()
+                onDone()
+            },
+        ),
         modifier = Modifier.fillMaxWidth(),
     )
 }
@@ -1264,12 +1485,15 @@ private fun OAuthButtons(
             enabled = !busy,
             shape = CircleShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-            modifier = Modifier.fillMaxWidth().height(42.dp),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
         ) {
             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.account_sign_in_browser), maxLines = 1)
+            Text(stringResource(R.string.account_sign_in_browser), fontWeight = FontWeight.Medium, maxLines = 1)
         }
         providers.forEach { (id, labelRes, shown) ->
             if (shown) {
@@ -1278,9 +1502,13 @@ private fun OAuthButtons(
                     enabled = !busy,
                     shape = CircleShape,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
                 ) {
-                    Text(stringResource(labelRes))
+                    Text(stringResource(labelRes), fontWeight = FontWeight.Medium)
                 }
             }
         }

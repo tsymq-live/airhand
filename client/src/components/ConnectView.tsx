@@ -1,11 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { CloudSavedDevice, Codec, DeviceGroup, OwnedDevice, SavedDevice } from "../lib/api";
+import type { CloudSavedDevice, Codec, DeviceGroup, HostSettingsAction, OwnedDevice, SavedDevice } from "../lib/api";
 import { api } from "../lib/api";
 import {
   createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
   loadDevices, lockApp, moveCloudSavedGroup, moveOwnedDeviceGroup, openSession,
-  openTerminal, removeCloudSaved, renameCloudGroup, renameCloudSaved, renameDevice,
-  renameOwnedDevice, resetDraft, restoreDevice, setDeviceUnlockPin, toAccountError,
+  openTerminal, refreshSettings, removeCloudSaved, renameCloudGroup, renameCloudSaved, renameDevice,
+  renameOwnedDevice, resetDraft, restoreDevice, runHostSettingsAction, setDeviceUnlockPin, toAccountError,
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
@@ -17,12 +17,12 @@ import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "..
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft, type HomeTab } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
-import { ServerIndicator } from "./AppMenu";
+import { CopyButton, ServerIndicator } from "./AppMenu";
 import {
   DeviceOsIcon, IconAssist, IconBolt, IconChevronLeft, IconChevronRight, IconClose,
   IconEye, IconEyeOff, IconFolder, IconGridFilled, IconInfo, IconLock, IconMonitor,
   IconMoreVertical, IconPencil, IconPlay, IconRefresh, IconSearch, IconSettings,
-  IconSort, IconTerminal, IconUser, IconWarn,
+  IconShield, IconSort, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
@@ -565,6 +565,192 @@ function UnlockPinDialog({ row, savedPin, onClose }: { row: UnifiedDevice; saved
   );
 }
 
+function HostCodeCard() {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const server = useStore((s) => s.server);
+  const settings = useStore((s) => s.settings);
+  const host = settings?.host ?? null;
+  const sec = settings?.security ?? null;
+  const [showPairing, setShowPairing] = useState(false);
+  const [busyAction, setBusyAction] = useState<HostSettingsAction | null>(null);
+  const [hostError, setHostError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!store.get().settings?.host.code) void refreshSettings();
+  }, []);
+
+  const triggerHost = (action: HostSettingsAction) => {
+    if (busyAction !== null) return;
+    setBusyAction(action);
+    setHostError(null);
+    void runHostSettingsAction(action)
+      .catch((err) => setHostError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusyAction(null));
+  };
+
+  const rawCode = host?.code ? String(host.code).padStart(6, "0") : "";
+  const formattedCode = rawCode ? fmtCode(rawCode) : "--- ---";
+  const rawPairing = host?.pairing ?? "";
+  const formattedPairing = rawPairing ? fmtCode(rawPairing) : "";
+  const disabledRemote = Boolean(sec && !sec.allowRemoteControl);
+  const dndActive = Boolean(sec?.dndActive);
+  const activeControllers = host?.activeControllers ?? 0;
+
+  let statusKind: "good" | "warn" | "offline";
+  let statusLabel: string;
+  let fetching = false;
+  if (disabledRemote) {
+    statusKind = "offline";
+    statusLabel = t("assist.hostDisabled");
+  } else if (dndActive) {
+    statusKind = "warn";
+    statusLabel = t("assist.hostDnd");
+  } else if (activeControllers > 0) {
+    statusKind = "good";
+    statusLabel = t("settings.security.activeControllers", { n: activeControllers });
+  } else if (rawCode) {
+    statusKind = "good";
+    statusLabel = t("assist.hostReady");
+  } else if (server.state === "disconnected") {
+    statusKind = "offline";
+    statusLabel = t("server.disconnected");
+  } else {
+    statusKind = "warn";
+    statusLabel = t("assist.hostFetching");
+    fetching = true;
+  }
+
+  return (
+    <section className="nt-card assist-host-card">
+      <div className="assist-host-head">
+        <div className="assist-host-head-row">
+          <h2>{t("assist.hostTitle")}</h2>
+          <span className={`assist-host-status ${statusKind}${fetching ? " trying" : ""}`}>
+            <span className="dot" />
+            <span>{statusLabel}</span>
+          </span>
+        </div>
+        <p className="muted">{t("assist.hostHint")}</p>
+      </div>
+
+      <div className="nt-field">
+        <div className="nt-label">
+          <span>{t("settings.security.controlCode")}</span>
+          {app?.hostname && <span className="assist-host-name ellipsis" title={app.hostname}>{app.hostname}</span>}
+        </div>
+        <div className={`assist-code-panel ${rawCode ? "ready" : "empty"}`}>
+          <span className="assist-code-value mono">{formattedCode}</span>
+          <div className="assist-code-actions">
+            {rawCode && <CopyButton text={rawCode} />}
+            <button
+              type="button"
+              className="chip-btn"
+              disabled={busyAction !== null || !rawCode}
+              title={t("assist.refreshCodeHint")}
+              onClick={() => triggerHost("newCode")}
+            >
+              <IconRefresh size={13} className={busyAction === "newCode" ? "spin" : undefined} />
+              <span>{t("settings.security.refreshCode")}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="nt-field">
+        <div className="nt-label">
+          <span>
+            {t("connect.pairing")}
+            {host?.pairingLocked && <span className="badge warn assist-inline-badge">{t("settings.security.pairingLocked")}</span>}
+          </span>
+        </div>
+        <div className="assist-pairing-row">
+          {host?.pairingLocked ? (
+            <>
+              <span className="muted small">{t("assist.pairingLockedHint")}</span>
+              <button type="button" className="chip-btn accent" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
+                <IconRefresh size={13} className={busyAction === "newPairingCode" ? "spin" : undefined} />
+                <span>{t("settings.security.refreshPairing")}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <span className={`assist-pairing-value mono${rawPairing ? "" : " empty"}`}>
+                {rawPairing ? (showPairing ? formattedPairing : "••• •••") : "—"}
+              </span>
+              <span className="sp-tools">
+                {rawPairing && (
+                  <button type="button" className="chip-btn" onClick={() => setShowPairing((v) => !v)}>
+                    {showPairing ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                    <span>{showPairing ? t("settings.security.hide") : t("settings.security.show")}</span>
+                  </button>
+                )}
+                {rawPairing && <CopyButton text={rawPairing} />}
+                <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
+                  <IconRefresh size={13} className={busyAction === "newPairingCode" ? "spin" : undefined} />
+                  <span>{t("settings.security.refreshPairing")}</span>
+                </button>
+              </span>
+            </>
+          )}
+        </div>
+        <div className="preset-desc muted small">{t("assist.pairingHint")}</div>
+      </div>
+
+      {rawCode && rawPairing && !host?.pairingLocked && (
+        <div className="assist-share-row">
+          <CopyButton
+            text={t("assist.copyBothText", { code: formattedCode, pairing: formattedPairing })}
+            label={t("assist.copyBoth")}
+            className="assist-copy-both"
+          />
+        </div>
+      )}
+
+      {hostError && <div className="error-box" role="alert"><IconWarn size={15} /><span>{hostError}</span></div>}
+      {activeControllers > 0 && (
+        <div className="assist-notice good" role="status">
+          <span>{t("settings.security.activeControllers", { n: activeControllers })}</span>
+          <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("kickAll")}>
+            {t("settings.security.kickAll")}
+          </button>
+        </div>
+      )}
+      {disabledRemote && (
+        <div className="assist-notice warn" role="status">
+          <span>{t("assist.hostDisabledHint")}</span>
+          <button type="button" className="text-btn" onClick={() => store.openSettings("security")}>
+            {t("assist.openSecurity")}
+          </button>
+        </div>
+      )}
+      {!disabledRemote && dndActive && (
+        <div className="assist-notice warn" role="status">
+          <span>{t("assist.hostDndHint")}</span>
+          <button type="button" className="text-btn" onClick={() => store.openSettings("security")}>
+            {t("assist.openSecurity")}
+          </button>
+        </div>
+      )}
+      {!disabledRemote && !rawCode && (
+        <div className="assist-notice soft" role="status">
+          <span>{t("assist.hostOfflineHint")}</span>
+        </div>
+      )}
+
+      <div className="assist-host-foot">
+        <span className="muted small">
+          {(host?.paired ?? 0) > 0 ? t("settings.security.pairedCount", { n: host?.paired ?? 0 }) : t("assist.securityTip")}
+        </span>
+        <button type="button" className="text-btn assist-sec-link" onClick={() => store.openSettings("security")}>
+          <IconShield size={13} />
+          <span>{t("settings.tab.security")}</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function RemoteAssistPage() {
   const t = useT();
   const draft = useStore((s) => s.draft);
@@ -617,89 +803,93 @@ function RemoteAssistPage() {
   const connectTerminal = () => ready && !busy && online && void openTerminal(code, { pairing: pairingReady ? pairing : null });
   const enter = () => (draft.terminal ? connectTerminal() : connect());
 
+  const connectCard = (
+    <section className="nt-card assist-card">
+      <div className="nt-head"><h2>{t("connect.title")}</h2><p className="muted">{t("connect.hint")}</p></div>
+
+      <div className="nt-field">
+        <div className="nt-label">
+          <span>{t("connect.code")}{knownTitle && <span className="nt-known">{t("devices.known", { name: knownTitle })}</span>}</span>
+          {code.length > 0 && !busy && <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>{t("connect.clear")}</button>}
+        </div>
+        <div className={`code-inputs ${error ? "invalid" : ""}`} onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}>
+          {digits.map((d, i) => (
+            <input
+              key={i} ref={(el) => { inputs.current[i] = el; }}
+              className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`} value={d}
+              inputMode="numeric" autoComplete="off" maxLength={1} disabled={busy}
+              aria-label={`${t("connect.code")} ${i + 1}`} onFocus={(e) => e.target.select()}
+              onChange={(e) => { const v = e.target.value; if (v.length > 1 || /^\d$/.test(v)) setFrom(i, v); }}
+              onKeyDown={(e) => {
+                if (e.key === "Backspace") {
+                  e.preventDefault();
+                  const next = [...digits];
+                  if (next[i]) next[i] = ""; else if (i > 0) { next[i - 1] = ""; inputs.current[i - 1]?.focus(); }
+                  store.patchDraft({ digits: next, error: null });
+                } else if (e.key === "Delete") {
+                  e.preventDefault();
+                  const next = [...digits]; next[i] = ""; store.patchDraft({ digits: next, error: null });
+                } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
+                else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
+                else if (e.key === "Home") inputs.current[0]?.focus();
+                else if (e.key === "End") inputs.current[5]?.focus();
+                else if (e.key === "Enter") enter();
+              }}
+            />
+          ))}
+        </div>
+      </div>
+
+      {(pairingProblem || pairing.length > 0) && (
+        <div className="nt-field">
+          <div className="nt-label"><span>{t("connect.pairing")}</span></div>
+          <input
+            className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
+            value={pairing} inputMode="numeric" autoComplete="off" maxLength={7} placeholder="000 000"
+            disabled={busy} aria-label={t("connect.pairing")} autoFocus={!!pairingProblem}
+            onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+            onKeyDown={(e) => { if (e.key === "Enter") enter(); }}
+          />
+          <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
+        </div>
+      )}
+
+      <div className="nt-field">
+        <div className="nt-label"><span>{t("connect.quality")}</span></div>
+        <div className="segmented presets">
+          {PRESETS.map((p) => (
+            <button key={p.id} type="button" className={preset === p.id ? "active" : ""} title={presetDesc(p.id)} disabled={busy} onClick={() => store.patchDraft({ preset: p.id, presetTouched: true })}>
+              {presetName(p.id)}
+            </button>
+          ))}
+        </div>
+        <div className="preset-desc muted small">{presetDesc(preset)} · {t("connect.prefer", { codec: CODEC_LABEL[codec] })}</div>
+      </div>
+
+      {error && <div className="error-box" role="alert"><IconWarn size={15} /><span>{problemText(error)}</span></div>}
+      {!online && serverProblem && (
+        <div className="error-box soft" role="status">
+          <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
+          <span>{problemText(serverProblem)}<span className="muted small block">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span></span>
+        </div>
+      )}
+
+      <div className="nt-actions">
+        <button type="button" className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
+          {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
+          <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
+        </button>
+        <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
+          {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
+        </button>
+      </div>
+    </section>
+  );
+
   return (
     <div className="assist-page">
       <div className="dl-header"><span className="dl-header-icon"><IconAssist size={24} /></span><h1>{t("home.nav.assist")}</h1></div>
-      <section className="nt-card assist-card">
-        <div className="nt-head"><h2>{t("connect.title")}</h2><p className="muted">{t("connect.hint")}</p></div>
-
-        <div className="nt-field">
-          <div className="nt-label">
-            <span>{t("connect.code")}{knownTitle && <span className="nt-known">{t("devices.known", { name: knownTitle })}</span>}</span>
-            {code.length > 0 && !busy && <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>{t("connect.clear")}</button>}
-          </div>
-          <div className={`code-inputs ${error ? "invalid" : ""}`} onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}>
-            {digits.map((d, i) => (
-              <input
-                key={i} ref={(el) => { inputs.current[i] = el; }}
-                className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`} value={d}
-                inputMode="numeric" autoComplete="off" maxLength={1} disabled={busy}
-                aria-label={`${t("connect.code")} ${i + 1}`} onFocus={(e) => e.target.select()}
-                onChange={(e) => { const v = e.target.value; if (v.length > 1 || /^\d$/.test(v)) setFrom(i, v); }}
-                onKeyDown={(e) => {
-                  if (e.key === "Backspace") {
-                    e.preventDefault();
-                    const next = [...digits];
-                    if (next[i]) next[i] = ""; else if (i > 0) { next[i - 1] = ""; inputs.current[i - 1]?.focus(); }
-                    store.patchDraft({ digits: next, error: null });
-                  } else if (e.key === "Delete") {
-                    e.preventDefault();
-                    const next = [...digits]; next[i] = ""; store.patchDraft({ digits: next, error: null });
-                  } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
-                  else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
-                  else if (e.key === "Home") inputs.current[0]?.focus();
-                  else if (e.key === "End") inputs.current[5]?.focus();
-                  else if (e.key === "Enter") enter();
-                }}
-              />
-            ))}
-          </div>
-        </div>
-
-        {(pairingProblem || pairing.length > 0) && (
-          <div className="nt-field">
-            <div className="nt-label"><span>{t("connect.pairing")}</span></div>
-            <input
-              className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
-              value={pairing} inputMode="numeric" autoComplete="off" maxLength={7} placeholder="000 000"
-              disabled={busy} aria-label={t("connect.pairing")} autoFocus={!!pairingProblem}
-              onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
-              onKeyDown={(e) => { if (e.key === "Enter") enter(); }}
-            />
-            <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
-          </div>
-        )}
-
-        <div className="nt-field">
-          <div className="nt-label"><span>{t("connect.quality")}</span></div>
-          <div className="segmented presets">
-            {PRESETS.map((p) => (
-              <button key={p.id} type="button" className={preset === p.id ? "active" : ""} title={presetDesc(p.id)} disabled={busy} onClick={() => store.patchDraft({ preset: p.id, presetTouched: true })}>
-                {presetName(p.id)}
-              </button>
-            ))}
-          </div>
-          <div className="preset-desc muted small">{presetDesc(preset)} · {t("connect.prefer", { codec: CODEC_LABEL[codec] })}</div>
-        </div>
-
-        {error && <div className="error-box" role="alert"><IconWarn size={15} /><span>{problemText(error)}</span></div>}
-        {!online && serverProblem && (
-          <div className="error-box soft" role="status">
-            <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
-            <span>{problemText(serverProblem)}<span className="muted small block">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span></span>
-          </div>
-        )}
-
-        <div className="nt-actions">
-          <button type="button" className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
-            {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
-            <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
-          </button>
-          <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
-            {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
-          </button>
-        </div>
-      </section>
+      {api.kind === "web" ? connectCard : <div className="assist-grid"><HostCodeCard />{connectCard}</div>}
     </div>
   );
 }

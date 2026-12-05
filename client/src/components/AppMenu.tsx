@@ -218,7 +218,7 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
 export const breakablePath = (path: string): ReactNode[] =>
   path.split(/(?<=[\\/])/).map((part, i) => <span key={i}>{part}<wbr /></span>);
 
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, label, className }: { text: string; label?: string; className?: string }) {
   const t = useT();
   const [done, setDone] = useState(false);
   useEffect(() => {
@@ -227,8 +227,12 @@ export function CopyButton({ text }: { text: string }) {
     return () => clearTimeout(id);
   }, [done]);
   return (
-    <button className={`chip-btn ${done ? "done" : ""}`} onClick={() => void navigator.clipboard?.writeText(text).then(() => setDone(true), () => {})}>
-      {done ? <IconCheck size={13} /> : <IconCopy size={13} />}<span>{t(done ? "menu.copied" : "menu.copy")}</span>
+    <button
+      type="button"
+      className={`chip-btn ${done ? "done" : ""}${className ? ` ${className}` : ""}`}
+      onClick={() => void navigator.clipboard?.writeText(text).then(() => setDone(true), () => {})}
+    >
+      {done ? <IconCheck size={13} /> : <IconCopy size={13} />}<span>{done ? t("menu.copied") : (label ?? t("menu.copy"))}</span>
     </button>
   );
 }

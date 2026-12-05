@@ -6,6 +6,10 @@ struct AuthSheet: View {
     let initialMode: AppModel.AuthModalMode
     @Environment(\.dismiss) private var dismiss
 
+    private enum FocusField: Hashable {
+        case username, displayName, email, emailCode, password, confirmPassword, inviteCode
+    }
+
     @State private var mode: AppModel.AuthModalMode
     @State private var username = ""
     @State private var displayName = ""
@@ -23,6 +27,7 @@ struct AuthSheet: View {
     @State private var showConfirmPwd = false
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focusedField: FocusField?
 
     init(app: AppModel, initialMode: AppModel.AuthModalMode) {
         self.app = app
@@ -40,51 +45,96 @@ struct AuthSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    header
-                    if !isSetup && !acct.browserLoginPending && mode != .forgot && challenge == nil {
-                        modeTabs
+            ZStack(alignment: .top) {
+                Theme.surface.ignoresSafeArea()
+                LinearGradient(
+                    colors: [Theme.accentSoft.opacity(0.55), Color.clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 220)
+                .ignoresSafeArea()
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        header
+                        if !isSetup && !acct.browserLoginPending && mode != .forgot && challenge == nil {
+                            modeTabs
+                        }
+                        if let error {
+                            errorBanner(error)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                        if acct.browserLoginPending {
+                            browserPendingCard
+                        } else if isSetup {
+                            Card(padding: 18) { setupForm }
+                        } else if challenge != nil {
+                            Card(padding: 18) { loginChallengeForm }
+                        } else if mode == .forgot && !passwordResetEnabled {
+                            forgotDisabledCard
+                        } else if mode == .forgot && resetDone {
+                            forgotDoneCard
+                        } else if mode == .forgot {
+                            Card(padding: 18) { forgotForm }
+                        } else if mode == .register && regMode == "admin_only" {
+                            registerDisabledCard
+                        } else if mode == .register {
+                            Card(padding: 18) { registerForm }
+                        } else {
+                            Card(padding: 18) { loginForm }
+                        }
+                        if !isSetup && !acct.browserLoginPending && challenge == nil {
+                            footerBar
+                        }
                     }
-                    if let error {
-                        errorBanner(error)
-                    }
-                    if acct.browserLoginPending {
-                        browserPendingCard
-                    } else if isSetup {
-                        setupForm
-                    } else if challenge != nil {
-                        loginChallengeForm
-                    } else if mode == .forgot && !passwordResetEnabled {
-                        forgotDisabledCard
-                    } else if mode == .forgot && resetDone {
-                        forgotDoneCard
-                    } else if mode == .forgot {
-                        forgotForm
-                    } else if mode == .register && regMode == "admin_only" {
-                        registerDisabledCard
-                    } else if mode == .register {
-                        registerForm
-                    } else {
-                        loginForm
-                    }
-                    if !isSetup && !acct.browserLoginPending && challenge == nil {
-                        footerBar
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 460)
+                    .frame(maxWidth: .infinity)
+                    .animation(.easeInOut(duration: 0.2), value: error)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !isSetup && !acct.browserLoginPending && (challenge != nil || mode == .forgot) {
+                        Button {
+                            focusedField = nil
+                            error = nil
+                            password = ""
+                            resetEmailState()
+                            if mode == .forgot { switchMode(.login) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                    .font(.footnote.weight(.semibold))
+                                Text(L.t("account_back_to_login"))
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
+                        .disabled(busy)
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 460)
-                .frame(maxWidth: .infinity)
-            }
-            .background(Theme.bg.ignoresSafeArea())
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L.t("cancel")) { dismiss() }.disabled(busy)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if !busy { dismiss() }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.sub)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.cardHi, in: Circle())
+                            .overlay(Circle().stroke(Theme.stroke))
+                    }
+                    .disabled(busy)
+                    .accessibilityLabel(L.t("close"))
                 }
             }
         }
+        .interactiveDismissDisabled(busy)
         .preferredColorScheme(.light)
         .tint(Theme.accent)
         .task {
@@ -104,16 +154,17 @@ struct AuthSheet: View {
     private var header: some View {
         VStack(spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(Theme.surface)
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Theme.card)
+                    .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Theme.stroke)
                 Image("Logo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
             }
-            .frame(width: 54, height: 54)
+            .frame(width: 56, height: 56)
 
             if isSetup {
                 Text(L.t("account_setup_badge"))
@@ -125,7 +176,7 @@ struct AuthSheet: View {
             }
 
             Text(titleText)
-                .font(.title3.weight(.medium))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
 
@@ -133,6 +184,8 @@ struct AuthSheet: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.sub)
                 .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .padding(.horizontal, 8)
         }
     }
 
@@ -160,19 +213,27 @@ struct AuthSheet: View {
             tabPill(L.t("account_tab_login"), active: mode == .login) { switchMode(.login) }
             tabPill(L.t("account_tab_register"), active: mode == .register) { switchMode(.register) }
         }
-        .padding(3)
-        .background(Theme.surface, in: Capsule())
+        .padding(4)
+        .background(Theme.cardHi, in: Capsule())
         .overlay(Capsule().stroke(Theme.stroke))
+        .animation(.spring(duration: 0.25), value: mode)
     }
 
     private func tabPill(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.subheadline.weight(.medium))
+                .font(.subheadline.weight(active ? .semibold : .medium))
                 .foregroundStyle(active ? Theme.accent : Theme.sub)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(active ? Theme.accentSoft : .clear, in: Capsule())
+                .background {
+                    if active {
+                        Capsule()
+                            .fill(Theme.card)
+                            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+                            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 0.5))
+                    }
+                }
         }
         .buttonStyle(.plain)
     }
@@ -186,12 +247,23 @@ struct AuthSheet: View {
     }
 
     private func switchMode(_ next: AppModel.AuthModalMode) {
+        focusedField = nil
         error = nil
         confirmPassword = ""
         showPwd = false
         showConfirmPwd = false
         resetEmailState()
         mode = next
+    }
+
+    private func clearErrorBinding(_ binding: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { next in
+                binding.wrappedValue = next
+                if error != nil { error = nil }
+            }
+        )
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -208,6 +280,7 @@ struct AuthSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
     }
 
     private func infoBanner(_ message: String) -> some View {
@@ -233,14 +306,20 @@ struct AuthSheet: View {
                 placeholder: L.t("account_username_or_email"),
                 icon: "person",
                 text: $username,
-                contentType: .username
+                focus: .username,
+                contentType: .username,
+                submitLabel: .next,
+                onSubmit: { focusedField = .password }
             )
             passwordField(
                 label: L.t("account_password"),
                 placeholder: L.t("account_password"),
                 text: $password,
                 visible: $showPwd,
-                contentType: .password
+                focus: .password,
+                contentType: .password,
+                submitLabel: .go,
+                onSubmit: submitLogin
             )
             if passwordResetEnabled {
                 HStack {
@@ -253,6 +332,7 @@ struct AuthSheet: View {
                 }
             }
             Button {
+                focusedField = nil
                 submitLogin()
             } label: {
                 HStack(spacing: 8) {
@@ -293,12 +373,16 @@ struct AuthSheet: View {
                         placeholder: L.t("account_email_hint"),
                         icon: "envelope",
                         text: $email,
+                        focus: .email,
                         contentType: .emailAddress,
-                        keyboard: .emailAddress
+                        keyboard: .emailAddress,
+                        submitLabel: .next,
+                        onSubmit: { focusedField = .emailCode }
                     )
                 }
-                emailCodeField(purpose: "login", canSend: canSend)
+                emailCodeField(purpose: "login", canSend: canSend, submitLabel: .go, onSubmit: submitChallenge)
                 Button {
+                    focusedField = nil
                     submitChallenge()
                 } label: {
                     HStack(spacing: 8) {
@@ -311,6 +395,7 @@ struct AuthSheet: View {
                 .padding(.top, 2)
 
                 Button(L.t("account_back_to_login")) {
+                    focusedField = nil
                     error = nil
                     password = ""
                     resetEmailState()
@@ -375,10 +460,18 @@ struct AuthSheet: View {
                 placeholder: L.t("account_email_hint"),
                 icon: "envelope",
                 text: $email,
+                focus: .email,
                 contentType: .emailAddress,
-                keyboard: .emailAddress
+                keyboard: .emailAddress,
+                submitLabel: .next,
+                onSubmit: { focusedField = .emailCode }
             )
-            emailCodeField(purpose: "reset_password", canSend: canSend)
+            emailCodeField(
+                purpose: "reset_password",
+                canSend: canSend,
+                submitLabel: .next,
+                onSubmit: { focusedField = .password }
+            )
             if codeSent {
                 infoBanner(L.t("account_forgot_sent_banner"))
             }
@@ -387,16 +480,23 @@ struct AuthSheet: View {
                 placeholder: L.t("account_password_hint"),
                 text: $password,
                 visible: $showPwd,
-                contentType: .newPassword
+                focus: .password,
+                contentType: .newPassword,
+                submitLabel: .next,
+                onSubmit: { focusedField = .confirmPassword }
             )
             passwordField(
                 label: L.t("account_confirm_password"),
                 placeholder: L.t("account_confirm_password_hint"),
                 text: $confirmPassword,
                 visible: $showConfirmPwd,
-                contentType: .newPassword
+                focus: .confirmPassword,
+                contentType: .newPassword,
+                submitLabel: .go,
+                onSubmit: submitForgot
             )
             Button {
+                focusedField = nil
                 submitForgot()
             } label: {
                 HStack(spacing: 8) {
@@ -430,40 +530,66 @@ struct AuthSheet: View {
                 placeholder: L.t("account_username_hint"),
                 icon: "person",
                 text: $username,
-                contentType: .username
+                focus: .username,
+                contentType: .username,
+                submitLabel: .next,
+                onSubmit: { focusedField = .displayName }
             )
             inputField(
                 label: L.t("account_display_name"),
                 placeholder: L.t("account_display_name_hint"),
                 icon: "person.text.rectangle",
                 text: $displayName,
+                focus: .displayName,
                 contentType: .name,
-                autocap: .words
+                autocap: .words,
+                submitLabel: .next,
+                onSubmit: { focusedField = .email }
             )
             inputField(
                 label: L.t(verifyEmailOnRegister ? "account_email" : "account_email_optional"),
                 placeholder: L.t("account_email_hint"),
                 icon: "envelope",
                 text: $email,
+                focus: .email,
                 contentType: .emailAddress,
-                keyboard: .emailAddress
+                keyboard: .emailAddress,
+                submitLabel: .next,
+                onSubmit: { focusedField = verifyEmailOnRegister ? .emailCode : .password }
             )
             if verifyEmailOnRegister {
-                emailCodeField(purpose: "register", canSend: canSend)
+                emailCodeField(
+                    purpose: "register",
+                    canSend: canSend,
+                    submitLabel: .next,
+                    onSubmit: { focusedField = .password }
+                )
             }
             passwordField(
                 label: L.t("account_password"),
                 placeholder: L.t("account_password_hint"),
                 text: $password,
                 visible: $showPwd,
-                contentType: .newPassword
+                focus: .password,
+                contentType: .newPassword,
+                submitLabel: .next,
+                onSubmit: { focusedField = .confirmPassword }
             )
             passwordField(
                 label: L.t("account_confirm_password"),
                 placeholder: L.t("account_confirm_password_hint"),
                 text: $confirmPassword,
                 visible: $showConfirmPwd,
-                contentType: .newPassword
+                focus: .confirmPassword,
+                contentType: .newPassword,
+                submitLabel: regMode == "invite" ? .next : .go,
+                onSubmit: {
+                    if regMode == "invite" {
+                        focusedField = .inviteCode
+                    } else {
+                        submitRegister()
+                    }
+                }
             )
             if regMode == "invite" {
                 inputField(
@@ -471,10 +597,14 @@ struct AuthSheet: View {
                     placeholder: L.t("account_invite_code_hint"),
                     icon: "key",
                     text: $inviteCode,
-                    contentType: nil
+                    focus: .inviteCode,
+                    contentType: nil,
+                    submitLabel: .go,
+                    onSubmit: submitRegister
                 )
             }
             Button {
+                focusedField = nil
                 submitRegister()
             } label: {
                 HStack(spacing: 8) {
@@ -495,35 +625,48 @@ struct AuthSheet: View {
                 placeholder: L.t("account_username_hint"),
                 icon: "person",
                 text: $username,
+                focus: .username,
                 contentType: .username,
+                submitLabel: .next,
+                onSubmit: { focusedField = .displayName }
             )
             inputField(
                 label: L.t("account_display_name"),
                 placeholder: L.t("account_display_name_hint"),
                 icon: "person.text.rectangle",
                 text: $displayName,
+                focus: .displayName,
                 contentType: .name,
                 autocap: .words,
+                submitLabel: .next,
+                onSubmit: { focusedField = .password }
             )
             passwordField(
                 label: L.t("account_password"),
                 placeholder: L.t("account_password_hint"),
                 text: $password,
                 visible: $showPwd,
+                focus: .password,
                 contentType: .newPassword,
+                submitLabel: .next,
+                onSubmit: { focusedField = .confirmPassword }
             )
             passwordField(
                 label: L.t("account_confirm_password"),
                 placeholder: L.t("account_confirm_password_hint"),
                 text: $confirmPassword,
                 visible: $showConfirmPwd,
+                focus: .confirmPassword,
                 contentType: .newPassword,
+                submitLabel: .go,
+                onSubmit: submitSetup
             )
             let canSubmit = !busy
                 && !username.trimmingCharacters(in: .whitespaces).isEmpty
                 && !password.isEmpty
                 && !confirmPassword.isEmpty
             Button {
+                focusedField = nil
                 submitSetup()
             } label: {
                 HStack(spacing: 8) {
@@ -609,7 +752,7 @@ struct AuthSheet: View {
                 Text(title).font(.subheadline.weight(.medium))
             }
             .foregroundStyle(Theme.text)
-            .frame(maxWidth: .infinity, minHeight: 42)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(Theme.card, in: Capsule())
             .overlay(Capsule().stroke(Theme.stroke))
         }
@@ -618,57 +761,78 @@ struct AuthSheet: View {
     }
 
     private var footerBar: some View {
-        VStack(spacing: 0) {
-            Divider().overlay(Theme.stroke).padding(.bottom, 10)
-            HStack {
-                if mode == .login {
-                    HStack(spacing: 4) {
-                        Text(L.t("account_no_account")).font(.footnote).foregroundStyle(Theme.sub)
-                        Button(L.t("account_switch_to_register")) { switchMode(.register) }
-                            .font(.footnote.weight(.medium))
-                    }
-                } else if mode == .forgot {
-                    Button(L.t("account_back_to_login")) { switchMode(.login) }
+        VStack(spacing: 10) {
+            if mode == .login {
+                HStack(spacing: 4) {
+                    Text(L.t("account_no_account")).font(.footnote).foregroundStyle(Theme.sub)
+                    Button(L.t("account_switch_to_register")) { switchMode(.register) }
                         .font(.footnote.weight(.medium))
-                } else {
-                    HStack(spacing: 4) {
-                        Text(L.t("account_has_account")).font(.footnote).foregroundStyle(Theme.sub)
-                        Button(L.t("account_switch_to_login")) { switchMode(.login) }
-                            .font(.footnote.weight(.medium))
-                    }
                 }
-                Spacer()
-                if let portalUrl, let url = URL(string: portalUrl) {
-                    Button(L.t("account_open_portal")) {
-                        UIApplication.shared.open(url)
-                    }
+            } else if mode == .forgot {
+                Button(L.t("account_back_to_login")) { switchMode(.login) }
                     .font(.footnote.weight(.medium))
+            } else {
+                HStack(spacing: 4) {
+                    Text(L.t("account_has_account")).font(.footnote).foregroundStyle(Theme.sub)
+                    Button(L.t("account_switch_to_login")) { switchMode(.login) }
+                        .font(.footnote.weight(.medium))
                 }
             }
+            if let portalUrl, let url = URL(string: portalUrl) {
+                Button {
+                    UIApplication.shared.open(url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption)
+                        Text(L.t("account_open_portal"))
+                            .font(.footnote.weight(.medium))
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                .disabled(busy)
+            }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
     }
 
-    private func authFieldBox<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
+    private func authFieldBox<Content: View>(icon: String, focused: Bool, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(Theme.faint).frame(width: 18)
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundStyle(focused ? Theme.accent : Theme.faint)
+                .frame(width: 18)
             content()
         }
         .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+        .frame(height: 46)
+        .background(focused ? Theme.card : Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(focused ? Theme.accent : Theme.stroke, lineWidth: focused ? 1.5 : 1)
+        )
+        .animation(.easeInOut(duration: 0.15), value: focused)
     }
 
-    private func emailCodeField(purpose: String, canSend: Bool) -> some View {
+    private func emailCodeField(
+        purpose: String,
+        canSend: Bool,
+        submitLabel: SubmitLabel = .next,
+        onSubmit: (() -> Void)? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(L.t("account_email_code")).font(.caption).foregroundStyle(Theme.sub)
             HStack(spacing: 8) {
-                authFieldBox(icon: "key") {
-                    TextField(L.t("account_email_code_hint"), text: $emailCode)
+                authFieldBox(icon: "key", focused: focusedField == .emailCode) {
+                    TextField(L.t("account_email_code_hint"), text: clearErrorBinding($emailCode))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.oneTimeCode)
                         .keyboardType(.numberPad)
+                        .focused($focusedField, equals: .emailCode)
+                        .submitLabel(submitLabel)
+                        .onSubmit { onSubmit?() }
                         .disabled(busy)
                         .font(.subheadline)
                         .foregroundStyle(Theme.text)
@@ -677,18 +841,27 @@ struct AuthSheet: View {
                 Button {
                     sendCode(purpose: purpose)
                 } label: {
-                    Text(
-                        cooldown > 0
-                            ? L.t("account_resend_in", cooldown)
-                            : (codeSent ? L.t("account_resend_code") : L.t("account_send_code"))
-                    )
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
+                    Group {
+                        if sendingCode {
+                            ProgressView().controlSize(.small).tint(Theme.accent)
+                        } else {
+                            Text(
+                                cooldown > 0
+                                    ? L.t("account_resend_in", cooldown)
+                                    : (codeSent ? L.t("account_resend_code") : L.t("account_send_code"))
+                            )
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(1)
+                        }
+                    }
                     .padding(.horizontal, 12)
-                    .frame(height: 44)
+                    .frame(minWidth: 84, height: 46)
                     .foregroundStyle(canSend ? Theme.accent : Theme.faint)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+                    .background(canSend ? Theme.accentSoft : Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(canSend ? Theme.accent.opacity(0.25) : Theme.stroke)
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
@@ -701,18 +874,24 @@ struct AuthSheet: View {
         placeholder: String,
         icon: String,
         text: Binding<String>,
+        focus: FocusField,
         contentType: UITextContentType?,
         autocap: TextInputAutocapitalization = .never,
-        keyboard: UIKeyboardType = .default
+        keyboard: UIKeyboardType = .default,
+        submitLabel: SubmitLabel = .next,
+        onSubmit: (() -> Void)? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption).foregroundStyle(Theme.sub)
-            authFieldBox(icon: icon) {
-                TextField(placeholder, text: text)
+            authFieldBox(icon: icon, focused: focusedField == focus) {
+                TextField(placeholder, text: clearErrorBinding(text))
                     .textInputAutocapitalization(autocap)
                     .autocorrectionDisabled()
                     .textContentType(contentType)
                     .keyboardType(keyboard)
+                    .focused($focusedField, equals: focus)
+                    .submitLabel(submitLabel)
+                    .onSubmit { onSubmit?() }
                     .disabled(busy)
                     .font(.subheadline)
                     .foregroundStyle(Theme.text)
@@ -725,21 +904,27 @@ struct AuthSheet: View {
         placeholder: String,
         text: Binding<String>,
         visible: Binding<Bool>,
+        focus: FocusField,
         contentType: UITextContentType?,
+        submitLabel: SubmitLabel = .next,
+        onSubmit: (() -> Void)? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption).foregroundStyle(Theme.sub)
-            authFieldBox(icon: "lock") {
+            authFieldBox(icon: "lock", focused: focusedField == focus) {
                 Group {
                     if visible.wrappedValue {
-                        TextField(placeholder, text: text)
+                        TextField(placeholder, text: clearErrorBinding(text))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     } else {
-                        SecureField(placeholder, text: text)
+                        SecureField(placeholder, text: clearErrorBinding(text))
                     }
                 }
                 .textContentType(contentType)
+                .focused($focusedField, equals: focus)
+                .submitLabel(submitLabel)
+                .onSubmit { onSubmit?() }
                 .disabled(busy)
                 .font(.subheadline)
                 .foregroundStyle(Theme.text)

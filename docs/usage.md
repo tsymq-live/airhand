@@ -11,26 +11,18 @@ Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = co
 
 ## Windows installation
 
-| | For all users (recommended) | Just for me |
-|---|---|---|
-| Admin rights | Needed | Not needed |
-| Install dir | `C:\Program Files\Airhand Plus` | `%LOCALAPPDATA%\Programs\Airhand Plus` |
-| Host | `AirhandPlus` SYSTEM service (controls UAC/lock/sign-in) | Tray process (user rights only) |
-| Autostart | At boot | At sign-in |
+The Windows installer always runs as **administrator** (`perMachine`) for all users:
+- **Install dir**: `C:\Program Files\Airhand Plus`
+- **Host**: `AirhandPlus` SYSTEM service (can control lock screen, sign-in screen, and UAC prompts)
+- **Autostart**: at boot
+- **Prompt-free default install**: interactive setup skips welcome, directory, and driver confirmation prompts, installs the app/service, **MttVDD** virtual display driver (x64), and **usbip-win2** kernel driver (Windows 10 1903+ x64) by default, and finishes by displaying per-component installation results.
+- **Optional switches**: `/P` (passive auto-update; skips first-time MttVDD prompt), `/S` (silent), `/VDD` (force MttVDD under `/P`/`/S`), `/NOVDD` (skip MttVDD), `/NOUSBIP` (skip usbip-win2).
 
-Upgrades preserve mode, `config.toml`, and open tray state. Switching modes requires uninstalling first.
-
-### For all users
-
-Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Reinstalling over an older version keeps `config.toml` even if "uninstall old first" is checked.
-
-### Just for me
-
-Tray header shows "Installed just for you". If another user later installs for all users, the per-user host stops and offers to uninstall itself.
+Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Upgrades preserve the install directory, `config.toml`, and open tray state; any legacy per-user copy installed earlier automatically steps aside once the service starts.
 
 ### Virtual display
 
-Optional bundled **MttVDD** driver (all-users install, x64; reinstall later via `airhand-plus.exe --install-vdd` as admin; skipped if another VDD such as Sunshine is present):
+Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; skipped if another VDD such as Sunshine is present):
 - **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
 - **Privacy mode**: blanks physical monitors and blocks local input ([Privacy mode](#privacy-mode)).
 - Settings live in `%ProgramData%\AirhandPlus\VirtualDisplay`. Set Windows lid action to "Do nothing" to operate closed laptops.
@@ -120,7 +112,7 @@ Toolbar shield (mobile menu switch) blanks remote physical displays and blocks r
 
 ### Gamepads
 
-Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installable via setup or `/USBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
+Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installed by default; skip with `/NOUSBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
 
 ### Remote terminal
 

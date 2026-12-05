@@ -228,8 +228,9 @@ fn show_console_window(app: &AppHandle) {
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
             ))
-            .inner_size(1360.0, 860.0)
-            .min_inner_size(820.0, 560.0)
+            .inner_size(960.0, 620.0)
+            .min_inner_size(760.0, 520.0)
+            .maximizable(false)
             .center()
             .incognito(true)
             .disable_drag_drop_handler()

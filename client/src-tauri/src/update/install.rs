@@ -282,7 +282,7 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
         #[cfg(windows)]
         Target::WindowsAllUsers => windows::run_installer(file, true),
         #[cfg(windows)]
-        Target::WindowsUser => windows::run_installer(file, false),
+        Target::WindowsUser => windows::run_installer(file, true),
         #[cfg(target_os = "macos")]
         Target::App(app) => macos::replace(app, file),
         #[cfg(target_os = "linux")]
