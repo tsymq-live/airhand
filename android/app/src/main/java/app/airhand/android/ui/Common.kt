@@ -1,5 +1,10 @@
 package app.airhand.android.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +34,9 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhoneIphone
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,8 +54,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -90,14 +101,49 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
 
 @Composable
 fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
+    val shape = RoundedCornerShape(size * 0.30f)
     Box(
         Modifier
             .size(size)
-            .clip(CircleShape)
-            .background(tint.copy(alpha = 0.14f)),
+            .clip(shape)
+            .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.20f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.52f))
+        Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.50f))
+    }
+}
+
+@Composable
+fun IconBadge(
+    icon: ImageVector,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    containerColor: Color = tint.copy(alpha = 0.12f),
+    size: Dp = 36.dp,
+) {
+    Box(
+        Modifier
+            .size(size)
+            .clip(RoundedCornerShape(10.dp))
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(size * 0.52f))
+    }
+}
+
+@Composable
+fun SettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(content = content)
     }
 }
 
@@ -107,23 +153,58 @@ fun serverColor(s: ServerState): Color = when (s) {
     is ServerState.Disconnected -> Brand.bad
 }
 
+private data class ServerPillStyle(
+    val text: String,
+    val bg: Color,
+    val border: Color,
+    val textColor: Color,
+)
+
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
-    val text = when (state) {
-        ServerState.Connected -> stringResource(R.string.server_online)
-        ServerState.Connecting -> stringResource(R.string.server_connecting)
-        is ServerState.Disconnected -> stringResource(R.string.server_offline)
+    val style = when (state) {
+        ServerState.Connected -> ServerPillStyle(
+            text = stringResource(R.string.server_online),
+            bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            border = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+            textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        ServerState.Connecting -> ServerPillStyle(
+            text = stringResource(R.string.server_connecting_short),
+            bg = Brand.warn.copy(alpha = 0.12f),
+            border = Brand.warn.copy(alpha = 0.28f),
+            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        is ServerState.Disconnected -> ServerPillStyle(
+            text = stringResource(R.string.server_offline),
+            bg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+            border = MaterialTheme.colorScheme.error.copy(alpha = 0.28f),
+            textColor = MaterialTheme.colorScheme.onErrorContainer,
+        )
     }
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = style.bg,
+        border = BorderStroke(1.dp, style.border),
         modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(state)))
-            Spacer(Modifier.width(8.dp))
-            Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (state is ServerState.Connecting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(10.dp),
+                    strokeWidth = 1.6.dp,
+                    color = Brand.warn,
+                )
+            } else {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(serverColor(state)))
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                style.text,
+                style = MaterialTheme.typography.labelMedium,
+                color = style.textColor,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -134,9 +215,9 @@ fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
     )
 }
 
@@ -151,6 +232,14 @@ fun CodeInput(
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    var focused by remember { mutableStateOf(false) }
+    val infiniteTransition = rememberInfiniteTransition(label = "code-cursor")
+    val cursorAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.15f,
+        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+        label = "cursor-alpha",
+    )
     if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
     BasicTextField(
         value = tfv,
@@ -169,36 +258,63 @@ fun CodeInput(
         keyboardActions = KeyboardActions(onGo = { if (value.length == 6) onComplete(value) }),
         cursorBrush = SolidColor(Color.Transparent),
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.Transparent),
-        modifier = modifier.focusRequester(focusRequester),
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused },
         decorationBox = { inner ->
             Box {
                 Box(Modifier.size(1.dp)) { inner() }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val activeIndex = value.length.coerceAtMost(5)
                     for (i in 0 until 6) {
-                        if (i == 3) Spacer(Modifier.width(6.dp))
+                        if (i == 3) Spacer(Modifier.width(4.dp))
                         val c = value.getOrNull(i)
-                        val active = i == value.length && enabled
+                        val active = focused && enabled && i == activeIndex
+                        val filled = c != null && !isError
+                        val bg = when {
+                            isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            filled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
                         val border = when {
                             isError -> MaterialTheme.colorScheme.error
                             active -> MaterialTheme.colorScheme.primary
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
+                        val textColor = when {
+                            isError -> MaterialTheme.colorScheme.error
+                            filled -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        val shape = RoundedCornerShape(14.dp)
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .border(if (active || isError) 1.5.dp else 1.dp, border, RoundedCornerShape(12.dp)),
+                                .clip(shape)
+                                .background(bg)
+                                .border(if (active || isError) 1.75.dp else 1.dp, border, shape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                c?.toString() ?: "",
-                                fontFamily = Mono,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            if (c != null) {
+                                Text(
+                                    c.toString(),
+                                    fontFamily = Mono,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textColor,
+                                )
+                            } else if (active) {
+                                Box(
+                                    Modifier
+                                        .width(2.dp)
+                                        .height(22.dp)
+                                        .graphicsLayer { alpha = cursorAlpha }
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
                         }
                     }
                 }

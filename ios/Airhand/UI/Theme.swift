@@ -104,17 +104,35 @@ struct StatusPill: View {
     var spinning = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if spinning {
                 ProgressView().controlSize(.mini).tint(color)
             } else {
-                Circle().fill(color).frame(width: 7, height: 7)
+                Circle().fill(color).frame(width: 6.5, height: 6.5)
             }
-            Text(text).font(.caption.weight(.medium)).foregroundStyle(Theme.sub).lineLimit(1)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(color == Theme.good ? Theme.text : color)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Theme.cardHi, in: Capsule())
-        .overlay(Capsule().stroke(Theme.stroke))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.11), in: Capsule())
+        .overlay(Capsule().stroke(color.opacity(0.24), lineWidth: 1))
+    }
+}
+
+struct SettingsIconBadge: View {
+    let systemName: String
+    var tint: Color = Theme.accent
+    var size: CGFloat = 30
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.45, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: max(8, size * 0.3), style: .continuous))
     }
 }
 

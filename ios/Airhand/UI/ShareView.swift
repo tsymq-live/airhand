@@ -67,44 +67,52 @@ struct ShareView: View {
     private var bindingCard: some View {
         let acct = app.account
         let ownerName = acct.session?.user.label ?? acct.serverAccount?.username ?? acct.hostBinding?.ownerUserId.prefix(8).description
-        return Card {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: acct.hostBinding != nil ? "link.circle.fill" : "link.badge.plus")
-                        .foregroundStyle(acct.hostBinding != nil ? Theme.good : Theme.sub)
-                    Text(L.t(acct.hostBinding != nil ? "share_bound_title" : "share_unbound_title"))
-                        .font(.headline.weight(.medium)).foregroundStyle(Theme.text)
-                }
-                Text(
-                    acct.hostBinding != nil
-                        ? L.t("share_bound_desc", ownerName ?? "")
-                        : (acct.session != nil ? L.t("share_unbound_desc", acct.session!.user.label) : L.t("share_binding_signed_out")),
-                )
-                .font(.caption).foregroundStyle(Theme.sub)
-                if acct.hostBinding != nil && acct.session != nil {
-                    Button(L.t("account_unbind_this"), role: .destructive) { confirmUnbind = true }
-                        .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
-                        .disabled(acct.loading)
-                } else if acct.hostBinding == nil && acct.session != nil {
-                    Button(L.t("account_bind_this")) {
-                        Task {
-                            do {
-                                let c = live?.code ?? SavedHostCode.load()?.code
-                                _ = try await acct.bindThisDevice(currentCode: c)
-                                app.show(L.t("account_bind_done"))
-                            } catch {
-                                app.show(error.localizedDescription)
+        let bound = acct.hostBinding != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: L.t("share_binding_title"))
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(
+                            systemName: bound ? "link.circle.fill" : "link.badge.plus",
+                            tint: bound ? Theme.good : (acct.session != nil ? Theme.accent : Theme.sub),
+                            size: 32,
+                        )
+                        Text(L.t(bound ? "share_bound_title" : "share_unbound_title"))
+                            .font(.headline.weight(.medium)).foregroundStyle(Theme.text)
+                    }
+                    Text(
+                        bound
+                            ? L.t("share_bound_desc", ownerName ?? "")
+                            : (acct.session != nil ? L.t("share_unbound_desc", acct.session!.user.label) : L.t("share_binding_signed_out")),
+                    )
+                    .font(.caption).foregroundStyle(Theme.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if bound && acct.session != nil {
+                        Button(L.t("account_unbind_this"), role: .destructive) { confirmUnbind = true }
+                            .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
+                            .disabled(acct.loading)
+                    } else if !bound && acct.session != nil {
+                        Button(L.t("account_bind_this")) {
+                            Task {
+                                do {
+                                    let c = live?.code ?? SavedHostCode.load()?.code
+                                    _ = try await acct.bindThisDevice(currentCode: c)
+                                    app.show(L.t("account_bind_done"))
+                                } catch {
+                                    app.show(error.localizedDescription)
+                                }
                             }
                         }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                        .disabled(acct.loading)
+                    } else if acct.session == nil {
+                        Button(L.t("account_sign_in_now")) {
+                            app.authModal = .login
+                        }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                        .disabled(acct.loading)
                     }
-                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                    .disabled(acct.loading)
-                } else if acct.session == nil {
-                    Button(L.t("account_sign_in_now")) {
-                        app.authModal = .login
-                    }
-                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                    .disabled(acct.loading)
                 }
             }
         }
@@ -115,31 +123,77 @@ struct ShareView: View {
             Card(padding: 20) {
                 VStack(alignment: .leading, spacing: 14) {
                     ZStack {
-                        Circle().fill(Theme.accentSoft).frame(width: 60, height: 60)
-                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 26, weight: .medium)).foregroundStyle(Theme.accent)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Theme.accentSoft)
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
                     }
-                    Text(L.t("share_intro_title")).font(.title3.weight(.medium)).foregroundStyle(Theme.text)
-                    Text(L.t("share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
-                    Label(L.t("share_view_only"), systemImage: "eye").font(.footnote).foregroundStyle(Theme.sub)
-                    Label(L.t("share_audio_note"), systemImage: "speaker.wave.2").font(.footnote).foregroundStyle(Theme.sub)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(L.t("share_intro_title")).font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
+                        Text(L.t("share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemName: "eye", tint: Theme.accent, size: 28)
+                            Text(L.t("share_view_only")).font(.footnote).foregroundStyle(Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemName: "speaker.wave.2", tint: Theme.accent, size: 28)
+                            Text(L.t("share_audio_note")).font(.footnote).foregroundStyle(Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+                    }
                 }
             }
             if !SharedStore.hasGroup {
-                Label(L.t("share_no_group"), systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Theme.warn)
+                HStack(spacing: 10) {
+                    SettingsIconBadge(systemName: "exclamationmark.triangle.fill", tint: Theme.warn, size: 28)
+                    Text(L.t("share_no_group")).font(.footnote).foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(Theme.warnSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.warn.opacity(0.25)))
             }
             BroadcastButton(title: L.t("share_start"))
                 .frame(height: 54)
-            Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub).frame(maxWidth: .infinity)
+            Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
             if let c = SavedHostCode.load() {
                 Card {
-                    HStack {
+                    HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L.t("share_your_code")).font(.caption).foregroundStyle(Theme.sub)
-                            Text(Code.format(String(c.code))).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                            Text(Code.format(String(c.code)))
+                                .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle(Theme.text)
+                            Text(L.t("share_saved_code_hint"))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.sub)
                         }
-                        Spacer()
-                        Image(systemName: "lock.fill").foregroundStyle(Theme.faint)
+                        Spacer(minLength: 8)
+                        Button {
+                            UIPasteboard.general.string = Code.format(String(c.code))
+                            app.show(L.t("copied"))
+                        } label: {
+                            Label(L.t("copy"), systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
                     }
                 }
             }
@@ -158,13 +212,28 @@ struct ShareView: View {
         }
         codeCard(live)
         viewers(live)
-        VStack(spacing: 10) {
-            Button { confirmNewCode = true } label: { Label(L.t("share_new_code"), systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity) }
-                .buttonStyle(SecondaryButtonStyle())
-            Button { if live.viewers.isEmpty { HostCommand.send("stop") } else { confirmStop = true } } label: {
-                Label(L.t("share_stop"), systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
+        HStack(spacing: 10) {
+            Button { confirmNewCode = true } label: {
+                Label(L.t("share_new_code"), systemImage: "arrow.triangle.2.circlepath")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
+            .buttonStyle(SecondaryButtonStyle())
+            Button {
+                if live.viewers.isEmpty { HostCommand.send("stop") } else { confirmStop = true }
+            } label: {
+                Label(L.t("share_stop"), systemImage: "stop.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.bad)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -175,9 +244,14 @@ struct ShareView: View {
                     Text(L.t("share_your_code")).font(.subheadline).foregroundStyle(Theme.sub)
                     if let c = live.code {
                         Text(Code.format(String(c)))
-                            .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit()
                             .foregroundStyle(Theme.gradient)
                             .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Theme.accentSoft.opacity(0.45), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.accent.opacity(0.22)))
                     } else {
                         ProgressView().tint(Theme.accent).frame(height: 54)
                     }
@@ -189,9 +263,28 @@ struct ShareView: View {
                         Spacer()
                         Button(L.t("share_pairing_new")) { HostCommand.send("newPairingCode") }.font(.caption.weight(.medium))
                     }
-                    Text(live.pairingCode.map { Code.format($0) } ?? "— — —")
-                        .font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(live.pairingLocked ? Theme.faint : Theme.text)
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(live.pairingCode.map { Code.format($0) } ?? "— — —")
+                            .font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(live.pairingLocked ? Theme.faint : Theme.text)
+                        Spacer()
+                        Button {
+                            if let p = live.pairingCode {
+                                UIPasteboard.general.string = Code.format(p)
+                                app.show(L.t("copied"))
+                            }
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(live.pairingLocked || live.pairingCode == nil)
+                        .opacity(live.pairingLocked || live.pairingCode == nil ? 0.45 : 1)
+                        .accessibilityLabel(L.t("copy"))
+                    }
                     Text(live.pairingLocked ? L.t("share_pairing_locked") : L.t("share_pairing_desc"))
                         .font(.caption).foregroundStyle(live.pairingLocked ? Theme.warn : Theme.sub)
                     if live.pairedCount > 0 {

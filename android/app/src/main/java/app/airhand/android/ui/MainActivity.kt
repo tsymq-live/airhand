@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
@@ -96,6 +98,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val host by HostState.flow.collectAsState()
     val session by app.session.collectAsState()
     val terminal by app.terminal.collectAsState()
+    val update by app.updater.state.collectAsState()
     var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
 
     LaunchedEffect(session) {
@@ -187,7 +190,11 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
                         onClick = { onTab(MainActivity.TAB_SETTINGS) },
-                        icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
+                        icon = {
+                            BadgedBox(badge = { if (app.updater.enabled && update is UpdateState.Available) Badge() }) {
+                                Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null)
+                            }
+                        },
                         label = { Text(stringResource(R.string.tab_settings)) },
                         colors = navItemColors,
                     )
@@ -196,15 +203,17 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         },
     ) { padding ->
         val m = Modifier.padding(padding)
-        when (tab) {
-            MainActivity.TAB_SHARE -> ShareTab(m, snackbar, onOpenAuth = { authModal = it })
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
-            else -> ConnectTab(
-                m,
-                snackbar,
-                onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
-                onOpenAuth = { authModal = it },
-            )
+        Crossfade(targetState = tab, animationSpec = tween(160), label = "phone-tab") { activeTab ->
+            when (activeTab) {
+                MainActivity.TAB_SHARE -> ShareTab(m, snackbar, onOpenAuth = { authModal = it })
+                MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
+                else -> ConnectTab(
+                    m,
+                    snackbar,
+                    onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                    onOpenAuth = { authModal = it },
+                )
+            }
         }
     }
 

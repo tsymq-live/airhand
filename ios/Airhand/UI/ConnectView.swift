@@ -21,6 +21,7 @@ struct ConnectView: View {
     @State private var movingTarget: (isOwned: Bool, id: String)?
     @State private var unbindingOwned: OwnedDevice?
     @State private var deletingCloudSaved: CloudSavedDevice?
+    @State private var showServerInfo = false
 
     private static let ungroupedFilter = "__ungrouped__"
 
@@ -29,6 +30,9 @@ struct ConnectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     header
+                    if case .disconnected(let p) = app.controller.server {
+                        serverProblemCard(Messages.problem(p))
+                    }
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         liveCard(s)
                     }
@@ -152,6 +156,10 @@ struct ConnectView: View {
         } message: {
             Text(L.t("terminal_close_text", app.terminal?.hostName ?? ""))
         }
+        .alert(L.t("settings_server"), isPresented: $showServerInfo) {
+        } message: {
+            Text(serverStatusFullText)
+        }
     }
 
     private static func showsCard(_ p: RemoteSession.Phase) -> Bool {
@@ -165,21 +173,62 @@ struct ConnectView: View {
         Theme.bg.ignoresSafeArea()
     }
 
+    private var serverStatusFullText: String {
+        switch app.controller.server {
+        case .connected: return L.t("server_online")
+        case .connecting: return L.t("server_connecting")
+        case .disconnected(let p): return Messages.problem(p)
+        }
+    }
+
+    private func serverProblemCard(_ message: String) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(systemName: "wifi.exclamationmark", tint: Theme.bad, size: 32)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                app.tab = .settings
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.bad)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L.t("tab_settings"))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.bad.opacity(0.25)))
+    }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Theme.surface)
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Theme.stroke)
-                    Image("Logo").resizable().scaledToFit().frame(width: 24, height: 24)
+                    Image("Logo").resizable().scaledToFit().frame(width: 22, height: 22)
                 }
                 .frame(width: 34, height: 34)
-                Text("Airhand Plus").font(.system(size: 24, weight: .medium, design: .rounded)).foregroundStyle(Theme.text)
+                Text("Airhand Plus")
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
-            Spacer()
-            ServerPill(app: app)
+            Spacer(minLength: 6)
+            Button {
+                showServerInfo = true
+            } label: {
+                ServerPill(app: app, compact: true)
+            }
+            .buttonStyle(.plain)
             Button {
                 if app.account.signedIn {
                     app.tab = .settings
@@ -188,21 +237,32 @@ struct ConnectView: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "person")
-                        .font(.caption.weight(.medium))
-                    Text(app.account.session?.user.label ?? L.t("account_sign_in_short"))
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
+                    if let u = app.account.session?.user {
+                        Text(String(u.label.prefix(1)).uppercased())
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Theme.accent, in: Circle())
+                        Text(u.label)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "person.circle.fill")
+                            .font(.caption.weight(.medium))
+                        Text(L.t("account_sign_in_short"))
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
                 }
                 .foregroundStyle(app.account.signedIn ? Theme.text : Theme.accent)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .background(app.account.signedIn ? Theme.cardHi : Theme.accentSoft, in: Capsule())
-                .overlay(Capsule().stroke(app.account.signedIn ? Theme.stroke : .clear))
+                .overlay(Capsule().stroke(app.account.signedIn ? Theme.stroke : Theme.accent.opacity(0.24)))
             }
             .buttonStyle(.plain)
         }
-        .padding(.top, 12)
+        .padding(.top, 10)
     }
 
     private func liveCard(_ s: RemoteSession) -> some View {
@@ -250,8 +310,36 @@ struct ConnectView: View {
     private var codeCard: some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L.t("connect_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(L.t("connect_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
+                        Spacer(minLength: 6)
+                        if !digits.isEmpty {
+                            Button {
+                                digits = ""
+                            } label: {
+                                Label(L.t("connect_clear"), systemImage: "xmark.circle.fill")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.sub)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Theme.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(Theme.stroke))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        PasteButton(payloadType: String.self) { strings in
+                            guard let code = strings.lazy.compactMap({ Code.find($0) }).first else {
+                                DispatchQueue.main.async { app.show(L.t("connect_no_code_in_clipboard")) }
+                                return
+                            }
+                            DispatchQueue.main.async { digits = code }
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .controlSize(.small)
+                        .buttonBorderShape(.capsule)
+                        .tint(Theme.accentSoft)
+                    }
                     Text(L.t("connect_hint")).font(.subheadline).foregroundStyle(Theme.sub)
                 }
                 CodeBoxes(digits: digits, focused: focused, error: app.connectError != nil)
@@ -266,23 +354,21 @@ struct ConnectView: View {
                             .onChange(of: digits) { _, v in onDigits(v) }
                     }
                 if let e = app.connectError {
-                    Label(e, systemImage: "exclamationmark.circle.fill")
-                        .font(.footnote).foregroundStyle(Theme.bad)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .transition(.opacity)
-                }
-                HStack(spacing: 10) {
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let code = strings.lazy.compactMap({ Code.find($0) }).first else {
-                            DispatchQueue.main.async { app.show(L.t("connect_no_code_in_clipboard")) }
-                            return
-                        }
-                        DispatchQueue.main.async { digits = code }
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.bad)
+                        Text(e)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.bad)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .labelStyle(.titleAndIcon)
-                    .buttonBorderShape(.roundedRectangle(radius: 12))
-                    .tint(Theme.cardHi)
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
+                    .transition(.opacity)
                 }
                 HStack(spacing: 10) {
                     let ready = Code.parse(digits) != nil
@@ -300,7 +386,7 @@ struct ConnectView: View {
                         if connecting { app.closeSession() } else { choose(terminal: false) }
                     } label: {
                         HStack(spacing: 8) {
-                            if connecting { ProgressView().tint(preferTerminal ? Theme.accent : .white) }
+                            if connecting { ProgressView().tint(preferTerminal ? Theme.accent : .white) } else { Image(systemName: "desktopcomputer") }
                             Text(connecting ? L.t("connecting") : L.t("connect"))
                         }
                     }
@@ -407,17 +493,10 @@ struct ConnectView: View {
                         online: d.online,
                         onConnect: { app.connect(code: d.code, hostKey: d.hostKey) },
                         onTerminal: { openTerminal(d.code, hostKey: d.hostKey) },
-                    )
-                    .contextMenu {
-                        Button { openTerminal(d.code, hostKey: d.hostKey) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                        Button { cloudNameInput = d.alias ?? ""; renamingOwned = d } label: { Label(L.t("rename"), systemImage: "pencil") }
-                        Button { movingTarget = (true, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
-                        Button {
-                            UIPasteboard.general.string = Code.format(d.code)
-                            app.show(L.t("copied"))
-                        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                        Button(role: .destructive) { unbindingOwned = d } label: { Label(L.t("account_unbind"), systemImage: "link.badge.minus") }
+                    ) {
+                        ownedMenu(d)
                     }
+                    .contextMenu { ownedMenu(d) }
                 }
             }
 
@@ -432,20 +511,49 @@ struct ConnectView: View {
                         online: nil,
                         onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume) },
                         onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) },
-                    )
-                    .contextMenu {
-                        Button { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                        Button { cloudNameInput = d.alias; renamingCloudSaved = d } label: { Label(L.t("rename"), systemImage: "pencil") }
-                        Button { movingTarget = (false, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
-                        Button {
-                            UIPasteboard.general.string = Code.format(d.code)
-                            app.show(L.t("copied"))
-                        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                        Button(role: .destructive) { deletingCloudSaved = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                    ) {
+                        savedMenu(d)
+                    }
+                    .contextMenu { savedMenu(d) }
+                }
+            }
+
+            if owned.isEmpty && saved.isEmpty {
+                Card {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "folder", tint: Theme.sub, size: 32)
+                        Text(L.t("account_group_empty"))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.sub)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func ownedMenu(_ d: OwnedDevice) -> some View {
+        Button { openTerminal(d.code, hostKey: d.hostKey) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+        Button { cloudNameInput = d.alias ?? ""; renamingOwned = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+        Button { movingTarget = (true, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
+        Button {
+            UIPasteboard.general.string = Code.format(d.code)
+            app.show(L.t("copied"))
+        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+        Button(role: .destructive) { unbindingOwned = d } label: { Label(L.t("account_unbind"), systemImage: "link.badge.minus") }
+    }
+
+    @ViewBuilder
+    private func savedMenu(_ d: CloudSavedDevice) -> some View {
+        Button { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+        Button { cloudNameInput = d.alias; renamingCloudSaved = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+        Button { movingTarget = (false, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
+        Button {
+            UIPasteboard.general.string = Code.format(d.code)
+            app.show(L.t("copied"))
+        } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+        Button(role: .destructive) { deletingCloudSaved = d } label: { Label(L.t("delete"), systemImage: "trash") }
     }
 
     private func groupChip(title: String, systemImage: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -462,7 +570,7 @@ struct ConnectView: View {
         .buttonStyle(.plain)
     }
 
-    private func cloudRow(
+    private func cloudRow<MenuContent: View>(
         title: String,
         code: String,
         os: OsKind,
@@ -470,40 +578,57 @@ struct ConnectView: View {
         online: Bool?,
         onConnect: @escaping () -> Void,
         onTerminal: @escaping () -> Void,
+        @ViewBuilder menu: () -> MenuContent,
     ) -> some View {
         let busy = app.connectingCode == code || app.connectingTerminalCode == code
-        return Button {
-            if !busy { onConnect() }
-        } label: {
-            HStack(spacing: 14) {
-                DeviceIcon(os: os)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        if let online {
-                            Circle().fill(online ? Theme.good : Theme.faint).frame(width: 8, height: 8)
+        return HStack(spacing: 10) {
+            Button {
+                if !busy { onConnect() }
+            } label: {
+                HStack(spacing: 12) {
+                    DeviceIcon(os: os)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            if let online {
+                                Circle().fill(online ? Theme.good : Theme.faint).frame(width: 8, height: 8)
+                            }
+                            Text(title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
                         }
-                        Text(title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(subtitle).font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
                     }
-                    Text(subtitle).font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 8)
-                if busy {
-                    ProgressView().tint(Theme.accent)
-                } else {
-                    Button { onTerminal() } label: {
-                        Image(systemName: "terminal").font(.body.weight(.medium)).foregroundStyle(Theme.accent)
-                            .frame(width: 40, height: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L.t("terminal_open"))
-                    Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(Theme.faint)
-                }
+                .contentShape(Rectangle())
             }
-            .padding(14)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+            .buttonStyle(.plain)
+            if busy {
+                ProgressView().tint(Theme.accent).frame(width: 34, height: 34)
+            } else {
+                Button { onTerminal() } label: {
+                    Image(systemName: "terminal")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("terminal_open"))
+                Menu {
+                    menu()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.sub)
+                        .frame(width: 32, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L.t("more"))
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
     }
 
     private var devices: some View {
@@ -532,16 +657,26 @@ struct ConnectView: View {
                         }
                     } else {
                         ForEach(localOnly) { d in
-                            DeviceRow(app: app, device: d, openTerminal: { openTerminal($0) })
-                                .contextMenu {
-                                    Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                                    Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
-                                    Button {
-                                        UIPasteboard.general.string = Code.format(d.code)
-                                        app.show(L.t("copied"))
-                                    } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                                    Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
-                                }
+                            DeviceRow(
+                                app: app,
+                                device: d,
+                                openTerminal: { openTerminal($0) },
+                                onRename: { newName = d.title; renaming = d },
+                                onCopyCode: {
+                                    UIPasteboard.general.string = Code.format(d.code)
+                                    app.show(L.t("copied"))
+                                },
+                                onDelete: { deleting = d },
+                            )
+                            .contextMenu {
+                                Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                                Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                                Button {
+                                    UIPasteboard.general.string = Code.format(d.code)
+                                    app.show(L.t("copied"))
+                                } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                                Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                            }
                         }
                     }
                 }
@@ -583,12 +718,16 @@ struct CodeBoxes: View {
         HStack(spacing: 8) {
             ForEach(0..<6, id: \.self) { i in
                 let ch = i < digits.count ? String(digits[digits.index(digits.startIndex, offsetBy: i)]) : ""
+                let filled = !ch.isEmpty
                 let active = focused && i == min(digits.count, 5)
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Theme.surface)
+                        .fill(filled ? Theme.accentSoft.opacity(0.55) : Theme.surface)
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(error ? Theme.bad.opacity(0.85) : (active ? Theme.accent : Theme.stroke), lineWidth: active || error ? 1.75 : 1)
+                        .stroke(
+                            error ? Theme.bad.opacity(0.85) : (active ? Theme.accent : (filled ? Theme.accent.opacity(0.35) : Theme.stroke)),
+                            lineWidth: active || error ? 1.75 : 1,
+                        )
                     Text(ch).font(.system(size: 26, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(Theme.text)
                     if active && ch.isEmpty {
                         RoundedRectangle(cornerRadius: 1).fill(Theme.accent).frame(width: 2, height: 24)
@@ -613,12 +752,16 @@ private struct Blink: ViewModifier {
 
 struct ServerPill: View {
     let app: AppModel
+    var compact = false
 
     var body: some View {
         switch app.controller.server {
-        case .connected: StatusPill(color: Theme.good, text: L.t("server_online"))
-        case .connecting: StatusPill(color: Theme.warn, text: L.t("server_connecting"), spinning: true)
-        case .disconnected: StatusPill(color: Theme.bad, text: L.t("server_offline"))
+        case .connected:
+            StatusPill(color: Theme.good, text: L.t(compact ? "server_short_online" : "server_online"))
+        case .connecting:
+            StatusPill(color: Theme.warn, text: L.t(compact ? "server_short_connecting" : "server_connecting"), spinning: true)
+        case .disconnected:
+            StatusPill(color: Theme.bad, text: L.t(compact ? "server_short_offline" : "server_offline"))
         }
     }
 }
@@ -646,6 +789,9 @@ struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
     var openTerminal: (String) -> Void = { _ in }
+    var onRename: (() -> Void)? = nil
+    var onCopyCode: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
     private var terminal: TerminalSession? { app.terminal?.code == device.code ? app.terminal : nil }
@@ -663,45 +809,72 @@ struct DeviceRow: View {
     private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminalCode == device.code }
 
     var body: some View {
-        Button {
-            if waiting { return }
-            app.connect(code: device.code)
-        } label: {
-            HStack(spacing: 14) {
-                DeviceIcon(os: device.os)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(device.title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
-                    if waiting {
-                        Text(L.t("device_waiting")).font(.caption).foregroundStyle(Theme.warn)
-                    } else {
-                        Text([Code.format(device.code), device.hostOs, relativeTime(device.lastConnected)]
-                            .filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
+        HStack(spacing: 10) {
+            Button {
+                if waiting { return }
+                app.connect(code: device.code)
+            } label: {
+                HStack(spacing: 12) {
+                    DeviceIcon(os: device.os)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(device.title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
+                        if waiting {
+                            Text(L.t("device_waiting")).font(.caption).foregroundStyle(Theme.warn)
+                        } else {
+                            Text([Code.format(device.code), device.hostOs, relativeTime(device.lastConnected)]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
+                        }
                     }
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 8)
-                if connecting {
-                    ProgressView().tint(Theme.accent)
-                } else if waiting {
-                    Button(L.t("cancel")) {
-                        if terminalWaiting { app.closeTerminal() } else { app.closeSession() }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if connecting {
+                ProgressView().tint(Theme.accent).frame(width: 34, height: 34)
+            } else if waiting {
+                Button(L.t("cancel")) {
+                    if terminalWaiting { app.closeTerminal() } else { app.closeSession() }
+                }
+                .buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
+            } else {
+                Button { openTerminal(device.code) } label: {
+                    Image(systemName: "terminal")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("terminal_open"))
+                if onRename != nil || onCopyCode != nil || onDelete != nil {
+                    Menu {
+                        Button { openTerminal(device.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                        if let onRename {
+                            Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
+                        }
+                        if let onCopyCode {
+                            Button { onCopyCode() } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                        }
+                        if let onDelete {
+                            Button(role: .destructive) { onDelete() } label: { Label(L.t("delete"), systemImage: "trash") }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.sub)
+                            .frame(width: 32, height: 34)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
-                } else {
-                    Button { openTerminal(device.code) } label: {
-                        Image(systemName: "terminal").font(.body.weight(.medium)).foregroundStyle(Theme.accent)
-                            .frame(width: 40, height: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L.t("terminal_open"))
-                    Image(systemName: "chevron.right").font(.footnote.weight(.medium)).foregroundStyle(Theme.faint)
+                    .accessibilityLabel(L.t("more"))
                 }
             }
-            .padding(14)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(waiting ? Theme.warn.opacity(0.4) : Theme.stroke))
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(waiting ? Theme.warn.opacity(0.4) : Theme.stroke))
     }
 }
 
