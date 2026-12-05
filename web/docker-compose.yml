@@ -29,7 +29,7 @@ services:
       # 中转服务器的证书指纹（docker compose logs airhand | grep fingerprint）。留空则第一次连上时记下服务器的证书
       # （data/server-trust.txt），之后证书变了就拒绝连接；服务器确实换了证书时删掉那个文件
       AIRHAND_SERVER_FP: ${AIRHAND_SERVER_FP:-}
-      # 可选：中转服务器 HTTP/HTTPS 控制平面 API 地址（用于网页控制台账号登录、云端设备同步与 OAuth；留空则使用中转下发或同主机 8443 端口）
+      # 可选：中转服务器 HTTP/HTTPS 控制平面 API 地址（用于网页控制台账号登录、云端设备同步与 OAuth；留空则使用中转下发或同主机 8091 端口）
       AIRHAND_API_URL: ${AIRHAND_API_URL:-}
       # 被控端托盘里"谁在控制"显示的名称
       AIRHAND_NAME: ${AIRHAND_NAME:-Airhand Web}

@@ -36,7 +36,7 @@ use crate::http::{App, Conn};
 
 const SESSION_COOKIE_NAME: &str = "airhand_web_sid";
 const MAX_WEB_SESSIONS: usize = 256;
-const API_PORT: u16 = 8443;
+const API_PORT: u16 = 8091;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
@@ -1460,17 +1460,17 @@ mod tests {
         );
         assert_eq!(
             resolve_api_url(None, "relay.example.com:4433").unwrap(),
-            "https://relay.example.com:8443"
+            "https://relay.example.com:8091"
         );
         assert_eq!(
             resolve_api_url(None, "[::1]:4433").unwrap(),
-            "https://[::1]:8443"
+            "https://[::1]:8091"
         );
         assert_eq!(
             candidate_api_urls(None, "127.0.0.1:4433").unwrap(),
             vec![
-                "https://127.0.0.1:8443".to_string(),
-                "http://127.0.0.1:8443".to_string()
+                "https://127.0.0.1:8091".to_string(),
+                "http://127.0.0.1:8091".to_string()
             ]
         );
     }

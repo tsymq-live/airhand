@@ -28,7 +28,7 @@ use crate::config::{self, AccountAuth};
 use crate::status::BoundAccount;
 use crate::{CONSOLE, update};
 
-const API_PORT: u16 = 8443;
+const API_PORT: u16 = 8091;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -284,7 +284,7 @@ fn extract_relay_host(relay_server: &str) -> Option<(String, bool)> {
 }
 
 /// 推算 HTTP 控制面基址：优先使用服务器在 `ServerHello` / 登录会话里宣告的 `api_url`，
-/// 否则从当前中转服务器地址 `host:port` 拼出 `https://{host}:8443`
+/// 否则从当前中转服务器地址 `host:port` 拼出 `https://{host}:8091`
 pub fn resolve_api_url(
     advertised: Option<&str>,
     relay_server: &str,
@@ -310,7 +310,7 @@ fn candidate_api_urls(
 ) -> Result<Vec<String>, AccountError> {
     let primary = resolve_api_url(advertised, relay_server)?;
     let mut urls = vec![primary.clone()];
-    // 若未由服务器显式指定 api_url 且目标为本机回环地址，允许 https://...:8443 连接失败时回退到 http://...:8443
+    // 若未由服务器显式指定 api_url 且目标为本机回环地址，允许 https://...:8091 连接失败时回退到 http://...:8091
     if advertised.map(str::trim).is_none_or(str::is_empty)
         && let Some((host, true)) = extract_relay_host(relay_server)
     {
@@ -1406,22 +1406,22 @@ mod tests {
         );
         assert_eq!(
             resolve_api_url(None, "relay.example.com:4433").unwrap(),
-            "https://relay.example.com:8443"
+            "https://relay.example.com:8091"
         );
         assert_eq!(
             resolve_api_url(Some("invalid-url"), "[::1]:4433").unwrap(),
-            "https://[::1]:8443"
+            "https://[::1]:8091"
         );
         assert_eq!(
             candidate_api_urls(None, "127.0.0.1:4433").unwrap(),
             vec![
-                "https://127.0.0.1:8443".to_string(),
-                "http://127.0.0.1:8443".to_string(),
+                "https://127.0.0.1:8091".to_string(),
+                "http://127.0.0.1:8091".to_string(),
             ]
         );
         assert_eq!(
             candidate_api_urls(None, "relay.example.com:4433").unwrap(),
-            vec!["https://relay.example.com:8443".to_string()]
+            vec!["https://relay.example.com:8091".to_string()]
         );
     }
 
