@@ -3,7 +3,7 @@
 #        （也可以把这些变量写进本目录的 .env 文件，见 .env.example；拉取发布的镜像，拉不到时从源码构建）
 #   升级：docker compose pull && docker compose up -d
 #   从源码构建：docker compose up -d --build
-#   打开：在这台电脑上用 http://localhost:8080 ，在其它电脑上用 https://<这台电脑的地址>:8080
+#   打开：在这台电脑上用 http://localhost:8090 ，在其它电脑上用 https://<这台电脑的地址>:8090
 #        （自签名证书，浏览器第一次会提示不安全，确认继续即可）
 name: airhand-web
 services:
@@ -18,7 +18,7 @@ services:
     container_name: airhand-web
     restart: unless-stopped
     ports:
-      - "${AIRHAND_WEB_PORT:-8080}:8080" # HTTP 和 HTTPS 共用这一个端口（TCP）
+      - "${AIRHAND_WEB_PORT:-8090}:8080" # HTTP 和 HTTPS 共用这一个端口（TCP）
     volumes:
       # 网页的自签名 HTTPS 证书（保持不变，浏览器就不会每次都提示）、第一次连上中转服务器时记下的证书指纹、
       # 网页控制台的端到端加密身份（controller-key.txt：配对过的电脑靠它认出这个网页控制台，删掉了就要重新配对）
