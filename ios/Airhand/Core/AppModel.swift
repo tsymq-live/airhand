@@ -16,7 +16,7 @@ final class AppModel {
     /// 检查更新（见 Updater.swift）
     let updater = Updater()
     @ObservationIgnored private(set) var controller: ControllerClient!
-    @ObservationIgnored private(set) var account: AccountManager!
+    @ObservationIgnored let account: AccountManager
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
@@ -47,7 +47,7 @@ final class AppModel {
     var hostLive: HostLive? {
         didSet {
             let live = hostLive
-            Task { @MainActor in self.account?.onHostLiveUpdated(live) }
+            Task { @MainActor in self.account.onHostLiveUpdated(live) }
         }
     }
     var toast: Toast?

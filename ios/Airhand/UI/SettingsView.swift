@@ -219,7 +219,7 @@ struct SettingsView: View {
                         if let u = acct.apiUrl ?? acct.serverInfo?.publicApiUrl ?? (await acct.resolveApiUrl()),
                            let url = URL(string: u)
                         {
-                            UIApplication.shared.open(url)
+                            _ = await UIApplication.shared.open(url)
                         }
                     }
                 } label: {
@@ -309,7 +309,7 @@ struct SettingsView: View {
                         Task {
                             do {
                                 let start = try await acct.startBrowserLogin()
-                                if let url = URL(string: start.loginUrl) { UIApplication.shared.open(url) }
+                                if let url = URL(string: start.loginUrl) { _ = await UIApplication.shared.open(url) }
                             } catch {
                                 app.show(error.localizedDescription)
                             }
@@ -342,7 +342,7 @@ struct SettingsView: View {
                 do {
                     let start = try await app.account.startBrowserLogin()
                     if let url = URL(string: app.account.oauthUrl(provider, start: start)) {
-                        UIApplication.shared.open(url)
+                        _ = await UIApplication.shared.open(url)
                     }
                 } catch {
                     app.show(error.localizedDescription)

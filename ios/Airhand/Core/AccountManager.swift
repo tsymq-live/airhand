@@ -760,7 +760,6 @@ final class AccountManager {
         return try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
     }
 
-    @MainActor
     func resolveCloudPrefs(code: String, hostKey: String?) -> DevicePrefs? {
         let normCode = normalizeCode(code)
         let key = hostKey.flatMap { $0.isEmpty ? nil : $0 }
