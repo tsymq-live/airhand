@@ -239,7 +239,13 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const preset = draft?.preset ?? "balanced";
   const onlineServer = server.state === "connected";
   const busy = draft?.busy ?? false;
-  const openSessions = useMemo(() => new Map(sessions.filter(isDesktop).map((s) => [s.code, s])), [sessions]);
+  const openSessions = useMemo(() => {
+    const map = new Map<string, RemoteSession>();
+    for (const s of sessions) {
+      if (isDesktop(s) && !map.has(s.code)) map.set(s.code, s);
+    }
+    return map;
+  }, [sessions]);
 
   useEffect(() => {
     if (!removedLocal) return;

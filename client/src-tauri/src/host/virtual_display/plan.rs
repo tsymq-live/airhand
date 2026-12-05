@@ -30,10 +30,10 @@ pub(super) type Target = (i64, u32);
 pub(super) struct Facts {
     /// 虚拟显示器的设备启用着
     pub enabled: bool,
-    /// Windows 认出了虚拟显示器的显示器（启用之后要一会儿）
-    pub virtual_connected: bool,
-    /// 虚拟显示器在桌面上
-    pub virtual_active: bool,
+    /// Windows 认出了几个虚拟显示器（启用之后要一会儿）
+    pub virtual_connected: usize,
+    /// 有几个虚拟显示器在桌面上
+    pub virtual_active: usize,
     /// 有本机的显示器在桌面上（接着的，见 `physical_stale`）
     pub physical_active: bool,
     /// 有拔掉了的本机显示器还在桌面上（见模块说明）
@@ -49,6 +49,10 @@ pub(super) struct Wants {
     pub privacy: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
+    /// 主动开启的自定义虚拟屏幕数量（最多 [`super::MAX_VIRTUAL_DISPLAYS`]）
+    pub virtual_count: usize,
+    /// 驱动启用中，但配置的数量或自定义分辨率需要通过停用→重写配置→重新启用来重载
+    pub need_reload: bool,
 }
 
 /// 下一步
@@ -62,6 +66,8 @@ pub(super) enum Step {
     Enable,
     /// 停用虚拟显示器
     Disable,
+    /// 把未在桌面上的虚拟显示器扩展到桌面，同时保留本机显示器
+    Extend,
     /// 只留虚拟显示器在桌面上（防窥）
     Isolate,
     /// 按 Windows 记着的设置恢复本机的显示器（防窥结束）
@@ -134,11 +140,13 @@ impl Plan {
     }
 
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
+        let wanted_virtual = wants.virtual_count.max(usize::from(wants.privacy));
         if f.physical_stale && !f.physical_active {
             let since = *self.stale_since.get_or_insert(now);
-            // 刚看到拔掉：等它稳定下来（防窥、撤下过本机显示器的照常处理）
+            // 刚看到拔掉：等它稳定下来（防窥、自定义虚拟屏或撤下过本机显示器的照常处理）
             if !wants.privacy
                 && !self.isolated
+                && wants.virtual_count == 0
                 && now.saturating_duration_since(since) < STALE_SETTLE
             {
                 return Step::Idle;
@@ -160,10 +168,13 @@ impl Plan {
             if !f.enabled {
                 return Step::Enable;
             }
-            if !f.virtual_connected {
+            if wants.need_reload {
+                return self.disable(now);
+            }
+            if f.virtual_connected < wanted_virtual {
                 return Step::Wait;
             }
-            if !self.isolated || !f.virtual_active || f.physical_active {
+            if !self.isolated || f.virtual_active < wanted_virtual || f.physical_active {
                 return Step::Isolate;
             }
             return Step::Idle;
@@ -179,6 +190,32 @@ impl Plan {
             } else {
                 Step::Restore
             };
+        }
+        if wants.virtual_count > 0 {
+            self.headless = None;
+            self.probing = None;
+            if !f.enabled {
+                return Step::Enable;
+            }
+            if wants.need_reload {
+                return self.disable(now);
+            }
+            if f.virtual_connected < wants.virtual_count {
+                return Step::Wait;
+            }
+            if f.virtual_active < wants.virtual_count {
+                return Step::Extend;
+            }
+            if f.physical_stale && !f.physical_active {
+                let due = self
+                    .pruned_at
+                    .is_none_or(|t| now.saturating_duration_since(t) >= PRUNE_RETRY);
+                if due {
+                    self.pruned_at = Some(now);
+                    return Step::Prune;
+                }
+            }
+            return Step::Idle;
         }
         if !f.enabled {
             if let Some(until) = self.probing {
@@ -206,7 +243,7 @@ impl Plan {
                 Step::Idle
             };
         }
-        if f.physical_stale && f.virtual_connected {
+        if f.physical_stale && f.virtual_connected > 0 {
             let due = self
                 .pruned_at
                 .is_none_or(|t| now.saturating_duration_since(t) >= PRUNE_RETRY);
@@ -251,7 +288,27 @@ mod tests {
     fn facts(enabled: bool, virtual_active: bool, physical_active: bool) -> Facts {
         Facts {
             enabled,
-            virtual_connected: enabled,
+            virtual_connected: usize::from(enabled),
+            virtual_active: usize::from(virtual_active),
+            physical_active,
+            physical_stale: false,
+            physical_connected: if physical_active {
+                vec![MONITOR]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn vfacts(
+        enabled: bool,
+        virtual_connected: usize,
+        virtual_active: usize,
+        physical_active: bool,
+    ) -> Facts {
+        Facts {
+            enabled,
+            virtual_connected,
             virtual_active,
             physical_active,
             physical_stale: false,
@@ -266,14 +323,20 @@ mod tests {
     const SESSION: Wants = Wants {
         privacy: false,
         sessions: true,
+        virtual_count: 0,
+        need_reload: false,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
         sessions: true,
+        virtual_count: 0,
+        need_reload: false,
     };
     const NOBODY: Wants = Wants {
         privacy: false,
         sessions: false,
+        virtual_count: 0,
+        need_reload: false,
     };
 
     /// 显示器开着：什么也不做；关了电源（从桌面上没了）：补一个，开回来一会儿之后停用
@@ -398,7 +461,7 @@ mod tests {
         );
         let waiting = Facts {
             enabled: true,
-            virtual_connected: false,
+            virtual_connected: 0,
             ..facts(true, false, true)
         };
         assert_eq!(p.step(PRIVACY, &waiting, t0), Step::Wait);
@@ -498,6 +561,92 @@ mod tests {
         assert_eq!(
             p.step(SESSION, &facts(false, false, false), t0),
             Step::Enable
+        );
+    }
+
+    #[test]
+    fn custom_virtual_display_extends_and_disables() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+        let v1 = Wants {
+            privacy: false,
+            sessions: true,
+            virtual_count: 1,
+            need_reload: false,
+        };
+        assert_eq!(p.step(v1, &vfacts(false, 0, 0, true), t0), Step::Enable);
+        assert_eq!(p.step(v1, &vfacts(true, 0, 0, true), t0), Step::Wait);
+        assert_eq!(p.step(v1, &vfacts(true, 1, 0, true), t0), Step::Extend);
+        assert_eq!(p.step(v1, &vfacts(true, 1, 1, true), t0), Step::Idle);
+        assert_eq!(p.step(SESSION, &vfacts(true, 1, 1, true), t0), Step::Idle);
+        assert_eq!(
+            p.step(SESSION, &vfacts(true, 1, 1, true), t0 + SETTLE),
+            Step::Disable
+        );
+    }
+
+    #[test]
+    fn custom_virtual_display_reloads_when_count_or_mode_changes() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+        let reload = Wants {
+            privacy: false,
+            sessions: true,
+            virtual_count: 2,
+            need_reload: true,
+        };
+        assert_eq!(p.step(reload, &vfacts(true, 1, 1, true), t0), Step::Disable);
+        assert_eq!(p.step(reload, &vfacts(false, 0, 0, true), t0), Step::Enable);
+        let ready = Wants {
+            need_reload: false,
+            ..reload
+        };
+        assert_eq!(p.step(ready, &vfacts(true, 1, 0, true), t0), Step::Wait);
+        assert_eq!(p.step(ready, &vfacts(true, 2, 1, true), t0), Step::Extend);
+        assert_eq!(p.step(ready, &vfacts(true, 2, 2, true), t0), Step::Idle);
+    }
+
+    #[test]
+    fn exiting_privacy_with_custom_virtual_restores_before_re_enabling() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+        let both = Wants {
+            privacy: true,
+            sessions: true,
+            virtual_count: 1,
+            need_reload: false,
+        };
+        assert_eq!(p.step(both, &vfacts(true, 1, 1, true), t0), Step::Isolate);
+        p.isolated = true;
+        assert_eq!(p.step(both, &vfacts(true, 1, 1, false), t0), Step::Idle);
+
+        // Turn off privacy while custom virtual stays on -> Disable -> Restore -> Enable -> Extend
+        let custom_only = Wants {
+            privacy: false,
+            sessions: true,
+            virtual_count: 1,
+            need_reload: false,
+        };
+        assert_eq!(
+            p.step(custom_only, &vfacts(true, 1, 1, false), t0),
+            Step::Disable
+        );
+        assert_eq!(
+            p.step(custom_only, &vfacts(false, 0, 0, false), t0),
+            Step::Restore
+        );
+        p.isolated = false;
+        assert_eq!(
+            p.step(custom_only, &vfacts(false, 0, 0, true), t0),
+            Step::Enable
+        );
+        assert_eq!(
+            p.step(custom_only, &vfacts(true, 1, 0, true), t0),
+            Step::Extend
+        );
+        assert_eq!(
+            p.step(custom_only, &vfacts(true, 1, 1, true), t0),
+            Step::Idle
         );
     }
 }

@@ -287,6 +287,15 @@ export interface ConnectOptions {
   privacy?: boolean;
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
+  /** 开始时要不要自定义虚拟屏幕及分辨率 */
+  virtualDisplay?: VirtualDisplayConfig;
+}
+
+/** 虚拟屏幕期望开关与自定义分辨率（width / height 为 0 或省略时表示自动） */
+export interface VirtualDisplayConfig {
+  on: boolean;
+  width?: number;
+  height?: number;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -355,6 +364,12 @@ export type MicState =
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
 
 /**
+ * 被控端的自定义虚拟屏幕状态（airhand_proto::session::VirtualDisplayState）：
+ * unavailable = 驱动不可用，off = 未开启，starting = 创建中，on = 已就绪，failed = 打开失败。
+ */
+export type VirtualDisplayState = "unavailable" | "off" | "starting" | "on" | "failed";
+
+/**
  * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
  * noDriver = 缺驱动（Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput），noPermission = Linux 上不能用 /dev/uinput，
  * failed = 插不上（下次用手柄时再试）。
@@ -419,6 +434,8 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  /** 自定义虚拟屏幕状态与所分配显示器序号：支持虚拟屏幕的桌面被控端会发送 */
+  | { type: "virtualDisplay"; state: VirtualDisplayState; display: number | null; width: number; height: number; detail: string | null }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -492,6 +509,8 @@ export type Command =
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; on: boolean }
+  /** 打开 / 关闭自定义虚拟屏幕并可选设置分辨率（0×0 表示自动） */
+  | { cmd: "virtualDisplay"; sid: number; on: boolean; width?: number; height?: number }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

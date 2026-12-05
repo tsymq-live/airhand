@@ -278,6 +278,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             terminal: false,
+            virtual_display: None,
         },
         "8602625043615785181e190fa0190438f500f580",
     );
@@ -292,6 +293,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             terminal: true,
+            virtual_display: None,
         },
         "8802625043615785181e190fa0190438f500f480f4f5",
     );
@@ -306,6 +308,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: true,
             terminal: false,
+            virtual_display: None,
         },
         "8702625043615785181e190fa0190438f500f580f5",
     );
@@ -676,4 +679,93 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
         "82038186181e190fa0190438f500f5"
     );
+}
+
+#[test]
+fn virtual_display_layout() {
+    golden(
+        VirtualDisplayConfig {
+            on: false,
+            width: 0,
+            height: 0,
+        },
+        "80",
+    );
+    golden(
+        VirtualDisplayConfig {
+            on: true,
+            width: 0,
+            height: 0,
+        },
+        "81f5",
+    );
+    golden(
+        VirtualDisplayConfig {
+            on: true,
+            width: 2560,
+            height: 1440,
+        },
+        "83f5190a001905a0",
+    );
+    golden(
+        HostMsg::VirtualDisplay {
+            state: VirtualDisplayState::On,
+            display: Some(2),
+            width: 1920,
+            height: 1080,
+            detail: None,
+        },
+        "8212840302190780190438",
+    );
+    golden(
+        HostMsg::VirtualDisplay {
+            state: VirtualDisplayState::Unavailable,
+            display: None,
+            width: 0,
+            height: 0,
+            detail: None,
+        },
+        "82128100",
+    );
+    golden(
+        ControllerMsg::VirtualDisplay {
+            on: true,
+            width: 1920,
+            height: 1080,
+        },
+        "820f83f5190780190438",
+    );
+    golden(
+        ControllerMsg::VirtualDisplay {
+            on: false,
+            width: 0,
+            height: 0,
+        },
+        "820f81f4",
+    );
+    // 带 virtual_display 的 ControllerIntro 可以往返编解码；None 时完全省略第 9 项
+    let intro_none = ControllerIntro {
+        version: SESSION_VERSION,
+        name: "c".into(),
+        os: "L".into(),
+        settings: QualitySettings::default(),
+        audio: false,
+        view: vec![],
+        privacy: false,
+        terminal: false,
+        virtual_display: None,
+    };
+    let wire_none = framing::to_vec(&intro_none);
+    let intro_some = ControllerIntro {
+        virtual_display: Some(VirtualDisplayConfig {
+            on: true,
+            width: 1920,
+            height: 1080,
+        }),
+        ..intro_none.clone()
+    };
+    let wire_some = framing::to_vec(&intro_some);
+    assert!(wire_some.len() > wire_none.len());
+    let decoded: ControllerIntro = framing::decode_known(&wire_some).unwrap();
+    assert_eq!(decoded, intro_some);
 }

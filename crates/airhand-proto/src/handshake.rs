@@ -230,6 +230,9 @@ pub struct ControllerIntro {
     /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
     #[cbor(n(7), skip_if = "crate::session::is_false")]
     pub terminal: bool,
+    /// 开始时期望的自定义虚拟屏幕与分辨率（重连或新建虚拟屏会话时带上；`None` 时不写进线上的数组以保持旧线兼容）
+    #[cbor(n(8), skip_if = "Option::is_none")]
+    pub virtual_display: Option<crate::session::VirtualDisplayConfig>,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。

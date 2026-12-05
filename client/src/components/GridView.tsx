@@ -2,7 +2,7 @@ import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
-import { isDesktop, store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { isDesktop, store, useSession, useSessionBadge, useSessionTitle, useStore } from "../lib/store";
 import { IconClose, IconGrid, IconPlus } from "./Icons";
 import { CanvasHost } from "./SessionView";
 
@@ -40,6 +40,7 @@ function Tile({ s }: { s: RemoteSession }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
+  const badge = useSessionBadge(s);
   return (
     <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} title={t("grid.open")}>
       <div className="tile-screen">
@@ -57,6 +58,15 @@ function Tile({ s }: { s: RemoteSession }) {
       <div className="tile-bar">
         <span className={`dot ${s.state}`} />
         <span className="tile-name">{name}</span>
+        {badge && (
+          <span className={`tab-badge ${badge.virtual ? "virtual" : ""}`}>
+            {badge.virtual
+              ? badge.total > 1
+                ? t("tabs.virtualIndexBadge", { n: badge.index })
+                : t("tabs.virtualBadge")
+              : t("tabs.sessionIndexBadge", { n: badge.index })}
+          </span>
+        )}
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
         <button
           className="icon-btn subtle"

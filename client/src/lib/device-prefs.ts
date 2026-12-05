@@ -28,6 +28,9 @@ export interface DevicePrefs {
   mouse?: MouseMode;
   swapCtrlCommand?: boolean;
   privacy?: boolean;
+  virtualDisplay?: boolean;
+  virtualWidth?: number;
+  virtualHeight?: number;
   audio?: boolean;
   avSync?: boolean;
   mic?: boolean;
@@ -39,6 +42,30 @@ export interface DevicePrefs {
   displayName?: string | null;
   mutedNotices?: MutableNoticeKind[];
   updatedAt?: number;
+}
+
+export const VIRTUAL_MIN_WIDTH = 640;
+export const VIRTUAL_MAX_WIDTH = 7680;
+export const VIRTUAL_MIN_HEIGHT = 480;
+export const VIRTUAL_MAX_HEIGHT = 4320;
+
+export function sanitizeVirtualResolution(
+  width: unknown,
+  height: unknown,
+): { width?: number; height?: number } {
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return {};
+  }
+  const w = Math.max(VIRTUAL_MIN_WIDTH, Math.min(VIRTUAL_MAX_WIDTH, Math.round(width))) & ~1;
+  const h = Math.max(VIRTUAL_MIN_HEIGHT, Math.min(VIRTUAL_MAX_HEIGHT, Math.round(height))) & ~1;
+  return { width: w, height: h };
 }
 
 export const MAX_LOCAL_DEVICE_PREFS = 50;
@@ -83,6 +110,12 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   }
   if (typeof raw.swapCtrlCommand === "boolean") out.swapCtrlCommand = raw.swapCtrlCommand;
   if (typeof raw.privacy === "boolean") out.privacy = raw.privacy;
+  if (typeof raw.virtualDisplay === "boolean") out.virtualDisplay = raw.virtualDisplay;
+  const vr = sanitizeVirtualResolution(raw.virtualWidth, raw.virtualHeight);
+  if (vr.width !== undefined && vr.height !== undefined) {
+    out.virtualWidth = vr.width;
+    out.virtualHeight = vr.height;
+  }
   if (typeof raw.audio === "boolean") out.audio = raw.audio;
   if (typeof raw.avSync === "boolean") out.avSync = raw.avSync;
   if (typeof raw.mic === "boolean") out.mic = raw.mic;
@@ -122,6 +155,8 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
     p.mouse !== undefined ||
     p.swapCtrlCommand !== undefined ||
     p.privacy !== undefined ||
+    p.virtualDisplay !== undefined ||
+    (typeof p.virtualWidth === "number" && p.virtualWidth > 0 && typeof p.virtualHeight === "number" && p.virtualHeight > 0) ||
     p.audio !== undefined ||
     p.avSync !== undefined ||
     p.mic !== undefined ||
@@ -158,6 +193,11 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   const s = sanitizeDevicePrefs(p);
   const out: DevicePrefs = {};
   if (s.privacy !== undefined) out.privacy = s.privacy;
+  if (s.virtualDisplay !== undefined) out.virtualDisplay = s.virtualDisplay;
+  if (s.virtualWidth !== undefined && s.virtualHeight !== undefined) {
+    out.virtualWidth = s.virtualWidth;
+    out.virtualHeight = s.virtualHeight;
+  }
   if (s.audio !== undefined) out.audio = s.audio;
   if (s.avSync !== undefined) out.avSync = s.avSync;
   if (s.mic !== undefined) out.mic = s.mic;
@@ -219,6 +259,10 @@ export function patchCloudPrefs(existingRaw: unknown, nextPrefs: DevicePrefs): R
     } else if (v !== undefined) {
       base[k] = v;
     }
+  }
+  if (nextPrefs.virtualDisplay !== undefined && (!clean.virtualWidth || !clean.virtualHeight)) {
+    delete base.virtualWidth;
+    delete base.virtualHeight;
   }
   return base;
 }

@@ -306,6 +306,13 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    VirtualDisplay {
+        state: airhand_proto::session::VirtualDisplayState,
+        display: Option<u8>,
+        width: u32,
+        height: u32,
+        detail: Option<String>,
+    },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
     Gamepad {
@@ -840,6 +847,26 @@ pub(super) async fn run(
                         PrivacyState::Unavailable
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
+                }
+                HostMsg::VirtualDisplay {
+                    state,
+                    display,
+                    width,
+                    height,
+                    detail,
+                } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        airhand_proto::session::VirtualDisplayState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::VirtualDisplay {
+                        state,
+                        display,
+                        width,
+                        height,
+                        detail,
+                    });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）

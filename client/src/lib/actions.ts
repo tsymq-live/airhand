@@ -216,6 +216,68 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
 }
 
+export const MAX_VIRTUAL_SESSIONS_PER_HOST = 4;
+
+export function countHostDesktopSessions(code: string): number {
+  return store.get().sessions.filter((s) => isDesktop(s) && s.code === code).length;
+}
+
+/**
+ * 基于已有桌面会话，在同一主机上新建一个独立虚拟屏幕会话标签（最多 4 个），不触发同控制码去重。
+ */
+export async function openVirtualScreen(
+  source: RemoteSession,
+  resolution?: { width: number; height: number },
+): Promise<void> {
+  const st = store.get();
+  if (st.sessions.filter((x) => isDesktop(x) && x.code === source.code).length >= MAX_VIRTUAL_SESSIONS_PER_HOST) {
+    return;
+  }
+  const signedIn = Boolean(st.account?.signedIn);
+  const resolved = resolveSavedTarget(st.devices, st.cloud, signedIn, source.code, {
+    hostKey: source.hostKey,
+    name: source.hostName,
+    os: source.hostOs,
+    resume: source.resumeToken,
+  });
+  const basePrefs = resolved?.prefs ?? {};
+  const width = resolution?.width ?? source.virtualWidth;
+  const height = resolution?.height ?? source.virtualHeight;
+  const mergedPrefs: DevicePrefs = {
+    ...basePrefs,
+    virtualDisplay: true,
+    ...(width > 0 && height > 0 ? { virtualWidth: width, virtualHeight: height } : {}),
+  };
+  const saved = {
+    resume: source.resumeToken ?? resolved?.resume ?? null,
+    name: source.hostName || resolved?.name || "",
+    os: source.hostOs || resolved?.os || "",
+    hostKey: source.hostKey ?? resolved?.hostKey ?? null,
+    mouse: source.mouseMode ?? resolved?.mouse ?? null,
+    swapCtrlCommand: source.swapCtrlCommand ?? resolved?.swapCtrlCommand ?? false,
+    prefs: mergedPrefs,
+  };
+  const s = new RemoteSession(
+    source.code,
+    { ...source.settings },
+    saved,
+    null,
+    {
+      virtualDisplay: { on: true, width, height },
+      forceVirtualDisplay: true,
+    },
+  );
+  s.onConnected = rememberSession;
+  s.onPrefsChange = rememberPrefs;
+  store.addAfter(source.id, s);
+  try {
+    await s.open();
+    if (!s.isDisposed && s.sid !== null) rememberSession(s);
+  } catch (e) {
+    if (!s.isDisposed) s.failOpen(toProblem(e));
+  }
+}
+
 /**
  * 在控制码为 `code` 的电脑上开一个远程终端（不传画面，见 terminal.ts），在新建连接标签里显示进度和错误，连上后这个标签变成终端标签。
  * 同一台电脑可以开好几个终端（每个标签一个）

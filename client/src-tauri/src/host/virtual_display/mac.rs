@@ -57,12 +57,13 @@
 //! 防窥模式（[`super::curtain`]）也由这里的管理线程打开、关掉：它不用虚拟显示器，但状态、什么时候开着
 //! 和 Windows 一样由 `super` 管。
 
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
 use std::process::{Command, Stdio};
 use std::ptr::NonNull;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -72,8 +73,8 @@ use objc2_core_graphics::{
 };
 use tracing::{info, warn};
 
-use super::HUB;
 use super::curtain::{self, Curtain};
+use super::{ActiveVirtual, HUB, fail_virtual_slot, publish_virtual};
 use crate::host::{macos, power};
 
 /// 有会话的时候多久看一次盖子、显示器、电源
@@ -155,8 +156,9 @@ pub(super) fn usable() -> bool {
     unsafe { ah_vd_supported() != 0 }
 }
 
-/// 现在的虚拟显示器：编号、像素大小
-static CURRENT: Mutex<Option<(CGDirectDisplayID, u32, u32)>> = Mutex::new(None);
+/// 现在的虚拟显示器们：编号 → 像素大小
+static CURRENT: LazyLock<Mutex<HashMap<CGDirectDisplayID, (u32, u32)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 最近看到的本机主显示器的样子（见模块说明）：管理线程退出了也记着，合着盖子时再启动也照着它建
 static SEEN: Mutex<Option<Shape>> = Mutex::new(None);
@@ -170,26 +172,22 @@ pub(super) fn mode_generation() -> u64 {
     MODE_GEN.load(Ordering::Relaxed)
 }
 
-/// 本进程现在的虚拟显示器（防窥时不调黑、不盖它，见 [`super::curtain`]）
-pub(super) fn current() -> Option<CGDirectDisplayID> {
-    CURRENT.lock().unwrap().map(|c| c.0)
+/// 本进程现在创建的所有虚拟显示器编号（防窥时不调黑、不盖它们，见 [`super::curtain`]）
+pub(super) fn our_ids() -> Vec<CGDirectDisplayID> {
+    CURRENT.lock().unwrap().keys().copied().collect()
 }
 
 /// 本进程建的虚拟显示器的像素大小（见模块说明）；不是它时为 `None`
 pub fn pixels(id: CGDirectDisplayID) -> Option<(u32, u32)> {
-    CURRENT
-        .lock()
-        .unwrap()
-        .filter(|c| c.0 == id)
-        .map(|c| (c.1, c.2))
+    CURRENT.lock().unwrap().get(&id).copied()
 }
 
 /// 虚拟显示器 `id` 现在的像素大小是 `(w, h)`（子进程看到的，见 [`follow_mode`]）；变了的话返回 `true`
 fn set_pixels(id: CGDirectDisplayID, (w, h): (u32, u32)) -> bool {
     let mut c = CURRENT.lock().unwrap();
-    match c.as_mut() {
-        Some(c) if c.0 == id && (c.1, c.2) != (w, h) => {
-            (c.1, c.2) = (w, h);
+    match c.get_mut(&id) {
+        Some(sz) if *sz != (w, h) => {
+            *sz = (w, h);
             true
         }
         _ => false,
@@ -234,6 +232,19 @@ impl Default for Shape {
 }
 
 impl Shape {
+    /// 自定义像素分辨率的虚拟显示器（1x 物理尺寸按 110 DPI 估算）
+    fn custom(width: u32, height: u32) -> Self {
+        let w = (width & !1).max(2);
+        let h = (height & !1).max(2);
+        let per_mm = 110.0 / 25.4;
+        Self {
+            width: w,
+            height: h,
+            hidpi: false,
+            mm: (w as f64 / per_mm, h as f64 / per_mm),
+        }
+    }
+
     /// 和一块显示器一样：`points` 是它的大小（点），`pixels` 是像素，`mm` 是物理尺寸
     fn of(points: (f64, f64), pixels: (u32, u32), mm: (f64, f64)) -> Self {
         let even = |v: f64| ((v.round() as u32) & !1).max(2);
@@ -321,6 +332,10 @@ unsafe impl Send for VirtualDisplay {}
 
 impl VirtualDisplay {
     fn create(shape: Shape) -> Result<Self> {
+        Self::create_with(shape, SERIAL, c"Airhand")
+    }
+
+    fn create_with(shape: Shape, serial: u32, name: &CStr) -> Result<Self> {
         let mut id = 0;
         let mut error = [0 as c_char; 256];
         let handle = unsafe {
@@ -333,8 +348,8 @@ impl VirtualDisplay {
                 shape.mm.1,
                 VENDOR,
                 PRODUCT,
-                SERIAL,
-                c"Airhand".as_ptr(),
+                serial,
+                name.as_ptr(),
                 &mut id,
                 error.as_mut_ptr(),
                 error.len(),
@@ -345,7 +360,7 @@ impl VirtualDisplay {
             bail!("can't create the virtual display: {msg}");
         };
         let (pw, ph) = shape.pixels();
-        *CURRENT.lock().unwrap() = Some((id, pw, ph));
+        CURRENT.lock().unwrap().insert(id, (pw, ph));
         Ok(Self { handle, id, shape })
     }
 }
@@ -353,12 +368,7 @@ impl VirtualDisplay {
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
         // 先不认它了，显示器列表里它的大小就照系统说的（它马上就没了）
-        {
-            let mut c = CURRENT.lock().unwrap();
-            if c.is_some_and(|c| c.0 == self.id) {
-                *c = None;
-            }
-        }
+        CURRENT.lock().unwrap().remove(&self.id);
         unsafe { ah_vd_destroy(self.handle.as_ptr()) };
     }
 }
@@ -598,6 +608,22 @@ struct Filling {
     _running: power::Running,
 }
 
+/// 自定义虚拟屏幕槽位持有的独立 CGVirtualDisplay
+struct CustomDisplay {
+    display: VirtualDisplay,
+    requested: Option<(u32, u32)>,
+    _running: power::Running,
+}
+
+fn custom_name(slot: usize) -> &'static CStr {
+    match slot {
+        0 => c"Airhand Virtual 1",
+        1 => c"Airhand Virtual 2",
+        2 => c"Airhand Virtual 3",
+        _ => c"Airhand Virtual 4",
+    }
+}
+
 pub(super) fn spawn() {
     if let Err(e) = std::thread::Builder::new()
         .name("airhand-virtual-display".into())
@@ -612,16 +638,16 @@ fn bump() {
     HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
 }
 
-/// 接着的显示器里能用的（不算虚拟显示器 `ours`；合着盖子时不算内建的）
+/// 接着的显示器里能用的（不算本进程建的虚拟显示器们 `ours`；合着盖子时不算内建的）
 fn usable_displays(
     online: &[CGDirectDisplayID],
-    ours: Option<CGDirectDisplayID>,
+    ours: &[CGDirectDisplayID],
     lid: bool,
 ) -> Vec<CGDirectDisplayID> {
     online
         .iter()
         .copied()
-        .filter(|&id| Some(id) != ours && !(lid && CGDisplayIsBuiltin(id)))
+        .filter(|&id| !ours.contains(&id) && !(lid && CGDisplayIsBuiltin(id)))
         .collect()
 }
 
@@ -659,6 +685,7 @@ fn run() {
     let can_create = usable();
     let mut curtain: Option<(Curtain, Instant)> = None;
     let mut filling: Option<Filling> = None;
+    let mut custom: BTreeMap<usize, CustomDisplay> = BTreeMap::new();
     // 本机能用的显示器从什么时候起一直在
     let mut usable_since: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;
@@ -671,7 +698,7 @@ fn run() {
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy) = {
+        let (sessions, ready, stopping, privacy, slot_reqs) = {
             let mut w = HUB.wants.lock().unwrap();
             // "辅助功能"权限可能在会话中途给了、收回了
             let can = curtain::usable();
@@ -679,11 +706,14 @@ fn run() {
                 w.curtain = can;
                 super::publish(&w);
             }
+            let slot_reqs = if w.stopping {
+                BTreeMap::new()
+            } else {
+                w.active_virtual_slots(now)
+            };
             let privacy = w.privacy(now) && !w.stopping;
-            (w.sessions(now), w.ready, w.stopping, privacy)
+            (w.sessions(now), w.ready, w.stopping, privacy, slot_reqs)
         };
-        follow_privacy(&mut curtain, privacy, now);
-        let ours = filling.as_ref().map(|f| f.display.id);
         let lid_state = macos::lid_state();
         let lid = lid_state == Some(true);
         // 合上、打开盖子：系统把主显示器换成了虚拟显示器、又换回来了，会话马上重新列出显示器
@@ -696,23 +726,126 @@ fn run() {
             ac = (power::on_ac(), Some(now));
         }
         let online = macos::online_display_ids();
-        // 系统把它撤掉了（例如 WindowServer 重启）：重新建
-        if let Some(id) = ours
-            && !online.contains(&id)
+        // 先同步自定义虚拟屏幕槽位（放在 follow_privacy 之前，让 Curtain 马上避开所有自建虚拟屏幕）
+        let remove_slots: Vec<usize> = custom
+            .iter()
+            .filter_map(|(&slot, c)| {
+                let req = slot_reqs.get(&slot);
+                let gone = !online.contains(&c.display.id);
+                if gone {
+                    warn!(slot, id = c.display.id, "custom virtual display went away");
+                }
+                (req != Some(&c.requested) || gone).then_some(slot)
+            })
+            .collect();
+        if !remove_slots.is_empty() {
+            for slot in remove_slots {
+                custom.remove(&slot);
+            }
+            bump();
+        }
+        // 给默认分辨率自定义屏找参考分辨率
+        let ours_before: Vec<CGDirectDisplayID> = filling
+            .iter()
+            .map(|f| f.display.id)
+            .chain(custom.values().map(|c| c.display.id))
+            .collect();
+        let usable_before = usable_displays(&online, &ours_before, lid);
+        let main_before = usable_before.iter().copied().find(|&id| CGDisplayIsMain(id));
+        let seen_before = main_before
+            .into_iter()
+            .chain(usable_before.iter().copied())
+            .find_map(shape_of);
+        let fallback_shape = {
+            let mut last = SEEN.lock().unwrap();
+            if seen_before.is_some() {
+                *last = seen_before;
+            }
+            last.unwrap_or_default()
+        };
+        for (&slot, &req_res) in &slot_reqs {
+            if custom.contains_key(&slot) {
+                continue;
+            }
+            if !can_create {
+                fail_virtual_slot(slot, "CGVirtualDisplay is unavailable".into());
+                continue;
+            }
+            let shape = req_res
+                .map(|(w, h)| Shape::custom(w, h))
+                .unwrap_or(fallback_shape);
+            match VirtualDisplay::create_with(
+                shape,
+                SERIAL + 1 + slot as u32,
+                custom_name(slot),
+            ) {
+                Ok(vd) => {
+                    let (w, h) = shape.pixels();
+                    info!(slot, id = vd.id, w, h, "custom virtual display created");
+                    custom.insert(
+                        slot,
+                        CustomDisplay {
+                            display: vd,
+                            requested: req_res,
+                            _running: power::keep_running(),
+                        },
+                    );
+                    bump();
+                }
+                Err(e) => {
+                    warn!(slot, "{e:#}");
+                    fail_virtual_slot(slot, crate::host::capture::wire_detail(&e));
+                }
+            }
+        }
+        let next_active: BTreeMap<usize, ActiveVirtual> = custom
+            .iter()
+            .map(|(&slot, c)| {
+                let (pw, ph) = c.display.shape.pixels();
+                (
+                    slot,
+                    ActiveVirtual {
+                        name: format!("Display {}", c.display.id),
+                        cg_id: c.display.id,
+                        width: pw,
+                        height: ph,
+                    },
+                )
+            })
+            .collect();
+        let active_changed = {
+            let mut w = HUB.wants.lock().unwrap();
+            let changed = w.active_slots != next_active;
+            if changed {
+                w.active_slots = next_active;
+            }
+            changed
+        };
+        if active_changed {
+            publish_virtual();
+        }
+        follow_privacy(&mut curtain, privacy, now);
+        // 补屏虚拟显示器检查
+        if let Some(f) = &filling
+            && !online.contains(&f.display.id)
         {
-            warn!(id, "the virtual display went away");
+            warn!(id = f.display.id, "the virtual display went away");
             filling = None;
             bump();
         }
-        let ours = filling.as_ref().map(|f| f.display.id);
-        let usable = usable_displays(&online, ours, lid);
+        let all_ours: Vec<CGDirectDisplayID> = filling
+            .iter()
+            .map(|f| f.display.id)
+            .chain(custom.values().map(|c| c.display.id))
+            .collect();
+        let usable = usable_displays(&online, &all_ours, lid);
         let builtin = online
             .iter()
             .copied()
-            .find(|&id| Some(id) != ours && CGDisplayIsBuiltin(id));
+            .find(|&id| !all_ours.contains(&id) && CGDisplayIsBuiltin(id));
         let external = online
             .iter()
-            .any(|&id| Some(id) != ours && !CGDisplayIsBuiltin(id));
+            .any(|&id| !all_ours.contains(&id) && !CGDisplayIsBuiltin(id));
         // 预备（见模块说明）：开着盖子的笔记本、接着电源、没接别的显示器
         let standby = match builtin {
             Some(b) if lid_state == Some(false) && ac.0 && !external => Some(b),
@@ -826,16 +959,23 @@ fn run() {
                 }
             }
         }
-        if filling.is_none() && curtain.is_none() {
+        if filling.is_none() && custom.is_empty() && curtain.is_none() {
             // 没事可做了：退出（下一个会话加入、打开"不自动睡眠"时再启动）。台式机上预备不用管。
             // 在锁里看，免得和 join、set_ready、打开防窥错过
             let mut w = HUB.wants.lock().unwrap();
             let laptop = lid_state.is_some() && can_create;
             let now = Instant::now();
-            if w.stopping || (!w.sessions(now) && !w.privacy(now) && !(w.ready && laptop)) {
+            if w.stopping
+                || (!w.sessions(now)
+                    && !w.privacy(now)
+                    && !w.has_custom_virtual(now)
+                    && !(w.ready && laptop))
+            {
                 w.running = false;
                 w.on = false;
+                w.active_slots.clear();
                 super::publish(&w);
+                publish_virtual();
                 HUB.wake.notify_all();
                 break;
             }
@@ -843,7 +983,7 @@ fn run() {
         let starting = curtain.as_ref().is_some_and(|(c, _)| !c.ready());
         let period = if starting {
             STARTING
-        } else if sessions || curtain.is_some() {
+        } else if sessions || curtain.is_some() || !custom.is_empty() {
             WATCH
         } else {
             WATCH_READY
@@ -1061,11 +1201,11 @@ mod tests {
             .copied()
             .filter(|&id| CGDisplayIsBuiltin(id))
             .collect();
-        assert_eq!(usable_displays(&online, None, false), online);
-        let closed = usable_displays(&online, None, true);
+        assert_eq!(usable_displays(&online, &[], false), online);
+        let closed = usable_displays(&online, &[], true);
         assert!(closed.iter().all(|id| !builtin.contains(id)));
         if let Some(&first) = online.first() {
-            assert!(!usable_displays(&online, Some(first), false).contains(&first));
+            assert!(!usable_displays(&online, &[first], false).contains(&first));
         }
     }
 

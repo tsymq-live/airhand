@@ -51,15 +51,19 @@ mod plan;
 #[cfg(windows)]
 mod topology;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::PrivacyState;
+use airhand_proto::session::{
+    DisplayInfo, MAX_VIRTUAL_DISPLAYS, PrivacyState, VirtualDisplayConfig, VirtualDisplayState,
+};
 use tokio::sync::watch;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
+/// 这个平台支持自定义虚拟屏幕
+const HAS_VIRTUAL_DISPLAY: bool = cfg!(any(windows, target_os = "macos"));
 
 /// 打开防窥的控制端都走了之后，防窥最多再开这么久。平时不到这么久就关了（[`release_privacy`]），这是兜底：
 /// 万一没人叫它，本机的显示器也不会一直黑着、键盘鼠标一直不能用
@@ -95,6 +99,35 @@ pub struct Privacy {
     pub detail: Option<String>,
 }
 
+/// 某一个会话视角的自定义虚拟屏幕状态
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualDisplayStatus {
+    pub state: VirtualDisplayState,
+    pub display_name: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub cg_id: Option<u32>,
+    pub width: u32,
+    pub height: u32,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SessionVirtual {
+    pub slot: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(super) struct ActiveVirtual {
+    pub name: String,
+    #[cfg(target_os = "macos")]
+    pub cg_id: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 struct Hub {
     wants: Mutex<Wanted>,
     /// 叫醒管理线程（[`Wanted::poked`]）、等它退出
@@ -102,6 +135,8 @@ struct Hub {
     privacy: watch::Sender<Privacy>,
     /// 改过显示设置、启用停用过虚拟显示器就加一：会话据此马上重新列出显示器
     displays: watch::Sender<u64>,
+    /// 某个会话的虚拟屏幕状态 / 槽位 / 失败信息变了就加一
+    virtual_changes: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -112,6 +147,14 @@ struct Wanted {
     holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
     linger: Option<Instant>,
+    /// 最后一个开着防窥的会话离开时顺带着保活它的虚拟屏幕，避免重连窗口内闪屏
+    linger_virtual: Option<SessionVirtual>,
+    /// 按会话记录自定义虚拟屏幕的槽位与期望分辨率（0×0 表示自动）
+    virtuals: HashMap<u64, SessionVirtual>,
+    /// 打开虚拟屏幕失败的原因（按会话保存；重新操作或离开时清掉）
+    virtual_failed: HashMap<u64, String>,
+    /// 底层已经出现在桌面上的虚拟屏幕槽位（由管理线程同步）
+    active_slots: BTreeMap<usize, ActiveVirtual>,
     /// 最后一个会话结束的时刻
     idle_since: Option<Instant>,
     /// 被控端在运行、开着"不自动睡眠"（macOS）：没有会话也预备着虚拟显示器（见 `set_ready`）
@@ -144,12 +187,151 @@ impl Wanted {
         !self.sessions.is_empty() || self.idle_since.is_some_and(|t| now < t + SESSION_LINGER)
     }
 
-    /// 这台被控端现在能开防窥（不管设置允不允许）：Windows 要能用虚拟显示器，macOS 要有"辅助功能"权限
+    /// 这台被控端现在能开防窥（前提也是先具备虚拟屏幕能力）：Windows 需要虚拟显示器可用，macOS 需要虚拟显示器 + 辅助功能权限
     fn privacy_possible(&self) -> bool {
         if cfg!(windows) {
             self.usable
+        } else if cfg!(target_os = "macos") {
+            self.usable && self.curtain
         } else {
-            cfg!(target_os = "macos") && self.curtain
+            false
+        }
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(super) fn active_virtual_slots(&self, now: Instant) -> BTreeMap<usize, Option<(u32, u32)>> {
+        let mut out = BTreeMap::new();
+        for sv in self.virtuals.values() {
+            let res = (sv.width > 0 && sv.height > 0).then_some((sv.width, sv.height));
+            out.insert(sv.slot, res);
+        }
+        if let Some(sv) = self.linger_virtual
+            && self.linger.is_some_and(|t| now < t)
+        {
+            let res = (sv.width > 0 && sv.height > 0).then_some((sv.width, sv.height));
+            out.entry(sv.slot).or_insert(res);
+        }
+        out
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(super) fn has_custom_virtual(&self, now: Instant) -> bool {
+        !self.active_virtual_slots(now).is_empty()
+    }
+
+    fn allocate_slot(&self, now: Instant) -> Option<usize> {
+        let mut used = [false; MAX_VIRTUAL_DISPLAYS];
+        for sv in self.virtuals.values() {
+            if sv.slot < MAX_VIRTUAL_DISPLAYS {
+                used[sv.slot] = true;
+            }
+        }
+        if let Some(sv) = self.linger_virtual
+            && self.linger.is_some_and(|t| now < t)
+            && sv.slot < MAX_VIRTUAL_DISPLAYS
+        {
+            used[sv.slot] = true;
+        }
+        used.iter().position(|&u| !u)
+    }
+
+    fn apply_set_virtual(
+        &mut self,
+        sid: u64,
+        on: bool,
+        width: u32,
+        height: u32,
+        now: Instant,
+    ) {
+        let cfg = VirtualDisplayConfig { on, width, height }.sanitized();
+        if !self.usable || !self.sessions.contains(&sid) {
+            return;
+        }
+        self.virtual_failed.remove(&sid);
+        if on {
+            if let Some(existing) = self.virtuals.get_mut(&sid) {
+                existing.width = cfg.width;
+                existing.height = cfg.height;
+            } else if let Some(slot) = self.allocate_slot(now) {
+                self.virtuals.insert(
+                    sid,
+                    SessionVirtual {
+                        slot,
+                        width: cfg.width,
+                        height: cfg.height,
+                    },
+                );
+            } else {
+                self.virtual_failed
+                    .insert(sid, "maximum virtual displays reached".into());
+            }
+        } else {
+            self.virtuals.remove(&sid);
+            // 关闭虚拟屏幕时必须同步关闭防窥（开启防窥的前提是虚拟屏幕）
+            if self.holders.remove(&sid) && self.holders.is_empty() {
+                self.linger = None;
+                self.linger_virtual = None;
+            }
+        }
+    }
+
+    fn apply_set_privacy(
+        &mut self,
+        sid: u64,
+        on: bool,
+        possible: bool,
+        is_allowed: bool,
+        now: Instant,
+    ) {
+        if !possible || !is_allowed || !self.sessions.contains(&sid) {
+            return;
+        }
+        self.failed = None;
+        self.linger = None;
+        self.linger_virtual = None;
+        if on {
+            if !self.virtuals.contains_key(&sid) {
+                if let Some(slot) = self.allocate_slot(now) {
+                    self.virtuals.insert(
+                        sid,
+                        SessionVirtual {
+                            slot,
+                            width: 0,
+                            height: 0,
+                        },
+                    );
+                } else {
+                    self.failed = Some("maximum virtual displays reached".into());
+                    return;
+                }
+            }
+            self.holders.insert(sid);
+        } else {
+            // 关闭防窥保留虚拟屏幕
+            self.holders.clear();
+        }
+    }
+
+    fn apply_start(
+        &mut self,
+        sid: u64,
+        vd: Option<VirtualDisplayConfig>,
+        privacy: bool,
+        possible: bool,
+        is_allowed: bool,
+        now: Instant,
+    ) {
+        if privacy && possible && is_allowed {
+            self.linger = None;
+            self.linger_virtual = None;
+        }
+        if let Some(cfg) = vd
+            && cfg.on
+        {
+            self.apply_set_virtual(sid, true, cfg.width, cfg.height, now);
+        }
+        if privacy {
+            self.apply_set_privacy(sid, true, possible, is_allowed, now);
         }
     }
 
@@ -167,11 +349,17 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
         detail: None,
     }),
     displays: watch::Sender::new(0),
+    virtual_changes: watch::Sender::new(0),
 });
 
 /// 被控端的设置允许防窥模式
 fn allowed() -> bool {
     crate::config::settings().privacy_mode
+}
+
+/// 通知会话虚拟屏幕状态可能有变化
+pub(super) fn publish_virtual() {
+    HUB.virtual_changes.send_modify(|g| *g = g.wrapping_add(1));
 }
 
 /// 按现在想要的、管理线程报告的，更新发给控制端的状态
@@ -210,8 +398,63 @@ fn fail(detail: String) {
     let mut w = HUB.wants.lock().unwrap();
     w.holders.clear();
     w.linger = None;
+    w.linger_virtual = None;
     w.failed = Some(detail);
     publish(&w);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn fail_virtual_slot(slot: usize, detail: String) {
+    tracing::warn!(slot, "virtual display slot failed: {detail}");
+    let mut w = HUB.wants.lock().unwrap();
+    let sids: Vec<u64> = w
+        .virtuals
+        .iter()
+        .filter_map(|(&sid, sv)| (sv.slot == slot).then_some(sid))
+        .collect();
+    let mut priv_changed = false;
+    for sid in sids {
+        w.virtuals.remove(&sid);
+        w.virtual_failed.insert(sid, detail.clone());
+        if w.holders.remove(&sid) {
+            priv_changed = true;
+            if w.holders.is_empty() {
+                w.linger = None;
+                w.linger_virtual = None;
+            }
+        }
+    }
+    if priv_changed {
+        publish(&w);
+    }
+    publish_virtual();
+}
+
+#[cfg(windows)]
+pub(super) fn fail_all_pending_virtual(detail: String) {
+    tracing::warn!("virtual display failed: {detail}");
+    let mut w = HUB.wants.lock().unwrap();
+    let pending: Vec<u64> = w
+        .virtuals
+        .iter()
+        .filter_map(|(&sid, sv)| (!w.active_slots.contains_key(&sv.slot)).then_some(sid))
+        .collect();
+    let mut priv_changed = false;
+    for sid in pending {
+        w.virtuals.remove(&sid);
+        w.virtual_failed.insert(sid, detail.clone());
+        if w.holders.remove(&sid) {
+            priv_changed = true;
+            if w.holders.is_empty() {
+                w.linger = None;
+                w.linger_virtual = None;
+            }
+        }
+    }
+    if priv_changed {
+        publish(&w);
+    }
+    publish_virtual();
 }
 
 /// 一个会话对虚拟显示器的需要（见模块说明）。丢掉时离开
@@ -251,31 +494,138 @@ pub fn join(session_id: u64) -> Lease {
         mac::spawn();
     }
     publish(&w);
+    publish_virtual();
     w.poke();
     Lease { session_id }
 }
 
 impl Lease {
-    /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
+    /// 控制端打开 / 关闭防窥模式（打开时自动连带开启虚拟屏幕；不能用、不允许时什么也不做）
     pub fn set_privacy(&self, on: bool) {
+        let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
-        if !w.privacy_possible() || !allowed() || !w.sessions.contains(&self.session_id) {
+        let possible = w.privacy_possible();
+        let is_allowed = allowed();
+        if !possible || !is_allowed || !w.sessions.contains(&self.session_id) {
             return;
         }
-        w.failed = None;
-        w.linger = None;
-        if on {
-            w.holders.insert(self.session_id);
-        } else {
-            w.holders.clear();
-        }
+        w.apply_set_privacy(self.session_id, on, possible, is_allowed, now);
         tracing::info!(
             session_id = self.session_id,
             on,
             "the controller switched privacy mode"
         );
         publish(&w);
+        publish_virtual();
         w.poke();
+    }
+
+    /// 控制端打开 / 关闭自定义虚拟屏幕并设置分辨率（关闭虚拟屏幕时同步关闭防窥）
+    pub fn set_virtual_display(&self, on: bool, width: u32, height: u32) {
+        let now = Instant::now();
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.usable || !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        w.apply_set_virtual(self.session_id, on, width, height, now);
+        tracing::info!(
+            session_id = self.session_id,
+            on,
+            width,
+            height,
+            "the controller updated virtual display"
+        );
+        publish(&w);
+        publish_virtual();
+        w.poke();
+    }
+
+    /// 会话握手确认之后一次应用开始时的自定义虚拟屏幕和防窥偏好
+    pub fn apply_start(&self, virtual_display: Option<VirtualDisplayConfig>, privacy: bool) {
+        let now = Instant::now();
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        let possible = w.privacy_possible();
+        let is_allowed = allowed();
+        w.apply_start(
+            self.session_id,
+            virtual_display,
+            privacy,
+            possible,
+            is_allowed,
+            now,
+        );
+        publish(&w);
+        publish_virtual();
+        w.poke();
+    }
+
+    /// 本会话的自定义虚拟屏幕状态；这个平台不支持时为 `None`
+    pub fn virtual_display(&self) -> Option<VirtualDisplayStatus> {
+        if !HAS_VIRTUAL_DISPLAY {
+            return None;
+        }
+        let w = HUB.wants.lock().unwrap();
+        if !w.usable {
+            return Some(VirtualDisplayStatus {
+                state: VirtualDisplayState::Unavailable,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: 0,
+                height: 0,
+                detail: None,
+            });
+        }
+        if let Some(sv) = w.virtuals.get(&self.session_id) {
+            if let Some(av) = w.active_slots.get(&sv.slot) {
+                return Some(VirtualDisplayStatus {
+                    state: VirtualDisplayState::On,
+                    display_name: Some(av.name.clone()),
+                    #[cfg(target_os = "macos")]
+                    cg_id: Some(av.cg_id),
+                    width: av.width,
+                    height: av.height,
+                    detail: None,
+                });
+            }
+            return Some(VirtualDisplayStatus {
+                state: VirtualDisplayState::Starting,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: sv.width,
+                height: sv.height,
+                detail: None,
+            });
+        }
+        if let Some(detail) = w.virtual_failed.get(&self.session_id) {
+            return Some(VirtualDisplayStatus {
+                state: VirtualDisplayState::Failed,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: 0,
+                height: 0,
+                detail: Some(detail.clone()),
+            });
+        }
+        Some(VirtualDisplayStatus {
+            state: VirtualDisplayState::Off,
+            display_name: None,
+            #[cfg(target_os = "macos")]
+            cg_id: None,
+            width: 0,
+            height: 0,
+            detail: None,
+        })
+    }
+
+    /// 虚拟屏幕状态变了
+    pub fn virtual_display_changes(&self) -> watch::Receiver<u64> {
+        HUB.virtual_changes.subscribe()
     }
 
     /// 防窥模式的状态；这个平台没有防窥模式时为 `None`（不告诉控制端，它就不显示这个开关）
@@ -304,14 +654,18 @@ impl Drop for Lease {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         w.sessions.remove(&self.session_id);
+        w.virtual_failed.remove(&self.session_id);
+        let had_virtual = w.virtuals.remove(&self.session_id);
         if w.holders.remove(&self.session_id) && w.holders.is_empty() {
             // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
             w.linger = Some(now + PRIVACY_HOLD_MAX);
+            w.linger_virtual = had_virtual;
         }
         if w.sessions.is_empty() {
             w.idle_since = Some(now);
         }
         publish(&w);
+        publish_virtual();
         w.poke();
     }
 }
@@ -324,8 +678,10 @@ pub fn release_privacy() {
         return;
     }
     w.linger = None;
+    w.linger_virtual = None;
     tracing::info!("privacy mode ends with the remote control");
     publish(&w);
+    publish_virtual();
     w.poke();
 }
 
@@ -377,19 +733,55 @@ pub fn cover_generation() -> u64 {
     curtain::cover_generation()
 }
 
-/// 补屏的虚拟显示器在桌面上的名字（和 `DisplayInfo::name` 一样，例如 `DISPLAY19`）；没在补屏（没有它、开着防窥）时
-/// 为 `None`。本机的显示器回到桌面上之后它马上就要停用：会话不再跟着它（见 `host::session`）。要查显示设置，
-/// 放在不挡异步任务的线程上调用
+/// 补屏的虚拟显示器在桌面上的名字（和 `DisplayInfo::name` 一样，例如 `DISPLAY19`）；没在补屏（没有它、开着防窥、
+/// 或开着自定义虚拟屏幕）时为 `None`。本机的显示器回到桌面上之后它马上就要停用：会话不再跟着它（见 `host::session`）。
+/// 要查显示设置，放在不挡异步任务的线程上调用
 pub fn filling_in() -> Option<String> {
     #[cfg(windows)]
     {
-        if HUB.wants.lock().unwrap().privacy(Instant::now()) {
+        let now = Instant::now();
+        let w = HUB.wants.lock().unwrap();
+        if w.privacy(now) || w.has_custom_virtual(now) {
             return None;
         }
+        drop(w);
         topology::virtual_name()
     }
     #[cfg(not(windows))]
     {
+        None
+    }
+}
+
+/// 根据虚拟屏幕状态在本机显示器列表里找出对应 `DisplayInfo::index`
+pub fn resolve_display_index(
+    status: &VirtualDisplayStatus,
+    displays: &[DisplayInfo],
+) -> Option<u8> {
+    #[cfg(windows)]
+    {
+        let name = status.display_name.as_deref()?;
+        displays.iter().find(|d| d.name == name).map(|d| d.index)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(id) = status.cg_id {
+            let expected = format!("Display {id}");
+            if let Some(d) = displays.iter().find(|d| d.name == expected) {
+                return Some(d.index);
+            }
+            if objc2_core_graphics::CGDisplayIsMain(id) {
+                return displays.iter().find(|d| d.primary).map(|d| d.index);
+            }
+        }
+        status
+            .display_name
+            .as_deref()
+            .and_then(|name| displays.iter().find(|d| d.name == name).map(|d| d.index))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (status, displays);
         None
     }
 }
@@ -430,6 +822,17 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 mod tests {
     use super::*;
 
+    fn usable_wanted(sids: &[u64]) -> Wanted {
+        let mut w = Wanted {
+            usable: true,
+            ..Wanted::default()
+        };
+        for &sid in sids {
+            w.sessions.insert(sid);
+        }
+        w
+    }
+
     /// 开不了防窥（Windows 没装驱动、没有权限，macOS 没有"辅助功能"权限）：开关防窥什么也不做，会话进出照常记着
     #[test]
     fn without_the_driver_nothing_happens() {
@@ -449,5 +852,95 @@ mod tests {
         assert!(!sessions().contains_key(&9001));
         assert!(sessions().contains_key(&9002));
         drop(b);
+    }
+
+    #[test]
+    fn privacy_and_virtual_display_coupling() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1, 2]);
+
+        // 开启防窥会自动分配并开启虚拟屏幕
+        w.apply_set_privacy(1, true, true, true, now);
+        assert!(w.holders.contains(&1));
+        assert_eq!(
+            w.virtuals.get(&1),
+            Some(&SessionVirtual {
+                slot: 0,
+                width: 0,
+                height: 0
+            })
+        );
+
+        // 关闭防窥保留虚拟屏幕
+        w.apply_set_privacy(1, false, true, true, now);
+        assert!(w.holders.is_empty());
+        assert!(w.virtuals.contains_key(&1));
+
+        // 再次开启防窥并更新分辨率后关闭虚拟屏幕 -> 自动关闭防窥，且不影响其他会话的虚拟屏幕
+        w.apply_set_virtual(2, true, 2560, 1440, now);
+        assert_eq!(w.virtuals.get(&2).map(|v| v.slot), Some(1));
+        w.apply_set_privacy(1, true, true, true, now);
+        w.apply_set_virtual(1, false, 0, 0, now);
+        assert!(!w.holders.contains(&1));
+        assert!(!w.virtuals.contains_key(&1));
+        assert_eq!(
+            w.virtuals.get(&2),
+            Some(&SessionVirtual {
+                slot: 1,
+                width: 2560,
+                height: 1440
+            })
+        );
+    }
+
+    #[test]
+    fn allocates_up_to_four_slots_and_rejects_fifth() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1, 2, 3, 4, 5]);
+        for (idx, sid) in [1u64, 2, 3, 4].into_iter().enumerate() {
+            w.apply_set_virtual(sid, true, 1920, 1080, now);
+            assert_eq!(w.virtuals.get(&sid).map(|v| v.slot), Some(idx));
+        }
+        w.apply_set_virtual(5, true, 1920, 1080, now);
+        assert!(!w.virtuals.contains_key(&5));
+        assert!(w.virtual_failed.contains_key(&5));
+    }
+
+    #[test]
+    fn reconnect_with_privacy_reuses_lingering_slot() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1]);
+        w.apply_set_privacy(1, true, true, true, now);
+        let sv = w.virtuals.remove(&1);
+        w.holders.remove(&1);
+        w.sessions.remove(&1);
+        w.linger = Some(now + PRIVACY_HOLD_MAX);
+        w.linger_virtual = sv;
+
+        // 重连会话带着 privacy + 自定义分辨率进来：应清掉 linger 并继续占槽位 0
+        w.sessions.insert(2);
+        w.apply_start(
+            2,
+            Some(VirtualDisplayConfig {
+                on: true,
+                width: 2560,
+                height: 1440,
+            }),
+            true,
+            true,
+            true,
+            now,
+        );
+        assert!(w.linger.is_none());
+        assert!(w.linger_virtual.is_none());
+        assert!(w.holders.contains(&2));
+        assert_eq!(
+            w.virtuals.get(&2),
+            Some(&SessionVirtual {
+                slot: 0,
+                width: 2560,
+                height: 1440
+            })
+        );
     }
 }

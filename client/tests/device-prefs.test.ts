@@ -11,6 +11,7 @@ import {
   mergeDevicePrefs,
   patchCloudPrefs,
   sanitizeDevicePrefs,
+  sanitizeVirtualResolution,
   saveLocalDevicePrefs,
   toStoredDesktopPrefs,
 } from "../src/lib/device-prefs.ts";
@@ -216,3 +217,67 @@ test("mutedNotices 过滤无效值、保留显式清空并通过时间戳合并�
   assert.deepEqual(loadLocalDevicePrefs("482913")?.mutedNotices, []);
   assert.ok(rawStore.get(DEVICE_PREFS_STORAGE_KEY)?.includes("482913"));
 });
+
+test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同步", () => {
+  assert.deepEqual(sanitizeVirtualResolution(1921, 1081), { width: 1920, height: 1080 });
+  assert.deepEqual(sanitizeVirtualResolution(300, 9999), { width: 640, height: 4320 });
+  assert.deepEqual(sanitizeVirtualResolution(0, 1080), {});
+  assert.deepEqual(sanitizeVirtualResolution(undefined, undefined), {});
+
+  const clean = sanitizeDevicePrefs({
+    virtualDisplay: true,
+    virtualWidth: 2561,
+    virtualHeight: 1441,
+    updatedAt: 100,
+  });
+  assert.deepEqual(clean, {
+    virtualDisplay: true,
+    virtualWidth: 2560,
+    virtualHeight: 1440,
+    updatedAt: 100,
+  });
+
+  // Auto (0) 或只填单边应清除宽高
+  const autoClean = sanitizeDevicePrefs({
+    virtualDisplay: true,
+    virtualWidth: 0,
+    virtualHeight: 1080,
+    updatedAt: 150,
+  });
+  assert.deepEqual(autoClean, {
+    virtualDisplay: true,
+    updatedAt: 150,
+  });
+
+  assert.equal(hasDevicePrefs({ virtualDisplay: false }), true);
+  assert.equal(hasDevicePrefs({ virtualWidth: 1920, virtualHeight: 1080 }), true);
+
+  assert.deepEqual(
+    toStoredDesktopPrefs({
+      privacy: true,
+      virtualDisplay: true,
+      virtualWidth: 1920,
+      virtualHeight: 1080,
+      updatedAt: 500,
+    }),
+    {
+      privacy: true,
+      virtualDisplay: true,
+      virtualWidth: 1920,
+      virtualHeight: 1080,
+      updatedAt: 500,
+    },
+  );
+
+  // 重置分辨率为 Auto 时，云端 patch 必须清除旧的 virtualWidth / virtualHeight
+  const patched = patchCloudPrefs(
+    { note: "keep", virtualDisplay: true, virtualWidth: 1920, virtualHeight: 1080 },
+    { virtualDisplay: true, updatedAt: 9000 },
+  );
+  assert.deepEqual(patched, {
+    note: "keep",
+    virtualDisplay: true,
+    updatedAt: 9000,
+  });
+});
+

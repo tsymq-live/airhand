@@ -82,6 +82,23 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+export const IconMonitorPlus = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="3.5" width="19" height="13" rx="2.2" />
+      <path d="M8 20.5h8M12 16.5v4M12 7.5v5M9.5 10h5" />
+    </>,
+  );
+/** 虚拟屏幕（双层屏幕轮廓） */
+export const IconVirtualScreen = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="5.5" width="16" height="11" rx="2" />
+      <path d="M6.5 3.5h13a2 2 0 0 1 2 2v8M8.5 20.5h6M10.5 16.5v4" />
+    </>,
+  );
 export const IconClose = (p: P) => base(p, <path d="M6 6l12 12M18 6L6 18" />);
 /** 放到单独的窗口里（弹出窗口） */
 export const IconPopOut = (p: P) =>

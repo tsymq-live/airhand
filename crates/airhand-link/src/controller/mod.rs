@@ -244,6 +244,16 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 打开 / 关闭自定义虚拟屏幕并设置分辨率（`width == 0 || height == 0` 表示自动）
+    VirtualDisplay {
+        sid: u32,
+        #[serde(default)]
+        on: bool,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -329,6 +339,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
+            | Command::VirtualDisplay { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -375,6 +386,9 @@ pub struct ConnectOptions {
     /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
+    /// 开始时要不要自定义虚拟屏幕与分辨率
+    #[serde(default)]
+    pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
     /// 可选锁定/优先尝试的边缘中继节点 ID（传给中心调度器）。
     #[serde(default)]
     pub preferred_node: Option<String>,
@@ -576,6 +590,7 @@ impl ControllerService {
             opts.privacy,
         );
         intro.terminal = opts.terminal;
+        intro.virtual_display = opts.virtual_display.map(|v| v.sanitized());
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -776,6 +791,12 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::VirtualDisplay {
+                sid,
+                on,
+                width,
+                height,
+            } => (sid, ControllerMsg::VirtualDisplay { on, width, height }),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

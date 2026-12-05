@@ -26,8 +26,17 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    VirtualDisplayConfig, VirtualDisplayState, stricter_short,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VirtualSent {
+    state: VirtualDisplayState,
+    display: Option<u8>,
+    width: u32,
+    height: u32,
+    detail: Option<String>,
+}
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -253,13 +262,18 @@ struct Desktop {
     mic: Mic,
     /// 虚拟显示器：补屏、防窥（见 [`virtual_display`]）
     screens: Lease,
-    /// 防窥模式的状态变了、改过显示设置
+    /// 防窥模式的状态变了、虚拟屏幕状态变了、改过显示设置
     privacy_changes: watch::Receiver<Privacy>,
+    virtual_changes: watch::Receiver<u64>,
     display_changes: watch::Receiver<u64>,
-    /// 告诉过控制端的防窥状态（一样的不再发）
+    /// 告诉过控制端的防窥状态、虚拟屏幕状态（一样的不再发）
     privacy_sent: Option<Privacy>,
-    /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
+    virtual_sent: Option<VirtualSent>,
+    /// 控制端在握手里要的防窥模式和虚拟屏幕：确认了握手才打开（重放的握手消息不能触发）
     privacy_at_start: bool,
+    virtual_at_start: Option<VirtualDisplayConfig>,
+    /// 已经自动切换到的虚拟屏幕显示名（避免控制端手动切回别的屏后再次抢焦点）
+    auto_switched_virtual: Option<String>,
     /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
     /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
@@ -324,6 +338,8 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    /// 自定义虚拟屏幕状态变了
+    VirtualDisplay,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
     /// 这台电脑能不能接手柄变了（插不上、又插上了）
@@ -377,10 +393,14 @@ impl Desktop {
                 _session: MicSession::new(session_id),
             },
             privacy_changes: screens.privacy_changes(),
+            virtual_changes: screens.virtual_display_changes(),
             display_changes: screens.display_changes(),
             screens,
             privacy_sent: None,
+            virtual_sent: None,
             privacy_at_start: false,
+            virtual_at_start: None,
+            auto_switched_virtual: None,
             _awake: None,
             #[cfg(target_os = "macos")]
             _wifi: None,
@@ -408,6 +428,49 @@ impl Desktop {
             detail: p.detail.clone(),
         })?;
         self.privacy_sent = Some(p);
+        Ok(())
+    }
+
+    /// 告诉控制端自定义虚拟屏幕状态与所分配显示器序号；刚创建完成时自动将单屏视角切到它
+    async fn send_virtual_display(&mut self) -> Result<()> {
+        let Some(status) = self.screens.virtual_display() else {
+            return Ok(());
+        };
+        let display = virtual_display::resolve_display_index(&status, &self.displays);
+        if status.state == VirtualDisplayState::On {
+            if let Some(idx) = display
+                && let Some(key) = status.display_name.clone()
+                && self.auto_switched_virtual.as_deref() != Some(key.as_str())
+            {
+                self.auto_switched_virtual = Some(key);
+                if (self.view.is_empty()
+                    || (self.view.len() == 1 && self.view[0].display != idx))
+                    && self.apply_view(vec![StreamView::display(idx)]).await
+                {
+                    self.out.send(&self.displays_msg())?;
+                }
+            }
+        } else {
+            self.auto_switched_virtual = None;
+        }
+        let msg = VirtualSent {
+            state: status.state,
+            display,
+            width: status.width,
+            height: status.height,
+            detail: status.detail,
+        };
+        if self.virtual_sent.as_ref() == Some(&msg) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::VirtualDisplay {
+            state: msg.state,
+            display: msg.display,
+            width: msg.width,
+            height: msg.height,
+            detail: msg.detail.clone(),
+        })?;
+        self.virtual_sent = Some(msg);
         Ok(())
     }
 
@@ -581,6 +644,7 @@ impl Platform for Desktop {
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
+        self.virtual_at_start = start.virtual_display;
         let dark = start.privacy && cfg!(windows);
         if !dark {
             power::wake_display();
@@ -658,6 +722,7 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        self.send_virtual_display().await?;
         let status = tokio::task::spawn_blocking(gamepad::probe)
             .await
             .unwrap_or_else(|_| gamepad::status());
@@ -666,7 +731,7 @@ impl Platform for Desktop {
     }
 
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
-    /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
+    /// 打开它在握手里要的自定义虚拟屏幕与防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
@@ -674,8 +739,9 @@ impl Platform for Desktop {
         self.presence.confirmed(self.session_id);
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
-        if self.privacy_at_start {
-            self.screens.set_privacy(true);
+        if self.virtual_at_start.is_some_and(|v| v.on) || self.privacy_at_start {
+            self.screens
+                .apply_start(self.virtual_at_start, self.privacy_at_start);
         }
         #[cfg(target_os = "macos")]
         {
@@ -744,6 +810,13 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
+            Request::VirtualDisplay { on, width, height } => {
+                self.presence.confirmed(self.session_id);
+                if !on {
+                    self.auto_switched_virtual = None;
+                }
+                self.screens.set_virtual_display(on, width, height);
+            }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
             Request::Mic(enabled) => {
@@ -774,6 +847,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.virtual_changes.changed() => Tick::VirtualDisplay,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -846,9 +920,11 @@ impl Platform for Desktop {
                     // 只留最新的一个（见 airhand_link::host::queue）
                     self.out.send(&self.displays_msg())?;
                 }
+                self.send_virtual_display().await?;
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
+            Tick::VirtualDisplay => self.send_virtual_display().await?,
             Tick::Gamepad => {
                 let status = self.gamepad_changes.borrow_and_update().clone();
                 self.send_gamepad(status)?;
