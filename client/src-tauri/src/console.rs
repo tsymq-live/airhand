@@ -1,15 +1,3 @@
-//! 控制台窗口（WebView）和控制端服务之间的 WebSocket。
-//!
-//! 协议和网页版一样（见 `airhand_link::console`）：画面、声音从 WebSocket 直接进到 WebView 的 Worker 里解码、绘制，
-//! 命令按顺序到达，都不经过 Tauri 的 IPC（它的命令和 Channel 都要在主线程上来回，画面多了会挡住输入和确认）。
-//!
-//! * 只监听 127.0.0.1，控制台第一次要地址（`console_url` 命令）时才开始监听；
-//! * 地址里带着随机的令牌，只有控制台页面拿得到；还只接受控制台页面的 Origin：本机的其它程序、浏览器里的网页都连不上来；
-//! * 每条连接就是一个控制台，有自己的控制端服务和到中转服务器的连接（控制台自己显示它的状态）；关掉控制台时一起断开。
-//!   本机的被控端不受影响，一直运行；
-//! * 控制台里换了服务器设置（见 [`config::set_server`]）时断开：控制台马上重新连上来，用新的设置连服务器，
-//!   它的会话自己重试。
-
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,24 +17,18 @@ use crate::{AppState, clipboard, config};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 打包进程序的控制台页面的 Origin：Tauri 的自定义协议（Windows 上是 `http://tauri.localhost`，
-/// macOS / Linux 上是 `tauri://localhost`）
 const CONSOLE_ORIGINS: [&str; 3] = [
     "http://tauri.localhost",
     "https://tauri.localhost",
     "tauri://localhost",
 ];
 
-/// 谁能连上来
 struct Gate {
-    /// 地址里的随机令牌
     token: String,
-    /// 调试构建：Vite 开发服务器的 Origin（tauri.conf.json 的 `devUrl`）
     dev_origin: Option<String>,
 }
 
 impl Gate {
-    /// 握手请求是控制台页面发来的：地址里的令牌对，Origin 是控制台页面的
     fn allows(&self, req: &Request) -> bool {
         let token_ok = req
             .uri()
@@ -61,7 +43,6 @@ impl Gate {
     }
 }
 
-/// 开始监听，返回控制台连过来的地址 `ws://127.0.0.1:端口/令牌`
 pub async fn listen(app: AppHandle) -> std::io::Result<String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let gate = Arc::new(Gate {
@@ -92,9 +73,7 @@ pub async fn listen(app: AppHandle) -> std::io::Result<String> {
 }
 
 async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
-    // 输入事件、画面确认都是小消息，不能被 Nagle 算法攒着（本机回环也一样）
     let _ = tcp.set_nodelay(true);
-    // 拒绝时的回应是 tungstenite 定的类型
     #[allow(clippy::result_large_err)]
     let check = |req: &Request, res: Response| {
         if gate.allows(req) {
@@ -112,7 +91,6 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
 
     let state = app.state::<AppState>();
-    // 控制台开着时才有控制台的身份（见 set_console_service）
     let Some(identity) = state.services.lock().unwrap().controller.clone() else {
         return;
     };
@@ -122,7 +100,6 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         link: links.borrow_and_update().clone(),
         identity,
         info: serde_json::to_value(crate::app_info()).unwrap_or_default(),
-        // 控制台自己显示和服务器的连接，托盘只显示被控端的
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
@@ -143,14 +120,11 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
             Ok(()) => info!("console disconnected"),
             Err(e) => info!("console disconnected: {e:#}"),
         },
-        // 关掉了控制台：控制端服务和它的会话马上停下
         _ = status.wait_for(|s| !s.console) => {}
-        // 换了服务器设置：断开，控制台重新连上来时用新的
         Ok(()) = links.changed() => info!("the relay server settings changed, reconnecting the console"),
     }
 }
 
-/// 每个会话拿着的：macOS 在远程控制期间暂停 AWDL（本机控制别人也算，见 `awdl`）
 fn session_guard() -> Option<fn() -> console::SessionGuard> {
     #[cfg(target_os = "macos")]
     return Some(|| Box::new(crate::awdl::session()));
@@ -158,7 +132,6 @@ fn session_guard() -> Option<fn() -> console::SessionGuard> {
     None
 }
 
-/// 比较令牌：花的时间和哪个字节不同无关
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
@@ -193,7 +166,6 @@ mod tests {
         assert!(!same(b"", b"a"));
     }
 
-    /// 只有带着令牌、从控制台页面发来的握手才接受
     #[test]
     fn only_the_console_page_gets_in() {
         let gate = Gate {
@@ -210,15 +182,12 @@ mod tests {
         for origin in CONSOLE_ORIGINS.into_iter().chain(["http://localhost:1420"]) {
             assert!(gate.allows(&req("/0123abcd", Some(origin))), "{origin}");
         }
-        // 令牌不对
         assert!(!gate.allows(&req("/0123abce", Some("tauri://localhost"))));
         assert!(!gate.allows(&req("/", Some("tauri://localhost"))));
         assert!(!gate.allows(&req("/0123abcd/x", Some("tauri://localhost"))));
-        // 别的网页、不带 Origin 的（不是浏览器）
         assert!(!gate.allows(&req("/0123abcd", Some("https://evil.example"))));
         assert!(!gate.allows(&req("/0123abcd", Some("null"))));
         assert!(!gate.allows(&req("/0123abcd", None)));
-        // 发布版没有开发服务器
         let release = Gate {
             dev_origin: None,
             ..gate

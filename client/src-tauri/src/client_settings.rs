@@ -1,9 +1,3 @@
-//! 客户端统一设置模型、运行时安全策略、软件锁屏密码校验与网络代理辅助。
-//!
-//! 桌面端控制台 WebView 运行在隐私模式（退出即清除站点数据），因此这里定义的所有持久设置
-//! 均通过 [`crate::config`] 落盘到 `config.toml`（Windows 服务模式下经 `winsvc::ipc` 转发），
-//! 与托盘及被控端实时同步。
-
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
@@ -18,8 +12,6 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-// ───────────────────────────── 时间与本地时钟 ─────────────────────────────
-
 pub fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -27,7 +19,6 @@ pub fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// 解析 `HH:MM`（24 小时制），返回一天中的分钟数 `0..1440`。
 pub fn parse_hhmm(raw: &str) -> Option<u16> {
     let s = raw.trim();
     let (h_str, m_str) = s.split_once(':')?;
@@ -49,7 +40,6 @@ pub fn normalize_hhmm(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// 本机当前时刻在一天中的分钟数 `0..1440`（本地时区，零外部时间库依赖）。
 pub fn current_local_minutes() -> u16 {
     #[cfg(windows)]
     {
@@ -77,10 +67,6 @@ pub fn current_local_minutes() -> u16 {
     }
 }
 
-/// 判断 `now_min` 是否落在 `[start_min, end_min)` 勿扰窗口内：
-/// * `start == end`：全天勿扰；
-/// * `start < end`：当日时段 `[start, end)`；
-/// * `start > end`：跨午夜时段（如 `22:00`–`08:00`）。
 pub fn is_in_dnd_window(now_min: u16, start_min: u16, end_min: u16) -> bool {
     if start_min == end_min {
         return true;
@@ -91,8 +77,6 @@ pub fn is_in_dnd_window(now_min: u16, start_min: u16, end_min: u16) -> bool {
         now_min >= start_min || now_min < end_min
     }
 }
-
-// ───────────────────────────── 显示与操控偏好 ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,8 +126,6 @@ impl DisplaySettings {
         }
     }
 }
-
-// ───────────────────────────── 键盘与热键设置 ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,8 +333,6 @@ impl KeyboardSettings {
     }
 }
 
-// ───────────────────────────── 安全设置 ─────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PairingRefresh {
@@ -396,7 +376,6 @@ impl PairingRefresh {
     }
 }
 
-/// 持久化到 `config.toml [security]` 的安全设置（含软件锁屏密码哈希，仅 Rust 端保存）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSecurityConfig {
@@ -455,7 +434,6 @@ impl StoredSecurityConfig {
     }
 }
 
-/// 暴露给前端的安全设置视图（绝不暴露密码哈希本身）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecuritySettingsView {
@@ -499,8 +477,6 @@ pub struct LockVerifyResult {
     pub ok: bool,
     pub retry_after_secs: u64,
 }
-
-// ───────────────────────────── 网络代理设置 ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -613,7 +589,6 @@ impl ProxyConfig {
         })
     }
 
-    /// 供 `airhand-link`（QUIC/UDP）使用的 SOCKS5 代理；未开启 SOCKS5 或目标在绕过列表内时返回 `None`。
     pub fn to_socks5_for_link(&self, server_addr: &str) -> Option<Socks5Proxy> {
         if self.mode != ProxyMode::Socks5 {
             return None;
@@ -637,9 +612,6 @@ impl ProxyConfig {
         })
     }
 
-    /// 按目标主机名构造 `ureq::Proxy` 配置：
-    /// * `Ok(None)`：明确不使用代理（`ProxyMode::None` 或命中 `no_proxy`）
-    /// * `Ok(Some(p))`：使用给定代理
     pub fn to_ureq_proxy(&self, target_url_or_host: &str) -> Result<Option<ureq::Proxy>> {
         let target_host = extract_host(target_url_or_host);
         if let Some(h) = target_host
@@ -746,8 +718,6 @@ pub struct AllSettingsSnapshot {
     pub proxy: ProxySettingsView,
     pub host: HostRuntimeView,
 }
-
-// ───────────────────────────── 软件锁屏密码哈希与限流 ─────────────────────────────
 
 const PBKDF2_ITERS: u32 = 100_000;
 const LOCK_MAX_FAILS: u32 = 5;
@@ -901,8 +871,6 @@ pub fn verify_lock_attempt(password: &str, hash: Option<&str>) -> LockVerifyResu
         .verify(password, hash)
 }
 
-// ───────────────────────────── 运行时主机安全策略 ─────────────────────────────
-
 #[derive(Debug, Clone, Copy)]
 struct DndSchedule {
     enabled: bool,
@@ -975,8 +943,6 @@ pub fn current_incoming_policy() -> IncomingPolicy {
     }
 }
 
-// ───────────────────────────── 网络代理绕过与连通性测试 ─────────────────────────────
-
 pub fn extract_host(raw: &str) -> Option<&str> {
     let s = raw.trim();
     if s.is_empty() {
@@ -988,7 +954,6 @@ pub fn extract_host(raw: &str) -> Option<&str> {
     if let Some(rest) = host_port.strip_prefix('[') {
         return rest.split(']').next().filter(|h| !h.is_empty());
     }
-    // 区分 `host:port` 与裸 IPv6
     if let Some((h, p)) = host_port.rsplit_once(':')
         && !h.contains(':')
         && p.chars().all(|c| c.is_ascii_digit())
@@ -1169,7 +1134,6 @@ mod tests {
         let r5 = limiter.verify("bad", Some(&hash));
         assert!(!r5.ok);
         assert_eq!(r5.retry_after_secs, LOCK_COOLDOWN_SECS);
-        // 即使第 6 次输入正确密码，仍在冷却期间内应拒绝
         let r6 = limiter.verify("secret-pass", Some(&hash));
         assert!(!r6.ok);
         assert!(r6.retry_after_secs > 0);
@@ -1182,19 +1146,16 @@ mod tests {
         assert_eq!(parse_hhmm("24:00"), None);
         assert_eq!(parse_hhmm("12:60"), None);
 
-        // 同日 09:00..18:00
         assert!(!is_in_dnd_window(8 * 60 + 59, 9 * 60, 18 * 60));
         assert!(is_in_dnd_window(9 * 60, 9 * 60, 18 * 60));
         assert!(is_in_dnd_window(12 * 60, 9 * 60, 18 * 60));
         assert!(!is_in_dnd_window(18 * 60, 9 * 60, 18 * 60));
 
-        // 跨午夜 22:00..08:00
         assert!(!is_in_dnd_window(21 * 60 + 59, 22 * 60, 8 * 60));
         assert!(is_in_dnd_window(22 * 60, 22 * 60, 8 * 60));
         assert!(is_in_dnd_window(2 * 60, 22 * 60, 8 * 60));
         assert!(!is_in_dnd_window(8 * 60, 22 * 60, 8 * 60));
 
-        // 全天
         assert!(is_in_dnd_window(15 * 60, 10 * 60, 10 * 60));
     }
 
@@ -1235,7 +1196,7 @@ mod tests {
         let kb = KeyboardSettings {
             mac: MacKeymapSettings {
                 remote_preset: "swapCtrlCmd".into(),
-                remote_ctrl: "alt".into(), // should be overridden by preset
+                remote_ctrl: "alt".into(),
                 ..Default::default()
             },
             ..Default::default()

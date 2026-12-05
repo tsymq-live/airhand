@@ -1,48 +1,22 @@
-//! 控制端的手柄（见 `airhand_proto::session` 的"手柄"）：在本机插上虚拟的有线 Xbox 360 手柄，游戏看到的就是
-//! 一个插在 USB 上的真手柄（XInput、DirectInput、Windows.Gaming.Input、SDL、Steam、evdev……）。
-//!
-//! 用的是 [airhand-dock](https://github.com/sqlpxc/airhand-dock)：Windows 经 usbip-win2（要先装好，不用管理员权限，
-//! 系统服务里的被控端也能用），Linux 是 root 时经 vhci-hcd，不是 root 时经 uinput（要能读写 `/dev/uinput`）。
-//! macOS 没有办法插虚拟手柄：告诉控制端不支持。
-//!
-//! * 虚拟手柄属于控制端（按它在端到端握手里的身份），不属于某一个会话：同一个控制端断线重连之后接着用原来的
-//!   几个手柄，游戏不会以为手柄断开了。控制端的最后一个会话结束时：正常结束的（控制端断开、本机断开了它）
-//!   马上拔掉（[`ended`]）；断掉的等 [`KEEP`]，这期间连回来就接着用，等不到再拔掉；
-//! * 会话收到手柄的状态就交给虚拟手柄（[`Gamepads::handle`]：状态变了才给系统一个报告，很快），第一次收到某个手柄时
-//!   创建它、交给插拔线程去插（插一个要几十毫秒，usbip-win2 最多等 10 秒），插上之前收到的状态插上时一起给系统；
-//! * 插拔都在一个线程上（[`worker`]）：拔掉要等系统放开设备（最多两秒），不能在会话的任务里等。插不上的手柄
-//!   [`RETRY`] 之后再收到它的状态时再试；
-//! * 游戏让手柄震动（airhand-dock 的回调，在 USB/IP 连接的线程上）：发给这个控制端最新的会话（`HostMsg::Rumble`，
-//!   每个手柄只留最新值）；
-//! * 能不能接是整台电脑的事（[`status`]）：会话开始时看一次（不插手柄），插不上时变成插不上的原因，插上了又变回
-//!   能接；每个会话把变化告诉自己的控制端。缺驱动、没有权限时会话定时再看（[`probe`]），例如对方刚装好 usbip-win2。
-
 use airhand_proto::session::{GamepadSupport, InputEvent};
 use tokio::sync::watch;
 
-/// 这台电脑能不能接手柄，以及出错时的技术信息（英文）
 pub type Status = (GamepadSupport, Option<String>);
 
-/// 控制端的身份（端到端握手里的公钥）
 pub type Controller = [u8; 32];
 
-/// 控制端的会话断掉之后（不是它自己断开的），它的虚拟手柄留这么久，等它重连（和远程控制结束的等待一样，见 `ending`）
 pub const KEEP: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// 插不上的手柄过这么久再试
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 这台电脑现在能不能接手柄。还没看过时（[`probe`]）是不支持
 static STATUS: std::sync::LazyLock<watch::Sender<Status>> =
     std::sync::LazyLock::new(|| watch::Sender::new((GamepadSupport::Unsupported, None)));
 
-/// 能不能接手柄变了（插不上、又插上了、装好了驱动……）
 pub fn status_changes() -> watch::Receiver<Status> {
     STATUS.subscribe()
 }
 
-/// 现在能不能接手柄（上次 [`probe`] 或者插手柄时知道的）
 pub fn status() -> Status {
     STATUS.borrow().clone()
 }
@@ -56,27 +30,22 @@ fn set_status(s: Status) {
     });
 }
 
-/// 看一下这台电脑能不能接手柄（不插手柄、没有副作用），记下来。会阻塞（Windows 上要打开 usbip-win2 的设备）：
-/// 不要在异步任务里直接调用
 pub fn probe() -> Status {
     let s = imp::probe();
     set_status(s.clone());
     s
 }
 
-/// 这个状态是缺了什么（驱动、权限）：会话定时再看一下，装好了就能用
 pub fn missing(s: &Status) -> bool {
     matches!(s.0, GamepadSupport::NoDriver | GamepadSupport::NoPermission)
 }
 
-/// 一个会话里控制端的手柄。丢掉时（会话结束）离开：见模块说明
 pub struct Gamepads {
     #[cfg(any(windows, target_os = "linux"))]
     inner: imp::Session,
 }
 
 impl Gamepads {
-    /// 控制端 `controller` 的会话 `session_id`：震动从 `out` 发给它
     #[allow(unused_variables)]
     pub fn new(controller: Controller, session_id: u64, out: airhand_link::host::Outbox) -> Self {
         Self {
@@ -85,14 +54,11 @@ impl Gamepads {
         }
     }
 
-    /// 控制端确认了握手：从现在起这个控制端的手柄震动发给这个会话。确认之前（可能是重放的握手消息）不接手，
-    /// 第一次收到手柄的输入时也算
     pub fn confirmed(&mut self) {
         #[cfg(any(windows, target_os = "linux"))]
         self.inner.join();
     }
 
-    /// 一批输入里和手柄有关的：手柄的状态、拔掉了，以及"释放所有按键"（手柄都放回原位）。别的不管
     #[allow(unused_variables)]
     pub fn handle(&mut self, events: &[InputEvent]) {
         #[cfg(any(windows, target_os = "linux"))]
@@ -100,8 +66,6 @@ impl Gamepads {
     }
 }
 
-/// 会话结束了：`normal` 是正常结束的（控制端断开、本机断开了它）。这个控制端没有别的会话了的话，马上拔掉它的
-/// 手柄，不等它重连（会话断掉的，丢掉 [`Gamepads`] 时已经开始等了）
 #[allow(unused_variables)]
 pub fn ended(session_id: u64, normal: bool) {
     #[cfg(any(windows, target_os = "linux"))]
@@ -110,7 +74,6 @@ pub fn ended(session_id: u64, normal: bool) {
     }
 }
 
-/// 这批输入里有没有手柄的事件（没有的话不用交给 [`Gamepads`]）
 pub fn involves_gamepads(events: &[InputEvent]) -> bool {
     events.iter().any(|e| {
         matches!(
@@ -125,7 +88,6 @@ mod imp {
     use super::Status;
     use airhand_proto::session::GamepadSupport;
 
-    /// macOS：没有虚拟 USB 设备（或者 uinput）这样的办法插手柄
     pub fn probe() -> Status {
         (GamepadSupport::Unsupported, None)
     }
@@ -154,7 +116,6 @@ mod imp {
         }
     }
 
-    /// airhand-dock 说的原因 → 告诉控制端的
     fn support(reason: Option<ErrorKind>) -> GamepadSupport {
         match reason {
             Some(ErrorKind::BackendUnavailable) => GamepadSupport::NoDriver,
@@ -164,25 +125,17 @@ mod imp {
         }
     }
 
-    /// 一个虚拟手柄
     struct Pad {
         device: Xbox360,
-        /// 插拔线程插好之后放进来。丢掉它就是拔掉（会阻塞）：只在插拔线程上丢（[`discard`]）
         plugged: Option<Plugged>,
-        /// 插拔线程正在插
         plugging: bool,
-        /// 插不上：这之前不再试
         retry_at: Option<Instant>,
-        /// 认出插拔线程插好的是不是还是这一个（插的期间可能被拔掉、又换了一个）
         generation: u64,
     }
 
-    /// 一个控制端（按身份）的虚拟手柄和会话
     struct Owner {
-        /// 它的会话和发给它的队列（震动发给最后一个）
         sessions: Vec<(u64, Outbox)>,
         pads: [Option<Pad>; MAX_GAMEPADS as usize],
-        /// 最后离开的会话（[`ended`] 据此认出它）
         last_session: u64,
     }
 
@@ -199,7 +152,6 @@ mod imp {
         OWNERS.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 插拔线程的活
     enum Job {
         Plug {
             controller: Controller,
@@ -207,16 +159,13 @@ mod imp {
             generation: u64,
             device: Xbox360,
         },
-        /// 拔掉（丢掉）这些
         Discard(Vec<Pad>),
     }
 
     static WORKER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
-    /// 交给插拔线程（第一次用时启动它）
     fn submit(job: Job) {
         let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-        // 线程意外结束了（不会发生）就再起一个
         let job = match w.as_ref() {
             Some(tx) => match tx.send(job) {
                 Ok(()) => return,
@@ -237,15 +186,12 @@ mod imp {
         }
     }
 
-    /// 拔掉这些手柄：在插拔线程上（拔掉会阻塞）
     fn discard(pads: Vec<Pad>) {
         if pads.iter().any(|p| p.plugged.is_some()) {
             submit(Job::Discard(pads));
         }
     }
 
-    /// 插拔线程：整个进程一个，插拔都在这里一个一个做。手柄插在整个进程共用的 airhand-dock 的 [`Dock`] 上
-    /// （见 [`crate::host::dock`]：第一次插手柄时打开，之后一直留着）
     fn worker(rx: mpsc::Receiver<Job>) {
         for job in rx {
             match job {
@@ -269,7 +215,6 @@ mod imp {
                             drop(owners);
                             set_status((GamepadSupport::Ready, None));
                         }
-                        // 插的期间拔掉了（控制端拔掉了手柄、会话结束了）
                         (Ok(plugged), None) => {
                             drop(owners);
                             drop(plugged);
@@ -290,14 +235,12 @@ mod imp {
         }
     }
 
-    /// 游戏让第 `index` 个手柄震动（airhand-dock 的回调，在 USB/IP 连接的线程上）：发给这个控制端最新的会话
     fn rumble(controller: &Controller, index: u8, generation: u64, large: u8, small: u8) {
         let out = {
             let owners = owners();
             let Some(owner) = owners.get(controller) else {
                 return;
             };
-            // 已经换成另一个手柄了（这是旧的拔掉时的回调）
             if owner.pads[index as usize]
                 .as_ref()
                 .is_none_or(|p| p.generation != generation)
@@ -315,11 +258,9 @@ mod imp {
         }
     }
 
-    /// 一个会话：见 [`super::Gamepads`]
     pub struct Session {
         controller: Controller,
         session_id: u64,
-        /// 还没接手时拿着（接手时放进 [`OWNERS`]）
         out: Option<Outbox>,
     }
 
@@ -332,7 +273,6 @@ mod imp {
             }
         }
 
-        /// 接手这个控制端的手柄：它的震动发给这个会话；在等它重连的手柄不再等了
         pub fn join(&mut self) {
             let Some(out) = self.out.take() else { return };
             let mut owners = owners();
@@ -381,7 +321,6 @@ mod imp {
             }
         }
 
-        /// 第 `index` 个手柄现在是 `state`：还没有就创建它、交给插拔线程去插
         fn set(&mut self, index: u8, state: GamepadState) {
             if index >= MAX_GAMEPADS {
                 return;
@@ -397,7 +336,6 @@ mod imp {
                     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
                     let device = Xbox360::new();
                     let controller = self.controller;
-                    // 刚创建的手柄还没有连接，设置回调不会等谁（见 Xbox360::on_output）
                     device.on_output(move |o| {
                         rumble(&controller, index, generation, o.large_motor, o.small_motor)
                     });
@@ -422,14 +360,12 @@ mod imp {
                 }
                 pad.device.clone()
             };
-            // 不拿着锁：状态变了会马上给系统一个报告（经 USB/IP 连接写出去）
             device.set_state(&state);
             if let Some(job) = job {
                 submit(job);
             }
         }
 
-        /// 控制端拔掉了第 `index` 个手柄
         fn remove(&mut self, index: u8) {
             if index >= MAX_GAMEPADS {
                 return;
@@ -443,7 +379,6 @@ mod imp {
             }
         }
 
-        /// 所有手柄放回原位（不拔掉）
         fn neutral(&mut self) {
             let devices: Vec<Xbox360> = owners()
                 .get(&self.controller)
@@ -456,10 +391,8 @@ mod imp {
     }
 
     impl Drop for Session {
-        /// 会话结束：这个控制端没有别的会话了的话，手柄放回原位，等它 [`KEEP`] 重连（正常结束的由 [`ended`] 马上拔掉）
         fn drop(&mut self) {
             if self.out.is_some() {
-                // 没接手过：没有手柄
                 return;
             }
             let mut owners = owners();
@@ -498,7 +431,6 @@ mod imp {
         }
     }
 
-    /// 控制端在 [`KEEP`] 之内没有连回来：拔掉它的手柄（在调用的线程上）
     fn expire(controller: &Controller, session_id: u64) {
         let pads = {
             let mut owners = owners();
@@ -518,7 +450,6 @@ mod imp {
         }
     }
 
-    /// 会话 `session_id` 正常结束了：它是这个控制端的最后一个会话的话，马上拔掉手柄
     pub fn ended(session_id: u64) {
         let pads: Vec<Pad> = {
             let mut owners = owners();
@@ -563,14 +494,12 @@ mod imp {
             assert_eq!(support(None), GamepadSupport::Failed);
         }
 
-        /// 会话结束了，手柄等控制端重连：同一个控制端的新会话接着用；正常结束的马上没有了
         #[test]
         fn pads_belong_to_the_controller() {
             let controller = [7u8; 32];
             let (out, _control, _bulk) = airhand_link::host::queue::channel();
             let mut first = Session::new(controller, 101, out.clone());
             first.join();
-            // 一个还没插上的手柄（插拔线程在后台插，这里不等它）
             {
                 let mut owners = owners();
                 let owner = owners.get_mut(&controller).unwrap();
@@ -595,7 +524,6 @@ mod imp {
             );
         }
 
-        /// 游戏让手柄震动：发给这个控制端最新的会话；已经换成另一个手柄的（旧手柄拔掉时的回调）不发
         #[test]
         fn rumble_goes_to_the_latest_session() {
             let controller = [8u8; 32];
@@ -638,8 +566,6 @@ mod imp {
             assert!(owners().get(&controller).is_none());
         }
 
-        /// 真的插一个虚拟手柄、再拔掉（Windows 要装好 usbip-win2；Linux 要 root，或者能用 `/dev/uinput`）：
-        /// `cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture`，跑的时候开着 joy.cpl 或者 `evtest` 能看到它
         #[test]
         #[ignore = "needs usbip-win2 (Windows) or vhci-hcd / uinput access (Linux)"]
         fn plugs_a_virtual_gamepad() {

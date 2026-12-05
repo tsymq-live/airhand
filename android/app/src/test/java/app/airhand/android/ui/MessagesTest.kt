@@ -16,17 +16,11 @@ import org.w3c.dom.Element
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
-/**
- * 文案：Rust 端每一种问题 / 提示在 Android 上都有文字（Rust 只传类型，文字全在界面这边），
- * 中英文的词条和参数一致。与桌面控制台的 client/tests/i18n.test.ts 是同一个检查。
- */
 class MessagesTest {
-    /** 仓库根目录（build.gradle.kts 传进来；直接在 android/app 下运行时退回相对路径） */
     private val repo = File(System.getProperty("airhand.repo") ?: "../..")
 
     private data class Variant(val kind: String, val hasDetail: Boolean)
 
-    /** 从 Rust 源码里取出某个枚举的变体（名字转成 serde 的 camelCase），以及它有没有 `detail` 字段 */
     private fun rustVariants(path: String, enumName: String): List<Variant> {
         val file = File(repo, path)
         assertTrue("找不到 ${file.absolutePath}", file.isFile)
@@ -38,7 +32,6 @@ class MessagesTest {
             val m = start.find(line)
             when {
                 m != null -> found += m.groupValues[1] to StringBuilder(m.groupValues[2])
-                // 多行的变体：字段在下一层缩进里（注释不算）
                 line.startsWith("        ") && !line.trimStart().startsWith("//") -> found.lastOrNull()?.second?.append(line)
                 line == "    }," -> {}
             }
@@ -50,8 +43,6 @@ class MessagesTest {
 
     private val problems by lazy { rustVariants("crates/airhand-link/src/problem.rs", "Problem") }
     private val notices by lazy { rustVariants("crates/airhand-link/src/controller/session.rs", "NoticeView") }
-
-    // ───────────── strings.xml ─────────────
 
     private class Strings(val strings: Map<String, String>, val plurals: Map<String, List<String>>)
 
@@ -73,15 +64,12 @@ class MessagesTest {
     private val en by lazy { load("values") }
     private val zh by lazy { load("values-zh") }
 
-    /** 格式参数，例如 `%1$s`、`%2$d` */
     private fun placeholders(s: String): List<String> = Regex("%(\\d+\\$)?[sdf]").findAll(s).map { it.value }.sorted().toList()
 
-    /** R.string 里的资源 id → 名字 */
     private val names: Map<Int, String> by lazy {
         R.string::class.java.fields.associate { it.getInt(null) to it.name }
     }
 
-    /** 这个文案在两种语言里都存在，并且（需要时）用 `%1$s` 显示 detail */
     private fun checkText(res: Int, what: String, showsDetail: Boolean) {
         val name = names[res]
         assertNotNull("$what 的资源 id $res 不在 R.string 里", name)
@@ -92,17 +80,13 @@ class MessagesTest {
         }
     }
 
-    // ───────────── 测试 ─────────────
-
     @Test
     fun rustEnumsParse() {
         val kinds = problems.map { it.kind }
         assertTrue("Problem 解析结果不对: $kinds", kinds.size >= 15 && "certMismatch" in kinds && "incompatible" in kinds)
-        // 只检查解析对不对（新增带 detail 的变体不需要改这里）
         val withDetail = problems.filter { it.hasDetail }.map { it.kind }
         assertTrue("带 detail 的 Problem 解析结果不对: $withDetail", withDetail.containsAll(listOf("serverUnreachable", "serverLost", "failed")))
         assertTrue("带 detail 的 Problem 解析结果不对: $withDetail", "certMismatch" !in withDetail && "incompatible" !in withDetail)
-        // 提示的种类变了：除了补文案，还要检查 RemoteSession.handleEvent 对提示的处理（xxxRecovered 撤下 xxxFailed）
         assertEquals(
             listOf("noDisplays", "wayland", "captureFailed", "captureRecovered", "audioFailed", "audioRecovered", "missingPermissions", "awdl", "windowsToGo"),
             notices.map { it.kind },
@@ -117,13 +101,11 @@ class MessagesTest {
             assertNotNull("Messages.problemRes 没有处理 Rust 的 Problem::${v.kind}（会显示成通用的\"出错了\"）", res)
             checkText(res!!, "Problem::${v.kind}", v.hasDetail)
         }
-        // 版本不一致：按版本号提示更新哪一方
         val newerServer = Messages.problemRes(Problem("incompatible", server = 3, client = 2))
         val olderServer = Messages.problemRes(Problem("incompatible", server = 1, client = 2))
         assertNotNull(olderServer)
         assertNotEquals(newerServer, olderServer)
         checkText(olderServer!!, "Problem::incompatible", false)
-        // 不认识的类型（例如更新的 Rust 端）：显示通用的"出错了"
         assertNull(Messages.problemRes(Problem("somethingNew")))
     }
 
@@ -131,7 +113,6 @@ class MessagesTest {
     fun everyRustNoticeHasText() {
         for (v in notices) {
             if (v.kind.endsWith("Recovered")) {
-                // 只用来撤下对应的提示，本身不显示
                 assertTrue("${v.kind} 没有对应的 Failed 提示", notices.any { it.kind == v.kind.removeSuffix("Recovered") + "Failed" })
                 assertNull("${v.kind} 不应该显示", Messages.noticeRes(Notice(v.kind), OsKind.WINDOWS))
                 continue
@@ -149,13 +130,11 @@ class MessagesTest {
                 }
             }
         }
-        // Mac 缺少的是哪一项权限，三种说法各不相同；对方是手机时说的是"远程操作"
         val mac = listOf(true to true, true to false, false to true).map { (s, i) -> Messages.noticeRes(Notice("missingPermissions", screen = s, input = i), OsKind.MAC) }
         assertEquals(3, mac.toSet().size)
         assertEquals(R.string.notice_android_no_input, Messages.noticeRes(Notice("missingPermissions", input = true), OsKind.ANDROID))
     }
 
-    /** 电视只看不操作：对方没给操作权限不用提示；缺屏幕录制权限时只说看不到画面 */
     @Test
     fun viewerSkipsInputPermissionNotices() {
         assertNull(Messages.forViewer(Notice("missingPermissions", screen = false, input = true)))
@@ -165,13 +144,10 @@ class MessagesTest {
         assertEquals(R.string.notice_mac_no_screen, Messages.noticeRes(both!!, OsKind.MAC))
         val failed = Notice("captureFailed", detail = "D")
         assertEquals(failed, Messages.forViewer(failed))
-        // 对方 Mac 走 Wi-Fi 的建议：电视上关不掉，也没法去改，不显示
         assertNull(Messages.forViewer(Notice("awdl", active = true)))
-        // 对方电脑被标记成 Windows To Go：同上
         assertNull(Messages.forViewer(Notice("windowsToGo")))
     }
 
-    /** 从 Rust 源码里取出一个开放枚举（`open_enum!`）在 JSON 里的名字：`Back = 0 => "back",` 里的 "back" */
     private fun rustOpenEnumNames(path: String, enumName: String): List<String> {
         val file = File(repo, path)
         assertTrue("找不到 ${file.absolutePath}", file.isFile)
@@ -180,7 +156,6 @@ class MessagesTest {
         return Regex("^\\s+[A-Z]\\w* = \\d+ => \"(\\w+)\",", RegexOption.MULTILINE).findAll(body).map { it.groupValues[1] }.toList()
     }
 
-    /** Kotlin 这边的 SystemAction / OsKind / Codec 和 Rust 的枚举一一对应（JSON 里的名字是 camelCase），每个系统操作都有文案 */
     @Test
     fun systemActionsAndPlatformsMatchRust() {
         val proto = "crates/airhand-proto/src/session.rs"

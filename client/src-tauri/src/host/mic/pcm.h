@@ -1,5 +1,3 @@
-// Single producer (the Opus playout thread), single consumer (the system audio callback).
-// The callback only copies samples and zero-fills underruns. Neither side waits on the other.
 #pragma once
 #include <stdatomic.h>
 #include <stdint.h>
@@ -14,7 +12,6 @@ typedef struct {
     float samples[AH_PCM_FRAMES];
 } AHPCM;
 
-// Only the producer calls queued/write. Its snapshot of the available space is conservative.
 static inline uint32_t ah_queued(AHPCM *pcm) {
     return atomic_load_explicit(&pcm->written, memory_order_relaxed) -
            atomic_load_explicit(&pcm->read, memory_order_acquire);

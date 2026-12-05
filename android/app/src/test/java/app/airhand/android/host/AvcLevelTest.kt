@@ -14,11 +14,9 @@ class AvcLevelTest {
 
     @Test
     fun theLowestLevelThatFitsButAtLeast41() {
-        // 小画面也至少 4.1（更低的级别 High 档次的码率上限只有 25 Mbps）
         assertEquals(AVCLevel41, level(1280, 720, 30))
         assertEquals(AVCLevel41, level(1920, 1088, 30))
         assertEquals(AVCLevel42, level(1920, 1088, 60))
-        // 手机竖屏 1080×2400：一帧就超过了 4.2，60 帧要 5.1
         assertEquals(AVCLevel51, level(1088, 2400, 60))
         assertEquals(AVCLevel52, level(3840, 2160, 60))
     }

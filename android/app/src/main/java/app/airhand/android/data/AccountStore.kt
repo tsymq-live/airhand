@@ -446,20 +446,27 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
     var onAuthTokenForController: ((String?) -> Unit)? = null
     var onHostBindingChanged: ((HostBinding?) -> Unit)? = null
 
+    private inline fun <T> readMatchingFile(
+        file: File,
+        currentServer: String,
+        parse: (JSONObject) -> T?,
+        serverOf: (T) -> String,
+    ): T? {
+        val loaded = JsonFile.read(file)?.let {
+            runCatching { parse(JSONObject(it)) }.getOrNull()
+        }?.takeIf { serverOf(it).isBlank() || serverOf(it) == currentServer }
+        if (loaded == null && file.exists()) AtomicFile(file).delete()
+        return loaded
+    }
+
+    private fun writeOrDelete(file: File, json: JSONObject?) {
+        if (json == null) AtomicFile(file).delete() else JsonFile.write(file, json.toString())
+    }
+
     private fun initialState(): AccountState {
         val currentServer = settings.value.server
-        val savedSession = JsonFile.read(sessionFile)?.let {
-            runCatching { AccountSession.parse(JSONObject(it)) }.getOrNull()
-        }?.takeIf { it.server.isBlank() || it.server == currentServer }
-        if (savedSession == null && sessionFile.exists()) {
-            AtomicFile(sessionFile).delete()
-        }
-        val savedBinding = JsonFile.read(bindingFile)?.let {
-            runCatching { HostBinding.parse(JSONObject(it)) }.getOrNull()
-        }?.takeIf { it.server.isBlank() || it.server == currentServer }
-        if (savedBinding == null && bindingFile.exists()) {
-            AtomicFile(bindingFile).delete()
-        }
+        val savedSession = readMatchingFile(sessionFile, currentServer, AccountSession::parse) { it.server }
+        val savedBinding = readMatchingFile(bindingFile, currentServer, HostBinding::parse) { it.server }
         return AccountState(
             session = savedSession,
             hostBinding = savedBinding,
@@ -467,21 +474,9 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         )
     }
 
-    private fun saveSession(session: AccountSession?) {
-        if (session == null) {
-            AtomicFile(sessionFile).delete()
-        } else {
-            JsonFile.write(sessionFile, session.toJson().toString())
-        }
-    }
+    private fun saveSession(session: AccountSession?) = writeOrDelete(sessionFile, session?.toJson())
 
-    private fun saveBinding(binding: HostBinding?) {
-        if (binding == null) {
-            AtomicFile(bindingFile).delete()
-        } else {
-            JsonFile.write(bindingFile, binding.toJson().toString())
-        }
-    }
+    private fun saveBinding(binding: HostBinding?) = writeOrDelete(bindingFile, binding?.toJson())
 
     private suspend fun rpcRaw(
         op: String,
@@ -649,30 +644,38 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         return _state.value.session!!
     }
 
+    private suspend inline fun <T> runAuth(cancelBrowser: Boolean = true, block: () -> T): T {
+        if (cancelBrowser) cancelBrowserLogin()
+        _state.update { it.copy(loading = true, error = null) }
+        return try {
+            block()
+        } catch (e: AccountException) {
+            _state.update { it.copy(loading = false, error = e.message) }
+            throw e
+        }
+    }
+
+    private fun JSONObject.putNonBlank(key: String, raw: String?): JSONObject = apply {
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.let { put(key, it) }
+    }
+
     suspend fun loginPassword(
         username: String,
         password: String,
         lang: String? = null,
-    ): LoginResult {
-        cancelBrowserLogin()
-        _state.update { it.copy(loading = true, error = null) }
-        return try {
-            val body = JSONObject()
-                .put("username", username.trim())
-                .put("password", password)
-                .put("clientType", "android")
-                .put("clientName", settings.deviceName())
-            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("lang", it) }
-            val res = rpcObj("loginPassword", body, token = null)
-            if (res.optBoolean("requiresEmailVerification", false)) {
-                _state.update { it.copy(loading = false, error = null) }
-                LoginResult.Challenge(LoginChallenge.parse(res))
-            } else {
-                LoginResult.SignedIn(finishAuthResponse(res))
-            }
-        } catch (e: AccountException) {
-            _state.update { it.copy(loading = false, error = e.message) }
-            throw e
+    ): LoginResult = runAuth {
+        val body = JSONObject()
+            .put("username", username.trim())
+            .put("password", password)
+            .put("clientType", "android")
+            .put("clientName", settings.deviceName())
+            .putNonBlank("lang", lang)
+        val res = rpcObj("loginPassword", body, token = null)
+        if (res.optBoolean("requiresEmailVerification", false)) {
+            _state.update { it.copy(loading = false, error = null) }
+            LoginResult.Challenge(LoginChallenge.parse(res))
+        } else {
+            LoginResult.SignedIn(finishAuthResponse(res))
         }
     }
 
@@ -685,9 +688,9 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         _state.update { it.copy(error = null) }
         return try {
             val body = JSONObject().put("purpose", purpose.trim())
-            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
-            challengeToken?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("challengeToken", it) }
-            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("lang", it) }
+                .putNonBlank("email", email)
+                .putNonBlank("challengeToken", challengeToken)
+                .putNonBlank("lang", lang)
             SendEmailCodeResult.parse(rpcObj("sendEmailCode", body, token = null))
         } catch (e: AccountException) {
             _state.update { it.copy(error = e.message) }
@@ -699,39 +702,25 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         challengeToken: String,
         code: String,
         email: String? = null,
-    ): AccountSession {
-        cancelBrowserLogin()
-        _state.update { it.copy(loading = true, error = null) }
-        return try {
-            val body = JSONObject()
-                .put("challengeToken", challengeToken.trim())
-                .put("code", code.trim())
-            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
-            val res = rpcObj("verifyLoginEmail", body, token = null)
-            finishAuthResponse(res)
-        } catch (e: AccountException) {
-            _state.update { it.copy(loading = false, error = e.message) }
-            throw e
-        }
+    ): AccountSession = runAuth {
+        val body = JSONObject()
+            .put("challengeToken", challengeToken.trim())
+            .put("code", code.trim())
+            .putNonBlank("email", email)
+        finishAuthResponse(rpcObj("verifyLoginEmail", body, token = null))
     }
 
     suspend fun confirmPasswordReset(
         email: String,
         code: String,
         newPassword: String,
-    ) {
-        _state.update { it.copy(loading = true, error = null) }
-        try {
-            val body = JSONObject()
-                .put("email", email.trim())
-                .put("code", code.trim())
-                .put("newPassword", newPassword)
-            rpcObj("confirmPasswordReset", body, token = null)
-            _state.update { it.copy(loading = false, error = null) }
-        } catch (e: AccountException) {
-            _state.update { it.copy(loading = false, error = e.message) }
-            throw e
-        }
+    ) = runAuth(cancelBrowser = false) {
+        val body = JSONObject()
+            .put("email", email.trim())
+            .put("code", code.trim())
+            .put("newPassword", newPassword)
+        rpcObj("confirmPasswordReset", body, token = null)
+        _state.update { it.copy(loading = false, error = null) }
     }
 
     suspend fun registerPassword(
@@ -741,46 +730,30 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         inviteCode: String? = null,
         email: String? = null,
         emailCode: String? = null,
-    ): AccountSession {
-        cancelBrowserLogin()
-        _state.update { it.copy(loading = true, error = null) }
-        return try {
-            val body = JSONObject()
-                .put("username", username.trim())
-                .put("password", password)
-                .put("clientType", "android")
-                .put("clientName", settings.deviceName())
-            displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("displayName", it) }
-            inviteCode?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("inviteCode", it) }
-            email?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("email", it) }
-            emailCode?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("emailCode", it) }
-            val res = rpcObj("registerPassword", body, token = null)
-            finishAuthResponse(res)
-        } catch (e: AccountException) {
-            _state.update { it.copy(loading = false, error = e.message) }
-            throw e
-        }
+    ): AccountSession = runAuth {
+        val body = JSONObject()
+            .put("username", username.trim())
+            .put("password", password)
+            .put("clientType", "android")
+            .put("clientName", settings.deviceName())
+            .putNonBlank("displayName", displayName)
+            .putNonBlank("inviteCode", inviteCode)
+            .putNonBlank("email", email)
+            .putNonBlank("emailCode", emailCode)
+        finishAuthResponse(rpcObj("registerPassword", body, token = null))
     }
 
     suspend fun completeSetup(
         username: String,
         password: String,
         displayName: String? = null,
-    ): AccountSession {
-        cancelBrowserLogin()
-        _state.update { it.copy(loading = true, error = null) }
-        return try {
-            val body = JSONObject()
-                .put("username", username.trim())
-                .put("password", password)
-            displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("displayName", it) }
-            val res = rpcObj("completeSetup", body, token = null)
-            val sess = finishAuthResponse(res)
+    ): AccountSession = runAuth {
+        val body = JSONObject()
+            .put("username", username.trim())
+            .put("password", password)
+            .putNonBlank("displayName", displayName)
+        finishAuthResponse(rpcObj("completeSetup", body, token = null)).also {
             runCatching { refreshServerInfo() }
-            sess
-        } catch (e: AccountException) {
-            _state.update { it.copy(loading = false, error = e.message) }
-            throw e
         }
     }
 
@@ -960,105 +933,54 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         }
     }
 
+    private suspend inline fun <T> runRpc(block: () -> T): T = try {
+        block()
+    } catch (e: AccountException) {
+        handleRpcFailure(e)
+    }
+
+    private suspend fun rpcRefresh(op: String, params: JSONObject) = runRpc {
+        rpcObj(op, params)
+        refreshDevices()
+    }
+
     suspend fun renameOwnedDevice(id: String, alias: String?) {
-        try {
-            rpcObj(
-                "updateOwned",
-                JSONObject()
-                    .put("id", id)
-                    .put("alias", alias?.trim() ?: ""),
-            )
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+        rpcRefresh("updateOwned", JSONObject().put("id", id).put("alias", alias?.trim() ?: ""))
     }
 
     suspend fun moveOwnedDevice(id: String, groupId: String?) {
-        try {
-            rpcObj(
-                "updateOwned",
-                JSONObject()
-                    .put("id", id)
-                    .put("groupId", groupId ?: JSONObject.NULL),
-            )
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+        rpcRefresh("updateOwned", JSONObject().put("id", id).put("groupId", groupId ?: JSONObject.NULL))
     }
 
     suspend fun renameSavedDevice(id: String, alias: String?) {
-        try {
-            rpcObj(
-                "updateSaved",
-                JSONObject()
-                    .put("id", id)
-                    .put("alias", alias?.trim() ?: ""),
-            )
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+        rpcRefresh("updateSaved", JSONObject().put("id", id).put("alias", alias?.trim() ?: ""))
     }
 
     suspend fun moveSavedDevice(id: String, groupId: String?) {
-        try {
-            rpcObj(
-                "updateSaved",
-                JSONObject()
-                    .put("id", id)
-                    .put("groupId", groupId ?: JSONObject.NULL),
-            )
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+        rpcRefresh("updateSaved", JSONObject().put("id", id).put("groupId", groupId ?: JSONObject.NULL))
     }
 
-    suspend fun deleteSavedDevice(id: String) {
-        try {
-            rpcRaw("deleteSaved", JSONObject().put("id", id))
-            _state.update { st ->
-                st.copy(cloud = st.cloud.copy(savedDevices = st.cloud.savedDevices.filterNot { it.id == id }))
-            }
-            runCatching { refreshDevices() }
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
+    suspend fun deleteSavedDevice(id: String) = runRpc {
+        rpcRaw("deleteSaved", JSONObject().put("id", id))
+        _state.update { st ->
+            st.copy(cloud = st.cloud.copy(savedDevices = st.cloud.savedDevices.filterNot { it.id == id }))
         }
+        runCatching { refreshDevices() }
     }
 
-    suspend fun createGroup(name: String): DeviceGroup {
-        try {
-            val g = DeviceGroup.parse(rpcObj("createGroup", JSONObject().put("name", name.trim())))
-            refreshDevices()
-            return g
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+    suspend fun createGroup(name: String): DeviceGroup = runRpc {
+        val g = DeviceGroup.parse(rpcObj("createGroup", JSONObject().put("name", name.trim())))
+        refreshDevices()
+        g
     }
 
     suspend fun renameGroup(id: String, name: String) {
-        try {
-            rpcObj(
-                "updateGroup",
-                JSONObject()
-                    .put("id", id)
-                    .put("name", name.trim()),
-            )
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+        rpcRefresh("updateGroup", JSONObject().put("id", id).put("name", name.trim()))
     }
 
-    suspend fun deleteGroup(id: String) {
-        try {
-            rpcRaw("deleteGroup", JSONObject().put("id", id))
-            refreshDevices()
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
-        }
+    suspend fun deleteGroup(id: String) = runRpc {
+        rpcRaw("deleteGroup", JSONObject().put("id", id))
+        refreshDevices()
     }
 
     private class PendingPrefs(

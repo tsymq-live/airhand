@@ -1,17 +1,3 @@
-//! 剪贴板里的文件（见 `airhand_link::files`、[`crate::clipfiles`]）在 Windows 服务里：被控端是 SYSTEM，交给托盘做。
-//!
-//! * 控制端复制的文件要放进剪贴板，成为资源管理器（登录的用户）粘贴得了的虚拟文件：SYSTEM 进程里的数据对象
-//!   资源管理器调不了，所以由托盘放（[`place`]），托盘粘贴时经管道向被控端列目录、读文件（被控端再向控制端取）；
-//! * 本机复制的文件要以登录的用户的身份读（不然控制端能借 SYSTEM 读到这个用户读不了的文件）：被控端公告给控制端的
-//!   是 [`TrayFs`]，控制端来取时经管道请托盘读（[`provider`]）；
-//! * 剪贴板里复制了哪些文件也请托盘读（[`copied_files`]）：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到
-//!   （文字看得到，`CF_HDROP` 这些格式看不到），自己读的话本机复制的文件永远公告不出去。
-//!
-//! 管道 `\\.\pipe\airhand-clip-<会话>`，安全设置和 [`super::ipc`] 的一样（只有交互登录的用户能连、不能冒充被控端，
-//! 托盘核对管道的所有者）。被控端是服务端，同一时刻只认最近连上的那个托盘。每条消息是
-//! `u32 JSON 长度 | u32 数据长度 | JSON | 数据`（数据是文件的内容）。请求带编号（`req`），回答带同一个编号。
-//! 没有托盘（没人登录、托盘退出了）时：控制端复制的文件不放，本机复制的文件不公告。
-
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
@@ -29,40 +15,28 @@ use tracing::{debug, info, warn};
 
 use crate::clipfiles::{self, Source, SourceFile};
 
-/// 一条消息的 JSON、数据最多这么长
 const MAX_JSON: usize = 16 << 20;
 const MAX_DATA: usize = 2 << 20;
-/// 一次最多读这么多
 const READ_CHUNK: usize = 1 << 20;
-/// 等列目录的回答最多这么久（对方的目录可能很大、网络可能很慢）
 const LIST_WAIT: Duration = Duration::from_secs(120);
-/// 等一块数据最多这么久
 const READ_WAIT: Duration = Duration::from_secs(120);
-/// 等托盘说剪贴板里复制了哪些文件最多这么久：系统等复制它的程序现做数据最多 30 秒，比它长一点，
-/// 托盘总会在这之前回答（不然是托盘出了问题）。慢不要紧：剪贴板换了内容就不等它了（见 `crate::clipboard`）
 const COPIED_WAIT: Duration = Duration::from_secs(35);
-/// 最多记着这么多个放进剪贴板的公告
 const KEEP_OFFERS: usize = 4;
 
 fn pipe_name(session: u32) -> String {
     format!(r"\\.\pipe\airhand-plus-clip-{session}")
 }
 
-/// 管道上的消息（见模块说明）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Msg {
-    // ── 被控端 → 托盘 ──
-    /// 控制端复制的文件：放进剪贴板（`key` 认它）
     Place {
         key: u64,
         items: Vec<FileEntry>,
     },
-    /// 剪贴板里还是它的话拿掉
     Withdraw {
         key: u64,
     },
-    /// 本机复制的这些路径：托盘建一个 `LocalFs`（编号 `id`），回答 `Items`
     Local {
         req: u64,
         id: u64,
@@ -73,7 +47,6 @@ enum Msg {
         id: u64,
         path: Vec<String>,
     },
-    /// 打开一个文件（编号 `file`，从 `offset` 开始读），回答 `Opened`
     LocalOpen {
         req: u64,
         id: u64,
@@ -81,7 +54,6 @@ enum Msg {
         path: Vec<String>,
         offset: u64,
     },
-    /// 从打开的文件接着读最多 `len` 字节，回答 `Data`
     LocalRead {
         req: u64,
         file: u64,
@@ -93,13 +65,10 @@ enum Msg {
     LocalDrop {
         id: u64,
     },
-    /// 本机剪贴板里复制了哪些文件（托盘读，见模块说明），回答 `Copied`
     ReadCopied {
         req: u64,
     },
 
-    // ── 托盘 → 被控端 ──
-    /// 放进剪贴板了（放不了也说）
     Ready {
         key: u64,
     },
@@ -107,7 +76,6 @@ enum Msg {
         req: u64,
         items: Vec<FileEntry>,
     },
-    /// 剪贴板里复制的文件（没有、是自己放的对方的文件：空的）；`error`：读不了（例如别的程序正开着剪贴板）
     Copied {
         req: u64,
         paths: Vec<PathBuf>,
@@ -124,7 +92,6 @@ enum Msg {
         path: Vec<String>,
         recursive: bool,
     },
-    /// 从 `offset` 开始读对方的文件最多 `len` 字节（`file`：托盘选的编号，被控端开着它、接着读），回答 `Data`
     RemoteRead {
         req: u64,
         key: u64,
@@ -139,13 +106,11 @@ enum Msg {
         file: u64,
     },
 
-    // ── 两个方向的回答 ──
     Listed {
         req: u64,
         entries: Vec<FileEntry>,
         error: Option<FileError>,
     },
-    /// 数据在后面；`eof`：到末尾了
     Data {
         req: u64,
         error: Option<FileError>,
@@ -154,7 +119,6 @@ enum Msg {
 }
 
 impl Msg {
-    /// 回答的是哪个请求
     fn reply_to(&self) -> Option<u64> {
         match self {
             Msg::Items { req, .. }
@@ -205,7 +169,6 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Frame>> {
     }))
 }
 
-/// 一条管道连接：发消息，发请求、等回答（阻塞地等：在平台、`spawn_blocking` 的线程上）
 struct Conn {
     tx: mpsc::UnboundedSender<Frame>,
     next: AtomicU64,
@@ -229,7 +192,6 @@ impl Conn {
         self.tx.send(Frame { msg, data }).is_ok()
     }
 
-    /// 发请求 `make(编号)`，等回答（最多 `wait`）。连接断了、等不到是 `None`
     fn call(&self, make: impl FnOnce(u64) -> Msg, wait: Duration) -> Option<Frame> {
         let req = self.id();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -243,7 +205,6 @@ impl Conn {
         got
     }
 
-    /// 一个回答到了：交给在等它的
     fn reply(&self, f: Frame) {
         let Some(req) = f.msg.reply_to() else { return };
         if let Some(tx) = self.replies.lock().unwrap().remove(&req) {
@@ -251,13 +212,11 @@ impl Conn {
         }
     }
 
-    /// 连接断了：在等的都不用等了
     fn close(&self) {
         self.replies.lock().unwrap().clear();
     }
 }
 
-/// 读写一条管道：`handle` 处理收到的每一条（回答已经交给了在等的）
 async fn pump<P, H>(pipe: P, conn: Arc<Conn>, mut rx: mpsc::UnboundedReceiver<Frame>, handle: H)
 where
     P: AsyncRead + AsyncWrite + Unpin,
@@ -292,14 +251,10 @@ where
     conn.close();
 }
 
-// ───────────────────────────── 被控端一侧 ─────────────────────────────
-
 #[derive(Default)]
 struct AgentSide {
     conn: Mutex<Option<Arc<Conn>>>,
-    /// 放进剪贴板的公告（托盘按 key 来取）
     offers: Mutex<Vec<(u64, RemoteOffer)>>,
-    /// 托盘在读的对方的文件
     files: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<RemoteFile>>>>,
 }
 
@@ -312,7 +267,6 @@ fn tray() -> Option<Arc<Conn>> {
     agent().conn.lock().unwrap().clone()
 }
 
-/// 控制端复制的文件：交给托盘放进剪贴板（见模块说明）。没有托盘时不放（告诉控制端放好了，别让它等）
 pub fn place(offer: RemoteOffer) {
     let key = offer.key();
     let Some(conn) = tray() else {
@@ -333,7 +287,6 @@ pub fn place(offer: RemoteOffer) {
     }
 }
 
-/// 剪贴板里还是公告 `key` 的话拿掉
 pub fn withdraw(key: u64) {
     if let Some(conn) = tray() {
         conn.send(Msg::Withdraw { key }, Vec::new());
@@ -341,9 +294,6 @@ pub fn withdraw(key: u64) {
     agent().offers.lock().unwrap().retain(|(k, _)| *k != key);
 }
 
-/// 本机剪贴板里复制的文件：请托盘以登录的用户的身份读（见模块说明）。阻塞的。没有托盘时是 `None`
-/// （调用的一方自己读；本机复制的文件也要托盘读，反正公告不了）。托盘未及时回答或管道断开时返回错误，
-/// 避免把这一次剪贴板序号误缓存成空内容
 pub fn copied_files() -> Option<Result<Option<Vec<PathBuf>>, arboard::Error>> {
     let conn = tray()?;
     let Some(f) = conn.call(|req| Msg::ReadCopied { req }, COPIED_WAIT) else {
@@ -362,7 +312,6 @@ pub fn copied_files() -> Option<Result<Option<Vec<PathBuf>>, arboard::Error>> {
     })
 }
 
-/// 本机复制的这些路径：交给托盘读（见模块说明）。没有托盘、一个都不在了时是 `None`（不公告）
 pub async fn provider(paths: Vec<PathBuf>) -> Option<Arc<dyn Provider>> {
     let Some(conn) = tray() else {
         info!("no tray to read the copied files, not offering them");
@@ -385,7 +334,6 @@ pub async fn provider(paths: Vec<PathBuf>) -> Option<Arc<dyn Provider>> {
     .flatten()
 }
 
-/// 托盘读的本机文件（见模块说明）
 struct TrayFs {
     conn: Arc<Conn>,
     id: u64,
@@ -454,7 +402,6 @@ impl Drop for TrayFs {
     }
 }
 
-/// 托盘打开的一个本机文件
 struct TrayReader {
     conn: Arc<Conn>,
     file: u64,
@@ -496,7 +443,6 @@ impl Drop for TrayReader {
     }
 }
 
-/// 被控端：在本会话的管道上等托盘（同一时刻只认最近连上的那个）
 pub async fn serve() {
     let session = super::ipc::my_session();
     let name = pipe_name(session);
@@ -555,7 +501,6 @@ pub async fn serve() {
     }
 }
 
-/// 托盘发来的（回答之外的）
 fn from_tray(conn: &Arc<Conn>, f: Frame) {
     let offer = |key: u64| {
         agent()
@@ -655,19 +600,14 @@ fn from_tray(conn: &Arc<Conn>, f: Frame) {
     }
 }
 
-// ───────────────────────────── 托盘一侧 ─────────────────────────────
-
 #[derive(Default)]
 struct TraySide {
-    /// 被控端要公告的本机文件
     locals: Mutex<HashMap<u64, Arc<LocalFs>>>,
-    /// 打开着的本机文件
     readers: Mutex<HashMap<u64, SharedReader>>,
 }
 
 type SharedReader = Arc<Mutex<Box<dyn Read + Send>>>;
 
-/// 托盘：一直连着本会话里服务的被控端（断了自动重连），替它放剪贴板里的文件、读本机的文件。一直跑到进程退出（丢掉返回的句柄不会停）
 pub fn start_tray() -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async {
         let name = pipe_name(super::ipc::my_session());
@@ -685,7 +625,6 @@ pub fn start_tray() -> tauri::async_runtime::JoinHandle<()> {
     })
 }
 
-/// 被控端发来的（回答之外的）
 fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
     match f.msg {
         Msg::Place { key, items } => clipfiles::apply_source(Arc::new(ProxySource {
@@ -698,7 +637,6 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
             let conn = conn.clone();
             tokio::task::spawn_blocking(move || {
                 let (paths, error) = match crate::clipboard::copied_files() {
-                    // 管道上是 JSON：不是 Unicode 的路径发不了（LocalFs 也不要名字不是 Unicode 的）
                     Ok(paths) => (
                         paths
                             .unwrap_or_default()
@@ -815,7 +753,6 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
     }
 }
 
-/// 被控端放进剪贴板的公告（托盘这边）：粘贴时经管道向被控端取
 struct ProxySource {
     conn: Arc<Conn>,
     key: u64,
@@ -874,7 +811,6 @@ impl Source for ProxySource {
     }
 }
 
-/// 被控端那边的一个对方的文件（托盘这边）
 struct ProxyFile {
     conn: Arc<Conn>,
     key: u64,
@@ -946,7 +882,6 @@ impl Drop for ProxyFile {
 mod tests {
     use super::*;
 
-    /// 消息经管道的格式往返（数据原样）
     #[tokio::test]
     async fn frames_roundtrip() {
         let (mut a, mut b) = tokio::io::duplex(1 << 20);
@@ -973,7 +908,6 @@ mod tests {
         assert!(read_frame(&mut b).await.unwrap().is_none());
     }
 
-    /// 托盘读本机的文件、被控端经它公告：经过管道（这里是内存里的一对）读出来的和文件一样
     #[tokio::test]
     async fn the_tray_reads_local_files_for_the_host() {
         let dir = std::env::temp_dir().join(format!("airhand-clip-pipe-{}", rand::random::<u32>()));
@@ -1025,8 +959,6 @@ mod tests {
         assert!(got == data[10..]);
     }
 
-    /// 被控端请托盘读剪贴板里复制的文件（经过管道，这里是内存里的一对）：复制了文件时是那些路径，复制的是文字时没有。
-    /// 动的是本机真的剪贴板：手动运行（`cargo test --lib winsvc::clip -- --ignored`）
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn the_tray_tells_the_host_which_files_are_copied() {

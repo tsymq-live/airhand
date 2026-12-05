@@ -1,5 +1,3 @@
-//! 多节点边缘中继端到端集成测试（进程内 Center `control` + 2 个无状态 `relay_node` + 真实 `airhand-link` QUIC 客户端）。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -338,11 +336,9 @@ async fn probe_lowest_rtt_schedule_and_e2ee_relay_over_edge() {
     let (host_router, _host_router) = Router::start(&host.conn);
     assert_eq!(host.relay_nodes.len(), 2);
 
-    // Real 24B UDP AHP1 probes multiplexed on edge UDP 4433 sockets.
     let measured = probe_nodes(&host.relay_nodes).await;
     assert_eq!(measured.len(), 2);
 
-    // Report lower RTT on edge_a so scheduler chooses edge_a first and edge_b second.
     write_msg(
         &mut host.send,
         &ClientMsg::ReportLatency {
@@ -415,7 +411,6 @@ async fn probe_lowest_rtt_schedule_and_e2ee_relay_over_edge() {
     let (io, _) = io_res.unwrap();
     let mut link = link_res.unwrap();
 
-    // Verify E2EE payload passes cleanly across edge_a while center is in Control mode.
     io.out
         .send(&HostMsg::Clipboard {
             text: "e2ee-over-edge-ok".into(),
@@ -430,7 +425,6 @@ async fn probe_lowest_rtt_schedule_and_e2ee_relay_over_edge() {
         FromHost::Control(HostMsg::Clipboard { ref text }) if text == "e2ee-over-edge-ok"
     ));
 
-    // Edge heartbeat updates broker active session snapshot with path_mode != starting.
     let sid_hex = format!("{:016x}", grant.session_id);
     let broker = cluster.broker.clone();
     wait_until(
@@ -537,7 +531,6 @@ async fn primary_edge_failure_deterministic_fallback_to_secondary() {
     let inc_msg = next_incoming(&mut host).await;
     let inc = build_incoming(&host, &host_router, reclaim.code, inc_msg);
 
-    // Kill primary edge immediately before either peer completes QUIC handshake to edge_a.
     let _ = h_a.shutdown.send(true);
     let _ = h_a.join.await;
 
@@ -644,7 +637,6 @@ async fn drain_preserves_existing_blocks_new_and_kick_writes_connection_log() {
     .await
     .unwrap();
 
-    // Establish S1 on edge_a.
     let (init1_s, init1) = initiate_e2ee(reclaim.code);
     let grant1 = ask_connect(&mut ctrl, 1, reclaim.code, init1, None)
         .await
@@ -667,7 +659,6 @@ async fn drain_preserves_existing_blocks_new_and_kick_writes_connection_log() {
     let (io1, _) = io1.unwrap();
     let mut link1 = link1.unwrap();
 
-    // Put edge_a into Drain mode: S1 must keep working, while new S2 routes to edge_b.
     let updated = cluster
         .broker
         .store()
@@ -731,7 +722,6 @@ async fn drain_preserves_existing_blocks_new_and_kick_writes_connection_log() {
         FromHost::Control(HostMsg::Clipboard { ref text }) if text == "s2-on-edge-b"
     ));
 
-    // Admin kick S1 -> edge closes connections immediately and SessionEnded writes logs.
     assert!(cluster.broker.force_kick_session(grant1.session_id));
     let closed = timeout(Duration::from_secs(4), async {
         loop {

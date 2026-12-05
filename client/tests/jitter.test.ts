@@ -1,22 +1,18 @@
-// 声音抖动缓冲的仿真测试：`npm test`（Node 自带测试运行器，直接运行 TypeScript）
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JitterBuffer } from "../src/lib/jitter.ts";
 
 const RATE = 48000;
-const PACKET = 960; // 20 ms
-const QUANTUM = 128; // AudioWorklet 每次 process 的帧数
+const PACKET = 960;
+const QUANTUM = 128;
 
 interface Arrival {
-  /** 到达时间（输出帧） */
   at: number;
   start: boolean;
   planes: Float32Array[];
-  /** 采集时间（微秒）：给了就跟到达时刻一起交给缓冲，让它量晚到量 */
   hostUs?: number;
 }
 
-/** 按发送时刻生成包：每包是连续的正弦波片段，`gaps` 内不发包（模拟被控端静音） */
 function packets(seconds: number, opts: { drift?: number; gaps?: [number, number][] } = {}) {
   const out: { sentAt: number; start: boolean; planes: Float32Array[] }[] = [];
   const period = (PACKET / (1 + (opts.drift ?? 0)));
@@ -64,27 +60,20 @@ function simulate(arrivals: Arrival[], seconds: number) {
   return { jb, levels, maxJump, audible };
 }
 
-/** 简单的确定性随机数 */
 function rng(seed: number) {
   return () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
 }
 
-/**
- * 带采集时间的到达序列：基础延迟 5 ms，`extra(发送时刻 ms)` 是这个包额外晚到的毫秒数。
- * 包按顺序到达（WebSocket、页面主线程都是先进先出），前面的晚了后面的跟着排队
- */
 function timed(seconds: number, extra: (sentMs: number) => number, opts: { drift?: number } = {}): Arrival[] {
   let last = 0;
   return packets(seconds, opts).map((p) => {
     const sentMs = p.sentAt / 48;
     const at = Math.max(last, p.sentAt + (5 + extra(sentMs)) * 48);
     last = at;
-    // 被控端按自己的采样数计时：每包 20 ms（有时钟偏差时发送间隔和它对不上）
     return { at, start: p.start, planes: p.planes, hostUs: 7e9 + Math.round(p.sentAt * (1 + (opts.drift ?? 0))) * (1e6 / RATE) };
   });
 }
 
-/** `times`（秒）开始各卡 `ms` 毫秒：期间发出的包都等到卡完才到 */
 function stalls(times: number[], ms: number) {
   return (sent: number) => {
     for (const t of times) if (sent >= t * 1000 && sent < t * 1000 + ms) return t * 1000 + ms - sent;
@@ -98,7 +87,6 @@ test("稳定网络：不断粮、不跳跃、波形连续，延迟回落到下�
   const s = jb.stats();
   assert.equal(s.underruns, 0);
   assert.equal(s.skips, 0);
-  // 440 Hz、幅度 0.5 的正弦波相邻采样最大差约 0.029；渐入不会更大
   assert.ok(maxJump < 0.035, `波形不连续: ${maxJump}`);
   assert.equal(Math.round(s.targetMs), 40, `目标延迟应回落到 40ms，实际 ${s.targetMs}`);
 });
@@ -115,7 +103,6 @@ test("随机抖动：初始缓冲足以吸收 0~40 ms 的抖动", () => {
 });
 
 test("延迟尖峰（例如大关键帧堵住流）：目标延迟自动加大，之后不再断粮", () => {
-  // 基础延迟 5 ms，每 2 秒有一包晚到 120 ms，后面的包排在它后面（QUIC 流是有序的）
   let last = 0;
   const arr = packets(40).map((p, i) => {
     const at = Math.max(last, p.sentAt + (i % 100 === 50 ? 120 : 5) * 48);
@@ -127,7 +114,6 @@ test("延迟尖峰（例如大关键帧堵住流）：目标延迟自动加大�
   assert.ok(s.underruns >= 1 && s.underruns <= 6, `断粮次数 ${s.underruns}`);
   assert.ok(s.targetMs >= 100, `目标延迟应加大，实际 ${s.targetMs}`);
 
-  // 后半段不应再断粮
   const half = simulate(
     arr.filter((a) => a.at < 20 * RATE),
     20,
@@ -136,7 +122,6 @@ test("延迟尖峰（例如大关键帧堵住流）：目标延迟自动加大�
 });
 
 test("偶尔整批晚到（WebKit 里页面主线程忙一下、Wi-Fi 卡一下）：只有第一次断粮，不会一回落又断", () => {
-  // 每隔 15~45 秒卡 100 ms：只看断粮学的话，两次之间目标延迟已经回落，每次都会断
   const times = [5, 37, 67, 109, 144, 181, 216, 246, 265, 281];
   const { jb } = simulate(timed(300, stalls(times, 100)), 300);
   const s = jb.stats();
@@ -146,8 +131,6 @@ test("偶尔整批晚到（WebKit 里页面主线程忙一下、Wi-Fi 卡一下�
 });
 
 test("晚到但还没断粮：目标延迟提前加大，晚到量慢慢变大也不断", () => {
-  // 先稳定到目标延迟回落到 40 ms，然后每 3 秒有一包晚到，每 10 秒多晚 5 ms：20、25……、45 ms。
-  // 只看断粮的话晚到 40 ms 左右就会断（40 ms 的缓冲在包到达前只剩不到 40 ms）
   const late = (sent: number) => {
     if (sent < 60_000 || sent % 3000 >= 20) return 0;
     return 20 + Math.floor((sent - 60_000) / 10_000) * 5;
@@ -203,7 +186,6 @@ test("时钟偏差：两端声卡快慢不同时缓冲保持稳定", () => {
 });
 
 test("卡顿后数据涌来：跳过积压，不让声音越来越滞后", () => {
-  // 第 5 秒起网络卡住 500 ms，之后积压的包一次性到达
   const arr = packets(15).map((p) => {
     let at = p.sentAt + 5 * 48;
     if (at >= 5 * RATE && at < 5.5 * RATE) at = 5.5 * RATE;
@@ -223,7 +205,6 @@ test("输出采样率不同（44.1 kHz）时按比例重采样", () => {
   let next = 0;
   let produced = 0;
   for (let t = 0; t < 5 * 44100; t += QUANTUM) {
-    // 输出时间 t（44.1k 帧）对应的输入时间
     while (next < arr.length && arr[next].sentAt + 5 * 48 <= (t * RATE) / 44100) {
       jb.push(arr[next].planes, arr[next].start);
       next++;
@@ -237,7 +218,6 @@ test("输出采样率不同（44.1 kHz）时按比例重采样", () => {
   assert.ok(produced > 0 && s.bufferedMs < 100);
 });
 
-/** 带采集时间戳的包：被控端时钟从 `hostStart` 微秒开始 */
 function stamped(seconds: number, hostStart: number, delayMs: number) {
   return packets(seconds).map((p) => ({
     at: p.sentAt + delayMs * 48,
@@ -262,7 +242,6 @@ test("播放时钟：报告的采集时间 = 输出时刻 − 端到端延迟", 
     if (c && t > 2 * RATE) lags.push((t / RATE) * 1000 - (c.hostUs - 5e9) / 1000);
     jb.pull(out, QUANTUM);
   }
-  // 播放的声音比采集晚 = 网络 5 ms + 缓冲；缓冲稳定在目标附近
   const s = jb.stats();
   const avg = lags.reduce((a, b) => a + b, 0) / lags.length;
   assert.ok(lags.length > 1000);
@@ -276,7 +255,6 @@ test("额外延迟：小幅增加靠减速追上，大幅增加停顿一次补�
   const out = [new Float32Array(QUANTUM), new Float32Array(QUANTUM)];
   let next = 0;
   let t = 0;
-  /** 播放到第 sec 秒，返回此时"输出时刻 − 采集时刻"（ms） */
   const lagAt = (sec: number) => {
     let lag = NaN;
     for (; t < sec * RATE; t += QUANTUM) {

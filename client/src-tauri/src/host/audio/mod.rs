@@ -1,12 +1,3 @@
-//! 声音：采集被控端正在播放的声音（Windows：WASAPI 环回；Linux：PulseAudio/PipeWire 监视器；
-//! macOS：ScreenCaptureKit），Opus 编码后发给控制端。
-//!
-//! * 所有会话共享一个采集 + 编码线程（引用计数，最后一个订阅者离开时停止）；
-//! * 没有声音时不发包（静音检测 + 拖尾），静止的桌面不会因为声音占用带宽；
-//! * 每个会话一个有界队列，网络拥塞时直接丢包，不会让声音越积越慢；
-//! * 默认输出设备变化（例如插上耳机）或设备失效时自动重新打开；打不开时把原因告诉订阅者
-//!   （会话据此给控制端发 `Notice::AudioFailed` / `AudioRecovered`）。
-
 #[cfg(target_os = "linux")]
 pub(crate) mod pulse;
 #[cfg(target_os = "macos")]
@@ -21,7 +12,6 @@ use sck as backend;
 #[cfg(windows)]
 use wasapi as backend;
 
-/// 测试用：在本机默认输出设备上播放测试音
 #[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) use backend::TonePlayer;
 
@@ -35,40 +25,25 @@ use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-/// 每帧每声道的采样数（20 ms = 960）
 pub const FRAME_SAMPLES: usize = (AUDIO_SAMPLE_RATE / 1000 * AUDIO_FRAME_MS) as usize;
 const CHANNELS: usize = AUDIO_CHANNELS as usize;
-/// 立体声 96 kbps：音乐也基本听不出损失，只占 1080p 视频码率的零头
 const BITRATE: i32 = 96_000;
-/// 峰值低于 -90 dBFS（16 位 PCM 的 1 LSB）视为静音。环回采集到的是系统音量调节之后的声音，
-/// 音量调得很低时有效声音也可能只有 -70 dBFS 左右，所以阈值只排除数字静音/抖动噪声
 const SILENCE_PEAK: f32 = 1.0 / 32768.0;
-/// 声音停下后再多发 300 ms，说话的短暂停顿不会让控制端反复重新缓冲
 const HANGOVER_FRAMES: u32 = 15;
-/// 采集端这么久没有数据（没有任何程序在播放）就把缓冲里剩下的半帧补零发出去
 const IDLE_FLUSH: Duration = Duration::from_millis(60);
-/// 每个会话的发送队列（约 320 ms），满了就丢
 pub const QUEUE: usize = 16;
 
-// ───────────────────────────── 编码 ─────────────────────────────
-
-/// 把 48 kHz 立体声交错 PCM 切成 20 ms 一帧编码为 Opus，并去掉静音段。
 pub struct Packetizer {
     enc: opus::Encoder,
-    /// 编码器前瞻：解码输出比输入晚这么久
     lookahead: Duration,
     pcm: Vec<f32>,
-    /// `pcm[0]` 的采集时间
     t0: Option<Instant>,
     frame: Vec<f32>,
     out: Vec<u8>,
-    /// 连续静音帧数
     quiet: u32,
-    /// 当前是否在发包
     active: bool,
 }
 
-/// 每产生一个 Opus 包调用一次：`(包, 是否为静音后的第一包, 解码后第一个采样对应的采集时间)`
 pub type Emit<'a> = dyn FnMut(&[u8], bool, Instant) + 'a;
 
 fn frames_dur(frames: usize) -> Duration {
@@ -91,18 +66,15 @@ impl Packetizer {
             pcm: Vec::with_capacity(FRAME_SAMPLES * CHANNELS * 4),
             t0: None,
             frame: vec![0.0; FRAME_SAMPLES * CHANNELS],
-            // 编码器保证每包不超过这么大：加密之后正好放得进一个数据报（见 airhand_proto::media）
             out: vec![0; media::MAX_OPUS_PACKET],
             quiet: 0,
             active: false,
         })
     }
 
-    /// 追加一段 PCM，`captured` 为这段数据第一个采样的采集时间（没有时按"刚刚采集完"估算）。
     pub fn push(&mut self, pcm: &[f32], captured: Option<Instant>, emit: &mut Emit) -> Result<()> {
         let held = self.pcm.len() / CHANNELS;
         match captured {
-            // 以最新的时间戳为准重新对齐，误差不会累积
             Some(t) => self.t0 = Some(t.checked_sub(frames_dur(held)).unwrap_or(t)),
             None if self.t0.is_none() => {
                 let now = Instant::now();
@@ -132,7 +104,6 @@ impl Packetizer {
         result
     }
 
-    /// 采集端暂时没有数据：把剩下的半帧补零发出去，再补一帧静音把编码器前瞻里的尾音送出，然后停止发包。
     pub fn flush(&mut self, emit: &mut Emit) -> Result<()> {
         let mut t = self.t0.take().unwrap_or_else(Instant::now);
         if !self.pcm.is_empty() {
@@ -151,7 +122,6 @@ impl Packetizer {
         Ok(())
     }
 
-    /// `captured`：这一帧第一个输入采样的采集时间
     fn encode_frame(&mut self, captured: Instant, emit: &mut Emit) -> Result<()> {
         let loud = self.frame.iter().any(|s| s.abs() > SILENCE_PEAK);
         self.quiet = if loud {
@@ -171,7 +141,6 @@ impl Packetizer {
             return Ok(());
         }
         let len = self.enc.encode_float(&self.frame, &mut self.out)?;
-        // 解码输出比输入晚一个前瞻：解码后第一个采样对应的是更早的输入
         emit(
             &self.out[..len],
             start,
@@ -181,27 +150,21 @@ impl Packetizer {
     }
 }
 
-// ───────────────────────────── 订阅 ─────────────────────────────
-
 struct Subscriber {
     id: u64,
     tx: mpsc::Sender<Bytes>,
-    /// 还没有收到过包：第一包要标记为 start
     fresh: bool,
 }
 
 struct Shared {
     subs: Mutex<Vec<Subscriber>>,
     stop: AtomicBool,
-    /// 打不开声音采集的原因（英文技术信息，见 `capture::wire_detail`）。正常时为 `None`；
-    /// 缺少系统权限时也是 `None`：会话已经用 `Notice::MissingPermissions` 说明了
     failure: watch::Sender<Option<String>>,
 }
 
 static HUB: LazyLock<Mutex<Weak<Shared>>> = LazyLock::new(|| Mutex::new(Weak::new()));
 static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 
-/// 声音订阅，Drop 时自动退订。
 pub struct AudioSubscription {
     shared: Arc<Shared>,
     id: u64,
@@ -218,14 +181,11 @@ impl AudioSubscription {
         }
     }
 
-    /// 现在为什么采集不到声音（`None` = 正常）
     pub fn failure(&self) -> Option<String> {
         self.failure.borrow().clone()
     }
 
-    /// 等到采集状态有变化，返回新的状态（取消安全）
     pub async fn failure_changed(&mut self) -> Option<String> {
-        // 发送端在 Shared 里，订阅存在期间不会被释放，所以不会出错
         if self.failure.changed().await.is_err() {
             std::future::pending::<()>().await;
         }
@@ -235,7 +195,6 @@ impl AudioSubscription {
 
 impl Drop for AudioSubscription {
     fn drop(&mut self) {
-        // 先拿 hub 锁，保证与 subscribe 的"复用判断"互斥
         let mut hub = HUB.lock().unwrap();
         let mut subs = self.shared.subs.lock().unwrap();
         subs.retain(|s| s.id != self.id);
@@ -248,7 +207,6 @@ impl Drop for AudioSubscription {
     }
 }
 
-/// 订阅被控端声音：声音包（[`media::frame`] 编好的，带长度前缀）会发到 `tx`。
 pub fn subscribe(tx: mpsc::Sender<Bytes>) -> AudioSubscription {
     let mut hub = HUB.lock().unwrap();
     let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
@@ -277,10 +235,6 @@ pub fn subscribe(tx: mpsc::Sender<Bytes>) -> AudioSubscription {
     AudioSubscription::new(shared, id)
 }
 
-/// 没有显示器可以挂上声音采集（macOS：ScreenCaptureKit 的声音要挂在一个显示器上）。
-///
-/// 不算声音采集失败，不告诉控制端：画面那边已经说了"没有显示器"；合上盖子的那几秒、补屏的虚拟显示器出来之前
-/// （见 `virtual_display`）也会这样，过一会儿重试就好了，不该冒出"无法采集声音"的提示。
 #[derive(Debug)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct NoDisplay;
@@ -293,13 +247,11 @@ impl std::fmt::Display for NoDisplay {
 
 impl std::error::Error for NoDisplay {}
 
-/// 打不开声音采集时要告诉控制端的原因；缺少系统权限（另有提示）、没有显示器（见 [`NoDisplay`]）时为 `None`。
 fn failure_detail(e: &anyhow::Error) -> Option<String> {
     let quiet = super::missing_permission(e) || e.chain().any(|c| c.is::<NoDisplay>());
     (!quiet).then(|| super::capture::wire_detail(e))
 }
 
-/// 更新采集状态，有变化才通知订阅者（每次重试失败的原因通常都一样）。
 fn set_failure(shared: &Shared, failure: Option<String>) {
     shared.failure.send_if_modified(|f| {
         let changed = *f != failure;
@@ -308,7 +260,6 @@ fn set_failure(shared: &Shared, failure: Option<String>) {
     });
 }
 
-/// 把一个 Opus 包发给所有订阅者（每种 start 取值只打包一次）。
 fn broadcast(shared: &Shared, seq: u32, data: &[u8], start: bool, captured: Instant) {
     let capture_us = super::clock::us(captured);
     let encode = |start: bool| {
@@ -328,14 +279,11 @@ fn broadcast(shared: &Shared, seq: u32, data: &[u8], start: bool, captured: Inst
             normal.get_or_insert_with(|| encode(false)).clone()
         };
         s.fresh = false;
-        // 队列满（网络跟不上）就丢掉这一包
         if let Err(mpsc::error::TrySendError::Full(_)) = s.tx.try_send(msg) {
             debug!(sub = s.id, "audio queue full, dropping a packet");
         }
     }
 }
-
-// ───────────────────────────── 采集线程 ─────────────────────────────
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn capture_loop(_shared: Arc<Shared>) {
@@ -389,7 +337,6 @@ fn capture_loop(shared: Arc<Shared>) {
                             warn!("can't open audio capture (no audio output device?): {e:#}");
                         }
                     }
-                    // 设备可能稍后出现（例如插上耳机），定期重试
                     for _ in 0..20 {
                         if shared.stop.load(Ordering::Acquire) {
                             break;
@@ -456,7 +403,6 @@ mod tests {
 
     type Packets = std::cell::RefCell<Vec<(Vec<u8>, bool, Instant)>>;
 
-    /// 模拟采集：按 10 ms 一块喂入，每块带上按采样数推算的采集时间
     struct Feeder {
         base: Instant,
         frames: usize,
@@ -491,11 +437,9 @@ mod tests {
             frames: 0,
         };
 
-        // 纯静音：不发包
         f.push(&mut p, &vec![0.0; FRAME_SAMPLES * 2 * 10], &mut emit);
         assert_eq!(len(), 0, "静音不应发包");
 
-        // 1 秒声音
         let tone_at = f.at();
         let mut phase = 0.0;
         f.push(
@@ -506,7 +450,6 @@ mod tests {
         assert_eq!(len(), 50);
         assert!(packets.borrow()[0].1, "第一包应标记 start");
         assert!(packets.borrow()[1..].iter().all(|(_, s, _)| !s));
-        // 时间戳：第一包 = 声音开始 - 编码器前瞻，之后每包 +20 ms
         {
             let pk = packets.borrow();
             let d = ms(pk[0].2, tone_at) + p.lookahead.as_secs_f64() * 1000.0;
@@ -516,12 +459,10 @@ mod tests {
             }
         }
 
-        // 声音停止：拖尾之后不再发包
         let before = len();
         f.push(&mut p, &vec![0.0; FRAME_SAMPLES * 2 * 40], &mut emit);
         assert_eq!(len() - before, HANGOVER_FRAMES as usize);
 
-        // 再次出声：新的 start，时间戳接着采集时间走
         let again = f.at();
         f.push(&mut p, &tone(FRAME_SAMPLES, 0.3, &mut phase), &mut emit);
         {
@@ -531,7 +472,6 @@ mod tests {
             assert!((ms(last.2, again) + p.lookahead.as_secs_f64() * 1000.0).abs() < 0.01);
         }
 
-        // 半帧 + 采集端停止供数：flush 补齐并多送一帧
         let before = len();
         f.push(&mut p, &tone(300, 0.3, &mut phase), &mut emit);
         p.flush(&mut emit).unwrap();
@@ -539,7 +479,6 @@ mod tests {
         p.flush(&mut emit).unwrap();
         assert_eq!(len() - before, 2, "重复 flush 不应再发包");
 
-        // 解码验证：声音段的能量应接近原始信号（0.3 正弦波 RMS ≈ 0.212）
         let mut dec = opus::Decoder::new(AUDIO_SAMPLE_RATE, opus::Channels::Stereo).unwrap();
         let mut out = vec![0f32; FRAME_SAMPLES * 2];
         let mut sum = 0.0f64;
@@ -562,7 +501,6 @@ mod tests {
         );
     }
 
-    /// 音画同步的基础：解码后声音出现的位置 + 包时间戳 = 声音真正被采集的时间
     #[test]
     fn decoded_onset_matches_capture_time() {
         let mut p = Packetizer::new().unwrap();
@@ -573,7 +511,6 @@ mod tests {
             base: Instant::now(),
             frames: 0,
         };
-        // 先有一段声音再停顿，编码器处于"正在使用"的状态；然后在一帧中间（不对齐包边界）突然出声
         let mut phase = 0.0;
         f.push(
             &mut p,
@@ -597,7 +534,6 @@ mod tests {
         let (mut found, mut after_gap) = (None, false);
         for (pkt, start, t) in packets.take() {
             let n = dec.decode_float(&pkt, &mut out, false).unwrap();
-            // 跳过开头那段声音，从停顿之后的 start 包开始找（出声可能落在下一包：解码输出晚一个前瞻）
             after_gap |= start && ms(t, onset) > -100.0;
             if !after_gap || found.is_some() {
                 continue;
@@ -612,7 +548,6 @@ mod tests {
         assert!(err.abs() < 3.0, "声音时间戳偏差 {err:.2} ms");
     }
 
-    /// 缺少系统权限、没有显示器不算采集失败（另有提示）；其它原因原样告诉控制端
     #[test]
     fn failure_details() {
         let e = anyhow::anyhow!("no default audio output device");
@@ -631,7 +566,6 @@ mod tests {
         );
     }
 
-    /// 订阅时就能拿到当前的状态；之后只有状态真的变了才通知（每次重试失败的原因一样时不重复发）
     #[tokio::test]
     async fn failure_is_reported_to_subscribers() {
         let shared = Arc::new(Shared {

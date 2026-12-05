@@ -1,9 +1,3 @@
-//! 给的一方（见 [`super`]）：公告本机剪贴板里的文件，回答列表，按取的一方给的额度把文件写进文件通道。
-//!
-//! 一次取用一个任务：打开文件（核对大小、修改时间），挑一条路（直连通着就走直连；只能走中转时，第一次要经中转发
-//! 这个公告里的东西之前先算整个公告有多大，超过服务器的上限就回答 [`FileError::TooLarge`]），开一条文件通道上的帧流，
-//! 一帧一帧加密写进去。取的一方取消了、读不下去了，就 reset 这条流（[`reset::CANCELLED`] / [`reset::SOURCE`]）。
-
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,47 +19,35 @@ use tracing::debug;
 use super::{Inner, Provider};
 use crate::lanes::open_lane;
 
-/// 最多留着这么多个本端的公告（最新的和之前的：对方可能还在从之前的那个复制）
 const KEEP_OFFERS: usize = 2;
-/// 一个公告最多记着这么多棵列过的树（分页用）
 const KEEP_TREES: usize = 8;
-/// 一页列表最多这么多字节（估计的，远小于大块通道的上限）
 const PAGE_BYTES: usize = 1 << 20;
-/// 写一帧最多等这么久（额度之内还写不进去，就是连接出问题了）
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 本端给的东西
 #[derive(Default)]
 pub(super) struct Local {
     next_clip: u32,
     offers: VecDeque<Arc<Offer>>,
-    /// 最近一次取用的编号（必须递增，见 `airhand_proto::files`）
     last_fetch: Option<u32>,
     serving: HashMap<u32, Serving>,
 }
 
-/// 本端的一个公告
 pub(super) struct Offer {
     clip: u32,
     provider: Arc<dyn Provider>,
     items: Vec<FileEntry>,
-    /// 整个公告不超过中转的上限（第一次要经中转发时才算，见模块说明）
     relay_ok: OnceLock<bool>,
-    /// 列过的树（分页时接着用）
     trees: Mutex<VecDeque<Tree>>,
 }
 
-/// 列过的一棵树：路径、是不是整棵树、列表
 type Tree = (Vec<String>, bool, Arc<Vec<FileEntry>>);
 
-/// 正在给的一次取用
 struct Serving {
     credit: watch::Sender<u64>,
     cancel: watch::Sender<bool>,
     task: AbortHandle,
 }
 
-/// 取的一方要取什么（[`FileMsg::Fetch`]）
 pub(super) struct Request {
     pub fetch: u32,
     pub clip: u32,
@@ -79,7 +61,6 @@ pub(super) struct Request {
 pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>) -> Option<u32> {
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
-    // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
     let budget = airhand_proto::MAX_BULK_MSG / 2;
     while !items.is_empty() && encoded_len(&items) > budget {
         items.truncate(items.len() * 3 / 4);
@@ -120,7 +101,6 @@ pub(super) fn withdraw(inner: &Arc<Inner>) {
     inner.pending.send_replace(None);
 }
 
-/// 公告 `clip` 里的东西（最新的和之前的）；路径不合规矩、第一段不是公告里的一项的不行
 fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
     if !valid_path(path) {
         return Err(FileError::Invalid);
@@ -174,7 +154,6 @@ fn listing_error(req: u32, error: FileError) -> FileMsg {
     }
 }
 
-/// 从第 `cursor` 项开始的一页（[`PAGE`] 项、大约 [`PAGE_BYTES`] 字节以内）
 fn page(req: u32, all: &[FileEntry], cursor: usize) -> FileMsg {
     let rest = all.get(cursor..).unwrap_or_default();
     let mut bytes = 0;
@@ -199,7 +178,6 @@ fn page(req: u32, all: &[FileEntry], cursor: usize) -> FileMsg {
 }
 
 impl Offer {
-    /// 目录 `path` 下面的一层，或者整棵树（路径相对 `path`），列过的接着用。阻塞的
     fn tree(&self, path: &[String], recursive: bool) -> Result<Arc<Vec<FileEntry>>, FileError> {
         let cached = self
             .trees
@@ -225,7 +203,6 @@ impl Offer {
         Ok(all)
     }
 
-    /// 整个公告不超过 `limit` 字节（超过了就停下，不用走完）。阻塞的
     fn within(&self, limit: u64) -> bool {
         *self.relay_ok.get_or_init(|| {
             let mut total = 0u64;
@@ -249,8 +226,6 @@ impl Offer {
     }
 }
 
-/// 整棵树（路径相对 `root`，先浅后深，每个目录里按 [`Provider::read_dir`] 的先后）和其中文件的总大小。
-/// 链接不跟随。超过 [`MAX_TREE`] 项是 [`FileError::TooMany`]；给了 `budget` 时总大小超过它就停下（返回到那时为止的）
 fn walk(
     provider: &dyn Provider,
     root: &[String],
@@ -290,7 +265,6 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
     let started = (|| {
         {
             let mut l = inner.local.lock().unwrap();
-            // 同一把密钥不能加密两份内容：编号必须递增
             if l.last_fetch.is_some_and(|last| fetch <= last) {
                 return Err(FileError::Invalid);
             }
@@ -305,7 +279,6 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
         }
         let (credit, credit_rx) = watch::channel(req.until);
         let (cancel, cancel_rx) = watch::channel(false);
-        // 拿着锁开任务、登记：任务结束时才删得掉自己（很快就结束的任务不会留下一个删不掉的登记）
         let mut l = inner.local.lock().unwrap();
         let task = inner
             .rt
@@ -326,7 +299,6 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
     }
 }
 
-/// 正在给的有几个（测试用）
 #[cfg(test)]
 pub(super) fn serving(inner: &Inner) -> usize {
     inner.local.lock().unwrap().serving.len()
@@ -359,16 +331,11 @@ pub(super) fn close(inner: &Inner) {
     l.offers.clear();
 }
 
-/// 一次取用为什么停下
 #[derive(Debug)]
 enum Stop {
-    /// 取的一方取消了
     Cancelled,
-    /// 给不了（原因告诉取的一方）
     Failed(FileError),
-    /// 对方（或者中转）叫停了这条流
     Stopped(VarInt),
-    /// 连接出了问题
     Broken,
 }
 
@@ -378,7 +345,6 @@ impl From<FileError> for Stop {
     }
 }
 
-/// 一次取用（见模块说明）
 async fn serve_one(
     inner: Arc<Inner>,
     offer: Arc<Offer>,
@@ -403,14 +369,12 @@ async fn serve_one(
         }
         Err(Stop::Failed(error)) => {
             debug!(fetch, ?error, "can't send a clipboard file");
-            // 原因先发（控制通道优先级高，多半比 reset 先到），取的一方就知道为什么
             inner.send(FileMsg::Failed { fetch, error });
             if let Some(s) = &mut stream {
                 let _ = s.reset(code(reset::SOURCE));
             }
             inner.notice(&name, error);
         }
-        // 中转说太大了（给的一方算过整个公告，一般到不了这里）
         Err(Stop::Stopped(c)) if c == code(reset::RELAY_LIMIT) => {
             inner.send(FileMsg::Failed {
                 fetch,
@@ -448,7 +412,6 @@ async fn send_file(
     if now.size != req.size || mtime_changed {
         return Err(FileError::Changed.into());
     }
-    // 直连通着就走直连；只能走中转时整个公告不能超过服务器的上限
     let conn = match inner.paths.direct() {
         Some(direct) => direct,
         None => {
@@ -473,7 +436,6 @@ async fn send_file(
     let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
     while pos < req.size {
-        // 取的一方给了额度才发（见 airhand_proto::files 的"额度"）
         let until = *credit
             .wait_for(|u| *u > pos)
             .await
@@ -489,7 +451,6 @@ async fn send_file(
         .map_err(|_| Stop::Failed(FileError::Io))?;
         reader = r.map_err(|e| {
             Stop::Failed(match e.kind() {
-                // 比复制时短了
                 std::io::ErrorKind::UnexpectedEof => FileError::Changed,
                 std::io::ErrorKind::PermissionDenied => FileError::Denied,
                 _ => FileError::Io,
@@ -541,7 +502,6 @@ mod tests {
             panic!()
         };
         assert_eq!((entries.len(), next), (500, None));
-        // 名字很长的：按字节分页，至少一项
         let long: Vec<_> = (0..10)
             .map(|i| entry(&[&"x".repeat(600_000), &i.to_string()], FileKind::File, 1))
             .collect();

@@ -1,20 +1,3 @@
-//! macOS：菜单里的"卸载 Airhand Plus…"。
-//!
-//! macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。这里按使用指南里"卸载"一节的步骤一次做完，
-//! 顺序有讲究（都是在真机上试出来的）：
-//! 1. 注销登录项：要由 App 自己做；先删 App 的话，系统设置的"登录时打开"和"后台 App 活动"里都会留下失效的条目；
-//! 2. 清除权限记录（`tccutil reset All <bundle ID>`）：要在 App 还在的时候做，App 删掉之后系统就找不到这个 bundle ID 了；
-//! 3. 删除配置文件所在的目录、WebKit / Metal 以 bundle ID 在系统临时 / 缓存目录里建的目录（受系统保护的跳过，
-//!    见 [`is_protected`]）、Airhand Plus 的崩溃报告、
-//!    AppKit 记下的菜单栏图标位置 / 是否显示（App 自己的偏好设置，见 [`remove_preferences`]）；
-//! 4. 把 App 移到废纸篓（放错了还能放回来，清空废纸篓就彻底删掉了）。
-//!
-//! 装过"远程控制时暂停隔空投送"的组件（见 `crate::awdl`）的话，一开始就把它拿掉：它在 /Library 里、属于 root，
-//! 要输一次管理员密码（输密码的对话框里说明了是 Airhand Plus 要移除它）。
-//!
-//! 某一步没做成不影响后面的步骤，最后的提示里列出来，可以按使用指南手动清理。
-//! 调用之前先停掉被控端和控制端、让配置文件不再写入（见 `lib.rs` 的 `uninstall`）。
-
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -24,19 +7,13 @@ use objc2_app_kit::{NSAlert, NSAlertStyle};
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use tracing::{info, warn};
 
-/// 要清理的东西
 pub struct Plan {
-    /// 程序所在的 App 包（移到废纸篓）
     pub bundle: Option<PathBuf>,
-    /// 清除权限记录、找系统为它建的目录用（`app.airhandplus.client`）
     pub bundle_id: String,
-    /// 可执行文件名：崩溃报告以它开头
     pub exe_name: String,
-    /// 配置文件所在的目录（目录名必须就是 bundle ID，防止删错）
     pub config_dir: Option<PathBuf>,
 }
 
-/// 确认对话框。卸载 = `true`
 pub fn confirm(mtm: MainThreadMarker) -> bool {
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
@@ -55,14 +32,12 @@ pub fn confirm(mtm: MainThreadMarker) -> bool {
         ));
     }
     alert.setInformativeText(&NSString::from_str(&text));
-    // 第一个按钮是默认按钮（回车）：默认是"取消"，不会一按回车就卸载了
     alert.addButtonWithTitle(&NSString::from_str(&tr!("取消", "Cancel")));
     let uninstall = alert.addButtonWithTitle(&NSString::from_str(&tr!("卸载", "Uninstall")));
     uninstall.setHasDestructiveAction(true);
     show(mtm, &alert) == objc2_app_kit::NSAlertSecondButtonReturn
 }
 
-/// 卸载完了：说明程序在废纸篓里；没做成的步骤列出来
 pub fn done(mtm: MainThreadMarker, problems: &[String]) {
     let alert = NSAlert::new(mtm);
     let text = if problems.is_empty() {
@@ -96,14 +71,10 @@ pub fn done(mtm: MainThreadMarker, problems: &[String]) {
 }
 
 fn show(mtm: MainThreadMarker, alert: &NSAlert) -> objc2_app_kit::NSModalResponse {
-    // 平时只有菜单栏图标（没有窗口、不在程序坞里）：先把自己带到前面。macOS 14 起"激活"是协商式的，
-    // 系统可能不让（例如用户刚才没有点过本程序），所以再把对话框放到模态面板那一层，
-    // 不会躲在别的程序的窗口后面（实测：只靠激活的话，对话框可能被挡在后面，看起来像没反应）
     crate::tray::front_panel(mtm, &alert.window());
     alert.runModal()
 }
 
-/// 按顺序做完所有步骤，返回没做成的（给用户看的说明）
 pub fn run(plan: &Plan) -> Vec<String> {
     let mut problems = Vec::new();
     let mut step = |what: String, r: Result<(), String>| {
@@ -112,7 +83,6 @@ pub fn run(plan: &Plan) -> Vec<String> {
             problems.push(what);
         }
     };
-    // Stop file writes before resetting access to the chosen folder or deleting the recovery link.
     if let Err(e) = crate::clipfiles::macos::shutdown() {
         let what = tr!(
             "清理未完成的文件接收（{e}）",
@@ -120,7 +90,6 @@ pub fn run(plan: &Plan) -> Vec<String> {
         );
         step(what, Err(e.to_string()));
     }
-    // App 外面、属于 root 的组件：要输管理员密码，先做（对话框里说明了是 Airhand Plus 要移除它）
     if crate::awdl::present() {
         step(
             tr!(
@@ -130,13 +99,10 @@ pub fn run(plan: &Plan) -> Vec<String> {
             crate::awdl::remove(),
         );
     }
-    // Join the publisher before resetting permissions or deleting the bundle, including when
-    // a controller still holds its microphone lease. Also sweeps objects left by a forced quit.
     step(
         tr!("移除 Airhand Plus 虚拟麦克风", "Remove Airhand Plus Microphone"),
         crate::host::mic::shutdown().map_err(|e| e.to_string()),
     );
-    // 1、2 都要在 App 还在的时候做
     step(
         tr!("关掉登录时自动启动", "Turn off open at login"),
         crate::login_item::unregister(),
@@ -169,7 +135,6 @@ pub fn run(plan: &Plan) -> Vec<String> {
         tr!("删除崩溃报告", "Delete the crash reports"),
         remove_crash_reports(&plan.exe_name),
     );
-    // 菜单栏图标已经拿掉了（见 lib.rs 的 uninstall_app）：移除时 AppKit 对偏好设置的改写在这之前早就写完了
     step(
         tr!(
             "删除菜单栏图标的设置（~/Library/Preferences/{id}.plist）",
@@ -192,7 +157,6 @@ pub fn run(plan: &Plan) -> Vec<String> {
     problems
 }
 
-/// 清除这个 App 的所有权限记录（屏幕与系统录音、辅助功能……），不影响别的 App，不需要管理员权限
 fn reset_permissions(bundle_id: &str) -> Result<(), String> {
     let out = std::process::Command::new("/usr/bin/tccutil")
         .args(["reset", "All", bundle_id])
@@ -219,8 +183,6 @@ fn remove_config(dir: &Path, bundle_id: &str) -> Result<(), String> {
     remove(dir)
 }
 
-/// WebKit、Metal 以 bundle ID 在系统的临时 / 缓存目录（/var/folders/…/T、C）里建的目录。
-/// 受系统保护的删不掉，跳过，不算没做成（见 [`is_protected`]）
 fn remove_caches(bundle_id: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     for dir in [
@@ -230,7 +192,6 @@ fn remove_caches(bundle_id: &str) -> Result<(), String> {
     .into_iter()
     .flatten()
     {
-        // 只列出这一层的名字，不进别的 App 受保护的目录
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -254,18 +215,13 @@ fn remove_caches(bundle_id: &str) -> Result<(), String> {
     }
 }
 
-/// 受系统完整性保护（SIP）、谁都删不掉的：WebKit 在临时目录里建的 `com.apple.WebKit.*+<bundle ID>`
-/// 带 `sunlnk`（实测 macOS 27，用到 WebKit 的 App 都一样，包括 Safari；里面是空的）。
-/// 删除只会得到 Operation not permitted，用户手动也删不掉，所以不算没做成（使用指南的"卸载"里有说明）
 fn is_protected(path: &Path) -> bool {
     use std::os::macos::fs::MetadataExt;
-    // <sys/stat.h>：要有权利（entitlement）才能写 / 不能删除、改名
     const SF_RESTRICTED: u32 = 0x0008_0000;
     const SF_NOUNLINK: u32 = 0x0010_0000;
     std::fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & (SF_RESTRICTED | SF_NOUNLINK) != 0)
 }
 
-/// `app.airhandplus.client`（Metal）、`com.apple.WebKit.GPU+app.airhandplus.client`（WebKit 的各个进程）
 fn is_cache_of(name: &str, bundle_id: &str) -> bool {
     name == bundle_id
         || name
@@ -273,8 +229,6 @@ fn is_cache_of(name: &str, bundle_id: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('+'))
 }
 
-/// macOS 记下的崩溃报告：`~/Library/Logs/DiagnosticReports/airhand-plus-<时间>.ips`、
-/// `~/Library/Application Support/CrashReporter/airhand-plus_<UUID>.plist`
 fn remove_crash_reports(exe_name: &str) -> Result<(), String> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Ok(());
@@ -305,18 +259,11 @@ fn remove_crash_reports(exe_name: &str) -> Result<(), String> {
     }
 }
 
-/// App 自己的偏好设置（`~/Library/Preferences/<bundle ID>.plist`）。Airhand 不用它，平时也没有这个文件；
-/// 用户按住 ⌘ 拖动过菜单栏图标（`NSStatusItem Preferred Position Item-0`）、或者在“系统设置 → 菜单栏”里
-/// 关掉过它（macOS 26 起，`NSStatusItem VisibleCC Item-0`）时，AppKit 把这些记在这里。不删的话，重新安装后
-/// 菜单栏图标还是藏着的，而菜单栏图标是 Airhand 唯一的界面。
-/// 先经过 cfprefsd 删（`defaults delete`，不靠 cfprefsd 自己发现文件没了、清掉缓存），它会留下一个空文件，再把文件删掉。
-/// 调用之前菜单栏图标要已经拿掉：AppKit 移除图标时会改写偏好设置，删完之后再移除会重新生成一个空文件
 fn remove_preferences(bundle_id: &str) -> Result<(), String> {
     let out = std::process::Command::new("/usr/bin/defaults")
         .args(["delete", bundle_id])
         .output()
         .map_err(|e| format!("can't run defaults: {e}"))?;
-    // 平时没有这个域：defaults 报 “Domain … not found”，不算错
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() && !stderr.contains("not found") {
         return Err(format!("defaults: {} {}", out.status, stderr.trim()));
@@ -335,7 +282,6 @@ fn is_crash_report_of(name: &str, exe_name: &str) -> bool {
         || (rest.starts_with('_') && rest.ends_with(".plist"))
 }
 
-/// 移到废纸篓（和在访达里拖进去一样，还能放回来）
 fn trash(path: &Path) -> Result<(), String> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     NSFileManager::defaultManager()
@@ -364,7 +310,6 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// 本用户的系统临时 / 缓存目录（`getconf DARWIN_USER_TEMP_DIR` / `DARWIN_USER_CACHE_DIR`）
 fn user_dir(name: libc::c_int) -> Option<PathBuf> {
     let mut buf = vec![0u8; 1024];
     let n = unsafe { libc::confstr(name, buf.as_mut_ptr().cast(), buf.len()) };
@@ -423,7 +368,6 @@ mod tests {
         }
     }
 
-    /// 配置目录的名字不是 bundle ID 时不删（防止路径出了岔子删错东西）
     #[test]
     fn refuses_an_unexpected_config_dir() {
         let dir = std::env::temp_dir()
@@ -434,7 +378,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 偏好设置：有就删干净（`defaults delete` 留下的空文件也删掉），没有（平时就是这样）不算错
     #[test]
     fn removes_preferences() {
         let id = format!("app.airhandplus.uninstall-test-{}", std::process::id());
@@ -458,7 +401,6 @@ mod tests {
         assert!(!file.exists());
     }
 
-    /// 普通的目录、不存在的路径都不算受保护（受保护的要 root 才能设置，测试里造不出来）
     #[test]
     fn ordinary_dirs_are_not_protected() {
         let dir = std::env::temp_dir()

@@ -1,8 +1,3 @@
-//! 单端口 HTTP / HTTPS 双协议服务。
-//!
-//! 和 `web` 模块一致：在 TCP accept 之后先 peek 首字节，TLS ClientHello 固定以 `0x16`
-//! 开头——命中走 TLS + HTTP/1.1，否则走明文 HTTP/1.1（供反代或本机明文探活使用）。
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -27,7 +22,6 @@ use tracing::{debug, warn};
 
 use crate::tls::{self, LoadedCert};
 
-/// 注入到每个 HTTP 请求扩展里的连接元信息。
 #[derive(Clone, Copy, Debug)]
 pub struct Conn {
     pub tls: bool,
@@ -35,12 +29,10 @@ pub struct Conn {
 
 const MAX_CONCURRENT_HTTP_CONNS: usize = 2048;
 
-/// 复用已加载的 QUIC 证书构建 HTTP TLS acceptor。
 pub fn tls_acceptor_from_cert(cert: &LoadedCert) -> Result<TlsAcceptor> {
     build_acceptor(cert.chain.clone(), cert.key.clone_key())
 }
 
-/// 从独立的 HTTPS 证书路径加载 TLS acceptor（不存在时自动生成自签名证书）。
 pub fn load_tls_acceptor(
     cert_path: &Path,
     key_path: &Path,
@@ -78,7 +70,6 @@ fn build_acceptor(
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// 启动 HTTP / HTTPS 同端口监听，直到 `shutdown` future 就绪。
 pub async fn serve(
     listener: TcpListener,
     router: Router,

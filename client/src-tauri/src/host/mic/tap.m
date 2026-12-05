@@ -1,6 +1,3 @@
-// macOS 14.2+: expose only this host process's mono playout through a public Core Audio tap.
-// The audio engine starts with an empty ring. Its output is muted by the tap before Rust can
-// write any voice, and stopped before we remove the tap (also on partial setup failures).
 #import <AVFAudio/AVFAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
@@ -37,7 +34,6 @@ static int failure(char *error, size_t size, const char *operation, OSStatus sta
     return -1;
 }
 
-// Look up only our two per-user identifiers. Try both even if one object no longer exists.
 static int cleanup(const char *uid, const char *uuid, char *error, size_t size) API_AVAILABLE(macos(14.2)) {
     NSString *keys[] = {@(uid), @(uuid)};
     AudioObjectPropertySelector selectors[] = {kAudioHardwarePropertyTranslateUIDToDevice,
@@ -55,7 +51,6 @@ static int cleanup(const char *uid, const char *uuid, char *error, size_t size) 
     return result;
 }
 
-// The Rust entry points check objc2::available!(macos = 14.2) before entering these APIs.
 int ah_mic_cleanup(const char *uid, const char *uuid, char *error, size_t size) API_AVAILABLE(macos(14.2)) {
     @autoreleasepool { return cleanup(uid, uuid, error, size); }
 }
@@ -121,7 +116,6 @@ static void *openOutput(const char *uid, const char *uuid, const char *name, cha
             }
         }
     } @catch (NSException *exception) {
-        // AVAudioEngine may raise when an output device disappears during graph setup.
         snprintf(error, size, "configure microphone audio engine (%s)", exception.name.UTF8String);
     }
     closeOutput(output);

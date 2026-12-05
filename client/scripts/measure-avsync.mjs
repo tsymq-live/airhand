@@ -1,29 +1,11 @@
-// 音画同步实测：被控端用 ffplay 同时播放"白屏闪一下 + 4 kHz 短音"，在真实的控制台（WebView2）里
-// 测量闪白被画出来的时刻和短音被播放的时刻，分别在关闭/打开音画同步时各测一段。
-//
-// 需要：被控端与控制端在同一台机器（ffplay 窗口出现在被控端屏幕左上角）、ffplay 在 PATH 里。
-//   1. 启动服务器和被控端（被控端请用 release 构建，见 README"开发"一节）
-//   2. AIRHAND_DEV_CONTROLLER=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333" npm run tauri dev
-//   3. node scripts/measure-avsync.mjs <控制码> [配对码]（对方要配对码、这个控制台还没和它配对过时给）
-//
-// 会以约 -30 dBFS 播放 30 秒的 4 kHz 短音（每秒 50 ms）。
-//
-// 控制台的画面和声音在 Worker 里解码、绘制（src/lib/console-worker.ts），页面里只有 AudioContext 和音频线程，
-// 所以要连两个 DevTools target：
-// * 页面：控制端的声音输出被改接到静音的 AnalyserNode（同机测试时不会形成回声环路），
-//   声音的播放时刻 = 分析器看到短音的音频时间，经 getOutputTimestamp 换算为本地时间；
-// * Worker：每次画完一帧读一个像素（看闪白）、解码后的声音（核对出声时刻）、音画同步收到的声音时钟、
-//   每帧送去解码时比计划晚了多少（开发构建里 Worker 的 self.__airhand.views 就是各会话的画面）。
-//   Worker 的 performance.now() 从它自己创建时算起：都记成绝对时间（performance.timeOrigin + now），最后换到页面的时基。
 import { spawn } from "node:child_process";
 
 const [code, pairing] = process.argv.slice(2);
-const DISPLAY_MS = 8; // 与 avsync.ts 一致：画到 Canvas 后到显示的估计值
+const DISPLAY_MS = 8;
 const DEVTOOLS = "http://127.0.0.1:9333";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const targets = async () => (await fetch(`${DEVTOOLS}/json`)).json();
 
-/** 连一个 DevTools target（页面或 Worker） */
 async function attach(target) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r) => (ws.onopen = r));
@@ -66,7 +48,6 @@ const GOERTZEL = `const TONE = 4000, W = 192, H = 48;
     return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2)) * 2 / n;
   };`;
 
-// 页面：声音真正被播放的时刻
 const pagePatch = `(() => {
   const P = (window.__probe = { amp: [], clock: [], ctx: null });
   ${GOERTZEL}
@@ -104,7 +85,6 @@ const pagePatch = `(() => {
   };
 })();`;
 
-// Worker：画面被画出来的时刻、解码后的声音
 const workerPatch = `(() => {
   const P = (self.__probe = { draws: [], dec: [], decFrames: [], aoff: [], late: [], host: new Map() });
   const origin = performance.timeOrigin;
@@ -142,8 +122,6 @@ const workerPatch = `(() => {
   };
 })()`;
 
-// Worker：第一个会话的画面一建好（点连接时）就接上音画同步和解码（返回的 Promise 到那时才完成）。
-// 接在原型上：要配对码时第一次连接的会话会被丢掉，输入配对码后连上的是新的会话
 const viewPatch = `new Promise((resolve) => {
   const P = self.__probe, origin = performance.timeOrigin;
   const t = setInterval(() => {
@@ -168,7 +146,6 @@ await page.send("Runtime.enable");
 await page.send("Page.addScriptToEvaluateOnNewDocument", { source: pagePatch });
 const before = new Set((await targets()).map((t) => t.id));
 await page.send("Page.reload", { ignoreCache: true });
-// 重新加载后的新 Worker
 let workerTarget;
 for (let i = 0; i < 100 && !workerTarget; i++) {
   await sleep(100);
@@ -197,7 +174,6 @@ if (pairing && (await page.evaluate(`!!document.querySelector('.pairing-input')`
 await viewHooked;
 await sleep(2500);
 
-// 被控端（同一台机器）：左上角置顶的小窗口每秒闪白 100 ms，同时播放 50 ms 的 4 kHz 短音
 const graph =
   "color=c=black:s=320x240:r=60,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='lt(mod(t,1),0.1)'[out0];" +
   "aevalsrc='0.03*sin(2*PI*4000*t)*lt(mod(t,1),0.05)':s=48000:c=stereo[out1]";
@@ -221,7 +197,7 @@ const sw = await page.evaluate(`(() => { const l = [...document.querySelectorAll
 await sleep(300);
 await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
 await click(".stage");
-await sleep(5000); // 让同步收敛
+await sleep(5000);
 const on = await phase("打开同步", 11000);
 const hint = await page.evaluate(`[...document.querySelectorAll('.addr-stats span')].map(e => e.textContent).join(' | ')`);
 ff.kill();
@@ -231,7 +207,6 @@ const wp = await worker.evaluate(`(() => { const P = self.__probe; return { draw
 const s = await page.evaluate(`(() => { const s = window.__airhand.store.get().sessions[0]; return { sync: s.syncStats, jitter: s.audio.stats }; })()`);
 page.close();
 worker.close();
-// Worker 记的绝对时间 → 页面的时基
 const local = (abs) => abs - pp.origin;
 const P = {
   ...pp,
@@ -240,7 +215,6 @@ const P = {
   aoff: wp.aoff.map(([t, off, applied]) => [local(t), off, applied]),
 };
 
-// ── 分析 ──
 const onsets = (series, getT, getAmp, minGapMs) => {
   const peak = series.map(getAmp).sort((a, b) => a - b)[Math.floor(series.length * 0.995)] ?? 0;
   const thr = peak * 0.35;
@@ -253,12 +227,10 @@ const onsets = (series, getT, getAmp, minGapMs) => {
   }
   return { out, thr, peak };
 };
-// 画面：由暗变亮的那一次绘制
 const flashes = [];
 for (let i = 1; i < P.draws.length; i++) {
   if (P.draws[i][1] > 170 && P.draws[i - 1][1] < 80) flashes.push({ local: P.draws[i][0] + DISPLAY_MS, host: P.draws[i][2] });
 }
-// 声音：播放时刻（分析器）与采集时刻（音频线程的时钟报告换算）
 const heard = onsets(P.amp, (x) => x[1], (x) => x[2], 500);
 const hostOfCtx = (tc) => {
   let best = null;
@@ -266,7 +238,6 @@ const hostOfCtx = (tc) => {
   return best ? best[1] + (tc - best[0]) * 1000 : NaN;
 };
 const beeps = heard.out.map((x) => ({ local: x[1], host: hostOfCtx(x[0]) }));
-// 解码后的声音里找到的出声时刻（只依赖包时间戳，与音频线程无关），用来核对上面的采集时刻
 const decoded = onsets(P.dec, (x) => x[0], (x) => x[1], 500).out.map((x) => x[0]);
 
 const stat = (v) => {

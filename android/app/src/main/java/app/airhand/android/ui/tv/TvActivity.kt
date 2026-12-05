@@ -87,22 +87,13 @@ import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * 电视上的主界面（从电视桌面打开）：只能看别的设备的画面。
- *
- * 左边输入控制码（屏幕上的数字键盘，遥控器的数字键也可以直接输），右边是最近连接过的设备
- * （右边的垃圾桶 / 长按确认键 / 菜单键删除）。
- * 全部可以用方向键 + 确认键操作；右上角是设置（服务器、本机名称）。
- */
 class TvActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
         AirhandApp.instance.updater.autoCheck()
         setContent {
             AirhandTheme(dark = true) {
                 var settings by remember { mutableStateOf(false) }
-                // Surface 提供文字的默认颜色（深色背景上的浅色字）
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
                     if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
                 }
@@ -125,9 +116,7 @@ private fun TvHome(onSettings: () -> Unit) {
     val firstKey = remember { FocusRequester() }
     var opened by remember { mutableStateOf<RemoteSession?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这个控制码的配对码
     var pairingFor by remember { mutableStateOf<String?>(null) }
-    // 每台设备卡片的焦点：删掉一台之后把焦点放到旁边那一台上（不然焦点丢了，遥控器按不动）
     val cardFocus = remember { HashMap<String, FocusRequester>() }
     var refocus by remember { mutableStateOf<String?>(null) }
 
@@ -155,7 +144,6 @@ private fun TvHome(onSettings: () -> Unit) {
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
     fun connect(c: String) {
-        // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
             if (c.length != 6) return
             pairingFor = null
@@ -180,7 +168,6 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 
     BackHandler(enabled = session != null && (busy || waitingCode != null)) { app.endSession() }
-    // 在输配对码：返回键放弃，变回输控制码
     BackHandler(enabled = pairingFor != null && session == null) {
         pairingFor = null
         code = ""
@@ -190,7 +177,6 @@ private fun TvHome(onSettings: () -> Unit) {
     fun delete(d: SavedDevice) {
         val i = devices.indexOfFirst { it.code == d.code }
         val rest = devices.filter { it.code != d.code }
-        // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
         if (session?.code == d.code) app.endSession()
         app.devices.delete(d.code)
         cardFocus.remove(d.code)
@@ -199,7 +185,6 @@ private fun TvHome(onSettings: () -> Unit) {
 
     LaunchedEffect(refocus) {
         val target = refocus ?: return@LaunchedEffect
-        // 等对话框关上、列表重新排好
         delay(150)
         runCatching { (cardFocus[target] ?: firstKey).requestFocus() }
         refocus = null
@@ -227,7 +212,6 @@ private fun TvHome(onSettings: () -> Unit) {
             }
             .padding(horizontal = 56.dp, vertical = 28.dp),
     ) {
-        // 左：输入控制码
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(44.dp)
@@ -278,7 +262,6 @@ private fun TvHome(onSettings: () -> Unit) {
                 modifier = Modifier.padding(top = 6.dp).height(22.dp),
             )
             Spacer(Modifier.height(6.dp))
-            // 数字键盘
             val rows = listOf("123", "456", "789")
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 rows.forEachIndexed { r, row ->
@@ -298,7 +281,6 @@ private fun TvHome(onSettings: () -> Unit) {
 
         Spacer(Modifier.width(56.dp))
 
-        // 右：最近连接
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -311,7 +293,6 @@ private fun TvHome(onSettings: () -> Unit) {
                         )
                     }
                 }
-                // 找到了新版本：设置按钮上写着（在设置里更新）
                 val update by app.updater.state.collectAsState()
                 val settingsLabel = (update as? UpdateState.Available)?.let { stringResource(R.string.update_found, it.release.version) }
                     ?: stringResource(R.string.tab_settings)
@@ -417,10 +398,6 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 }
 
-/**
- * 一台保存的设备。确认键：连接；长按确认键 / 菜单键：删除（松开之后才弹出确认，
- * 免得这次的松开落到对话框的按钮上）
- */
 @Composable
 private fun TvCloudCard(
     title: String,
@@ -510,7 +487,6 @@ private fun TvDeviceCard(
                     }
                     k == AndroidKeyEvent.KEYCODE_DPAD_CENTER || k == AndroidKeyEvent.KEYCODE_ENTER || k == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         when (e.type) {
-                            // 按住不放时系统会重复发按下事件（大约半秒之后）：算长按
                             KeyEventType.KeyDown -> longPress[0] = e.nativeKeyEvent.repeatCount > 0
                             KeyEventType.KeyUp -> {
                                 if (longPress[0]) onDelete() else onClick()
@@ -542,7 +518,6 @@ private fun TvDeviceCard(
     }
 }
 
-/** 遥控器的确认键 / 回车 = 点击 */
 fun Modifier.clickOnCenter(onClick: () -> Unit): Modifier = onPreviewKeyEvent { e ->
     val k = e.key.nativeKeyCode
     if (k == AndroidKeyEvent.KEYCODE_DPAD_CENTER || k == AndroidKeyEvent.KEYCODE_ENTER || k == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER) {
@@ -698,7 +673,6 @@ private fun TvSettings(onBack: () -> Unit) {
     }
 }
 
-/** 电视的设置里的自动更新（见 core/Update.kt）：现在怎么样、一个按钮（检查 / 更新 / 继续安装）、更新通道、自动检查（马上生效） */
 @Composable
 private fun TvUpdate() {
     val app = AirhandApp.instance

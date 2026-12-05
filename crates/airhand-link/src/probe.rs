@@ -1,5 +1,3 @@
-//! 客户端对健康边缘中继节点的轻量 24 字节 UDP RTT 探测器。
-
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -11,7 +9,6 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-/// 每次测速通过信令最多上报的边缘节点数量。
 pub const MAX_REPORTED_LATENCIES: usize = 8;
 
 const PROBE_SAMPLES: usize = 3;
@@ -90,7 +87,6 @@ async fn probe_single(node: RelayNodeSummary) -> Option<NodeLatency> {
     })
 }
 
-/// 并发向最多 32 个节点各发 3 个 24B UDP 探测包取中位数，返回按延迟升序排列的前 8 个结果。
 pub async fn probe_nodes(nodes: &[RelayNodeSummary]) -> Vec<NodeLatency> {
     if nodes.is_empty() {
         return Vec::new();
@@ -105,7 +101,6 @@ pub async fn probe_nodes(nodes: &[RelayNodeSummary]) -> Vec<NodeLatency> {
             out.push(lat);
         }
     }
-    // 使用最小堆或排序保留前 MAX_REPORTED_LATENCIES 个最低延迟结果。
     let mut heap = BinaryHeap::with_capacity(out.len());
     for item in out {
         heap.push((Reverse(item.rtt_ms), Reverse(item.node_id), item.rtt_ms));

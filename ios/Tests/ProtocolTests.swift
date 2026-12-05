@@ -1,7 +1,6 @@
 import XCTest
 @testable import Airhand
 
-/// 和 Rust、TypeScript、Kotlin 共用的协议样例（crates/airhand-link/tests/protocol.json）：iOS 的解析和拼法对不上就失败
 final class ProtocolTests: XCTestCase {
     private static let fixture: JSON = {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../crates/airhand-link/tests/protocol.json")
@@ -19,7 +18,6 @@ final class ProtocolTests: XCTestCase {
         return d
     }
 
-    /// 两个 JSON 值相等（字典不看键的顺序，数字不看类型）
     private func same(_ a: Any, _ b: Any) -> Bool {
         let opts: JSONSerialization.WritingOptions = [.sortedKeys]
         let da = try! JSONSerialization.data(withJSONObject: ["v": a], options: opts)
@@ -100,18 +98,15 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
-        // 远程终端（TerminalSession）
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))
         XCTAssertTrue(same(Commands.terminalInput(3, 1, "ls\r"), find("terminalInput")))
         XCTAssertTrue(same(Commands.terminalResize(3, 1, cols: 80, rows: 24), find("terminalResize")))
         XCTAssertTrue(same(Commands.terminalAck(3, 1, 8192), find("terminalAck")))
         XCTAssertTrue(same(Commands.terminalClose(3, 1), find("terminalClose")))
-        // 新开的终端：resume 是 null
         XCTAssertTrue(Commands.terminalOpen(3, 2, cols: 80, rows: 24, resume: nil)["resume"] is NSNull)
     }
 
-    /// 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面
     func testTerminalConnectOption() {
         let q = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
         let t = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, terminal: true)
@@ -120,7 +115,6 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(d["terminal"])
     }
 
-    /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样
     func testGamepads() {
         XCTAssertEqual(GamepadSupport.allCases.map(\.rawValue), ["unsupported", "noDriver", "noPermission", "ready", "failed"])
         XCTAssertEqual(GamepadSupport.fromWire("somethingNew"), .unsupported)
@@ -140,7 +134,6 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(pending.compactMap { $0.int("leftX") }, [2, 3, 0])
     }
 
-    /// 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了
     func testPrivacyStates() {
         XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed"])
         XCTAssertEqual(PrivacyState.fromWire("notAllowed"), .notAllowed)
@@ -202,7 +195,6 @@ final class ProtocolTests: XCTestCase {
 
 final class CodecTests: XCTestCase {
     func testAnnexBToLengthPrefixed() {
-        // SPS、PPS、IDR（三字节和四字节的起始码都有）
         let stream: [UInt8] = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 9]
         stream.withUnsafeBytes { b in
             XCTAssertEqual(AnnexB.split(b).count, 3)
@@ -218,7 +210,6 @@ final class CodecTests: XCTestCase {
     }
 
     func testAV1Obus() {
-        // 时间分隔符（类型 2）、序列头（类型 1）、帧（类型 6），都带长度字段
         let stream: [UInt8] = [0x12, 0, 0x0a, 3, 1, 2, 3, 0x32, 2, 7, 7]
         stream.withUnsafeBytes { b in
             let obus = AV1.obus(b)
@@ -229,20 +220,19 @@ final class CodecTests: XCTestCase {
     }
 
     func testAV1ConfigRecord() {
-        // 按规范拼一个序列头：main 档次、级别 8、1920×1080、8 位 4:2:0
         var bits: [Int] = []
         func put(_ v: Int, _ n: Int) { for i in (0..<n).reversed() { bits.append((v >> i) & 1) } }
-        put(0, 3); put(0, 1); put(0, 1)           // profile, still_picture, reduced_still_picture_header
-        put(0, 1); put(0, 1); put(0, 5)           // timing_info_present, initial_display_delay_present, operating_points_cnt_minus_1
-        put(0, 12); put(8, 5); put(0, 1)          // operating_point_idc, seq_level_idx (8), seq_tier
+        put(0, 3); put(0, 1); put(0, 1)
+        put(0, 1); put(0, 1); put(0, 5)
+        put(0, 12); put(8, 5); put(0, 1)
         put(10, 4); put(10, 4); put(1919, 11); put(1079, 11)
-        put(0, 1)                                 // frame_id_numbers_present
-        put(1, 1); put(1, 1); put(1, 1)           // use_128x128, filter_intra, intra_edge
-        put(0, 4); put(1, 1); put(0, 1); put(0, 1) // interintra…dual_filter, enable_order_hint, jnt_comp, ref_frame_mvs
-        put(1, 1); put(1, 1); put(6, 3)           // seq_choose_screen_content_tools, seq_choose_integer_mv, order_hint_bits_minus_1
-        put(0, 1); put(1, 1); put(1, 1)           // superres, cdef, restoration
-        put(0, 1); put(0, 1); put(0, 1); put(0, 1); put(0, 2) // high_bitdepth, mono, color_description, color_range, chroma_sample_position
-        put(0, 1); put(0, 1); put(1, 1)           // separate_uv_delta_q, film_grain, trailing one
+        put(0, 1)
+        put(1, 1); put(1, 1); put(1, 1)
+        put(0, 4); put(1, 1); put(0, 1); put(0, 1)
+        put(1, 1); put(1, 1); put(6, 3)
+        put(0, 1); put(1, 1); put(1, 1)
+        put(0, 1); put(0, 1); put(0, 1); put(0, 1); put(0, 2)
+        put(0, 1); put(0, 1); put(1, 1)
         while bits.count % 8 != 0 { bits.append(0) }
         var payload: [UInt8] = []
         for i in stride(from: 0, to: bits.count, by: 8) { payload.append(UInt8(bits[i..<i + 8].reduce(0) { $0 << 1 | $1 })) }
@@ -278,7 +268,6 @@ final class CodecTests: XCTestCase {
         var pcm = [Int16](repeating: 1000, count: 1920)
         let l = UnsafeMutablePointer<Float>.allocate(capacity: 480), r = UnsafeMutablePointer<Float>.allocate(capacity: 480)
         defer { l.deallocate(); r.deallocate() }
-        // 一包（20 ms）不够开始播放（目标 60 ms）
         pcm.withUnsafeBufferPointer { j.push($0, frames: 960, start: true, hostUs: 0, arrivedMs: 0) }
         XCTAssertNil(j.pull(left: l, right: r, frames: 480, finishBurst: false))
         for k in 1..<5 {
@@ -291,7 +280,6 @@ final class CodecTests: XCTestCase {
     }
 }
 
-/// 手势：点按、双指点按、双指滚动
 final class GestureTests: XCTestCase {
     final class Out: Gestures.Out {
         var events: [String] = []

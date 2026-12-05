@@ -1,19 +1,3 @@
-//! Windows 上最小化的 usbip-win2 内核驱动安装与卸载（供 `airhand-dock` 的虚拟手柄和麦克风使用）。
-//!
-//! 驱动来自开源项目 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（BSD 2-Clause 许可，
-//! 内核驱动带微软 WHCP 签名），只提取最小必需的 6 个内核驱动文件（`usbip2_filter.{cat,inf,sys}`
-//! 和 `usbip2_ude.{cat,inf,sys}`，合计约 241 KB）离线随包放在安装目录的 `usbip\` 里，
-//! 不打包完整的 ~25 MB 官方 Inno Setup 安装程序（里面绝大多数是 VC++ 运行库、GUI、SDK 和 PDB）。
-//! `airhand-dock` 直接通过设备接口 IOCTL 与 `usbip2_ude` 内核驱动通信，不依赖 `usbip.exe` 或 VC++ 运行库。
-//!
-//! * 安装（`airhand-plus.exe --install-usbip`，需要管理员权限）：
-//!   1. 若本机已安装官方 usbip-win2 或其他来源创建的 `ROOT\USBIP_WIN2\UDE` 设备，不改动它（返回 [`Installed::Foreign`]）；
-//!   2. 用系统自带的 `pnputil.exe /add-driver usbip2_filter.inf /install` 注册 USB 3.0 根集线器的上层过滤扩展驱动；
-//!   3. 用 SetupAPI 创建根设备节点并调用 `UpdateDriverForPlugAndPlayDevicesW` 安装 `usbip2_ude.inf`；
-//!   4. 在注册表 [`RECORD`] 中记下由 Airhand Plus 创建的设备实例 ID 及 OEM INF 名称，方便后续升级与可选卸载。
-//! * 卸载（`airhand-plus.exe --uninstall-usbip`，需要管理员权限）：
-//!   只移除 Airhand Plus 自己安装并在 [`RECORD`] 中记录的设备与驱动包，不影响用户自行安装的官方 usbip-win2。
-
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
@@ -44,11 +28,8 @@ use winreg::RegKey;
 #[cfg(windows)]
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 
-/// `usbip2_ude.inf` 匹配的硬件 ID
 pub const HARDWARE_ID: &str = r"ROOT\USBIP_WIN2\UDE";
-/// Airhand Plus 记录的 usbip-win2 安装状态（与 `windows/hooks.nsh` 的 `AIRHAND_USBIPKEY` 一致）
 pub const RECORD: &str = r"SOFTWARE\AirhandPlus\Usbip";
-/// 内置内核驱动对应的 usbip-win2 版本
 pub const VERSION: &str = "0.9.8.1";
 
 #[cfg(windows)]
@@ -64,18 +45,13 @@ const UDE_INF_NAME: &str = "usbip2_ude.inf";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// [`install`] 的结果（退出码与 `--install-vdd` 保持一致）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
-    /// 装好了（或已升级到内置版本）
     Done,
-    /// 用户取消了驱动安装提示
     Declined,
-    /// 本机已由官方 usbip-win2 或其他程序安装过驱动，保持原样不动
     Foreign,
 }
 
-/// 从 `pnputil /add-driver` 输出中提取系统分配的 `oemN.inf` 名称（中英文系统输出格式不同，直接匹配词元）
 pub(crate) fn parse_published_oem_inf(output: &str) -> Option<String> {
     for raw in output.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
         let lower = raw.to_ascii_lowercase();
@@ -176,7 +152,6 @@ fn instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// 列出本机所有硬件 ID 为 `ROOT\USBIP_WIN2\UDE` 的根设备实例 ID
 #[cfg(windows)]
 fn find_ude_instances() -> Result<Vec<String>> {
     unsafe {
@@ -264,7 +239,6 @@ fn pnputil_path() -> PathBuf {
     PathBuf::from(root).join("System32").join("pnputil.exe")
 }
 
-/// 用系统自带的 `pnputil.exe /add-driver <inf> /install` 安装上层过滤扩展驱动（`usbip2_filter.inf`）
 #[cfg(windows)]
 fn install_filter_driver(filter_inf: &Path) -> Result<Option<String>> {
     let out = Command::new(pnputil_path())
@@ -277,7 +251,6 @@ fn install_filter_driver(filter_inf: &Path) -> Result<Option<String>> {
     let code = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // 0: 成功; 3010 (ERROR_SUCCESS_REBOOT_REQUIRED): 安装成功但建议重启; 259 (ERROR_NO_MORE_ITEMS): 驱动库已有同版或更新版本
     if code != 0 && code != 3010 && code != 259 {
         bail!(
             "pnputil failed (exit {code}): {} {}",
@@ -335,7 +308,6 @@ fn create_ude_device(class_guid: &GUID, class_name: &[u16]) -> Result<String> {
     }
 }
 
-/// `--install-usbip`：安装（或升级）安装目录 `usbip\` 中内置的最小已签名内核驱动包。
 #[cfg(windows)]
 pub fn install(dir: &Path) -> Result<Installed> {
     ensure!(elevated(), "administrator rights are needed");
@@ -418,7 +390,6 @@ pub fn install(dir: &Path) -> Result<Installed> {
     Ok(Installed::Done)
 }
 
-/// `--uninstall-usbip`：仅删除由 Airhand Plus 安装的最小 usbip-win2 驱动和设备节点；不影响用户自行安装的官方版本。
 #[cfg(windows)]
 pub fn uninstall() -> Result<()> {
     ensure!(elevated(), "administrator rights are needed");

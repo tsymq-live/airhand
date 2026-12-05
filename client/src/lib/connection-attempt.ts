@@ -1,5 +1,3 @@
-// Connection replies and stream events are independent deliveries. A terminal
-// event invalidates its whole attempt, including a success reply still in flight.
 export class ConnectionAttempt {
   private generation = 0;
   private pending: number | null = null;

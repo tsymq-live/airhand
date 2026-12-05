@@ -1,10 +1,3 @@
-//! 网页控制台的身份：端到端加密的静态密钥（见 `airhand_link::secure`）。所有标签页共用一个：
-//! 被控端把它当成一台控制端，配对过一次之后，用这个网页控制台的人都不用再输配对码（网页控制台自己的访问密码见 [`crate::auth`]）。
-//!
-//! 保存在一个文件里（`AIRHAND_WEB_IDENTITY`，默认是 `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`），
-//! 一行 64 位十六进制的私钥，只有本账户能读写（600）。没有地方保存时只记在内存里：重启之后，
-//! 配对过的电脑会把它当成新的控制端，要重新配对。
-
 use std::path::Path;
 
 use airhand_link::secure::{Identity, hex, unhex32};

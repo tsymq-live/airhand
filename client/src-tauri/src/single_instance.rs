@@ -1,12 +1,4 @@
-//! 单实例：不产生任何文件。
-//!
-//! * Windows：命名互斥量（内核对象）；
-//! * Linux：抽象命名空间的 Unix 套接字（只存在于内核中，进程退出自动释放，不会留下锁文件）；
-//! * macOS：在 bootstrap 服务里登记一个 Mach 端口名（`CFMessagePort`），同样只在内核 / launchd 里，
-//!   进程退出时端口失效、名字自动注销。
-
 pub struct Guard {
-    /// Windows：命名互斥量的句柄。存成整数，好交给别的线程提前放开（见 [`Guard::release`]）
     #[cfg(windows)]
     handle: usize,
     #[cfg(target_os = "linux")]
@@ -34,8 +26,6 @@ pub fn acquire() -> Option<Guard> {
 
 #[cfg(windows)]
 impl Guard {
-    /// 提前放开（关掉互斥量的句柄），不等进程退出。仅为当前用户安装的那一份给为所有用户安装的那份让开时用：
-    /// 它还在问用户要不要卸载自己，这时为所有用户安装的那份托盘就得能打开了（见 `crate::watch_service_installed`）
     pub fn release(self) {
         use windows::Win32::Foundation::{CloseHandle, HANDLE};
         let _ = unsafe { CloseHandle(HANDLE(self.handle as _)) };
@@ -47,14 +37,12 @@ pub fn acquire() -> Option<Guard> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener};
 
-    // 每个用户一个实例
     let name = format!("airhand-plus.single-instance.{}", unsafe { libc::getuid() });
     let socket =
         match SocketAddr::from_abstract_name(name).and_then(|a| UnixListener::bind_addr(&a)) {
             Ok(s) => Some(s),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return None,
             Err(e) => {
-                // 无法判断时允许运行
                 tracing::warn!("single-instance check failed: {e}");
                 None
             }
@@ -66,7 +54,6 @@ pub fn acquire() -> Option<Guard> {
 pub fn acquire() -> Option<Guard> {
     use objc2_core_foundation::{CFMessagePort, CFString};
 
-    // 每个用户一个实例（不同用户的 bootstrap 命名空间本来就是分开的，带上 uid 更保险）
     let name = CFString::from_str(&format!(
         "app.airhandplus.single-instance.{}",
         unsafe { libc::getuid() }
@@ -75,7 +62,6 @@ pub fn acquire() -> Option<Guard> {
     if running() {
         return None;
     }
-    // 只占用名字，不处理消息（不加入任何 run loop，回调永远不会被调用）
     unsafe extern "C-unwind" fn ignore(
         _: *mut CFMessagePort,
         _: i32,
@@ -94,7 +80,6 @@ pub fn acquire() -> Option<Guard> {
         )
     };
     if port.is_none() {
-        // 两个实例同时启动时，后登记的会失败；其它原因无法判断时允许运行
         if running() {
             return None;
         }

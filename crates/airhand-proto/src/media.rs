@@ -96,31 +96,20 @@
 
 use crate::session::{Codec, CursorShape, CursorVisibility};
 
-/// 媒体包头定长部分的长度，也是头最短的长度（读的时候按第 3 个字节，见 [`header_len`]）。
-/// 声音包、光标包的头就是这么长；画面包带扩展时更长（[`VideoHeader::encode`]）
 pub const HEADER_LEN: usize = 24;
-/// 本版本写的头最长多长（定长部分加上本版本会写的扩展）
 pub const MAX_HEADER_LEN: usize = 32;
-/// 扩展：参考帧（见模块说明的"参考帧"）
 const EXT_REFERENCE: u8 = 1;
-/// 画面包上限（一个 4K 关键帧也远小于这个值）
 pub const MAX_VIDEO_PACKET: usize = 32 * 1024 * 1024;
-/// 声音数据报的明文（[`audio_datagram`]）上限：加密之后正好放得进一个数据报（[`crate::datagram::MAX`]）
 pub const MAX_AUDIO_DATAGRAM: usize =
     crate::datagram::MAX - crate::datagram::HEADER - crate::handshake::SEAL_OVERHEAD;
-/// 声音包（头 + Opus 包）上限：带上长度前缀，单独一包放得进一个声音数据报
 pub const MAX_AUDIO_PACKET: usize = MAX_AUDIO_DATAGRAM - crate::framing::PREFIX;
-/// 一个 Opus 包最多这么大（被控端的编码器按它限长，见模块说明）
 pub const MAX_OPUS_PACKET: usize = MAX_AUDIO_PACKET - HEADER_LEN;
 
-/// 声音格式固定为 Opus 48 kHz 立体声，每包 20 ms。
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const AUDIO_CHANNELS: u8 = 2;
 pub const AUDIO_FRAME_MS: u32 = 20;
-/// 控制端的麦克风：Opus 48 kHz 单声道，每包 20 ms（Opus 包里自己写着声道数，解码时不用知道）
 pub const MIC_CHANNELS: u8 = 1;
 
-/// 包的类型（头的第一个字节）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
@@ -129,19 +118,15 @@ pub enum Kind {
     Audio = 3,
 }
 
-/// 包的头有多长（第 3 个字节，见模块说明的"以后加字段"）：负载从这里开始。
-/// 小于 [`HEADER_LEN`]、或者比包还长时为 `None`（不是合法的包）
 pub fn header_len(packet: &[u8]) -> Option<usize> {
     let n = *packet.get(3)? as usize;
     (HEADER_LEN..=packet.len()).contains(&n).then_some(n)
 }
 
-/// 包的负载（头后面的部分）；不是合法的包时为 `None`
 pub fn payload(packet: &[u8]) -> Option<&[u8]> {
     Some(&packet[header_len(packet)?..])
 }
 
-/// 一个新的头：类型和头的长度填好了，其余是 0
 fn new_header(kind: Kind) -> [u8; HEADER_LEN] {
     let mut h = [0u8; HEADER_LEN];
     h[0] = kind as u8;
@@ -150,7 +135,6 @@ fn new_header(kind: Kind) -> [u8; HEADER_LEN] {
 }
 
 impl Kind {
-    /// 包的类型；头不完整（见 [`header_len`]）、或者类型不认识时为 `None`
     pub fn of(packet: &[u8]) -> Option<Kind> {
         header_len(packet)?;
         match packet[0] {
@@ -181,7 +165,6 @@ fn u64_at(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
 
-/// 编好的头：定长部分加上扩展（[`VideoHeader::encode`]），当作 `&[u8]` 用
 #[derive(Clone, Copy)]
 pub struct Header {
     buf: [u8; MAX_HEADER_LEN],
@@ -207,7 +190,6 @@ impl std::fmt::Debug for Header {
     }
 }
 
-/// 头的扩展（见模块说明的"以后加字段"）：`(类型, 值)`。格式不对的地方（长度超出了头）之后的都不要
 fn extensions(packet: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let mut ext = header_len(packet).map_or(&[][..], |n| &packet[HEADER_LEN..n]);
     std::iter::from_fn(move || {
@@ -220,20 +202,15 @@ fn extensions(packet: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
-/// 画面包的头
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VideoHeader {
-    /// 这一路画面里的帧序号，控制端收到后确认（[`ControllerDatagram::Ack`](crate::session::ControllerDatagram::Ack)）
     pub seq: u32,
-    /// 第几路画面（多屏同时显示时每个显示器一路，见 [`crate::session`] 的"多屏"）：界面据此交给那一路的解码器。
-    /// 控制端检查它和这一帧来的通道（[`crate::SessionLane::Video`]）对得上
     pub stream: u8,
     pub key: bool,
     pub codec: Codec,
     pub width: u16,
     pub height: u16,
     pub capture_us: u64,
-    /// 参考帧（扩展，见模块说明的"参考帧"）：这一帧只依赖这一帧（和它依赖的）。关键帧没有参考帧，省略该字段的增量帧依赖上一帧
     pub reference: Option<u32>,
 }
 
@@ -263,13 +240,10 @@ impl VideoHeader {
         }
     }
 
-    /// 解析画面包的头；不是画面包或者编码格式不认识时为 `None`
     pub fn decode(packet: &[u8]) -> Option<Self> {
         Self::decode_any(packet).filter(|h| h.codec.is_known())
     }
 
-    /// 解析公共头，保留未知编码。传输层仍可读取序号并交给界面确认，
-    /// 只有实际解码器需要过滤编码格式，不能把未知格式误判成损坏的包。
     pub fn decode_any(packet: &[u8]) -> Option<Self> {
         if Kind::of(packet)? != Kind::Video {
             return None;
@@ -293,14 +267,10 @@ impl VideoHeader {
     }
 }
 
-/// 声音包的头
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioHeader {
-    /// 包序号。没有声音时被控端不发包，序号也不递增
     pub seq: u32,
-    /// 静音之后（或刚开始收听时）的第一包。控制端据此区分"声音停了"和"网络抖动"：前者不需要加大缓冲
     pub start: bool,
-    /// 这一包解码后第一个采样的采集时间，已扣除 Opus 编码器的前瞻延迟
     pub capture_us: u64,
 }
 
@@ -325,9 +295,6 @@ impl AudioHeader {
     }
 }
 
-/// 拼一个声音数据报的明文（见模块说明的"声音数据报"）：最新的一包 `latest`，和它之前的几包 `earlier`
-/// （副本，从新到旧）里放得下的（从新的开始，放不下就不再往前带）。包都不带长度前缀。
-/// `latest` 单独都放不下（超过 [`MAX_AUDIO_PACKET`]）时为 `None`
 pub fn audio_datagram<'a>(
     latest: &[u8],
     earlier: impl IntoIterator<Item = &'a [u8]>,
@@ -350,9 +317,6 @@ pub fn audio_datagram<'a>(
     Some(buf)
 }
 
-/// 解开声音数据报的明文（见模块说明的"声音数据报"）：里面的包，按采集先后排列（最后一个是最新的），不带长度前缀。
-/// 长度前缀不对（超出了剩下的字节、超过 [`MAX_AUDIO_PACKET`]）、一个包都没有时为 `None`：整个数据报丢掉。
-/// 包是什么不管（声音包之外的跳过、迟到的丢掉，由收的一方决定）
 pub fn audio_packets(plain: &[u8]) -> Option<Vec<&[u8]>> {
     let mut packets = Vec::with_capacity(3);
     let mut rest = plain;
@@ -364,30 +328,24 @@ pub fn audio_packets(plain: &[u8]) -> Option<Vec<&[u8]>> {
     (!packets.is_empty()).then_some(packets)
 }
 
-/// 交给界面的光标（[`cursor_packet`]）。由控制端合并线上的光标消息得到，不在线上传
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorState {
     pub visibility: CursorVisibility,
-    /// 换成了哪个形状；`None` 表示形状没变
     pub shape: Option<CursorSlot>,
 }
 
-/// 光标换成了界面槽位 `slot` 里的形状（见 [`CURSOR_SLOTS`](crate::session::CURSOR_SLOTS)）
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorSlot {
     pub slot: u8,
-    /// 新的形状：存进这个槽位（替换掉原来的）。`None` 表示槽位里已经是它了
     pub image: Option<CursorShape>,
 }
 
-/// 光标包（控制端交给界面，不在线上传）
 pub fn cursor_packet(c: &CursorState) -> Vec<u8> {
     let image = c.shape.as_ref().and_then(|s| s.image.as_ref());
     let mut h = new_header(Kind::Cursor);
     h[1] = match c.visibility {
         CursorVisibility::Hidden => 0,
         CursorVisibility::InFrame => FLAG_VISIBLE | FLAG_IN_FRAME,
-        // 不认识的（对方版本新增的）：照常显示本地光标、发绝对坐标
         CursorVisibility::Shown | CursorVisibility::Unknown(_) => FLAG_VISIBLE,
     };
     if let Some(s) = &c.shape {
@@ -412,10 +370,6 @@ pub fn cursor_packet(c: &CursorState) -> Vec<u8> {
     buf
 }
 
-/// 线上的一个媒体包（加密之前）：长度前缀 + 头（定长部分和扩展，见 [`VideoHeader::encode`]）+ 负载。
-/// 负载可以分几段给出（例如参数集 + 关键帧），一次拷贝拼好。
-/// 多留了加密开销（标签和计数）的容量：原地加密时不用重新分配（画面包可能有几 MiB）。
-/// 声音包也用它（发成数据报时和之前几包的副本拼在一起，见 [`audio_datagram`]），发送队列里画面、声音是同一种东西
 pub fn frame(header: &[u8], payload: &[&[u8]]) -> Vec<u8> {
     debug_assert!(header.len() >= HEADER_LEN);
     let len = header.len() + payload.iter().map(|p| p.len()).sum::<usize>();
@@ -456,8 +410,6 @@ mod tests {
         assert!(VideoHeader::decode_any(&packet).is_none());
     }
 
-    /// 参考帧扩展：增量帧带着它（头变长，负载照样从头的长度处开始）；关键帧不带；
-    /// 不认识的扩展、格式不对的扩展不影响读出认识的字段
     #[test]
     fn the_reference_extension() {
         let delta = VideoHeader {
@@ -476,16 +428,13 @@ mod tests {
         assert_eq!(&p[24..30], &[1, 4, 7, 0, 0, 0]);
         assert_eq!(VideoHeader::decode(p), Some(delta));
         assert_eq!(payload(p), Some(&[1, 2][..]));
-        // 关键帧什么都不依赖：不写
         let key = VideoHeader { key: true, ..delta };
         assert_eq!(key.encode().len(), HEADER_LEN);
         assert_eq!(VideoHeader::decode(&key.encode()).unwrap().reference, None);
-        // 以后的扩展排在前面、后面跟着格式不对的：认识的照样读出来，不认识的跳过
         let mut p = delta.encode()[..HEADER_LEN].to_vec();
         p.extend_from_slice(&[9, 2, 0xaa, 0xbb, 1, 4, 3, 0, 0, 0, 7, 200]);
         p[3] = p.len() as u8;
         assert_eq!(VideoHeader::decode(&p).unwrap().reference, Some(3));
-        // 长度不对的参考帧不算
         let mut bad = delta.encode()[..HEADER_LEN].to_vec();
         bad.extend_from_slice(&[1, 2, 3, 0]);
         bad[3] = bad.len() as u8;
@@ -512,12 +461,10 @@ mod tests {
         assert_eq!(AudioHeader::decode(p), None);
         assert_eq!(p[3], 24);
         assert_eq!(payload(p), Some(&[7, 7, 7, 8, 8][..]));
-        // 编码格式不认识
         let mut bad = p.to_vec();
         bad[2] = 9;
         assert_eq!(VideoHeader::decode(&bad), None);
         assert_eq!(Kind::of(&p[..HEADER_LEN - 1]), None);
-        // 多屏：第几路在第 12 个字节（第 0 路和之前的头一样是 0）
         assert_eq!(p[12], 0);
         let second = VideoHeader { stream: 2, ..h };
         let enc = second.encode();
@@ -525,7 +472,6 @@ mod tests {
         assert_eq!(VideoHeader::decode(&enc), Some(second));
     }
 
-    /// 以后的版本把头加长了：旧的读法照样找得到负载，不认识的部分跳过；头的长度不对的包丢掉
     #[test]
     fn longer_headers_from_a_newer_version() {
         let h = AudioHeader {
@@ -539,12 +485,10 @@ mod tests {
         p.extend_from_slice(&[1, 2, 3]);
         assert_eq!(AudioHeader::decode(&p), Some(h));
         assert_eq!(payload(&p), Some(&[1, 2, 3][..]));
-        // 头比包还长、比 24 字节短
         p[3] = 200;
         assert_eq!((Kind::of(&p), payload(&p)), (None, None));
         p[3] = 23;
         assert_eq!(Kind::of(&p), None);
-        // 保留的字节有了值也不影响
         let mut q = h.encode().to_vec();
         q[13] = 0x55;
         assert_eq!(AudioHeader::decode(&q), Some(h));
@@ -579,7 +523,6 @@ mod tests {
             .collect()
     }
 
-    /// 声音数据报：最新的一包在最后，之前的副本按先后排在前面，放得下几包带几包
     #[test]
     fn audio_datagrams_carry_earlier_packets_that_fit() {
         let (a, b, c) = (
@@ -595,14 +538,12 @@ mod tests {
         assert_eq!(audio_packets(&all).unwrap(), [&a[..], &b[..], &c[..]]);
         assert!(all.len() <= MAX_AUDIO_DATAGRAM);
 
-        // 放不下就不再往前带（从新的开始带）
         let big = audio(2, false, 600);
         let some = audio_datagram(&c, [&big[..], &a[..]]).unwrap();
         assert_eq!(seqs(&some), [2, 3]);
         let none = audio_datagram(&big, [&big[..]]).unwrap();
         assert_eq!(seqs(&none), [2]);
 
-        // 最大的包单独正好放得下，再大就不行
         let max = audio(9, false, MAX_OPUS_PACKET);
         assert_eq!(max.len(), MAX_AUDIO_PACKET);
         assert_eq!(
@@ -612,7 +553,6 @@ mod tests {
         assert!(audio_datagram(&audio(9, false, MAX_OPUS_PACKET + 1), []).is_none());
     }
 
-    /// 长度前缀不对的整个数据报丢掉；什么样的字节都不能让它崩溃
     #[test]
     fn malformed_audio_datagrams_are_dropped() {
         let plain = audio_datagram(&audio(2, false, 100), [&audio(1, false, 100)[..]]).unwrap();
@@ -625,7 +565,6 @@ mod tests {
         let mut huge = plain.clone();
         huge[..4].copy_from_slice(&(MAX_AUDIO_PACKET as u32 + 1).to_le_bytes());
         assert!(audio_packets(&huge).is_none());
-        // 空的包、不是声音的包照样切出来（收的一方跳过）
         assert_eq!(audio_packets(&[0, 0, 0, 0]).unwrap(), [&[0u8; 0][..]]);
         for i in 0..plain.len() {
             let mut m = plain.clone();
@@ -658,7 +597,6 @@ mod tests {
         assert_eq!((u16_at(&p, 8), u16_at(&p, 10)), (2, 1));
         assert_eq!((u16_at(&p, 12), u16_at(&p, 14)), (1, 0));
         assert_eq!(&p[HEADER_LEN..], &[9; 8]);
-        // 槽位里已有的形状：只有头
         let cached = cursor_packet(&CursorState {
             visibility: CursorVisibility::Shown,
             shape: Some(CursorSlot {
@@ -674,14 +612,12 @@ mod tests {
         });
         assert_eq!(hidden.len(), HEADER_LEN);
         assert_eq!(hidden[1], 0);
-        // 画在画面里（软件光标）：只多一个标志位
         let drawn = cursor_packet(&CursorState {
             visibility: CursorVisibility::InFrame,
             shape: None,
         });
         assert_eq!(drawn.len(), HEADER_LEN);
         assert_eq!(drawn[1], FLAG_VISIBLE | FLAG_IN_FRAME);
-        // 不认识的（对方版本新增的）：当作显示着
         let newer = cursor_packet(&CursorState {
             visibility: CursorVisibility::Unknown(9),
             shape: None,

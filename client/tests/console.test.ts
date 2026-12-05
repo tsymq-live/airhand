@@ -1,4 +1,3 @@
-// 控制台和控制端服务之间的连接（console.ts）和它的 Worker（console-worker.ts）：用假的 Worker / WebSocket 跑真的代码。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
@@ -8,17 +7,14 @@ import { ACK_INTERVAL_MS, AckCoalescer, ackMessage } from "../src/lib/ack.ts";
 import { AvSync } from "../src/lib/avsync.ts";
 import * as media from "../src/lib/media.ts";
 
-/** 去掉 import / export 和类型，放进沙箱里跑 */
 function load(file: string, sandbox: object, exports: string[]) {
   const source = fs.readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  // 沙箱跑的是脚本不是模块，没有 import.meta（这里当成发布构建）
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "").replace(/import\.meta\.env\.DEV/g, "false")
     + exports.map((e) => `\nglobalThis.${e} = ${e};`).join("");
   vm.runInNewContext(js, sandbox);
 }
 
-/** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -62,7 +58,6 @@ test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Work
   assert.deepEqual(out, [["size", 0, 1920, 1080]]);
   view.setLayout(0, { w: 1600, h: 900 }, "low");
   assert.deepEqual(plain(h.posted.at(-1)), { t: "layout", id: view.id, stream: 0, area: { w: 1600, h: 900 }, enhance: "low" });
-  // 多屏：另一路画面的 canvas 也交给 Worker
   view.addCanvas(1, { transferControlToOffscreen: () => ({ second: true }) });
   assert.deepEqual(plain(h.posted.at(-1)), { t: "canvas", id: view.id, stream: 1, canvas: { second: true } });
   view.setLayout(1, null, "off");
@@ -74,20 +69,16 @@ test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Work
   const send = h.posted.findIndex((m) => m.t === "send");
   assert.ok(bind >= 0 && bind < send, "先绑定，会话的第一批数据可能比回复先到");
   const call = h.sent()[0];
-  // connect 命令：ConnectOptions 的字段原样带上，加上控制码、ch、剪贴板开关
   assert.deepEqual(call, { id: call.id, cmd: "connect", ...opts, code: "123456", ch: h.posted[bind].ch, clipboard: true });
   const ch = call.ch;
 
-  // 回复之前就到的事件
   h.text({ type: "event", ch, event: { type: "clipboard", text: "hi" } });
   h.text({ type: "reply", id: call.id, ok: { sid: 5 } });
   assert.equal((await connected).sid, 5);
   assert.deepEqual(plain(h.posted.at(-1)), { t: "sid", ch, sid: 5 });
-  // 别的 ch 的事件不给它
   h.text({ type: "event", ch: ch + 1, event: { type: "clipboard", text: "hi" } });
   assert.deepEqual(events.map((e) => e.type), ["clipboard"]);
 
-  // 高频的不带 id；其它的等回复
   void h.link.command({ cmd: "input", sid: 5, events: [{ type: "releaseAll" }] });
   assert.deepEqual(h.sent().at(-1), { cmd: "input", sid: 5, events: [{ type: "releaseAll" }] });
   const keyframe = h.link.command({ cmd: "keyframe", sid: 5 });
@@ -99,7 +90,6 @@ test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Work
   h.text({ type: "event", ch, event: { type: "closed", reason: { kind: "hostEnded" }, retry: false } });
   assert.equal(events.at(-1).type, "closed");
   assert.deepEqual(plain(h.posted.at(-1)), { t: "unbind", ch });
-  // 结束之后的事件不再给它
   h.text({ type: "event", ch, event: { type: "clipboard", text: "hi" } });
   assert.equal(events.length, 2);
 });
@@ -131,7 +121,6 @@ test("断开会话时解绑；与控制端服务的连接断了：等着的命�
   await assert.rejects(pending, (e: any) => e === h.LOST);
   assert.deepEqual(plain(b), [{ type: "closed", reason: { kind: "consoleLost" }, retry: true }]);
   assert.deepEqual(plain(statuses.at(-1)), { state: "disconnected", reason: { kind: "consoleLost" } });
-  // 没连上时命令直接失败
   await assert.rejects(h.link.command({ cmd: "input", sid: 2, events: [] }), (e: any) => e === h.LOST);
   await new Promise((r) => setTimeout(r, 600));
   assert.equal(h.posted.filter((m) => m.t === "open").length, opened + 1, "过一会儿重连");
@@ -164,7 +153,6 @@ function workerHarness() {
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
     AudioStream: class { push() {} reset() {} setPort() {} setExtraDelay() {} },
-    // 麦克风的编码器：测试直接拿它的输出回调，当作编好了一包
     MicEncoder: class {
       out: (pkt: Uint8Array) => void;
       ports: unknown[] = [];
@@ -191,13 +179,12 @@ function workerHarness() {
   return { posted, sockets, players, mics, toWorker };
 }
 
-/** `ch | 媒体包`（头 24 字节 + 负载） */
 function packet(ch: number, kind: number, seq: number, payload = [7]) {
   const b = new Uint8Array(4 + media.HEADER_LEN + payload.length);
   const dv = new DataView(b.buffer);
   dv.setUint32(0, ch, true);
   b[4] = kind;
-  b[5] = 1; // 关键帧 / 可见
+  b[5] = 1;
   b[7] = media.HEADER_LEN;
   dv.setUint32(8, seq, true);
   b.set(payload, 4 + media.HEADER_LEN);
@@ -227,14 +214,12 @@ test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不
   w.toWorker({ t: "sid", ch: 3, sid: 5 });
   assert.deepEqual(acks(ws), [[...new Uint8Array(ackMessage(5, 9))]]);
 
-  // 紧跟着到的几帧：合并，确认最新的那一帧
   ws.onmessage({ data: packet(3, media.VIDEO, 10) });
   ws.onmessage({ data: packet(3, media.VIDEO, 11) });
   await new Promise((r) => setTimeout(r, ACK_INTERVAL_MS + 20));
   assert.deepEqual(acks(ws).at(-1), [...new Uint8Array(ackMessage(5, 11))]);
   assert.ok(acks(ws).length <= 3);
 
-  // 不认识的编码格式：照样确认，但不解码
   const odd = packet(3, media.VIDEO, 12);
   new Uint8Array(odd)[6] = 9;
   ws.onmessage({ data: odd });
@@ -242,7 +227,6 @@ test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不
   assert.deepEqual(acks(ws).at(-1), [...new Uint8Array(ackMessage(5, 12))]);
   assert.deepEqual(player.pushed, [9, 10, 11]);
 
-  // 光标：整个缓冲区转给主线程
   const cursor = packet(3, media.CURSOR, 0);
   ws.onmessage({ data: cursor });
   const c = w.posted.at(-1)!;
@@ -252,23 +236,19 @@ test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不
   assert.equal(c.transfer.length, 1);
   assert.equal(c.transfer[0], cursor);
 
-  // 文本原样交给主线程；别的 ch 的包不要
   ws.onmessage({ data: '{"type":"server"}' });
   assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "text", text: '{"type":"server"}' });
   ws.onmessage({ data: packet(4, media.VIDEO, 1) });
   assert.deepEqual(player.pushed, [9, 10, 11]);
 
-  // 换了新的连接（重连）：旧 ch 作废
   w.toWorker({ t: "bind", ch: 6, id: 1 });
   ws.onmessage({ data: packet(3, media.VIDEO, 13) });
   ws.onmessage({ data: packet(6, media.VIDEO, 1) });
   assert.deepEqual(player.pushed, [9, 10, 11, 1]);
 
-  // 主线程的命令原样发出去
   w.toWorker({ t: "send", text: '{"cmd":"input"}' });
   assert.equal(ws.sent.at(-1), '{"cmd":"input"}');
 
-  // 断了：通道全部作废，告诉主线程
   ws.onclose();
   assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "closed" });
   ws.onmessage({ data: packet(6, media.VIDEO, 2) });
@@ -291,7 +271,6 @@ test("Worker：关键帧不管是解码出错要的还是主线程要的，都�
   w.toWorker({ t: "sid", ch: 3, sid: 5 });
   w.toWorker({ t: "keyframe", id: 1 });
   assert.deepEqual(sent(), [{ cmd: "keyframe", sid: 5 }]);
-  // 紧跟着的：不管谁要的都不再发
   decoder();
   w.toWorker({ t: "keyframe", id: 1 });
   assert.equal(sent().length, 1);
@@ -308,7 +287,6 @@ test("Worker：显示方式交给画面；报给主线程的是画面的大小�
   assert.deepEqual(plain(player.layouts), [[{ w: 1920, h: 1080 }, "medium"]]);
   player.options.resized(1280, 720);
   assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "size", id: 1, stream: 0, w: 1280, h: 720 });
-  // 还没有 canvas 的那一路：不管
   w.toWorker({ t: "layout", id: 1, stream: 2, area: null, enhance: "off" });
   w.toWorker({ t: "drop", id: 1 });
   assert.equal(player.disposed, 1);
@@ -333,17 +311,14 @@ test("Worker：多屏时每一路画面一个解码器，按包头里的第几�
   };
   ws.onmessage({ data: on(1, 7) });
   ws.onmessage({ data: on(0, 3) });
-  // 还没有 canvas 的一路（不应该发生）：照样确认，画面丢掉
   ws.onmessage({ data: on(2, 5) });
   assert.deepEqual(first.pushed, [3]);
   assert.deepEqual(second.pushed, [7]);
   w.toWorker({ t: "sid", ch: 3, sid: 5 });
   const sorted = acks(ws).map((a: number[]) => a.join(",")).sort();
   assert.deepEqual(sorted, [ackMessage(5, 3, 0), ackMessage(5, 7, 1), ackMessage(5, 5, 2)].map((b) => [...new Uint8Array(b)].join(",")).sort());
-  // 各路的大小分别报
   second.options.resized(1280, 1024);
   assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "size", id: 1, stream: 1, w: 1280, h: 1024 });
-  // 关键帧：各路分别限流；主线程要的是每一路（收到过画面的）
   const sent = () => ws.sent.filter((d: unknown) => typeof d === "string").map((d: string) => JSON.parse(d));
   second.options.requestKeyframe();
   first.options.requestKeyframe();
@@ -353,10 +328,8 @@ test("Worker：多屏时每一路画面一个解码器，按包头里的第几�
   await new Promise((r) => setTimeout(r, 520));
   w.toWorker({ t: "keyframe", id: 1 });
   assert.deepEqual(sent().slice(2), [{ cmd: "keyframe", sid: 5 }, { cmd: "keyframe", sid: 5, stream: 1 }]);
-  // 新的连接：每一路都从头开始
   w.toWorker({ t: "bind", ch: 4, id: 1 });
   assert.ok(first.resets >= 2 && second.resets >= 1);
-  // 画面不要了：每一路都放掉
   w.toWorker({ t: "drop", id: 1 });
   assert.equal(first.disposed + second.disposed, 2);
 });
@@ -380,10 +353,8 @@ test("Worker：本机麦克风编好的声音包按会话的 sid 发给控制端
   w.toWorker({ t: "sid", ch: 3, sid: 5 });
   mic.out(pkt);
   assert.deepEqual(acks(ws), [[...new Uint8Array(media.micMessage(5, pkt))]]);
-  // 画面不要了：编码器也停下
   w.toWorker({ t: "drop", id: 1 });
   assert.deepEqual(mic.ports, [port, null]);
-  // 没有这个画面了：交过来的端口关掉
   let closed = false;
   w.toWorker({ t: "mic", id: 1, port: { close() { closed = true; } } });
   assert.ok(closed);
@@ -457,4 +428,3 @@ test("deviceStatus 与 serverMeta 消息会推给对应监听者并支持取消�
     },
   ]);
 });
-

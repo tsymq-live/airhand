@@ -23,12 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 远程操作：用无障碍服务把控制端的鼠标 / 键盘变成手机上的手势和操作。
- *
- * Android 不允许普通应用直接注入触摸事件，无障碍服务是唯一的办法（需要用户在系统设置里手动打开）。
- * 这个服务不读取任何界面内容，只在有人远程操作时执行手势、全局操作（返回、主页……）和输入文字。
- */
 class InputService : AccessibilityService() {
     private var injector: Injector? = null
 
@@ -67,14 +61,12 @@ class InputService : AccessibilityService() {
         private var instance: InputService? = null
         private val _connected = MutableStateFlow(false)
 
-        /** 无障碍服务已经开着（可以远程操作） */
         val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
         fun inject(events: JSONArray) {
             instance?.injector?.handle(events)
         }
 
-        /** 系统设置里有没有打开（服务可能还没连上） */
         fun isEnabled(context: Context): Boolean {
             if (_connected.value) return true
             val me = ComponentName(context, InputService::class.java)
@@ -86,36 +78,20 @@ class InputService : AccessibilityService() {
     }
 }
 
-/**
- * 把输入事件变成手势 / 操作（在单独的线程上按顺序执行）。
- *
- * * **触摸点**（手机控制手机）和**鼠标左键**（电脑控制手机）都是"手指"：按下、移动、抬起对应连续的手势
- *   （Android 8+ 的 `continueStroke`），几个手指同时按着就是多点触控，可以拖动、长按、双指缩放；
- * * **系统操作**（返回、主页、最近任务、通知栏……）：控制端的导航键和菜单发来的；
- * * 方便电脑上的人：右键 / 侧键"后退" / Esc = 返回，中键 / 单按 Win = 主页，Alt+Tab = 最近任务；
- * * 滚轮 = 在指针处滑动；
- * * 打字：文字直接写进当前的输入框（Android 13+ 用无障碍输入法接口，更早的版本改输入框的内容）；
- *   桌面控制端按的是物理键，可打印的键按美式键盘换算成字符。
- */
 class Injector(private val svc: AccessibilityService) {
     private val thread = HandlerThread("airhand-inject").apply { start() }
     private val handler = Handler(thread.looper)
 
-    // 鼠标指针（像素）
     private var x = 0f
     private var y = 0f
     private var w = 1
     private var h = 1
 
-    /** 一个按着的手指 */
     private class Finger(px: Float, py: Float, val downAt: Long) {
-        /** 上一段手势里它那一笔（之后的段落接着它画） */
         var stroke: GestureDescription.StrokeDescription? = null
 
-        /** 上一段之后走过的路径 */
         var path = Path().apply { moveTo(px, py) }
 
-        /** Android 7：没有连续手势，整笔记下来，全部抬起时一次发出 */
         val whole = Path().apply { moveTo(px, py) }
         var lastX = px
         var lastY = py
@@ -131,13 +107,11 @@ class Injector(private val svc: AccessibilityService) {
         }
     }
 
-    /** 按着的手指：触摸点 0..9，鼠标左键是 [MOUSE] */
     private val fingers = LinkedHashMap<Int, Finger>()
     private var dirty = false
     private var lastDispatch = 0L
     private val flushTask = Runnable { flush() }
 
-    // 滚轮：一次只执行一个滑动，执行期间的滚动累积起来
     private var wheelBusy = false
     private var wheelDx = 0
     private var wheelDy = 0
@@ -174,10 +148,6 @@ class Injector(private val svc: AccessibilityService) {
     private fun px(nx: Double) = (nx.toFloat() * w).coerceIn(0f, (w - 1).toFloat())
     private fun py(ny: Double) = (ny.toFloat() * h).coerceIn(0f, (h - 1).toFloat())
 
-    /**
-     * 一个输入事件（Rust 的 `airhand_proto::session::InputEvent`，JSON 以 `type` 区分，名字都是 camelCase）。
-     * 不认识的事件、按钮、系统操作不执行
-     */
     private fun event(e: JSONObject) {
         when (e.optString("type")) {
             "mouseMove" -> {
@@ -185,7 +155,6 @@ class Injector(private val svc: AccessibilityService) {
                 y = py(e.optDouble("y"))
                 fingers[MOUSE]?.let { f -> move(f, x, y) }
             }
-            // 相对移动（控制端只在被控端的光标隐藏时发，手机没有光标；收到了就当作按像素移动）
             "mouseDelta" -> {
                 x = (x + e.optInt("dx")).coerceIn(0f, (w - 1).toFloat())
                 y = (y + e.optInt("dy")).coerceIn(0f, (h - 1).toFloat())
@@ -222,11 +191,8 @@ class Injector(private val svc: AccessibilityService) {
         }
     }
 
-    // ───────────────────────────── 手指 ─────────────────────────────
-
     private fun fingerDown(id: Int, px: Float, py: Float) {
         fingers[id]?.let { lift(it, it.lastX, it.lastY) }
-        // 同时最多 10 个手指（系统手势的上限）
         if (fingers.count { !it.value.lifted } >= GestureDescription.getMaxStrokeCount()) return
         val now = SystemClock.uptimeMillis()
         if (fingers.isEmpty()) lastDispatch = now
@@ -248,7 +214,6 @@ class Injector(private val svc: AccessibilityService) {
         dirty = true
     }
 
-    /** 太密的变化合并起来：两段手势之间至少隔 16 ms；有手指按下、抬起时马上发 */
     private fun schedule() {
         handler.removeCallbacks(flushTask)
         val wait = lastDispatch + SEGMENT_MS - SystemClock.uptimeMillis()
@@ -256,7 +221,6 @@ class Injector(private val svc: AccessibilityService) {
         if (urgent || wait <= 0) flush() else handler.postDelayed(flushTask, wait)
     }
 
-    /** 把所有手指这一段的动作作为一个手势发出去 */
     private fun flush() {
         handler.removeCallbacks(flushTask)
         if (!dirty || fingers.isEmpty()) return
@@ -266,8 +230,6 @@ class Injector(private val svc: AccessibilityService) {
             flushWhole(now)
             return
         }
-        // 这一段的时长：距上一段的时间，但不超过 SEGMENT_MAX_MS。手指停着不动的那段时间里系统一直按着它，
-        // 不需要再"重放"一遍（否则长按之后抬起会被推迟同样长的时间）
         val duration = (now - lastDispatch).coerceIn(1, SEGMENT_MAX_MS)
         val b = GestureDescription.Builder()
         val strokes = ArrayList<Pair<Finger, GestureDescription.StrokeDescription>>()
@@ -293,7 +255,6 @@ class Injector(private val svc: AccessibilityService) {
         if (fingers.isEmpty() && (wheelDx != 0 || wheelDy != 0)) scroll()
     }
 
-    /** Android 7：所有手指都抬起时，把整个手势（每笔从按下到抬起）一次发出去 */
     private fun flushWhole(now: Long) {
         if (fingers.values.any { !it.lifted }) return
         val start = fingers.values.minOf { it.downAt }
@@ -315,7 +276,6 @@ class Injector(private val svc: AccessibilityService) {
         wheelDx = 0
         wheelDy = 0
         if (dx == 0 && dy == 0) return
-        // 一格（120）滑过屏幕高度的 1/8；向上滚 = 手指往下滑
         val step = h / 8f
         val tx = (x + dx / 120f * step).coerceIn(1f, w - 2f)
         val ty = (y + dy / 120f * step).coerceIn(1f, h - 2f)
@@ -353,7 +313,6 @@ class Injector(private val svc: AccessibilityService) {
         svc.performGlobalAction(action)
     }
 
-    /** 控制端发来的系统操作（只会是 [supportedActions] 里列出的） */
     private fun system(action: String) {
         when (action) {
             "back" -> global(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -373,8 +332,6 @@ class Injector(private val svc: AccessibilityService) {
         }
     }
 
-    // ───────────────────────────── 键盘 ─────────────────────────────
-
     private fun has(vararg codes: String) = codes.any { it in pressed }
     private val ctrl get() = has("ControlLeft", "ControlRight")
     private val alt get() = has("AltLeft", "AltRight")
@@ -385,7 +342,6 @@ class Injector(private val svc: AccessibilityService) {
         val isMeta = code == "MetaLeft" || code == "MetaRight" || code == "OSLeft" || code == "OSRight"
         if (!isDown) {
             pressed.remove(code)
-            // 单按一下 Win（中间没按别的键）= 主页
             if (isMeta && metaAlone) global(AccessibilityService.GLOBAL_ACTION_HOME)
             if (isMeta) metaAlone = false
             return
@@ -403,7 +359,6 @@ class Injector(private val svc: AccessibilityService) {
             return
         }
 
-        // 电脑上的人顺手按的键（手机的导航键、菜单发的是系统操作，不靠这些）
         when {
             alt && code == "Tab" -> return global(AccessibilityService.GLOBAL_ACTION_RECENTS)
             code == "Escape" || code == "BrowserBack" -> return global(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -431,7 +386,6 @@ class Injector(private val svc: AccessibilityService) {
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
     }
 
-    /** 美式键盘：物理键 → 字符 */
     private fun charFor(code: String, shift: Boolean): Char? {
         if (code.startsWith("Key") && code.length == 4) {
             val c = code[3]
@@ -444,8 +398,6 @@ class Injector(private val svc: AccessibilityService) {
         val pair = SYMBOLS[code] ?: return null
         return if (shift) pair.second else pair.first
     }
-
-    // ───────────────────────────── 文字 ─────────────────────────────
 
     private fun focused(): AccessibilityNodeInfo? =
         svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
@@ -463,7 +415,6 @@ class Injector(private val svc: AccessibilityService) {
         setText(node, cur.substring(0, s) + text + cur.substring(e), s + text.length)
     }
 
-    /** 输入框当前的文字和选区 */
     private fun textState(node: AccessibilityNodeInfo): Triple<String, Int, Int> {
         val hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
         val cur = if (hint) "" else node.text?.toString() ?: ""
@@ -503,7 +454,6 @@ class Injector(private val svc: AccessibilityService) {
         setSelection(node, 0, textState(node).first.length)
     }
 
-    /** 编辑键（退格、删除、回车、方向键……） */
     private fun editKey(keyCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             svc.inputMethod?.currentInputConnection?.let { ic ->
@@ -514,7 +464,6 @@ class Injector(private val svc: AccessibilityService) {
                 return
             }
         }
-        // 更早的系统：直接改输入框
         val node = focused() ?: return
         val (cur, s, e) = textState(node)
         when (keyCode) {
@@ -548,18 +497,15 @@ class Injector(private val svc: AccessibilityService) {
         private const val SEGMENT_MAX_MS = 40L
         private const val WHEEL_MS = 60L
 
-        /** 鼠标左键当作的手指（触摸点是 0..9） */
         private const val MOUSE = 100
         private const val MAX_FINGERS = 10
 
-        /** 这台手机能执行的系统操作（告诉控制端，它只显示这些），JSON 里的名字（和 `SystemAction.wire` 一样） */
         fun supportedActions(): List<String> = buildList {
             addAll(listOf("back", "home", "recents", "notifications", "quickSettings", "powerMenu"))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) addAll(listOf("screenshot", "lockScreen"))
             addAll(listOf("volumeUp", "volumeDown"))
         }
 
-        /** 能不能多点触控（Android 8 起才有连续手势） */
         val touchSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
         private val MODIFIERS = setOf("ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight")

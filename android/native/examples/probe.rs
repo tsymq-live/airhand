@@ -36,11 +36,9 @@ struct Counters {
     cursor: AtomicU64,
     size: Mutex<(Codec, u16, u16)>,
     events: Mutex<Vec<String>>,
-    /// 收到了被控端的 Hello（会话开始了）
     hello: std::sync::atomic::AtomicBool,
 }
 
-/// 会话建立之后才知道 sid：画面到了用它来确认
 type AckTarget = Arc<Mutex<Option<(Arc<ControllerService>, u32)>>>;
 
 struct Ui(Arc<Counters>, AckTarget);
@@ -59,7 +57,6 @@ impl SessionUi for Ui {
                 }
                 c.bytes.fetch_add(p.len() as u64, Ordering::Relaxed);
                 *c.size.lock().unwrap() = (v.codec, v.width, v.height);
-                // 浏览器模式：收到就确认
                 if let Some((svc, sid)) = self.1.lock().unwrap().as_ref() {
                     let _ = svc.ack(*sid, v.stream, v.seq);
                 }
@@ -144,7 +141,6 @@ fn main() {
         codec: Codec::H264,
         ..Default::default()
     };
-    // 开始时的画质和声音在握手里就告诉被控端
     let info = rt()
         .block_on(svc.connect(
             &code,
@@ -165,7 +161,6 @@ fn main() {
         svc.command(Command::Input { sid, events })
             .unwrap_or_else(|p| panic!("input failed: {p}"))
     };
-    // 等到 Hello（会话开始了）再开始计时
     let asked = std::time::Instant::now();
     while !counters.hello.load(Ordering::Relaxed) {
         if asked.elapsed() > Duration::from_secs(15) {

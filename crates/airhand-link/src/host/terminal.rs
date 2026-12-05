@@ -33,51 +33,32 @@ use tracing::{debug, info, warn};
 use super::queue::{Outbox, SendError};
 use crate::tasks::OwnedTask;
 
-/// 断线之后终端最多留这么久，等同一个控制端接回来
 pub const GRACE: Duration = Duration::from_secs(30 * 60);
-/// 一台被控端最多同时有这么多个终端（开着的、断线后留着的都算）
 pub const MAX_HOST_TERMINALS: usize = 64;
-/// 连着的时候读了、还没发出去的输出最多这么多：再多就不读了（见模块说明）
 pub const READ_AHEAD: u64 = 64 * 1024;
-/// 程序退出之后最多等这么久，把伪终端里剩下的输出读完（Unix 上后台进程拿着伪终端时读不到结尾）
 const DRAIN: Duration = Duration::from_secs(1);
-/// 写输入的线程最多排着这么多条（输入、改大小）。排满了（程序一直不读输入）丢掉
 const FEED_QUEUE: usize = 256;
-/// 控制通道排满了，隔这么久再试
 const FULL_RETRY: Duration = Duration::from_millis(20);
 
-/// 平台开终端用的（桌面版：伪终端 + 登录的用户的 shell）
 pub trait Shells: Send + Sync + 'static {
-    /// 开一个 `size` 大小的终端，跑登录的用户的 shell。在阻塞的线程上调用（可以慢）
     fn spawn(&self, size: TermSize) -> Result<Pty, SpawnError>;
 }
 
-/// 开好的终端。读写都是阻塞的，各在自己的线程里
 pub struct Pty {
-    /// 终端的输出。读到结尾（0）或出错：伪终端关了
     pub reader: Box<dyn Read + Send>,
-    /// 往终端里写（键盘输入）
     pub writer: Box<dyn Write + Send>,
     pub control: Arc<dyn PtyControl>,
 }
 
-/// 终端里的程序
 pub trait PtyControl: Send + Sync {
-    /// 改终端的大小
     fn resize(&self, size: TermSize) -> std::io::Result<()>;
-    /// 等程序退出，返回退出码（阻塞，只调用一次）。退出之后伪终端的读要能读到结尾
-    /// （Windows 的 ConPTY 要在这里关掉伪终端）
     fn wait(&self) -> Option<i32>;
-    /// 结束程序（挂断）。可以调用好几次，程序已经退出了也没关系。之后读端要很快读到结尾（读线程一直在读，
-    /// 读到结尾才退出）
     fn kill(&self);
 }
 
-/// 开不了终端
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnError {
     pub error: TermError,
-    /// 给排查问题用的技术信息（英文）
     pub detail: Option<String>,
 }
 
@@ -89,7 +70,6 @@ impl SpawnError {
         }
     }
 
-    /// 启动 shell 失败
     pub fn failed(e: impl std::fmt::Display) -> Self {
         Self {
             error: TermError::SpawnFailed,
@@ -98,31 +78,22 @@ impl SpawnError {
     }
 }
 
-/// 一个终端连在哪个会话上
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Attach {
     session: u64,
     id: u32,
 }
 
-/// 终端的输出和状态（见模块说明）
 #[derive(Default)]
 struct State {
-    /// `start..end` 的输出
     buf: VecDeque<u8>,
     start: u64,
-    /// 连着的时候发到了哪里（`start..=end`）
     sent: u64,
-    /// 读到了结尾（伪终端关了）
     eof: bool,
-    /// 程序退出了：退出码
     exit: Option<Option<i32>>,
-    /// 程序退出了、剩下的输出也读完了（或者等够了）：发完输出就告诉控制端
     done: bool,
-    /// 结束了（关掉、过期、踢人）：不再读、不再发
     killed: bool,
     attached: Option<Attach>,
-    /// 每次连上、断开都加一：过期的检查认得出终端在这期间被接回去过
     generation: u64,
 }
 
@@ -131,7 +102,6 @@ impl State {
         self.start + self.buf.len() as u64
     }
 
-    /// 去掉 `to` 之前的
     fn drain_to(&mut self, to: u64) {
         let n = to.saturating_sub(self.start).min(self.buf.len() as u64);
         self.buf.drain(..n as usize);
@@ -144,23 +114,18 @@ impl State {
     }
 }
 
-/// 写输入的线程要做的
 enum Feed {
     Data(Vec<u8>),
     Resize(TermSize),
 }
 
-/// 一个终端
 struct Term {
     token: TermToken,
-    /// 开它的控制端：只有它接得回来
     controller: PublicKey,
     control: Arc<dyn PtyControl>,
     feed: std::sync::mpsc::SyncSender<Feed>,
     state: Mutex<State>,
-    /// 读线程等着读的地方、退出线程等着读完的地方
     cond: Condvar,
-    /// 叫醒发输出的任务
     wake: Notify,
 }
 
@@ -169,14 +134,11 @@ impl Term {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 状态变了：叫醒读线程、退出线程和发输出的任务（接回去的时候旧会话的任务可能还在等：都叫醒，
-    /// 它们先登记了等待再看状态，不会错过）
     fn changed(&self) {
         self.cond.notify_all();
         self.wake.notify_waiters();
     }
 
-    /// 结束它（重复调用没关系）
     fn kill(&self) {
         {
             let mut s = self.lock();
@@ -192,8 +154,6 @@ impl Term {
     }
 }
 
-/// 读输出的线程（见模块说明）。终端结束了也一直读到结尾，读到的扔掉：Windows 的 ConPTY 输出没人读的话关不掉
-/// （平台的读端要在程序结束之后读得到结尾，见 [`PtyControl::wait`]）
 fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
     let mut chunk = vec![0u8; CHUNK];
     loop {
@@ -218,7 +178,6 @@ fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
                 continue;
             }
             s.buf.extend(&chunk[..n]);
-            // 断开着：只留最近的 KEEP 字节，程序照常运行
             if s.attached.is_none() && s.buf.len() > KEEP {
                 let over = (s.buf.len() - KEEP) as u64;
                 let to = s.start + over;
@@ -231,7 +190,6 @@ fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
     term.changed();
 }
 
-/// 写输入的线程
 fn write_input(
     control: Arc<dyn PtyControl>,
     mut writer: Box<dyn Write + Send>,
@@ -254,7 +212,6 @@ fn write_input(
     }
 }
 
-/// 等程序退出的线程：退出之后最多等 [`DRAIN`] 把剩下的输出读完
 fn wait_exit(term: Arc<Term>) {
     let code = term.control.wait();
     let mut s = term.lock();
@@ -276,7 +233,6 @@ fn wait_exit(term: Arc<Term>) {
     term.changed();
 }
 
-/// 被控端所有的终端（见模块说明）
 pub struct TermHost {
     shells: Arc<dyn Shells>,
     terms: Mutex<HashMap<TermToken, Arc<Term>>>,
@@ -296,7 +252,6 @@ impl TermHost {
         self.terms.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 结束所有终端（本机用户断开所有控制端、更换控制码：断线后留着的也不能再接回去）
     pub fn kill_all(&self) {
         let all: Vec<_> = self.terms().drain().map(|(_, t)| t).collect();
         if !all.is_empty() {
@@ -307,12 +262,10 @@ impl TermHost {
         }
     }
 
-    /// 现在有几个终端（开着的、断线后留着的）
     pub fn count(&self) -> usize {
         self.terms().len()
     }
 
-    /// 一个终端会话的终端：控制端是 `controller`，消息发到 `out`
     pub fn session(
         self: &Arc<Self>,
         controller: PublicKey,
@@ -335,7 +288,6 @@ impl TermHost {
         }
     }
 
-    /// 开一个新终端（三个线程都起来了），登记好
     async fn spawn(&self, controller: PublicKey, size: TermSize) -> Result<Arc<Term>, SpawnError> {
         if self.count() >= MAX_HOST_TERMINALS {
             return Err(SpawnError::new(TermError::TooMany));
@@ -380,7 +332,6 @@ impl TermHost {
         Ok(term)
     }
 
-    /// 断线后留着的、`controller` 开的终端（接回去）
     fn find(&self, token: &TermToken, controller: &PublicKey) -> Option<Arc<Term>> {
         self.terms()
             .get(token)
@@ -388,7 +339,6 @@ impl TermHost {
             .cloned()
     }
 
-    /// 断开了：留 [`GRACE`]，没被接回去就结束它
     fn detached(&self, term: Arc<Term>, generation: u64) {
         let Some(me) = self.me.upgrade() else {
             term.kill();
@@ -409,7 +359,6 @@ impl TermHost {
     }
 }
 
-/// 不是终端会话（或者这个被控端开不了终端）时回答控制端的请求：要开的告诉它开不了，别的不理
 pub fn unavailable(out: &Outbox, req: &TermRequest) {
     if let TermRequest::Open { id, .. } = *req {
         let _ = out.send(&HostMsg::Terminal(Some(TermEvent::Failed {
@@ -420,21 +369,16 @@ pub fn unavailable(out: &Outbox, req: &TermRequest) {
     }
 }
 
-/// 一个终端会话开的终端（见模块说明）
 pub struct SessionTerms {
     host: Arc<TermHost>,
     controller: PublicKey,
     session: u64,
-    /// 会话的发送端（[`SessionTerms::suspend`] 之后没有了）
     out: Option<Outbox>,
-    /// 控制端分配的编号 → 终端、往控制端发它的输出的任务
     open: HashMap<u32, (Arc<Term>, Option<OwnedTask<()>>)>,
 }
 
 impl SessionTerms {
-    /// 执行控制端的请求
     pub async fn handle(&mut self, req: TermRequest) {
-        // 自己结束了的（程序退出了，告诉过控制端）不再算数
         self.open.retain(|_, (t, _)| !t.lock().killed);
         match req {
             TermRequest::Open { id, size, resume } => self.open_term(id, size, resume).await,
@@ -456,7 +400,6 @@ impl SessionTerms {
                     let a = self.attach(id);
                     let mut s = t.lock();
                     if s.attached_to(a) {
-                        // 不能确认还没发的
                         let to = offset.min(s.sent);
                         s.drain_to(to);
                     }
@@ -533,7 +476,6 @@ impl SessionTerms {
                 drop(s);
                 return self.fail(id, SpawnError::new(TermError::Expired));
             }
-            // 接回来：从控制端收到的地方接着发（太早的已经丢了，从还留着的最早的开始；比读到的还晚的不对，从头）
             let from = match want {
                 Some(w) if w <= s.end() => w.max(s.start),
                 _ => s.start,
@@ -546,7 +488,6 @@ impl SessionTerms {
         };
         term.changed();
         if want.is_some() {
-            // 接回来的终端可能还连在断掉之前的会话上（它还没发现断了）：从那边拿过来，大小按这边的
             let _ = term.feed.try_send(Feed::Resize(size.sanitized()));
             info!(
                 session_id = self.session,
@@ -566,7 +507,6 @@ impl SessionTerms {
         self.open.insert(id, (term, Some(task)));
     }
 
-    /// 会话要结束了：停下发输出的任务（放开会话的发送端，写任务才能把排着的发完）。终端还留着，等 [`SessionTerms::end`]
     pub fn suspend(&mut self) {
         self.out = None;
         for (_, task) in self.open.values_mut() {
@@ -574,7 +514,6 @@ impl SessionTerms {
         }
     }
 
-    /// 会话结束了：`normal`（控制端断开、本机用户断开了它）的马上结束，断掉的留着等它接回来
     pub fn end(mut self, normal: bool) {
         self.finish(normal);
     }
@@ -587,11 +526,9 @@ impl SessionTerms {
                 id,
             };
             let mut s = term.lock();
-            // 已经被新的会话接走了：不关这边的事
             if !s.attached_to(a) {
                 continue;
             }
-            // 程序退出了、还没告诉控制端的也留着：接回来时补上剩下的输出和退出码
             if normal {
                 drop(s);
                 term.kill();
@@ -599,7 +536,6 @@ impl SessionTerms {
             } else {
                 s.attached = None;
                 s.generation += 1;
-                // 发了没确认的下次从确认的地方重发
                 s.sent = s.start;
                 let generation = s.generation;
                 drop(s);
@@ -615,13 +551,11 @@ impl SessionTerms {
 }
 
 impl Drop for SessionTerms {
-    /// 会话的任务被中止了（与服务器的连接断了）：算断掉的，终端留着
     fn drop(&mut self) {
         self.finish(false);
     }
 }
 
-/// 把终端 `term` 的输出按窗口发给控制端（连在 `a` 上的时候），发完了、程序退出了就告诉控制端
 async fn pump(term: Arc<Term>, host: Arc<TermHost>, out: Outbox, a: Attach) {
     loop {
         let woken = term.wake.notified();
@@ -663,7 +597,6 @@ async fn pump(term: Arc<Term>, host: Arc<TermHost>, out: Outbox, a: Attach) {
                             s.sent += n;
                         }
                         drop(s);
-                        // 读线程可能在等发出去
                         term.cond.notify_all();
                     }
                     Err(SendError::Full) => tokio::time::sleep(FULL_RETRY).await,
@@ -695,7 +628,6 @@ mod tests {
     use airhand_proto::framing;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    /// 假的伪终端：写进去的原样回显（像打开了回显的终端），关掉 / 结束时读到结尾
     struct Echo {
         exited: Mutex<Option<Option<i32>>>,
         cond: Condvar,
@@ -730,7 +662,6 @@ mod tests {
         }
     }
 
-    /// 管道：写端写进去的，读端读出来；程序退出了读端读到结尾
     struct Pipe {
         data: Mutex<(VecDeque<u8>, bool)>,
         cond: Condvar,
@@ -788,7 +719,6 @@ mod tests {
                 cond: Condvar::new(),
             });
             *self.last.lock().unwrap() = Some((echo.clone(), pipe.clone()));
-            // 程序退出了：读端读到结尾
             let (e, p) = (echo.clone(), pipe.clone());
             std::thread::spawn(move || {
                 e.wait();
@@ -822,7 +752,6 @@ mod tests {
             .collect()
     }
 
-    /// 等到收到满足 `f` 的事件，返回之前收到的全部
     async fn until(rx: &mut LaneReceiver, f: impl Fn(&TermEvent) -> bool) -> Vec<TermEvent> {
         let mut all = Vec::new();
         for _ in 0..500 {
@@ -907,7 +836,6 @@ mod tests {
                 TermSize { cols: 1, rows: 9 }
             ]
         );
-        // 退出了的不再算数：同一个编号可以再开
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(host.count(), 0);
         terms.handle(open(1)).await;
@@ -917,7 +845,6 @@ mod tests {
         assert_eq!(host.count(), 0);
     }
 
-    /// 发出去、没确认的不超过窗口；确认了接着发
     #[tokio::test]
     async fn output_waits_for_acknowledgements() {
         let fakes = Arc::new(Fakes::default());
@@ -950,7 +877,6 @@ mod tests {
                 idle = 0;
                 continue;
             }
-            // 好一会儿什么也不发了：窗口满了，确认一下
             idle += 1;
             if idle >= 3 && got as u64 > acked {
                 acked = got as u64;
@@ -968,8 +894,6 @@ mod tests {
         terms.end(true);
     }
 
-    /// 会话断掉了：终端留着，断开期间的输出也留着；同一个控制端带着凭证接回来，从它收到的地方接着发。
-    /// 别的控制端接不回去；正常结束的会话马上结束终端
     #[tokio::test]
     async fn a_dropped_session_can_be_resumed_by_the_same_controller() {
         let fakes = Arc::new(Fakes::default());
@@ -989,7 +913,6 @@ mod tests {
             .await;
         let got = until(&mut rx, |e| matches!(e, TermEvent::Output { .. })).await;
         assert_eq!(output(&got), b"abc");
-        // 控制端只收到了 "ab"（"c" 在路上丢了），然后断了
         drop(terms);
         assert_eq!(host.count(), 1);
         let (_, pipe) = fakes.last();
@@ -1001,7 +924,6 @@ mod tests {
             size: TermSize { cols: 50, rows: 10 },
             resume: Some(Resume { token, offset }),
         };
-        // 别的控制端：接不回去
         let (out2, mut rx2, _bulk2) = queue::channel();
         let mut other = host.session([6; 32], 2, out2);
         other.handle(resume(token, 2)).await;
@@ -1014,7 +936,6 @@ mod tests {
                 ..
             }]
         ));
-        // 同一个控制端
         let (out3, mut rx3, _bulk3) = queue::channel();
         let mut again = host.session(KEY, 3, out3);
         again.handle(resume(token, 2)).await;
@@ -1030,14 +951,12 @@ mod tests {
         ));
         assert_eq!(output(&got), b"cdef");
         assert_eq!(fakes.spawned.load(Ordering::SeqCst), 1);
-        // 控制端正常断开：终端结束
         again.end(true);
         assert!(fakes.last().0.killed.load(Ordering::SeqCst));
         assert_eq!(host.count(), 0);
         other.end(true);
     }
 
-    /// 断开期间输出太多：只留最近的 KEEP 字节，接回来时从留着的最早的地方开始（比要的晚：中间丢了）
     #[tokio::test]
     async fn a_long_absence_keeps_only_the_latest_output() {
         let fakes = Arc::new(Fakes::default());
@@ -1080,7 +999,6 @@ mod tests {
                 ..
             }
         ));
-        // 踢人：断线后留着的也结束
         drop(again);
         assert_eq!(host.count(), 1);
         host.kill_all();
@@ -1088,7 +1006,6 @@ mod tests {
         assert!(fakes.last().0.killed.load(Ordering::SeqCst));
     }
 
-    /// 一个会话最多开 MAX_TERMINALS 个；编号重复的不开
     #[tokio::test]
     async fn limits() {
         let fakes = Arc::new(Fakes::default());

@@ -11,7 +11,6 @@ class AvSyncTest {
         val sync = AvSync()
         val token = sync.reset()
         sync.setEnabled(true)
-        // 主机 10 s 的声音在本机 5 s 输出（两端时钟无需对时）。
         sync.onAudioClock(token, 10_000_000, 5000 * ms, 0.0, 4900 * ms)
         assertEquals(4982 * ms, sync.onVideo(10_000_000, 4900 * ms, 10 * ms))
         assertEquals(5000 * ms, sync.renderTimeNs(10_000_000, 4992 * ms))
@@ -66,7 +65,6 @@ class AvSyncTest {
         }
         repeat(20) { sample(it * 20L, 250, 0.0) }
         assertEquals(163, sync.extraMs)
-        // 已生效的声音延迟不会被重复累加。
         repeat(150) { sample(400 + it * 20L, 250, 163.0) }
         assertEquals(163, sync.extraMs)
         repeat(300) { sample(3400 + it * 20L, 50, 163.0) }

@@ -1,8 +1,3 @@
-// 一个会话的画面（在 Worker 里，见 console-worker.ts）：WebCodecs 解码器、音画同步的推迟队列、绘制到 OffscreenCanvas。
-// 连接、重连和编码格式的协商在主线程的 RemoteSession 里。
-//
-// 平时 canvas 和画面一样大，由浏览器缩放到显示的大小；打开画面增强时 canvas 就是显示的大小，
-// 在显卡上放大、锐化之后画上去（见 enhance.ts）。最后一帧留着：显示区域变了、开关增强时画面静止也能马上重画。
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
 import { annexBToAvc, avcC, codecString, decoderOptimizeForLatency, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
@@ -26,11 +21,8 @@ interface VideoOptions {
   requestKeyframe(): void;
   unsupported(codec: Codec): void;
   recovered(codec: Codec): void;
-  /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
-  /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
-  /** 首帧解码超时（毫秒，默认 2500） */
   firstFrameTimeoutMs?: number;
 }
 const MAX_QUEUED = 120;
@@ -52,21 +44,18 @@ export class VideoPlayer {
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  /** 最后画的一帧（重画用） */
   private last: VideoFrame | null = null;
   private frameW = 0;
   private frameH = 0;
-  /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
   private area: Area | null = null;
   private level: EnhanceLevel = "off";
-  /** 增强的结果画不上去（浏览器不支持把 WebGL 的 canvas 画到 2D canvas 上）：之后不再增强 */
   private enhanceBroken = false;
 
   constructor(options: VideoOptions) { this.options = options; }
 
   reset() {
     const decoder = this.decoder;
-    this.decoder = null; // reject any late callback from the old decoder
+    this.decoder = null;
     if (decoder && decoder.state !== "closed") decoder.close();
     this.configKey = "";
     this.waitKey = true;
@@ -79,17 +68,12 @@ export class VideoPlayer {
     this.queuedBytes = 0;
   }
 
-  /** 画面不要了：连最后一帧也放掉 */
   dispose() {
     this.reset();
     this.last?.close();
     this.last = null;
   }
 
-  /**
-   * 画面怎么显示：显示区域 `area`（设备像素；null = 1:1 显示）、增强的强度（off = 不增强，由浏览器缩放）。
-   * 变了就用最后一帧马上重画（画面静止时被控端不再发新的帧）
-   */
   setLayout(area: Area | null, level: EnhanceLevel) {
     if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h) return;
     this.area = area ? { w: area.w, h: area.h } : null;
@@ -97,7 +81,6 @@ export class VideoPlayer {
     if (this.last) this.render(this.last);
   }
 
-  /** 一个画面包：头 + 码流（见 media.ts） */
   push(h: VideoHeader, data: Uint8Array) {
     const hostUs = h.captureUs;
     const v: PendingVideo = {
@@ -112,7 +95,6 @@ export class VideoPlayer {
     this.queue.push(v);
     this.queuedBytes += v.data.byteLength;
     if (this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
-      // Do not burst 120 stale frames into the decoder after a stalled UI.
       this.reset();
       this.options.requestKeyframe();
     } else this.schedule();
@@ -279,7 +261,6 @@ export class VideoPlayer {
     const fw = frame.displayWidth;
     const fh = frame.displayHeight;
     const plan = renderPlan(fw, fh, this.area, this.level);
-    // 先增强（失败了 canvas 还没动过）；改 canvas 的大小会清空它，所以紧接着就画
     const enhanced = plan.enhance && !this.enhanceBroken
       ? (this.options.enhance ?? enhanceFrame)(frame, plan.w, plan.h, this.level)
       : null;
@@ -291,7 +272,6 @@ export class VideoPlayer {
     if (plan.w === fw && plan.h === fh) {
       ctx.drawImage(frame, 0, 0);
     } else {
-      // 增强用不了：至少用浏览器的高质量缩放（不锐化）
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(frame, 0, 0, plan.w, plan.h);

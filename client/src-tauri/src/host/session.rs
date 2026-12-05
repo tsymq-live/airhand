@@ -1,21 +1,3 @@
-//! 被控端的单个远控会话：桌面版的 [`Platform`]。协议层的事（Pong、失联检测、踢人时发 Bye、
-//! 画质设置的校验）在 [`airhand_link::host::serve`]，这里只管采集、编码、注入输入、剪贴板、声音、
-//! 控制端的麦克风（见 [`super::mic`]），以及定时检查权限和显示器有没有变化。
-//!
-//! 控制端可以同时看好几个显示器（见 `airhand_proto::session` 的"多屏"）：每一路画面一条编码管线（[`Pipeline`]），
-//! 各自的在途控制和码率（[`Flows`]）；采集按显示器和别的会话共用（见 [`capture`]），光标整个会话一份
-//! （[`SharedCursor`]）。鼠标的绝对坐标按它说的那一路画面的显示器换算。
-//!
-//! 会话期间不熄屏、不睡眠（[`power`]）；本机的显示器关了电源时补一块虚拟显示器、防窥模式都在
-//! [`virtual_display`]：它改了显示设置就告诉会话，会话马上重新列出显示器（画面跟着换到虚拟显示器上、换回来）。
-//! 会话怎么结束的（正常结束还是出了错）交给 [`ending`]：远程控制结束了就锁屏、退出防窥模式。
-//!
-//! 控制端的手柄插成本机的虚拟 Xbox 360 手柄（[`gamepad`]）：手柄的输入不经过注入线程，直接交给它；
-//! 手柄属于控制端，会话断掉时等它重连，正常结束时马上拔掉。
-//!
-//! macOS：会话期间按"远程控制时暂停隔空投送"暂停 AWDL（见 `crate::awdl`）；走 Wi-Fi、AWDL 又开着的话告诉控制端
-//! （`Notice::Awdl`），它提示插网线或者打开这一项。
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,10 +40,8 @@ use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
 
-/// 画面的发送队列：在途帧控制之下最多一两帧，多了宁可让编码器等着
 const VIDEO_QUEUE: usize = 2;
 
-/// 告诉控制端的平台（控制端据此选快捷键、提示的说法）
 #[cfg(windows)]
 pub(super) const PLATFORM: airhand_proto::session::Platform =
     airhand_proto::session::Platform::Windows;
@@ -70,25 +50,13 @@ pub(super) const PLATFORM: airhand_proto::session::Platform = airhand_proto::ses
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(super) const PLATFORM: airhand_proto::session::Platform =
     airhand_proto::session::Platform::Linux;
-/// 检查系统权限是否有变化的间隔
 const PERMISSION_CHECK: Duration = Duration::from_secs(2);
-/// 检查显示器有没有变化（插拔、旋转、改分辨率 / 缩放 / 排列）的间隔
 const DISPLAY_CHECK: Duration = Duration::from_secs(2);
-/// 没有虚拟麦克风（或者打不开）时隔多久再找一次，例如对方刚装好 usbip-win2
 const MIC_CHECK: Duration = Duration::from_secs(5);
-/// macOS：会话开始时列不出显示器（睡着了）的话，叫醒它之后最多等这么久
 const WAKE_WAIT: Duration = Duration::from_secs(3);
-/// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
-/// 接不了手柄（缺驱动、没有权限）时隔多久再看一次，例如对方刚装好 usbip-win2
 const GAMEPAD_CHECK: Duration = Duration::from_secs(5);
 
-/// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
-/// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
-///
-/// `fill_in`：补屏的虚拟显示器（见 [`virtual_display::filling_in`]）。本机的显示器回到桌面上了，它马上就要停用：
-/// 看着它的那一路也不要了，一路都不剩时改看本机的显示器（主显示器排在前面）。不然先跟着它，它停用时再换一次，
-/// 控制端的画面多跳一下
 fn follow_view(
     old: &[DisplayInfo],
     view: &[StreamView],
@@ -116,7 +84,6 @@ fn follow_view(
     resolve_view(&followed, new.len(), MAX_STREAMS)
 }
 
-/// 等到声音采集的状态有变化；没有订阅声音时一直等下去
 async fn audio_failure(sound: &mut Option<AudioSubscription>) -> Option<String> {
     match sound {
         Some(s) => s.failure_changed().await,
@@ -124,7 +91,6 @@ async fn audio_failure(sound: &mut Option<AudioSubscription>) -> Option<String> 
     }
 }
 
-/// 等下一次看 AWDL 的时候；这个平台不看（不是 macOS）时一直等下去
 async fn awdl_due(tick: &mut Option<Interval>) {
     match tick {
         Some(t) => {
@@ -134,7 +100,6 @@ async fn awdl_due(tick: &mut Option<Interval>) {
     }
 }
 
-/// 等到麦克风（播放线程）的状态有变化；没有在用麦克风时一直等下去
 async fn mic_changed(mic: &mut Option<MicLease>) -> mic::Status {
     match mic {
         Some(m) => m.changed().await,
@@ -142,17 +107,14 @@ async fn mic_changed(mic: &mut Option<MicLease>) -> mic::Status {
     }
 }
 
-/// `(缺少屏幕录制, 缺少辅助功能)` → 提示（两项都为 false 表示已经全部授予）
 fn permission_notice((screen, input): (bool, bool)) -> Notice {
     Notice::MissingPermissions { screen, input }
 }
 
-/// 发一条提示
 fn notice(n: Notice) -> HostMsg {
     HostMsg::Notice(Some(n))
 }
 
-/// 列不出显示器时注入输入用的
 fn fallback_display() -> DisplayInfo {
     DisplayInfo {
         index: 0,
@@ -171,7 +133,6 @@ fn ticker(period: Duration) -> Interval {
     t
 }
 
-/// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
 async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
     let deadline = tokio::time::Instant::now() + wait;
     while tokio::time::Instant::now() < deadline {
@@ -191,9 +152,6 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let ip = inc.peer.ip;
     let presence = ending::Slot::default();
     let slot = presence.clone();
-    // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
-    // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）。
-    // 终端会话（见 super::terminal）不采集、不编码：另一个平台部分
     let result = serve(
         inc,
         &*gate,
@@ -214,137 +172,90 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         },
     )
     .await;
-    // 控制端断开了、本机断开了它（`Ok`）：远程控制马上算结束；失联、连接出错：等它重连（见 ending）。
-    // 任务在这之前被中止了的（与服务器的连接断了）也算出错
     presence.end(result.is_ok());
-    // 手柄也一样：正常结束的马上拔掉，断掉的等它重连（见 gamepad）；Windows 的虚拟麦克风也是（见 mic）
     gamepad::ended(session_id, result.is_ok());
     mic::ended(session_id, result.is_ok());
     result
 }
 
-/// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
-    /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
         std::net::IpAddr,
         airhand_link::host::Admitted,
     )>,
     out: Outbox,
-    /// 每一路画面的发送队列（第 `i` 项是第 `i` 路）
     video: Vec<mpsc::Sender<Bytes>>,
     audio: mpsc::Sender<Bytes>,
     displays: Vec<DisplayInfo>,
-    /// 每一路画面看哪个显示器（`displays` 里的序号）、按显示的大小要的短边上限：[`resolve_view`] 过的，
-    /// 有显示器时至少一路
     view: Vec<StreamView>,
     settings: QualitySettings,
-    /// 每一路画面的在途控制和码率（会话一开始就建好：确认在读任务里就交给它们）
     flows: Arc<Flows>,
-    /// 光标：整个会话一份，换显示器（重建管线）时接着用；几路画面谁报的算数见 [`SharedCursor`]
     cursor: Arc<Mutex<SharedCursor>>,
-    /// 每一路画面的编码管线（第 `i` 项是第 `i` 路，一共 [`MAX_STREAMS`] 项）
     pipelines: Vec<Option<Pipeline>>,
-    /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
     sound: Option<AudioSubscription>,
     clip: ClipSync,
     clip_changes: watch::Receiver<u64>,
     clip_tick: Interval,
-    /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
     display_tick: Interval,
-    /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
     missing: (bool, bool),
     mic: Mic,
-    /// 虚拟显示器：补屏、防窥（见 [`virtual_display`]）
     screens: Lease,
-    /// 防窥模式的状态变了、虚拟屏幕状态变了、改过显示设置
     privacy_changes: watch::Receiver<Privacy>,
     virtual_changes: watch::Receiver<u64>,
     display_changes: watch::Receiver<u64>,
-    /// 告诉过控制端的防窥状态、虚拟屏幕状态（一样的不再发）
     privacy_sent: Option<Privacy>,
     virtual_sent: Option<VirtualSent>,
-    /// 控制端在握手里要的防窥模式和虚拟屏幕：确认了握手才打开（重放的握手消息不能触发）
     privacy_at_start: bool,
     virtual_at_start: Option<VirtualDisplayConfig>,
-    /// 已经自动切换到的虚拟屏幕显示名（避免控制端手动切回别的屏后再次抢焦点）
     auto_switched_virtual: Option<String>,
-    /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
-    /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
     #[cfg(target_os = "macos")]
     _wifi: Option<crate::awdl::Session>,
-    /// macOS：定时看看是不是走 Wi-Fi、AWDL 开着；别的平台没有
     awdl_tick: Option<Interval>,
-    /// 告诉过控制端走 Wi-Fi、AWDL 开着（[`Notice::Awdl`]）
     awdl_told: bool,
-    /// 控制端确认了握手就算一次远程控制，结束后锁屏、退出防窥（见 [`ending`]）
     presence: ending::Slot,
-    /// 控制端的手柄（见 [`gamepad`]）
     gamepads: Gamepads,
-    /// 这台电脑能不能接手柄变了
     gamepad_changes: watch::Receiver<gamepad::Status>,
-    /// 告诉过控制端的（一样的不再发）
     gamepad_sent: Option<gamepad::Status>,
-    /// 接不了手柄（缺驱动、没有权限）时定时再看看
     gamepad_tick: Interval,
 }
 
-/// 控制端的麦克风（见 [`super::mic`]）
 struct Mic {
-    /// 控制端麦克风的声音从读任务交到这里（打开了才交给播放线程）
     input: Arc<MicInput>,
-    /// 控制端想开着麦克风：开不了（别的会话占着、没有设备）的话，等能开了自动打开
     wanted: bool,
-    /// 控制端打开了麦克风、而且轮到了这个会话
     lease: Option<MicLease>,
-    /// 告诉过控制端的状态（一样的不再发）
     sent: Option<mic::Status>,
-    /// 用麦克风的会话变了（别的会话放开了）
     owner: watch::Receiver<Option<u64>>,
-    /// 没有设备、打不开时定时再看看
     tick: Interval,
-    /// 丢掉时（会话结束）这个会话不再占着虚拟麦克风：都不占着了就收起来（见 [`MicSession`]）
     _session: MicSession,
 }
 
 impl Mic {
-    /// 没在用、现在也用不了：要等别的会话放开、设备出现
     fn waiting(&self) -> bool {
         mic::supported() && self.lease.is_none()
     }
 
-    /// 现在用不了是因为设备（缺驱动、打不开）：定时再找
     fn missing(&self) -> bool {
         self.waiting() && matches!(self.sent, Some((MicState::NoDriver | MicState::Failed, _)))
     }
 }
 
-/// 会话开始之后定时要做的事
 enum Tick {
     Clipboard,
-    /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
     Permissions,
     Displays,
-    /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
     Mic(mic::Status),
-    /// 别的会话放开了麦克风，或者该再找一次设备了
     MicCheck,
-    /// 防窥模式的状态变了
     Privacy,
-    /// 自定义虚拟屏幕状态变了
     VirtualDisplay,
-    /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
-    /// 这台电脑能不能接手柄变了（插不上、又插上了）
     Gamepad,
-    /// 该再看一下能不能接手柄了（装好驱动了没有）
     GamepadCheck,
 }
 
@@ -415,7 +326,6 @@ impl Desktop {
         }
     }
 
-    /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
     fn send_privacy(&mut self) -> Result<()> {
         let Some(p) = self.screens.privacy() else {
             return Ok(());
@@ -431,7 +341,6 @@ impl Desktop {
         Ok(())
     }
 
-    /// 告诉控制端自定义虚拟屏幕状态与所分配显示器序号；刚创建完成时自动将单屏视角切到它
     async fn send_virtual_display(&mut self) -> Result<()> {
         let Some(status) = self.screens.virtual_display() else {
             return Ok(());
@@ -474,7 +383,6 @@ impl Desktop {
         Ok(())
     }
 
-    /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
     fn send_gamepad(&mut self, status: gamepad::Status) -> Result<()> {
         if self.gamepad_sent.as_ref() == Some(&status) {
             return Ok(());
@@ -486,7 +394,6 @@ impl Desktop {
         Ok(())
     }
 
-    /// 告诉控制端麦克风现在怎么样（和上次说的一样就不说了）
     fn send_mic(&mut self, status: mic::Status) -> Result<()> {
         if self.mic.sent.as_ref() == Some(&status) {
             return Ok(());
@@ -497,7 +404,6 @@ impl Desktop {
         Ok(())
     }
 
-    /// 控制端要开着麦克风：轮到这个会话了就打开，不然告诉它为什么开不了
     fn open_mic(&mut self) -> Result<()> {
         let status = match mic::open(self.session_id, &self.mic.input) {
             Ok(lease) => {
@@ -510,7 +416,6 @@ impl Desktop {
         self.send_mic(status)
     }
 
-    /// 第 `stream` 路画面的画质：画质设置，短边上限和这一路按显示的大小要的取较严的
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
         if let Some(v) = self.view.get(stream) {
@@ -519,12 +424,10 @@ impl Desktop {
         s
     }
 
-    /// 第 0 路画面是哪个显示器
     fn current(&self) -> u8 {
         self.view.first().map_or(0, |v| v.display)
     }
 
-    /// 每一路画面是哪个显示器（`HostMsg::Displays::shown`）
     fn shown(&self) -> Vec<u8> {
         self.view.iter().map(|v| v.display).collect()
     }
@@ -537,8 +440,6 @@ impl Desktop {
         }
     }
 
-    /// 改看 `view`（[`resolve_view`] 过的）：换了显示器的那几路停掉现在的编码管线、重新开始（新管线从关键帧开始，
-    /// 旧的编码帧不能夹在中间），只是大小变了的更新画质，不再看的停掉。返回看的显示器变没变
     async fn apply_view(&mut self, view: Vec<StreamView>) -> bool {
         let old = std::mem::replace(&mut self.view, view);
         let moved = old.len() != self.view.len()
@@ -547,7 +448,6 @@ impl Desktop {
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
         if moved {
-            // 按着的鼠标键、按键不要带到另一个显示器上
             self.injector.release_all();
         }
         self.cursor.lock().unwrap().set_streams(self.view.len());
@@ -558,7 +458,6 @@ impl Desktop {
                 (_, None) => {
                     if let Some(p) = self.pipelines[stream].take() {
                         p.stop().await;
-                        // 不再看的一路：在途的帧不用等了（不然再看它时，很久以前没确认的帧会被当成画面停住了）
                         if let Some(f) = self.flows.get(stream as u8) {
                             f.stopped();
                         }
@@ -597,7 +496,6 @@ impl Desktop {
         moved
     }
 
-    /// 每一路画面对应的显示器（鼠标坐标按它换算）；列不出显示器时是一个占位的
     fn stream_displays(&self) -> Vec<DisplayInfo> {
         let ds: Vec<DisplayInfo> = self
             .view
@@ -613,7 +511,6 @@ impl Desktop {
 
     fn subscribe_audio(&mut self) -> Result<()> {
         let s = audio::subscribe(self.audio.clone());
-        // 别的会话已经在采集、并且正打不开：马上告诉这个控制端
         if let Some(detail) = s.failure() {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
@@ -625,12 +522,10 @@ impl Desktop {
 impl Platform for Desktop {
     type Event = Tick;
 
-    /// 画面确认直接交给那一路画面的在途控制（读任务里调用，不等这里换显示器、重建管线）
     fn acks(&self) -> Arc<dyn Acks> {
         self.flows.clone()
     }
 
-    /// 控制端麦克风的声音（读任务里调用）：打开了麦克风才交给播放线程
     fn mic(&self) -> Option<Arc<dyn MicSink>> {
         if mic::supported() {
             Some(self.mic.input.clone())
@@ -641,8 +536,6 @@ impl Platform for Desktop {
 
     async fn start(&mut self, start: Start) -> Result<()> {
         super::unlock::observe_session_state();
-        // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
-        // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
         self.virtual_at_start = start.virtual_display;
@@ -660,14 +553,12 @@ impl Platform for Desktop {
         .await
         .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
-            // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
             displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
         } else if displays.is_empty() && cfg!(target_os = "macos") {
-            // macOS：睡着的显示器可能列不出来（锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the display to wake up"
@@ -691,11 +582,9 @@ impl Platform for Desktop {
             current_display: view.first().map_or(0, |v| v.display),
             codecs,
             platform: PLATFORM,
-            // 桌面被控端只有鼠标键盘：不接收触摸，也没有手机那样的系统操作（快捷键由控制端发按键）
             touch: false,
             actions: Vec::new(),
             shown: view.iter().map(|v| v.display).collect(),
-            // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
         }))?;
         if self.displays.is_empty() {
@@ -704,12 +593,10 @@ impl Platform for Desktop {
         if let Some(n) = env_notice {
             self.out.send(&notice(n))?;
         }
-        // 缺少系统权限（macOS）：告诉控制端为什么没有画面 / 不能操作；之后权限有变化时再发
         self.missing = super::missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
-        // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
         if start.audio {
@@ -726,14 +613,11 @@ impl Platform for Desktop {
         Ok(())
     }
 
-    /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
-    /// 打开它在握手里要的自定义虚拟屏幕与防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
         self.presence.confirmed(self.session_id);
-        // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
         if self.virtual_at_start.is_some_and(|v| v.on) || self.privacy_at_start {
             self.screens
@@ -747,10 +631,7 @@ impl Platform for Desktop {
 
     async fn request(&mut self, req: Request) -> Result<()> {
         match req {
-            // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
-            // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
-                // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
                     events.retain(|e| {
@@ -773,7 +654,6 @@ impl Platform for Desktop {
                     }
                 }
             }
-            // 控制端要的：那一路；被控端自己要的（直连断了）：每一路
             Request::Keyframe(Some((stream, after))) => {
                 if let Some(Some(p)) = self.pipelines.get(stream as usize) {
                     p.request_keyframe(Some(after));
@@ -795,8 +675,6 @@ impl Platform for Desktop {
                     self.clip.apply(text);
                 }
             }
-            // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            // 关闭剪贴板同步时也要通知控制端已就绪（ready），防止对端按住输入阻塞 HOLD_INPUT
             Request::ClipboardFiles(offer) => {
                 if crate::client_settings::allow_clipboard_sync() {
                     self.clip.apply_files(offer);
@@ -812,8 +690,6 @@ impl Platform for Desktop {
                 }
             }
             Request::Privacy(on) => {
-                // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
-                // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
@@ -824,14 +700,12 @@ impl Platform for Desktop {
                 }
                 self.screens.set_virtual_display(on, width, height);
             }
-            // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
                     self.open_mic()?;
                 } else if !enabled {
-                    // 放开设备，别的会话就能用了
                     self.mic.lease = None;
                     let status = mic::probe(self.session_id).await;
                     self.send_mic(status)?;
@@ -892,17 +766,14 @@ impl Platform for Desktop {
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
             Ok(()) = self.clip_changes.changed() => Tick::Clipboard,
-            // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
-            // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
             _ = self.virtual_changes.changed() => Tick::VirtualDisplay,
-            // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
             Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
@@ -921,7 +792,6 @@ impl Platform for Desktop {
                     return Ok(());
                 }
                 match self.clip.poll() {
-                    // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                     Some(Clip::Text(text)) => {
                         if let Some(f) = &self.files {
                             f.withdraw();
@@ -930,7 +800,6 @@ impl Platform for Desktop {
                             warn!(session_id, "dropped a clipboard update: {e:#}");
                         }
                     }
-                    // 本机复制了文件：只发清单，控制端粘贴时才来取。
                     Some(Clip::Files(paths)) => {
                         if let Some(f) = self.files.clone()
                             && let Some(provider) = super::clip_provider(paths).await
@@ -947,7 +816,6 @@ impl Platform for Desktop {
                     None => Notice::AudioRecovered,
                 }))?;
             }
-            // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {
                 let now = super::missing_permissions();
                 if now != self.missing {
@@ -961,9 +829,6 @@ impl Platform for Desktop {
                     self.out.send(&notice(permission_notice(now)))?;
                 }
             }
-            // 显示器变了：鼠标坐标是按这里的列表换算的，旧列表会让点击落到别的位置
-            // （例如把显示器转成竖屏后宽高对调）。更新列表并告诉控制端；采集线程自己会重新打开。
-            // 正在看的显示器换了序号就跟着它走，被拔掉了就改看主显示器
             Tick::Displays => {
                 let (now, fill_in) = tokio::task::spawn_blocking(|| {
                     super::unlock::observe_session_state();
@@ -971,14 +836,11 @@ impl Platform for Desktop {
                 })
                 .await
                 .unwrap_or_default();
-                // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
                 if !now.is_empty() && now != self.displays {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
                     info!(session_id, ?now, view = ?next, "displays changed");
                     self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
                     self.apply_view(next).await;
-                    // 只留最新的一个（见 airhand_link::host::queue）
                     self.out.send(&self.displays_msg())?;
                 }
                 self.send_virtual_display().await?;
@@ -990,11 +852,9 @@ impl Platform for Desktop {
                 let status = self.gamepad_changes.borrow_and_update().clone();
                 self.send_gamepad(status)?;
             }
-            // 装好了驱动的话，状态随之变成能接（Tick::Gamepad 再告诉控制端）
             Tick::GamepadCheck => {
                 let _ = tokio::task::spawn_blocking(gamepad::probe).await;
             }
-            // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)
                     .await
@@ -1005,7 +865,6 @@ impl Platform for Desktop {
                     self.out.send(&notice(Notice::Awdl { active }))?;
                 }
             }
-            // 能用了的话：控制端一直想开着就打开，不然告诉它现在能开了
             Tick::MicCheck => {
                 if self.mic.wanted {
                     self.open_mic()?;
@@ -1018,7 +877,6 @@ impl Platform for Desktop {
         Ok(())
     }
 
-    /// 在看的任何一路画面很久没有确认了
     fn video_stalled(&self) -> bool {
         self.pipelines
             .iter()
@@ -1033,7 +891,6 @@ impl Platform for Desktop {
 
     async fn stop(mut self) {
         self.injector.cancel();
-        // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
         }
@@ -1068,13 +925,11 @@ mod tests {
             d(0, "DISPLAY1", 0, 1920, 1080),
             d(1, "DISPLAY2", 1920, 1920, 1080),
         ];
-        // 转成竖屏：序号不变
         let rotated = [
             d(0, "DISPLAY1", 0, 1920, 1080),
             d(1, "DISPLAY2", 1920, 1080, 1920),
         ];
         assert_eq!(follow_view(&old, &view(&[1]), &rotated, None), view(&[1]));
-        // 在左边插了一个显示器，正在看的那个排到了后面；两个都在看时两路各跟各的
         let plugged = [
             d(0, "DISPLAY1", 0, 1920, 1080),
             d(1, "DISPLAY3", 1920, 1280, 1024),
@@ -1085,7 +940,6 @@ mod tests {
             follow_view(&old, &view(&[0, 1]), &plugged, None),
             view(&[0, 2])
         );
-        // 每一路的大小跟着它走
         let sized = [
             StreamView::display(0),
             StreamView {
@@ -1103,18 +957,14 @@ mod tests {
                 }
             ]
         );
-        // 正在看的被拔掉了：只看它的时候改看主显示器，还看着别的显示器就不要这一路了
         assert_eq!(follow_view(&old, &view(&[1]), &old[..1], None), view(&[0]));
         assert_eq!(
             follow_view(&old, &view(&[1, 0]), &old[..1], None),
             view(&[0])
         );
-        // 序号本来就不对
         assert_eq!(follow_view(&old, &view(&[7]), &old, None), view(&[0]));
     }
 
-    /// 补屏的时候本机的显示器回到了桌面上：不再跟着马上就要停用的虚拟显示器，改看本机的（不管谁排在前面）；
-    /// 只剩虚拟显示器的时候照常跟着它
     #[test]
     fn leaves_the_fill_in_display_when_a_monitor_is_back() {
         let filling = [d(0, "DISPLAY19", 0, 3840, 2160)];
@@ -1134,9 +984,7 @@ mod tests {
             follow_view(&filling, &view(&[0]), &back_behind, Some("DISPLAY19")),
             view(&[1])
         );
-        // 不知道哪个是补屏的：和以前一样跟着名字走
         assert_eq!(follow_view(&filling, &view(&[0]), &back, None), view(&[1]));
-        // 分辨率变了，还是只有它
         let resized = [d(0, "DISPLAY19", 0, 1920, 1080)];
         assert_eq!(
             follow_view(&filling, &view(&[0]), &resized, Some("DISPLAY19")),

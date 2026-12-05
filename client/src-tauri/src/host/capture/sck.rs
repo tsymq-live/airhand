@@ -1,18 +1,3 @@
-//! macOS 屏幕采集：ScreenCaptureKit。
-//!
-//! * 系统只在画面有变化时交付新画面（静止时是 `Idle` 状态的空样本），静止的桌面不产生帧；
-//! * 系统在 GPU 上缩放到编码尺寸，输出 NV12（sRGB、BT.709 有限范围）；`CVPixelBuffer`（IOSurface）
-//!   原样交给 VideoToolbox（[`GpuFrame`]），CPU 不碰像素；
-//! * 通常由控制端绘制光标（通过 `NSCursor` 读取形状）；需要带光标的画面时由系统画进去；
-//! * 显示器分辨率或排列变化、流被系统停止时报错，由采集线程重建采集器；
-//! * 睡着的显示器采集不到画面（流打不开，或者只给几个空样本）：锁屏之后显示器常常跟着熄了。打开时显示器睡着
-//!   （或者列不出来）就叫醒它（[`power::wake_display`]）、报错，采集线程过一会儿再来打开；采集期间显示器睡着了
-//!   也报错重来。亮着的锁屏界面照常采集。合着笔记本的盖子时不叫（只会在盖子后面亮 10 秒，画面每 10 秒断一次）：
-//!   补屏的虚拟显示器顶上，采集它（见 `virtual_display`）；
-//! * 锁屏、解锁时重建采集器：一直开着的流在这前后可能停在上一个画面上，等不来新的画面；
-//! * 防窥模式盖在本机显示器上的黑窗口不采集（`SCContentFilter` 去掉它们，见 `virtual_display` 的 `curtain`）：
-//!   控制端看到的是下面的画面。黑窗口变了（盖上、撤掉、显示器变了）就重建采集器。
-
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -42,31 +27,21 @@ use crate::host::macos::{self, Display};
 use crate::host::sck::{self, Sample};
 use crate::host::{power, virtual_display};
 
-/// 定期检查显示器分辨率 / 排列的间隔
 const LAYOUT_CHECK: Duration = Duration::from_secs(2);
-/// 定期检查显示器睡着没有、屏幕锁着没有的间隔
 const STATE_CHECK: Duration = Duration::from_millis(500);
-/// 读取光标形状的间隔
 const CURSOR_POLL: Duration = Duration::from_millis(50);
-/// 编码线程会拿着几帧（上一帧要留着补画质、重发关键帧，几个会话各拿各的），
-/// 拿着的画面系统不能复用：多留几个空位（最多 8）
 const QUEUE_DEPTH: isize = 7;
 
-/// GPU 上的一帧：系统缩放好的 NV12（BT.709 有限范围，IOSurface），尺寸就是编码尺寸，原样交给 VideoToolbox。
-///
-/// 画面属于系统的缓冲池，拿着它系统就不能复用（见 [`QUEUE_DEPTH`]）：所以这种帧不放进帧缓冲池。
 #[derive(Clone)]
 pub struct GpuFrame {
     source: u64,
     buffer: CFRetained<CVPixelBuffer>,
 }
 
-// CVPixelBuffer 的引用计数是线程安全的；系统交出来之后不再写它，这里只读
 unsafe impl Send for GpuFrame {}
 unsafe impl Sync for GpuFrame {}
 
 impl GpuFrame {
-    /// 采集的编号（见 [`super::next_source`]）
     pub fn source(&self) -> u64 {
         self.source
     }
@@ -82,7 +57,6 @@ impl GpuFrame {
         )
     }
 
-    /// 转成 BGRA 读进内存（软件编码时用）
     pub(super) fn read_pixels(&self, out: &mut [u8]) -> Result<()> {
         let pb = &*self.buffer;
         let ro = CVPixelBufferLockFlags::ReadOnly;
@@ -109,7 +83,6 @@ impl GpuFrame {
     }
 }
 
-/// 采集流交给采集线程的东西：最新的一帧画面（旧的直接丢弃）
 #[derive(Default)]
 struct Inbox {
     st: Mutex<InboxState>,
@@ -125,7 +98,6 @@ struct InboxState {
 pub struct SckCapturer {
     index: u8,
     display: Display,
-    /// 见 [`super::next_source`]
     source: u64,
     config: Retained<SCStreamConfiguration>,
     stream: sck::Stream,
@@ -134,15 +106,10 @@ pub struct SckCapturer {
     first: bool,
     cursor: CursorReader,
     layout_checked: Instant,
-    /// 打开时屏幕锁着没有（见 [`macos::screen_locked`]）：变了就重建采集器
     locked: Option<bool>,
     state_checked: Instant,
-    /// 系统把光标画进了采集到的画面里（要带光标的画面的订阅者单独一路，见 `super` 的"带光标的画面"）
     shows_cursor: bool,
-    /// 打开时防窥的黑窗口是哪一版（见 [`virtual_display::cover_generation`]）：变了就重建采集器
     covers: u64,
-    /// 采集的是补屏的虚拟显示器的话，打开时它的模式是哪一版（见 [`virtual_display::mode_generation`]）：变了就
-    /// 重建采集器（打开着的流停在旧的缩放比例上，换回了 HiDPI 也还是 1x 的糊画面）
     vd_mode: Option<u64>,
 }
 
@@ -151,10 +118,8 @@ fn frame_interval(fps: u8) -> CMTime {
 }
 
 impl SckCapturer {
-    /// `shows_cursor`：让系统把光标画进画面里（给要带光标的画面的订阅者）
     pub fn open(index: u8, fps: u8, max_short: u16, shows_cursor: bool) -> Result<Self> {
         macos::check_screen_permission()?;
-        // 显示器睡着了（锁屏之后常见）采集不到：叫醒它，过一会儿再来（见模块说明）。睡着的显示器可能根本列不出来
         let display = match macos::display(index) {
             Ok(d) if !CGDisplayIsAsleep(d.id) => d,
             Ok(_) => {
@@ -167,7 +132,6 @@ impl SckCapturer {
             }
         };
         let locked = macos::screen_locked();
-        // 先记下是哪一版再取窗口：取完之后又变了的话，下一帧就会发现
         let covers = virtual_display::cover_generation();
         let vd_mode =
             virtual_display::pixels(display.id).map(|_| virtual_display::mode_generation());
@@ -180,12 +144,10 @@ impl SckCapturer {
             c.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
             c.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
             c.setQueueDepth(QUEUE_DEPTH);
-            // 编码尺寸取整到偶数，宽高比和显示器差不到一个像素：铺满，不留黑边（macOS 14 起才能设置）
             if objc2::available!(macos = 14.0) {
                 c.setPreservesAspectRatio(false);
             }
             c.setColorSpaceName(kCGColorSpaceSRGB);
-            // 平时画面里不要光标（控制端用本地光标显示它）；控制端的游戏模式要系统画上去，光标一动也会出新的一帧
             c.setShowsCursor(shows_cursor);
             c.setMinimumFrameInterval(frame_interval(fps));
             c
@@ -213,7 +175,6 @@ impl SckCapturer {
                 stop.cv.notify_all();
             },
         )?;
-        // 注意：tracing 的宏里 `display` 是它自己的函数名，变量换个名字
         let d = &display;
         tracing::info!(
             screen = index,
@@ -256,7 +217,6 @@ impl SckCapturer {
         };
         let (w, h) = gpu.size();
         let mut frame = Frame::empty(w, h);
-        // 采集时间用画面的呈现时间（主机时钟），声音包用同一个时钟，音画同步靠它对齐
         if let Some(t) = macos::instant_from_host_time(unsafe { sb.presentation_time_stamp() }) {
             frame.captured = t;
         }
@@ -272,11 +232,9 @@ impl Capturer for SckCapturer {
         _pool: &mut FramePool,
         _draw: bool,
     ) -> Result<CaptureUpdate> {
-        // 防窥的黑窗口变了：没去掉的那几个会把控制端的画面也盖黑
         if virtual_display::cover_generation() != self.covers {
             bail!("the privacy mode's black windows changed");
         }
-        // 虚拟显示器的模式变了（合上盖子之后换回了 HiDPI）：这个流还是照旧的缩放比例采
         if self
             .vd_mode
             .is_some_and(|g| g != virtual_display::mode_generation())
@@ -329,7 +287,6 @@ impl Capturer for SckCapturer {
         };
         if let Some(s) = sample {
             let frame = self.frame(&s.0).context("reading the frame")?;
-            // 系统画了光标：这一路的订阅者都要带光标的画面，就是它
             if self.shows_cursor {
                 update.drawn = Some(frame.clone());
             }
@@ -348,9 +305,6 @@ impl Capturer for SckCapturer {
     }
 }
 
-// ───────────────────────────── 光标 ─────────────────────────────
-
-/// 定期读取系统当前的光标形状，变化时才返回。
 #[derive(Default)]
 struct CursorReader {
     checked: Option<Instant>,
@@ -381,9 +335,7 @@ impl CursorReader {
     }
 }
 
-/// 系统当前的光标（按显示器的缩放比例渲染成物理像素大小的 RGBA）。
 fn current_cursor(scale: f64) -> Option<CursorShape> {
-    // 已标记为过时，但仍然是读取"其他程序设置的光标"的唯一办法（macOS 27 上照常可用）
     #[allow(deprecated)]
     let cursor = objc2_app_kit::NSCursor::currentSystemCursor()?;
     let image = cursor.image();
@@ -423,7 +375,6 @@ fn current_cursor(scale: f64) -> Option<CursorShape> {
     })
 }
 
-/// 预乘 alpha 的 RGBA → 普通 RGBA
 fn unpremultiply(rgba: &mut [u8]) {
     for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
@@ -446,7 +397,6 @@ mod tests {
         assert_eq!(px, [255, 0, 0, 255, 255, 255, 255, 128, 0, 0, 0, 0]);
     }
 
-    /// 读取光标形状不需要任何权限
     #[test]
     fn reads_cursor() {
         let Some(c) = current_cursor(2.0) else {
@@ -469,7 +419,6 @@ mod tests {
         assert!(r.poll(2.0).is_none(), "形状没变时不应重复返回");
     }
 
-    /// 需要"屏幕与系统录音"权限。`cargo test --lib sck_capture -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn sck_capture() {
@@ -495,7 +444,6 @@ mod tests {
             assert_eq!((frame.width, frame.height), size);
             assert_eq!(frame.gpu.as_ref().expect("画面应当在 GPU 上").size(), size);
             assert!(frame.captured.elapsed() < Duration::from_millis(500));
-            // 软件编码需要时仍能按目标尺寸读回 BGRA
             let pixels = frame.pixels().unwrap();
             assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
             assert!(pixels.iter().any(|&b| b != 0));
@@ -503,9 +451,6 @@ mod tests {
         }
     }
 
-    /// 本机的主显示器调黑（gamma 表全是 0，防窥模式就是这样做的，见 `virtual_display` 的 `curtain`）时采集到的画面
-    /// 不变：gamma 表在帧缓冲后面。需要"屏幕与系统录音"权限；本机屏幕会黑 1 秒左右（测试进程崩溃了系统也会恢复）。
-    /// `cargo test --lib gamma_is_not_captured -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn gamma_is_not_captured() {
@@ -516,7 +461,6 @@ mod tests {
             return;
         }
         let id = macos::display(0).expect("没有显示器").id;
-        // 画面不变时 ScreenCaptureKit 不交新的帧：每次重新打开采集，取第一帧的平均亮度
         let brightness = || {
             let mut cap = SckCapturer::open(0, 30, 360, false).expect("打开采集");
             let mut pool = FramePool::default();

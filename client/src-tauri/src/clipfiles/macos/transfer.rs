@@ -1,6 +1,3 @@
-//! Materialize one top-level item at a time. Listings are relative to the offered folder.
-//! Only directories we created inside the private stage can become a child's parent.
-
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

@@ -17,7 +17,7 @@ class AudioBufferTest {
         assertNull(buffer.pull(block))
         buffer.push(packet(), 1920, false, 1_040_000)
         assertEquals(1_000_000L, buffer.pull(block)!!.hostUs)
-        assertEquals(0, block[0].toInt()) // 渐入
+        assertEquals(0, block[0].toInt())
         assertEquals(12_000, block[400].toInt())
         assertEquals(-12_000, block[401].toInt())
     }
@@ -73,7 +73,7 @@ class AudioBufferTest {
         repeat(3) { buffer.push(packet(), 1920, it == 0, it * 20_000L) }
         buffer.pull(block)
         buffer.setExtraDelay(100)
-        assertNull(buffer.pull(block)) // 淡出后补齐
+        assertNull(buffer.pull(block))
         assertTrue(block[0] > block[block.size - 2])
         assertNull(buffer.pull(block))
         repeat(6) { buffer.push(packet(), 1920, false, 60_000L + it * 20_000) }
@@ -103,11 +103,6 @@ class AudioBufferTest {
         }
     }
 
-    /**
-     * 按 AudioPlayer 的循环仿真：每 10 ms 先放进已经到达的包（带网络到达时刻），再取 10 ms；100 ms 没有新包就把剩下的播完。
-     * 包基础延迟 5 ms，`late(发送时刻 ms)` 是额外晚到的毫秒数；按顺序到达，前面的晚了后面的跟着排队。
-     * `drift`：被控端按自己的时钟每 20 ms 一包，但在这边看间隔是 20 / (1 + drift) ms
-     */
     private fun simulate(seconds: Int, drift: Double = 0.0, late: (Double) -> Double): AudioBuffer {
         val buffer = AudioBuffer()
         val period = 20.0 / (1 + drift)
@@ -130,14 +125,12 @@ class AudioBufferTest {
         return buffer
     }
 
-    /** `times`（秒）开始各卡 `ms` 毫秒：期间发出的包都等到卡完才到 */
     private fun stalls(times: List<Int>, ms: Int): (Double) -> Double = { sent ->
         times.firstOrNull { sent >= it * 1000 && sent < it * 1000 + ms }?.let { it * 1000.0 + ms - sent } ?: 0.0
     }
 
     @Test
     fun occasionalStallsOnlyStarveTheFirstTime() {
-        // 每隔 15~45 秒卡 100 ms：只看断粮学的话，两次之间目标延迟已经回落，每次都会断
         val buffer = simulate(300, late = stalls(listOf(5, 37, 67, 109, 144, 181, 216, 246, 265, 281), 100))
         assertTrue("underruns ${buffer.underruns}", buffer.underruns <= 1)
         assertEquals(0, buffer.skips)
@@ -146,7 +139,6 @@ class AudioBufferTest {
 
     @Test
     fun latenessRaisesTargetBeforeStarving() {
-        // 先稳定到目标延迟回落到 40 ms，然后每 3 秒有一包晚到，每 10 秒多晚 5 ms：20、25……、45 ms
         val buffer = simulate(120) { sent ->
             if (sent < 60_000 || sent % 3000 >= 20) 0.0 else 20.0 + ((sent - 60_000) / 10_000).toInt() * 5
         }

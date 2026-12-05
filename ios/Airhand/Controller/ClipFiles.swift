@@ -1,9 +1,5 @@
 import Foundation
 
-/// 剪贴板里的文件（见 `airhand_link::files`）：
-/// * 对方复制的文件：提示一下，点“保存到‘文件’”时才向对方取（复制时只发清单），放在 App 的“文稿/Airhand”里，
-///   “文件” App 的“我的 iPhone › Airhand”能看到；
-/// * 本机的文件（菜单 → 发送文件）：打开文件交给 Rust，公告给对方，对方粘贴时才来取。
 enum ClipFiles {
     static var folder: URL {
         let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Airhand Plus", isDirectory: true)
@@ -86,7 +82,6 @@ enum ClipFiles {
         }
     }
 
-    /// 同名的文件已经有了：加上 (2)、(3)……
     private static func unique(_ name: String) -> String {
         let fm = FileManager.default
         if !fm.fileExists(atPath: folder.appendingPathComponent(name).path) { return name }
@@ -99,7 +94,6 @@ enum ClipFiles {
         return UUID().uuidString + "-" + name
     }
 
-    /// 把选好的文件公告给对方（文件描述符交给 Rust，由它关）
     static func offer(_ urls: [URL], to session: RemoteSession) {
         var files: [JSON] = []
         for url in urls {

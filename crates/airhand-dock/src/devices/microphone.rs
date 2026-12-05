@@ -1,25 +1,3 @@
-//! USB microphone (USB Audio Class 1.0).
-//!
-//! Every OS binds its built-in class driver (Windows `usbaudio.sys`, Linux `snd-usb-audio`), so the
-//! microphone is a recording device for any program, named after its product string ("Microphone
-//! (Airhand Microphone)" on Windows). The program writes PCM into it ([`Microphone::write`]); the
-//! host reads it as a real microphone's isochronous stream.
-//!
-//! The descriptors follow the simplest real USB microphones, which every class driver handles:
-//! a full-speed device with an AudioControl interface (input terminal "microphone", a feature unit
-//! with mute and volume, a USB streaming output terminal) and an AudioStreaming interface whose
-//! alternate setting 1 streams 16-bit PCM at one sample rate on isochronous IN endpoint 0x81. The
-//! endpoint is synchronous: each 1 ms frame carries exactly the frame's share of samples, the link's
-//! frame clock being the sample clock.
-//!
-//! # Buffering
-//!
-//! Written samples wait in a queue that empties in real time, `sample_rate` frames per second,
-//! whether or not the host reads: while a program records, into its packets; while none does, into
-//! nothing, as a real microphone's sound is lost when nobody records. So the latency is what the
-//! writer keeps queued ([`Microphone::queued`]), at any moment a recording starts. When the queue
-//! runs dry the host gets silence; when it is full, writes are cut short.
-
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -38,51 +16,34 @@ const INPUT_TERMINAL: u8 = 1;
 const FEATURE_UNIT: u8 = 2;
 const OUTPUT_TERMINAL: u8 = 3;
 
-/// UAC1 class requests (`bRequest`).
 mod uac {
     pub const SET_CUR: u8 = 0x01;
     pub const GET_CUR: u8 = 0x81;
     pub const GET_MIN: u8 = 0x82;
     pub const GET_MAX: u8 = 0x83;
     pub const GET_RES: u8 = 0x84;
-    /// Feature unit control selectors.
     pub const MUTE: u8 = 0x01;
     pub const VOLUME: u8 = 0x02;
-    /// Endpoint control selector.
     pub const SAMPLING_FREQ: u8 = 0x01;
 }
 
-/// Volume range of the feature unit, in 1/256 dB: -48 dB to 0 dB in 1 dB steps.
 const VOLUME_MIN: i16 = -48 * 256;
 const VOLUME_MAX: i16 = 0;
 const VOLUME_RES: i16 = 256;
-/// "Minus infinity" in UAC1: silence.
 const VOLUME_SILENCE: i16 = i16::MIN;
 
-/// While the host streams, packets drain the queue. If none came for this long the host stopped
-/// reading without saying so, and the queue drains by the clock again.
 const STREAM_STALL: Duration = Duration::from_millis(100);
 
-/// How a [`Microphone`] is set up. `Default`: 48 kHz mono, 200 ms of buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MicrophoneConfig {
-    /// Samples per second, 8000-96000; the microphone offers only this rate. Default 48000.
     pub sample_rate: u32,
-    /// 1 (mono) or 2 (stereo). Default 1.
     pub channels: u8,
-    /// How much audio the queue holds, 10 ms to 10 s. Default 200 ms.
     pub buffer: Duration,
-    /// USB vendor and product id. Class drivers bind by class, so these only identify the device.
-    /// Default 1D6B:0101, the id of Linux's USB audio gadget, the same kind of software device.
     pub vendor_id: u16,
     pub product_id: u16,
     pub manufacturer: String,
-    /// The product name, which OSes show for the recording device. Default "Virtual Microphone".
     pub product: String,
-    /// USB serial number (1-126 ASCII letters and digits), or none. With one, Windows recognizes
-    /// the microphone wherever it is plugged, so programs and the default device setting find it
-    /// again after it was unplugged; microphones plugged at the same time need different serials.
     pub serial: Option<String>,
 }
 
@@ -159,12 +120,10 @@ impl MicrophoneConfig {
         Ok(())
     }
 
-    /// Bytes of one frame (a sample of every channel).
     fn frame_bytes(&self) -> usize {
         usize::from(self.channels) * 2
     }
 
-    /// The largest packet: one 1 ms frame's worth of samples, rounded up.
     fn max_packet(&self) -> u16 {
         (self.sample_rate.div_ceil(1000) as usize * self.frame_bytes()) as u16
     }
@@ -175,69 +134,55 @@ impl MicrophoneConfig {
         #[rustfmt::skip]
         let device = [
             18,
-            0x01, // DEVICE
+            0x01,
             0x00,
-            0x02, // bcdUSB 2.00
+            0x02,
             0x00,
             0x00,
-            0x00, // class per interface
-            64,   // bMaxPacketSize0
+            0x00,
+            64,
             vid_lo,
             vid_hi,
             pid_lo,
             pid_hi,
             0x00,
-            0x01, // bcdDevice 1.00
+            0x01,
             1,
             2,
-            u8::from(self.serial.is_some()) * 3, // iManufacturer, iProduct, iSerialNumber
-            1,                                   // bNumConfigurations
+            u8::from(self.serial.is_some()) * 3,
+            1,
         ];
 
         let ch = self.channels;
-        // Left and right, or mono without a position (Windows makes that front center).
         let channel_config: u16 = if ch == 2 { 0x0003 } else { 0x0000 };
         let [cc_lo, cc_hi] = channel_config.to_le_bytes();
         let [rate0, rate1, rate2, _] = self.sample_rate.to_le_bytes();
         let [mps_lo, mps_hi] = self.max_packet().to_le_bytes();
 
-        // Class-specific AudioControl descriptors, after the header.
         #[rustfmt::skip]
         let mut units = vec![
-            // Input terminal: microphone
             12, 0x24, 0x02, INPUT_TERMINAL, 0x01, 0x02, 0, ch, cc_lo, cc_hi, 0, 0,
         ];
-        // Feature unit: mute and volume on the master channel, nothing per channel.
         units.extend_from_slice(&[7 + ch + 1, 0x24, 0x06, FEATURE_UNIT, INPUT_TERMINAL, 1, 0x03]);
         units.extend(std::iter::repeat_n(0x00, usize::from(ch)));
-        units.push(0); // iFeature
-        // Output terminal: USB streaming
+        units.push(0);
         units.extend_from_slice(&[9, 0x24, 0x03, OUTPUT_TERMINAL, 0x01, 0x01, 0, FEATURE_UNIT, 0]);
         let [ac_lo, ac_hi] = (9 + units.len() as u16).to_le_bytes();
 
         #[rustfmt::skip]
         let mut config = vec![
-            // Configuration (total length patched below): 2 interfaces, bus powered, 100 mA
             9, 0x02, 0, 0, 2, 1, 0, 0x80, 50,
-            // Interface 0: AudioControl
             9, 0x04, AUDIO_CONTROL, 0, 0, 0x01, 0x01, 0x00, 0,
-            // AC header: UAC 1.00, one streaming interface (1)
             9, 0x24, 0x01, 0x00, 0x01, ac_lo, ac_hi, 1, AUDIO_STREAMING,
         ];
         config.extend_from_slice(&units);
         #[rustfmt::skip]
         config.extend_from_slice(&[
-            // Interface 1, alternate 0: no bandwidth
             9, 0x04, AUDIO_STREAMING, 0, 0, 0x01, 0x02, 0x00, 0,
-            // Interface 1, alternate 1: streaming
             9, 0x04, AUDIO_STREAMING, 1, 1, 0x01, 0x02, 0x00, 0,
-            // AS general: from the output terminal, 1 frame of delay, PCM
             7, 0x24, 0x01, OUTPUT_TERMINAL, 1, 0x01, 0x00,
-            // Format type I: channels, 2-byte subframes, 16 bits, one discrete rate
             11, 0x24, 0x02, 0x01, ch, 2, 16, 1, rate0, rate1, rate2,
-            // Endpoint 0x81: isochronous, synchronous, one packet per frame
             9, 0x05, EP_IN, 0x0D, mps_lo, mps_hi, 1, 0, 0,
-            // Class-specific endpoint: no sampling frequency or pitch control
             7, 0x25, 0x01, 0x00, 0, 0, 0,
         ]);
         let [total_lo, total_hi] = (config.len() as u16).to_le_bytes();
@@ -247,32 +192,21 @@ impl MicrophoneConfig {
     }
 }
 
-/// The host's settings of the microphone's feature unit (Windows: "Levels" in the device's
-/// properties). Already applied to what the host receives.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MicrophoneControls {
     pub muted: bool,
-    /// Gain in dB, -48 to 0 (`f32::NEG_INFINITY`: silenced).
     pub volume_db: f32,
 }
 
 struct Stream {
-    /// Interleaved samples waiting for the host.
     queue: VecDeque<i16>,
-    /// Most samples the queue holds.
     capacity: usize,
-    /// The host selected the streaming alternate setting.
     streaming: bool,
-    /// When the host last took a packet.
     last_packet: Instant,
-    /// The queue has been drained up to here: by the clock while the host takes no packets, by
-    /// packets (this is then when the last one was taken) while it does.
     drained_to: Instant,
-    /// Frame of the last packet sent in this stream.
     last_frame: Option<u64>,
     muted: bool,
     volume: i16,
-    /// Linear gain of `muted` and `volume`.
     gain: f32,
 }
 
@@ -298,14 +232,10 @@ impl Stream {
         self.gain = if muted || volume == VOLUME_SILENCE { 0.0 } else { 10f32.powf(f32::from(volume) / 256.0 / 20.0) };
     }
 
-    /// Whether the host is taking packets right now.
     fn live(&self, now: Instant) -> bool {
         self.streaming && now.saturating_duration_since(self.last_packet) < STREAM_STALL
     }
 
-    /// Drops what the clock has consumed since `drained_to` while nobody took packets. A host that
-    /// stopped taking packets without a word stopped at its last one, so the clock takes over from
-    /// there, not from when that was noticed.
     fn settle(&mut self, now: Instant, rate: u32, channels: usize) {
         if self.live(now) {
             return;
@@ -315,13 +245,11 @@ impl Stream {
         if frames == 0 {
             return;
         }
-        // Advance by exactly those frames, so fractions of a frame carry over.
         self.drained_to += Duration::from_nanos((u128::from(frames) * 1_000_000_000 / u128::from(rate)) as u64);
         let samples = (frames as usize).saturating_mul(channels).min(self.queue.len());
         self.queue.drain(..samples);
     }
 
-    /// Starts or stops streaming (alternate setting 1 or not, connection events).
     fn set_streaming(&mut self, on: bool, rate: u32, channels: usize) {
         let now = Instant::now();
         self.settle(now, rate, channels);
@@ -332,7 +260,6 @@ impl Stream {
     }
 }
 
-/// The device behind [`Microphone`].
 pub struct Mic {
     info: DeviceInfo,
     config: MicrophoneConfig,
@@ -349,8 +276,6 @@ impl fmt::Debug for Mic {
     }
 }
 
-/// Samples of frames `from..to` (1 ms frames) at `rate`: fractional rates (44.1 kHz) spread
-/// evenly, 44 or 45 per frame.
 fn frames_between(rate: u32, from: u64, to: u64) -> u64 {
     let at = |frame: u64| (u128::from(frame) * u128::from(rate) / 1000) as u64;
     at(to) - at(from)
@@ -375,7 +300,6 @@ impl Mic {
         self.stream.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A request to the feature unit: (outcome).
     fn feature_unit(&self, setup: &SetupPacket, data: &[u8], reply: &mut [u8]) -> ControlOutcome {
         let (selector, channel) = (setup.value_high(), setup.value_low());
         if channel != 0 {
@@ -415,13 +339,11 @@ impl Mic {
         }
     }
 
-    /// A request to the streaming endpoint: only its (fixed) sampling frequency.
     fn endpoint(&self, setup: &SetupPacket, reply: &mut [u8]) -> ControlOutcome {
         if setup.value_high() != uac::SAMPLING_FREQ {
             return ControlOutcome::Stall;
         }
         match setup.request {
-            // The one rate there is; hosts that set it anyway set that one.
             uac::SET_CUR => ControlOutcome::Ack,
             uac::GET_CUR => {
                 let rate = self.config.sample_rate.to_le_bytes();
@@ -459,7 +381,6 @@ impl UsbDevice for Mic {
         }
         let rate = self.config.sample_rate;
         let mut s = self.stream();
-        // Frames the host skipped: their sound is gone, as on a real bus.
         if let Some(last) = s.last_frame.filter(|&last| frame > last + 1) {
             let lost = (frames_between(rate, last + 1, frame) as usize).saturating_mul(self.channels);
             let n = lost.min(s.queue.len());
@@ -520,7 +441,6 @@ pub struct Microphone {
 }
 
 impl Microphone {
-    /// A 48 kHz mono microphone with the default names and no serial number.
     pub fn new() -> Self {
         Self::with_config(MicrophoneConfig::default()).expect("the default configuration is valid")
     }
@@ -533,13 +453,10 @@ impl Microphone {
         &self.device.device().config
     }
 
-    /// Queues interleaved 16-bit samples (whole frames; a partial frame at the end is ignored).
-    /// Returns how many frames were taken: fewer than given when the queue is full.
     pub fn write(&self, samples: &[i16]) -> usize {
         self.push(samples.len(), |out, i| out.push_back(samples[i]))
     }
 
-    /// Like [`write`](Self::write), with samples from -1.0 to 1.0 (clipped beyond).
     pub fn write_f32(&self, samples: &[f32]) -> usize {
         self.push(samples.len(), |out, i| out.push_back((samples[i].clamp(-1.0, 1.0) * 32767.0).round() as i16))
     }
@@ -556,7 +473,6 @@ impl Microphone {
         frames
     }
 
-    /// Frames waiting in the queue (it empties in real time, see the module documentation).
     pub fn queued(&self) -> usize {
         let dev = self.device.device();
         let mut s = dev.stream();
@@ -564,23 +480,19 @@ impl Microphone {
         s.queue.len() / dev.channels
     }
 
-    /// Frames the queue holds at most.
     pub fn capacity(&self) -> usize {
         let dev = self.device.device();
         dev.stream().capacity / dev.channels
     }
 
-    /// Drops everything queued.
     pub fn clear(&self) {
         self.device.device().stream().queue.clear();
     }
 
-    /// Whether the host is reading the microphone right now (a program is recording from it).
     pub fn is_streaming(&self) -> bool {
         self.device.device().stream().live(Instant::now())
     }
 
-    /// Mute and volume as the host set them.
     pub fn controls(&self) -> MicrophoneControls {
         let s = self.device.device().stream();
         MicrophoneControls {
@@ -589,12 +501,10 @@ impl Microphone {
         }
     }
 
-    /// Whether a host has imported the microphone.
     pub fn is_connected(&self) -> bool {
         self.device.is_connected()
     }
 
-    /// The generic device, for code that works with any [`UsbDevice`].
     pub fn device(&self) -> &VirtualDevice<Mic> {
         &self.device
     }
@@ -649,9 +559,7 @@ mod tests {
         assert!(info.has_isochronous());
         let config = info.config_descriptor();
         assert_eq!(config.len(), 109);
-        // The AC header's wTotalLength covers header, input terminal, feature unit, output terminal.
         assert_eq!(&config[18..27], &[9, 0x24, 0x01, 0x00, 0x01, 39, 0, 1, 1]);
-        // 48 kHz in the format type descriptor.
         assert!(config.windows(4).any(|w| w == [1, 0x80, 0xBB, 0x00]));
         assert_eq!(info.device_descriptor()[16], 3);
         assert_eq!(info.string(2).unwrap()[2..4], [b'T', 0]);
@@ -691,7 +599,6 @@ mod tests {
         assert_eq!(last.len(), 48, "a dry queue still sends a full packet of silence");
         assert!(mic.is_streaming());
 
-        // A skipped frame loses its samples.
         mic.write(&(0..200).collect::<Vec<_>>());
         packet(dev, 3);
         assert_eq!(packet(dev, 5)[0], 96, "frame 4 (samples 48-95) was skipped");
@@ -717,14 +624,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let left = mic.queued();
         assert!((1100..1600).contains(&left), "{left} frames left after 50 ms");
-        // While the host streams, only its packets take samples.
         let dev = mic.device().device();
         dev.on_link(LinkEvent::AlternateSetting { interface: AUDIO_STREAMING, alternate: 1 });
         let before = mic.queued();
         std::thread::sleep(Duration::from_millis(30));
         packet(dev, 0);
         assert_eq!(mic.queued(), before - 8);
-        // A host that stops taking packets without a word: the clock takes over again.
         std::thread::sleep(STREAM_STALL + Duration::from_millis(30));
         assert!(mic.queued() < before - 8 - 500);
         mic.clear();
@@ -743,7 +648,6 @@ mod tests {
         std::thread::sleep(STREAM_STALL / 2);
         assert_eq!(mic.queued(), 16_000 - 8, "still streaming: only packets take samples");
         std::thread::sleep(STREAM_STALL);
-        // Everything since the last packet, not just since the stall was noticed (8 frames per ms).
         let drained = 16_000 - 8 - mic.queued();
         let most = (last_packet.elapsed().as_millis() as usize + 1) * 8;
         assert!((1_200..=most).contains(&drained), "{drained} frames drained, at most {most}");
@@ -774,7 +678,6 @@ mod tests {
         mic.write(&[10_000; 48]);
         assert!(packet(dev, 1).iter().all(|&v| v == 0), "muted");
         assert_eq!(request(0xA1, uac::GET_MIN, uac::MUTE, &[], 1).0, ControlOutcome::Stall);
-        // Other entities, channels and the endpoint's one sampling rate.
         let other = SetupPacket { request_type: 0xA1, request: uac::GET_CUR, value: 0x0201, index: 0x0200, length: 2 };
         assert_eq!(dev.control(&other, &[], &mut [0; 2]), ControlOutcome::Stall);
         let freq = SetupPacket { request_type: 0xA2, request: uac::GET_CUR, value: 0x0100, index: 0x0081, length: 3 };

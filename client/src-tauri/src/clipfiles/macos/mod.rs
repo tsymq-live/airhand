@@ -1,5 +1,3 @@
-//! macOS receives clipboard offers from the menu bar. The general pasteboard is independent.
-
 mod staging;
 mod transfer;
 
@@ -108,8 +106,6 @@ pub fn cancel() {
     refresh();
 }
 
-/// Snapshot before showing the panel. A copy in another session while the panel is open
-/// cannot switch which files the user is accepting.
 pub fn choose(app: &AppHandle) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -226,7 +222,6 @@ fn recover() -> io::Result<()> {
     staging::recover(&staging::config_dir()?)
 }
 
-/// The worker must finish before uninstall removes its recovery record or resets permissions.
 pub fn shutdown() -> io::Result<()> {
     let job = {
         let mut state = inbox().lock().unwrap();

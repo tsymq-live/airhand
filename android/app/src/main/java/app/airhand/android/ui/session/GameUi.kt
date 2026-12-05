@@ -103,23 +103,12 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/*
- * 游戏按键的界面：菜单里的"游戏按键"页（开关、选方案、新建、编辑）、编辑方案时盖在画面上的工具栏和设置面板、
- * 选键的面板、第一次打开时的说明。按钮本身由 GameLayer 画，触摸由 GameControls / LayoutEditor 处理
- */
-
 @Composable
 private fun strings(): (Int) -> String {
     val ctx = LocalContext.current
     return remember(ctx) { { id: Int -> ctx.getString(id) } }
 }
 
-// ───────────────────────────── 菜单里的"游戏按键"页 ─────────────────────────────
-
-/**
- * 开关（记在这台设备上）、方案列表（点一下就换上并收起菜单）、每个方案的重命名 / 复制 / 删除、新建、编辑。
- * [onEdit]：编辑这个方案（收起菜单、进入编辑）
- */
 @Composable
 fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
     val games = AirhandApp.instance.games
@@ -166,7 +155,6 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
             selected = l.id == current?.id,
             summary = GameKeys.summary(l, text),
             onSelect = {
-                // 选了就是要用：打开并收起菜单，马上能试
                 games.setDevice(code, on = true, layout = l.id)
                 onClose()
             },
@@ -219,7 +207,6 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
             creating = false
             val l = games.create(t)
             games.setDevice(code, on = true, layout = l.id)
-            // 新建的方案多半要改：直接进入编辑
             onEdit(l)
         }
     }
@@ -269,7 +256,6 @@ private fun LayoutRow(
     }
 }
 
-/** 新建方案：从哪个模板开始 */
 @Composable
 private fun TemplateDialog(onDismiss: () -> Unit, onPick: (GameTemplate) -> Unit) {
     AlertDialog(
@@ -296,19 +282,11 @@ private fun TemplateDialog(onDismiss: () -> Unit, onPick: (GameTemplate) -> Unit
     )
 }
 
-// ───────────────────────────── 编辑方案 ─────────────────────────────
-
 private sealed interface Pick {
     data object Add : Pick
     data class Replace(val id: Int, val binds: List<String>) : Pick
 }
 
-/**
- * 编辑方案时盖在画面上的东西：上面一条工具栏（撤销、添加、方案设置、取消、完成），
- * 选中按钮时它的设置面板放在按钮的另一边（不挡住它），什么都没选时一行提示。
- * 工具栏挡住了按钮时可以按着左边的把手拖开；提示不挡触摸。
- * 拖动按钮、点选、捏合调大小由 [LayoutEditor] 在画面上处理
- */
 @Composable
 fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) {
     var pick by remember { mutableStateOf<Pick?>(null) }
@@ -318,7 +296,6 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
 
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         val sel = ed.selected?.let { ed.layout.control(it) }
-        // 面板放在选中的按钮的另一边；选中时定下来，拖着按钮过中线也不跳
         val onLeft = remember(ed.selected) { sel != null && sel.x > 0.5f }
         when {
             sel != null -> SidePanel(onLeft) {
@@ -327,7 +304,6 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
             ed.settings -> SidePanel(left = false) { LayoutPanel(ed) }
         }
 
-        // 工具栏（和下面的提示）：默认在上方正中，可以拖开；不会拖出屏幕
         var offset by remember { mutableStateOf(Offset.Zero) }
         var size by remember { mutableStateOf(IntSize.Zero) }
         val maxW = constraints.maxWidth.toFloat()
@@ -350,7 +326,6 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
         ) {
             EditToolbar(ed, onAdd = { pick = Pick.Add }, onCancel = cancel, onDone = onDone, onDrag = { drag(it) })
             if (sel == null && !ed.settings) {
-                // 不用 Surface：提示下面的按钮照样按得到
                 Text(
                     stringResource(R.string.game_edit_hint, ed.layout.name),
                     color = Color.White,
@@ -371,7 +346,6 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
             initial = emptyList(),
             onStick = { keys, analog ->
                 pick = null
-                // 方向键不浮动：和手柄上的一样按在哪个方向就是哪个
                 ed.add { id -> GameStick(id, 0.5f, 0.5f, keys = keys, analog = analog, floating = keys != GameBind.DPAD) }
             },
             onPick = { binds ->
@@ -418,7 +392,6 @@ private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Uni
                 .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 把手：按着拖动整条工具栏（挡住按钮时挪开）
             Box(
                 Modifier
                     .size(width = 32.dp, height = 48.dp)
@@ -455,7 +428,6 @@ private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Uni
     }
 }
 
-/** 侧边的设置面板（挡住触摸，不会点到后面的按钮） */
 @Composable
 private fun BoxScope.SidePanel(left: Boolean, content: @Composable ColumnScope.() -> Unit) {
     Surface(
@@ -511,7 +483,6 @@ private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: 
     }
 }
 
-/** 一行"名字：值"，点一下改 */
 @Composable
 private fun ValueRow(title: String, value: String, onClick: () -> Unit) {
     Row(
@@ -530,7 +501,6 @@ private fun ValueRow(title: String, value: String, onClick: () -> Unit) {
     }
 }
 
-/** 滑块：拖一次（不管拖了多少下）只算一步撤销 */
 @Composable
 private fun EditSlider(ed: LayoutEditor, key: Any, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     var sliding by remember(key) { mutableStateOf(false) }
@@ -592,7 +562,6 @@ private fun ColumnScope.ControlPanel(ed: LayoutEditor, c: GameControl, onPick: (
         }
         is GameStick -> {
             FieldLabel(stringResource(R.string.game_stick_keys))
-            // 键盘的 WASD / 方向键，画面上的手柄的方向键 / 左摇杆 / 右摇杆
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StickKinds.forEach { (keys, analog, title) ->
                     FilterChip(
@@ -655,7 +624,6 @@ private fun ColumnScope.ControlPanel(ed: LayoutEditor, c: GameControl, onPick: (
     }
 }
 
-/** 摇杆的几种：按哪几个键（手柄的摇杆不按键）、手柄的哪个摇杆、显示的名字（null 用 [stickKindTitle]） */
 private val StickKinds: List<Triple<List<String>, PadStick?, String?>> = listOf(
     Triple(GameBind.WASD, null, "W A S D"),
     Triple(GameBind.ARROWS, null, "↑ ← ↓ →"),
@@ -670,7 +638,6 @@ private fun stickKindTitle(analog: PadStick?): Int = when (analog) {
     null -> R.string.game_pad_dpad
 }
 
-/** 手柄的按钮、摇杆：说一声它们发给对方电脑上的虚拟手柄，对方要能接手柄 */
 @Composable
 private fun PadNote() {
     Text(
@@ -681,7 +648,6 @@ private fun PadNote() {
     )
 }
 
-/** 转视角灵敏度的滑块按对数走：0.25× … 1× … 4×，1× 在正中间 */
 private fun lookToSlider(v: Float) = ln(v / GameLayout.MIN_LOOK) / ln(GameLayout.MAX_LOOK / GameLayout.MIN_LOOK)
 
 private fun sliderToLook(p: Float): Float {
@@ -722,13 +688,6 @@ private fun ColumnScope.LayoutPanel(ed: LayoutEditor) {
     }
 }
 
-// ───────────────────────────── 选键 ─────────────────────────────
-
-/**
- * 选键：平时点一个键就选好了；打开"组合键"之后可以按顺序点最多 3 个（一起按下，例如 Ctrl+1），再点"确定"。
- * [onStick] 不为 null 时（添加）最上面还有摇杆（按哪几个键、手柄的哪个摇杆）；最下面是画面上的手柄的按钮。
- * 选快捷键时 [keyboardOnly]：只列键盘上的键、一直是组合键（最多 [maxKeys] 个）；[macKeys] 控制 Mac 时 Win / Alt 写成 ⌘ / ⌥
- */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun KeyPicker(
@@ -819,7 +778,6 @@ internal fun KeyPicker(
     }
 }
 
-/** 键名；控制 Mac 时 Win 键写成 ⌘、Alt 写成 ⌥（和键盘上方的特殊键一样） */
 internal fun keyLabel(code: String, mac: Boolean, text: (Int) -> String): String = when {
     !mac -> GameKeys.label(code, text)
     code == "MetaLeft" -> "⌘"
@@ -839,7 +797,6 @@ private fun GroupTitle(text: String) {
     )
 }
 
-/** 一个键帽；[badge] 是组合键里的第几个 */
 @Composable
 private fun KeyCap(label: String, selected: Boolean = false, badge: String? = null, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
@@ -865,8 +822,6 @@ private fun KeyCap(label: String, selected: Boolean = false, badge: String? = nu
         }
     }
 }
-
-// ───────────────────────────── 第一次打开时的说明 ─────────────────────────────
 
 @Composable
 fun GameTips(onDone: () -> Unit) {

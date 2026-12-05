@@ -1,11 +1,3 @@
-// 控制台的 Worker：和控制端服务之间的 WebSocket，画面的解码（WebCodecs）和绘制（OffscreenCanvas），声音的解码。
-// 主线程（console.ts）只处理 JSON 和界面，它忙的时候画面、确认和声音照样走。
-//
-// 协议见 crates/airhand-link/src/console.rs。文本消息原样交给主线程；二进制是 `ch u32 LE | 媒体包`（media.ts），
-// 按 ch 交给会话的画面（View）：画面一到就确认（ack.ts）再解码，声音解码后直接交给音频线程，光标交给主线程（它要改 CSS）。
-// 同时看对方的好几个显示器时（多屏）一个会话有好几路画面：每一路一个 canvas、一个解码器（VideoPlayer），
-// 按画面包头里的第几路交给它，确认、要关键帧也各路各算各的。
-// 本机麦克风的声音从音频线程直接送到这里（mic-encoder.ts），编码之后发给控制端服务（二进制，见 media.ts 的 micMessage）。
 import { AckCoalescer, ackMessage } from "./ack";
 import type { Codec } from "./api";
 import { AudioStream } from "./audio-decoder";
@@ -17,81 +9,50 @@ import { VideoPlayer } from "./video";
 
 declare const self: DedicatedWorkerGlobalScope;
 
-/** 主线程 → Worker */
 export type ToWorker =
-  /** 连接控制端服务（断了之后由主线程决定什么时候重连） */
   | { t: "open"; url: string }
-  /** 断开（主线程等回复超时了）：之后和断线一样处理 */
   | { t: "close"; reason: string }
-  /** 一条文本消息（JSON 命令） */
   | { t: "send"; text: string }
-  /** 一条二进制消息（剪贴板里的文件的内容，见 files.ts） */
   | { t: "binary"; data: ArrayBuffer }
-  /** 一个会话的画面（第 0 路的 canvas）：会话建立时交过来，之后一直在这里绘制 */
   | { t: "view"; id: number; canvas: OffscreenCanvas }
-  /** 第 stream 路画面的 canvas（多屏）：要看这一路之前交过来 */
   | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas }
   | { t: "drop"; id: number }
-  /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
-  /** 通道 ch（connect 时选的）的媒体包交给画面 id：这个画面之前的通道作废，解码器、缓冲从头开始 */
   | { t: "bind"; ch: number; id: number }
-  /** ch 的会话 ID（connect 的回复）：现在可以确认画面了 */
   | { t: "sid"; ch: number; sid: number }
-  /** 会话结束了：ch 的包不再要 */
   | { t: "unbind"; ch: number }
-  /** 音画同步开关 */
   | { t: "sync"; id: number; on: boolean }
-  /** 声音输出（音频线程的端口，见 audio.ts）；null = 不播放 */
   | { t: "audio"; id: number; port: MessagePort | null }
-  /** 本机麦克风（采集它的音频线程的端口，见 mic.ts）；null = 不发 */
   | { t: "mic"; id: number; port: MessagePort | null }
-  /** 声音时钟：被控端 hostUs 采集的声音在 at（performance.timeOrigin 时基的绝对时间，毫秒）被听到 */
   | { t: "clock"; id: number; hostUs: number; at: number; appliedMs: number }
-  /** 主线程要关键帧（例如刚切回这个会话）：每一路 */
   | { t: "keyframe"; id: number };
 
-/** Worker → 主线程 */
 export type FromWorker =
   | { t: "open" }
-  /** WebSocket 断了（所有通道随之作废） */
   | { t: "closed" }
   | { t: "text"; text: string }
-  /** 光标包（见 media.ts） */
   | { t: "cursor"; id: number; pkt: Uint8Array }
-  /** 第 stream 路画面的大小变了 */
   | { t: "size"; id: number; stream: number; w: number; h: number }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number; codec: Codec }
-  /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
-  /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
   | { t: "fileData"; req: number; err: number; data: Uint8Array };
 
-/** 服务 → 控制台的二进制消息里，这个通道号是剪贴板里的文件的内容（见 console.rs 的 FILE_CHANNEL） */
 const FILE_CHANNEL = 0xffffffff;
 
-/** 往控制端服务排着没发出去的超过这么多就断开（那边已经不收了） */
 const MAX_BUFFERED = 2 * 1024 * 1024;
-/** 剪贴板里的文件的内容（每块最多 1 MiB）：排着的超过这么多就等一会儿再发，加上这一块也到不了 MAX_BUFFERED */
 const MAX_BUFFERED_FILES = 512 * 1024;
-/** 同一个画面两次要关键帧至少隔这么久（解码出错时这里自己要的、主线程要的都算） */
 const KEYFRAME_GAP_MS = 500;
 const STATS_MS = 1000;
 
-/** 会话的一次连接 */
 interface Chan {
   ch: number;
   view: View;
-  /** connect 回复之后才知道 */
   sid: number | null;
-  /** sid 还不知道时每一路收到的最新一帧，知道之后补发确认（确认是累积的） */
   unacked: Map<number, number>;
-  /** 每一路的画面确认（合并连着到的几帧） */
   acks: Map<number, AckCoalescer>;
 }
 
-/** 第 stream 路的确认合并（第一次用到时建） */
 function acksOf(chan: Chan, stream: number): AckCoalescer {
   let a = chan.acks.get(stream);
   if (!a) {
@@ -101,28 +62,21 @@ function acksOf(chan: Chan, stream: number): AckCoalescer {
   return a;
 }
 
-/** 一路画面：canvas 和它的解码器 */
 interface Screen {
   video: VideoPlayer;
-  /** 上次请被控端给这一路编关键帧的时刻 */
   keyAt: number;
-  /** 这次连接收到过这一路的画面（只看一个显示器时别的路的 canvas 闲着，不用替它们要关键帧） */
   seen: boolean;
 }
 
-/** 一个会话的画面（每一路一个）和声音 */
 class View {
   readonly id: number;
   readonly sync = new AvSync();
   readonly audio = new AudioStream();
-  /** 本机麦克风：编好的声音包发给控制端服务（还没连上、不知道 sid 时丢掉） */
   readonly mic = new MicEncoder((pkt) => {
     const sid = this.chan?.sid;
     if (sid != null) send(media.micMessage(sid, pkt));
   });
-  /** 每一路画面（主线程交过来 canvas 的那几路） */
   readonly screens = new Map<number, Screen>();
-  /** 现在显示的连接 */
   chan: Chan | null = null;
 
   constructor(id: number, canvas: OffscreenCanvas) {
@@ -130,7 +84,6 @@ class View {
     this.addCanvas(0, canvas);
   }
 
-  /** 第 stream 路画面画在 canvas 上 */
   addCanvas(stream: number, canvas: OffscreenCanvas) {
     this.screens.get(stream)?.video.dispose();
     const id = this.id;
@@ -146,7 +99,6 @@ class View {
     this.screens.set(stream, { video, keyAt: -Infinity, seen: false });
   }
 
-  /** 新的连接：解码器、缓冲、音画同步的测量都从头开始 */
   reset() {
     for (const s of this.screens.values()) {
       s.video.reset();
@@ -156,13 +108,11 @@ class View {
     this.sync.reset();
   }
 
-  /** 音画同步的输入变了：声音要不要额外等画面 */
   updateSync() {
     const extra = this.sync.update(performance.now());
     if (extra !== null) this.audio.setExtraDelay(extra);
   }
 
-  /** 请被控端给第 stream 路编一个关键帧：所有的请求都经过这里限流（每一路各算各的）；还没连上（不知道 sid）时不要 */
   requestKeyframe(stream: number) {
     const sid = this.chan?.sid;
     const screen = this.screens.get(stream);
@@ -172,7 +122,6 @@ class View {
     send(JSON.stringify(stream === 0 ? { cmd: "keyframe", sid } : { cmd: "keyframe", sid, stream }));
   }
 
-  /** 解码最慢的一路的平均耗时 */
   get decodeMs(): number {
     let ms = 0;
     for (const s of this.screens.values()) ms = Math.max(ms, s.video.decodeAvg);
@@ -184,14 +133,12 @@ let ws: WebSocket | null = null;
 const views = new Map<number, View>();
 const chans = new Map<number, Chan>();
 
-// 仅开发模式：方便用 DevTools / 自动化脚本查看画面的状态（例如 scripts/measure-avsync.mjs），和页面的 __airhand 一样
 if (import.meta.env.DEV) Object.assign(self, { __airhand: { views } });
 
 function post(m: FromWorker, transfer: Transferable[] = []) {
   self.postMessage(m, { transfer });
 }
 
-/** 排着要发的文件的内容：WebSocket 排着的不多了才发（不和画面确认、输入抢；也不因为排多了被当成对方不收而断开） */
 const fileQueue: ArrayBuffer[] = [];
 let fileTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -231,7 +178,6 @@ function open(url: string) {
     if (typeof e.data === "string") post({ t: "text", text: e.data });
     else onBinary(e.data);
   };
-  // 出错之后总会触发 close。服务那边的会话随这条连接一起结束了
   s.onclose = () => {
     if (ws !== s) return;
     ws = null;
@@ -256,8 +202,6 @@ function onBinary(buf: ArrayBuffer) {
   const view = chan.view;
   switch (media.kind(dv)) {
     case media.VIDEO: {
-      // 收到就确认（编码格式不认识的也确认，然后丢掉），被控端的在途帧控制因此把这一段也算进去。
-      // 还没有 canvas 的路（不应该发生：主线程要看一路之前先交过来）也确认，画面丢掉
       const stream = media.videoStream(dv);
       acksOf(chan, stream).push(dv.getUint32(4, true));
       const h = media.videoHeader(dv);
@@ -356,7 +300,6 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       views.delete(m.id);
       return;
     case "sync":
-      // 不生效时排着的画面马上显示，声音也不再为画面额外等
       view.sync.enabled = m.on;
       if (!m.on) for (const s of view.screens.values()) s.video.flush();
       view.updateSync();

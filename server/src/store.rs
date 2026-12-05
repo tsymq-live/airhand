@@ -1,7 +1,3 @@
-//! SQLite 数据访问层：用户、OAuth 绑定、会话、邀请码、云端设备与分组、热配置、审计与连接日志。
-//!
-//! 所有方法通过 `tokio::task::spawn_blocking` 访问 SQLite，绝不在异步执行器线程或 Broker 锁内阻塞磁盘 IO。
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -500,7 +496,6 @@ impl Store {
                 [pkcs8],
             )?;
         }
-        // 启动时将所有边缘节点持久化状态归位为 offline，等待 WSS 心跳恢复。
         let _ = conn.execute("UPDATE relay_nodes SET status = 'offline'", []);
 
         Ok(Arc::new(Self {
@@ -533,8 +528,6 @@ impl Store {
         .await
         .map_err(|e| StoreError::Internal(e.into()))?
     }
-
-    // ───────────────────────────── Setup & Bootstrap ─────────────────────────────
 
     pub async fn needs_setup(&self) -> StoreResult<bool> {
         self.db_task(|conn| Ok(admin_count(conn)? == 0)).await
@@ -645,8 +638,6 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-
-    // ───────────────────────────── Password Auth & Profile ─────────────────────────────
 
     pub async fn register_password_user(
         &self,
@@ -965,19 +956,16 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── Email Codes & Password Reset ─────────────────────────────
-
     pub async fn find_user_by_email(&self, email: &str) -> StoreResult<Option<UserRecord>> {
         let email_norm = normalize_email(email);
         if email_norm.is_empty() {
             return Ok(None);
         }
         self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, username, display_name, email, email_verified, role, disabled,
-                        password_hash IS NOT NULL, created_at, updated_at, last_login_at
-                 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2",
-            )?;
+            let sel_sql = format!(
+                "SELECT {USER_SELECT_COLS} FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2"
+            );
+            let mut stmt = conn.prepare(&sel_sql)?;
             let mut rows = stmt
                 .query_map([&email_norm], map_user_record)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1222,11 +1210,10 @@ impl Store {
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             consume_verified_code_tx(&tx, &code_id, now)?;
-            let mut stmt = tx.prepare(
-                "SELECT id, username, display_name, email, email_verified, role, disabled,
-                        password_hash IS NOT NULL, created_at, updated_at, last_login_at
-                 FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2",
-            )?;
+            let sel_sql = format!(
+                "SELECT {USER_SELECT_COLS} FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2"
+            );
+            let mut stmt = tx.prepare(&sel_sql)?;
             let mut rows = stmt
                 .query_map([&email_norm], map_user_record)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1272,8 +1259,6 @@ impl Store {
         })
         .await
     }
-
-    // ───────────────────────────── User Sessions ─────────────────────────────
 
     pub async fn create_session(
         &self,
@@ -1438,8 +1423,6 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── OAuth Identities ─────────────────────────────
-
     pub async fn find_oauth_user(&self, profile: &OAuthProfile) -> StoreResult<Option<UserRecord>> {
         let provider = profile.provider.as_str().to_string();
         let uid = profile.provider_uid.clone();
@@ -1487,7 +1470,6 @@ impl Store {
         .await
     }
 
-    /// 首次 OAuth 登录自动建号（绝不按邮箱自动合并到已有账号，避免接管风险）。
     pub async fn register_oauth_user(
         &self,
         profile: OAuthProfile,
@@ -1497,7 +1479,6 @@ impl Store {
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let provider = profile.provider.as_str();
-            // 并发保护：若期间同一第三方身份已建号，直接返回该账号。
             if let Some(existing_uid) = tx
                 .query_row(
                     "SELECT user_id FROM oauth_identities WHERE provider = ?1 AND provider_uid = ?2",
@@ -1741,8 +1722,6 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── Invite Codes ─────────────────────────────
-
     pub async fn create_invite(
         &self,
         created_by: &str,
@@ -1833,66 +1812,6 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── Admin Users CRUD ─────────────────────────────
-
-    #[allow(dead_code)]
-    pub async fn list_users(&self, query: Option<String>) -> StoreResult<Vec<AdminUserView>> {
-        let query = query
-            .map(|q| q.trim().to_ascii_lowercase())
-            .filter(|q| !q.is_empty());
-        self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.role, u.disabled,
-                        u.password_hash IS NOT NULL, u.created_at, u.updated_at, u.last_login_at,
-                        (SELECT COUNT(*) FROM account_devices d WHERE d.user_id = u.id) AS device_count
-                 FROM users u
-                 ORDER BY u.created_at ASC",
-            )?;
-            let mut users = Vec::new();
-            let mapped = stmt.query_map([], |r| {
-                Ok((
-                    UserRecord {
-                        id: r.get(0)?,
-                        username: r.get(1)?,
-                        display_name: r.get(2)?,
-                        email: r.get(3)?,
-                        email_verified: r.get::<_, i64>(4)? != 0,
-                        role: r.get(5)?,
-                        disabled: r.get::<_, i64>(6)? != 0,
-                        has_password: r.get(7)?,
-                        created_at: r.get(8)?,
-                        updated_at: r.get(9)?,
-                        last_login_at: r.get(10)?,
-                    },
-                    r.get::<_, i64>(11)?,
-                ))
-            })?;
-            for item in mapped {
-                let (user, device_count) = item?;
-                if let Some(q) = &query
-                    && !user.username.to_ascii_lowercase().contains(q)
-                    && !user.display_name.to_ascii_lowercase().contains(q)
-                    && !user.email.to_ascii_lowercase().contains(q)
-                {
-                    continue;
-                }
-                let mut p_stmt = conn.prepare(
-                    "SELECT provider FROM oauth_identities WHERE user_id = ?1 ORDER BY provider",
-                )?;
-                let oauth_providers = p_stmt
-                    .query_map([&user.id], |r| r.get(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()?;
-                users.push(AdminUserView {
-                    user,
-                    device_count,
-                    oauth_providers,
-                });
-            }
-            Ok(users)
-        })
-        .await
-    }
-
     pub async fn admin_create_user(
         &self,
         username: String,
@@ -1969,7 +1888,7 @@ impl Store {
         email: Option<String>,
         password: Option<String>,
         email_verified: Option<bool>,
-    ) -> StoreResult<(UserRecord, bool /* disabled_now */)> {
+    ) -> StoreResult<(UserRecord, bool  )> {
         let next_role = role
             .as_deref()
             .map(normalize_role)
@@ -2087,8 +2006,6 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── Bound Devices ─────────────────────────────
-
     pub async fn bind_device(
         &self,
         p: BindDeviceParams,
@@ -2103,19 +2020,7 @@ impl Store {
             .db_task(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if let Some(gid) = &p.group_id {
-                    let exists: Option<String> = tx
-                        .query_row(
-                            "SELECT id FROM device_groups WHERE id = ?1 AND user_id = ?2",
-                            params![gid, &p.user_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if exists.is_none() {
-                        return Err(StoreError::NotFound(
-                            "group_not_found",
-                            "device group not found".into(),
-                        ));
-                    }
+                    verify_group_owned_tx(&tx, &p.user_id, gid)?;
                 }
                 let hostname: String = p.hostname.trim().chars().take(64).collect();
                 let os: String = p.os.trim().chars().take(64).collect();
@@ -2137,15 +2042,8 @@ impl Store {
                     .take(128)
                     .collect();
                 let code = p.code.unwrap_or(0) as i64;
-                let pref_node = p
-                    .preferred_node_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if let Some(nid) = &pref_node {
-                    ensure_relay_node_exists(&tx, nid)?;
-                }
+                let pref_node =
+                    normalize_and_check_node_tx(&tx, p.preferred_node_id.as_deref())?;
                 tx.execute(
                     "INSERT INTO account_devices
                      (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, prefs_json, preferred_node_id, created_at, last_seen_at)
@@ -2275,14 +2173,12 @@ impl Store {
     pub async fn list_owned_devices(&self, user_id: &str) -> StoreResult<Vec<OwnedDeviceRecord>> {
         let user_id = user_id.to_string();
         self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
-                 FROM account_devices d
-                 JOIN users u ON u.id = d.user_id
-                 WHERE d.user_id = ?1
-                 ORDER BY d.created_at ASC",
-            )?;
+            let sql = format!(
+                "SELECT {OWNED_DEVICE_COLS}
+                 FROM account_devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.user_id = ?1 ORDER BY d.created_at ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map([&user_id], map_owned_device)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2293,13 +2189,12 @@ impl Store {
 
     pub async fn list_all_bound_devices(&self) -> StoreResult<Vec<OwnedDeviceRecord>> {
         self.db_task(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
-                 FROM account_devices d
-                 JOIN users u ON u.id = d.user_id
-                 ORDER BY d.last_seen_at DESC",
-            )?;
+            let sql = format!(
+                "SELECT {OWNED_DEVICE_COLS}
+                 FROM account_devices d JOIN users u ON u.id = d.user_id
+                 ORDER BY d.last_seen_at DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map([], map_owned_device)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2325,40 +2220,10 @@ impl Store {
             let cur = get_owned_device(&tx, &device_id)?
                 .filter(|d| d.user_id == user_id)
                 .ok_or_else(|| StoreError::NotFound("device_not_found", "device not found".into()))?;
-            let final_group = match group_id {
-                Some(Some(gid)) => {
-                    let ok: Option<String> = tx
-                        .query_row(
-                            "SELECT id FROM device_groups WHERE id = ?1 AND user_id = ?2",
-                            params![&gid, &user_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if ok.is_none() {
-                        return Err(StoreError::NotFound(
-                            "group_not_found",
-                            "device group not found".into(),
-                        ));
-                    }
-                    Some(gid)
-                }
-                Some(None) => None,
-                None => cur.group_id.clone(),
-            };
-            let final_pref_node = match preferred_node_id {
-                Some(Some(nid)) => {
-                    let trimmed = nid.trim().to_string();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        ensure_relay_node_exists(&tx, &trimmed)?;
-                        Some(trimmed)
-                    }
-                }
-                Some(None) => None,
-                None => cur.preferred_node_id.clone(),
-            };
-            let final_alias = alias
+            let final_group = resolve_group_id_tx(&tx, &user_id, group_id, cur.group_id.clone())?;
+            let final_pref_node =
+                resolve_preferred_node_tx(&tx, preferred_node_id, cur.preferred_node_id.clone())?;
+            let final_alias: String = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
             let final_prefs = validated_prefs
@@ -2410,8 +2275,6 @@ impl Store {
         })
         .await
     }
-
-    // ───────────────────────────── Device Groups ─────────────────────────────
 
     pub async fn list_device_groups(&self, user_id: &str) -> StoreResult<Vec<DeviceGroupRecord>> {
         let user_id = user_id.to_string();
@@ -2561,16 +2424,13 @@ impl Store {
         .await
     }
 
-    // ───────────────────────────── Saved External Devices ─────────────────────────────
-
     pub async fn list_saved_devices(&self, user_id: &str) -> StoreResult<Vec<SavedDeviceRecord>> {
         let user_id = user_id.to_string();
         self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
-                 FROM saved_devices WHERE user_id = ?1
-                 ORDER BY updated_at DESC",
-            )?;
+            let sql = format!(
+                "SELECT {SAVED_DEVICE_COLS} FROM saved_devices WHERE user_id = ?1 ORDER BY updated_at DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map([&user_id], map_saved_device)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2595,29 +2455,9 @@ impl Store {
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(gid) = &s.group_id {
-                let ok: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM device_groups WHERE id = ?1 AND user_id = ?2",
-                        params![gid, &s.user_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if ok.is_none() {
-                    return Err(StoreError::NotFound(
-                        "group_not_found",
-                        "device group not found".into(),
-                    ));
-                }
+                verify_group_owned_tx(&tx, &s.user_id, gid)?;
             }
-            let pref_node = s
-                .preferred_node_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string);
-            if let Some(nid) = &pref_node {
-                ensure_relay_node_exists(&tx, nid)?;
-            }
+            let pref_node = normalize_and_check_node_tx(&tx, s.preferred_node_id.as_deref())?;
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT id FROM saved_devices WHERE user_id = ?1 AND code = ?2",
@@ -2659,12 +2499,8 @@ impl Store {
                     now
                 ],
             )?;
-            let rec = tx.query_row(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
-                 FROM saved_devices WHERE id = ?1",
-                [&id],
-                map_saved_device,
-            )?;
+            let sel_sql = format!("SELECT {SAVED_DEVICE_COLS} FROM saved_devices WHERE id = ?1");
+            let rec = tx.query_row(&sel_sql, [&id], map_saved_device)?;
             tx.commit()?;
             Ok(rec)
         })
@@ -2685,51 +2521,19 @@ impl Store {
         let validated_prefs = validate_prefs_json(prefs)?;
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let cur_sql = format!(
+                "SELECT {SAVED_DEVICE_COLS} FROM saved_devices WHERE id = ?1 AND user_id = ?2"
+            );
             let cur: Option<SavedDeviceRecord> = tx
-                .query_row(
-                    "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
-                     FROM saved_devices WHERE id = ?1 AND user_id = ?2",
-                    params![&saved_id, &user_id],
-                    map_saved_device,
-                )
+                .query_row(&cur_sql, params![&saved_id, &user_id], map_saved_device)
                 .optional()?;
             let Some(cur) = cur else {
                 return Err(StoreError::NotFound("device_not_found", "saved device not found".into()));
             };
-            let final_group = match group_id {
-                Some(Some(gid)) => {
-                    let ok: Option<String> = tx
-                        .query_row(
-                            "SELECT id FROM device_groups WHERE id = ?1 AND user_id = ?2",
-                            params![&gid, &user_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if ok.is_none() {
-                        return Err(StoreError::NotFound(
-                            "group_not_found",
-                            "device group not found".into(),
-                        ));
-                    }
-                    Some(gid)
-                }
-                Some(None) => None,
-                None => cur.group_id.clone(),
-            };
-            let final_pref_node = match preferred_node_id {
-                Some(Some(nid)) => {
-                    let trimmed = nid.trim().to_string();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        ensure_relay_node_exists(&tx, &trimmed)?;
-                        Some(trimmed)
-                    }
-                }
-                Some(None) => None,
-                None => cur.preferred_node_id.clone(),
-            };
-            let final_alias = alias
+            let final_group = resolve_group_id_tx(&tx, &user_id, group_id, cur.group_id.clone())?;
+            let final_pref_node =
+                resolve_preferred_node_tx(&tx, preferred_node_id, cur.preferred_node_id.clone())?;
+            let final_alias: String = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
             let final_prefs = validated_prefs
@@ -2739,12 +2543,8 @@ impl Store {
                 "UPDATE saved_devices SET alias = ?1, group_id = ?2, prefs_json = ?3, preferred_node_id = ?4, updated_at = ?5 WHERE id = ?6",
                 params![final_alias, final_group, final_prefs, final_pref_node, now, &saved_id],
             )?;
-            let updated = tx.query_row(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
-                 FROM saved_devices WHERE id = ?1",
-                [&saved_id],
-                map_saved_device,
-            )?;
+            let sel_sql = format!("SELECT {SAVED_DEVICE_COLS} FROM saved_devices WHERE id = ?1");
+            let updated = tx.query_row(&sel_sql, [&saved_id], map_saved_device)?;
             tx.commit()?;
             Ok(updated)
         })
@@ -2763,8 +2563,6 @@ impl Store {
         })
         .await
     }
-
-    // ───────────────────────────── Settings, Audit & Connection Logs ─────────────────────────────
 
     pub async fn save_settings(&self, next: Settings) -> StoreResult<()> {
         let pairs = next.to_db_pairs()?;
@@ -2804,38 +2602,6 @@ impl Store {
                 params![now, actor_user_id, actor_username, action, target, ip, detail],
             )?;
             Ok(())
-        })
-        .await
-    }
-
-    #[allow(dead_code)]
-    pub async fn list_audit_logs(
-        &self,
-        limit: usize,
-        offset: usize,
-    ) -> StoreResult<Vec<AuditLogEntry>> {
-        let limit = limit.clamp(1, 200) as i64;
-        let offset = offset as i64;
-        self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, created_at, actor_user_id, actor_username, action, target, ip, detail
-                 FROM audit_logs ORDER BY id DESC LIMIT ?1 OFFSET ?2",
-            )?;
-            let rows = stmt
-                .query_map(params![limit, offset], |r| {
-                    Ok(AuditLogEntry {
-                        id: r.get(0)?,
-                        created_at: r.get(1)?,
-                        actor_user_id: r.get(2)?,
-                        actor_username: r.get(3)?,
-                        action: r.get(4)?,
-                        target: r.get(5)?,
-                        ip: r.get(6)?,
-                        detail: r.get(7)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
         })
         .await
     }
@@ -2931,7 +2697,6 @@ impl Store {
                     session_id
                 ],
             )?;
-            // 管理员先发 KickSession 关闭中心会话后，边缘 SessionEnded 稍后送达精确总流量时允许补刷新字节统计。
             if n == 0 {
                 conn.execute(
                     "UPDATE connection_logs
@@ -3030,88 +2795,46 @@ impl Store {
         filter: UserFilter,
     ) -> StoreResult<(Vec<AdminUserView>, usize)> {
         self.db_task(move |conn| {
-            let mut clauses = Vec::new();
-            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
-
-            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let pat = like_pattern(q);
-                let idx1 = bind.len() + 1;
-                let idx2 = bind.len() + 2;
-                let idx3 = bind.len() + 3;
-                clauses.push(format!(
-                    "(LOWER(u.username) LIKE ?{idx1} ESCAPE '\\' \
-                     OR LOWER(u.display_name) LIKE ?{idx2} ESCAPE '\\' \
-                     OR LOWER(u.email) LIKE ?{idx3} ESCAPE '\\')"
-                ));
-                bind.push(pat.clone().into());
-                bind.push(pat.clone().into());
-                bind.push(pat.into());
-            }
+            let mut w = SqlWhere::default();
+            w.push_like_any(
+                &["u.username", "u.display_name", "u.email"],
+                filter.query.as_deref(),
+            );
             if let Some(role) = filter
                 .role
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| matches!(*s, "admin" | "user"))
             {
-                let idx = bind.len() + 1;
-                clauses.push(format!("u.role = ?{idx}"));
-                bind.push(role.to_string().into());
+                w.push_cmp("u.role", "=", role.to_string());
             }
-            if let Some(status) = filter.status.as_deref().map(str::trim) {
-                match status {
-                    "active" => clauses.push("u.disabled = 0".to_string()),
-                    "disabled" => clauses.push("u.disabled != 0".to_string()),
-                    _ => {}
-                }
+            match filter.status.as_deref().map(str::trim) {
+                Some("active") => w.push_raw("u.disabled = 0"),
+                Some("disabled") => w.push_raw("u.disabled != 0"),
+                _ => {}
             }
 
-            let where_sql = if clauses.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", clauses.join(" AND "))
-            };
-
+            let where_sql = w.where_sql();
             let count_sql = format!("SELECT COUNT(*) FROM users u {where_sql}");
-            let total: i64 =
-                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
-                    r.get(0)
-                })?;
+            let total: i64 = conn.query_row(&count_sql, w.params(), |r| r.get(0))?;
 
-            let mut sql = format!(
+            let lim_sql = filter
+                .limit
+                .map(|limit| {
+                    format!(
+                        " {}",
+                        w.limit_offset(limit.clamp(1, 200) as i64, filter.offset as i64)
+                    )
+                })
+                .unwrap_or_default();
+            let sql = format!(
                 "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.role, u.disabled,
                         u.password_hash IS NOT NULL, u.created_at, u.updated_at, u.last_login_at,
                         (SELECT COUNT(*) FROM account_devices d WHERE d.user_id = u.id) AS device_count
-                 FROM users u
-                 {where_sql}
-                 ORDER BY u.created_at ASC"
+                 FROM users u {where_sql} ORDER BY u.created_at ASC{lim_sql}"
             );
-            if let Some(limit) = filter.limit {
-                let lim_idx = bind.len() + 1;
-                let off_idx = bind.len() + 2;
-                sql.push_str(&format!(" LIMIT ?{lim_idx} OFFSET ?{off_idx}"));
-                bind.push((limit.clamp(1, 200) as i64).into());
-                bind.push((filter.offset as i64).into());
-            }
-
             let mut stmt = conn.prepare(&sql)?;
-            let mapped = stmt.query_map(rusqlite::params_from_iter(bind.iter()), |r| {
-                Ok((
-                    UserRecord {
-                        id: r.get(0)?,
-                        username: r.get(1)?,
-                        display_name: r.get(2)?,
-                        email: r.get(3)?,
-                        email_verified: r.get::<_, i64>(4)? != 0,
-                        role: r.get(5)?,
-                        disabled: r.get::<_, i64>(6)? != 0,
-                        has_password: r.get(7)?,
-                        created_at: r.get(8)?,
-                        updated_at: r.get(9)?,
-                        last_login_at: r.get(10)?,
-                    },
-                    r.get::<_, i64>(11)?,
-                ))
-            })?;
+            let mapped = stmt.query_map(w.params(), |r| Ok((map_user_record(r)?, r.get::<_, i64>(11)?)))?;
 
             let mut p_stmt = conn.prepare(
                 "SELECT provider FROM oauth_identities WHERE user_id = ?1 ORDER BY provider",
@@ -3156,15 +2879,12 @@ impl Store {
                 .query_map([&user.id], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
 
-            let mut dev_stmt = conn.prepare(
-                "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
-                 FROM account_devices d
-                 JOIN users u ON u.id = d.user_id
-                 WHERE d.user_id = ?1
-                 ORDER BY d.last_seen_at DESC
-                 LIMIT 20",
-            )?;
+            let dev_sql = format!(
+                "SELECT {OWNED_DEVICE_COLS}
+                 FROM account_devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.user_id = ?1 ORDER BY d.last_seen_at DESC LIMIT 20"
+            );
+            let mut dev_stmt = conn.prepare(&dev_sql)?;
             let bound_devices = dev_stmt
                 .query_map([&user.id], map_owned_device)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -3342,19 +3062,12 @@ impl Store {
         code: u32,
     ) -> StoreResult<Option<OwnedDeviceRecord>> {
         self.db_task(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                            d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
-                     FROM account_devices d
-                     JOIN users u ON u.id = d.user_id
-                     WHERE d.code = ?1
-                     ORDER BY d.last_seen_at DESC
-                     LIMIT 1",
-                    [code as i64],
-                    map_owned_device,
-                )
-                .optional()?)
+            let sql = format!(
+                "SELECT {OWNED_DEVICE_COLS}
+                 FROM account_devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.code = ?1 ORDER BY d.last_seen_at DESC LIMIT 1"
+            );
+            Ok(conn.query_row(&sql, [code as i64], map_owned_device).optional()?)
         })
         .await
     }
@@ -3366,15 +3079,10 @@ impl Store {
     ) -> StoreResult<Vec<ConnectionLogEntry>> {
         let limit = limit.clamp(1, 200) as i64;
         self.db_task(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
-                        controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
-                        relay_node_id, relay_node_name, started_at, ended_at, relay_bytes, file_bytes, end_reason
-                 FROM connection_logs
-                 WHERE host_code = ?1
-                 ORDER BY id DESC
-                 LIMIT ?2",
-            )?;
+            let sql = format!(
+                "SELECT {CONNECTION_LOG_COLS} FROM connection_logs c WHERE c.host_code = ?1 ORDER BY c.id DESC LIMIT ?2"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map(params![code as i64, limit], map_connection_log)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -3390,100 +3098,28 @@ impl Store {
         let limit = filter.limit.clamp(1, 50_000) as i64;
         let offset = filter.offset as i64;
         self.db_task(move |conn| {
-            let mut clauses = Vec::new();
-            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+            let mut w = SqlWhere::default();
+            w.push_like_any(
+                &["actor_username", "action", "target", "ip", "detail"],
+                filter.query.as_deref(),
+            );
+            w.push_like_opt("actor_username", filter.actor.as_deref());
+            w.push_nonempty_eq("action", filter.action.as_deref());
+            w.push_like_opt("ip", filter.ip.as_deref());
+            w.push_ts_range("created_at", filter.from_ts, filter.to_ts);
 
-            if let Some(q) = filter
-                .query
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let pat = like_pattern(q);
-                let i1 = bind.len() + 1;
-                let i2 = bind.len() + 2;
-                let i3 = bind.len() + 3;
-                let i4 = bind.len() + 4;
-                let i5 = bind.len() + 5;
-                clauses.push(format!(
-                    "(LOWER(actor_username) LIKE ?{i1} ESCAPE '\\' \
-                     OR LOWER(action) LIKE ?{i2} ESCAPE '\\' \
-                     OR LOWER(target) LIKE ?{i3} ESCAPE '\\' \
-                     OR LOWER(ip) LIKE ?{i4} ESCAPE '\\' \
-                     OR LOWER(detail) LIKE ?{i5} ESCAPE '\\')"
-                ));
-                for _ in 0..5 {
-                    bind.push(pat.clone().into());
-                }
-            }
-            if let Some(actor) = filter
-                .actor
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("LOWER(actor_username) LIKE ?{idx} ESCAPE '\\'"));
-                bind.push(like_pattern(actor).into());
-            }
-            if let Some(action) = filter
-                .action
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("action = ?{idx}"));
-                bind.push(action.to_string().into());
-            }
-            if let Some(ip) = filter
-                .ip
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("LOWER(ip) LIKE ?{idx} ESCAPE '\\'"));
-                bind.push(like_pattern(ip).into());
-            }
-            if let Some(from_ts) = filter.from_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("created_at >= ?{idx}"));
-                bind.push(from_ts.into());
-            }
-            if let Some(to_ts) = filter.to_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("created_at <= ?{idx}"));
-                bind.push(to_ts.into());
-            }
-
-            let where_sql = if clauses.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", clauses.join(" AND "))
-            };
-
+            let where_sql = w.where_sql();
             let count_sql = format!("SELECT COUNT(*) FROM audit_logs {where_sql}");
-            let total: i64 =
-                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
-                    r.get(0)
-                })?;
+            let total: i64 = conn.query_row(&count_sql, w.params(), |r| r.get(0))?;
 
-            let lim_idx = bind.len() + 1;
-            let off_idx = bind.len() + 2;
-            bind.push(limit.into());
-            bind.push(offset.into());
-
+            let lim_sql = w.limit_offset(limit, offset);
             let sql = format!(
                 "SELECT id, created_at, actor_user_id, actor_username, action, target, ip, detail
-                 FROM audit_logs
-                 {where_sql}
-                 ORDER BY id DESC
-                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+                 FROM audit_logs {where_sql} ORDER BY id DESC {lim_sql}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
+                .query_map(w.params(), |r| {
                     Ok(AuditLogEntry {
                         id: r.get(0)?,
                         created_at: r.get(1)?,
@@ -3508,74 +3144,43 @@ impl Store {
         let limit = filter.limit.clamp(1, 50_000) as i64;
         let offset = filter.offset as i64;
         self.db_task(move |conn| {
-            let mut clauses = Vec::new();
-            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
-
-            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let pat = like_pattern(q);
-                let i1 = bind.len() + 1;
-                let i2 = bind.len() + 2;
-                let i3 = bind.len() + 3;
-                let i4 = bind.len() + 4;
-                let i5 = bind.len() + 5;
-                let i6 = bind.len() + 6;
-                clauses.push(format!(
-                    "(CAST(c.host_code AS TEXT) LIKE ?{i1} ESCAPE '\\' \
-                     OR LOWER(c.host_name) LIKE ?{i2} ESCAPE '\\' \
-                     OR LOWER(c.controller_name) LIKE ?{i3} ESCAPE '\\' \
-                     OR LOWER(c.controller_ip) LIKE ?{i4} ESCAPE '\\' \
-                     OR LOWER(COALESCE(c.end_reason, '')) LIKE ?{i5} ESCAPE '\\' \
-                     OR LOWER(c.session_id) LIKE ?{i6} ESCAPE '\\')"
-                ));
-                for _ in 0..6 {
-                    bind.push(pat.clone().into());
-                }
-            }
+            let mut w = SqlWhere::default();
+            w.push_like_any(
+                &[
+                    "CAST(c.host_code AS TEXT)",
+                    "c.host_name",
+                    "c.controller_name",
+                    "c.controller_ip",
+                    "COALESCE(c.end_reason, '')",
+                    "c.session_id",
+                ],
+                filter.query.as_deref(),
+            );
             if let Some(user) = filter.user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let pat = like_pattern(user);
-                let i1 = bind.len() + 1;
-                let i2 = bind.len() + 2;
-                let i3 = bind.len() + 3;
-                let i4 = bind.len() + 4;
-                let i5 = bind.len() + 5;
-                clauses.push(format!(
-                    "(LOWER(COALESCE(hu.username, '')) LIKE ?{i1} ESCAPE '\\' \
-                     OR LOWER(COALESCE(cu.username, '')) LIKE ?{i2} ESCAPE '\\' \
-                     OR LOWER(c.controller_name) LIKE ?{i3} ESCAPE '\\' \
-                     OR c.host_user_id = ?{i4} \
-                     OR c.controller_user_id = ?{i5})"
+                let p = w.push_bind(like_pattern(user));
+                let u = w.push_bind(user.to_string());
+                w.push_raw(format!(
+                    "(LOWER(COALESCE(hu.username, '')) LIKE ?{p} ESCAPE '\\' \
+                     OR LOWER(COALESCE(cu.username, '')) LIKE ?{p} ESCAPE '\\' \
+                     OR LOWER(c.controller_name) LIKE ?{p} ESCAPE '\\' \
+                     OR c.host_user_id = ?{u} OR c.controller_user_id = ?{u})"
                 ));
-                bind.push(pat.clone().into());
-                bind.push(pat.clone().into());
-                bind.push(pat.into());
-                bind.push(user.to_string().into());
-                bind.push(user.to_string().into());
             }
             if let Some(code) = filter.host_code {
-                let idx = bind.len() + 1;
-                clauses.push(format!("c.host_code = ?{idx}"));
-                bind.push((code as i64).into());
+                w.push_cmp("c.host_code", "=", code as i64);
             }
-            if let Some(ip) = filter.ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let idx = bind.len() + 1;
-                clauses.push(format!("LOWER(c.controller_ip) LIKE ?{idx} ESCAPE '\\'"));
-                bind.push(like_pattern(ip).into());
-            }
+            w.push_like_opt("c.controller_ip", filter.ip.as_deref());
             if let Some(nid) = filter
                 .node_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let idx = bind.len() + 1;
                 if nid == airhand_proto::CENTER_NODE_ID {
-                    clauses.push(format!(
-                        "(c.relay_node_id IS NULL OR c.relay_node_id = ?{idx})"
-                    ));
-                    bind.push(airhand_proto::CENTER_NODE_ID.to_string().into());
+                    let i = w.push_bind(airhand_proto::CENTER_NODE_ID.to_string());
+                    w.push_raw(format!("(c.relay_node_id IS NULL OR c.relay_node_id = ?{i})"));
                 } else {
-                    clauses.push(format!("c.relay_node_id = ?{idx}"));
-                    bind.push(nid.to_string().into());
+                    w.push_cmp("c.relay_node_id", "=", nid.to_string());
                 }
             }
             if let Some(reason) = filter
@@ -3585,57 +3190,27 @@ impl Store {
                 .filter(|s| !s.is_empty())
             {
                 if reason == "active" {
-                    clauses.push("c.ended_at IS NULL".to_string());
+                    w.push_raw("c.ended_at IS NULL");
                 } else {
-                    let idx = bind.len() + 1;
-                    clauses.push(format!("c.end_reason = ?{idx}"));
-                    bind.push(reason.to_string().into());
+                    w.push_cmp("c.end_reason", "=", reason.to_string());
                 }
             }
-            if let Some(from_ts) = filter.from_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("c.started_at >= ?{idx}"));
-                bind.push(from_ts.into());
-            }
-            if let Some(to_ts) = filter.to_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("c.started_at <= ?{idx}"));
-                bind.push(to_ts.into());
-            }
+            w.push_ts_range("c.started_at", filter.from_ts, filter.to_ts);
 
-            let where_sql = if clauses.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", clauses.join(" AND "))
-            };
-
+            let where_sql = w.where_sql();
             let join_sql = "FROM connection_logs c
                  LEFT JOIN users hu ON hu.id = c.host_user_id
                  LEFT JOIN users cu ON cu.id = c.controller_user_id";
-
             let count_sql = format!("SELECT COUNT(*) {join_sql} {where_sql}");
-            let total: i64 =
-                conn.query_row(&count_sql, rusqlite::params_from_iter(bind.iter()), |r| {
-                    r.get(0)
-                })?;
+            let total: i64 = conn.query_row(&count_sql, w.params(), |r| r.get(0))?;
 
-            let lim_idx = bind.len() + 1;
-            let off_idx = bind.len() + 2;
-            bind.push(limit.into());
-            bind.push(offset.into());
-
+            let lim_sql = w.limit_offset(limit, offset);
             let sql = format!(
-                "SELECT c.id, c.session_id, c.host_code, c.host_device_id, c.host_user_id, c.host_name,
-                        c.controller_user_id, c.controller_name, c.controller_ip, c.same_account, c.guest_throttled,
-                        c.relay_node_id, c.relay_node_name, c.started_at, c.ended_at, c.relay_bytes, c.file_bytes, c.end_reason
-                 {join_sql}
-                 {where_sql}
-                 ORDER BY c.id DESC
-                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+                "SELECT {CONNECTION_LOG_COLS} {join_sql} {where_sql} ORDER BY c.id DESC {lim_sql}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(bind.iter()), map_connection_log)?
+                .query_map(w.params(), map_connection_log)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((rows, total.max(0) as usize))
         })
@@ -3703,76 +3278,17 @@ impl Store {
         let limit = filter.limit.clamp(1, 50_000) as i64;
         let offset = filter.offset as i64;
         self.db_task(move |conn| {
-            let mut clauses = Vec::new();
-            let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+            let mut w = SqlWhere::default();
+            w.push_like_any(
+                &["to_email", "from_email", "subject", "username", "smtp_host", "error_message"],
+                filter.query.as_deref(),
+            );
+            w.push_like_opt("to_email", filter.to_email.as_deref());
+            w.push_nonempty_eq("purpose", filter.purpose.as_deref());
+            w.push_nonempty_eq("status", filter.status.as_deref());
+            w.push_ts_range("created_at", filter.from_ts, filter.to_ts);
 
-            if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let pat = like_pattern(q);
-                let i1 = bind.len() + 1;
-                let i2 = bind.len() + 2;
-                let i3 = bind.len() + 3;
-                let i4 = bind.len() + 4;
-                let i5 = bind.len() + 5;
-                let i6 = bind.len() + 6;
-                clauses.push(format!(
-                    "(LOWER(to_email) LIKE ?{i1} ESCAPE '\\' \
-                     OR LOWER(from_email) LIKE ?{i2} ESCAPE '\\' \
-                     OR LOWER(subject) LIKE ?{i3} ESCAPE '\\' \
-                     OR LOWER(username) LIKE ?{i4} ESCAPE '\\' \
-                     OR LOWER(smtp_host) LIKE ?{i5} ESCAPE '\\' \
-                     OR LOWER(error_message) LIKE ?{i6} ESCAPE '\\')"
-                ));
-                for _ in 0..6 {
-                    bind.push(pat.clone().into());
-                }
-            }
-            if let Some(to_email) = filter
-                .to_email
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("LOWER(to_email) LIKE ?{idx} ESCAPE '\\'"));
-                bind.push(like_pattern(to_email).into());
-            }
-            if let Some(purpose) = filter
-                .purpose
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("purpose = ?{idx}"));
-                bind.push(purpose.to_string().into());
-            }
-            if let Some(status) = filter
-                .status
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let idx = bind.len() + 1;
-                clauses.push(format!("status = ?{idx}"));
-                bind.push(status.to_string().into());
-            }
-            if let Some(from_ts) = filter.from_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("created_at >= ?{idx}"));
-                bind.push(from_ts.into());
-            }
-            if let Some(to_ts) = filter.to_ts {
-                let idx = bind.len() + 1;
-                clauses.push(format!("created_at <= ?{idx}"));
-                bind.push(to_ts.into());
-            }
-
-            let where_sql = if clauses.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", clauses.join(" AND "))
-            };
-
+            let where_sql = w.where_sql();
             let summary_sql = format!(
                 "SELECT COUNT(*),
                         COALESCE(SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END), 0),
@@ -3780,26 +3296,17 @@ impl Store {
                  FROM email_logs {where_sql}"
             );
             let (total, total_sent, total_failed): (i64, i64, i64) =
-                conn.query_row(&summary_sql, rusqlite::params_from_iter(bind.iter()), |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
+                conn.query_row(&summary_sql, w.params(), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
 
-            let lim_idx = bind.len() + 1;
-            let off_idx = bind.len() + 2;
-            bind.push(limit.into());
-            bind.push(offset.into());
-
+            let lim_sql = w.limit_offset(limit, offset);
             let sql = format!(
                 "SELECT id, created_at, purpose, to_email, from_email, subject, status,
                         error_message, user_id, username, ip, smtp_host, duration_ms
-                 FROM email_logs
-                 {where_sql}
-                 ORDER BY id DESC
-                 LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+                 FROM email_logs {where_sql} ORDER BY id DESC {lim_sql}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(bind.iter()), map_email_log)?
+                .query_map(w.params(), map_email_log)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((
                 rows,
@@ -4377,15 +3884,8 @@ fn insert_user(
 }
 
 fn get_user_by_id(conn: &Connection, user_id: &str) -> StoreResult<Option<UserRecord>> {
-    Ok(conn
-        .query_row(
-            "SELECT id, username, display_name, email, email_verified, role, disabled,
-                    password_hash IS NOT NULL, created_at, updated_at, last_login_at
-             FROM users WHERE id = ?1",
-            [user_id],
-            map_user_record,
-        )
-        .optional()?)
+    let sql = format!("SELECT {USER_SELECT_COLS} FROM users WHERE id = ?1");
+    Ok(conn.query_row(&sql, [user_id], map_user_record).optional()?)
 }
 
 fn get_oauth_identity(conn: &Connection, id: &str) -> StoreResult<OAuthIdentityView> {
@@ -4507,6 +4007,68 @@ fn validate_prefs_json(prefs: Option<serde_json::Value>) -> StoreResult<Option<S
     Ok(Some(s))
 }
 
+const USER_SELECT_COLS: &str = "id, username, display_name, email, email_verified, role, disabled, password_hash IS NOT NULL, created_at, updated_at, last_login_at";
+const OWNED_DEVICE_COLS: &str = "d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os, d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at";
+const SAVED_DEVICE_COLS: &str = "id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at";
+const CONNECTION_LOG_COLS: &str = "c.id, c.session_id, c.host_code, c.host_device_id, c.host_user_id, c.host_name, c.controller_user_id, c.controller_name, c.controller_ip, c.same_account, c.guest_throttled, c.relay_node_id, c.relay_node_name, c.started_at, c.ended_at, c.relay_bytes, c.file_bytes, c.end_reason";
+const RELAY_NODE_COLS: &str = "id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps, max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at";
+
+fn verify_group_owned_tx(conn: &Connection, user_id: &str, gid: &str) -> StoreResult<()> {
+    let ok: Option<String> = conn
+        .query_row(
+            "SELECT id FROM device_groups WHERE id = ?1 AND user_id = ?2",
+            params![gid, user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if ok.is_none() {
+        return Err(StoreError::NotFound(
+            "group_not_found",
+            "device group not found".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_group_id_tx(
+    conn: &Connection,
+    user_id: &str,
+    patch: Option<Option<String>>,
+    current: Option<String>,
+) -> StoreResult<Option<String>> {
+    match patch {
+        Some(Some(gid)) => {
+            verify_group_owned_tx(conn, user_id, &gid)?;
+            Ok(Some(gid))
+        }
+        Some(None) => Ok(None),
+        None => Ok(current),
+    }
+}
+
+fn normalize_and_check_node_tx(conn: &Connection, raw: Option<&str>) -> StoreResult<Option<String>> {
+    let node = raw
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    if let Some(nid) = &node {
+        ensure_relay_node_exists(conn, nid)?;
+    }
+    Ok(node)
+}
+
+fn resolve_preferred_node_tx(
+    conn: &Connection,
+    patch: Option<Option<String>>,
+    current: Option<String>,
+) -> StoreResult<Option<String>> {
+    match patch {
+        Some(Some(nid)) => normalize_and_check_node_tx(conn, Some(&nid)),
+        Some(None) => Ok(None),
+        None => Ok(current),
+    }
+}
+
 fn map_owned_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedDeviceRecord> {
     let prefs_raw: String = r.get(9)?;
     let prefs = serde_json::from_str(&prefs_raw).unwrap_or_else(|_| serde_json::json!({}));
@@ -4528,16 +4090,11 @@ fn map_owned_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedDeviceRecord
 }
 
 fn get_owned_device(conn: &Connection, device_id: &str) -> StoreResult<Option<OwnedDeviceRecord>> {
+    let sql = format!(
+        "SELECT {OWNED_DEVICE_COLS} FROM account_devices d JOIN users u ON u.id = d.user_id WHERE d.id = ?1"
+    );
     Ok(conn
-        .query_row(
-            "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                    d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
-             FROM account_devices d
-             JOIN users u ON u.id = d.user_id
-             WHERE d.id = ?1",
-            [device_id],
-            map_owned_device,
-        )
+        .query_row(&sql, [device_id], map_owned_device)
         .optional()?)
 }
 
@@ -4618,26 +4175,16 @@ fn map_relay_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<RelayNodeRecord> {
 }
 
 fn get_relay_node_tx(conn: &Connection, id: &str) -> StoreResult<Option<RelayNodeRecord>> {
-    Ok(conn
-        .query_row(
-            "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
-                    max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
-             FROM relay_nodes WHERE id = ?1",
-            [id],
-            map_relay_node,
-        )
-        .optional()?)
+    let sql = format!("SELECT {RELAY_NODE_COLS} FROM relay_nodes WHERE id = ?1");
+    Ok(conn.query_row(&sql, [id], map_relay_node).optional()?)
 }
 
 impl Store {
     pub async fn list_relay_nodes(&self) -> StoreResult<Vec<RelayNodeRecord>> {
         self.db_task(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
-                        max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
-                 FROM relay_nodes
-                 ORDER BY created_at DESC, name ASC",
-            )?;
+            let sql =
+                format!("SELECT {RELAY_NODE_COLS} FROM relay_nodes ORDER BY created_at DESC, name ASC");
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map([], map_relay_node)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -4838,15 +4385,11 @@ impl Store {
         }
         let token_hash = hash_token(token);
         self.db_task(move |conn| {
+            let sql = format!(
+                "SELECT {RELAY_NODE_COLS} FROM relay_nodes WHERE token_hash = ?1 AND disabled = 0"
+            );
             let rec = conn
-                .query_row(
-                    "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
-                            max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
-                     FROM relay_nodes
-                     WHERE token_hash = ?1 AND disabled = 0",
-                    [&token_hash],
-                    map_relay_node,
-                )
+                .query_row(&sql, [&token_hash], map_relay_node)
                 .optional()?;
             Ok(rec)
         })
@@ -4916,6 +4459,87 @@ impl Store {
             Ok(())
         })
         .await
+    }
+}
+
+#[derive(Default)]
+struct SqlWhere {
+    clauses: Vec<String>,
+    bind: Vec<rusqlite::types::Value>,
+}
+
+impl SqlWhere {
+    fn push_raw(&mut self, clause: impl Into<String>) {
+        self.clauses.push(clause.into());
+    }
+
+    fn push_bind(&mut self, val: impl Into<rusqlite::types::Value>) -> usize {
+        self.bind.push(val.into());
+        self.bind.len()
+    }
+
+    fn push_cmp(&mut self, expr: &str, op: &str, val: impl Into<rusqlite::types::Value>) {
+        let i = self.push_bind(val);
+        self.clauses.push(format!("{expr} {op} ?{i}"));
+    }
+
+    fn push_nonempty_eq(&mut self, expr: &str, val: Option<&str>) {
+        if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+            self.push_cmp(expr, "=", v.to_string());
+        }
+    }
+
+    fn push_like_opt(&mut self, expr: &str, val: Option<&str>) {
+        if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+            let i = self.push_bind(like_pattern(v));
+            self.clauses
+                .push(format!("LOWER({expr}) LIKE ?{i} ESCAPE '\\'"));
+        }
+    }
+
+    fn push_like_any(&mut self, exprs: &[&str], val: Option<&str>) {
+        let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let i = self.push_bind(like_pattern(v));
+        let parts: Vec<String> = exprs
+            .iter()
+            .map(|e| {
+                if e.starts_with("CAST(") {
+                    format!("{e} LIKE ?{i} ESCAPE '\\'")
+                } else {
+                    format!("LOWER({e}) LIKE ?{i} ESCAPE '\\'")
+                }
+            })
+            .collect();
+        self.clauses.push(format!("({})", parts.join(" OR ")));
+    }
+
+    fn push_ts_range(&mut self, col: &str, from_ts: Option<i64>, to_ts: Option<i64>) {
+        if let Some(ts) = from_ts {
+            self.push_cmp(col, ">=", ts);
+        }
+        if let Some(ts) = to_ts {
+            self.push_cmp(col, "<=", ts);
+        }
+    }
+
+    fn where_sql(&self) -> String {
+        if self.clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", self.clauses.join(" AND "))
+        }
+    }
+
+    fn limit_offset(&mut self, limit: i64, offset: i64) -> String {
+        let l = self.push_bind(limit);
+        let o = self.push_bind(offset);
+        format!("LIMIT ?{l} OFFSET ?{o}")
+    }
+
+    fn params(&self) -> impl rusqlite::Params + '_ {
+        rusqlite::params_from_iter(self.bind.iter())
     }
 }
 

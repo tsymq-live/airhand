@@ -1,21 +1,9 @@
-//! 显示给用户的问题（错误），以**类型**而不是文字的形式传给界面。
-//!
-//! * 托盘（Rust，见 `client/src-tauri/src/tray.rs`）和控制台（前端，见 `client/src/lib/messages.ts`）各自按本机**当前的**界面语言
-//!   把它变成文字：界面上不会出现另一台电脑或服务器的语言，切换语言时已经显示出来的问题也会跟着切换；
-//! * `Display` 是写日志用的英文；
-//! * `detail` 是给排查问题用的技术信息（英文），界面上原样显示在说明文字后面。
-//!
-//! 新增变体时，前端的 `problem.<kind>` 词条也要补上（`client/` 里的 `npm test` 会检查），
-//! Android 的文案也要补上（`android/app/.../ui/Messages.kt` 和两种语言的 `strings.xml`，`android/` 里的
-//! `./gradlew testDebugUnitTest` 会检查）。
-
 use std::fmt;
 
 use airhand_proto::session::ByeReason;
 use airhand_proto::signal::ConnectError;
 use serde::{Deserialize, Serialize};
 
-/// 序列化为 `{ "kind": "serverLost", "detail": "..." }` 这样的 JSON。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -94,8 +82,6 @@ pub enum Problem {
 }
 
 impl Problem {
-    /// 取出错误里的 `Problem`（经过 `?` 或 `.context()` 也能取到）；
-    /// 没有的话用 `fallback` 把整条错误链（英文）包装起来。
     pub fn from_error(e: anyhow::Error, fallback: impl FnOnce(String) -> Problem) -> Problem {
         match e.downcast::<Problem>() {
             Ok(p) => p,
@@ -109,13 +95,10 @@ impl Problem {
         }
     }
 
-    /// 重试也不会好的问题（版本不一致），应该放慢重连
     pub fn is_fatal(&self) -> bool {
         matches!(self, Problem::Incompatible { .. })
     }
 
-    /// 对方有意结束的会话，要用户来决定的问题（身份变了、要配对码……），
-    /// 或者对方让过一会儿再试（马上重连只会再被回绝），不应该自动重连
     pub fn is_final(&self) -> bool {
         matches!(
             self,
@@ -204,7 +187,6 @@ impl From<ConnectError> for Problem {
             ConnectError::Revoked => Problem::Kicked,
             ConnectError::GuestRelayDisabled => Problem::GuestRelayDisabled,
             ConnectError::NoRelayAvailable => Problem::failed("no healthy relay node available"),
-            // 服务器的版本更新，拒绝的原因这边不认识
             ConnectError::Unknown(n) => {
                 Problem::failed(format!("the server refused the connection (reason {n})"))
             }
@@ -217,7 +199,6 @@ impl From<ByeReason> for Problem {
         match r {
             ByeReason::Kicked => Problem::Kicked,
             ByeReason::CodeChanged => Problem::CodeChanged,
-            // 对方版本新增的原因：会话照样结束
             ByeReason::Unknown(_) => Problem::HostEnded,
         }
     }
@@ -231,7 +212,6 @@ mod tests {
     use super::*;
     use crate::ServerState;
 
-    /// 前端（client/src/lib/api.ts 的 Problem / ServerState 类型）依赖这个 JSON 形状
     #[test]
     fn json_shape() {
         let v = |p: &Problem| serde_json::to_value(p).unwrap();
@@ -282,7 +262,6 @@ mod tests {
             Problem::from_error(wrapped, Problem::failed),
             Problem::CertMismatch
         );
-        // 不是 Problem：整条错误链（含 context）作为 detail
         let other = Err::<(), _>(std::io::Error::other("boom"))
             .context("reading")
             .unwrap_err();

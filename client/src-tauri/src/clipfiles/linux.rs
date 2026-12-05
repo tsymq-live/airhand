@@ -1,16 +1,3 @@
-//! Linux：对方复制的文件放在一个 FUSE 文件系统里，剪贴板里放它们的路径（见 [`super`]）。**读到哪里才向对方取到哪里**。
-//!
-//! * 文件系统挂在 `$XDG_RUNTIME_DIR/airhand-clip/<进程号>`（只读，只有本用户能看），每个公告一个子目录
-//!   （按 [`Source::key`]），下面是对方选中的那几项。列目录时才向对方列（一层），读文件时才向对方取，
-//!   文件管理器自己显示进度、可以取消。文件夹里指向文件夹外面的链接不呈现（见 `airhand_proto::files` 的"链接"）；
-//! * 剪贴板（X11 的 CLIPBOARD，Wayland 的程序经 XWayland 也看得到）由一个专门的线程拥有，提供
-//!   `text/uri-list`（KDE、GTK4）、`x-special/gnome-copied-files`（GNOME、Xfce、MATE 的文件管理器）和路径文本；
-//! * 退出时卸载（[`shutdown`]：挂载放在静态变量里，进程退出时不会自己卸，FUSE 的守护进程没了挂载点还在，
-//!   一访问就是 "Transport endpoint is not connected"）；上次没退干净（崩溃、被强制结束）留下的，下次启动时卸掉
-//!   （[`sweep_stale`]）。
-//!
-//! 没有 FUSE（`/dev/fuse` 或 `fusermount3` 没有，例如在容器里）时不接收文件，只同步文本（对方照样等得到"放好了"）。
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,30 +20,23 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::{Source, SourceFile};
 
-/// 属性、目录项的缓存时间
 const TTL: Duration = Duration::from_secs(1);
-/// 最多留着这么多个公告（文件管理器可能还在从之前的那个复制）
 const KEEP: usize = 4;
 const ROOT: u64 = 1;
 
-/// 一个节点：根目录、一个公告的目录、公告里的东西
 struct Node {
-    /// 哪个公告（根目录是 0）
     key: u64,
-    /// 对方那里的路径（公告的目录是空的）
     path: Vec<String>,
     kind: FileKind,
     size: u64,
     mtime: Option<u64>,
     target: Option<String>,
-    /// 下面的（列过才有）：名字 → 节点
     children: Option<Vec<(String, u64)>>,
 }
 
 #[derive(Default)]
 struct State {
     sources: Vec<(u64, Arc<dyn Source>)>,
-    /// 第 i 项是节点 i + 1
     nodes: Vec<Node>,
     handles: HashMap<u64, Arc<Mutex<Box<dyn SourceFile>>>>,
     next_fh: u64,
@@ -118,7 +98,6 @@ fn attr(ino: u64, n: &Node) -> FileAttr {
     }
 }
 
-/// 公告的目录名
 fn key_name(key: u64) -> String {
     format!("{key:x}")
 }
@@ -126,7 +105,6 @@ fn key_name(key: u64) -> String {
 struct Fs(Arc<Mutex<State>>);
 
 impl Fs {
-    /// 节点 `ino` 下面的（第一次时向对方列）。阻塞的
     fn children(&self, ino: u64) -> Result<Vec<(String, u64)>, i32> {
         let (key, path, kind) = {
             let st = self.0.lock().unwrap();
@@ -172,13 +150,11 @@ impl Fs {
                 });
                 out.push((key_name(key), ino));
             }
-            // 根目录每次都重新看有哪些公告
             return Ok(out);
         }
         let mut out = Vec::new();
         for e in entries {
             let name = e.name().to_string();
-            // 本机表示不了的链接（指到这个文件夹外面的）不呈现
             if e.kind == FileKind::Link
                 && !e
                     .target
@@ -305,7 +281,6 @@ impl Filesystem for Fs {
         reply.opened(fh, 0);
     }
 
-    /// 读的时候要等对方的数据：在别的线程上等，不挡住这个文件系统别的操作
     fn read(
         &mut self,
         _req: &Request<'_>,
@@ -351,20 +326,15 @@ impl Filesystem for Fs {
     }
 }
 
-/// 挂好的文件系统
 struct Mounted {
     dir: PathBuf,
     state: Arc<Mutex<State>>,
-    /// drop 掉就卸载（见 [`unmount`]）；卸掉之后是 `None`
     session: Mutex<Option<BackgroundSession>>,
 }
 
-/// 第一次放对方的文件时挂上（见 [`mount`]），挂不上（没有 FUSE）时是 `None`
 static MOUNT: OnceLock<Option<Mounted>> = OnceLock::new();
-/// 退出了（[`shutdown`]）：卸掉了，不再挂
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
-/// 挂载点的上一层（本用户的运行时目录下）
 fn base() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -372,7 +342,6 @@ fn base() -> PathBuf {
         .join("airhand-plus-clip")
 }
 
-/// 本程序上次没退干净留下的挂载点：进程已经不在了的卸掉、删掉
 fn clean_stale(base: &Path) {
     let Ok(dirs) = std::fs::read_dir(base) else {
         return;
@@ -392,18 +361,13 @@ fn clean_stale(base: &Path) {
             .status();
         let _ = std::fs::remove_dir(d.path());
     }
-    // 都清掉了的话上一层也删掉（还有正在用的就删不掉）
     let _ = std::fs::remove_dir(base);
 }
 
-/// 启动时卸掉上次没退干净（崩溃、被强制结束）留下的挂载点：不等第一次挂载，之后可能一直用不到。
-/// 在占用单实例之后调用
 pub fn sweep_stale() {
     clean_stale(&base());
 }
 
-/// 退出时卸载、删掉挂载点，之后不再挂。挂载放在静态变量里，进程退出时不会 drop，不卸的话挂载点留着
-/// （守护进程没了，一访问就出错），要等下次启动或者注销才清掉
 pub fn shutdown() {
     CLOSED.store(true, Ordering::SeqCst);
     if let Some(Some(m)) = MOUNT.get() {
@@ -411,13 +375,10 @@ pub fn shutdown() {
     }
 }
 
-/// 卸载（fuser 的延迟卸载：`umount2(MNT_DETACH)`，没有权限时 `fusermount3 -u -z`，文件管理器还开着里面的文件也卸得掉），
-/// 删掉挂载点和空了的上一层。卸过了什么也不做
 fn unmount(m: &Mounted) {
     let Some(session) = m.session.lock().unwrap().take() else {
         return;
     };
-    // 只卸载、不等后台线程：卸掉之后它读到 ENODEV 自己退出
     drop(session);
     let _ = std::fs::remove_dir(&m.dir);
     if let Some(base) = m.dir.parent() {
@@ -431,7 +392,6 @@ fn mount() -> Option<&'static Mounted> {
         return None;
     }
     let m = MOUNT.get_or_init(|| mount_at(&base())).as_ref()?;
-    // 正好在退出（shutdown）的时候挂上：shutdown 可能没看到它，这里卸掉
     if CLOSED.load(Ordering::SeqCst) {
         unmount(m);
         return None;
@@ -439,7 +399,6 @@ fn mount() -> Option<&'static Mounted> {
     Some(m)
 }
 
-/// 在 `base` 下以本进程号为名挂上（先卸掉上次留下的）。没有 FUSE 时返回 `None`
 fn mount_at(base: &Path) -> Option<Mounted> {
     clean_stale(base);
     let dir = base.join(std::process::id().to_string());
@@ -459,7 +418,6 @@ fn mount_at(base: &Path) -> Option<Mounted> {
         target: None,
         children: None,
     });
-    // 不用 AutoUnmount：fuser 会为它加上 allow_other，要 /etc/fuse.conf 里开了 user_allow_other 才挂得上
     let options = [
         MountOption::RO,
         MountOption::FSName("airhand-plus".into()),
@@ -481,7 +439,6 @@ fn mount_at(base: &Path) -> Option<Mounted> {
     }
 }
 
-/// 剪贴板里的文件在哪里（本程序挂的文件系统里的路径：自己放的，不是本机复制的）
 pub fn is_our_path(p: &Path) -> bool {
     p.starts_with(base().join(std::process::id().to_string()))
 }
@@ -498,7 +455,6 @@ pub fn apply(source: Arc<dyn Source>) {
                 while st.sources.len() > KEEP {
                     st.sources.remove(0);
                 }
-                // 根目录重新列
                 st.nodes[0].children = None;
             }
             let dir = m.dir.join(key_name(key));
@@ -530,11 +486,7 @@ pub fn is_ours() -> bool {
     owner().owns_any()
 }
 
-// ───────────────────────────── 剪贴板 ─────────────────────────────
-
-/// 拥有 X11 的 CLIPBOARD、回答别的程序要的格式（见模块说明）
 struct Owner {
-    /// 现在放着的：公告、路径
     current: Mutex<Option<(u64, Vec<PathBuf>)>>,
     tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
@@ -547,7 +499,6 @@ fn owner() -> &'static Owner {
     })
 }
 
-/// 路径的 `file://` URI（不是字母数字和 `-._~/` 的字节都转义）
 fn uri(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
@@ -581,7 +532,6 @@ impl Owner {
         }
     }
 
-    /// 放上这些路径（另开一个线程拥有剪贴板，直到别的程序拿走或者 [`Owner::clear`]）
     fn set(&'static self, key: u64, paths: Vec<PathBuf>) -> anyhow::Result<()> {
         self.clear();
         let (conn, screen) = x11rb::connect(None)?;
@@ -646,7 +596,6 @@ struct Atoms {
     marker: u32,
 }
 
-/// 回答别的程序要的格式，直到别的程序拿走剪贴板（SelectionClear）或者要我们放开
 fn serve(
     conn: &impl Connection,
     a: &Atoms,
@@ -761,7 +710,6 @@ fn serve(
 mod tests {
     use super::*;
 
-    /// 内存里的一组文件（不经过网络）
     struct Fake {
         key: u64,
         ready: Mutex<bool>,
@@ -844,9 +792,6 @@ mod tests {
         }
     }
 
-    /// 真的 FUSE 和 X11 剪贴板（要 /dev/fuse、fusermount3、DISPLAY）：对方的文件出现在挂载点里，读到的和对方的一样，
-    /// 指到文件夹外面的链接不在；剪贴板里是它们的路径（文件管理器粘贴的就是这些）。
-    /// 手动运行：`cargo test --lib clipfiles::linux -- --ignored`
     #[test]
     #[ignore]
     fn remote_files_appear_in_fuse_and_on_the_clipboard() {
@@ -875,7 +820,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("note.txt")).unwrap(), b"hello");
         assert_eq!(std::fs::read(dir.join("proj/sub/big.bin")).unwrap(), big());
-        // 跨过链接也读得到（在这个文件夹里）
         assert_eq!(
             std::fs::metadata(dir.join("proj/inside/big.bin"))
                 .unwrap()
@@ -894,8 +838,6 @@ mod tests {
         assert!(!is_ours());
     }
 
-    /// 退出时卸载（要 /dev/fuse、fusermount3）：挂载点从挂载表里消失，目录和空了的上一层都删掉；再卸一次什么也不做。
-    /// 手动运行：`cargo test --lib clipfiles::linux -- --ignored`
     #[test]
     #[ignore]
     fn unmounts_and_removes_the_mount_point() {
@@ -915,11 +857,9 @@ mod tests {
         unmount(&m);
     }
 
-    /// 上次没退干净留下的挂载点：进程不在了的删掉，还在的（自己的）不动；都删完了上一层也删掉
     #[test]
     fn sweeps_only_mount_points_of_dead_processes() {
         let base = std::env::temp_dir().join(format!("airhand-clip-sweep-{}", std::process::id()));
-        // u32::MAX 不会是进程号（Linux 的进程号最大 2^22）
         let dead = base.join(u32::MAX.to_string());
         let alive = base.join(std::process::id().to_string());
         std::fs::create_dir_all(&dead).unwrap();

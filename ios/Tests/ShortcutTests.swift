@@ -26,7 +26,6 @@ final class ShortcutTests: XCTestCase {
         let defaults = ShortcutProfiles.merge(nil, for: .linux)
         XCTAssertEqual(defaults.map(\.id), ShortcutProfiles.defaults(for: .linux).map(\.id))
 
-        // 用户把复制挪到最前、加了一个自己的；保存的列表里少了一个内置的（新版本加的）、多了一个已经去掉的内置的
         let custom = SavedShortcut(id: "custom:1", title: "Find", codes: ["ControlLeft", "KeyF"])
         let saved = [defaults.first { $0.id == "combo_copy" }!, custom, SavedShortcut(id: "combo_gone", title: nil, codes: ["KeyG"])]
             + defaults.filter { $0.id != "combo_copy" && $0.id != "combo_undo" }

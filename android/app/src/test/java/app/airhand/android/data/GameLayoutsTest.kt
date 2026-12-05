@@ -11,7 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.hypot
 
-/** 游戏按键方案：存取、容错、模板摆得下 */
 class GameLayoutsTest {
     private val sample = GameLayout(
         id = "abc",
@@ -107,7 +106,6 @@ class GameLayoutsTest {
         assertTrue(GameBind.DPAD.all(GameBind::valid))
     }
 
-    /** 画面上的手柄：存取、认得出来、换一种摇杆时去掉不合适的加按键 */
     @Test
     fun padControls() {
         val l = GameTemplate.GAMEPAD.build("g", "pad")
@@ -127,15 +125,10 @@ class GameLayoutsTest {
         assertNull(withLs.kind(GameBind.ARROWS, null).sprint)
         assertTrue(s.kind(GameBind.DPAD, null).usesPad)
 
-        // 不认识的摇杆（新版本的）当作按键的摇杆
         val o = JSONObject().put("type", "stick").put("id", 1).put("analog", "middle")
         assertNull((GameLayout.parseControl(o) as GameStick).analog)
     }
 
-    /**
-     * 模板在横屏手机（约 840×390 dp）上摆得下：都在屏幕里、互相不挤在一起、
-     * 不压着菜单圆钮默认的位置（右边缘、35% 高处，见 PhoneSession.MenuHandle）
-     */
     @Test
     fun templatesFitALandscapePhone() {
         val geo = GameGeometry(1f).apply { set(0f, 0f, 840f, 390f) }
@@ -160,7 +153,6 @@ class GameLayoutsTest {
         }
     }
 
-    /** 选键面板里的每个键都有短名字（放得进按钮），而且都是被控端认得的键 */
     @Test
     fun everyPickableKeyHasAShortLabel() {
         val text: (Int) -> String = { "Wheel ↑" }

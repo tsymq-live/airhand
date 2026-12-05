@@ -6,13 +6,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** 手势：触控板 / 触屏 / 直通三种方式下，手指动作变成什么鼠标操作 */
 class GesturesTest {
     private val log = ArrayList<String>()
     private val timers = FakeTimers()
     private lateinit var g: Gestures
 
-    /** 视图 1000×500，画面占满（没有黑边） */
     private val out = object : Gestures.Out {
         override fun toRemote(x: Float, y: Float) = (x / 1000f) to (y / 500f)
         override fun contentSize() = 1000f to 500f
@@ -108,12 +106,10 @@ class GesturesTest {
         g.mode = Gestures.Mode.TRACKPAD
         g.setCursor(0.25f, 0.5f)
         g.relative = true
-        // 点一下：不先把光标挪到本机指针的位置（游戏里视角会跳）
         g.down(p(800f, 400f), 0)
         g.up(p(800f, 400f), 80)
         assertEquals(listOf("left down", "left up"), log)
         log.clear()
-        // 滑动：发移动量（画面的几分之几），本机画的指针不动
         g.down(p(100f, 100f), 1000)
         g.move(listOf(p(150f, 100f)), 1100)
         g.move(listOf(p(200f, 120f)), 1200)
@@ -130,12 +126,9 @@ class GesturesTest {
         g.down(p(500f, 250f), 0)
         assertFalse(g.pressing)
         g.move(listOf(p(540f, 250f)), 50)
-        // 拖动开始时还是绝对坐标：移到按下的位置、按下左键
         assertEquals(listOf("move 0.50 0.50", "move 0.50 0.50", "left down", "move 0.54 0.50"), log)
-        // 按着左键（RemoteView 据此在松开之前不因为光标出现就改回发位置）
         assertTrue(g.pressing)
         log.clear()
-        // 游戏开始转视角，光标隐藏了：之后发手指移动了多少
         g.relative = true
         g.move(listOf(p(640f, 300f)), 100)
         g.up(p(640f, 300f), 150)
@@ -162,7 +155,6 @@ class GesturesTest {
         g.move(listOf(p(220f, 101f)), 250)
         g.up(p(220f, 101f), 300)
         assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        // 拖动期间指针在动
         val i = log.indexOfLast { it == "left down" }
         assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
     }
@@ -182,7 +174,6 @@ class GesturesTest {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), 10)
-        // 手指往下 = 内容往下 = 往上滚（滚轮为正）
         g.move(listOf(p(100f, 130f), p(200f, 130f, 1)), 40)
         g.move(listOf(p(100f, 160f), p(200f, 160f, 1)), 70)
         g.pointerUp(p(0f, 0f, 1), 1, 80)
@@ -192,7 +183,6 @@ class GesturesTest {
         assertTrue(buttons().isEmpty())
     }
 
-    /** 双指滑动按屏幕密度 dp 归一化，且受 touchScrollPercent 和惯性开关控制 */
     @Test
     fun twoFingerScrollRespectsDensitySpeedAndFlingToggle() {
         val highDpi = Gestures(out, timers, slop = 10f, density = 3f)
@@ -205,20 +195,17 @@ class GesturesTest {
         highDpi.pointerUp(p(0f, 0f, 1), 1, 40)
         highDpi.up(p(100f, 160f), 50)
         val beforeFling = log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() }
-        // 60px / density(3) * 1.5 * 50% = 15
         assertEquals(15, beforeFling)
         timers.advance(500L)
         val afterFling = log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() }
         assertEquals("fling disabled should stop immediately", beforeFling, afterFling)
     }
 
-    /** 双指滚动速度的上限正好到按 dp 换算之前的速度（每像素 3），再大也不超过 */
     @Test
     fun twoFingerScrollTopsOutAtTheOldSpeed() {
         assertEquals(600, Gestures.maxScrollPercent(3f, 5))
         assertEquals(525, Gestures.maxScrollPercent(2.625f, 5))
         assertEquals(550, Gestures.maxScrollPercent(2.75f, 5))
-        // 密度不到 1 的按 1 算
         assertEquals(200, Gestures.maxScrollPercent(0.75f, 5))
         for (percent in listOf(600, 1000)) {
             log.clear()
@@ -230,7 +217,6 @@ class GesturesTest {
             g.move(listOf(p(100f, 160f), p(200f, 160f, 1)), 30)
             g.pointerUp(p(0f, 0f, 1), 1, 40)
             g.up(p(100f, 160f), 50)
-            // 60 px × 3
             assertEquals("$percent%", 180, log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() })
         }
     }
@@ -339,7 +325,6 @@ class GesturesTest {
         g.down(p(400f, 250f, id = 5), 0)
         g.pointerDown(p(600f, 250f, id = 9), listOf(p(400f, 250f, 5), p(600f, 250f, 9)), 10)
         g.move(listOf(p(300f, 250f, 5), p(700f, 250f, 9)), 30)
-        // 没动的手指不重复发
         g.move(listOf(p(300f, 250f, 5), p(750f, 250f, 9)), 40)
         g.pointerUp(p(750f, 250f, 9), 1, 60)
         g.up(p(300f, 250f, 5), 70)
@@ -363,21 +348,16 @@ class GesturesTest {
         g.down(p(100f, 100f, id = 0), 0)
         g.pointerDown(p(200f, 100f, id = 1), listOf(p(100f, 100f, 0), p(200f, 100f, 1)), 10)
         g.pointerUp(p(100f, 100f, 0), 1, 20)
-        // 新手指用空出来的 0 号
         g.pointerDown(p(300f, 100f, id = 2), listOf(p(200f, 100f, 1), p(300f, 100f, 2)), 30)
-        // 三指手势也传给对方，不开键盘
         g.pointerDown(p(400f, 100f, id = 3), listOf(p(200f, 100f, 1), p(300f, 100f, 2), p(400f, 100f, 3)), 35)
         g.cancel()
         val events = log.map { it.split(" ").take(3).joinToString(" ") }
         assertEquals(listOf("touch 0 down", "touch 1 down", "touch 0 up", "touch 0 down", "touch 2 down"), events.take(5))
-        // 打断时还按着的三个点都松开（顺序不重要）
         assertEquals(setOf("touch 0 cancel", "touch 1 cancel", "touch 2 cancel"), events.drop(5).toSet())
         assertEquals(8, events.size)
         assertTrue(log.none { it == "keyboard" })
         assertTrue(buttons().isEmpty())
     }
-
-    // ───────────── 开着游戏按键：空白处拖动转视角 ─────────────
 
     @Test
     fun gameKeysTouchDragTurnsTheViewWithoutTheLeftButton() {
@@ -388,7 +368,6 @@ class GesturesTest {
         g.move(listOf(p(540f, 250f)), 50)
         g.move(listOf(p(590f, 275f)), 100)
         g.up(p(590f, 275f), 150)
-        // 不按左键（拖一下视角不该开枪），移动量乘上灵敏度；松手也不算点击
         assertEquals(listOf("delta 0.080 0.000", "delta 0.100 0.100"), log)
         assertFalse(g.pressing)
     }
@@ -405,7 +384,6 @@ class GesturesTest {
 
     @Test
     fun gameKeysRestingThumbNeitherRightClicksNorClicks() {
-        // 转视角时拇指常常搭在屏幕上不动：不能因此开镜（右键）或者松手时开枪（左键）
         for (m in listOf(Gestures.Mode.TOUCH, Gestures.Mode.TRACKPAD)) {
             log.clear()
             g.mode = m
@@ -426,7 +404,6 @@ class GesturesTest {
         g.lookGain = 1f
         g.down(p(100f, 100f), 0)
         g.move(listOf(p(120f, 100f)), 10)
-        // 很快地划：平时会加速，转视角时不加速
         g.move(listOf(p(320f, 100f)), 20)
         g.up(p(320f, 100f), 30)
         assertEquals(listOf("delta 0.020 0.000", "delta 0.200 0.000"), log)
@@ -434,7 +411,6 @@ class GesturesTest {
 
     @Test
     fun gameKeysLeaveTheVisibleCursorAlone() {
-        // 被控端显示着光标（游戏菜单）：和平时一样，拖动 = 按着左键拖
         g.mode = Gestures.Mode.TOUCH
         g.lookGain = 1f
         g.down(p(500f, 250f), 0)

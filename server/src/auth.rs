@@ -1,5 +1,3 @@
-//! 密码哈希（Argon2id）、会话/设备令牌生成、桌面端 OAuth `login_ticket` 临时状态与认证防爆破。
-
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -28,7 +26,6 @@ const LOGIN_CHALLENGE_TTL: Duration = Duration::from_secs(600);
 const EMAIL_IP_LIMIT_WINDOW: Duration = Duration::from_secs(600);
 const EMAIL_IP_LIMIT_MAX_SENDS: usize = 15;
 
-/// 用户名校验：3~32 位 ASCII 字母/数字/`_`/`-`/`.`，首字符须为字母或数字。
 pub fn validate_username(username: &str) -> Result<(), &'static str> {
     if username.len() < 3 || username.len() > 32 {
         return Err("username must be 3 to 32 characters");
@@ -49,7 +46,6 @@ pub fn validate_username(username: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 密码校验：8~128 字节。
 pub fn validate_password(password: &str) -> Result<(), &'static str> {
     if password.len() < 8 || password.len() > 128 {
         return Err("password must be 8 to 128 characters");
@@ -57,7 +53,6 @@ pub fn validate_password(password: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 邮箱格式校验：去空白后 3~128 字节，禁止控制字符/空白/`\r`/`\n`，单 `@` 且含合法域名后缀。
 pub fn validate_email(email: &str) -> Result<(), &'static str> {
     let trimmed = email.trim();
     if trimmed.len() < 3 || trimmed.len() > 128 {
@@ -119,7 +114,6 @@ pub fn mask_email(email: &str) -> String {
     format!("{masked_local}@{domain}")
 }
 
-/// 生成 6 位纯数字邮箱验证码（拒绝采样避免模偏差）。
 pub fn generate_email_code() -> String {
     const BOUND: u32 = (u32::MAX / 1_000_000) * 1_000_000;
     loop {
@@ -141,7 +135,6 @@ pub fn hash_email_code(purpose: &str, email_lower: &str, code: &str) -> Vec<u8> 
     h.finalize().to_vec()
 }
 
-/// 使用 Argon2id 计算密码哈希（同步 CPU 密集型，异步 handler 中请配合 `spawn_blocking`）。
 pub fn hash_password(password: &str) -> Result<String> {
     let salt_bytes: [u8; 16] = rand::random();
     let salt =
@@ -152,7 +145,6 @@ pub fn hash_password(password: &str) -> Result<String> {
     Ok(hash.to_string())
 }
 
-/// 校验明文密码是否匹配已存的 Argon2id 哈希。
 pub fn verify_password(password: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
@@ -201,8 +193,6 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-// ───────────────────────────── 桌面端登录 Ticket ─────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketUser {
@@ -220,8 +210,6 @@ enum TicketState {
 
 struct TicketEntry {
     poll_secret: String,
-    #[allow(dead_code)]
-    client_name: String,
     state: TicketState,
     created_at: Instant,
 }
@@ -233,14 +221,13 @@ pub enum PollTicketResult {
     Approved { token: String, user: TicketUser },
 }
 
-/// 桌面客户端调起系统浏览器登录时使用的一次性 `login_ticket` 存储。
 #[derive(Default)]
 pub struct LoginTicketStore {
     entries: Mutex<HashMap<String, TicketEntry>>,
 }
 
 impl LoginTicketStore {
-    pub fn create(&self, client_name: String) -> (String, String) {
+    pub fn create(&self, _client_name: String) -> (String, String) {
         let ticket_id = format!("tkt_{}", generate_secret());
         let poll_secret = generate_secret();
         let mut map = self.entries.lock().unwrap();
@@ -250,7 +237,6 @@ impl LoginTicketStore {
             ticket_id.clone(),
             TicketEntry {
                 poll_secret: poll_secret.clone(),
-                client_name,
                 state: TicketState::Pending,
                 created_at: now,
             },
@@ -327,8 +313,6 @@ impl LoginTicketStore {
     }
 }
 
-// ───────────────────────────── 登录邮箱二次验证 Challenge ─────────────────────────────
-
 #[derive(Debug, Clone)]
 pub struct LoginChallenge {
     pub user_id: String,
@@ -399,8 +383,6 @@ impl LoginChallengeStore {
     }
 }
 
-// ───────────────────────────── OAuth CSRF State ─────────────────────────────
-
 #[derive(Debug, Clone)]
 pub enum OAuthMode {
     Login,
@@ -448,8 +430,6 @@ impl OAuthStateStore {
             .retain(|_, v| now - v.created_at < OAUTH_STATE_TTL);
     }
 }
-
-// ───────────────────────────── 登录/注册防爆破限速 ─────────────────────────────
 
 fn rate_key(ip: IpAddr) -> IpAddr {
     match ip {
@@ -509,8 +489,6 @@ impl AuthRateLimiter {
         });
     }
 }
-
-// ───────────────────────────── 邮件验证码发送限频 ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailRateLimitError {

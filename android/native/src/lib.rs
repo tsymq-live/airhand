@@ -1,13 +1,3 @@
-//! Airhand 的 Android 核心：Kotlin 经 JNI（`app.airhand.android.core.Native`）调用。
-//!
-//! 控制端、被控端的网络部分和 iOS 共用（`crates/airhand-mobile`），这里只是 JNI 的包装：
-//! * [`ctl`]：控制端（看 / 操作别的设备），包装 `airhand_link` 的控制端服务；
-//! * [`host`]：被控端（手机被别人看 / 操作）：网络部分在这里，采集、编码、注入输入在 Kotlin 那边；
-//! * 句柄：`start` 返回一个 `long`，之后的调用都带着它；`stop` 之后作废。
-//!
-//! 数据交换尽量简单：命令和事件是 JSON 字符串，画面 / 声音是字节数组（Rust → Kotlin）或直接缓冲区（Kotlin → Rust）。
-//! Rust 不回调 Java：Kotlin 的线程用 `poll*` 阻塞地取（见 [`queue`]）。
-
 pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, unhex};
 
 use std::collections::HashMap;
@@ -22,8 +12,6 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jstring};
 
 use ctl::Ctl;
 use host::Host;
-
-// ───────────────────────────── 句柄 ─────────────────────────────
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static CTLS: LazyLock<Mutex<HashMap<i64, Arc<Ctl>>>> = LazyLock::new(Mutex::default);
@@ -62,12 +50,9 @@ fn timeout(ms: jint) -> Duration {
     Duration::from_millis(ms.max(0) as u64)
 }
 
-/// JNI 入口不能让 panic 穿出去：记日志，返回默认值
 fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
 }
-
-// ───────────────────────────── 通用 ─────────────────────────────
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_init(
@@ -92,7 +77,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_protocolVersion(
     airhand_proto::SIGNAL_VERSION as jint
 }
 
-/// 校验服务器证书指纹：合法返回 null，否则返回原因（英文）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
     mut env: JNIEnv,
@@ -106,7 +90,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
     new_string(&mut env, r)
 }
 
-/// 移动端账号与云端设备 HTTP RPC
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_accountCall(
     mut env: JNIEnv,
@@ -120,8 +103,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_accountCall(
     );
     new_string(&mut env, Some(resp))
 }
-
-// ───────────────────────────── 控制端 ─────────────────────────────
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlStart(
@@ -160,7 +141,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStop(
     h: jlong,
 ) {
     let c = CTLS.lock().unwrap().remove(&h);
-    // 在运行时外面 drop：ControllerService 的 Drop 只是中止任务
     drop(c);
 }
 
@@ -229,9 +209,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
     }
 }
 
-// ───────────────────────────── 剪贴板里的文件（见 files） ─────────────────────────────
-
-/// 列出对方复制的文件里的目录（`path` 是 JSON 数组）：`{"entries":[...]}` 或 `{"error":"..."}`。阻塞的
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesList(
     mut env: JNIEnv,
@@ -247,7 +224,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesList(
     new_string(&mut env, Some(r))
 }
 
-/// 打开对方的一个文件（读的时候才取）：文件的编号，公告不在了是 0
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesOpen(
     mut env: JNIEnv,
@@ -261,7 +237,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesOpen(
     guard(0, || files::open(key, &path, size, mtime))
 }
 
-/// 从 `offset` 开始读到 `buf` 的前 `len` 个字节里：读了多少（0 是到末尾了），出错是负数。阻塞的
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesRead(
     env: JNIEnv,
@@ -292,7 +267,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesClose(
     files::close(file);
 }
 
-/// 对方复制的文件放进手机的剪贴板了（放不了也要说）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesReady(
     _: JNIEnv,
@@ -301,8 +275,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesReady(
 ) {
     guard((), || files::ready(key));
 }
-
-// ───────────────────────────── 被控端 ─────────────────────────────
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostStart(
@@ -358,7 +330,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostPollEvent(
     new_string(&mut env, e)
 }
 
-/// 执行 [`host::Op`]。参数不对时抛 IllegalArgumentException
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
     mut env: JNIEnv,
@@ -374,7 +345,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
     }
 }
 
-/// 渲染线程每一轮调用：有变化时返回 [`host::video::Tick`] 的 JSON，否则 null
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostTick(
     mut env: JNIEnv,
@@ -416,7 +386,6 @@ fn direct_slice<'a>(env: &JNIEnv, buf: &JByteBuffer, offset: jint, len: jint) ->
     Some(unsafe { std::slice::from_raw_parts(ptr.add(offset), len) })
 }
 
-/// 编码器的一个输出。`flags`：bit0 = 关键帧，bit1 = 参数集（codec config）；`codec`：0 H.264 / 1 HEVC / 2 AV1
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostVideo(
@@ -455,7 +424,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostVideo(
     });
 }
 
-/// 一个 Opus 包
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostAudio(
     env: JNIEnv,

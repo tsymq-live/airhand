@@ -1,6 +1,3 @@
-// 全局状态：标签（会话 / 新建连接 / 多屏总览）、我的设备、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
-// 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import {
   api,
@@ -24,87 +21,56 @@ import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
-/** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
 
-/** 桌面会话（多屏总览、弹出窗口、画面的设置只管它们） */
 export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop";
 
-/** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
 
 export type HomeTab = "devices" | "assist" | "settings";
 export type SettingsTab = "general" | "keyboard" | "security" | "proxy" | "about";
 
-/** 新建连接标签里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
   digits: string[];
   preset: PresetId;
-  /** 用户在连接表单里显式点选过画质预设：覆盖记住的设备画质 */
   presetTouched: boolean;
-  /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
-  /** 最近一次连的是终端（要配对码时按回车接着开终端） */
   terminal: boolean;
   busy: boolean;
-  /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
 }
 
-/** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个）。终端没有画质（settings 为 null） */
 export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings | null;
 }
 
-/** 等用户确认的操作：关闭控制台会断开所有会话 */
 export type Confirm = null | { kind: "close"; sessions: number };
 
-/** 原生登录 / 注册 / 找回密码弹窗模式 */
 export type AuthModalMode = "login" | "register" | "forgot";
 
 interface State {
-  /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
   view: View;
   homeTab: HomeTab;
   settingsTab: SettingsTab;
-  /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
   draft: Draft | null;
   recent: Recent[];
-  /** 我的设备：连接过的电脑，最近连过的在前面 */
   devices: SavedDevice[];
-  /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
   confirm: Confirm;
   authModal: AuthModalMode | null;
   server: ServerState;
-  /**
-   * 最近一次连不上服务器的原因。断开后会自动重试（状态在 disconnected 和 connecting 之间来回），
-   * 重试期间也保留它，界面就不会一会儿显示错误、一会儿又消失；连上后清除
-   */
   serverProblem: Problem | null;
-  /**
-   * 刚在控制台里换了服务器设置：和控制端服务的连接会断开一下、马上重连（见 src-tauri/src/console.rs），
-   * 这期间不算离线。连上服务器、出了别的问题（新服务器连不上等）、或者过了一会儿就不再是
-   */
   switchingServer: boolean;
   app: AppInfo | null;
-  /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
-  /** 本机编码显卡列表与当前偏好（桌面版）；网页版、还没读到时为 null */
   gpu: GpuStatus | null;
   decoders: Codec[];
   immersive: boolean;
-  /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
-  /**
-   * 对方把光标画进了画面里时（拖动、缩放窗口等）也显示本机的光标：跟手，只是和画面里的那个一起有两个。
-   * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
-   */
   localCursor: boolean;
-  /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   settings: AllSettingsSnapshot | null;
   appLocked: boolean;
@@ -119,7 +85,6 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 
-/** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
   try {
     const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
@@ -129,7 +94,6 @@ export function loadEnhance(): EnhanceLevel {
   }
 }
 
-/** 本地光标的设置（读不到就是打开） */
 export function loadLocalCursor(): boolean {
   try {
     return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
@@ -138,7 +102,6 @@ export function loadLocalCursor(): boolean {
   }
 }
 
-/** 滚屏方式的设置（读不到就是自动滚动） */
 export function loadScrollStyle(): ScrollStyle {
   try {
     const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
@@ -148,12 +111,10 @@ export function loadScrollStyle(): ScrollStyle {
   }
 }
 
-/** 记下这台电脑的显示偏好 */
 function saveLocal(key: string, value: string) {
   try {
     globalThis.localStorage?.setItem(key, value);
   } catch {
-    // 存不了（例如浏览器禁用了存储）：只在这次有效
   }
 }
 
@@ -199,7 +160,6 @@ let state: State = {
 
 const listeners = new Set<() => void>();
 
-/** 换了服务器设置之后最多这么久不算离线（见 switchingServer） */
 const SWITCHING_MS = 15_000;
 let switchingTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -209,7 +169,6 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 只有正在显示的会话保持全帧率；只有当前查看的会话（不含多屏总览）播放声音 */
 function syncVisibility() {
   for (const s of state.sessions) {
     s.setVisible(state.view === "grid" || state.view === s.id);
@@ -217,23 +176,35 @@ function syncVisibility() {
   }
 }
 
-/** 多屏总览标签：两台以上（桌面会话，终端不在总览里）才有意义；正在看的时候不消失 */
 export const showGrid = (st: State) => {
   const n = st.sessions.filter(isDesktop).length;
   return n >= 2 || (st.view === "grid" && n > 0);
 };
 
-/**
- * 给用户看的服务器状态：连不上之后在重试的，连上之前都算离线（不在「离线」和「连接中」之间来回跳）；
- * 只有第一次连接（还没出过问题）时是连接中
- */
 export type ServerStatus = "connected" | "connecting" | "offline";
 export const serverStatus = (st: State): ServerStatus =>
   st.server.state === "connected" ? "connected" : st.serverProblem ? "offline" : "connecting";
 
-/** 标签栏从左到右的顺序 */
 export function tabOrder(st: State = state): View[] {
   return [...(showGrid(st) ? ["grid"] : []), ...st.sessions.map((s) => s.id), ...(st.draft ? ["new"] : [])];
+}
+
+function updateDisplay(
+  patch: Pick<State, "enhance"> | Pick<State, "localCursor"> | Pick<State, "scrollStyle">,
+  key: string,
+  raw: string,
+  sync?: "refreshLayout" | "refreshCursor",
+) {
+  saveLocal(key, raw);
+  const nextDisplay = {
+    enhance: state.enhance,
+    localCursor: state.localCursor,
+    scrollStyle: state.scrollStyle,
+    ...patch,
+  };
+  set({ ...patch, ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}) });
+  if (sync) for (const s of state.sessions.filter(isDesktop)) s[sync]();
+  void api.settings?.setDisplay(nextDisplay).catch(() => {});
 }
 
 export const store = {
@@ -244,7 +215,6 @@ export const store = {
   },
   setServer: (server: ServerState) => {
     const was = state.server.state;
-    // 换服务器时和控制端服务断开的那一下不算问题；连上了、或者新服务器有问题，就照常显示
     const lost = server.state === "disconnected" && server.reason.kind === "consoleLost";
     const switchingServer = state.switchingServer && (server.state === "connecting" || lost);
     const serverProblem =
@@ -258,7 +228,6 @@ export const store = {
     set({ server, serverProblem, switchingServer });
     if (server.state === "connected" && was !== "connected") for (const s of state.sessions) s.serverConnected();
   },
-  /** 刚在控制台里换了服务器设置：之前的问题是旧服务器的，不算了；重连期间不算离线（见 switchingServer） */
   serverSwitched: () => {
     clearTimeout(switchingTimer);
     switchingTimer = setTimeout(() => {
@@ -266,7 +235,6 @@ export const store = {
     }, SWITCHING_MS);
     set({ switchingServer: true, serverProblem: null });
   },
-  /** 在等的被控端重新上线了（见 RemoteSession.hostOnline） */
   hostOnline: (code: number) => {
     for (const s of state.sessions) s.hostOnline(code);
   },
@@ -279,40 +247,14 @@ export const store = {
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
-  /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
-    if (enhance === state.enhance) return;
-    saveLocal(ENHANCE_KEY, enhance);
-    const nextDisplay = { enhance, localCursor: state.localCursor, scrollStyle: state.scrollStyle };
-    set({
-      enhance,
-      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
-    });
-    for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
-    void api.settings?.setDisplay(nextDisplay).catch(() => {});
+    if (enhance !== state.enhance) updateDisplay({ enhance }, ENHANCE_KEY, enhance, "refreshLayout");
   },
-  /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
-    if (localCursor === state.localCursor) return;
-    saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
-    const nextDisplay = { enhance: state.enhance, localCursor, scrollStyle: state.scrollStyle };
-    set({
-      localCursor,
-      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
-    });
-    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
-    void api.settings?.setDisplay(nextDisplay).catch(() => {});
+    if (localCursor !== state.localCursor) updateDisplay({ localCursor }, LOCAL_CURSOR_KEY, localCursor ? "1" : "0", "refreshCursor");
   },
-  /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
-    if (scrollStyle === state.scrollStyle) return;
-    saveLocal(SCROLL_STYLE_KEY, scrollStyle);
-    const nextDisplay = { enhance: state.enhance, localCursor: state.localCursor, scrollStyle };
-    set({
-      scrollStyle,
-      ...(state.settings ? { settings: { ...state.settings, display: nextDisplay } } : {}),
-    });
-    void api.settings?.setDisplay(nextDisplay).catch(() => {});
+    if (scrollStyle !== state.scrollStyle) updateDisplay({ scrollStyle }, SCROLL_STYLE_KEY, scrollStyle);
   },
   setSettings: (settings: AllSettingsSnapshot) => {
     const prev = state;
@@ -339,21 +281,15 @@ export const store = {
       immersive: false,
     }),
 
-  // ── 标签 ──
-
-  /** 打开新建连接标签（已经有了就切过去） */
   newTab: () => set({ draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   patchDraft: (patch: Partial<Draft>) => {
     if (state.draft) set({ draft: { ...state.draft, ...patch } });
   },
-  /** 关闭新建连接标签。没有会话时它是唯一的标签，不能关 */
   closeDraft: () => {
     if (!state.draft || state.sessions.length === 0) return;
-    // 它在最右边：关掉后显示左边那个
     const view = state.view === "new" ? state.sessions[state.sessions.length - 1].id : state.view;
     set({ draft: null, view });
   },
-  /** 连上了：新建连接标签变成这个会话的标签 */
   add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
@@ -361,7 +297,6 @@ export const store = {
       draft: null,
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     }),
-  /** 在指定会话右侧插入新的会话标签并激活它（保留现有草稿标签） */
   addAfter: (afterId: string, s: Session) => {
     const idx = state.sessions.findIndex((x) => x.id === afterId);
     const sessions = [...state.sessions];
@@ -373,7 +308,6 @@ export const store = {
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     });
   },
-  /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
     const idx = state.sessions.findIndex((s) => s.id === id);
     if (idx < 0) return;
@@ -394,7 +328,6 @@ export const store = {
     }
     set({ sessions, view, draft, recent, immersive: view === state.view ? state.immersive : false });
   },
-  /** 拖动标签：把会话移到第 `to` 个（只在会话之间排序） */
   move: (id: string, to: number) => {
     const from = state.sessions.findIndex((s) => s.id === id);
     if (from < 0 || from === to || to < 0 || to >= state.sessions.length) return;
@@ -403,13 +336,11 @@ export const store = {
     sessions.splice(to, 0, s);
     set({ sessions });
   },
-  /** 切到相邻的标签（循环） */
   cycle: (delta: number) => {
     const tabs = tabOrder();
     const i = tabs.indexOf(state.view);
     store.setView(tabs[(i + delta + tabs.length) % tabs.length]);
   },
-  /** Ctrl+1…8 切到第 n 个标签，Ctrl+9 切到最后一个（和浏览器一样） */
   selectTab: (n: number) => {
     const tabs = tabOrder();
     const v = n >= 9 ? tabs[tabs.length - 1] : tabs[n - 1];
@@ -454,13 +385,11 @@ export function useStore<T>(select: (s: State) => T): T {
   return useSyncExternalStore(store.subscribe, () => select(state));
 }
 
-/** 会话显示的名字：在我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码 */
 export function useSessionTitle(s: Session): string {
   const alias = useStore((st) => st.devices.find((d) => d.code === s.code)?.alias ?? null);
   return alias || s.hostName || fmtCode(s.code);
 }
 
-/** 同一台主机有多个桌面会话、或当前开启了虚拟屏幕时返回标签/卡片徽章信息 */
 export function useSessionBadge(s: Session): { index: number; total: number; virtual: boolean } | null {
   const siblings = useStore((st) => st.sessions.filter((x) => isDesktop(x) && x.code === s.code));
   if (!isDesktop(s)) return null;
@@ -477,7 +406,6 @@ export function useSessionBadge(s: Session): { index: number; total: number; vir
   };
 }
 
-/** 订阅单个会话的变化 */
 export function useSession(s: Session | undefined): number {
   const sub = useCallback(
     (fn: () => void) => {

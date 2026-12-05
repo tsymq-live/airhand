@@ -1,5 +1,4 @@
 #!/bin/bash
-# 开发用：编译、装到模拟器上、启动（默认服务器 127.0.0.1:4433，见 docs/ios.zh-CN.md 的“测试”）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${SIM:-iPhone 18 Pro}"

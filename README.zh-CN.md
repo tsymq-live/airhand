@@ -1,198 +1,140 @@
-<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand Plus"></p>
+<p align="center"><img src="assets/icon.svg" width="80" alt="Airhand Plus"></p>
 
 <h1 align="center">Airhand Plus</h1>
 
-<p align="center"><b>高性能、低延迟的远程桌面</b><br>QUIC 传输 · 硬件编解码 · 最高 120 fps<br>Windows · macOS · Linux · Android · iOS · 浏览器</p>
-
-<p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
+<p align="center"><b>低延迟远程桌面</b> · QUIC 传输 · 硬件编解码 · 最高 120 fps<br>Windows · macOS · Linux · Android · iOS · 浏览器<br><a href="README.md">English</a> · <b>简体中文</b></p>
 
 ---
 
-Airhand Plus 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
-
-同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。两端通过你自己部署的**中转服务器**相连（支持单机一体部署或多节点边缘中继），服务器很小，用 Docker Compose 一条命令就能部署。输入对方的 6 位**控制码**就能连上，也可以登录账号直连名下已绑定的主机。
+Airhand Plus 将**被控端**与**控制端**合二为一，通过自建**中转服务器**（单机或中心 + 多边缘中继）以 6 位**控制码**或登录账号绑定主机实现连接。
 
 > [!NOTE]
-> **开发中（0.4.1）。** 中转 / 边缘节点、客户端和网页服务须从同一版 **v12** 源码构建（`SIGNAL_VERSION = 12`、`SESSION_VERSION = 2`），不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
+> **开发中（0.4.2）：** 中转/边缘节点、客户端与 `airhand-web` 需基于同一 **v12** 版本构建（`SIGNAL_VERSION = 12`、`SESSION_VERSION = 2`），视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
 ## 性能
 
-从采集到显示，每一环都为低延迟设计：
-
-- **硬件编解码**：被控端用 GPU 硬件编码（Windows Media Foundation NVENC / Quick Sync / AMF、macOS VideoToolbox、Linux GStreamer VA-API / NVENC、Android MediaCodec），低延迟模式、无 B 帧；Windows 端在独立子进程中探测硬件编码器（避免不稳定显卡驱动拖垮主程序），并支持被控端与控制端之间的双向编码格式自动回退；控制端用 GPU 解码（WebCodecs / MediaCodec）。实测 4K 屏输出 1080p 时，硬件 AV1 编码每帧约 7 ms（RTX 显卡）
-- **最好的格式**：按 AV1 > HEVC > H.264 自动选用双方都支持的、压缩率最高的格式；缩放和颜色转换用 SIMD，缓冲区全部复用
-- **延迟不堆积**：被控端限制在途字节（≈ 码率 ×（RTT + 50 ms）），网络慢时跳到最新一帧；码率每次确认都按量到的排队时延和带宽调整，几百毫秒内降下来，恢复后逐步回升
-- **直连与智能中继选路**：两端在中转之外打洞直连（同一个局域网、或者 NAT 不是对称型时），画面、声音不再绕道服务器；自动选延迟低的那条路，直连断了马上回到中转，会话不断。多节点部署需要走中转时，客户端会主动测速并自动选择延迟最低的边缘节点
-- **QUIC + BBR**：BBR 拥塞控制在 Wi-Fi、跨境等丢包网络上比 Cubic 更稳；控制消息、声音、画面分开排队，鼠标和 Ping 不会排在大帧后面；中转服务器只转发字节，不解析画面
-- **丢包不卡整条画面**：每帧一条 QUIC 流，一帧丢了包只卡它自己；一直等不到的帧整条放弃（不再重传过时的数据），编码器从控制端已经收到的长期参考帧接着编（参考帧失效），不用发大的关键帧（Windows 的 H.264、NVIDIA 的 AV1；别的编码器发关键帧）
-- **解码即显示**：解码器开启低延迟模式，解完立即画到 desynchronized Canvas，不排队等 vsync
-- **本地指针**：远端光标的形状同步到本地，移动在本地完成
-- **省带宽**：画面不变就不发帧，静止的桌面几乎不占带宽；不在屏幕上的会话自动降到 5 fps
+- **硬件编解码**：被控端使用 GPU 编码（Windows Media Foundation NVENC/QSV/AMF 含独立子进程探测与双向格式回退、macOS VideoToolbox、Linux GStreamer VA-API/NVENC、Android MediaCodec；软件回退 OpenH264），控制端 GPU 解码（WebCodecs / MediaCodec / VideoToolbox）；优先级 **AV1 > HEVC > H.264**，SIMD 缩放与色彩转换。
+- **不堆积延迟**：在途字节上限 `≈ 码率 × (RTT + 50 ms)`，拥塞时直接跳到最新帧；码率按每次 ACK 的排队时延和带宽自适应调整。
+- **直连与智能选路**：支持 NAT 打洞直连并平滑回退中转；多节点模式下客户端主动测速并凭短效 Ed25519 票据接入最低延迟边缘节点。
+- **QUIC + BBR 与独立帧流**：控制、音频与画面分队列传输；丢包帧整条放弃并经长期参考帧（Windows H.264、NVIDIA AV1）或关键帧恢复，不阻塞后续帧。
+- **本地指针与低带宽**：光标形状同步本地绘制、无感移动；静止桌面零帧发送；后台标签降至 5 fps。
 
 详见[工作原理 → 画面](docs/architecture.zh-CN.md#画面)。
 
 ## 功能
 
-- **Windows 系统服务**：锁屏、登录界面和 UAC 确认框也能看到、能操作，开机后登录之前就能被控制
-- **虚拟显示器与熄屏控制**（Windows、macOS）：被控端的显示器关了电源（或者根本没接）时自动补上一块虚拟显示器；有控制端连着时不熄屏、不睡眠（Mac 上合着笔记本的盖子接着电源、Mac mini 没接显示器时也一样）。控制端还可以按需创建**自定义虚拟显示器**（每台被控机最多同时开 4 个独立桌面 / 虚拟屏标签页，支持自适应或 `640×480` 至 `7680×4320` 自定义分辨率）
-- **Mac 走 Wi-Fi 也流畅**（macOS）：隔空投送等用的 Wi-Fi 直连（AWDL）每隔一会儿就借走 Mac 的无线网卡，走 Wi-Fi 的远程控制会周期性地卡顿。遇到时控制端会提示；菜单里的一个选项可以在走 Wi-Fi 的远程控制期间（被控制、控制别人都算）暂停 AWDL，结束后恢复
-- **防窥模式**（Windows、macOS）：与虚拟显示器设置统一联动——一键开启后会自动启用虚拟显示器、将对方物理显示器全部黑屏并禁用本机键鼠与触控板，只有你看得到、操作得了；关闭虚拟显示器或断开连接后会自动退出防窥模式并先锁屏
-- **固定的控制码**：重启、升级，甚至服务器重启之后都不变，直到你主动更换
-- **多节点中继**：单个 `airhand-server` 可按 `full`（中心 + 边缘兜底一体模式）、`control`（纯中心信令与账号控制平面）或无状态 `relay`（边缘中继节点）模式运行；边缘节点通过 WSS 接入中心，客户端自动测速并用短效 Ed25519 中继票据鉴权，管理员可在后台统一管理节点状态
-- **账号、云端同步与管理后台**：服务器内置自托管账号体系与全新翡翠绿主题 Web 管理后台 / 个人中心（容器内端口 `TCP 8443`，Docker 默认映射到宿主机 `TCP 8091`，单端口同时支持 HTTP 与 HTTPS）。桌面版、网页控制台、Android 和 iOS 均支持原生应用内登录与注册（开放 / 邀请码 / 仅管理员建号，含首次启动初始化向导）以及浏览器 OAuth（Google / GitHub / 微信）登录，可绑定本机、查看实时在线状态、按云端分组管理收藏设备并在同账号设备间免配对码直连；管理后台提供总览统计图表、实时吞吐率（bps）、用户 / 设备 / 邀请码 / 节点管理、条件筛选、详情抽屉、批量操作及可配置日志保留策略；同时保留访客连接（支持可配置的中转限速与配对码校验）
-- **控制台与单设备偏好记忆**：全新 Google 浅绿风格界面搭配简洁文字标签工具栏，提供浏览器式标签页（含多虚拟屏标签）与多屏总览。连接过的设备自动本地保存（登录账号后同步云端）并支持一键重连，按设备独立记忆**连接与会话偏好**（分辨率、帧率、编码、声音/麦克风、鼠标模式、虚拟显示器等）并同步至云端；内置**四级无打扰会话提示**与按设备静音能力
-- **网页控制台**：控制端也能用 Docker 部署（默认宿主端口 `TCP 8090`），浏览器打开就能用，操作的电脑上什么都不用装，并支持按浏览器会话登录账号与同步云端设备
-- **远程终端**：只想在对方电脑上跑 `claude`、`codex`、`pi` 这类命令行程序时，不传画面、只开一个终端（Windows / macOS / Linux 被控端，以登录的用户的身份运行），电脑和手机（Android / iOS）上都能开：几乎不占带宽，断线重连后接回原来的终端，里面的程序一直在跑。[详细说明](docs/usage.zh-CN.md#远程终端)
-- **Android**：统一浅绿界面设计，支持原生应用内登录注册、本机绑定、云端分组与单设备偏好同步；可在手机上用触控板或触屏控制电脑、手机，也能共享自己的屏幕让别人协助（对方第一次连接时要输入手机上显示的配对码，有设备连上来时会提醒你）；支持在电视上用遥控器观看画面
-- **iPhone / iPad**：统一浅绿界面设计，支持原生应用内登录注册、本机绑定、云端分组与单设备偏好同步；与 Android 一样全面控制电脑、手机（触控板 / 触屏手势、键盘、外接鼠标，iPad 上可锁定指针、游戏按键），也能用系统屏幕广播共享屏幕（只能被看：iOS 不允许别的应用操作本机）
-- **声音**：被控端的系统声音同步到控制端（Opus + 自适应抖动缓冲），看视频时可以打开音画同步。反过来，控制端的麦克风可以转发给 Windows、macOS 14.2+ 和 Linux（PipeWire）被控端，在那里是录音设备 **Airhand Plus Microphone**，供会议软件和语音输入使用：Windows 上是和手柄一样经仓库内置 `airhand-dock`（`crates/airhand-dock`）和 `usbip-win2` 插上的虚拟 USB 麦克风。[详情](docs/usage.zh-CN.md#麦克风)
-- **手柄**：控制端接着的手柄（桌面和网页控制台、Android 手机和电视、iPhone / iPad）经仓库内置的 `airhand-dock`（`crates/airhand-dock`）作为有线 Xbox 360 手柄插到 Windows、Linux 被控端上，所有游戏看到的都是真手柄，游戏的震动也传回你的手柄。手机上的游戏按键也可以是屏幕上的手柄。Windows 被控端使用 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动——Airhand Plus 安装包已离线内置最小微软 WHCP 签名内核驱动文件（约 241 KB，无需 VC++ 运行库），并在安装/卸载时提供清晰的可选安装与清理。[详情](docs/usage.zh-CN.md#手柄)
-- **实用工具**：剪贴板双向同步（文字，以及文件、文件夹：粘贴时才传）、以键盘输入方式发送剪贴板、系统快捷键（Win、Alt+Tab、Ctrl+Shift+Esc……）、多显示器（可以同时显示、同时操作对方的几个显示器，也可以每个显示器单独一个窗口，放到本机的各个显示器上全屏）、全屏时锁定键盘、画质预设
-- **默认安全**：会话端到端加密，中转服务器看不到画面和键盘输入；第一次连接要输入对方托盘里的配对码（不经过服务器），之后认得出对方的身份；TLS 1.3 + 证书指纹固定，控制码防暴力猜测；被控端随时能看到谁连着，一键断开
-- **不留痕迹**：被控端只有一个托盘图标，不启动 WebView；要保存的东西都在一个 `config.toml` 里，其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动和 `usbip-win2` 驱动删不删由你选；macOS 在菜单里选“卸载 Airhand Plus…”，Linux 两条命令）
-- **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 打开下载页面。[详情](docs/usage.zh-CN.md#自动更新)
-- **中英双语**：跟随系统语言；对方电脑和服务器发来的提示也按**你**的语言显示
+- **Windows 服务与虚拟屏**：SYSTEM 服务支持 UAC/锁屏/登录界面；内置 MttVDD 支持熄屏被控、按需创建**自定义虚拟显示器**（最多 4 路，`640×480`–`7680×4320`）及一键**防窥模式**（物理屏黑屏、屏蔽本机键鼠、退出前自动锁屏）。
+- **macOS 被控端**：ScreenCaptureKit + VideoToolbox、接电源合盖虚拟屏、可选暂停 AWDL 消除 Wi-Fi 周期卡顿、三层防窥遮挡。
+- **多节点中继、账号与管理后台**：`airhand-server` 支持 `full` / `control` / 无状态 `relay` 模式；内置 HTTP/HTTPS 控制面（`TCP 8443`，Docker 宿主 `8091`）提供账号注册登录（开放/邀请/仅管理员、Google/GitHub/微信 OAuth、邮箱验证码）、主机绑定（支持同账号免配对）、云端分组、游客限速与翡翠绿主题管理后台。
+- **控制台与网页控制台**：多标签与多屏总览 React 界面（`client/`），支持独立窗口弹出、单设备偏好云同步、四级可静音提示，以及容器化**网页控制台**（`TCP 8090`，按浏览器隔离会话）。
+- **远程终端**：从电脑或手机直接打开被控端当前登录用户的命令行（`claude`、`codex` 等），不传画面、断线保留 30 分钟。
+- **声音、麦克风与手柄**：48 kHz Opus 系统声音（RED 冗余 + 自适应抖动缓冲 + 可选音画同步）；控制端麦克风（`Airhand Plus Microphone`，通过 `airhand-dock`/usbip-win2、Core Audio tap 或 PipeWire）；有线 Xbox 360 手柄与震动回传（含手机端屏幕手柄）。
+- **安全与工具**：端到端加密（Noise + AES-256-GCM）、TLS 1.3 指纹固定/TOFU、固定控制码、防爆破限速、剪贴板文本与按需文件/文件夹传输、系统快捷键、自动更新、中英双语与干净卸载。
 
 ## 支持的平台
 
 | 平台 | 被控端 | 控制端 | 说明 |
 |---|:-:|:-:|---|
-| Windows 10 / 11 | ✅ | ✅ | 需要安装，为所有用户安装时被控端作为系统服务运行 |
-| macOS 13+ | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
-| Linux | ✅ | ✅ | 被控端只支持 X11 桌面，支持基于 GStreamer 的 VA-API / NVENC 硬件编码（自动回退 OpenH264） |
-| Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
-| Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
-| iOS / iPadOS 17+ | 只能被看 | ✅ | 共享本机用系统的屏幕广播；iOS 不允许别的应用操作本机 |
-| 浏览器（网页控制台） | — | ✅ | Chrome / Edge、Safari 16.4+、Firefox 130+ |
+| Windows 10/11 | ✅ | ✅ | 为所有用户安装时作为系统服务运行 |
+| macOS 13+ | ✅ | ✅ | 需“屏幕与系统录音”及“辅助功能”权限 |
+| Linux | ✅ | ✅ | 被控端仅支持 X11；GStreamer VA-API/NVENC + OpenH264 |
+| Android 7+ | ✅ | ✅ | 需无障碍权限注入触控；一次连接一台设备 |
+| Android TV / Google TV | — | 只看画面 | 遥控器操作 |
+| iOS / iPadOS 17+ | 只能被看 | ✅ | 通过 ReplayKit 屏幕广播共享 |
+| 浏览器（网页控制台） | — | ✅ | Chrome/Edge、Safari 16.4+、Firefox 130+ |
 
-各平台的已知问题见[已知限制](docs/limitations.zh-CN.md)。
+详见[已知限制](docs/limitations.zh-CN.md)。
 
 ## 工作方式
 
 ```mermaid
 flowchart LR
-    host["被控端<br>Windows / macOS / Linux / Android / iOS"]
-    relay["中转与信令服务器<br>airhand-server（full / control · UDP 4433）"]
-    edge["边缘中继节点（可选）<br>--mode relay · UDP 4433"]
-    ctrl["控制端<br>桌面 / 网页控制台 / Android / iOS"]
-    dash["账号 API 与管理后台<br>HTTP/HTTPS · TCP 8091 → 8443"]
-    host <-->|"QUIC · UDP 4433"| relay
-    relay <-->|"QUIC · UDP 4433"| ctrl
+    host["被控端 (Win/Mac/Linux/Android/iOS)"]
+    relay["中转与信令 (airhand-server · UDP 4433)"]
+    edge["边缘节点 (--mode relay · UDP 4433)"]
+    ctrl["控制端 (桌面/网页/Android/iOS)"]
+    dash["账号 API 与管理后台 (TCP 8091→8443)"]
+    host <-->|"QUIC"| relay
+    relay <-->|"QUIC"| ctrl
     host <-. "QUIC + Ed25519 票据" .-> edge
     edge <-. "QUIC + Ed25519 票据" .-> ctrl
-    edge -. "WSS 节点控制" .- dash
-    ctrl <-->|"账号 / 云端设备 / OAuth"| dash
-    host -. "直连（打得通时）" .- ctrl
+    edge -. "WSS" .- dash
+    ctrl <-->|"账号/OAuth"| dash
+    host -. "直连 QUIC" .- ctrl
 ```
 
-被控端启动后连上服务器，领到一个 6 位控制码，控制端用控制码找到它。服务器只负责登记控制码、配对会话和转发字节（或在多节点部署下为无状态边缘节点签发短效 Ed25519 中继票据）；会话是端到端加密的，中心节点和边缘节点都看不到内容。被控端和控制端都是主动连接服务器，不需要开放端口，也不需要公网 IP。会话开始后两端还会试着打洞直连，打通了画面就不再经过中转（打不通就走延迟最低的中继节点）。除 UDP 4433 外，服务器还在容器端口 TCP 8443（Docker Compose 默认映射到宿主机 `TCP 8091`）提供 HTTP/HTTPS 控制平面，负责账号登录、主机绑定、云端设备与分组同步、节点调度以及管理后台。详见[工作原理](docs/architecture.zh-CN.md)。
+两端均主动外连服务器（无需公网 IP 或开放端口）。服务器管理控制码、协调握手并透传密文（多节点时签发 Ed25519 票据给边缘节点）；会话建立后尝试打洞直连。详见[工作原理](docs/architecture.zh-CN.md)。
 
 ## 快速开始
 
-需要准备：
-
-- 一台两端都能访问到的机器，装好 Docker，开放 **UDP 4433**（若启用账号系统、云端同步与 Web 管理后台，还需开放 **TCP 8091**，映射到容器 **8443**）
-- 构建客户端用的 Rust、Node.js 20+ 和 CMake（各平台的依赖见[构建](docs/building.zh-CN.md#依赖)）
+准备：开放 **UDP 4433**（启用账号/管理后台需开放 **TCP 8091**）的 Docker 宿主机；构建客户端需 Rust、Node.js 20+ 与 CMake（[依赖](docs/building.zh-CN.md#依赖)）。
 
 ### 1. 部署中转服务器
 
 ```bash
-git clone https://github.com/tsymq-live/airhand.git
-cd airhand
+git clone https://github.com/tsymq-live/airhand.git && cd airhand
 docker compose up -d
-docker compose logs airhand-plus | grep fingerprint   # 记下证书的 SHA-256 指纹
+docker compose logs airhand-plus | grep fingerprint
 ```
 
-证书和数据库（`airhand.db`，包含控制码、账号、云端设备与节点配置）都在 `data/` 目录里，**请保留这个目录**：证书换了，固定过指纹的客户端就连不上了。首次启动后，用浏览器打开 `https://<服务器地址>:8091`（同端口同时支持 `http://`）初始化首个管理员账号。如需多节点部署，可通过 `AIRHAND_MODE=full|control|relay`（或命令行 `--mode`）指定角色。服务器的配置项见[部署](docs/deploy.zh-CN.md#中转服务器)。
+请保留 `data/`（含证书与 `airhand.db`）。打开 `https://<服务器>:8091`（或 `http://`）初始化管理员账号；多节点可通过 `AIRHAND_MODE=full|control|relay` 配置，详见[部署](docs/deploy.zh-CN.md#中转服务器)。
 
 ### 2. 构建客户端
 
-把服务器地址和（可选的）第 1 步记下的指纹编译进程序。
-
-Windows（PowerShell）：
-
-```powershell
-cd client
-npm install
-$env:AIRHAND_SERVER    = "relay.example.com:4433"
-$env:AIRHAND_SERVER_FP = "<第 1 步的指纹>"
-npm run tauri build
-```
-
-macOS / Linux：
-
 ```bash
-cd client
-npm install
-export AIRHAND_SERVER=relay.example.com:4433
-export AIRHAND_SERVER_FP=<第 1 步的指纹>
+cd client && npm install
+export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<sha256指纹> # PowerShell: $env:AIRHAND_SERVER=...
 npm run tauri build
 ```
 
-生成的文件在 `client/src-tauri/target/release/bundle/` 下：
-
-| 系统 | 安装包 |
-|---|---|
-| Windows | `nsis/AirhandPlus_<版本>_x64-setup.exe` |
-| macOS | `macos/Airhand Plus.app`、`dmg/AirhandPlus_<版本>_<架构>.dmg` |
-| Linux | `deb/AirhandPlus_<版本>_amd64.deb` |
-
-服务器地址和证书指纹在构建时通过 `AIRHAND_SERVER` / `AIRHAND_SERVER_FP` 写入（若留空 `AIRHAND_SERVER_FP`，客户端将在首次连接时通过 TOFU 记住服务器证书），桌面端也可以在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 里调整。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
+产物位于 `client/src-tauri/target/release/bundle/`（Windows `nsis/AirhandPlus_<版本>_x64-setup.exe`、macOS `macos/` 与 `dmg/`、Linux `deb/`）。`AIRHAND_SERVER_FP` 留空则启用首次信任（TOFU），也可在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 修改。Android 构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
 
 ### 3. 连接
 
-1. 两台电脑都装上 Airhand Plus（Windows 运行安装程序，为所有用户安装需要管理员权限，也可以仅为自己安装，只是不能控制锁屏和 UAC；macOS 第一次打开时按提示授予权限）。Airhand Plus 使用独立的应用标识、安装目录、系统服务名与配置路径，可与原版 Airhand 并存安装、互不冲突或覆盖。
-2. 在**被控**的电脑上右键托盘图标（macOS 是单击菜单栏图标），看到 6 位**控制码**
-3. 在**你自己**的电脑上，从托盘菜单选择**打开控制台**，输入控制码（控制台开着时本机照样能被控制）。第一次连接这台电脑时还要输入它托盘菜单里的 6 位**配对码**，之后就不用了（若两端登录同一个账号并绑定被控主机，可直接免配对码连接）
-
-完整的使用说明见[使用指南](docs/usage.zh-CN.md)。
+1. 两端安装 Airhand Plus（采用独立 ID，可与原版 Airhand 并存）。Windows 推荐“为所有用户安装”以支持锁屏与 UAC。
+2. 在被控端托盘/菜单栏查看 6 位**控制码**。
+3. 在控制端打开**控制台**输入控制码及首次所需的 6 位**配对码**（同账号绑定主机可免配对码）。详见[使用指南](docs/usage.zh-CN.md)。
 
 ### 不装客户端：网页控制台
 
-在任意一台装了 Docker 的机器上启动网页控制台，用浏览器操作：
-
 ```bash
-cd web
-AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose up -d
+cd web && AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose up -d
 ```
 
-在这台机器上打开 `http://localhost:8090`，从其它电脑打开 `https://<这台机器的地址>:8090`。访问密码、可选 `AIRHAND_API_URL`、HTTPS 证书、反向代理等见[部署 → 网页控制台](docs/deploy.zh-CN.md#网页控制台docker)。
+本机打开 `http://localhost:8090`，远程打开 `https://<地址>:8090`。详见[部署 → 网页控制台](docs/deploy.zh-CN.md#网页控制台docker)。
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| [使用指南](docs/usage.zh-CN.md) | 账号与云端同步、主机绑定、被控端、Windows 安装版、配置文件、控制台、画质、界面语言 |
-| [部署](docs/deploy.zh-CN.md) | 中转服务器的配置（UDP 4433 与 TCP 8091/8443）、多节点中继、管理员初始化、网页控制台、反向代理 |
-| [Android](docs/android.zh-CN.md) | 用手机控制别人、共享本机、账号与云端设备、手势、电视 |
-| [iOS](docs/ios.zh-CN.md) | iPhone / iPad：控制别人、共享本机、账号与主机绑定、构建 IPA |
-| [构建](docs/building.zh-CN.md) | 各平台的依赖和安装包、签名、管理后台前端、APK |
-| [工作原理](docs/architecture.zh-CN.md) | 架构、代码目录、账号平面、Windows 服务、画面和声音、磁盘上的文件 |
-| [安全](docs/security.zh-CN.md) | 加密和证书固定、防暴力猜码、账号认证与端到端隔离、控制码和重连凭证 |
-| [已知限制](docs/limitations.zh-CN.md) | 按平台列出的已知问题 |
-| [开发](docs/development.zh-CN.md) | 测试、调试工具、项目约定 |
+| [使用指南](docs/usage.zh-CN.md) | 托盘与控制台、Windows 安装/虚拟屏、`config.toml`、卸载、外设、终端 |
+| [部署](docs/deploy.zh-CN.md) | 中转配置（UDP 4433 / TCP 8091/8443）、网页控制台、镜像升级 |
+| [Android](docs/android.zh-CN.md) | 手机/平板/电视、手势、游戏按键、共享屏幕、存储 |
+| [iOS](docs/ios.zh-CN.md) | iPhone/iPad 操作、屏幕广播扩展、构建与测试 |
+| [构建](docs/building.zh-CN.md) | 各平台依赖、编译选项、签名、服务端/管理后台构建 |
+| [工作原理](docs/architecture.zh-CN.md) | 协议、直连、帧流、Windows 服务、虚拟屏、音视频、文件传输 |
+| [安全](docs/security.zh-CN.md) | 证书固定、防爆破、Noise/AES-256-GCM、账号隔离、防窥 |
+| [已知限制](docs/limitations.zh-CN.md) | 各平台限制汇总 |
+| [开发](docs/development.zh-CN.md) | 测试命令、调试工具、协议契约与项目约定 |
 
 ## 安全须知
 
-- 全程 TLS 1.3（UDP 4433 QUIC 与 TCP 8091/8443 HTTP/HTTPS），客户端用证书指纹校验服务器。构建时不设置指纹，客户端就在第一次连上服务器时记住它的证书，之后证书变了就拒绝连接，只有第一次连接防不了中间人；正式发布时请固定指纹
-- **端到端加密**：画面、声音、键盘鼠标、剪贴板在被控端和控制端之间加密，中心服务器与多节点边缘中继（边缘节点凭短效 Ed25519 票据鉴权，仅转发密文）都看不到、也改不了；服务器只知道谁在什么时候连了谁、流量多大。登录账号不会削弱或暴露端到端会话密钥。网页控制台是端到端加密的终点，它所在的机器看得到画面
-- **控制码 + 配对码**：服务器知道所有控制码，所以第一次连接还要输入被控端托盘里的配对码（不经过服务器，输错 5 次就暂停），配对之后被控端记住这个控制端；同账号绑定的设备可在确认所有者后免配对码直连。Windows 被控端以 SYSTEM 身份运行，能连上的人就能以管理员权限操作这台电脑；被控端的托盘里随时能看到谁连着，可以断开他们、更换控制码或配对码
-
-详见[安全](docs/security.zh-CN.md)。
+- **传输与端到端加密**：QUIC 与 HTTPS 全程 TLS 1.3 + 指纹固定（未固定则 TOFU）；媒体、输入、剪贴板与终端均为端到端加密（Noise + AES-256-GCM），中转/边缘节点仅见元数据与密文（网页控制台在服务端解密）。
+- **配对与权限**：仅凭控制码不能连接匿名主机，首次需带外配对码（连错 5 次暂停），或同账号绑定并开启免配对；Windows 系统服务具备管理员权限，被控端可随时断开连接或换码。详见[安全](docs/security.zh-CN.md)。
 
 ## 参与开发
 
 | 目录 | 内容 |
 |---|---|
-| `crates/` | 协议（`airhand-proto`）、客户端到服务器的链路（`airhand-link`）、Android 和 iOS 共用的手机核心（`airhand-mobile`）以及虚拟 USB 手柄/麦克风设备层（`airhand-dock`） |
-| `server/` | 中转与信令服务器（支持 `full` / `control` / `relay` 多节点模式）、账号 API 与嵌入式 HTTP/HTTPS 控制平面 |
-| `admin/` | 自托管账号与管理员 Web 控制台（React 界面，由 `server/` 在 TCP 8443 托管，Docker 默认映射宿主机 `8091`） |
+| `crates/` | `airhand-proto`（协议）、`airhand-link`（链路/加密/主机/控制台）、`airhand-mobile`（手机核心）、`airhand-dock`（虚拟 USB 手柄/麦） |
+| `server/` | 中转与控制面服务器（`full`/`control`/`relay`） |
+| `admin/` | 账号与管理后台 SPA（托管于 TCP 8443 / 8091） |
 | `web/` | 网页控制台服务 |
-| `client/` | 桌面客户端：Tauri（Rust）+ React 界面，界面也给网页控制台用 |
-| `android/` | Android 应用（Kotlin + Jetpack Compose），手机核心的 JNI 包装 |
-| `ios/` | iOS / iPadOS 应用（SwiftUI + UIKit）、屏幕广播扩展，手机核心的 C 接口包装 |
+| `client/` | Tauri (Rust) + React 桌面客户端 |
+| `android/` | Kotlin/Compose 应用与 JNI 包装 |
+| `ios/` | SwiftUI/UIKit 应用、广播扩展与 C ABI |
 
-怎么跑测试、调试工具和项目约定（PR 标题、协议版本、界面文案等）见[开发](docs/development.zh-CN.md)。
+测试与约定见[开发](docs/development.zh-CN.md)。
 
 ## 许可证
 

@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { MIN_VIEW_SHORT, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
 
 test("targetSize 与被控端 encoder::target_size 一致", () => {
-  // 与 client/src-tauri/src/host/encoder/mod.rs 的 sizes 测试相同
   assert.deepEqual(targetSize(1920, 1080, 0), [1920, 1080]);
   assert.deepEqual(targetSize(1921, 1081, 0), [1920, 1080]);
   assert.deepEqual(targetSize(5120, 2880, 0), [3840, 2160]);
@@ -22,15 +21,12 @@ test("按显示区域请求的分辨率：编出来的画面不超出显示区�
         const ms = viewMaxShort(w, h, vw, vh);
         const [fw, fh] = targetSize(w, h, ms);
         if (ms === 0) {
-          // 屏幕本来就放得下：不限
           assert.ok(w <= vw && h <= vh, `${w}x${h} in ${vw}x${vh}`);
           continue;
         }
-        if (ms === MIN_VIEW_SHORT) continue; // 缩略图：允许比显示区域大，由浏览器缩
+        if (ms === MIN_VIEW_SHORT) continue;
         const where = `${w}x${h} in ${vw}x${vh}: max_short ${ms} -> ${fw}x${fh}`;
         assert.ok(fw <= vw && fh <= vh, where);
-        // 4K 上限之外，至少有一边贴满：短边向下取整最多少 1 个像素（长边少宽高比那么多），
-        // 再加上四舍五入和偶数取整
         const slack = Math.ceil(Math.max(w, h) / Math.min(w, h)) + 2;
         if (fw < 3840 && fh < 3840) assert.ok(vw - fw <= slack || vh - fh <= slack, where);
         assert.equal(fitSize(fw, fh, vw, vh).exact, true, where);
@@ -59,8 +55,6 @@ test("短边上限取较严的", () => {
 test("显示：差不多大时 1:1，否则等比缩放", () => {
   assert.deepEqual(fitSize(1600, 1000, 1600, 1000), { w: 1600, h: 1000, exact: true });
   assert.deepEqual(fitSize(1602, 1000, 1920, 1001), { w: 1602, h: 1000, exact: true });
-  // 用户选的分辨率比窗口小很多：放大填满
   assert.deepEqual(fitSize(1280, 720, 1920, 1080), { w: 1920, h: 1080, exact: false });
-  // 比窗口大（例如窗口刚缩小，新尺寸的画面还没到）：缩小
   assert.deepEqual(fitSize(1728, 1080, 1600, 1000), { w: 1600, h: 1000, exact: false });
 });

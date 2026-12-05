@@ -1,11 +1,3 @@
-//! 无状态边缘中继节点运行时（`--mode relay` / `AIRHAND_MODE=relay`）。
-//!
-//! 职责：
-//! * 在本地 UDP 端口启用 `ProbeMuxUdpSocket` 监听 `ALPN = "airhand-relay/1"` 与 24B `AHP1` 测速回包；
-//! * 主动拨号中心 `WSS /api/internal/nodes/connect`，携带 Bearer `ahn_...` 与可选证书指纹校验；
-//! * 收到双端短效 Ed25519 `RelayTicket` 后零回源验签、配对并复用意有的 `broker::relay::{pipe, Budget, Meter}` 转发；
-//! * 每 5 秒向中心发送心跳与活跃会话字节/速率，会话结束时推送 `SessionEnded` 供写回 `connection_logs`。
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -211,8 +203,6 @@ struct PendingPeer {
     ready_tx: oneshot::Sender<RelayReady>,
     max_relay_kbps: Option<u64>,
     file_limit: Option<u64>,
-    #[allow(dead_code)]
-    created: Instant,
 }
 
 struct EdgeSession {
@@ -481,7 +471,6 @@ impl EdgeRuntime {
                         ready_tx: tx_ready,
                         max_relay_kbps: payload.max_relay_kbps,
                         file_limit: payload.file_limit,
-                        created: Instant::now(),
                     },
                 );
                 PairAction::Queued
@@ -518,7 +507,6 @@ impl EdgeRuntime {
         };
 
         if let Some(other) = paired_other {
-            // 双端配对完成！
             let (host, ctrl) = match (other.role, payload.role) {
                 (Role::Host, Role::Controller) => {
                     ((other.conn_id, other.conn.clone()), (conn_id, conn.clone()))
@@ -556,7 +544,6 @@ impl EdgeRuntime {
             self.active.lock().unwrap().insert(session_id, session);
             info!(session_id, %node_id, "edge session paired");
 
-            // 先拉起双端转发接收器，再向双端发送 RelayReady，避免极短时间内流竞争丢失。
             tokio::spawn(
                 self.clone()
                     .accept_lanes(host.1.clone(), host.0, Role::Host),
@@ -583,7 +570,6 @@ impl EdgeRuntime {
             let _ = send.finish();
             self.heartbeat_notify.notify_one();
 
-            // 监听任一端连接断开或中心下发 KickSession。
             tokio::select! {
                 _ = ended_rx.wait_for(|v| *v) => {}
                 _ = host.1.closed() => self.end_session(session_id, "closed"),
@@ -592,7 +578,6 @@ impl EdgeRuntime {
             return;
         }
 
-        // 先到的一方：等待第二方配对，或超时/掉线清理。
         tokio::select! {
             res = timeout(PAIR_WAIT_TIMEOUT, rx_ready) => {
                 match res {
@@ -1016,7 +1001,6 @@ async fn wait_true(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-/// 启动后台无状态边缘中继节点任务（供 `--mode relay` 主程序及集成测试复用）。
 pub async fn start_relay_node(mut cfg: RelayNodeConfig) -> Result<RelayNodeHandle> {
     let srv_cfg = relay_quic_server_config(
         std::mem::take(&mut cfg.cert_chain),

@@ -1,10 +1,3 @@
-//! 被控端的端到端身份和授权（协议见 `airhand_proto::handshake`）：本机的身份密钥、配对码、配对过的控制端。
-//!
-//! * 都保存在 config.toml 里（`[host]`、`[[paired]]`，见 [`crate::config`]），身份密钥和配对码加密保存；
-//! * 配对的规则（没配对过的都要配对码、连错几次暂停、换码之后旧握手作废）和 Android 共用，在
-//!   [`airhand_link::host::pairing`]；这里只管保存到哪里、托盘里显示什么；
-//! * 更换控制码时配对码也换一个、配对过的控制端全部忘掉（见 [`DesktopGate::reset`]）。
-
 use std::sync::Arc;
 
 use airhand_link::host::{Admitted, Gate, Pairing, PairingState, PairingStore};
@@ -22,7 +15,6 @@ pub struct DesktopGate {
     same_account: std::sync::atomic::AtomicBool,
 }
 
-/// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
 struct ConfigStore(StatusHub);
 
 impl PairingStore for ConfigStore {
@@ -52,7 +44,6 @@ fn publish(hub: &StatusHub, state: &PairingState) {
 }
 
 impl DesktopGate {
-    /// 读出 config.toml 里的身份、配对码、配对过的控制端；没有的生成并保存（写不进去的只在这次运行里有效）
     pub fn load(hub: StatusHub) -> Arc<Self> {
         let saved = config::host_security();
         let identity = match saved.key {
@@ -92,22 +83,18 @@ impl DesktopGate {
         hex(self.identity.public())
     }
 
-    /// 本机用户换一个配对码（托盘菜单）：暂停的配对也随之恢复。配对过的控制端不受影响
     pub fn new_pairing_code(&self) {
         self.pairing.new_code();
     }
 
-    /// 忘掉所有配对过的控制端（托盘菜单）：它们下次要重新输入配对码
     pub fn forget_paired(&self) {
         self.pairing.forget();
     }
 
-    /// 更换控制码：配对码也换一个，配对过的控制端全部忘掉
     pub fn reset(&self) {
         self.pairing.reset();
     }
 
-    /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
@@ -140,12 +127,10 @@ impl Gate for DesktopGate {
         self.same_account.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
     }
 
-    /// 是否允许远程控制本机与勿扰时段策略（见 `client_settings`）
     fn incoming_policy(&self) -> airhand_link::host::IncomingPolicy {
         crate::client_settings::current_incoming_policy()
     }
@@ -156,7 +141,6 @@ mod tests {
     use super::*;
     use airhand_link::host::pairing::MAX_FAILURES;
 
-    /// 名额被占满时，真的握手也被拒绝，控制端不会出现在托盘的列表里；名额放掉之后暂停配对，托盘里看得到
     #[tokio::test]
     async fn reserved_pairing_budget_rejects_a_real_handshake_without_publishing_a_controller() {
         use airhand_link::secure::{
@@ -218,7 +202,6 @@ mod tests {
         assert_ne!(hub.borrow().host.pairing.as_deref(), Some(code.as_str()));
     }
 
-    /// 托盘里的配对过几个跟着变；更换控制码时全部忘掉
     #[test]
     fn the_tray_follows_the_pairing_state() {
         let hub = crate::status::new_hub();

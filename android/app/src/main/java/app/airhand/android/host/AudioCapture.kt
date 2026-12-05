@@ -16,12 +16,6 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import app.airhand.android.core.Native
 
-/**
- * 共享手机正在播放的声音（Android 10+ 的 AudioPlaybackCapture，不录麦克风），编成 Opus（48 kHz 立体声，
- * 每包 20 ms）交给 Rust。和桌面版一样，静音时不发包。
- *
- * 只有控制端打开了声音时才运行。有的应用（例如一些视频应用）不允许别人录它的声音，那部分是静音。
- */
 class AudioCapture(
     private val context: Context,
     private val projection: MediaProjection,
@@ -130,7 +124,6 @@ class AudioCapture(
         }
     }
 
-    /** 一整包都是（几乎）无声 */
     private fun silent(pcm: ByteArray): Boolean {
         var i = 0
         while (i + 1 < pcm.size) {
@@ -146,7 +139,6 @@ class AudioCapture(
         private const val RATE = 48_000
         private const val FRAME_US = 20_000L
 
-        /** 20 ms 的 16 位立体声 */
         private const val FRAME_BYTES = RATE / 50 * 4
     }
 }

@@ -1,14 +1,4 @@
-//! OS backends: how a served device gets attached to the local USB stack.
-//!
-//! | Backend | Platform | How |
-//! |---|---|---|
-//! | [`UsbipWin2`](BackendKind::UsbipWin2) | Windows | loopback USB/IP server + usbip-win2's kernel driver |
-//! | [`VhciHcd`](BackendKind::VhciHcd) | Linux | socket pair handed to the kernel's vhci-hcd (root) |
-//! | [`Uinput`](BackendKind::Uinput) | Linux | a USB host in this process, exposing the device through uinput (no root) |
-//! | [`Export`](BackendKind::Export) | any | USB/IP server only; attach with `usbip attach` yourself |
-
 mod export;
-// Platform-independent parts are tested everywhere.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod uinput;
 pub(crate) mod usbip_win2;
@@ -23,26 +13,18 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::usb::AnyDevice;
 use crate::usbip::DeviceId;
 
-/// Which backend a [`Dock`](crate::Dock) uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BackendKind {
-    /// The platform's native backend: [`UsbipWin2`](Self::UsbipWin2) on Windows; on Linux
-    /// [`VhciHcd`](Self::VhciHcd) when it can be used (root), otherwise [`Uinput`](Self::Uinput);
-    /// [`Export`](Self::Export) elsewhere.
     #[default]
     Auto,
     UsbipWin2,
     VhciHcd,
-    /// Linux without root: the dock drives the device itself and exposes it through uinput
-    /// (`/dev/uinput` must be writable). Only devices it has a driver for: the Xbox 360 controller.
     Uinput,
     Export,
 }
 
 impl BackendKind {
-    /// What [`Auto`](Self::Auto) means on this machine right now (on Linux it depends on which
-    /// backend can be used, see [`Auto`](Self::Auto)).
     pub fn resolve(self) -> Self {
         match self {
             Self::Auto if cfg!(windows) => Self::UsbipWin2,
@@ -86,20 +68,13 @@ impl std::str::FromStr for BackendKind {
     }
 }
 
-/// Result of [`Dock::status`](crate::Dock::status): whether a backend can be used right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackendStatus {
     pub kind: BackendKind,
-    /// A dock with this backend can be opened and devices plugged.
     pub available: bool,
-    /// What was found (e.g. `usbip-win2 (0.9.8.1 request layout)`).
     pub driver: Option<String>,
-    /// Why it is not available, or what may fail, as a hint for the user (English).
     pub problem: Option<String>,
-    /// Why it is not available, as a category a program can act on (for example offer to install
-    /// usbip-win2 for [`ErrorKind::BackendUnavailable`], explain permissions for
-    /// [`ErrorKind::PermissionDenied`]). `None` when it is available.
     pub reason: Option<ErrorKind>,
 }
 
@@ -119,21 +94,15 @@ impl BackendStatus {
     }
 }
 
-/// Where a plugged device ended up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Attached {
-    /// Port on the OS's virtual host controller (usbip-win2's hub port, vhci-hcd's port).
     pub port: Option<u32>,
-    /// Address of the USB/IP server exporting the device, for backends that use one.
     pub address: Option<SocketAddr>,
 }
 
-/// An OS backend. `attach` must leave the device fully served (its link connected, or exported
-/// and waiting for a client) or undo everything it did.
 pub(crate) trait Backend: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn attach(&self, id: DeviceId, device: &AnyDevice) -> Result<Attached>;
-    /// Detaches and closes the device's connection. Never fails: what cannot be undone is logged.
     fn detach(&self, id: DeviceId, device: &AnyDevice, attached: &Attached);
 }
 
@@ -174,9 +143,6 @@ pub(crate) fn probe(kind: BackendKind) -> BackendStatus {
     }
 }
 
-/// Linux's [`BackendKind::Auto`]: vhci-hcd when it can be used (the kernel's own driver binds the
-/// device), otherwise uinput. When neither can, the status explains both, under uinput: a user
-/// can get write access to `/dev/uinput` without running as root.
 #[cfg(target_os = "linux")]
 fn linux_auto() -> (BackendKind, BackendStatus) {
     let vhci = vhci_hcd::probe();

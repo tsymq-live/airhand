@@ -1,5 +1,3 @@
-//! 纯游客会话中转限速器（令牌桶）与实时中转带宽采样器。
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +15,6 @@ pub struct BandwidthPoint {
     pub bytes_per_sec: u64,
 }
 
-/// 全局实时中转带宽统计器（每秒采样一次，保留最近 60 秒）。
 pub struct BandwidthTracker {
     current: AtomicU64,
     history: Mutex<VecDeque<BandwidthPoint>>,
@@ -71,10 +68,6 @@ struct BucketState {
     last: Instant,
 }
 
-/// 单会话令牌桶限速器，直接引用热配置的 `guest_relay_kbps` 原子整数。
-///
-/// * `kbps == 0`：管理员动态关闭了纯游客中转，正在进行的流量立即中止（[`SessionThrottle::acquire`] 返回 `false`）；
-/// * `kbps > 0`：维持 `kbps * 125` B/s 的长期平均速率（如 `1000 kbps = 125,000 B/s = 1 Mbps`）。
 pub struct SessionThrottle {
     kbps: Arc<AtomicU64>,
     state: Mutex<BucketState>,
@@ -102,7 +95,6 @@ impl SessionThrottle {
         (rate, cap)
     }
 
-    /// 获取发送 `bytes` 字节的发送许可；若会话结束或管理员将 `kbps` 调为 `0` 则返回 `false`。
     pub async fn acquire(&self, bytes: usize, ended: &mut watch::Receiver<bool>) -> bool {
         let mut remaining = bytes;
         while remaining > 0 {
@@ -139,7 +131,6 @@ impl SessionThrottle {
         true
     }
 
-    /// 音频数据报的非阻塞配额检查：超限时直接丢弃，不阻塞转发循环。
     pub fn try_consume_datagram(&self, bytes: usize) -> bool {
         let kbps = self.kbps.load(Ordering::Relaxed);
         if kbps == 0 {

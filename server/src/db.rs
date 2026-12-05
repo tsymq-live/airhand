@@ -1,8 +1,3 @@
-//! SQLite 数据库打开与 Schema 迁移（v1~v6）。
-//!
-//! 固定控制码（`fixed_codes` / `retired_codes`）和账号系统（用户、OAuth 绑定、会话、设备、中继节点、系统配置、
-//! 审计与连接日志）共用同一个 SQLite 数据库（WAL 模式）。
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,7 +6,6 @@ use rusqlite::Connection;
 
 pub const SCHEMA_VERSION: i64 = 7;
 
-/// 打开（或创建）磁盘数据库并迁移到最新 Schema。
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -21,7 +15,6 @@ pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-/// 打开内存数据库并初始化到最新 Schema（测试及无持久化目录时使用）。
 pub fn open_memory() -> Result<Connection> {
     let db = Connection::open_in_memory()?;
     migrate(&db, false)?;
@@ -47,7 +40,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 2 {
-        // 2：换密钥时记下旧密钥的哈希；服务器自己的密钥
         db.execute_batch(
             "BEGIN;
             ALTER TABLE fixed_codes ADD COLUMN prev_hash BLOB;
@@ -56,7 +48,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 3 {
-        // 3：作废了的控制码（被控端更换了控制码）
         db.execute_batch(
             "BEGIN;
             CREATE TABLE retired_codes (code INTEGER PRIMARY KEY, retired_at INTEGER NOT NULL);
@@ -65,7 +56,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 4 {
-        // 4：账号系统、第三方 OAuth2、设备与分组同步、系统热配置、审计与连接日志
         db.execute_batch(
             "BEGIN;
             CREATE TABLE users (
@@ -206,7 +196,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 5 {
-        // 5：管理后台筛选、排序与聚合查询复合索引
         db.execute_batch(
             "BEGIN;
             CREATE INDEX IF NOT EXISTS audit_logs_action_created ON audit_logs (action, created_at DESC);
@@ -221,7 +210,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 6 {
-        // 6：多节点中继注册表、设备首选节点锁定与连接日志归属节点字段
         db.execute_batch(
             "BEGIN;
             CREATE TABLE relay_nodes (
@@ -251,7 +239,6 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
         )?;
     }
     if version < 7 {
-        // 7：邮箱验证状态、邮箱验证码表及管理员发信记录表
         db.execute_batch(
             "BEGIN;
             ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;

@@ -1,5 +1,3 @@
-//! 软件编码兜底：OpenH264（屏幕内容实时模式）。
-
 use std::time::Instant;
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -51,7 +49,6 @@ pub struct OpenH264Encoder {
 
 impl OpenH264Encoder {
     pub fn new(w: u32, h: u32, fps: u8, kbps: u32) -> Result<Self> {
-        // 码率越高，允许的最低 QP 越低（画质上限越高）
         let min_qp = if kbps >= 15_000 {
             10
         } else if kbps >= 6_000 {
@@ -91,7 +88,6 @@ impl OpenH264Encoder {
                 hardware: false,
                 width: w,
                 height: h,
-                // 第几路画面由编码管线填（见 pipeline）
                 stream: 0,
             },
             kbps,

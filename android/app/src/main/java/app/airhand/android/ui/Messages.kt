@@ -13,16 +13,7 @@ import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.core.Updater
 
-/**
- * 把 Rust 传来的类型（Problem / Notice / ServerState）按本机语言变成文字。
- * 和桌面控制台一样：对方和服务器只发类型，界面上不会出现别的设备的语言。
- *
- * 类型 → 文案的对应关系（[problemRes] / [noticeRes]）不依赖 Context，单元测试（MessagesTest）据此检查
- * Rust 的每一种 `Problem` / `NoticeView` 都有文案，两种语言的词条和参数也一致。
- * Rust 端新增变体时要在这里补上，否则测试失败。
- */
 object Messages {
-    /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */
     fun gamepadHint(ctx: Context, state: GamepadSupport, os: OsKind, detail: String?): String = when (state) {
         GamepadSupport.READY -> ctx.getString(R.string.gamepad_ready)
         GamepadSupport.NO_DRIVER -> ctx.getString(
@@ -35,10 +26,6 @@ object Messages {
         )
     }
 
-    /**
-     * 问题对应的文案。带 `detail` 的问题，文案里用 `%1$s` 显示它（不带的文案会忽略这个参数）。
-     * 不认识的类型返回 null（显示成通用的"出错了"）
-     */
     @StringRes
     fun problemRes(p: Problem): Int? = when (p.kind) {
         "serverUnreachable" -> R.string.problem_server_unreachable
@@ -60,7 +47,6 @@ object Messages {
         "pairingUnavailable" -> R.string.problem_pairing_unavailable
         "peerIncompatible" -> if ((p.peer ?: 0) > (p.ours ?: 0)) R.string.problem_peer_incompatible_update_app
         else R.string.problem_peer_incompatible_update_peer
-        // 开远程终端时对方不提供（没有允许，或者对方是手机）
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
         "remoteControlDisabled" -> R.string.problem_remote_control_disabled
         "doNotDisturb" -> R.string.problem_do_not_disturb
@@ -75,7 +61,6 @@ object Messages {
         else -> null
     }
 
-    /** 远程终端开不了的原因（Rust 的 `TermError`，不认识的当作 unavailable），带 `detail` 的用 `%1$s` 显示它 */
     @StringRes
     fun termErrorRes(error: String): Int = when (error) {
         "noUser" -> R.string.terminal_error_no_user
@@ -98,10 +83,6 @@ object Messages {
         is ServerState.Disconnected -> problem(ctx, s.reason)
     }
 
-    /**
-     * 被控端提示对应的文案（带 `detail` 的用 `%1$s` 显示它）。`xxxRecovered` 只用来撤下之前的提示，本身不显示，
-     * 和不认识的类型一样返回 null
-     */
     @StringRes
     fun noticeRes(n: Notice, os: OsKind): Int? = when (n.kind) {
         "noDisplays" -> R.string.notice_no_displays
@@ -119,11 +100,6 @@ object Messages {
         else -> null
     }
 
-    /**
-     * 只看画面（电视）时要显示的提示：本来就不操作，对方没给操作权限（无障碍服务 / 辅助功能）不用提示；
-     * 同时缺屏幕录制权限的只说看不到画面。对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go 的建议也不显示
-     *（电视上的提示关不掉，又没法去对方电脑上改）。返回 null 表示不显示
-     */
     fun forViewer(n: Notice): Notice? = when {
         n.kind == "awdl" || n.kind == "windowsToGo" -> null
         n.kind != "missingPermissions" -> n
@@ -136,7 +112,6 @@ object Messages {
         return ctx.getString(res, n.detail ?: "")
     }
 
-    /** 为什么没能更新（自动更新，见 core/Update.kt） */
     fun updateProblem(ctx: Context, p: UpdateProblem): String = when (p) {
         is UpdateProblem.Network -> ctx.getString(R.string.update_problem_network, p.detail)
         UpdateProblem.Corrupted -> ctx.getString(R.string.update_problem_corrupted)
@@ -145,7 +120,6 @@ object Messages {
         is UpdateProblem.Install -> ctx.getString(R.string.update_problem_install, p.detail)
     }
 
-    /** 更新现在怎么样了 */
     fun update(ctx: Context, s: UpdateState): String = when (s) {
         UpdateState.Idle -> ctx.getString(R.string.update_idle)
         UpdateState.Checking -> ctx.getString(R.string.update_checking)
@@ -164,7 +138,6 @@ object Messages {
             ?: ctx.getString(R.string.update_failed_check, updateProblem(ctx, s.problem))
     }
 
-    /** "3 分钟前" 这样的相对时间 */
     fun ago(ctx: Context, t: Long): String =
         if (t <= 0) "" else DateUtils.getRelativeTimeSpanString(t, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 

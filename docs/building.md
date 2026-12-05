@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [简体中文](building.zh-CN.md)
 
-The clients have the **relay server's address and certificate fingerprint** compiled in as defaults, so [deploy the relay server](deploy.md#relay-server) first and note its certificate fingerprint.
+Clients bake in the **relay address and cert fingerprint** as defaults; [deploy the relay](deploy.md#relay-server) first.
 
 ## Desktop client
 
@@ -10,12 +10,10 @@ The clients have the **relay server's address and certificate fingerprint** comp
 
 | System | Needs |
 |---|---|
-| All | A recent stable Rust (edition 2024), Node.js 20+, CMake (to build libopus) |
-| Windows | Windows 10/11. WebView2 usually ships with the OS; if it's missing the installer downloads and installs it |
-| macOS | macOS 13 or later and the Xcode Command Line Tools with a macOS 14.2+ SDK for microphone forwarding (`xcode-select --install`); CMake can come from `brew install cmake` |
-| Linux | Tauri's dependencies, the PulseAudio, PipeWire, and GStreamer development files, and the GStreamer plugins used for hardware encoding and console decoding (see below) |
-
-Debian / Ubuntu:
+| All | Stable Rust (edition 2024), Node.js 20+, CMake (for libopus) |
+| Windows | Windows 10/11 (installer fetches WebView2 if absent) |
+| macOS | macOS 13+, Xcode CLI tools with macOS 14.2+ SDK (`xcode-select --install`), CMake (`brew install cmake`) |
+| Linux | Tauri/GTK, PulseAudio, PipeWire, and GStreamer dev libs & plugins: |
 
 ```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
@@ -26,121 +24,61 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
 
 ### Server address and certificate fingerprint
 
-Set them at build time with the `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` environment variables, or change the defaults in `client/src-tauri/src/config.rs`:
-
-- Without `AIRHAND_SERVER` the client connects to `127.0.0.1:4433`
-- A malformed fingerprint (it must be 64 hex digits; `:` and spaces are allowed) fails the build
-- These are only defaults: once installed, `server` and `server_fp` in `config.toml` override them (also editable in the console by clicking the server status, see [Configuration file](usage.md#configuration-file)). An invalid `server_fp` there refuses every connection rather than turning verification off
+Set `AIRHAND_SERVER` (default `127.0.0.1:4433`) and `AIRHAND_SERVER_FP` (64 hex digits, `:`/spaces allowed; malformed fails build) at build time, or edit `client/src-tauri/src/config.rs`. Runtime `server` / `server_fp` in `config.toml` override these ([Configuration file](usage.md#configuration-file)).
 
 > [!NOTE]
-> When `AIRHAND_SERVER_FP` is empty the client remembers the server's certificate on its first connection (`[server_trust]` in `config.toml`) and refuses a different one later (trust on first use; the console's server panel shows "Trust on first use"). Only that first connection is unprotected against a man in the middle, so pin the fingerprint for releases. If the server's certificate changes on purpose, enter the new fingerprint in the console's server panel, or delete `[server_trust]` from `config.toml`.
+> Empty `AIRHAND_SERVER_FP` enables trust-on-first-use (`[server_trust]` in `config.toml`). Pin a fingerprint for releases.
 
 ### Updates
 
-Which GitHub repository's Releases a client checks for [updates](usage.md#updates) is set at build time with the `AIRHAND_UPDATE_REPO` environment variable (`owner/repo`), the same for desktop, Android and iOS. The release workflow (`.github/workflows/release.yml`) sets it to the repository itself, so released clients update from [sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases) (a fork's own releases when run in a fork).
-
-Without it the client doesn't check for updates and has no update options: released packages have the publisher's relay server compiled in, so a client you built for your own server would end up connected to someone else's server after updating from the official releases. To publish updates for your own builds, run the release workflow in your fork (push a tag); clients look for `AirhandPlus_<version>_<platform>` files (see the top of release.yml). A malformed value fails desktop and Android builds (iOS treats it as unset). Android updates must always be signed with the same key, or the system refuses to install them.
+Set `AIRHAND_UPDATE_REPO=owner/repo` at build time (used by `.github/workflows/release.yml`; unset disables auto-updates so custom builds don't replace themselves from upstream releases). Malformed values fail desktop/Android builds. Android updates require consistent signing keys.
 
 ### Build
 
-Windows (PowerShell):
-
-```powershell
-cd client
-npm install
-$env:AIRHAND_SERVER    = "relay.example.com:4433"
-$env:AIRHAND_SERVER_FP = "<server certificate fingerprint>"
-npm run tauri build
-```
-
-macOS / Linux:
-
 ```bash
-cd client
-npm install
-export AIRHAND_SERVER=relay.example.com:4433
-export AIRHAND_SERVER_FP=<server certificate fingerprint>
+cd client && npm install
+export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp>   # PowerShell: $env:...
 npm run tauri build
 ```
 
-The output is under `client/src-tauri/target/release/`:
-
-| System | Files |
-|---|---|
-| Windows | `bundle/nsis/AirhandPlus_<version>_x64-setup.exe`: the installer |
-| macOS | `bundle/macos/Airhand Plus.app` (~8 MB), `bundle/dmg/AirhandPlus_<version>_<arch>.dmg` |
-| Linux | `airhand-plus` (single file, ~10 MB), `bundle/deb/AirhandPlus_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
+Artifacts in `client/src-tauri/target/release/`:
+- Windows: `bundle/nsis/AirhandPlus_<ver>_x64-setup.exe`
+- macOS: `bundle/macos/Airhand Plus.app` (~8 MB), `bundle/dmg/AirhandPlus_<ver>_<arch>.dmg`
+- Linux: `airhand-plus` (~10 MB), `bundle/deb/AirhandPlus_<ver>_amd64.deb`
 
 ### Windows notes
 
-- The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`
-- The virtual display driver (MttVDD, see [Virtual display](usage.md#virtual-display)) is in `client/src-tauri/windows/vdd/` and is packaged into `vdd\` in the install directory (`resources` in `tauri.windows.conf.json`). The files are taken unchanged from its release and carry its signature, so don't edit them; the `README.md` there explains how to update them
-- The gamepad driver usbip-win2 (see [Gamepads](usage.md#gamepads)) goes into the installer as its own installer (about 25 MB), which isn't in the repository: before bundling, `tauri build` runs `client/scripts/fetch-usbip-win2.mjs` (`beforeBundleCommand` in `tauri.windows.conf.json`), which downloads the pinned release into `client/src-tauri/windows/usbip/` and checks its SHA-256 (only once; later builds reuse it). If the download fails, CI fails, while a local build only warns and produces an installer without usbip-win2 (which then doesn't offer it). The `README.md` there explains how to update it
-- `npm run tauri build -- --no-bundle` only builds `airhand-plus.exe`, but a release build refuses to run until installed
-- The C runtime is statically linked, so the VC++ redistributable isn't needed
-- Media Foundation is delay-loaded, so Windows N editions (without the Media Feature Pack) still run and use software encoding
+- Installer supports all-users service or per-user install ([Windows installation](usage.md#windows-installation); `client/src-tauri/windows/hooks.nsh`).
+- Bundles MttVDD (`client/src-tauri/windows/vdd/`, keep unmodified for signature) and usbip-win2 minimal drivers (`client/src-tauri/windows/usbip/`, offline bundled; see [Virtual display](usage.md#virtual-display), [Gamepads](usage.md#gamepads)).
+- Release `.exe` requires installation; CRT is statically linked (no VC++ redist needed); Media Foundation is delay-loaded (Windows N falls back to software encode).
 
 ### macOS notes
 
-- For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once first
-- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand Plus in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
-- Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
+- `--bundles app` builds `.app` only for the host arch.
+- Ad-hoc builds distributed elsewhere require `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`.
+- Rebuilding changes ad-hoc signature, requiring re-granting Screen Recording & Accessibility (or set `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`). Uses Hardened Runtime (`client/src-tauri/Entitlements.plist`, incl. audio-input).
 
 ## Android (APK)
 
-Requirements: JDK 17 or later (the one bundled with Android Studio works), the Android SDK (platform 35) and NDK 27, Rust's Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk):
+Needs JDK 17+, Android SDK 35, NDK 27, Rust Android targets, `cargo-ndk`, and `client/node_modules` (for xterm.js):
 
 ```bash
-# sdkmanager from the Android SDK (or tick them in Android Studio's SDK Manager)
 sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
-```
-
-The remote terminal's page uses the desktop console's xterm.js, so install the client's dependencies once (`client/node_modules`; `--omit=dev` is enough for this):
-
-```bash
-cd client && npm ci --omit=dev --ignore-scripts && cd ..
-```
-
-Then build in `android/` (Gradle first builds the Rust core in `android/native` with cargo-ndk, and copies `client/mobile-terminal` together with xterm.js into the app's assets). As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
-
-Windows (PowerShell):
-
-```powershell
+(cd client && npm ci --omit=dev --ignore-scripts)
 cd android
-# tell Gradle where the Android SDK is (or set ANDROID_HOME)
-"sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
-$env:AIRHAND_SERVER    = "relay.example.com:4433"
-$env:AIRHAND_SERVER_FP = "<server certificate fingerprint>"
-./gradlew assembleRelease
+export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp>
+./gradlew assembleRelease   # or assembleDebug (.debug suffix); -Pairhand.abis=arm64-v8a for single ABI
 ```
 
-macOS / Linux:
-
-```bash
-cd android
-export ANDROID_HOME=~/Library/Android/sdk   # usually ~/Android/Sdk on Linux
-export AIRHAND_SERVER=relay.example.com:4433
-export AIRHAND_SERVER_FP=<server certificate fingerprint>
-./gradlew assembleRelease
-```
-
-This produces `android/app/build/outputs/apk/release/AirhandPlus-<version>-release.apk` (~12 MB, arm64-v8a / armeabi-v7a / x86_64).
-
-- One APK for phones and TVs (Android 7.0 or later); `-Pairhand.abis=arm64-v8a` builds just one CPU type, faster and smaller
-- **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
-- `./gradlew assembleDebug` builds a debug version (package `app.airhandplus.android.debug`, installable next to the release)
-- A malformed fingerprint fails the build (same rule as the desktop)
+Output: `android/app/build/outputs/apk/release/AirhandPlus-<ver>-release.apk` (~12 MB). Set `ANDROID_HOME` (or `sdk.dir` in `local.properties`). Sign releases consistently with `AIRHAND_KEYSTORE`, `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD` (defaults to debug key).
 
 ## Relay server & admin dashboard (`server/` + `admin/`)
 
-Build the React admin SPA (`admin/dist`) first when serving the embedded dashboard from a local relay build, then build `airhand-server`:
-
 ```bash
-cd admin && npm ci && npm run build && cd ..
+(cd admin && npm ci && npm run build)
 cargo build --release -p airhand-server
 ```
 
-At runtime `airhand-server` serves static assets from `AIRHAND_HTTP_ROOT`, or automatically probes `admin` next to the binary, `/usr/share/airhand/admin`, and `admin/dist`. The Docker image (`Dockerfile` at repository root) stages `admin/dist` into `/usr/share/airhand/admin` and exposes both **UDP 4433** and **TCP 8443**.
+`airhand-server` serves assets from `AIRHAND_HTTP_ROOT` or probes `./admin`, `/usr/share/airhand/admin`, and `admin/dist`. Root `Dockerfile` bundles `admin/dist` and exposes `4433/udp` and `8443/tcp`.

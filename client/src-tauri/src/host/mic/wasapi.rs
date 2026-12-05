@@ -1,9 +1,3 @@
-//! Windows 的录音设备（WASAPI 的端点）。虚拟麦克风（见 [`super::usb`]）插上之后，Windows 过一会儿才发布它的录音设备；
-//! 用户也可能在声音设置里停用了它。
-//!
-//! 按接口名找（`PKEY_DeviceInterface_FriendlyName`，USB 麦克风的就是它的产品名），不按显示名：显示名前面的"麦克风"
-//! 随系统语言变。
-
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::*;
@@ -15,24 +9,18 @@ use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::GUID;
 
-/// 设备的接口名（`PKEY_DeviceInterface_FriendlyName`，不随系统语言变）
 const PKEY_DEVICE_INTERFACE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x026e516e_b814_414b_83cd_856d6fef4822),
     pid: 2,
 };
 
-/// 一个录音设备现在怎么样
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Endpoint {
-    /// 程序可以选它录音
     Active,
-    /// 在声音设置里停用了
     Disabled,
-    /// 没有（还没发布、拔掉了）
     Missing,
 }
 
-/// 接口名是 `name` 的录音设备现在怎么样
 pub(crate) fn capture_endpoint(name: &str) -> Result<Endpoint> {
     unsafe {
         let en = enumerator()?;
@@ -46,14 +34,12 @@ pub(crate) fn capture_endpoint(name: &str) -> Result<Endpoint> {
 
 unsafe fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe {
-        // 每个线程都要初始化 COM（重复调用没关系）
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .context("can't create MMDeviceEnumerator")
     }
 }
 
-/// 接口名是 `name` 的录音设备：用着的优先，其次是停用了的
 unsafe fn find_capture(en: &IMMDeviceEnumerator, name: &str) -> Result<Option<IMMDevice>> {
     unsafe {
         let all = en.EnumAudioEndpoints(
@@ -80,7 +66,6 @@ unsafe fn find_capture(en: &IMMDeviceEnumerator, name: &str) -> Result<Option<IM
     }
 }
 
-/// `found` 是不是 `name`：Windows 给重名的设备加上"2- "这样的前缀
 fn same_name(found: &str, name: &str) -> bool {
     found == name
         || found
@@ -117,7 +102,6 @@ pub(crate) mod tests {
         assert!(!same_name("Airhand Plus Microphone 2", name));
     }
 
-    /// 从虚拟麦克风的录音设备录音（共享模式，系统换成 48 kHz 单声道 float），像本机的程序那样
     pub(crate) struct Recorder {
         client: IAudioClient,
         capture: IAudioCaptureClient,
@@ -132,7 +116,7 @@ pub(crate) mod tests {
                     .with_context(|| format!("no recording device named {name}"))?;
                 let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
                 let wave = WAVEFORMATEX {
-                    wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+                    wFormatTag: 3,
                     nChannels: 1,
                     nSamplesPerSec: AUDIO_SAMPLE_RATE,
                     nAvgBytesPerSec: AUDIO_SAMPLE_RATE * 4,

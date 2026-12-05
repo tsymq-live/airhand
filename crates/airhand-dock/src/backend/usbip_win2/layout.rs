@@ -1,66 +1,33 @@
-//! Request layouts of usbip-win2's host controller IOCTLs, per driver release.
-//!
-//! The IOCTL codes are stable, but their structures (`include/usbip/vhci.h`) changed several
-//! times, and the driver accepts a request only when its size field equals its own `sizeof`. A
-//! wrong size is refused before anything happens, which is how the layout is discovered without
-//! side effects:
-//!
-//! 1. `GET_IMPORTED_DEVICES` is answered only when `size` matches the release's
-//!    `sizeof(get_imported_devices)`, header plus one row; the row size names a [`Family`].
-//! 2. Within a family, attach and stop requests are tried in order; a size the driver refuses
-//!    (`ERROR_INVALID_USER_BUFFER` and friends) moves on to the next layout.
-//!
-//! Every size and offset below is checked against `#[repr(C)]` mirrors of each release's header
-//! in the tests at the bottom. The structures hold only fixed-size arrays and 32-bit or smaller
-//! integers, so they are the same on x64 and ARM64.
-
-// Compiled on every platform for the tests; only Windows uses it.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-/// `busid`, `service` and `host`: the location fields, always in this order and with these sizes.
 pub(crate) const BUSID_LEN: usize = 32;
 pub(crate) const SERVICE_LEN: usize = 32;
 pub(crate) const HOST_LEN: usize = 1025;
 pub(crate) const SERVICE_AT: usize = BUSID_LEN;
 pub(crate) const HOST_AT: usize = BUSID_LEN + SERVICE_LEN;
 
-/// `base::size`, the first field of every request.
 pub(crate) const SIZE_FIELD: usize = 4;
-/// Where `plugin_hardware` returns the port (right after `size`, in every release).
 pub(crate) const PLUGIN_PORT_AT: usize = 4;
-/// `plugout_hardware { ULONG size; int port; }`, the same in every release.
 pub(crate) const PLUGOUT_SIZE: usize = 8;
 
-/// One release's attach and stop requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
-    /// Releases that speak it.
     pub name: &'static str,
-    /// `sizeof(plugin_hardware)`.
     pub plugin_size: usize,
-    /// Offset of `busid` in `plugin_hardware`.
     pub plugin_location: usize,
-    /// Offset of `wsk_events` (the low latency receive mode) in `plugin_hardware`, if any.
     pub plugin_wsk_events: Option<usize>,
-    /// `sizeof(stop_attach_attempts)`.
     pub stop_size: usize,
-    /// Offset of `busid` in `stop_attach_attempts`.
     pub stop_location: usize,
 }
 
-/// Releases whose imported-device rows have the same size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Family {
-    /// `sizeof(imported_device)`.
     pub row_size: usize,
-    /// Offset of `busid` in a row (the port is always at offset 0).
     pub row_location: usize,
-    /// Candidates, newest first.
     pub layouts: &'static [Layout],
 }
 
 impl Family {
-    /// `sizeof(get_imported_devices)`: the size field plus one row.
     pub(crate) const fn list_size(&self) -> usize {
         SIZE_FIELD + self.row_size
     }
@@ -75,7 +42,6 @@ pub(crate) const V0_9_8_1: Layout = Layout {
     stop_location: 12,
 };
 
-/// The development branch after 0.9.8.1 (location wrapped in `imported_device_config`).
 pub(crate) const V0_9_8_2: Layout = Layout {
     name: "0.9.8.2+",
     plugin_size: 1120,
@@ -112,14 +78,12 @@ pub(crate) const V0_9_7_0: Layout = Layout {
     stop_location: 8,
 };
 
-/// Known families, tried in this order.
 pub(crate) const FAMILIES: [Family; 3] = [
     Family { row_size: 1132, row_location: 8, layouts: &[V0_9_8_1, V0_9_8_2] },
     Family { row_size: 1128, row_location: 4, layouts: &[V0_9_8_0, V0_9_7_8] },
     Family { row_size: 1108, row_location: 4, layouts: &[V0_9_7_0] },
 ];
 
-/// The location of a request: what the driver connects to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Location {
     pub host: String,
@@ -128,7 +92,6 @@ pub(crate) struct Location {
 }
 
 impl Location {
-    /// Writes the three fields at `at` (the buffer must be zeroed there).
     pub(crate) fn write(&self, buf: &mut [u8], at: usize) {
         put(&mut buf[at..at + BUSID_LEN], &self.busid);
         put(&mut buf[at + SERVICE_AT..at + SERVICE_AT + SERVICE_LEN], &self.service);
@@ -154,7 +117,6 @@ fn get(src: &[u8]) -> String {
     String::from_utf8_lossy(&src[..end]).into_owned()
 }
 
-/// A `plugin_hardware` request for `layout`.
 pub(crate) fn plugin_request(layout: &Layout, location: &Location, low_latency: bool) -> Vec<u8> {
     let mut buf = vec![0u8; layout.plugin_size];
     buf[..4].copy_from_slice(&(layout.plugin_size as u32).to_le_bytes());
@@ -165,8 +127,6 @@ pub(crate) fn plugin_request(layout: &Layout, location: &Location, low_latency: 
     buf
 }
 
-/// A `stop_attach_attempts` request for `layout`. With only `host` set the driver validates the
-/// size and then refuses the request with `ERROR_INVALID_PARAMETER`: the side-effect-free probe.
 pub(crate) fn stop_request(layout: &Layout, location: &Location) -> Vec<u8> {
     let mut buf = vec![0u8; layout.stop_size];
     buf[..4].copy_from_slice(&(layout.stop_size as u32).to_le_bytes());
@@ -174,7 +134,6 @@ pub(crate) fn stop_request(layout: &Layout, location: &Location) -> Vec<u8> {
     buf
 }
 
-/// The rows of a `GET_IMPORTED_DEVICES` reply of `len` bytes: (port, location).
 pub(crate) fn parse_rows(family: &Family, reply: &[u8]) -> Vec<(i32, Location)> {
     let Some(rows) = reply.get(SIZE_FIELD..) else {
         return Vec::new();
@@ -190,9 +149,6 @@ pub(crate) fn parse_rows(family: &Family, reply: &[u8]) -> Vec<(i32, Location)> 
 
 #[cfg(test)]
 mod tests {
-    //! `#[repr(C)]` mirrors of each release's header. MSVC lays a base class out like a leading
-    //! member of the same type, so `struct plugin_hardware : base, imported_device_location {...}`
-    //! is mirrored as `{ base, location, ... }`.
 
     use super::*;
     use std::mem::{offset_of, size_of};
@@ -204,7 +160,6 @@ mod tests {
         host: [u8; HOST_LEN],
     }
 
-    // 0.9.7.0 - 0.9.8.0: imported_device_location { int port; busid; service; host; }
     #[repr(C)]
     struct Loc0970 {
         port: i32,
@@ -230,7 +185,6 @@ mod tests {
         product: u16,
     }
 
-    // 0.9.7.8: plugin_hardware gains a serial, rows a serial and iSerialNumber.
     #[repr(C)]
     struct Plugin0978 {
         size: u32,
@@ -252,7 +206,6 @@ mod tests {
         props: Props0978,
     }
 
-    // 0.9.8.0: plus wsk_events.
     #[repr(C)]
     struct Plugin0980 {
         size: u32,
@@ -276,7 +229,6 @@ mod tests {
         props: Props0980,
     }
 
-    // 0.9.8.1: location_hash after port.
     #[repr(C)]
     struct Loc0981 {
         port: i32,
@@ -302,7 +254,6 @@ mod tests {
         props: Props0980,
     }
 
-    // After 0.9.8.1: imported_device_config { location; serial; wsk_events; }.
     #[repr(C)]
     struct Config {
         loc: Loc,
@@ -389,7 +340,6 @@ mod tests {
             offset_of!(StopNext, loc),
         );
 
-        // The port the driver returns, and the published sizes (as also used by GKMD and VIIPER).
         assert_eq!(offset_of!(Plugin0970, loc.port), PLUGIN_PORT_AT);
         assert_eq!(offset_of!(Plugin0981, loc.port), PLUGIN_PORT_AT);
         assert_eq!(offset_of!(PluginNext, port), PLUGIN_PORT_AT);
@@ -411,9 +361,7 @@ mod tests {
             FAMILIES.iter().flat_map(|f| f.layouts.iter().map(move |_| (f.row_size, f.row_location))).collect();
         assert_eq!(families, rows);
         assert_eq!(rows.map(|r| r.0), [1132, 1132, 1128, 1128, 1108]);
-        // Row sizes tell the families apart.
         assert!(FAMILIES.windows(2).all(|w| w[0].row_size != w[1].row_size));
-        // Within a family, plugin sizes tell the releases apart.
         for f in FAMILIES {
             for (i, a) in f.layouts.iter().enumerate() {
                 assert!(f.layouts[i + 1..].iter().all(|b| b.plugin_size != a.plugin_size));

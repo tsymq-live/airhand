@@ -1,9 +1,3 @@
-//! 可选的访问密码（`AIRHAND_WEB_PASSWORD`）。
-//!
-//! 用浏览器自带的 HTTP Basic 登录框（用户名随意），不需要单独的登录页。登录成功后再发一个 Cookie：
-//! 并不是所有浏览器都会在 WebSocket 握手时带上 Basic 凭据，Cookie 则一定会带。
-//! Cookie 的值由密码推导而来，所以服务重启后不用重新登录；改密码后旧的 Cookie 立即失效。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +26,6 @@ impl Auth {
         Self { password, token }
     }
 
-    /// 请求带着有效的 Cookie
     fn cookie_ok(&self, headers: &HeaderMap) -> bool {
         headers
             .get_all(COOKIE)
@@ -43,7 +36,6 @@ impl Auth {
             .any(|v| same(v, &self.token))
     }
 
-    /// `None`：没有提供密码；`Some(ok)`：提供了，是否正确
     fn basic(&self, headers: &HeaderMap) -> Option<bool> {
         let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
         let (scheme, encoded) = value.trim().split_once(' ')?;
@@ -54,7 +46,6 @@ impl Auth {
             .decode(encoded.trim())
             .ok()?;
         let decoded = String::from_utf8_lossy(&decoded);
-        // 用户名随意，只看密码
         let password = decoded.split_once(':').map_or("", |(_, p)| p);
         Some(same(password, &self.password))
     }
@@ -69,7 +60,6 @@ impl Auth {
     }
 }
 
-/// 中间件：没有设置密码时直接放行
 pub async fn check(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let Some(auth) = &app.auth else {
         return next.run(req).await;
@@ -86,7 +76,6 @@ pub async fn check(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
             res
         }
         Some(false) => {
-            // 密码错误：放慢一点，让暴力猜测更难
             tokio::time::sleep(Duration::from_millis(500)).await;
             unauthorized()
         }
@@ -106,7 +95,6 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-/// 比较时间与内容无关（先各自取哈希，再逐字节比较）
 fn same(a: &str, b: &str) -> bool {
     let (a, b) = (Sha256::digest(a.as_bytes()), Sha256::digest(b.as_bytes()));
     a.iter()
@@ -152,7 +140,6 @@ mod tests {
         assert!(auth.cookie_ok(&headers(&[(COOKIE, &format!("a=b; {pair}; c=d"))])));
         assert!(!auth.cookie_ok(&headers(&[(COOKIE, "airhand_auth=nope")])));
         assert!(!auth.cookie_ok(&HeaderMap::new()));
-        // 换了密码，旧 Cookie 失效
         assert!(!Auth::new("other".into()).cookie_ok(&headers(&[(COOKIE, pair)])));
     }
 }

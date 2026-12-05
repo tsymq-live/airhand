@@ -17,7 +17,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-/** 品牌色：与桌面端（Google 极简白底 + 克制淡绿点缀）保持一致 */
 object Brand {
     val c1 = Color(0xFF18A654)
     val c2 = Color(0xFF16B364)
@@ -115,5 +114,4 @@ fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () 
     )
 }
 
-/** 大号的控制码数字 */
 val CodeStyle = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = 40.sp, letterSpacing = 2.sp)

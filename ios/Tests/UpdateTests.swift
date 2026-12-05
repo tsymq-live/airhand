@@ -1,7 +1,6 @@
 import XCTest
 @testable import Airhand
 
-/// 检查更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs、Android 的 UpdateCheckTest 是同一套）
 final class UpdateTests: XCTestCase {
     private let repo = "sqlpxc/airhand"
 
@@ -47,7 +46,6 @@ final class UpdateTests: XCTestCase {
     func testStableChannelOnlyTakesReleases() {
         XCTAssertEqual(picked(list, .stable, "0.3.1"), "0.4.0")
         XCTAssertNil(picked(list, .stable, "0.4.0"))
-        // 装着预发布版、换回了正式版：不降级
         XCTAssertNil(picked(list, .stable, "0.4.1-rc.4"))
     }
 
@@ -60,7 +58,6 @@ final class UpdateTests: XCTestCase {
     func testSkipsDraftsOddTagsAndReleasesWithoutTheIpa() {
         let l = [
             release("v0.5.0", prerelease: false, draft: true),
-            // 版本号带 -rc 却没标成 Pre-release 的也算预发布
             release("v0.4.2-rc.1", prerelease: false),
             release("nightly", prerelease: false),
             release("v0.4.3", prerelease: false, ipa: false),
@@ -88,7 +85,6 @@ final class UpdateTests: XCTestCase {
         for bad in ["", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c"] { XCTAssertFalse(UpdateCheck.validRepo(bad), bad) }
     }
 
-    /// 更新的设置：默认正式版、自动检查；旧的设置文件里没有也读得出；认不出来的通道当作正式版
     func testSettings() throws {
         let def = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertEqual(def.updateChannel, "stable")

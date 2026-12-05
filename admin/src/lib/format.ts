@@ -24,14 +24,11 @@ export function formatBitrateBps(bytesPerSec: number): string {
 
 export function formatUptime(totalSecs: number): string {
   const s = Math.max(0, Math.floor(totalSecs));
-  const days = Math.floor(s / 86400);
-  const hours = Math.floor((s % 86400) / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  const secs = s % 60;
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m ${secs}s`;
-  if (mins > 0) return `${mins}m ${secs}s`;
-  return `${secs}s`;
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${r}s`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
 }
 
 export function formatControlCode(code: number | null | undefined): string {
@@ -44,13 +41,8 @@ export function formatTimestamp(unixSecs: number | null | undefined, locale = "z
   if (!unixSecs || unixSecs <= 0) return "—";
   try {
     return new Intl.DateTimeFormat(locale, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     }).format(new Date(unixSecs * 1000));
   } catch {
     return new Date(unixSecs * 1000).toISOString();
@@ -59,8 +51,7 @@ export function formatTimestamp(unixSecs: number | null | undefined, locale = "z
 
 export function parseMiBInput(raw: string): number | null {
   const n = Number(raw.trim());
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.round(n * 1024 * 1024);
+  return !Number.isFinite(n) || n < 0 ? null : Math.round(n * 1024 * 1024);
 }
 
 export function bytesToMiBString(bytes: number | null | undefined): string {
@@ -70,8 +61,7 @@ export function bytesToMiBString(bytes: number | null | undefined): string {
 }
 
 export function buildInviteUrl(origin: string, code: string): string {
-  const base = origin.replace(/\/+$/, "");
-  return `${base}/register?invite=${encodeURIComponent(code)}`;
+  return `${origin.replace(/\/+$/, "")}/register?invite=${encodeURIComponent(code)}`;
 }
 
 export function buildOAuthCallbackUrl(
@@ -79,15 +69,30 @@ export function buildOAuthCallbackUrl(
   origin: string,
   provider: OAuthProviderName,
 ): string {
-  const raw = publicApiUrl?.trim() ? publicApiUrl.trim() : origin;
-  const base = raw.replace(/\/+$/, "");
-  return `${base}/api/auth/oauth/${provider}/callback`;
+  const raw = publicApiUrl?.trim() || origin;
+  return `${raw.replace(/\/+$/, "")}/api/auth/oauth/${provider}/callback`;
 }
 
 export function calcUtilizationPct(current: number, max: number): number | null {
   if (!Number.isFinite(max) || max <= 0) return null;
-  if (!Number.isFinite(current) || current <= 0) return 0;
-  return Math.max(0, Math.min(100, Math.round((current / max) * 100)));
+  return !Number.isFinite(current) || current <= 0 ? 0 : Math.max(0, Math.min(100, Math.round((current / max) * 100)));
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {   }
+  }
+  try {
+    const ta = Object.assign(document.createElement("textarea"), { value: text });
+    Object.assign(ta.style, { position: "fixed", opacity: "0" });
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export interface RelayDockerParams {
@@ -100,54 +105,37 @@ export interface RelayDockerParams {
   image?: string;
 }
 
-function shellEscape(val: string): string {
-  return `'${val.replace(/'/g, "'\"'\"'")}'`;
-}
+const shellEscape = (val: string) => `'${val.replace(/'/g, "'\"'\"'")}'`;
+const serviceName = (raw?: string) =>
+  (raw ?? "airhand-plus-relay").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "airhand-plus-relay";
 
-function sanitizeServiceName(raw: string | undefined): string {
-  const clean = (raw ?? "airhand-plus-relay")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return clean || "airhand-plus-relay";
+function relayEnvVars(p: RelayDockerParams): Array<[string, string]> {
+  const env: Array<[string, string]> = [["AIRHAND_MODE", "relay"], ["AIRHAND_CONTROL_URL", p.controlUrl.trim()]];
+  if (p.controlCertFp?.trim()) env.push(["AIRHAND_CONTROL_FP", p.controlCertFp.trim()]);
+  env.push(["AIRHAND_RELAY_TOKEN", p.nodeToken.trim()]);
+  if (p.publicAddr?.trim()) env.push(["AIRHAND_RELAY_PUBLIC_ADDR", p.publicAddr.trim()]);
+  if (p.region?.trim()) env.push(["AIRHAND_RELAY_REGION", p.region.trim()]);
+  env.push(["AIRHAND_RELAY_CERT", "/data/relay-cert.pem"], ["AIRHAND_RELAY_KEY", "/data/relay-key.pem"]);
+  return env;
 }
 
 export function buildRelayDockerRun(params: RelayDockerParams): string {
   const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
-  const containerName = sanitizeServiceName(params.name);
-  const lines = [
+  return [
     "docker run -d --restart unless-stopped \\",
-    `  --name ${containerName} \\`,
+    `  --name ${serviceName(params.name)} \\`,
     "  -p 4433:4433/udp \\",
     "  -v airhand-plus-relay-data:/data \\",
-    "  -e AIRHAND_MODE=relay \\",
-    `  -e AIRHAND_CONTROL_URL=${shellEscape(params.controlUrl.trim())} \\`,
-  ];
-  if (params.controlCertFp?.trim()) {
-    lines.push(`  -e AIRHAND_CONTROL_FP=${shellEscape(params.controlCertFp.trim())} \\`);
-  }
-  lines.push(`  -e AIRHAND_RELAY_TOKEN=${shellEscape(params.nodeToken.trim())} \\`);
-  if (params.publicAddr?.trim()) {
-    lines.push(`  -e AIRHAND_RELAY_PUBLIC_ADDR=${shellEscape(params.publicAddr.trim())} \\`);
-  }
-  if (params.region?.trim()) {
-    lines.push(`  -e AIRHAND_RELAY_REGION=${shellEscape(params.region.trim())} \\`);
-  }
-  lines.push(
-    "  -e AIRHAND_RELAY_CERT=/data/relay-cert.pem \\",
-    "  -e AIRHAND_RELAY_KEY=/data/relay-key.pem \\",
+    ...relayEnvVars(params).map(([k, v]) => `  -e ${k}=${k === "AIRHAND_MODE" || k.endsWith("_CERT") || k.endsWith("_KEY") ? v : shellEscape(v)} \\`),
     `  ${image}`,
-  );
-  return lines.join("\n");
+  ].join("\n");
 }
 
 export function buildRelayDockerCompose(params: RelayDockerParams): string {
   const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
-  const serviceName = sanitizeServiceName(params.name);
-  const lines = [
+  return [
     "services:",
-    `  ${serviceName}:`,
+    `  ${serviceName(params.name)}:`,
     `    image: ${image}`,
     "    restart: unless-stopped",
     "    ports:",
@@ -155,25 +143,9 @@ export function buildRelayDockerCompose(params: RelayDockerParams): string {
     "    volumes:",
     "      - airhand-plus-relay-data:/data",
     "    environment:",
-    "      AIRHAND_MODE: relay",
-    `      AIRHAND_CONTROL_URL: ${JSON.stringify(params.controlUrl.trim())}`,
-  ];
-  if (params.controlCertFp?.trim()) {
-    lines.push(`      AIRHAND_CONTROL_FP: ${JSON.stringify(params.controlCertFp.trim())}`);
-  }
-  lines.push(`      AIRHAND_RELAY_TOKEN: ${JSON.stringify(params.nodeToken.trim())}`);
-  if (params.publicAddr?.trim()) {
-    lines.push(`      AIRHAND_RELAY_PUBLIC_ADDR: ${JSON.stringify(params.publicAddr.trim())}`);
-  }
-  if (params.region?.trim()) {
-    lines.push(`      AIRHAND_RELAY_REGION: ${JSON.stringify(params.region.trim())}`);
-  }
-  lines.push(
-    "      AIRHAND_RELAY_CERT: /data/relay-cert.pem",
-    "      AIRHAND_RELAY_KEY: /data/relay-key.pem",
+    ...relayEnvVars(params).map(([k, v]) => `      ${k}: ${k === "AIRHAND_MODE" || k.endsWith("_CERT") || k.endsWith("_KEY") ? v : JSON.stringify(v)}`),
     "",
     "volumes:",
     "  airhand-plus-relay-data:",
-  );
-  return lines.join("\n");
+  ].join("\n");
 }

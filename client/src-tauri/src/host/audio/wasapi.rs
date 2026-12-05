@@ -1,8 +1,3 @@
-//! WASAPI 环回采集：录下默认输出设备正在播放的声音（即"系统声音"，不包括麦克风）。
-//!
-//! 优先让系统把混音格式自动转换为 48 kHz 立体声 float（Windows 10 起支持）；
-//! 不支持时按设备混音格式采集，自己做声道下混与线性重采样。
-
 use anyhow::{Context, Result, bail};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{
@@ -14,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::media::AUDIO_SAMPLE_RATE;
 
-/// 共享模式缓冲 200 ms：采集线程偶尔被耽搁也不会丢数据
 const BUFFER_HNS: i64 = 2_000_000;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
@@ -36,10 +30,8 @@ impl Loopback {
         Self::open_with(true)
     }
 
-    /// `auto_convert=false` 时直接按设备混音格式采集（测试兜底路径用）。
     fn open_with(auto_convert: bool) -> Result<Self> {
         unsafe {
-            // 每个线程都需要初始化 COM（重复调用是安全的）
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -74,7 +66,6 @@ impl Loopback {
                     tracing::debug!(
                         "system format conversion unavailable ({e}), using the device mix format"
                     );
-                    // 初始化失败后这个 IAudioClient 不能再用，重新激活一个
                     let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
                     let mix = client.GetMixFormat()?;
                     let fmt = Format::parse(mix);
@@ -110,9 +101,6 @@ impl Loopback {
         }
     }
 
-    /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
-    ///
-    /// 返回追加的第一个采样的采集时间（系统给出的 QPC 时间戳；不可用时为 `None`）。
     pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
         let base = out.len();
         let mut first: Option<Instant> = None;
@@ -128,7 +116,6 @@ impl Loopback {
                 let mut qpc = 0u64;
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
-                // 用这一包的时间戳倒推本次读取的起点（前面的包可能没有可用的时间戳）
                 if first.is_none() && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                     let before = Duration::from_secs_f64(
                         (out.len() - base) as f64 / 2.0 / AUDIO_SAMPLE_RATE as f64,
@@ -151,7 +138,6 @@ impl Loopback {
         }
     }
 
-    /// 默认输出设备是否已经换了（或者没了）。
     pub fn default_changed(&self) -> bool {
         unsafe {
             match self.enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
@@ -197,8 +183,6 @@ fn float_stereo(rate: u32) -> WAVEFORMATEXTENSIBLE {
         SubFormat: SUBTYPE_IEEE_FLOAT,
     }
 }
-
-// ───────────────────────────── 格式转换 ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SampleKind {
@@ -266,12 +250,9 @@ impl Format {
     }
 }
 
-/// 任意 PCM → 48 kHz 立体声 float。
 struct Converter {
     fmt: Format,
-    /// 输入采样率 / 48000
     step: f64,
-    /// 下一个输出采样在输入时间轴上的位置（0 = 上一块的最后一帧）
     pos: f64,
     prev: [f32; 2],
     tmp: Vec<[f32; 2]>,
@@ -301,7 +282,6 @@ impl Converter {
         }
     }
 
-    /// 一帧多声道 → 立体声（按 WAVE 声道顺序：FL FR FC LFE BL BR SL SR）。
     fn stereo(&self, frame: &[u8]) -> [f32; 2] {
         let size = match self.fmt.kind {
             SampleKind::I16 => 2,
@@ -339,7 +319,6 @@ impl Converter {
         }
     }
 
-    /// `data` 为 `None` 表示这一段是静音。
     fn push(&mut self, data: Option<&[u8]>, frames: usize, out: &mut Vec<f32>) {
         if frames == 0 {
             return;
@@ -367,7 +346,6 @@ impl Converter {
         if self.fmt.rate == AUDIO_SAMPLE_RATE {
             out.extend(tmp.iter().flatten());
         } else {
-            // 线性插值重采样：位置 0 是上一块的最后一帧，1..=n 是本块
             let n = tmp.len();
             let at = |i: usize| if i == 0 { self.prev } else { tmp[i - 1] };
             loop {
@@ -388,9 +366,6 @@ impl Converter {
     }
 }
 
-// ───────────────────────────── 测试 ─────────────────────────────
-
-/// 测试用：在默认输出设备上播放一个很轻的正弦波，Drop 时停止。
 #[cfg(test)]
 pub(crate) struct TonePlayer {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -468,7 +443,6 @@ impl Drop for TonePlayer {
 mod tests {
     use super::*;
 
-    /// 单频幅度（Goertzel）
     fn goertzel(x: &[f32], freq: f64) -> f64 {
         let w = 2.0 * std::f64::consts::PI * freq / AUDIO_SAMPLE_RATE as f64;
         let (mut s1, mut s2) = (0f64, 0f64);
@@ -501,7 +475,6 @@ mod tests {
         };
         let mut c = Converter::new(fmt);
         let mut out = Vec::new();
-        // 1 秒直流信号，分 100 块送入
         let block = pcm16(&[[16384, -16384]; 441]);
         for _ in 0..100 {
             c.push(Some(&block), 441, &mut out);
@@ -518,7 +491,6 @@ mod tests {
 
     #[test]
     fn convert_surround_downmix() {
-        // 5.1 float：只有中置声道有声音 → 左右各一半左右
         let fmt = Format {
             kind: SampleKind::F32,
             channels: 6,
@@ -537,13 +509,10 @@ mod tests {
             (out[0] - out[1]).abs() < 1e-6 && out[0] > 0.2 && out[0] <= 1.0,
             "{out:?}"
         );
-        // 静音段
         c.push(None, 10, &mut out);
         assert_eq!(out.len(), 22);
     }
 
-    /// 需要声音输出设备。会以 -60 dBFS（几乎听不见）播放 1.5 秒 440 Hz。
-    /// `cargo test --lib loopback_captures_tone -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn loopback_captures_tone() {
@@ -551,7 +520,6 @@ mod tests {
             .with_env_filter("debug")
             .try_init();
         let _tone = TonePlayer::start(440.0, 0.001).expect("播放测试音");
-        // 系统格式转换 + 自己转换设备混音格式（兜底路径）都要能用
         for auto_convert in [true, false] {
             println!("auto_convert = {auto_convert}");
             capture_tone(Loopback::open_with(auto_convert).expect("打开环回采集"));
@@ -561,7 +529,6 @@ mod tests {
     fn capture_tone(mut cap: Loopback) {
         let mut pcm = Vec::new();
         let started = std::time::Instant::now();
-        // 时间戳检查：每次读到的数据，结束时刻应当接近"现在"（环回采集只有一个设备周期的延迟）
         let (mut stamps, mut worst) = (0, 0f64);
         while started.elapsed() < std::time::Duration::from_millis(1500) {
             let before = pcm.len();
@@ -583,8 +550,6 @@ mod tests {
         assert!(worst < 60.0, "采集时间戳偏差过大: {worst:.1} ms");
         let secs = pcm.len() as f64 / 2.0 / AUDIO_SAMPLE_RATE as f64;
         assert!(secs > 1.0, "采集到的数据太少: {secs:.2} 秒");
-        // 跳过开头 300 ms（播放刚启动）。环回采集的是音量调节之后的声音，绝对电平取决于系统音量，
-        // 所以检查 440 Hz 分量相对其它频率是否突出（本机若在放别的声音也不影响判断）
         let left: Vec<f32> = pcm[pcm.len() / 5..].iter().step_by(2).copied().collect();
         let at = |f: f64| goertzel(&left, f);
         let (tone, other) = (at(440.0), (at(300.0) + at(620.0) + at(1000.0)) / 3.0);

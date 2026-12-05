@@ -1,12 +1,3 @@
-//! 固定 24 字节轻量级 UDP RTT 探测报文格式（与 QUIC 复用同一 UDP 4433 端口，1:1 回包防放大）。
-//!
-//! 线格式：
-//! - `[0..4]`  魔数 ASCII `"AHP1"`
-//! - `[4]`     标志：`0x01` = 请求，`0x02` = 响应
-//! - `[5..8]`  保留字节（必须全为 `0`）
-//! - `[8..16]` `nonce: u64`（大端序）
-//! - `[16..24]` `client_ts_us: u64`（大端序）
-
 pub const PROBE_LEN: usize = 24;
 pub const PROBE_MAGIC: [u8; 4] = *b"AHP1";
 pub const FLAG_REQ: u8 = 0x01;
@@ -61,7 +52,6 @@ impl ProbePacket {
         })
     }
 
-    /// 严格 1:1 构造成本最低的探测响应包，仅当输入为合法请求时返回 `Some(24B)`。
     pub fn make_response(req: &[u8]) -> Option<[u8; PROBE_LEN]> {
         let pkt = Self::decode(req)?;
         if pkt.flags != FLAG_REQ {
@@ -92,7 +82,6 @@ mod tests {
         assert_eq!(resp.nonce, req.nonce);
         assert_eq!(resp.client_ts_us, req.client_ts_us);
 
-        // Response packet must not trigger another response (no ping-pong loop).
         assert!(ProbePacket::make_response(&resp_bytes).is_none());
     }
 

@@ -1,6 +1,5 @@
 import ReplayKit
 
-/// 屏幕广播扩展的入口：系统交来的画面、声音交给 HostRunner（Shared/HostRunner.swift），它做被控端的所有事
 final class SampleHandler: RPBroadcastSampleHandler {
     private let runner = HostRunner()
 

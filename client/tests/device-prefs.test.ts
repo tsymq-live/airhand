@@ -116,7 +116,6 @@ test("extractSavedDevicePrefs 兼容顶层旧字段并与 toStoredDesktopPrefs �
 });
 
 test("mergeDevicePrefs 按 updatedAt 合并且不丢失另一端的缺失字段", () => {
-  // 云端更新
   const m1 = mergeDevicePrefs(
     { privacy: false, scaleMode: "native", zoom: 1.5, updatedAt: 1000 },
     { privacy: true, audio: false, updatedAt: 2000 },
@@ -129,7 +128,6 @@ test("mergeDevicePrefs 按 updatedAt 合并且不丢失另一端的缺失字段"
     updatedAt: 2000,
   });
 
-  // 本地离线更新更晚
   const m2 = mergeDevicePrefs(
     { privacy: false, audio: true, updatedAt: 3000 },
     { privacy: true, touchMode: "trackpad", displayName: "HDMI-1", updatedAt: 2000 } as any,
@@ -141,7 +139,6 @@ test("mergeDevicePrefs 按 updatedAt 合并且不丢失另一端的缺失字段"
     updatedAt: 3000,
   });
 
-  // 均无时间戳且云端为空时保留旧本地配置
   const m3 = mergeDevicePrefs({ mouse: "game", swapCtrlCommand: true }, {});
   assert.deepEqual(m3, { mouse: "game", swapCtrlCommand: true });
 });
@@ -185,7 +182,6 @@ test("localStorage 本地回退存储按控制码完全独立且限制上限为 
   assert.equal(loadLocalDevicePrefs("111222"), null);
   assert.equal(loadLocalDevicePrefs("333444")?.scaleMode, "native");
 
-  // 写入超过 50 台时按 updatedAt 淘汰最旧条目
   for (let i = 0; i < MAX_LOCAL_DEVICE_PREFS + 5; i++) {
     saveLocalDevicePrefs(String(100000 + i), { privacy: true, updatedAt: 1000 + i });
   }
@@ -203,7 +199,6 @@ test("mutedNotices 过滤无效值、保留显式清空并通过时间戳合并�
   });
   assert.deepEqual(clean.mutedNotices, ["audioFailed", "awdl"]);
 
-  // 新时间戳显式清空 mutedNotices：必须覆盖旧云端的已忽略列表
   const cloud = { mutedNotices: ["audioFailed", "windowsToGo"], updatedAt: 2000 };
   const unmutedLocal = { mutedNotices: [] as ("audioFailed")[], updatedAt: 3000 };
   const merged = mergeDevicePrefs(unmutedLocal, cloud);
@@ -237,7 +232,6 @@ test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同�
     updatedAt: 100,
   });
 
-  // Auto (0) 或只填单边应清除宽高
   const autoClean = sanitizeDevicePrefs({
     virtualDisplay: true,
     virtualWidth: 0,
@@ -269,7 +263,6 @@ test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同�
     },
   );
 
-  // 重置分辨率为 Auto 时，云端 patch 必须清除旧的 virtualWidth / virtualHeight
   const patched = patchCloudPrefs(
     { note: "keep", virtualDisplay: true, virtualWidth: 1920, virtualHeight: 1080 },
     { virtualDisplay: true, updatedAt: 9000 },
@@ -280,4 +273,3 @@ test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同�
     updatedAt: 9000,
   });
 });
-

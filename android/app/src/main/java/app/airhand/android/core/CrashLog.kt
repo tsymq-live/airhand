@@ -24,21 +24,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.system.exitProcess
 
-/**
- * 崩溃日志：应用闪退、无响应、在前台时被系统杀掉，都记下来，用户在"设置 → 崩溃日志"里复制 / 分享给开发者
- * （贴到 issue 里，不用电脑和 adb）。
- *
- * * Java / Kotlin 的未捕获异常：[install] 设的处理器当场写下调用栈，再交给系统原来的处理器（照常退出）；
- * * 原生崩溃（.so 里的 SIGSEGV 等）、无响应（ANR）、在前台时被系统杀掉：进程已经没了，下次启动时从系统记的
- *   退出原因里取（[ApplicationExitInfo]，Android 11+；原生崩溃的调用栈要 Android 12+，见 [Tombstone]）。
- *   装新版覆盖安装之后，旧版本时的崩溃也取得到（只是没有 Java 的调用栈）；
- * * 只放在应用自己的数据目录里（`files/crashes/`，最多 [MAX_RECORDS] 条），不上传到任何地方，卸载时和别的数据一起删掉。
- *   内容是应用版本、机型、系统版本和出错的位置，没有画面和输入的内容。
- *
- * 记录是一个个文本文件，文件名 `<Unix 毫秒>-<种类>-<pid>.txt`；`state.json` 记着处理到哪里了（见 [State]）
- */
 object CrashLog {
-    /** 记了几条、最近一条的时间（Unix 毫秒，没有时为 0） */
     data class Summary(val count: Int = 0, val latest: Long = 0)
 
     private const val TAG = "airhand"
@@ -46,19 +32,14 @@ object CrashLog {
     private const val STATE = "state.json"
     const val MAX_RECORDS = 10
 
-    /** 一条记录里 Java 调用栈最多这么多字符（栈溢出的调用栈能有上千层） */
     private const val MAX_TRACE = 32 * 1024
 
-    /** 无响应时的线程转储最多这么多字节：开头就是主线程，后面的线程用处不大 */
     private const val MAX_ANR = 24 * 1024
 
-    /** tombstone 最多读这么多：里面还有内存映射、打开的文件、日志，比要的大得多；要的部分在前面 */
     private const val MAX_TOMBSTONE = 4 * 1024 * 1024
 
-    /** 导出的总长度：GitHub 一条评论最多 65536 个字符 */
     const val MAX_EXPORT = 60_000
 
-    /** Java 崩溃和系统记的同一次退出：pid 相同、时间差在这之内的算一次 */
     private const val SAME_CRASH_MS = 60_000L
 
     private val lock = Any()
@@ -71,10 +52,8 @@ object CrashLog {
 
     private val _unseen = MutableStateFlow(false)
 
-    /** 有还没提示过用户的新记录（启动时检查完才知道，见 [markSeen]） */
     val unseen: StateFlow<Boolean> = _unseen.asStateFlow()
 
-    /** 应用启动时最先调用：设好未捕获异常的处理器，在后台检查上次以来系统记的退出原因 */
     fun install(context: Context) {
         val d = File(context.filesDir, DIR)
         dir = d
@@ -83,7 +62,6 @@ object CrashLog {
             try {
                 writeJava(d, t, e)
             } catch (_: Throwable) {
-                // 记不下来（磁盘满了、内存不够）也要照常退出
             }
             if (previous != null) {
                 previous.uncaughtException(t, e)
@@ -96,7 +74,6 @@ object CrashLog {
         thread(name = "airhand-crashlog", isDaemon = true) { scan(app) }
     }
 
-    /** 已经提示过用户了：这些记录不再提示 */
     fun markSeen() {
         synchronized(lock) {
             val d = dir ?: return
@@ -105,7 +82,6 @@ object CrashLog {
         }
     }
 
-    /** 全部记录，新的在前，连起来不超过 [MAX_EXPORT] 个字符（太多时只要新的）。会读文件，别在主线程调用 */
     fun export(): String {
         synchronized(lock) {
             val d = dir ?: return ""
@@ -114,7 +90,6 @@ object CrashLog {
         }
     }
 
-    /** 删掉全部记录。会删文件，别在主线程调用 */
     fun clear() {
         synchronized(lock) {
             val d = dir ?: return
@@ -123,13 +98,10 @@ object CrashLog {
         }
     }
 
-    // ───────────────────────────── 记录 ─────────────────────────────
-
     private class Record(val file: File, val at: Long, val kind: String, val pid: Int)
 
     private val NAME = Regex("""(\d{1,18})-([a-z]+)-(\d{1,9})\.txt""")
 
-    /** 新的在前 */
     private fun records(d: File): List<Record> = d.listFiles().orEmpty().mapNotNull { f ->
         val m = NAME.matchEntire(f.name) ?: return@mapNotNull null
         Record(f, m.groupValues[1].toLong(), m.groupValues[2], m.groupValues[3].toInt())
@@ -140,7 +112,6 @@ object CrashLog {
         File(d, "$at-$kind-$pid.txt").writeText(text)
     }
 
-    /** 在崩溃的线程上，进程马上就没了：只写文件，不碰锁和别的状态 */
     private fun writeJava(d: File, t: Thread, e: Throwable) {
         val now = System.currentTimeMillis()
         val text = buildString {
@@ -167,12 +138,6 @@ object CrashLog {
 
     private fun time(ms: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date(ms))
 
-    // ───────────────────────────── 启动时的检查 ─────────────────────────────
-
-    /**
-     * 处理到哪里了。`exitSeen`：看过的系统退出记录里最新的时间；`notified`：提示过用户的最新一条记录的时间；
-     * `version`：上次运行的版本（系统记的退出发生在之前的运行里，用它标版本；没有的话是加上崩溃日志之前的版本）
-     */
     private data class State(val exitSeen: Long = 0, val notified: Long = 0, val version: String? = null) {
         fun save(d: File) {
             d.mkdirs()
@@ -200,7 +165,6 @@ object CrashLog {
                     exitSeen = try {
                         recordExits(context, d, state)
                     } catch (e: Exception) {
-                        // 有的系统不让读，或者读到一半出错：下次再试
                         Log.w(TAG, "can't read the exit reasons: $e")
                         state.exitSeen
                     }
@@ -221,7 +185,6 @@ object CrashLog {
         _unseen.value = latest > notified
     }
 
-    /** 上次以来系统记的退出（只看要记的那些，见 [worthRecording]），返回看过的最新的时间 */
     @RequiresApi(Build.VERSION_CODES.R)
     private fun recordExits(context: Context, d: File, state: State): Long {
         val am = context.getSystemService(ActivityManager::class.java) ?: return state.exitSeen
@@ -232,7 +195,6 @@ object CrashLog {
             if (info.timestamp <= state.exitSeen) continue
             seen = maxOf(seen, info.timestamp)
             if (!worthRecording(info.reason, info.importance)) continue
-            // Java 崩溃当场记过了（带调用栈）：系统记的同一次退出不用再记
             if (info.reason == ApplicationExitInfo.REASON_CRASH && records(d).any {
                     it.kind == KIND_JAVA && it.pid == info.pid && abs(it.at - info.timestamp) < SAME_CRASH_MS
                 }
@@ -261,7 +223,6 @@ object CrashLog {
         when (info.reason) {
             ApplicationExitInfo.REASON_CRASH -> appendLine("(the stack trace wasn't recorded: this version didn't keep crash logs yet)")
             ApplicationExitInfo.REASON_CRASH_NATIVE -> {
-                // Android 12 起是 tombstone（protobuf）；Android 11 没有
                 val bytes = runCatching { info.traceInputStream?.use { it.readAtMost(MAX_TOMBSTONE) } }.getOrNull()
                 when {
                     bytes == null -> appendLine("(no tombstone from the system)")
@@ -278,7 +239,6 @@ object CrashLog {
                     appendLine(if (bytes.size > MAX_ANR) "\n…" else "")
                 }
             }
-            // 被系统杀掉的：系统不给调用栈，上面的原因、说明和内存就是全部
             else -> {}
         }
     }
@@ -296,10 +256,6 @@ object CrashLog {
 
     private const val KIND_JAVA = "java"
 
-    /**
-     * 要记的退出：崩溃、无响应、启动失败、被系统因为占用太多资源杀掉总要记；内存不够、被信号杀掉只在用户正看着
-     * （前台、前台服务、可见）时才算"闪退"——在后台被回收是正常的
-     */
     @RequiresApi(Build.VERSION_CODES.R)
     internal fun worthRecording(reason: Int, importance: Int): Boolean = when (reason) {
         ApplicationExitInfo.REASON_CRASH,
@@ -343,10 +299,6 @@ object CrashLog {
         else -> "background"
     } + " ($importance)"
 
-    /**
-     * 把几条记录（新的在前）连起来，不超过 `max` 个字符：放不下的旧记录不要，最后说一声少了几条；
-     * 最新的一条自己就放不下时截掉它的后面
-     */
     internal fun joinRecords(records: List<String>, max: Int): String {
         val reserve = 64
         val limit = (max - reserve).coerceAtLeast(1)

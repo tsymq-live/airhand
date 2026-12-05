@@ -1,7 +1,3 @@
-// 把类型化的问题 / 提示变成当前界面语言的文字。
-//
-// 只在显示时调用（组件渲染时），所以切换语言后已经显示的问题和提示也会跟着变。
-// 词条在 i18n.ts 的 problem.* / notice.*；每种 kind 都必须有词条（下面的 `as const` 让 TypeScript 检查）。
 import {
   toProblem,
   type FileError,
@@ -14,41 +10,28 @@ import {
 import { t } from "./i18n";
 import type { Session } from "./store";
 
-/** 本机产生的提示 */
 export type LocalNotice =
   | { kind: "h264Undecodable" }
   | { kind: "codecFallback"; codec: string; to: string }
   | { kind: "encoderFallback"; codec: string; to: string }
   | { kind: "noOpus" }
-  /** 对方是 Android 手机，没有开启 Airhand 的"远程操作"（被控端发来的 missingPermissions） */
   | { kind: "androidNoInput" }
-  /** 对方是 iPhone / iPad：iOS 不允许别的应用操作它，只能看 */
   | { kind: "iosViewOnly" }
-  /** 剪贴板里的文件传不了（对方那边的、这边的，见 files.ts） */
   | { kind: "fileError"; name: string; error: FileError }
-  /** 对方的版本旧，不支持剪贴板里的文件 */
   | { kind: "filesUnsupported" }
-  /** 在这里的手柄上按了按钮，对方却接不了手柄（为什么见 gamepadHint） */
   | { kind: "gamepadUnavailable"; state: GamepadSupport; platform: Platform | null; detail: string | null }
-  /** 连上锁屏 Windows 后已用预置 PIN 自动解锁 */
   | { kind: "unlockSucceeded" }
-  /** 自动解锁未成功，需要检查 PIN 或在画面中手动解锁 */
   | { kind: "unlockFailed" }
-  /** 对方此时处于 UAC 等受保护界面，无法自动输入 PIN */
   | { kind: "unlockBlocked" }
-  /** 对方主机不支持自动 PIN 解锁 */
   | { kind: "unlockUnsupported" };
 
-/** 被控端发来的"已恢复"：只用来撤下之前的提示，本身不显示 */
 export type RecoveredNotice = Extract<RemoteNotice, { kind: "captureRecovered" | "audioRecovered" }>;
 
-/** "已恢复"撤下的是哪种提示 */
 export const RECOVERS: Record<RecoveredNotice["kind"], SessionNotice["kind"]> = {
   captureRecovered: "captureFailed",
   audioRecovered: "audioFailed",
 };
 
-/** 会话画面上显示的提示：被控端发来的，或者本机产生的 */
 export type SessionNotice = Exclude<RemoteNotice, RecoveredNotice> | LocalNotice;
 
 export function problemText(p: Problem): string {
@@ -56,13 +39,11 @@ export function problemText(p: Problem): string {
   return t(`problem.${kind}` as const, params);
 }
 
-/** 为什么没能更新（桌面版的自动更新，见 Rust 的 update::UpdateProblem） */
 export function updateProblemText(p: UpdateProblem): string {
   const { kind, ...params } = p;
   return t(`update.problem.${kind}` as const, params);
 }
 
-/** 对方能不能接手柄、为什么不能（手柄菜单、提示）。怎么装驱动、给权限按对方的平台说 */
 export function gamepadHint(state: GamepadSupport, platform: Platform | null, detail: string | null): string {
   switch (state) {
     case "ready":
@@ -87,7 +68,6 @@ export function noticeText(n: SessionNotice): string {
   return t(`notice.${kind}` as const, params);
 }
 
-/** 会话现在的状态（标签的提示、多屏总览、全屏时的切换菜单）：连着时是帧率和延迟（终端只有延迟） */
 export function sessionStateText(s: Session): string {
   switch (s.state) {
     case "live": {
@@ -105,7 +85,6 @@ export function sessionStateText(s: Session): string {
   }
 }
 
-/** 任意异常的说明文字（Rust 命令失败时是 Problem） */
 export function errorText(e: unknown): string {
   return problemText(toProblem(e));
 }

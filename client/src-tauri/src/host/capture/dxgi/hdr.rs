@@ -1,5 +1,3 @@
-//! DXGI 桌面纹理 → 采集管线共用的 BGRA8。只在确实收到 FP16 帧时创建着色器。
-
 use anyhow::{Context, Result, bail};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -18,7 +16,6 @@ impl DesktopPixels {
         Self { display, hdr: None }
     }
 
-    /// `desc` 是这一帧的纹理描述。`dst` 是帧缓冲池的 BGRA8 纹理或 CPU 读回用的 staging 纹理。
     pub(super) fn copy(
         &mut self,
         device: &ID3D11Device,
@@ -52,7 +49,6 @@ impl DesktopPixels {
     }
 }
 
-/// Windows HDR 桌面用线性 scRGB，1.0 代表 80 nit。普通窗口的白色跟着这块屏的“SDR 内容亮度”走。
 fn sdr_white(display: &[u16; 32]) -> Option<f32> {
     unsafe {
         let (mut npaths, mut nmodes) = (0, 0);
@@ -105,12 +101,10 @@ fn sdr_white(display: &[u16; 32]) -> Option<f32> {
 }
 
 struct HdrToSdr {
-    // 编码器也用同一个立即上下文。用独立上下文录好一次 draw，再整批提交并恢复立即上下文状态。
     commands: ID3D11DeviceContext,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     white: ID3D11Buffer,
-    // 有的采集纹理不能直接建 SRV，staging 纹理也不能当渲染目标。这两种情况才需要中间纹理。
     sampleable: Option<(u32, u32, ID3D11Texture2D)>,
     renderable: Option<(u32, u32, ID3D11Texture2D)>,
 }
@@ -299,7 +293,6 @@ mod tests {
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
-    /// 用软件 D3D11 设备构造真的 FP16 桌面纹理，不依赖测试机的显示器是否打开 HDR。
     #[test]
     fn fp16_desktop_to_bgra() -> Result<()> {
         let (mut device, mut ctx) = (None, None);
@@ -318,7 +311,6 @@ mod tests {
         }
         let (device, ctx) = (device.unwrap(), ctx.unwrap());
         let (w, h) = (3, 2);
-        // FP16 的 [0, 0.5, 1]、参考白 2 (= 160 nit)、强光 8、负值、黑、0.125 的红色。
         let pixels: [[u16; 4]; 6] = [
             [0, 0x3800, 0x3c00, 0],
             [0x4000; 4],
@@ -364,7 +356,6 @@ mod tests {
             unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut src))? };
             let src = src.unwrap();
             for readback in [false, true] {
-                // 清空上次的输出，以防这一次没有真正渲染也误通过。
                 let zeros = [0u8; 24];
                 unsafe {
                     ctx.UpdateSubresource(&target, 0, None, zeros.as_ptr().cast(), w * 4, 0);

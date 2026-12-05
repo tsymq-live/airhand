@@ -1,8 +1,3 @@
-//! HTTP(S) 服务：控制台网页（静态文件）+ WebSocket（`/ws`）。
-//!
-//! 同一个端口同时支持 HTTP 和 HTTPS：看连接的第一个字节，是 TLS 握手（0x16）就按 HTTPS 处理。
-//! 本机用 `http://localhost:端口`（浏览器把 localhost 当作安全页面），其它电脑用 `https://地址:端口`。
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -37,19 +32,15 @@ use crate::console;
 pub struct App {
     pub link: Arc<LinkConfig>,
     pub auth: Option<Auth>,
-    /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台
     pub identity: airhand_link::secure::Identity,
     pub account: Arc<account::AccountHub>,
 }
 
-/// 连接信息（放在请求的 extensions 里）
 #[derive(Debug, Clone, Copy)]
 pub struct Conn {
-    /// 是否是 HTTPS
     pub tls: bool,
 }
 
-/// 与桌面版（`client/src-tauri/tauri.conf.json`）相同的内容安全策略；`connect-src 'self'` 包括同源的 WebSocket
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,7 +60,6 @@ pub fn router(app: Arc<App>, root: &Path) -> Router {
 }
 
 async fn headers(req: Request, next: Next) -> Response {
-    // Vite 输出的 assets/ 文件名里带内容哈希，可以一直缓存；/api/ 不缓存；其它（index.html）每次都检查
     let path = req.uri().path();
     let cache = if path.contains("/assets/") {
         "public, max-age=31536000, immutable"
@@ -100,7 +90,6 @@ pub async fn serve(
             r = listener.accept() => match r {
                 Ok(c) => c,
                 Err(e) => {
-                    // 例如文件描述符用完了：稍等再试，不要空转
                     warn!("accepting a connection failed: {e}");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
@@ -113,7 +102,6 @@ pub async fn serve(
 }
 
 async fn connection(tcp: TcpStream, peer: SocketAddr, router: Router, tls: TlsAcceptor) {
-    // 输入事件、画面确认都是小消息，不能被 Nagle 算法攒着
     let _ = tcp.set_nodelay(true);
     let mut first = [0u8; 1];
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, tcp.peek(&mut first)).await {
@@ -123,7 +111,6 @@ async fn connection(tcp: TcpStream, peer: SocketAddr, router: Router, tls: TlsAc
     if first[0] == 0x16 {
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(tcp)).await {
             Ok(Ok(stream)) => http1(stream, peer, true, router).await,
-            // 多半是浏览器还不信任自签名证书，用户确认之后会重新连接
             Ok(Err(e)) => debug!(%peer, "TLS handshake failed: {e}"),
             Err(_) => debug!(%peer, "TLS handshake timed out"),
         }

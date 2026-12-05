@@ -1,5 +1,3 @@
-//! Web 管理后台与账号系统 HTTP/HTTPS 控制平面。
-
 mod admin;
 mod auth;
 mod devices;
@@ -153,7 +151,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// 客户端网络上下文（兼容 direct TLS/HTTP、本机反代及 `Router::oneshot` 单测）。
 #[derive(Debug, Clone)]
 pub struct ClientCtx {
     pub ip: IpAddr,
@@ -299,7 +296,6 @@ fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
         ));
     }
 
-    // Origin 未携带时（如某些脚本或旧客户端），要求自定义请求头防止跨站表单提交。
     let has_xhr = parts
         .headers
         .get("x-requested-with")
@@ -314,7 +310,6 @@ fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
     ))
 }
 
-/// 已登录用户身份提取器（支持 `Bearer ahs_...` 和 `airhand_session` Cookie + CSRF 校验）。
 #[derive(Debug, Clone)]
 pub struct AuthUser(pub VerifiedUser);
 
@@ -341,7 +336,6 @@ impl FromRequestParts<HttpState> for AuthUser {
     }
 }
 
-/// 管理员身份提取器（要求 `role == "admin"`）。
 #[derive(Debug, Clone)]
 pub struct AdminUser(pub VerifiedUser);
 
@@ -361,6 +355,27 @@ impl FromRequestParts<HttpState> for AdminUser {
         }
         Ok(Self(user))
     }
+}
+
+pub(super) async fn write_admin_audit(
+    state: &HttpState,
+    admin: &VerifiedUser,
+    ctx: &ClientCtx,
+    action: &str,
+    target: impl Into<String>,
+    detail: impl Into<String>,
+) {
+    let _ = state
+        .store
+        .write_audit(
+            Some(admin.user_id.clone()),
+            admin.username.clone(),
+            action.to_string(),
+            target.into(),
+            ctx.ip.to_string(),
+            detail.into(),
+        )
+        .await;
 }
 
 pub fn set_session_cookie_header(token: &str, https: bool) -> HeaderValue {
@@ -475,11 +490,9 @@ pub fn router(state: HttpState) -> Router {
 
 pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Router {
     let base = Router::new()
-        // 健康检查 & 首次管理员引导
         .route("/api/health", get(auth::health))
         .route("/api/setup/status", get(auth::setup_status))
         .route("/api/setup", post(auth::complete_setup))
-        // 认证、邮箱验证、密码找回、桌面 Ticket、OAuth2 与个人门户
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/login/verify", post(auth::verify_login_email))
@@ -507,7 +520,6 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route("/api/account/sessions", get(auth::list_sessions))
         .route("/api/account/sessions/{id}", delete(auth::revoke_session))
         .route("/api/account/connections", get(auth::list_connections))
-        // 云端绑定设备、外部收藏设备与分组
         .route("/api/devices", get(devices::list_devices))
         .route("/api/devices/bind", post(devices::bind_device))
         .route(
@@ -524,7 +536,6 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/devices/groups/{id}",
             patch(devices::update_group).delete(devices::delete_group),
         )
-        // 管理后台
         .route("/api/admin/overview", get(admin::overview))
         .route(
             "/api/admin/users",
@@ -601,7 +612,6 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         )
         .route("/api/admin/logs/purge", post(admin::purge_logs))
         .route("/api/admin/storage-stats", get(admin::storage_stats))
-        // 多节点控制通道与节点管理接口
         .route("/api/internal/nodes/connect", get(nodes::ws_connect))
         .route(
             "/api/admin/nodes",

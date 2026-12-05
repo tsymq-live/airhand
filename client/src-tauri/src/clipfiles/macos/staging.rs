@@ -1,7 +1,3 @@
-//! A receive uses the selected volume, including external drives. Only a complete top-level
-//! item is published. Before creating any partial content, leave a recovery link in the app's
-//! private configuration directory. A forced quit therefore needs no scan of user folders.
-
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -21,7 +17,6 @@ pub(super) fn config_dir() -> io::Result<PathBuf> {
 pub(super) struct Stage {
     record: PathBuf,
     dir: PathBuf,
-    /// Random name inside the private directory. Only this item can be recursively removed.
     pub(super) item: PathBuf,
 }
 
@@ -48,7 +43,6 @@ impl Stage {
 
     pub(super) fn create(config: &Path, dest: &Path) -> io::Result<Self> {
         let dest = dest.canonicalize()?;
-        // These two directories belong to the uninstaller. Completed items must live outside them.
         let config = config.canonicalize()?;
         if dest.starts_with(&config)
             || crate::login_item::bundle().is_some_and(|bundle| dest.starts_with(bundle))
@@ -63,7 +57,6 @@ impl Stage {
         let stage = Self::at(&record, dest.join(format!("{PREFIX}{token}")), &token)?;
         symlink(&stage.dir, &record)?;
         if let Err(e) = private_dir(&stage.dir) {
-            // mkdir did not create anything. In particular an existing directory isn't ours.
             fs::remove_file(record)?;
             return Err(e);
         }
@@ -84,12 +77,10 @@ impl Stage {
                     Err(e) if e.kind() == ErrorKind::NotFound => (),
                     Err(e) => return Err(e),
                 }
-                // Preserve any unrelated files, even if someone put them in the hidden folder.
                 fs::remove_dir(&self.dir)?;
             }
             Ok(_) => return Err(io::Error::other("receive staging directory was replaced")),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                // A disconnected destination volume may still contain a partial. Keep the record.
                 fs::metadata(self.dir.parent().expect("absolute staging directory"))?;
             }
             Err(e) => return Err(e),
@@ -132,7 +123,6 @@ pub(super) fn recover(config: &Path) -> io::Result<()> {
     }
 }
 
-/// Runs on the receive worker. Cancelling drops any outstanding network read before cleanup.
 pub(super) async fn receive<T>(
     config: &Path,
     dest: &Path,
@@ -153,8 +143,6 @@ pub(super) fn private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
-/// Let the destination filesystem arbitrate case, Unicode normalization, and concurrent copies.
-/// Every operation passed here creates a new entry exclusively (including the final rename).
 pub(super) fn available_name<T>(
     parent: &Path,
     name: &str,

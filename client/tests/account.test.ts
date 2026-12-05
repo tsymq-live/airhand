@@ -1,4 +1,3 @@
-// 账号状态、实时设备上下线更新（applyDeviceStatus）、外部设备云端自动同步（跳过自有设备）测试。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
@@ -20,6 +19,19 @@ function loadLib(file: string, sandbox: object, exports: string[]) {
 
 const plain = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const mkUser = (id = "u1", username = "alice", extra: Record<string, unknown> = {}) => ({
+  id, username, displayName: username, email: "", role: "user", ...extra,
+});
+const mkAccountState = (over: Record<string, unknown> = {}) => ({
+  server: "relay.example.com:4433",
+  apiUrl: "https://relay.example.com:8443",
+  resolvedApiUrl: "https://relay.example.com:8443",
+  signedIn: true,
+  user: mkUser("u1", "alice", { displayName: "Alice" }),
+  hostBound: null,
+  pendingTicket: false,
+  ...over,
+});
 
 function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -161,17 +173,10 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
       account: {
         state: async (refresh?: boolean) => {
           calls.push({ method: "state", args: [refresh] });
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: "https://relay.example.com:8443",
-            resolvedApiUrl: "https://relay.example.com:8443",
+          return mkAccountState({
             signedIn: signedInInitial,
-            user: signedInInitial
-              ? { id: "u1", username: "alice", displayName: "Alice", email: "", role: "user" }
-              : null,
-            hostBound: null,
-            pendingTicket: false,
-          };
+            user: signedInInitial ? mkUser("u1", "alice", { displayName: "Alice" }) : null,
+          });
         },
         onChanged: (cb: (s: any) => void) => {
           onChangedCb = cb;
@@ -204,15 +209,7 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
         },
         logout: async () => {
           calls.push({ method: "logout", args: [] });
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: null,
-            resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: false,
-            user: null,
-            hostBound: null,
-            pendingTicket: false,
-          };
+          return mkAccountState({ apiUrl: null, signedIn: false, user: null });
         },
         loginPassword: async (username: string, password: string, lang?: string) => {
           calls.push({ method: "loginPassword", args: [username, password, lang] });
@@ -226,15 +223,7 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
               cooldownSecs: 60,
             };
           }
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: "https://relay.example.com:8443",
-            resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: true,
-            user: { id: "u1", username, displayName: username, email: "", role: "user" },
-            hostBound: null,
-            pendingTicket: false,
-          };
+          return mkAccountState({ user: mkUser("u1", username) });
         },
         sendEmailCode: async (input: any) => {
           calls.push({ method: "sendEmailCode", args: [plain(input)] });
@@ -242,42 +231,28 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
         },
         verifyLoginEmail: async (input: any) => {
           calls.push({ method: "verifyLoginEmail", args: [plain(input)] });
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: "https://relay.example.com:8443",
-            resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: true,
-            user: { id: "u1", username: "challenge-user", displayName: "Challenge", email: "c@example.com", emailVerified: true, role: "user" },
-            hostBound: null,
-            pendingTicket: false,
-          };
+          return mkAccountState({
+            user: mkUser("u1", "challenge-user", { displayName: "Challenge", email: "c@example.com", emailVerified: true }),
+          });
         },
         confirmPasswordReset: async (input: any) => {
           calls.push({ method: "confirmPasswordReset", args: [plain(input)] });
         },
         registerPassword: async (input: any) => {
           calls.push({ method: "registerPassword", args: [plain(input)] });
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: "https://relay.example.com:8443",
-            resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: true,
-            user: { id: "u2", username: input.username, displayName: input.displayName ?? input.username, email: input.email ?? "", emailVerified: Boolean(input.emailCode), role: "user" },
-            hostBound: null,
-            pendingTicket: false,
-          };
+          return mkAccountState({
+            user: mkUser("u2", input.username, {
+              displayName: input.displayName ?? input.username,
+              email: input.email ?? "",
+              emailVerified: Boolean(input.emailCode),
+            }),
+          });
         },
         completeSetup: async (input: any) => {
           calls.push({ method: "completeSetup", args: [plain(input)] });
-          return {
-            server: "relay.example.com:4433",
-            apiUrl: "https://relay.example.com:8443",
-            resolvedApiUrl: "https://relay.example.com:8443",
-            signedIn: true,
-            user: { id: "u0", username: input.username, displayName: input.displayName ?? input.username, email: "", role: "admin" },
-            hostBound: null,
-            pendingTicket: false,
-          };
+          return mkAccountState({
+            user: mkUser("u0", input.username, { displayName: input.displayName ?? input.username, role: "admin" }),
+          });
         },
       },
     },
@@ -390,7 +365,6 @@ test("rememberSession 自动将外部设备同步到云端并保留现有分组�
   await tick();
   await tick();
 
-  // 自有设备（online 时的新 code 为 111222）：不应触发 upsertSaved
   assert.equal(h.sandbox.isOwnedCode(h.sandbox.store.get().cloud, "111222"), true);
   h.sandbox.rememberSession({
     code: "111222",
@@ -409,7 +383,6 @@ test("rememberSession 自动将外部设备同步到云端并保留现有分组�
     "自有已绑定设备不应重复写入收藏外部设备",
   );
 
-  // 已收藏过的外部设备 333444（在 grp-1 分组里）：重连时必须保留 groupId 与 prefs
   assert.equal(h.sandbox.isOwnedCode(h.sandbox.store.get().cloud, "333444"), false);
   h.sandbox.rememberSession({
     code: "333444",
@@ -445,13 +418,11 @@ test("登录状态下不同设备独立恢复并云端同步 prefs（自有设�
 
   const fallbackQuality = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
 
-  // 1) 连接自有设备 111222：应恢复云端 prefs（privacy: true, audio: false）
   await h.sandbox.openSession("111222", fallbackQuality);
   const ownedSession = h.sandbox.store.get().sessions.at(-1);
   assert.equal(ownedSession.saved.prefs.privacy, true);
   assert.equal(ownedSession.saved.prefs.audio, false);
 
-  // 修改自有设备偏好并 flush：必须走 updateOwned，不走 upsertSaved
   ownedSession.triggerPrefsChange({ privacy: false, scaleMode: "native", zoom: 1.5, updatedAt: 3000 });
   await h.sandbox.flushCloudPrefsSync("111222");
   const ownedUpdates = h.calls.filter((c) => c.method === "updateOwned");
@@ -461,7 +432,6 @@ test("登录状态下不同设备独立恢复并云端同步 prefs（自有设�
   assert.equal(ownedUpdates[0].args[1].prefs.scaleMode, "native");
   assert.equal(h.calls.filter((c) => c.method === "upsertSaved").length, 0);
 
-  // 2) 连接外部设备 333444 并修改偏好：必须走 updateSaved 且保留原有的 { note: "keep" }
   h.sandbox.store.newTab();
   await h.sandbox.openSession("333444", fallbackQuality);
   const savedSession = h.sandbox.store.get().sessions.at(-1);
@@ -474,7 +444,6 @@ test("登录状态下不同设备独立恢复并云端同步 prefs（自有设�
   assert.equal(savedUpdates[0].args[1].prefs.privacy, true);
   assert.equal(savedUpdates[0].args[1].prefs.avSync, true);
 
-  // 自有设备的 prefs 依然保持互不干扰
   assert.equal(h.sandbox.store.get().cloud.ownedDevices[0].prefs.privacy, false);
   stop();
 });
@@ -494,7 +463,6 @@ test("未登录网页版通过 localStorage 为每台机器独立记忆配置并
   const sB = h.sandbox.store.get().sessions.at(-1);
   sB.triggerPrefsChange({ privacy: false, scaleMode: "native", zoom: 2, updatedAt: 2000 });
 
-  // 模拟刷新页面后（清空内存中的 sessions/devices，仅保留 localStorage）再次连接两台设备
   h.sandbox.store.remove(sA.id);
   h.sandbox.store.remove(sB.id);
   h.sandbox.store.setDevices([], false);
@@ -513,15 +481,7 @@ test("未登录网页版通过 localStorage 为每台机器独立记忆配置并
 
 test("WebConsole account 代理使用同源凭证与 X-Airhand-Web 头并透传 AccountError", async () => {
   const requests: { url: string; method: string; headers: Record<string, string>; body?: string; credentials?: string }[] = [];
-  const sampleState = {
-    server: "relay.example.com:4433",
-    apiUrl: "https://relay.example.com:8443",
-    resolvedApiUrl: "https://relay.example.com:8443",
-    signedIn: true,
-    user: { id: "u1", username: "alice", displayName: "Alice", email: "", role: "user" },
-    hostBound: null,
-    pendingTicket: false,
-  };
+  const sampleState = mkAccountState();
   let nextError: { status: number; body: object } | null = null;
   const webSandbox: any = {
     console,
@@ -644,14 +604,12 @@ test("邮箱验证码登录挑战、注册验证码与密码重置操作联动�
   h.sandbox.store.openAuth("login");
   h.calls.length = 0;
 
-  // 触发邮箱二次验证时，保持未登录状态与弹窗开启
   const chal = await h.sandbox.loginWithPassword("challenge-user", "password123", "zh");
   assert.equal(chal.requiresEmailVerification, true);
   assert.equal(h.sandbox.store.get().account.signedIn, false);
   assert.equal(h.sandbox.store.get().authModal, "login");
   assert.ok(!h.calls.some((c) => c.method === "listDevices"));
 
-  // 验证登录码后自动写入会话并加载云端设备
   await h.sandbox.verifyLoginEmail({ challengeToken: chal.challengeToken, code: "123456" });
   await tick();
   assert.equal(h.sandbox.store.get().account.signedIn, true);
@@ -659,13 +617,11 @@ test("邮箱验证码登录挑战、注册验证码与密码重置操作联动�
   assert.equal(h.sandbox.store.get().authModal, null);
   assert.ok(h.calls.some((c) => c.method === "listDevices"));
 
-  // 发送验证码与重置密码透传参数
   const sent = await h.sandbox.sendEmailCode({ purpose: "reset_password", email: "c@example.com", lang: "en" });
   assert.equal(sent.ok, true);
   await h.sandbox.confirmPasswordReset({ email: "c@example.com", code: "654321", newPassword: "newpassword123" });
   assert.ok(h.calls.some((c) => c.method === "confirmPasswordReset"));
 
-  // 带邮箱验证码注册透传 email 和 emailCode
   await h.sandbox.logoutAccount();
   await h.sandbox.registerWithPassword({
     username: "carol",

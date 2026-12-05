@@ -1,6 +1,3 @@
-//! 取的一方（见 [`super`]）：对方的公告交给平台（[`RemoteOffer`]），本机有程序要内容时列目录、按读的位置取文件
-//! （[`RemoteFile`]），收对方开过来的文件流、解密、交给读的那一方。
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,26 +15,18 @@ use crate::lanes::LaneStreams;
 use crate::secure::Opener;
 use crate::wire::{WireError, read_packet};
 
-/// 等一页列表最多这么久
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
-/// 等一条文件流开过来、读它开头的取用编号最多这么久
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
-/// 取到一半连接断了（直连断了、换了路）：从断的地方再取，最多这么多次
 const RETRIES: u8 = 3;
-/// 最多记着这么多个对方的公告（最新的和之前的：本机程序可能还在从之前的那个读）
 const KEEP_OFFERS: usize = 2;
 
-/// 对方给的东西、本端在取的
 pub(super) struct Remote {
-    /// 对方的公告（编号），最新的在后面
     offers: VecDeque<u32>,
-    /// 最新的公告已经被对方的文字取代了
     cleared: bool,
     next_req: u32,
     lists: HashMap<u32, oneshot::Sender<Page>>,
     next_fetch: u32,
     slots: HashMap<u32, Slot>,
-    /// 同时最多取 [`MAX_FETCHES`] 个
     permits: Arc<Semaphore>,
 }
 
@@ -55,27 +44,20 @@ impl Default for Remote {
     }
 }
 
-/// 一页列表
 type Page = Result<(Vec<FileEntry>, Option<u32>), FileError>;
 
-/// 一次取用：文件流到了以后交给谁
 struct Slot {
-    /// 文件流到了时取走（只能有一条）
     opener: Option<Opener>,
     tx: mpsc::Sender<Delivery>,
-    /// 这条流该有多少字节的内容
     expected: u64,
 }
 
-/// 文件流上来的
 enum Delivery {
     Data(Bytes),
-    /// 内容都到了
     End,
     Error(FileError),
 }
 
-/// 对方的公告：平台把它放进本机剪贴板，本机有程序粘贴时从这里列目录、取文件。复制出来的是同一个
 #[derive(Clone)]
 pub struct RemoteOffer {
     inner: Arc<Inner>,
@@ -92,7 +74,6 @@ impl std::fmt::Debug for RemoteOffer {
     }
 }
 
-/// 同一个会话的同一个公告
 impl PartialEq for RemoteOffer {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner) && self.clip == other.clip
@@ -100,7 +81,6 @@ impl PartialEq for RemoteOffer {
 }
 
 pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
-    // 名称不合规矩的、重名的不要（给的一方不该发这样的）
     let mut seen = std::collections::HashSet::new();
     let items: Vec<_> = items
         .into_iter()
@@ -165,38 +145,31 @@ pub(super) fn close(inner: &Inner) {
 }
 
 impl RemoteOffer {
-    /// 公告的编号
     pub fn clip(&self) -> u32 {
         self.clip
     }
 
-    /// 这个进程里不重复的编号（会话和公告的编号）：平台认出剪贴板里放的是不是它
     pub fn key(&self) -> u64 {
         (self.inner.id << 32) | u64::from(self.clip)
     }
 
-    /// 公告里的那几项（用户在对方那里选中的）：路径只有一段（名称），名称各不相同
     pub fn items(&self) -> &[FileEntry] {
         &self.items
     }
 
-    /// 还是对方剪贴板里最新的东西（对方之后又复制了别的就不是了；正在读的照样读得完）
     pub fn is_current(&self) -> bool {
         let r = self.inner.remote.lock().unwrap();
         !r.cleared && r.offers.back() == Some(&self.clip) && !self.inner.is_closed()
     }
 
-    /// 会话的运行时（平台在自己的线程上用 [`RemoteOffer::list_blocking`]、[`RemoteFile::read_blocking`]）
     pub fn runtime(&self) -> &tokio::runtime::Handle {
         &self.inner.rt
     }
 
-    /// 告诉对方：放进本机剪贴板了（放不了也要说，对方在等，见 `airhand_proto::files`）
     pub fn ready(&self) {
         self.inner.send(FileMsg::Ready { clip: self.clip });
     }
 
-    /// 列出目录 `path`（第一段是公告里的一项）：`recursive` 时是整棵树（路径相对 `path`，先浅后深），不然只有一层
     pub async fn list(
         &self,
         path: &[String],
@@ -215,7 +188,6 @@ impl RemoteOffer {
         }
     }
 
-    /// 同 [`RemoteOffer::list`]，阻塞的（不能在异步任务里调用）
     pub fn list_blocking(
         &self,
         path: &[String],
@@ -252,7 +224,6 @@ impl RemoteOffer {
         }
     }
 
-    /// 打开文件 `path`（列表里的大小、修改时间带上：给的一方据此核对复制之后变没变）。读的时候才去取
     pub fn open(&self, path: Vec<String>, size: u64, mtime: Option<u64>) -> RemoteFile {
         RemoteFile {
             inner: self.inner.clone(),
@@ -267,28 +238,22 @@ impl RemoteOffer {
     }
 }
 
-/// 对方的一个文件（[`RemoteOffer::open`]）：按读的位置去取（见模块说明），读走了多少给多少额度。
-/// 丢掉时取消还在取的
 pub struct RemoteFile {
     inner: Arc<Inner>,
     clip: u32,
     path: Vec<String>,
     size: u64,
     mtime: Option<u64>,
-    /// 下一次读从哪里开始
     pos: u64,
     active: Option<Active>,
     retries: u8,
 }
 
-/// 正在取的一次
 struct Active {
     fetch: u32,
     rx: mpsc::Receiver<Delivery>,
-    /// `buf` 第一个字节在文件里的位置
     at: u64,
     buf: Bytes,
-    /// 额度给到了哪里
     granted: u64,
     _permit: OwnedSemaphorePermit,
 }
@@ -298,7 +263,6 @@ impl RemoteFile {
         self.size
     }
 
-    /// 文件名（路径的最后一段）
     pub fn name(&self) -> &str {
         self.path.last().map_or("", String::as_str)
     }
@@ -307,12 +271,10 @@ impl RemoteFile {
         self.pos
     }
 
-    /// 下一次从 `pos` 开始读（跳着读：之后的读换一条流从那里取）
     pub fn seek(&mut self, pos: u64) {
         self.pos = pos.min(self.size);
     }
 
-    /// 读到 `out` 里，返回读了多少（0：到末尾了）。要等对方的数据
     pub async fn read(&mut self, out: &mut [u8]) -> Result<usize, FileError> {
         if out.is_empty() || self.pos >= self.size {
             return Ok(0);
@@ -333,13 +295,11 @@ impl RemoteFile {
                 self.pos += n as u64;
                 self.retries = 0;
                 if self.pos >= self.size {
-                    // 读完了：让出同时取的名额（本机程序可能还开着这个文件）
                     let done = self.active.take().expect("reading from it");
                     self.inner.remote.lock().unwrap().slots.remove(&done.fetch);
                     return Ok(n);
                 }
                 let a = self.active.as_mut().expect("reading from it");
-                // 读走了一半的额度：再给一个窗口
                 if a.granted < self.size && a.granted - a.at < WINDOW / 2 {
                     a.granted = (a.at + WINDOW).min(self.size);
                     self.inner.send(FileMsg::Credit {
@@ -354,12 +314,10 @@ impl RemoteFile {
                     a.buf = b;
                     continue;
                 }
-                // 流结束了却还没到末尾（不会：收的一方核对过长度），或者取用被收掉了
                 Some(Delivery::End) | None => FileError::Closed,
                 Some(Delivery::Error(e)) => e,
             };
             self.cancel();
-            // 连接出了问题（直连断了）、对方忙：从这里再取
             let retry = matches!(error, FileError::Closed | FileError::Busy)
                 && self.retries < RETRIES
                 && !self.inner.is_closed();
@@ -377,13 +335,11 @@ impl RemoteFile {
         }
     }
 
-    /// 同 [`RemoteFile::read`]，阻塞的（平台的回调线程上用；不能在异步任务里调用）
     pub fn read_blocking(&mut self, out: &mut [u8]) -> Result<usize, FileError> {
         let rt = self.inner.rt.clone();
         rt.block_on(self.read(out))
     }
 
-    /// 从 `pos` 开始取（同时取的满了就等）
     async fn start(&mut self) -> Result<(), FileError> {
         let permits = self.inner.remote.lock().unwrap().permits.clone();
         let permit = permits
@@ -429,11 +385,9 @@ impl RemoteFile {
         Ok(())
     }
 
-    /// 不要正在取的了
     fn cancel(&mut self) {
         let Some(a) = self.active.take() else { return };
         let had = self.inner.remote.lock().unwrap().slots.remove(&a.fetch);
-        // 流已经到了（登记没了）、还在路上：都告诉给的一方（流到了的那一边收的任务看到接收端没了也会叫停）
         if had.is_some() || a.at < self.size {
             self.inner.send(FileMsg::Cancel { fetch: a.fetch });
         }
@@ -446,7 +400,6 @@ impl Drop for RemoteFile {
     }
 }
 
-/// 收对方开过来的文件流（中转、直连上的都在 `files` 里），一条一个任务
 pub(super) async fn accept(inner: Arc<Inner>, mut files: LaneStreams) {
     let mut tasks = JoinSet::new();
     loop {
@@ -466,7 +419,6 @@ fn stop(mut recv: RecvStream, code: u32) {
     let _ = recv.stop(VarInt::from_u32(code));
 }
 
-/// 一条文件流：开头的取用编号找到它是哪次取用，一帧一帧解密、交给读的一方，核对长度
 async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
     let mut id = [0u8; 4];
     if tokio::time::timeout(STREAM_TIMEOUT, recv.read_exact(&mut id))
@@ -483,7 +435,6 @@ async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
             Some((opener, s.tx.clone(), s.expected))
         })
     };
-    // 不要了的（取消了、重复的流）
     let Some((mut opener, tx, expected)) = slot else {
         return stop(recv, reset::CANCELLED);
     };
@@ -501,12 +452,10 @@ async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
                     break Delivery::Error(FileError::Io);
                 }
                 if tx.send(Delivery::Data(Bytes::from(frame))).await.is_err() {
-                    // 读的一方不要了
                     return stop(recv, reset::CANCELLED);
                 }
             }
             Ok(None) if got == expected => break Delivery::End,
-            // 截短了
             Ok(None) => break Delivery::Error(FileError::Io),
             Err(WireError::Io(e)) => break Delivery::Error(stream_error(e)),
             Err(_) => break Delivery::Error(FileError::Io),
@@ -519,8 +468,6 @@ async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
     let _ = tx.send(outcome).await;
 }
 
-/// 读文件流出错了：中转说太大了是 [`FileError::TooLarge`]；给的一方读不下去了（原因随后在 `Failed` 里）是
-/// [`FileError::Io`]；别的（连接断了、直连断了）是 [`FileError::Closed`]：可以从断的地方再取
 fn stream_error(e: std::io::Error) -> FileError {
     let code = e
         .get_ref()

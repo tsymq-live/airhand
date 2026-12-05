@@ -1,5 +1,3 @@
-//! 注册、登录、登出、首次管理员初始化、桌面端 Ticket 登录、OAuth2 回调及个人中心接口。
-
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{ACCEPT_LANGUAGE, HeaderValue, LOCATION, SET_COOKIE};
@@ -21,8 +19,6 @@ use super::{
     ApiError, AuthUser, ClientCtx, HttpState, clear_session_cookie_header, extract_session_token,
     set_session_cookie_header,
 };
-
-// ───────────────────────────── Health & Setup ─────────────────────────────
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,8 +175,6 @@ pub async fn complete_setup(
     });
     Ok((StatusCode::CREATED, [(SET_COOKIE, cookie)], body).into_response())
 }
-
-// ───────────────────────────── Register, Login & Email Verification ─────────────────────────────
 
 fn detect_lang(explicit: Option<&str>, headers: &HeaderMap) -> Option<String> {
     if let Some(l) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
@@ -471,7 +465,6 @@ pub async fn login(
         .unwrap_or("Web Browser");
 
     let snap = state.settings.snapshot();
-    // 管理员若尚未绑定邮箱则允许免邮件校验登录，防止管理员将自己锁死在后台外。
     if !snap.email_verify_login || (user.email.trim().is_empty() && user.role == "admin") {
         let ts = state.store.touch_user_last_login(&user.id).await?;
         user.last_login_at = Some(ts);
@@ -574,6 +567,41 @@ pub struct SendEmailCodeRequest {
     lang: Option<String>,
 }
 
+fn parse_valid_email(raw: Option<&str>) -> Result<String, ApiError> {
+    let raw = raw.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return Err(ApiError::bad_request(
+            "email_required",
+            "email address is required",
+        ));
+    }
+    validate_email(raw).map_err(|m| ApiError::bad_request("invalid_email", m))?;
+    Ok(normalize_email(raw))
+}
+
+async fn ensure_email_available(
+    state: &HttpState,
+    email_norm: &str,
+    exclude_user_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if state.store.email_exists(email_norm, exclude_user_id).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "email_taken",
+            "email address is already registered",
+        ));
+    }
+    Ok(())
+}
+
+fn email_code_ok_json() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "expiresInSecs": EMAIL_CODE_TTL_SECS,
+        "cooldownSecs": EMAIL_CODE_COOLDOWN_SECS,
+    }))
+}
+
 pub async fn send_email_code(
     State(state): State<HttpState>,
     ctx: ClientCtx,
@@ -605,23 +633,8 @@ pub async fn send_email_code(
                     "public registration is disabled on this server",
                 ));
             }
-            let raw_email = req.email.as_deref().map(str::trim).unwrap_or("");
-            if raw_email.is_empty() {
-                return Err(ApiError::bad_request(
-                    "email_required",
-                    "email address is required",
-                ));
-            }
-            validate_email(raw_email)
-                .map_err(|m| ApiError::bad_request("invalid_email", m))?;
-            let email_norm = normalize_email(raw_email);
-            if state.store.email_exists(&email_norm, None).await? {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "email_taken",
-                    "email address is already registered",
-                ));
-            }
+            let email_norm = parse_valid_email(req.email.as_deref())?;
+            ensure_email_available(&state, &email_norm, None).await?;
             state
                 .email_limiter
                 .check_and_reserve(ctx.ip, purpose.as_str(), &email_norm)
@@ -639,22 +652,12 @@ pub async fn send_email_code(
             .await?;
         }
         EmailPurpose::ResetPassword => {
-            let raw_email = req.email.as_deref().map(str::trim).unwrap_or("");
-            if raw_email.is_empty() {
-                return Err(ApiError::bad_request(
-                    "email_required",
-                    "email address is required",
-                ));
-            }
-            validate_email(raw_email)
-                .map_err(|m| ApiError::bad_request("invalid_email", m))?;
-            let email_norm = normalize_email(raw_email);
+            let email_norm = parse_valid_email(req.email.as_deref())?;
             state
                 .email_limiter
                 .check_and_reserve(ctx.ip, purpose.as_str(), &email_norm)
                 .map_err(rate_limit_error_to_api)?;
 
-            // 防枚举：无论邮箱是否存在、是否禁用，均返回 200 OK，仅在存在活跃用户时实际发信。
             if let Ok(Some(user)) = state.store.find_user_by_email(&email_norm).await
                 && !user.disabled
             {
@@ -691,27 +694,8 @@ pub async fn send_email_code(
             })?;
 
             let target_email = if challenge.needs_email_binding {
-                let raw = req.email.as_deref().map(str::trim).unwrap_or("");
-                if raw.is_empty() {
-                    return Err(ApiError::bad_request(
-                        "email_required",
-                        "email address is required",
-                    ));
-                }
-                validate_email(raw)
-                    .map_err(|m| ApiError::bad_request("invalid_email", m))?;
-                let norm = normalize_email(raw);
-                if state
-                    .store
-                    .email_exists(&norm, Some(&challenge.user_id))
-                    .await?
-                {
-                    return Err(ApiError::new(
-                        StatusCode::CONFLICT,
-                        "email_taken",
-                        "email address is already registered",
-                    ));
-                }
+                let norm = parse_valid_email(req.email.as_deref())?;
+                ensure_email_available(&state, &norm, Some(&challenge.user_id)).await?;
                 state.login_challenges.set_pending_email(ct, norm.clone());
                 norm
             } else {
@@ -742,11 +726,7 @@ pub async fn send_email_code(
         }
     }
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "expiresInSecs": EMAIL_CODE_TTL_SECS,
-        "cooldownSecs": EMAIL_CODE_COOLDOWN_SECS,
-    })))
+    Ok(email_code_ok_json())
 }
 
 #[derive(Deserialize)]
@@ -778,21 +758,12 @@ pub async fn verify_login_email(
     })?;
 
     let target_email = if challenge.needs_email_binding {
-        let raw = req
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or(challenge.pending_email.as_deref())
-            .unwrap_or("");
-        if raw.is_empty() {
-            return Err(ApiError::bad_request(
-                "email_required",
-                "email address is required",
-            ));
-        }
-        validate_email(raw).map_err(|m| ApiError::bad_request("invalid_email", m))?;
-        normalize_email(raw)
+        parse_valid_email(
+            req.email
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(challenge.pending_email.as_deref()),
+        )?
     } else {
         challenge.email.clone()
     };
@@ -912,8 +883,6 @@ pub async fn me(
     let record = state.store.get_user(&user.user_id).await?;
     Ok(Json(serde_json::json!({ "user": record })))
 }
-
-// ───────────────────────────── Desktop Login Ticket ─────────────────────────────
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1035,8 +1004,6 @@ pub async fn approve_ticket(
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
-
-// ───────────────────────────── OAuth2 Flow ─────────────────────────────
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1385,8 +1352,6 @@ fn oauth_done_html(title: &str, body: &str) -> String {
     )
 }
 
-// ───────────────────────────── Self-Service Account Portal ─────────────────────────────
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProfileRequest {
@@ -1434,32 +1399,13 @@ pub async fn account_send_email_code(
         .get_user(&user.user_id)
         .await?
         .ok_or_else(|| ApiError::not_found("user_not_found", "user not found"))?;
-    let raw_email = req
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(record.email.trim());
-    if raw_email.is_empty() {
-        return Err(ApiError::bad_request(
-            "email_required",
-            "email address is required",
-        ));
-    }
-    validate_email(raw_email).map_err(|m| ApiError::bad_request("invalid_email", m))?;
-    let email_norm = normalize_email(raw_email);
-
-    if state
-        .store
-        .email_exists(&email_norm, Some(&user.user_id))
-        .await?
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "email_taken",
-            "email address is already registered",
-        ));
-    }
+    let email_norm = parse_valid_email(
+        req.email
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(Some(record.email.as_str())),
+    )?;
+    ensure_email_available(&state, &email_norm, Some(&user.user_id)).await?;
 
     state
         .email_limiter
@@ -1479,11 +1425,7 @@ pub async fn account_send_email_code(
     )
     .await?;
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "expiresInSecs": EMAIL_CODE_TTL_SECS,
-        "cooldownSecs": EMAIL_CODE_COOLDOWN_SECS,
-    })))
+    Ok(email_code_ok_json())
 }
 
 #[derive(Deserialize)]
@@ -1503,20 +1445,12 @@ pub async fn account_verify_email(
         .get_user(&user.user_id)
         .await?
         .ok_or_else(|| ApiError::not_found("user_not_found", "user not found"))?;
-    let raw_email = req
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(record.email.trim());
-    if raw_email.is_empty() {
-        return Err(ApiError::bad_request(
-            "email_required",
-            "email address is required",
-        ));
-    }
-    validate_email(raw_email).map_err(|m| ApiError::bad_request("invalid_email", m))?;
-    let email_norm = normalize_email(raw_email);
+    let email_norm = parse_valid_email(
+        req.email
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(Some(record.email.as_str())),
+    )?;
 
     let code_id = state
         .store

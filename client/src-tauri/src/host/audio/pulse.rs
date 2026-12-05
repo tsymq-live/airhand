@@ -1,9 +1,3 @@
-//! PulseAudio 环回采集：录下默认输出设备的"监视器"（monitor source），即系统正在播放的声音，
-//! 不包括麦克风。PipeWire 桌面（pipewire-pulse）同样适用。
-//!
-//! 直接让服务器把格式转换为 48 kHz 立体声 float，不需要自己重采样。主循环由采集线程手动驱动，
-//! 不额外开线程。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,14 +19,10 @@ const SPEC: Spec = Spec {
     rate: AUDIO_SAMPLE_RATE,
     channels: 2,
 };
-/// 一帧（立体声 float）的字节数
 const FRAME_BYTES: usize = 8;
-/// 每 10 ms 交付一次数据
 const FRAGMENT: u32 = AUDIO_SAMPLE_RATE / 100 * FRAME_BYTES as u32;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// libpulse 的错误。它的说明文字是按本机语言翻译的（libpulse 用 gettext），所以发给控制端的说明里
-/// 只带错误码（见 `capture::wire_detail`），日志里照常是完整的说明。
 #[derive(Debug)]
 pub struct PulseError(pub pa::error::PAErr);
 
@@ -50,9 +40,7 @@ impl std::fmt::Display for PulseError {
 
 impl std::error::Error for PulseError {}
 
-/// 与声音服务器的连接。
 struct Client {
-    // 按声明顺序释放：context 必须先于 mainloop
     context: Context,
     mainloop: Mainloop,
 }
@@ -83,7 +71,6 @@ impl Client {
         Ok(me)
     }
 
-    /// 处理已到达的消息，不阻塞。
     fn pump(&mut self) -> Result<()> {
         loop {
             match self.mainloop.iterate(false) {
@@ -97,7 +84,6 @@ impl Client {
         }
     }
 
-    /// 驱动主循环直到 `done` 给出结果，最多等 [`TIMEOUT`]。
     fn wait<T>(&mut self, mut done: impl FnMut(&mut Self) -> Option<Result<T>>) -> Result<T> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
@@ -147,7 +133,6 @@ impl Drop for Client {
 }
 
 pub struct Loopback {
-    // 按声明顺序释放：stream 必须先于 client
     stream: Stream,
     client: Client,
     sink: String,
@@ -168,7 +153,6 @@ impl Loopback {
             minreq: u32::MAX,
             fragsize: FRAGMENT,
         };
-        // DONT_MOVE：设备没了就让流失败（由上层重新打开默认设备），而不是被挪到麦克风之类的设备上
         let flags = StreamFlags::ADJUST_LATENCY
             | StreamFlags::AUTO_TIMING_UPDATE
             | StreamFlags::INTERPOLATE_TIMING
@@ -193,9 +177,6 @@ impl Loopback {
         Ok(me)
     }
 
-    /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
-    ///
-    /// 返回追加的第一个采样的采集时间（按流的延迟推算；服务器还没给出时序信息时为 `None`）。
     pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
         self.client.pump()?;
         if self.client.context.get_state() != ContextState::Ready {
@@ -204,7 +185,6 @@ impl Loopback {
         if self.stream.get_state() != StreamState::Ready {
             bail!("the capture stream ended (output device removed?)");
         }
-        // 录音流的延迟 = 读指针处的采样从被采集到现在过了多久
         let first = match self.stream.readable_size() {
             Some(n) if n > 0 => match self.stream.get_latency() {
                 Ok(Latency::Positive(us)) => {
@@ -223,7 +203,6 @@ impl Loopback {
                 .context("reading audio failed")?
             {
                 PeekResult::Empty => break,
-                // 空洞（数据丢失）按静音补齐
                 PeekResult::Hole(n) => out.resize(out.len() + n / 4, 0.0),
                 PeekResult::Data(d) => {
                     out.extend(d.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s)))
@@ -237,7 +216,6 @@ impl Loopback {
         Ok(first)
     }
 
-    /// 默认输出设备是否已经换了（或者没了）。
     pub fn default_changed(&mut self) -> bool {
         self.client.default_sink().map_or(true, |s| s != self.sink)
     }
@@ -249,9 +227,6 @@ impl Drop for Loopback {
     }
 }
 
-// ───────────────────────────── 测试 ─────────────────────────────
-
-/// 测试用：在默认输出设备上播放一个很轻的正弦波，Drop 时停止。
 #[cfg(test)]
 pub(crate) struct TonePlayer {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -271,7 +246,6 @@ impl TonePlayer {
                 let mut stream =
                     Stream::new(&mut client.context, "Airhand Plus test tone", &SPEC, None)
                     .ok_or_else(|| anyhow!("can't create the playback stream"))?;
-                // 50 ms 的播放缓冲
                 let tlength = AUDIO_SAMPLE_RATE / 20 * FRAME_BYTES as u32;
                 let attr = BufferAttr {
                     maxlength: u32::MAX,
@@ -342,7 +316,6 @@ impl Drop for TonePlayer {
 mod tests {
     use super::*;
 
-    /// 单频幅度（Goertzel）
     fn goertzel(x: &[f32], freq: f64) -> f64 {
         let w = 2.0 * std::f64::consts::PI * freq / AUDIO_SAMPLE_RATE as f64;
         let (mut s1, mut s2) = (0f64, 0f64);
@@ -358,8 +331,6 @@ mod tests {
             / x.len().max(1) as f64
     }
 
-    /// 需要 PulseAudio/PipeWire 和一个输出设备。会以 -60 dBFS（几乎听不见）播放 1.5 秒 440 Hz。
-    /// `cargo test --lib loopback_captures_tone -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn loopback_captures_tone() {
@@ -371,7 +342,6 @@ mod tests {
         assert!(!cap.default_changed());
         let mut pcm = Vec::new();
         let started = Instant::now();
-        // 时间戳检查：每次读到的数据，结束时刻应当接近"现在"
         let (mut stamps, mut worst) = (0, 0f64);
         while started.elapsed() < Duration::from_millis(1500) {
             let before = pcm.len();

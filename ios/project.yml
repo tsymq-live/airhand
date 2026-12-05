@@ -1,4 +1,3 @@
-# Airhand Plus iOS 工程（XcodeGen：`xcodegen generate` 生成 Airhand.xcodeproj，见 ../docs/ios.zh-CN.md）
 name: Airhand
 options:
   bundleIdPrefix: app.airhandplus
@@ -10,9 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.1"
-    # 完整的版本号（带 -rc.N，MARKETING_VERSION 只能是 X.Y.Z）：检查更新时和发布比较。发布时 set-version.mjs 按 tag 改写
-    AIRHAND_VERSION: "0.4.1"
+    MARKETING_VERSION: "0.4.2"
+    AIRHAND_VERSION: "0.4.2"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
@@ -20,14 +18,11 @@ settings:
     "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     ENABLE_BITCODE: NO
-    # Rust 核心：静态库按 SDK 放在 build/rust/<平台>，C 头文件和 module map 在 native/include
     LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/build/rust/$(PLATFORM_NAME)"
     SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/native/include"
     OTHER_LDFLAGS: "-lairhand_ios"
-    # 编译时写进去的默认服务器和证书指纹（和桌面版、Android 一样，可以在设置里改）
     AIRHAND_SERVER: "airhand.rw2.cc:4433"
     AIRHAND_SERVER_FP: ""
-    # 检查更新用的 GitHub 仓库（owner/repo，见 Airhand/Core/Updater.swift）。发布流程设成仓库自己；空的不检查更新
     AIRHAND_UPDATE_REPO: ""
     APP_GROUP: group.app.airhandplus.ios
 
@@ -43,7 +38,6 @@ targets:
       - name: Rust core
         script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
         basedOnDependencyAnalysis: false
-    # 远程终端的页面（client/mobile-terminal 加上 client/node_modules 里的 xterm.js）拷进 App 的 terminal 文件夹
     postCompileScripts:
       - name: Terminal page
         script: 'bash "$PROJECT_DIR/scripts/terminal-page.sh"'
@@ -54,7 +48,6 @@ targets:
       - sdk: VideoToolbox.framework
       - sdk: ReplayKit.framework
       - sdk: GameController.framework
-      # 手柄的震动：游戏让被控端的虚拟手柄震动时，这里接着的手柄跟着震（Gamepads.swift）
       - sdk: CoreHaptics.framework
       - sdk: AudioToolbox.framework
     entitlements:

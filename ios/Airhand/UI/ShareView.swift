@@ -2,8 +2,6 @@ import ReplayKit
 import SwiftUI
 import UserNotifications
 
-/// 共享本机：用系统的屏幕广播（ReplayKit）把这台 iPhone / iPad 的屏幕和声音给别人看。
-/// 网络部分在广播扩展里（App 切到后台也照样共享），这里显示它的状态、发命令给它。
 struct ShareView: View {
     @Bindable var app: AppModel
     @State private var confirmKick = false
@@ -33,7 +31,6 @@ struct ShareView: View {
             .navigationTitle(L.t("tab_share"))
         }
         .onAppear {
-            // 有设备连上来时广播扩展会发通知：在这里（要共享的时候）才问
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "AirhandNoNotify") { return }
             #endif
@@ -113,8 +110,6 @@ struct ShareView: View {
         }
     }
 
-    // ── 没在共享 ──
-
     private var intro: some View {
         VStack(alignment: .leading, spacing: 18) {
             Card(padding: 20) {
@@ -150,8 +145,6 @@ struct ShareView: View {
             }
         }
     }
-
-    // ── 在共享 ──
 
     @ViewBuilder
     private func sharing(_ live: HostLive) -> some View {
@@ -257,7 +250,6 @@ struct ShareView: View {
     }
 }
 
-/// 系统的“开始直播”按钮（RPSystemBroadcastPickerView）套上自己的样子：只有它能弹出系统的广播选择框
 struct BroadcastButton: View {
     let title: String
 

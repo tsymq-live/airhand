@@ -1,10 +1,3 @@
-//! Windows: devices are served on loopback and attached by usbip-win2's kernel driver.
-//!
-//! Plugging a device exports it on the in-process USB/IP server, then asks the driver to attach
-//! `127.0.0.1:<port>/<busid>`; the driver connects back, imports the device and plugs it into its
-//! virtual host controller, where Windows enumerates it like real hardware.
-
-// Platform-independent so its tests run everywhere.
 #[cfg(any(windows, test))]
 pub(crate) mod layout;
 #[cfg(windows)]
@@ -37,16 +30,11 @@ mod imp {
     use crate::usbip::server::{Admission, Server};
 
     const HOST: &str = "127.0.0.1";
-    /// The loopback ports the server tries first. A fixed range lets a later process recognize
-    /// (and clean up) imports left behind by one that crashed. Outside the dynamic port range and
-    /// clear of the standard USB/IP port 3240.
     const PORTS: std::ops::Range<u16> = 47240..47256;
-    /// How long PnP may take to remove a plugged-out device before its port is reused.
     const DETACH_SETTLE: Duration = Duration::from_secs(2);
 
     enum Driver {
         Ioctl(Arc<Vhci>),
-        /// Unknown IOCTL layout: drive `usbip.exe` instead.
         Exe(PathBuf),
     }
 
@@ -58,7 +46,6 @@ mod imp {
         attach_timeout: Duration,
     }
 
-    /// Side-effect-free availability check.
     pub(crate) fn probe() -> BackendStatus {
         let kind = BackendKind::UsbipWin2;
         match Vhci::open() {
@@ -98,8 +85,6 @@ mod imp {
             } else {
                 Admission::Any
             };
-            // Re-attach attempts the driver keeps for an earlier server on this port reach us with a
-            // bus id we do not export; cancel them by their exact location.
             let on_unknown = match &driver {
                 Driver::Ioctl(vhci) => {
                     let vhci = vhci.clone();
@@ -133,8 +118,6 @@ mod imp {
             self.server.local_addr().port()
         }
 
-        /// The start frames isochronous replies need for the installed release (see [`StartFrame`]):
-        /// the server's, so every device served to this driver uses it.
         fn start_frame(&self) -> StartFrame {
             match &self.driver {
                 Driver::Ioctl(vhci) if vhci.bus_time_is_interrupt_time() => StartFrame::InterruptTime,
@@ -142,8 +125,6 @@ mod imp {
             }
         }
 
-        /// Plugs out devices a crashed process left attached to a server in our port range that is
-        /// gone now. Servers that still answer belong to another live process and are left alone.
         fn sweep(&self) {
             let Driver::Ioctl(vhci) = &self.driver else { return };
             let Ok(rows) = vhci.imported() else { return };
@@ -188,8 +169,6 @@ mod imp {
             };
             match result {
                 Ok(port) => {
-                    // The first attach may have told the family's releases apart. Streams start
-                    // well after enumeration, so this is in time for the first isochronous reply.
                     self.server.set_start_frame(self.start_frame());
                     Ok(Attached { port: Some(port as u32), address: Some(self.server.local_addr()) })
                 }
@@ -214,8 +193,6 @@ mod imp {
             let loc = location(self.port(), &id.to_string());
             match &self.driver {
                 Driver::Ioctl(vhci) => {
-                    // Find the device by its location: the port a reconnect put it on may differ,
-                    // and a port number alone may name another program's device by now.
                     let port = match vhci.imported() {
                         Ok(rows) => rows.into_iter().find(|(_, l)| *l == loc).map(|(p, _)| p),
                         Err(_) => attached.port.map(|p| p as i32),
@@ -224,7 +201,6 @@ mod imp {
                         if let Err(e) = vhci.detach(port) {
                             log::warn!("{e}");
                         }
-                        // PnP removes the device asynchronously; let it finish before the slot is reused.
                         let deadline = Instant::now() + DETACH_SETTLE;
                         while Instant::now() < deadline
                             && vhci.imported().is_ok_and(|rows| rows.iter().any(|(_, l)| *l == loc))

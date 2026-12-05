@@ -5,220 +5,92 @@
 ## 测试
 
 ```bash
-# 仓库根目录：协议 + 链路库 + 服务器（调试构建里服务器的每次加锁都检查先后，见 server/src/broker/lock.rs）
-cargo test
-# 服务器只用 airhand-link 的 wire（关掉了默认的 client）：上面的 cargo test 总是带着 client 编译它，这里单独检查一下
-cargo test -p airhand-link --no-default-features
-
-# crates/airhand-proto/fuzz/：信令握手、信令消息和会话头；
-# 需要 nightly 和 cargo-fuzz
-cargo +nightly fuzz run signal    # 还有 hello、session_header
-
-# web/：网页控制台（WebSocket 协议、账号会话 Cookie 与 CSRF 代理、访问密码、HTTPS 证书）
-cargo test --locked
-
-# admin/：管理后台 SPA 单元测试与生产构建
-cd admin && npm test && npm run build
-
-# client/：界面（抖动缓冲和音画同步仿真、账号同步、H.264 格式转换、界面文案）
-npm test
-
-# client/src-tauri/：客户端 Rust 部分（编码器含硬件探测、Opus 打包、格式转换等）
-# 装了 ffmpeg 的话，ltr_recovery_decodes_without_the_lost_frames 还会用它检查长期参考帧恢复解出来的画面和不丢帧时逐位相同
-cargo test --lib
-# 每个硬件编码器的长期参考帧报告了什么（调查新显卡用）
-cargo test --lib ltr_probe -- --ignored --nocapture
-# 声音环回采集（需要声音输出设备，会以 -60 dBFS 播放 1.5 秒测试音，几乎听不见）
-cargo test --lib loopback_captures_tone -- --ignored --nocapture
-# Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
-# 关掉之后还插着，会话结束了才拔掉。AIRHAND_TEST_MIC_SERIAL=<新的序列号> 当作这台电脑没见过的麦克风（Windows 要先装好它）
-cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
-# 经 airhand-dock 插上、拔掉一个虚拟的 Xbox 360 手柄（Windows 要装好 usbip-win2；Linux 要 root 或者能用 /dev/uinput）
-cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
-# macOS 14.2+ / Linux（PipeWire、pactl）：检查强退后的清理、断开和转发期间卸载
-cargo test --lib native_mic_cleanup -- --ignored --nocapture
-# Windows：列出现在的显示器、哪些是虚拟显示器、本机主显示器的分辨率（只读，不改显示设置）
-cargo test --lib list_displays -- --ignored --nocapture
-# macOS 防窥：主显示器调黑 1 秒，读回来是黑的、恢复之后不是；调黑时采集到的画面不变（需要屏幕录制权限）。本机屏幕会黑一下
-cargo test --lib blanks_and_restores -- --ignored --nocapture
-cargo test --lib gamma_is_not_captured -- --ignored --nocapture
-
-# 手机核心（Android 和 iOS 共用，crates/airhand-mobile：在途控制、关键帧、声音分发、命令格式）在仓库根目录的 cargo test 里
-# ios/：Swift 单元测试（协议样例、Annex-B、AV1、Opus、抖动缓冲、手势），以及模拟器里的端到端测试，见 docs/ios.zh-CN.md 的“测试”
-xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17' test
-# android/：手势（触控板 / 触屏 / 多点触摸 / 直通）、键盘、控制码、文案（Rust 的每种问题 / 提示 / 系统操作都有中英文文案）
-./gradlew testDebugUnitTest -Pairhand.abis=x86_64
+cargo test                                         # 根目录：proto / link / mobile / server（调试版检查锁序）
+cargo test -p airhand-link --no-default-features   # 单独验证服务端最小 wire/udp feature
+cargo +nightly fuzz run signal                     # crates/airhand-proto/fuzz/（另有 hello、session_header）
+(cd web && cargo test --locked)                    # 网页控制台
+(cd admin && npm test && npm run build)            # 管理后台 SPA
+(cd client && npm test)                            # 界面、抖动/音画仿真、协议、双语文案
+(cd client/src-tauri && cargo test --lib)          # 编码器、Opus、像素转换、配置
+(cd ios && xcodegen generate && xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17' test)
+(cd android && ./gradlew testDebugUnitTest -Pairhand.abis=x86_64)
 ```
 
-测试 Android 被控端不需要第二台手机：`android/native` 里有一个协议级的控制端，在电脑上连上手机的控制码，统计画面 / 声音，还可以点一下、打字。每次运行都是新的控制端身份，所以要带上手机“共享本机”页里的配对码：
-
-```bash
-# android/native/（模拟器里的应用把服务器设为 10.0.2.2:4433 就能连到本机的服务器）
-cargo run --example probe -- <手机的控制码> 8 --tap 0.5,0.5 --text hello --audio --pairing <配对码>
-# 多点触摸和系统操作：双指张开、打开快捷设置
-cargo run --example probe -- <手机的控制码> 6 --pinch --action QuickSettings --pairing <配对码>
-```
-
-macOS 上，屏幕 / 声音采集（`sck_capture`、`loopback_captures_tone`、端到端测试里的画面和声音）和键鼠注入（`mac_move_to_center`）的测试需要先在“系统设置 → 隐私与安全性”里给运行测试的终端授予“屏幕与系统录音”和“辅助功能”权限。没有权限时 `sck_capture`、`loopback_captures_tone`、`mac_move_to_center` 会直接跳过；端到端测试会检查被控端发来的是“缺少权限”的提示而不是“采集失败”，然后跳过画面和声音的检查（剪贴板、Ping、断开等其余部分照常检查）。
-
-端到端测试（真实服务器、带屏幕采集和编码的真实被控端、协议级控制端）：
-
-```bash
-# 仓库根目录：启动一个不固定证书的服务器
-cargo build -p airhand-server
-AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &
-
-# client/src-tauri/
-cargo test --lib e2e_roundtrip -- --ignored --nocapture   # 视频帧流/ 编码切换 / 剪贴板 / 声音 / Ping / 断开
-cargo test --lib e2e_reconnect -- --ignored --nocapture   # 服务器重启后取回控制码、更换控制码
-cargo test --lib e2e_multi_display -- --ignored --nocapture  # 同时看两个显示器、再改回只看一个（只有一个显示器时跳过）
-cargo test --lib e2e_mic -- --ignored --nocapture         # 从录音设备录回 1 kHz。Mac 用系统 Swift 工具，Linux 用 pipewire-pulse 和 parec，Windows 要装好 usbip-win2
-cargo test --lib e2e_terminal -- --ignored --nocapture    # 远程终端：关掉时被拒绝，打开后跑一条命令、退出
-```
-
-剪贴板里的文件用的是本机真的剪贴板，测试会换掉剪贴板里的东西，所以也默认跳过（一个一个跑）：
-
-```bash
-# client/src-tauri/
-cargo test --lib clipfiles -- --ignored --test-threads=1
-# Windows：虚拟文件放进剪贴板，再让资源管理器真的粘贴到一个临时目录（explorer_pastes_the_virtual_files）
-# Linux：要 FUSE 和 X11（WSLg 也行），挂载之后读文件、看剪贴板里的 text/uri-list
-```
+硬件/端到端测试（`client/src-tauri/`，`--ignored --nocapture`）：
+- `ltr_probe`、`loopback_captures_tone`、`mic_reaches_airhand_microphone`（`AIRHAND_TEST_MIC_SERIAL=...`）、`plugs_a_virtual_gamepad`、`native_mic_cleanup`、`list_displays`、`blanks_and_restores`、`gamma_is_not_captured`、`clipfiles --test-threads=1`。
+- 配合本地 `airhand-server`（`AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &`）：`e2e_roundtrip`、`e2e_reconnect`、`e2e_multi_display`、`e2e_mic`、`e2e_terminal`。
+- `android/native/`：`cargo run --example probe -- <控制码> 8 --tap 0.5,0.5 --text hello --audio --pairing <配对码>`（亦可用 `--pinch --action QuickSettings`）。
+- macOS 无“屏幕与系统录音”或“辅助功能”权限时相关用例自动跳过。
 
 ## 调试工具
 
 ```bash
-# client/：只当控制端的调试构建：直接打开控制台，不启动本机的被控端（免得和下面的 headless_host 抢同一个控制码）；
-# AIRHAND_LOG 控制日志级别
-AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev
-# client/：音画同步实测（被控端播放闪白 + 短音，用法见脚本开头）
-node scripts/measure-avsync.mjs <控制码> [配对码]
-
-# client/src-tauri/：无界面被控端，用来在同一台机器上调试控制端
-#（请在控制端静音，否则播放出的声音会被再次采集，形成回声）
-cargo run --release --example headless_host
-# client/src-tauri/：编码性能测试（抓真实屏幕，对比各编码器）
-cargo run --release --example encode_bench
-# macOS：远程控制时暂停隔空投送的组件（src/awdl/helper.c，以 root 运行）的日志。暂停着的时候 `ifconfig awdl0` 的 flags 里没有 UP
-# （cargo test --lib awdl 以普通用户运行编译进来的组件，只检查协议：不是 root 关不上 awdl0）
-log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug
+AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev   # 仅控制台模式（client/）
+node scripts/measure-avsync.mjs <控制码> [配对码]              # 音画同步实测（client/）
+cargo run --release --example headless_host                    # 本机无头被控端（控制端请静音，client/src-tauri/）
+cargo run --release --example encode_bench                     # 编码基准（client/src-tauri/）
+log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug   # macOS AWDL 组件日志
 ```
 
-测画面流畅度或音画同步时请用 release 构建：被控端回退到 CPU 缩放时，调试构建从 4K 缩到 1080p 每帧可能要约 0.5 秒。
+评估流畅度与音画同步请用 `--release` 构建。
 
 ## 调试 Windows 服务
 
-调试构建在托盘进程里运行被控端，`npm run tauri dev` 不需要安装。要调试服务本身，可以装上安装程序，或者在管理员终端里直接注册某个构建：
-
 ```powershell
-# client/src-tauri/
-target\release\airhand-plus.exe --install       # 为这个 airhand-plus.exe 注册并启动服务（在它旁边生成 config.toml）
-target\release\airhand-plus.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
-target\release\airhand-plus.exe --uninstall     # 删除服务和开机启动项
+# client/src-tauri/（管理员终端）
+target\release\airhand-plus.exe --install     # 注册并启动服务
+target\release\airhand-plus.exe --stop        # 重编译前停下服务与托盘
+target\release\airhand-plus.exe --uninstall   # 卸载服务与启动项
 ```
 
-服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+日志走 `OutputDebugString`（Sysinternals DebugView 开启 Capture Global Win32）；改级别请在 `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus\Environment`（`REG_MULTI_SZ`）加 `AIRHAND_LOG=debug` 并重启服务。
 
 ## 网页控制台
 
 ```bash
-# 先构建界面，再在 web/ 里启动服务（默认连接 127.0.0.1:4433 的服务器，网页取自 ../client/dist），浏览器打开 http://localhost:8080
 (cd client && npm run build)
-cd web && cargo run
-# 修改界面时：在 client/ 里 npm run dev，浏览器打开 http://localhost:1420（/ws 会转给 8080 端口上的 airhand-web）
+(cd web && cargo run)   # 托管 ../client/dist 于 http://localhost:8080，连 127.0.0.1:4433
+# 界面热更新：client/ 下 npm run dev，访问 http://localhost:1420（/ws 反代到 :8080）
 ```
 
-`crates/airhand-link/src/console.rs` 开头写了控制台和控制端服务之间的 WebSocket 协议（桌面版和浏览器一样）。
+控制台 WebSocket 协议见 `crates/airhand-link/src/console.rs`。
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` 一次跑完上面所有测试（单元、X11 采集与输入注入、声音环回、端到端、前端）。X11 相关测试会开全屏窗口、注入键鼠，所以脚本自己开一个 Xvfb 虚拟屏幕，不影响当前桌面；没有 PulseAudio / PipeWire 时跳过声音测试。需要 `sudo apt install xvfb x11-apps`。
-
-在 Windows 上可以用 WSL2（Ubuntu 24.04 测过，WSLg 自带 PulseAudio）：
-
-```bash
-# 先把仓库复制到 WSL 自己的磁盘上（在 /mnt/c、/mnt/d 下编译慢很多）
-rsync -a --exclude target --exclude node_modules /mnt/<盘符>/<仓库路径>/airhand/ ~/airhand/
-cd ~/airhand && bash client/scripts/linux-test.sh
-```
-
-- 控制台可以在 WSLg 里运行：`AIRHAND_DEV_CONTROLLER=1 npm run tauri dev`，窗口出现在 Windows 桌面上
-- 运行被控端：`Xvfb :99 &`，然后 `DISPLAY=:99 cargo run --example headless_host`（WSLg 自己的桌面是 Wayland）
-- WSL2 默认是 NAT 网络：Windows 上的程序要通过 WSL 的 IP（`ip addr show eth0`）连 WSL 里的服务器，例如 `AIRHAND_SERVER=172.30.x.x:4433`
+`bash client/scripts/linux-test.sh` 在 Xvfb 上跑完所有 Linux 测试（需 `xvfb` 与 `x11-apps`）。WSL2 请将仓库同步到 Linux 原生磁盘，可用 `AIRHAND_DEV_CONTROLLER=1` 在 WSLg 开控制台或 `Xvfb :99` 跑被控端，Windows 经 WSL `eth0` IP 连接。
 
 ## 约定
 
 ### PR 标题
 
-PR 用 squash 合并，PR 标题就是 main 上的提交标题，也是发布说明里的那一行。标题按 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 的格式写（`.github/workflows/pr-title.yml` 会检查），尽量用英文。
+遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)（`.github/workflows/pr-title.yml` 校验）：`type(scope): subject`（破坏性变更在 `:` 前加 `!`，祈使句小写无句号）。
 
-```text
-type(scope): subject
-
-fix(macos): keep the picture sharp after closing the lid
-feat(android): copy crash logs from settings
-feat(android,ios): add a privacy mode switch
-feat(proto)!: bump SIGNAL_VERSION to 11
-ci: build all platforms when a tag is pushed
-```
-
-- **type**：`feat`（新功能）、`fix`（修复）、`perf`（性能）、`refactor`（重构）、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert`
-- **scope**（可省略，多个用逗号隔开）：
-
-  | scope | 范围 |
-  |---|---|
-  | `windows`、`macos`、`linux` | 只和这个系统有关的桌面端代码（被控端或控制端） |
-  | `android`、`ios` | Android / iOS 应用 |
-  | `client` | 桌面客户端整体（`client/`）：界面、控制台、跨平台的被控端和控制端代码 |
-  | `admin` | 内嵌管理后台 SPA（`admin/`）：初始化向导、用户与设备管理、审计日志及策略设置 |
-  | `web` | 网页控制台服务（`web/`） |
-  | `server` | 中转服务器与 HTTP/HTTPS 控制面（`server/`） |
-  | `proto`、`link`、`mobile` | `crates/airhand-proto`、`crates/airhand-link`、`crates/airhand-mobile` |
-  | `clipboard`、`privacy`、`audio`、`video`、`input`、`update` | 跨平台的功能：剪贴板和复制文件、防窥模式、声音和麦克风、采集 / 编码 / 显示、键盘 / 鼠标 / 触控、自动更新 |
-  | `deps` | 依赖更新 |
-
-- **subject**：写用户能感觉到的变化，而不是怎么改的；用祈使句，除了以名称开头（`fix(windows): HDR capture …`）都用小写开头，结尾不加句号
-- **不兼容的改动**（比如升级协议版本，旧版本连不上）在冒号前加 `!`
-- 合并别人的 PR 时，可以在点 *Squash and merge* 之前先改标题；改了标题检查会重新运行
+- **type**：`feat`、`fix`、`perf`、`refactor`、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert`。
+- **scope**：`windows`、`macos`、`linux`、`android`、`ios`、`client`、`admin`、`web`、`server`、`proto`、`link`、`mobile`、`clipboard`、`privacy`、`audio`、`video`、`input`、`update`、`deps`。
 
 ### 协议版本
 
-有两个版本号（`crates/airhand-proto/src/lib.rs`），分别精确校验，不做版本区间或协议能力位协商：
+`crates/airhand-proto/src/lib.rs` 精确校验，不设区间或协商位（详见[协议的演进](architecture.zh-CN.md#协议的演进)）：
+- `SIGNAL_VERSION`（`12`）：客户端↔中转握手（v11 增账号认证与推送；v12 增边缘发现、测速与 Ed25519 票据）。
+- `SESSION_VERSION`（`2`）：端到端会话握手（v2 增自定义虚拟屏与统一防窥）。
 
-- `SIGNAL_VERSION`（12）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。信令 v11 新增可选账号/绑定令牌、`api_url` 与服务端账号元信息下发、`DeviceStatus` / `DeviceUnbound` 推送、`RefreshAuth` 令牌刷新以及游客带宽策略；v12 在此基础上新增多节点中继发现、UDP 测速探测与 Ed25519 中继票据下发。版本不同就不处理后续请求。
-- `SESSION_VERSION`（2）：被控端和控制端在端到端握手里校验，中转不看。会话 v2 新增自定义虚拟显示器管理与统一防窥设置，不匹配就不建立会话。
-
-v12 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转 / 边缘节点、桌面、Android、iOS 和网页服务，不要混用旧版本构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
-
-中转延迟基准（本机回环，真实 QUIC，不包含编解码）：
-
-```bash
-cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture
-```
+请始终基于同一修订构建各端。中转基准：`cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture`。
 
 ### 一份协议，四份实现
 
-`crates/airhand-proto/tests/v12.rs` 固定当前 v12/v2 的握手、流头、控制消息和媒体包头的线上字节。
-
-Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同一套格式：媒体包（`crates/airhand-proto/src/media.rs`）、输入事件、界面命令、连接选项（`airhand_link::controller::Command`、`ConnectOptions`）。界面和 Rust 之间的 JSON 全都是 camelCase：字段名、枚举值（`"h264"`、`"android"`、`"quickSettings"`），带字段的联合类型用一个字段标明是哪一种（命令 `cmd`、事件和输入 `type`、问题和提示 `kind`）。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的样例；`npm test`（`tests/protocol.test.ts`）、`./gradlew testDebugUnitTest`（`ProtocolTest`）和 iOS 的 `xcodebuild test`（`ios/Tests/ProtocolTests.swift`）用同一个文件检查各自的解析和拼装。改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外三边的测试通过。
-
-`client/tests/protocol-contract.ts` 由同一 Rust 测试生成字面量，并用 `satisfies` 和正式的 TypeScript 类型检查每个字段；`npm test` 会先运行 `tsc`。它不能替换成 `JSON.parse()` 后的类型标注，因为 `any` 会绕过检查。
+`crates/airhand-proto/tests/v12.rs` 固定 v12/v2 线字节。Rust、TS、Kotlin 与 Swift 共用 camelCase JSON（`cmd` / `type` / `kind` 判别），由 `crates/airhand-link/tests/protocol.json` 与 `client/tests/protocol-contract.ts`（`satisfies`）校验；修改后执行 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 更新。
 
 ### 消息是类型，不是文字
 
-凡是经过网络、或者从 Rust 端传给界面、可能显示给用户的内容，都是枚举（`ConnectError`、`Notice`、`ByeReason`、`Problem` 等），由界面按用户的语言变成文字：
-
-- 控制台的文案在 `client/src/locales/zh.ts`（全部词条以它为准）和 `en.ts`
-- 托盘的文案用 `tray.rs` 里的 `tr!`（`client/src-tauri/src/tray.rs`）
-- 某个 Rust 的 `Problem` / `NoticeView` 在任一语言里没有文案时，`npm test` 会失败
-- Android 的文案在 `android/app/src/main/res/values/strings.xml`（英文，默认）和 `values-zh/strings.xml`，类型和文案的对应关系在 `Messages.kt`。Rust 的 `Problem` / `NoticeView` 在 Android 上没有文案、带 `detail` 的文案没有显示它、或者两种语言的词条和参数不一致时，`./gradlew testDebugUnitTest` 会失败（`MessagesTest`）
-- 日志和内部错误一律用英文
+跨网络或传向 UI 的消息均用枚举，界面按用户语言渲染：
+- 控制台：`client/src/locales/{zh,en}.ts`；托盘：`client/src-tauri/src/tray.rs` 的 `tr!`。
+- Android：`android/app/src/main/res/values*/strings.xml` + `Messages.kt`。
+- `npm test`（`i18n.test.ts`）与 `./gradlew testDebugUnitTest`（`MessagesTest`）校验 `Problem` / `NoticeView` / `SystemAction` 与占位符完整对齐；日志统一英文。
 
 ### 图标
 
-PNG 主图是 `assets/logo.png`（1024×1024 透明底 RGBA），`README` 使用的矢量版本是 `assets/icon.svg`。更新 `assets/logo.png` 后：
-
-- 桌面客户端 Tauri 图标：在 `client/` 下运行 `npx tauri icon ../assets/logo.png -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
-- 网页与前端 Logo：同步更新 `client/public/icon.png`（192×192）、`client/src/assets/logo.png`（256×256）和 `admin/public/icon.png`（192×192）。
-- Android：运行 `python3 android/scripts/gen_icons.py`（自适应单色图标与通知栏矢量图标位于 `android/app/src/main/res/drawable/ic_launcher_monochrome.xml` 与 `ic_stat_airhand.xml`）。
-- iOS：更新 `ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png`（1024×1024 不透明）与 `Logo.imageset/Logo.png`（256×256 RGBA）。
+基于 `assets/logo.png`（1024×1024 RGBA）与 `assets/icon.svg`：
+- Tauri：`client/` 下 `npx tauri icon ../assets/logo.png -o src-tauri/icons`，并复制 `32x32.png` 为 `tray.png`。
+- 前端：`client/public/icon.png`（192×192）、`client/src/assets/logo.png`（256×256）、`admin/public/icon.png`（192×192）。
+- Android：`python3 android/scripts/gen_icons.py`。
+- iOS：`ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png`（1024×1024 不透明）与 `Logo.imageset/Logo.png`（256×256 RGBA）。

@@ -1,16 +1,3 @@
-//! Windows：对方复制的文件以"虚拟文件"放进本机剪贴板（见 [`super`]）。
-//!
-//! 一个 STA 线程拥有 OLE 剪贴板上的数据对象（[`DataObject`]），它提供：
-//!
-//! * `FileGroupDescriptorW`：整棵树（目录在前，名字按本机的规矩改过，见 [`super::local_names`]）。资源管理器粘贴时才要，
-//!   这时才向对方列目录；
-//! * `FileContents`（第几项）：一个 [`RemoteStream`]，资源管理器读多少才向对方取多少（`IStream::Read` 在这个线程上
-//!   阻塞地等对方的数据）；进度条和取消都是资源管理器自己的；
-//! * `Preferred DropEffect` 是复制（不是剪切）；还有一个本程序私有的格式，看得出剪贴板里的是自己放的（[`is_ours`]）。
-//!
-//! 不提供 `CF_HDROP`：本机的剪贴板同步也就不会把它当成本机复制了文件、又公告回去。
-//! 退出时不 `OleFlushClipboard`（那会把所有格式都要一遍）：之后再粘贴就是取不到。
-
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::sync::mpsc;
@@ -52,15 +39,12 @@ use windows::core::{BOOL, HRESULT, PWSTR, Ref, Result, implement, w};
 
 use super::{Local, Source, SourceFile, local_names};
 
-/// 文件描述里的名字最多这么多个字符（`cFileName` 是 `WCHAR[260]`，留一个给结尾的 0）
 const MAX_PATH_CHARS: usize = 259;
 
-/// 剪贴板格式
 struct Formats {
     descriptor: u16,
     contents: u16,
     effect: u16,
-    /// 本程序私有：剪贴板里的是自己放的
     marker: u16,
 }
 
@@ -78,11 +62,9 @@ fn formats() -> &'static Formats {
 
 enum Cmd {
     Apply(Arc<dyn Source>),
-    /// 按 [Source::key]
     Withdraw(u64),
 }
 
-/// 拥有剪贴板上的数据对象的 STA 线程
 struct Sta {
     tx: Mutex<mpsc::Sender<Cmd>>,
     thread: u32,
@@ -134,7 +116,6 @@ pub fn is_ours() -> bool {
     unsafe { IsClipboardFormatAvailable(formats().marker as u32).is_ok() }
 }
 
-/// 剪贴板上现在是哪个公告（放上去之后剪贴板的序号没变才还是它）
 struct Current {
     key: u64,
     sequence: u32,
@@ -146,7 +127,6 @@ fn run(rx: mpsc::Receiver<Cmd>, id: mpsc::Sender<u32>) {
             tracing::warn!("OleInitialize failed: {e}");
         }
         let mut msg = MSG::default();
-        // 先建好消息队列，别的线程才能往这里 PostThreadMessage
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
         let _ = id.send(GetCurrentThreadId());
         let mut current: Option<Current> = None;
@@ -168,7 +148,6 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
         Cmd::Apply(source) => {
             let key = source.key();
             let obj: IDataObject = DataObject::new(source.clone()).into();
-            // 别的程序正开着剪贴板：等一下再试
             let mut placed = false;
             for _ in 0..10 {
                 if unsafe { OleSetClipboard(&obj) }.is_ok() {
@@ -204,11 +183,9 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
     }
 }
 
-/// 剪贴板上的数据对象（见模块说明）
 #[implement(IDataObject)]
 struct DataObject {
     source: Arc<dyn Source>,
-    /// 整棵树：第一次要文件描述时才向对方列（之后的 `FileContents` 按序号找）
     tree: Mutex<Option<std::result::Result<Vec<Local>, FileError>>>,
 }
 
@@ -220,7 +197,6 @@ impl DataObject {
         }
     }
 
-    /// 整棵树在本机的样子（阻塞：要等对方列目录）
     fn tree(&self) -> std::result::Result<Vec<Local>, FileError> {
         let mut t = self.tree.lock().unwrap();
         if let Some(r) = &*t {
@@ -249,7 +225,6 @@ impl DataObject {
         r
     }
 
-    /// `FileGroupDescriptorW`
     fn descriptor(&self) -> Result<STGMEDIUM> {
         let tree = self.tree().map_err(|e| {
             tracing::debug!(?e, "can't list the peer's files");
@@ -260,7 +235,6 @@ impl DataObject {
         let flags = (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0 | FD_PROGRESSUI.0) as u32
             | FD_UNICODE.0 as u32;
         let descriptors = tree.iter().map(|l| {
-            // FILEDESCRIPTORW 是紧凑排列的（字段不对齐）：名字先放好，整个赋值
             let mut file_name = [0u16; 260];
             let name: Vec<u16> = l.local.join("\\").encode_utf16().collect();
             let n = name.len().min(file_name.len() - 1);
@@ -295,7 +269,6 @@ impl DataObject {
         hglobal(&bytes)
     }
 
-    /// `FileContents` 的第 `index` 项
     fn contents(&self, index: i32) -> Result<STGMEDIUM> {
         let tree = self
             .tree()
@@ -330,7 +303,6 @@ impl DataObject {
     }
 }
 
-/// 一块全局内存（`STGMEDIUM`，`TYMED_HGLOBAL`），装着 `bytes`
 fn hglobal(bytes: &[u8]) -> Result<STGMEDIUM> {
     unsafe {
         let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1))?;
@@ -348,7 +320,6 @@ fn hglobal(bytes: &[u8]) -> Result<STGMEDIUM> {
     }
 }
 
-/// Unix 毫秒 → FILETIME（1601 年起的 100 纳秒）；不知道时是 0
 fn filetime(mtime: Option<u64>) -> FILETIME {
     let t = mtime.map_or(0, |ms| (ms + 11_644_473_600_000) * 10_000);
     FILETIME {
@@ -400,11 +371,9 @@ impl IDataObject_Impl for DataObject_Impl {
         if let Some(out) = unsafe { out.as_mut() } {
             out.ptd = std::ptr::null_mut();
         }
-        // DATA_S_SAMEFORMATETC
         HRESULT(0x0004_0130)
     }
 
-    /// 资源管理器粘贴完会告诉数据对象做了什么（"Performed DropEffect"、"Paste Succeeded"）：收下就是了
     fn SetData(&self, _: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> Result<()> {
         if release.as_bool() && !medium.is_null() {
             unsafe { ReleaseStgMedium(medium.cast_mut()) };
@@ -439,7 +408,6 @@ impl IDataObject_Impl for DataObject_Impl {
     }
 }
 
-/// 对方的一个文件（`FileContents`）：资源管理器读多少向对方取多少
 #[implement(IStream)]
 struct RemoteStream {
     file: Mutex<Box<dyn SourceFile>>,
@@ -454,7 +422,6 @@ impl ISequentialStream_Impl for RemoteStream_Impl {
         // SAFETY: 调用的一方给的缓冲区有 cb 个字节
         let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
         let mut file = self.file.lock().unwrap();
-        // 读满（或者读到末尾）：有的程序把读得比要的少当成到末尾了
         let mut got = 0;
         let result = loop {
             if got == buf.len() {
@@ -554,8 +521,6 @@ impl IStream_Impl for RemoteStream_Impl {
     }
 }
 
-/// 这些测试动的是本机真的剪贴板（会把它清掉），也会真的往磁盘上粘贴：手动运行
-/// （`cargo test --lib clipfiles::windows -- --ignored --test-threads=1`）
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,7 +528,6 @@ mod tests {
     use std::collections::HashMap;
     use windows::Win32::System::Ole::OleGetClipboard;
 
-    /// 内存里的一组文件（不经过网络）
     struct Fake {
         items: Vec<FileEntry>,
         trees: HashMap<Vec<String>, Vec<FileEntry>>,
@@ -623,7 +587,6 @@ mod tests {
     impl SourceFile for FakeFile {
         fn read(&mut self, buf: &mut [u8]) -> std::result::Result<usize, FileError> {
             let rest = &self.data[(self.pos as usize).min(self.data.len())..];
-            // 一次最多给 7000 字节：读的一方要自己读满
             let n = rest.len().min(buf.len()).min(7000);
             buf[..n].copy_from_slice(&rest[..n]);
             self.pos += n as u64;
@@ -679,8 +642,6 @@ mod tests {
         panic!("never ready");
     }
 
-    /// 别的程序（这里是另一个 STA 线程）从剪贴板要文件描述、每个文件的内容：名字按本机的规矩改过、
-    /// 链接跳过、目录在前；内容读得满
     #[test]
     #[ignore]
     fn the_clipboard_offers_virtual_files() {
@@ -724,7 +685,6 @@ mod tests {
                     ("note.txt".to_string(), false),
                 ]
             );
-            // 第 3 项：big.bin
             fmt = FORMATETC {
                 lindex: 3,
                 ..formatetc(cf.contents, TYMED_ISTREAM.0 as u32)
@@ -745,7 +705,6 @@ mod tests {
                 out,
                 f.files[&vec!["proj".to_string(), "sub".into(), "big.bin".into()]]
             );
-            // 目录没有内容
             fmt.lindex = 2;
             assert!(obj.GetData(&fmt).is_err());
         }
@@ -754,7 +713,6 @@ mod tests {
         assert!(!is_ours());
     }
 
-    /// 真的让资源管理器（外壳的"粘贴"）把剪贴板里的虚拟文件粘贴到一个文件夹里
     #[test]
     #[ignore]
     fn explorer_pastes_the_virtual_files() {
@@ -791,7 +749,6 @@ mod tests {
             };
             menu.InvokeCommand(&info).unwrap();
         }
-        // 外壳在自己的线程上复制
         let big = dir.join("proj").join("sub").join("big.bin");
         for _ in 0..300 {
             if std::fs::metadata(&big).is_ok_and(|m| m.len() == 1_500_000) {

@@ -5,7 +5,6 @@ import { micMessage } from "../src/lib/media.ts";
 
 test("二进制确认与 crates/airhand-link/src/console.rs 的 parse_ack 一致", () => {
   assert.deepEqual([...new Uint8Array(ackMessage(3, 298))], [1, 3, 0, 0, 0, 0x2a, 1, 0, 0, 0]);
-  // 多屏：最后一个字节是第几路画面
   assert.deepEqual([...new Uint8Array(ackMessage(3, 298, 2))], [1, 3, 0, 0, 0, 0x2a, 1, 0, 0, 2]);
 });
 
@@ -13,7 +12,6 @@ test("麦克风的声音包与 crates/airhand-link/src/console.rs 的 parse_mic 
   assert.deepEqual([...new Uint8Array(micMessage(259, Uint8Array.of(9, 8, 7)))], [2, 3, 1, 0, 0, 9, 8, 7]);
 });
 
-/** 手动拨动的时钟 */
 function fakeClock() {
   let now = 0;
   let timers: { at: number; fn: () => void; id: number }[] = [];
@@ -46,14 +44,12 @@ test("确认：隔得够久就马上发，连着到的几帧只确认最后一�
   const acks = new AckCoalescer((s) => sent.push(s), c.clock);
   acks.push(1);
   assert.deepEqual(sent, [1]);
-  // 紧跟着到的几帧：等到间隔满了只发最新的
   acks.push(2);
   acks.push(3);
   acks.push(4);
   assert.deepEqual(sent, [1]);
   c.advance(ACK_INTERVAL_MS);
   assert.deepEqual(sent, [1, 4]);
-  // 帧率不高时（60 fps）每帧都马上确认
   for (let seq = 5; seq < 10; seq++) {
     c.advance(16);
     acks.push(seq);

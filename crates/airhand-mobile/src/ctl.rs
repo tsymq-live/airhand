@@ -1,15 +1,3 @@
-//! 控制端：在 [`airhand_link::controller::ControllerService`] 外面包一层给手机界面（Kotlin / Swift）用的接口。
-//!
-//! * 服务事件（与服务器的连接状态、等待的被控端上线了）：JSON 字符串，[`Ctl::poll_event`] 取：
-//!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`（和网页控制台一样）；
-//! * 会话数据：每个会话一个队列，[`Ctl::poll_session`] 取。画面 / 光标 / 声音是媒体包
-//!   （`airhand_proto::media`，第一个字节是类型 1 / 2 / 3），会话事件是 JSON（第一个字节是 `{`）；
-//! * 命令：JSON（[`Cmd`]：`connect` 加上和桌面版、网页版一样的 [`Command`]），[`Ctl::call`] 执行。
-//!   画面的确认走单独的 [`Ctl::ack`]（每帧一次，不经过 JSON）。
-//!
-//! 和网页控制台一样用 [`Frontend::Browser`]：画面在 Kotlin 那边确认；默认送进解码器后确认，
-//! 音画同步时进入有界等待队列后确认，避免主动等待被当成网络拥塞。剪贴板也由 Kotlin 自己处理。
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,45 +14,34 @@ use crate::queue::Queue;
 use crate::rt::rt;
 use crate::session_queue::SessionQueue;
 
-/// 连接服务器用的配置（Kotlin 传来的 JSON）
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkSettings {
     pub server: String,
-    /// 设置里填的证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）
     #[serde(default)]
     pub fingerprint: String,
-    /// 之前第一次连上服务器时记下的指纹（Kotlin 保存在设置里，见 [`TRUST_EVENT`]）
     #[serde(default)]
     pub trust: Option<Learned>,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub os: String,
-    /// 本机的端到端加密身份：64 位十六进制的私钥（Kotlin 保存在应用的私有目录里）。
-    /// 没有时生成一个，用 [`IDENTITY_EVENT`] 交给 Kotlin 保存。做被控端和做控制端用的是同一个
     #[serde(default)]
     pub identity: Option<String>,
     #[serde(default)]
     pub auth_token: Option<String>,
 }
 
-/// 本机还没有身份、刚生成了一个：`{"type":"identity","key":"64 位十六进制的私钥"}`，
-/// Kotlin 保存下来，下次启动时放在 [`LinkSettings::identity`] 里传回来
 pub const IDENTITY_EVENT: &str = "identity";
 
-/// 第一次连上服务器时记下的指纹
 #[derive(Debug, Deserialize)]
 pub struct Learned {
     pub server: String,
     pub fp: String,
 }
 
-/// 第一次连上服务器时发给 Kotlin 的事件：`{"type":"serverTrust","server":"...","fp":"64 位十六进制"}`，
-/// Kotlin 保存下来，下次启动时放在 [`LinkSettings::trust`] 里传回来
 pub const TRUST_EVENT: &str = "serverTrust";
 
-/// 记下的指纹先放在内存里，同时交给 Kotlin 保存
 struct EventTrust {
     mem: MemoryTrust,
     events: Arc<Queue<String>>,
@@ -85,7 +62,6 @@ impl TrustStore for EventTrust {
 }
 
 impl LinkSettings {
-    /// 本机的身份（见 [`LinkSettings::identity`]）。没有就生成一个，把它作为事件（[`IDENTITY_EVENT`]）放进 `events`
     pub fn identity(&self, events: &Queue<String>) -> Identity {
         if let Some(k) = self.identity.as_deref().and_then(unhex32) {
             return Identity::from_private(k);
@@ -95,7 +71,6 @@ impl LinkSettings {
         id
     }
 
-    /// `events`：第一次连上服务器时把记下的指纹作为事件（[`TRUST_EVENT`]）放进这里
     pub fn link(&self, events: Arc<Queue<String>>) -> Result<LinkConfig> {
         let learned = self.trust.as_ref().and_then(|t| {
             let fp = parse_fingerprint(&t.fp).ok()??;
@@ -122,30 +97,23 @@ impl LinkSettings {
     }
 }
 
-/// Kotlin 发来的命令
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cmd {
-    /// 更新或清空控制端账号会话凭证（`ahs_...`）
     SetAuthToken {
         #[serde(default)]
         token: Option<String>,
     },
-    /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
-    /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
         code: String,
         #[serde(flatten)]
         opts: ConnectOptions,
     },
-    /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
-    /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给被控端，它粘贴时才来取（见 crate::files）
     OfferFiles {
         sid: u32,
         files: Vec<crate::files::FdFile>,
     },
-    /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
 }
@@ -210,7 +178,6 @@ impl Ctl {
         self.events.pop(timeout)
     }
 
-    /// 这个会话的信箱还在（会话结束、断开之后就不在了）
     pub fn has_session(&self, sid: u32) -> bool {
         self.sessions.lock().unwrap().contains_key(&sid)
     }
@@ -220,18 +187,14 @@ impl Ctl {
         q.pop(timeout)
     }
 
-    /// 界面收到了这一帧。Android 只看一个显示器：都是第 0 路画面
     pub fn ack(&self, sid: u32, seq: u32) {
         let _ = self.svc.ack(sid, 0, seq);
     }
 
-    /// 界面采集、编码好的一个麦克风声音包（`airhand_proto::media` 的声音包：头 + Opus）。
-    /// 先用 `mic` 命令打开；没打开、包不对、网络跟不上时丢掉
     pub fn mic(&self, sid: u32, packet: &[u8]) {
         let _ = self.svc.mic(sid, bytes::Bytes::copy_from_slice(packet));
     }
 
-    /// 执行命令，返回 JSON：`{"ok": ...}` 或 `{"err": Problem}`
     pub fn call(&self, json: &str) -> String {
         let cmd: Cmd = match serde_json::from_str(json) {
             Ok(c) => c,
@@ -312,7 +275,6 @@ mod tests {
 
     #[test]
     fn commands_parse() {
-        // 和桌面版、网页版共用的命令样例（crates/airhand-link/tests/protocol.json）
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../airhand-link/tests/protocol.json")).unwrap();
         for c in fixture["commands"].as_array().unwrap() {
@@ -321,7 +283,6 @@ mod tests {
             assert!(matches!(parsed, Cmd::Session(_)), "{c}");
         }
 
-        // connect：`code` 加上共用的连接选项（同一个样例）
         let mut connect = fixture["connectOptions"].clone();
         connect["cmd"] = json!("connect");
         connect["code"] = json!("123 456");
@@ -334,7 +295,6 @@ mod tests {
             serde_json::from_value::<ConnectOptions>(fixture["connectOptions"].clone()).unwrap()
         );
         assert!(opts.audio && opts.resume.is_some_and(|r| r[15] == 16));
-        // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
     }
@@ -353,7 +313,6 @@ mod tests {
         assert!(cfg.link(Arc::new(Queue::new(4))).is_err());
     }
 
-    /// 第一次连上时记下的指纹：Kotlin 传回来的按服务器地址认，新记下的作为事件交给 Kotlin
     #[test]
     fn learned_fingerprint_roundtrip() {
         let cfg: LinkSettings = serde_json::from_str(&format!(
@@ -376,7 +335,6 @@ mod tests {
             e,
             json!({ "type": "serverTrust", "server": "other:4433", "fp": "01".repeat(32) })
         );
-        // 没有 trust 字段（之前的版本存的设置）也能用
         let old: LinkSettings =
             serde_json::from_str(r#"{"server":"relay:4433","fingerprint":""}"#).unwrap();
         assert!(old.trust.is_none());
@@ -418,11 +376,9 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(r, json!({ "err": { "kind": "invalidCode" } }));
-        // 没有这个会话
         let r: serde_json::Value =
             serde_json::from_str(&ctl.call(r#"{"cmd":"keyframe","sid":9}"#)).unwrap();
         assert_eq!(r, json!({ "err": { "kind": "noSession" } }));
-        // 第一个事件是"正在连接服务器"
         let e: serde_json::Value =
             serde_json::from_str(&ctl.poll_event(Duration::from_secs(5)).unwrap()).unwrap();
         assert_eq!(

@@ -8,7 +8,6 @@ export interface Preset {
   settings: Omit<QualitySettings, "codec">;
 }
 
-/** 预设：从省流到原画。码率是上限，画面静止时几乎不占带宽。名称与说明见 i18n.ts 的 preset.* */
 export const PRESETS: Preset[] = [
   { id: "saver", settings: { fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: true } },
   { id: "balanced", settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true } },
@@ -28,7 +27,6 @@ export function presetSettings(id: PresetId, codec: Codec): QualitySettings {
   return { ...p.settings, codec };
 }
 
-/** 判断当前设置是否与某个预设一致 */
 export function matchPreset(s: QualitySettings): PresetId | null {
   const p = PRESETS.find(
     (p) =>

@@ -1,14 +1,18 @@
-//! 网页控制台服务端账号状态与控制面代理。
-//!
-//! 浏览器只与 `airhand-web` 同源通信（经 HttpOnly 会话 Cookie `airhand_web_sid` +
-//! `X-Airhand-Web: 1` CSRF 防护）；用户的 `ahs_...` 会话令牌仅保存在 `airhand-web` 内存中，
-//! 并通过 `watch` 通道实时同步给同一浏览器会话打开的所有 `/ws` 控制端标签页。
-
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use airhand_link::LinkConfig;
+pub use airhand_link::account::{
+    AccountError, AccountUser, DeviceGroup, LoginChallenge,
+    ServerAuthInfo, resolve_api_url,
+};
+use airhand_link::account::{
+    DeviceWrapper as SharedDeviceWrapper, GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse,
+    PollTicketResponse, SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse,
+    candidate_api_urls, error_from_status, normalize_api_base, pinned_tls_config,
+    validate_path_segment as check_path_segment,
+};
 use airhand_link::net::Trust;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
@@ -20,13 +24,10 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::WebPkiSupportedAlgorithms;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::ServerName;
 use rustls::{ALL_VERSIONS, ClientConfig, RootCertStore};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
@@ -36,118 +37,17 @@ use crate::http::{App, Conn};
 
 const SESSION_COOKIE_NAME: &str = "airhand_web_sid";
 const MAX_WEB_SESSIONS: usize = 256;
-const API_PORT: u16 = 8091;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct WebSid(pub String);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountError {
-    pub code: String,
-    pub message: String,
-}
-
-impl AccountError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountUser {
-    pub id: String,
-    pub username: String,
-    #[serde(default)]
-    pub display_name: String,
-    #[serde(default)]
-    pub email: String,
-    #[serde(default)]
-    pub email_verified: bool,
-    #[serde(default)]
-    pub role: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailAuthStatus {
-    #[serde(default)]
-    pub configured: bool,
-    #[serde(default)]
-    pub verify_on_register: bool,
-    #[serde(default)]
-    pub verify_on_login: bool,
-    #[serde(default)]
-    pub password_reset_enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginChallenge {
-    pub requires_email_verification: bool,
-    pub challenge_token: String,
-    #[serde(default)]
-    pub masked_email: String,
-    #[serde(default)]
-    pub needs_email_binding: bool,
-    #[serde(default)]
-    pub expires_in_secs: u64,
-    #[serde(default)]
-    pub cooldown_secs: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountState {
-    pub server: String,
-    pub api_url: Option<String>,
-    pub resolved_api_url: Option<String>,
-    pub signed_in: bool,
-    pub user: Option<AccountUser>,
-    pub host_bound: Option<serde_json::Value>,
-    pub pending_ticket: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OAuthProviders {
-    #[serde(default)]
-    pub google: bool,
-    #[serde(default)]
-    pub github: bool,
-    #[serde(default)]
-    pub wechat: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerAuthInfo {
-    #[serde(default)]
-    pub needs_setup: bool,
-    #[serde(default)]
-    pub registration_mode: String,
-    #[serde(default)]
-    pub guest_relay_kbps: u64,
-    #[serde(default)]
-    pub public_api_url: Option<String>,
-    #[serde(default = "default_oauth_providers")]
-    pub oauth: OAuthProviders,
-    #[serde(default)]
-    pub email: EmailAuthStatus,
-}
-
-fn default_oauth_providers() -> OAuthProviders {
-    OAuthProviders {
-        google: false,
-        github: false,
-        wechat: false,
-    }
-}
+pub type AccountState = airhand_link::account::AccountState<serde_json::Value>;
+pub type BrowserLoginPoll = airhand_link::account::BrowserLoginPoll<serde_json::Value>;
+pub type OwnedDevice = airhand_link::account::OwnedDevice<serde_json::Value>;
+pub type SavedDevice = airhand_link::account::SavedDevice<serde_json::Value>;
+pub type CloudDevicesSnapshot = airhand_link::account::CloudDevicesSnapshot<serde_json::Value>;
+type DeviceWrapper = SharedDeviceWrapper<serde_json::Value>;
+type SavedWrapper = SharedSavedWrapper<serde_json::Value>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -155,240 +55,6 @@ pub struct BrowserLoginStart {
     pub ticket_id: String,
     pub expires_in_secs: u64,
     pub login_url: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserLoginPoll {
-    pub status: String,
-    pub state: Option<AccountState>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnedDevice {
-    pub id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub owner_username: String,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub code: u32,
-    pub hostname: String,
-    #[serde(default)]
-    pub os: String,
-    #[serde(default)]
-    pub alias: String,
-    #[serde(default)]
-    pub host_key: String,
-    #[serde(default)]
-    pub prefs: serde_json::Value,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub last_seen_at: i64,
-    #[serde(default)]
-    pub online: bool,
-    #[serde(default)]
-    pub active_sessions: usize,
-    #[serde(default)]
-    pub live_name: Option<String>,
-    #[serde(default)]
-    pub live_os: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SavedDevice {
-    pub id: String,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    pub code: u32,
-    #[serde(default)]
-    pub alias: String,
-    #[serde(default)]
-    pub host_name: String,
-    #[serde(default)]
-    pub host_os: String,
-    #[serde(default)]
-    pub host_key: String,
-    #[serde(default)]
-    pub resume_token: Option<Vec<u8>>,
-    #[serde(default)]
-    pub prefs: serde_json::Value,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceGroup {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub sort_order: i64,
-    #[serde(default)]
-    pub created_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudDevicesSnapshot {
-    #[serde(default)]
-    pub owned_devices: Vec<OwnedDevice>,
-    #[serde(default)]
-    pub saved_devices: Vec<SavedDevice>,
-    #[serde(default)]
-    pub groups: Vec<DeviceGroup>,
-}
-
-// ───────────────────────────── URL 解析与 TLS 指纹校验 ─────────────────────────────
-
-fn is_valid_http_base(url: &str) -> bool {
-    let Ok(uri) = url.parse::<Uri>() else {
-        return false;
-    };
-    let Some(scheme) = uri.scheme_str() else {
-        return false;
-    };
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return false;
-    }
-    uri.authority().is_some_and(|a| !a.host().is_empty())
-}
-
-fn normalize_api_base(url: Option<&str>) -> Option<String> {
-    url.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/'))
-        .filter(|s| is_valid_http_base(s))
-        .map(str::to_string)
-}
-
-fn extract_relay_host(relay_server: &str) -> Option<(String, bool)> {
-    let s = relay_server.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let bare = if let Some(rest) = s.strip_prefix('[') {
-        rest.split_once(']')?.0.trim()
-    } else if s.matches(':').count() == 1 {
-        s.split_once(':')?.0.trim()
-    } else {
-        s
-    };
-    if bare.is_empty()
-        || bare
-            .chars()
-            .any(|c| c.is_ascii_control() || c.is_whitespace())
-    {
-        return None;
-    }
-    let is_loopback =
-        bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1";
-    let formatted = if bare.contains(':') {
-        format!("[{bare}]")
-    } else {
-        bare.to_string()
-    };
-    Some((formatted, is_loopback))
-}
-
-pub fn resolve_api_url(
-    explicit_or_advertised: Option<&str>,
-    relay_server: &str,
-) -> Result<String, AccountError> {
-    if let Some(base) = normalize_api_base(explicit_or_advertised) {
-        return Ok(base);
-    }
-    let (host, _) = extract_relay_host(relay_server).ok_or_else(|| {
-        AccountError::new(
-            "invalid_server",
-            "cannot determine control-plane HTTP URL from server address",
-        )
-    })?;
-    Ok(format!("https://{host}:{API_PORT}"))
-}
-
-fn candidate_api_urls(
-    explicit_or_advertised: Option<&str>,
-    relay_server: &str,
-) -> Result<Vec<String>, AccountError> {
-    let primary = resolve_api_url(explicit_or_advertised, relay_server)?;
-    let mut urls = vec![primary.clone()];
-    if normalize_api_base(explicit_or_advertised).is_none()
-        && let Some((host, true)) = extract_relay_host(relay_server)
-    {
-        let fallback = format!("http://{host}:{API_PORT}");
-        if fallback != primary {
-            urls.push(fallback);
-        }
-    }
-    Ok(urls)
-}
-
-#[derive(Debug)]
-struct PinnedVerifier {
-    expected: [u8; 32],
-    algs: WebPkiSupportedAlgorithms,
-}
-
-impl PinnedVerifier {
-    fn new(expected: [u8; 32]) -> Self {
-        Self {
-            expected,
-            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        }
-    }
-}
-
-impl ServerCertVerifier for PinnedVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
-        if digest == self.expected {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::Other(rustls::OtherError(Arc::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "server certificate fingerprint mismatch",
-                )))),
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algs.supported_schemes()
-    }
 }
 
 static WEBPKI_TLS_CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
@@ -402,20 +68,6 @@ static WEBPKI_TLS_CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
             .with_no_client_auth(),
     )
 });
-
-fn pinned_tls_config(fp: [u8; 32]) -> Arc<ClientConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    Arc::new(
-        ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(ALL_VERSIONS)
-            .expect("all TLS versions")
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PinnedVerifier::new(fp)))
-            .with_no_client_auth(),
-    )
-}
-
-// ───────────────────────────── 异步 HTTP 客户端 ─────────────────────────────
 
 enum HttpCallError {
     Status { status: u16, err: AccountError },
@@ -459,14 +111,6 @@ impl From<AccountError> for ApiRejection {
         };
         Self { status, err }
     }
-}
-
-#[derive(Deserialize)]
-struct ServerApiErrorBody {
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    message: String,
 }
 
 enum TransportAttemptErr {
@@ -635,25 +279,9 @@ async fn request_raw(
             Ok((status, bytes)) => {
                 if status >= 400 {
                     let parsed = serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok();
-                    let code = parsed
-                        .as_ref()
-                        .map(|p| p.error.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(if status == 401 {
-                            "unauthorized"
-                        } else {
-                            "http_error"
-                        })
-                        .to_string();
-                    let message = parsed
-                        .as_ref()
-                        .map(|p| p.message.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("HTTP {status}"));
                     return Err(HttpCallError::Status {
                         status,
-                        err: AccountError::new(code, message),
+                        err: error_from_status(status, parsed.as_ref()),
                     });
                 }
                 return Ok((status, bytes));
@@ -694,8 +322,6 @@ async fn request_json<R: DeserializeOwned>(
         ))
     })
 }
-
-// ───────────────────────────── 会话状态与 Cookie ─────────────────────────────
 
 #[derive(Clone)]
 struct PendingTicket {
@@ -908,7 +534,6 @@ fn build_sid_cookie(sid: &str, secure: bool) -> HeaderValue {
     .expect("valid sid cookie")
 }
 
-/// 为浏览器会话签发 HttpOnly 随机 `airhand_web_sid` Cookie。
 pub async fn session_cookie(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     let existing = extract_sid_cookie(req.headers());
     let create = existing.is_none() && matches!(*req.method(), Method::GET | Method::HEAD);
@@ -974,74 +599,9 @@ fn require_auth(
     Ok((session, token, urls, fp))
 }
 
-fn validate_path_segment(id: &str) -> Result<(), ApiRejection> {
-    let s = id.trim();
-    if s.is_empty()
-        || s.contains('/')
-        || s.contains('\\')
-        || s.contains('?')
-        || s.contains('#')
-        || s.contains("..")
-        || s.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
-    {
-        return Err(ApiRejection {
-            status: StatusCode::BAD_REQUEST,
-            err: AccountError::new("bad_request", "invalid resource identifier"),
-        });
-    }
-    Ok(())
+fn validate_path_segment(id: &str) -> Result<&str, ApiRejection> {
+    check_path_segment(id).map_err(ApiRejection::from)
 }
-
-// ───────────────────────────── 上游响应 DTO ─────────────────────────────
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MeResponse {
-    user: AccountUser,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoginResponse {
-    user: AccountUser,
-    session_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TicketResponse {
-    ticket_id: String,
-    poll_secret: String,
-    expires_in_secs: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PollTicketResponse {
-    status: String,
-    token: Option<String>,
-    user: Option<AccountUser>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceWrapper {
-    device: OwnedDevice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SavedWrapper {
-    device: SavedDevice,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GroupWrapper {
-    group: DeviceGroup,
-}
-
-// ───────────────────────────── Axum 路由与 Handler ─────────────────────────────
 
 #[derive(Deserialize)]
 struct StateQuery {
@@ -1189,6 +749,93 @@ async fn get_server_info(
     Ok(Json(info))
 }
 
+fn put_nonempty(body: &mut serde_json::Value, fields: &[(&str, Option<&str>)]) {
+    if let Some(obj) = body.as_object_mut() {
+        for &(k, v) in fields {
+            if let Some(s) = v.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert(k.into(), serde_json::Value::String(s.to_string()));
+            }
+        }
+    }
+}
+
+fn resolve_or_create_session(app: &App, req_sid: Option<&WebSid>) -> (Arc<WebSession>, Option<String>) {
+    match req_sid {
+        Some(sid) if is_valid_sid(&sid.0) => (app.account.get_or_create_session(&sid.0), None),
+        _ => {
+            let sid = generate_sid();
+            (app.account.get_or_create_session(&sid), Some(sid))
+        }
+    }
+}
+
+fn auth_session_response(
+    app: &App,
+    session: &WebSession,
+    new_cookie: Option<String>,
+    req_conn: Option<&Conn>,
+) -> Response {
+    let mut res = Json(app.account.state_for(session)).into_response();
+    if let Some(sid) = new_cookie {
+        let secure = req_conn.is_some_and(|c| c.tls);
+        res.headers_mut()
+            .append(SET_COOKIE, build_sid_cookie(&sid, secure));
+    }
+    res
+}
+
+async fn post_public<R: DeserializeOwned>(
+    app: &App,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<R, ApiRejection> {
+    let urls = app.account.candidate_urls()?;
+    let fp = app.account.current_fingerprint();
+    request_json(&urls, fp, Method::POST, path, None, None, Some(body))
+        .await
+        .map_err(ApiRejection::from)
+}
+
+async fn authed_json<R: DeserializeOwned>(
+    app: &App,
+    headers: Option<&HeaderMap>,
+    req_sid: Option<&WebSid>,
+    method: Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<R, ApiRejection> {
+    if let Some(h) = headers {
+        verify_mutation_csrf(h)?;
+    }
+    let (_session, token, urls, fp) = require_auth(app, req_sid)?;
+    request_json(&urls, fp, method, path, Some(&token), None, body)
+        .await
+        .map_err(ApiRejection::from)
+}
+
+async fn authed_delete_id(
+    app: &App,
+    headers: &HeaderMap,
+    req_sid: Option<&WebSid>,
+    prefix: &str,
+    id: &str,
+) -> Result<StatusCode, ApiRejection> {
+    verify_mutation_csrf(headers)?;
+    let id = validate_path_segment(id)?;
+    let (_session, token, urls, fp) = require_auth(app, req_sid)?;
+    let _ = request_raw(
+        &urls,
+        fp,
+        Method::DELETE,
+        &format!("{prefix}{id}"),
+        Some(&token),
+        None,
+        None,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn forward_auth_session(
     app: &Arc<App>,
     headers: &HeaderMap,
@@ -1198,34 +845,10 @@ async fn forward_auth_session(
     payload: serde_json::Value,
 ) -> Result<Response, ApiRejection> {
     verify_mutation_csrf(headers)?;
-    let (session, new_cookie) = match req_sid {
-        Some(sid) if is_valid_sid(&sid.0) => (app.account.get_or_create_session(&sid.0), None),
-        _ => {
-            let sid = generate_sid();
-            let s = app.account.get_or_create_session(&sid);
-            (s, Some(sid))
-        }
-    };
-    let urls = app.account.candidate_urls()?;
-    let fp = app.account.current_fingerprint();
-    let resp: LoginResponse = request_json(
-        &urls,
-        fp,
-        Method::POST,
-        upstream_path,
-        None,
-        None,
-        Some(&payload),
-    )
-    .await?;
+    let (session, new_cookie) = resolve_or_create_session(app, req_sid);
+    let resp: LoginResponse = post_public(app, upstream_path, &payload).await?;
     session.set_auth(resp.session_token, resp.user);
-    let mut res = Json(app.account.state_for(&session)).into_response();
-    if let Some(sid) = new_cookie {
-        let secure = req_conn.is_some_and(|c| c.tls);
-        res.headers_mut()
-            .append(SET_COOKIE, build_sid_cookie(&sid, secure));
-    }
-    Ok(res)
+    Ok(auth_session_response(app, &session, new_cookie, req_conn))
 }
 
 async fn post_login(
@@ -1242,62 +865,28 @@ async fn post_login(
         "clientType": "web",
         "clientName": app.link.name,
     });
-    if let Some(lang) = body
-        .lang
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert("lang".into(), serde_json::Value::String(lang.to_string()));
-    }
-    let urls = app.account.candidate_urls()?;
-    let fp = app.account.current_fingerprint();
-    let raw: serde_json::Value = request_json(
-        &urls,
-        fp,
-        Method::POST,
-        "/api/auth/login",
-        None,
-        None,
-        Some(&payload),
-    )
-    .await?;
+    put_nonempty(&mut payload, &[("lang", body.lang.as_deref())]);
+    let raw: serde_json::Value = post_public(&app, "/api/auth/login", &payload).await?;
     if raw
         .get("requiresEmailVerification")
         .and_then(|v| v.as_bool())
         == Some(true)
     {
         let challenge: LoginChallenge = serde_json::from_value(raw).map_err(|e| {
-            ApiRejection::from(HttpCallError::Other(AccountError::new(
-                "decode_error",
-                format!("invalid server JSON: {e}"),
-            )))
+            AccountError::new("decode_error", format!("invalid server JSON: {e}"))
         })?;
         return Ok(Json(challenge).into_response());
     }
-    let resp: LoginResponse = serde_json::from_value(raw).map_err(|e| {
-        ApiRejection::from(HttpCallError::Other(AccountError::new(
-            "decode_error",
-            format!("invalid server JSON: {e}"),
-        )))
-    })?;
-    let (session, new_cookie) = match req_sid.as_ref().map(|e| &e.0) {
-        Some(sid) if is_valid_sid(&sid.0) => (app.account.get_or_create_session(&sid.0), None),
-        _ => {
-            let sid = generate_sid();
-            let s = app.account.get_or_create_session(&sid);
-            (s, Some(sid))
-        }
-    };
+    let resp: LoginResponse = serde_json::from_value(raw)
+        .map_err(|e| AccountError::new("decode_error", format!("invalid server JSON: {e}")))?;
+    let (session, new_cookie) = resolve_or_create_session(&app, req_sid.as_ref().map(|e| &e.0));
     session.set_auth(resp.session_token, resp.user);
-    let mut res = Json(app.account.state_for(&session)).into_response();
-    if let Some(sid) = new_cookie {
-        let secure = req_conn.is_some_and(|c| c.tls);
-        res.headers_mut()
-            .append(SET_COOKIE, build_sid_cookie(&sid, secure));
-    }
-    Ok(res)
+    Ok(auth_session_response(
+        &app,
+        &session,
+        new_cookie,
+        req_conn.as_ref().map(|e| &e.0),
+    ))
 }
 
 async fn post_verify_login_email(
@@ -1311,15 +900,7 @@ async fn post_verify_login_email(
         "challengeToken": body.challenge_token.trim(),
         "code": body.code.trim(),
     });
-    if let Some(email) = body
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert("email".into(), serde_json::Value::String(email.to_string()));
-    }
+    put_nonempty(&mut payload, &[("email", body.email.as_deref())]);
     forward_auth_session(
         &app,
         &headers,
@@ -1337,51 +918,18 @@ async fn post_send_email_code(
     Json(body): Json<SendEmailCodePayload>,
 ) -> Result<Json<serde_json::Value>, ApiRejection> {
     verify_mutation_csrf(&headers)?;
-    let mut payload = serde_json::json!({
-        "purpose": body.purpose.trim(),
-    });
-    if let Some(obj) = payload.as_object_mut() {
-        if let Some(email) = body
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert("email".into(), serde_json::Value::String(email.to_string()));
-        }
-        if let Some(tok) = body
-            .challenge_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "challengeToken".into(),
-                serde_json::Value::String(tok.to_string()),
-            );
-        }
-        if let Some(lang) = body
-            .lang
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert("lang".into(), serde_json::Value::String(lang.to_string()));
-        }
-    }
-    let urls = app.account.candidate_urls()?;
-    let fp = app.account.current_fingerprint();
-    let res: serde_json::Value = request_json(
-        &urls,
-        fp,
-        Method::POST,
-        "/api/auth/email/send-code",
-        None,
-        None,
-        Some(&payload),
-    )
-    .await?;
-    Ok(Json(res))
+    let mut payload = serde_json::json!({ "purpose": body.purpose.trim() });
+    put_nonempty(
+        &mut payload,
+        &[
+            ("email", body.email.as_deref()),
+            ("challengeToken", body.challenge_token.as_deref()),
+            ("lang", body.lang.as_deref()),
+        ],
+    );
+    Ok(Json(
+        post_public(&app, "/api/auth/email/send-code", &payload).await?,
+    ))
 }
 
 async fn post_confirm_password_reset(
@@ -1395,19 +943,9 @@ async fn post_confirm_password_reset(
         "code": body.code.trim(),
         "newPassword": body.new_password,
     });
-    let urls = app.account.candidate_urls()?;
-    let fp = app.account.current_fingerprint();
-    let res: serde_json::Value = request_json(
-        &urls,
-        fp,
-        Method::POST,
-        "/api/auth/password-reset/confirm",
-        None,
-        None,
-        Some(&payload),
-    )
-    .await?;
-    Ok(Json(res))
+    Ok(Json(
+        post_public(&app, "/api/auth/password-reset/confirm", &payload).await?,
+    ))
 }
 
 async fn post_register(
@@ -1423,52 +961,15 @@ async fn post_register(
         "clientType": "web",
         "clientName": app.link.name,
     });
-    if let Some(obj) = payload.as_object_mut() {
-        if let Some(name) = body
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "displayName".into(),
-                serde_json::Value::String(name.to_string()),
-            );
-        }
-        if let Some(code) = body
-            .invite_code
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "inviteCode".into(),
-                serde_json::Value::String(code.to_string()),
-            );
-        }
-        if let Some(email) = body
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "email".into(),
-                serde_json::Value::String(email.to_string()),
-            );
-        }
-        if let Some(code) = body
-            .email_code
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert(
-                "emailCode".into(),
-                serde_json::Value::String(code.to_string()),
-            );
-        }
-    }
+    put_nonempty(
+        &mut payload,
+        &[
+            ("displayName", body.display_name.as_deref()),
+            ("inviteCode", body.invite_code.as_deref()),
+            ("email", body.email.as_deref()),
+            ("emailCode", body.email_code.as_deref()),
+        ],
+    );
     forward_auth_session(
         &app,
         &headers,
@@ -1491,18 +992,7 @@ async fn post_setup(
         "username": body.username.trim(),
         "password": body.password,
     });
-    if let Some(obj) = payload.as_object_mut()
-        && let Some(name) = body
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        obj.insert(
-            "displayName".into(),
-            serde_json::Value::String(name.to_string()),
-        );
-    }
+    put_nonempty(&mut payload, &[("displayName", body.display_name.as_deref())]);
     forward_auth_session(
         &app,
         &headers,
@@ -1521,19 +1011,8 @@ async fn post_browser_start(
 ) -> Result<Json<BrowserLoginStart>, ApiRejection> {
     verify_mutation_csrf(&headers)?;
     let session = require_session(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let urls = app.account.candidate_urls()?;
-    let fp = app.account.current_fingerprint();
     let payload = serde_json::json!({ "clientName": app.link.name });
-    let ticket: TicketResponse = request_json(
-        &urls,
-        fp,
-        Method::POST,
-        "/api/auth/ticket",
-        None,
-        None,
-        Some(&payload),
-    )
-    .await?;
+    let ticket: TicketResponse = post_public(&app, "/api/auth/ticket", &payload).await?;
     let effective = app.account.effective_api_url();
     let base = resolve_api_url(effective.as_deref(), &app.link.server)?;
     let login_url = format!("{base}/login?ticketId={}", ticket.ticket_id);
@@ -1558,10 +1037,10 @@ async fn post_browser_poll(
     let ticket = session
         .pending_ticket()
         .ok_or_else(|| AccountError::new("no_pending_ticket", "no pending browser login"))?;
-    validate_path_segment(&ticket.ticket_id)?;
+    let tid = validate_path_segment(&ticket.ticket_id)?;
     let urls = app.account.candidate_urls()?;
     let fp = app.account.current_fingerprint();
-    let path = format!("/api/auth/ticket/{}", ticket.ticket_id);
+    let path = format!("/api/auth/ticket/{tid}");
     match request_json::<PollTicketResponse>(
         &urls,
         fp,
@@ -1626,8 +1105,7 @@ async fn post_logout(
 ) -> Result<Json<AccountState>, ApiRejection> {
     verify_mutation_csrf(&headers)?;
     let session = require_session(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let token = session.token();
-    if let (Some(tok), Ok(urls)) = (token, app.account.candidate_urls()) {
+    if let (Some(tok), Ok(urls)) = (session.token(), app.account.candidate_urls()) {
         let fp = app.account.current_fingerprint();
         let _ = request_raw(
             &urls,
@@ -1648,18 +1126,17 @@ async fn get_devices(
     State(app): State<Arc<App>>,
     req_sid: Option<axum::Extension<WebSid>>,
 ) -> Result<Json<CloudDevicesSnapshot>, ApiRejection> {
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let snap: CloudDevicesSnapshot = request_json(
-        &urls,
-        fp,
-        Method::GET,
-        "/api/devices",
-        Some(&token),
-        None,
-        None,
-    )
-    .await?;
-    Ok(Json(snap))
+    Ok(Json(
+        authed_json(
+            &app,
+            None,
+            req_sid.as_ref().map(|e| &e.0),
+            Method::GET,
+            "/api/devices",
+            None,
+        )
+        .await?,
+    ))
 }
 
 async fn patch_owned(
@@ -1669,17 +1146,13 @@ async fn patch_owned(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<OwnedDevice>, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/owned/{id}");
-    let res: DeviceWrapper = request_json(
-        &urls,
-        fp,
+    let id = validate_path_segment(&id)?;
+    let res: DeviceWrapper = authed_json(
+        &app,
+        Some(&headers),
+        req_sid.as_ref().map(|e| &e.0),
         Method::PATCH,
-        &path,
-        Some(&token),
-        None,
+        &format!("/api/devices/owned/{id}"),
         Some(&body),
     )
     .await?;
@@ -1692,12 +1165,14 @@ async fn delete_owned(
     req_sid: Option<axum::Extension<WebSid>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/owned/{id}");
-    let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(&token), None, None).await?;
-    Ok(StatusCode::NO_CONTENT)
+    authed_delete_id(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        "/api/devices/owned/",
+        &id,
+    )
+    .await
 }
 
 async fn post_saved(
@@ -1706,15 +1181,12 @@ async fn post_saved(
     req_sid: Option<axum::Extension<WebSid>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<SavedDevice>, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let res: SavedWrapper = request_json(
-        &urls,
-        fp,
+    let res: SavedWrapper = authed_json(
+        &app,
+        Some(&headers),
+        req_sid.as_ref().map(|e| &e.0),
         Method::POST,
         "/api/devices/saved",
-        Some(&token),
-        None,
         Some(&body),
     )
     .await?;
@@ -1728,17 +1200,13 @@ async fn patch_saved(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<SavedDevice>, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/saved/{id}");
-    let res: SavedWrapper = request_json(
-        &urls,
-        fp,
+    let id = validate_path_segment(&id)?;
+    let res: SavedWrapper = authed_json(
+        &app,
+        Some(&headers),
+        req_sid.as_ref().map(|e| &e.0),
         Method::PATCH,
-        &path,
-        Some(&token),
-        None,
+        &format!("/api/devices/saved/{id}"),
         Some(&body),
     )
     .await?;
@@ -1751,12 +1219,14 @@ async fn delete_saved(
     req_sid: Option<axum::Extension<WebSid>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/saved/{id}");
-    let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(&token), None, None).await?;
-    Ok(StatusCode::NO_CONTENT)
+    authed_delete_id(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        "/api/devices/saved/",
+        &id,
+    )
+    .await
 }
 
 async fn post_group(
@@ -1765,15 +1235,12 @@ async fn post_group(
     req_sid: Option<axum::Extension<WebSid>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<DeviceGroup>, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let res: GroupWrapper = request_json(
-        &urls,
-        fp,
+    let res: GroupWrapper = authed_json(
+        &app,
+        Some(&headers),
+        req_sid.as_ref().map(|e| &e.0),
         Method::POST,
         "/api/devices/groups",
-        Some(&token),
-        None,
         Some(&body),
     )
     .await?;
@@ -1787,17 +1254,13 @@ async fn patch_group(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<DeviceGroup>, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/groups/{id}");
-    let res: GroupWrapper = request_json(
-        &urls,
-        fp,
+    let id = validate_path_segment(&id)?;
+    let res: GroupWrapper = authed_json(
+        &app,
+        Some(&headers),
+        req_sid.as_ref().map(|e| &e.0),
         Method::PATCH,
-        &path,
-        Some(&token),
-        None,
+        &format!("/api/devices/groups/{id}"),
         Some(&body),
     )
     .await?;
@@ -1810,18 +1273,24 @@ async fn delete_group(
     req_sid: Option<axum::Extension<WebSid>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiRejection> {
-    verify_mutation_csrf(&headers)?;
-    validate_path_segment(&id)?;
-    let (_session, token, urls, fp) = require_auth(&app, req_sid.as_ref().map(|e| &e.0))?;
-    let path = format!("/api/devices/groups/{id}");
-    let _ = request_raw(&urls, fp, Method::DELETE, &path, Some(&token), None, None).await?;
-    Ok(StatusCode::NO_CONTENT)
+    authed_delete_id(
+        &app,
+        &headers,
+        req_sid.as_ref().map(|e| &e.0),
+        "/api/devices/groups/",
+        &id,
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airhand_link::account::PinnedVerifier;
     use axum::http::HeaderValue;
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::pki_types::{CertificateDer, UnixTime};
+    use sha2::{Digest, Sha256};
     use tokio::net::TcpListener;
     use tower::ServiceExt;
 
@@ -1967,7 +1436,6 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let router = crate::http::router(app.clone(), &tmp);
 
-        // 1. 首次 GET 设置 session cookie
         let res = router
             .clone()
             .oneshot(
@@ -1993,7 +1461,6 @@ mod tests {
             .to_string();
         let rx = app.account.get_or_create_session(&sid).subscribe_token();
 
-        // 2. 缺少 X-Airhand-Web 必须被 CSRF 防护拒绝
         let bad_login = router
             .clone()
             .oneshot(
@@ -2011,7 +1478,6 @@ mod tests {
             .unwrap();
         assert_eq!(bad_login.status(), StatusCode::FORBIDDEN);
 
-        // 3. 携带 X-Airhand-Web 完成登录，watch 通道收到令牌
         let ok_login = router
             .clone()
             .oneshot(
@@ -2031,7 +1497,6 @@ mod tests {
         assert_eq!(ok_login.status(), StatusCode::OK);
         assert_eq!(rx.borrow().as_deref(), Some("ahs_test_123"));
 
-        // 4. 代理获取云端设备
         let devs = router
             .clone()
             .oneshot(
@@ -2049,7 +1514,6 @@ mod tests {
         assert_eq!(snap.groups.len(), 1);
         assert_eq!(snap.groups[0].name, "Home");
 
-        // 5. 退出登录清空 watch 通道
         let logout = router
             .oneshot(
                 axum::http::Request::builder()
@@ -2131,7 +1595,6 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let router = crate::http::router(app.clone(), &tmp);
 
-        // 1. 缺少 X-Airhand-Web 时注册请求被拒绝
         let bad_reg = router
             .clone()
             .oneshot(
@@ -2148,7 +1611,6 @@ mod tests {
             .unwrap();
         assert_eq!(bad_reg.status(), StatusCode::FORBIDDEN);
 
-        // 2. 携带 X-Airhand-Web 注册并自动下发会话 Cookie 与 watch 令牌
         let ok_reg = router
             .clone()
             .oneshot(
@@ -2182,7 +1644,6 @@ mod tests {
         let rx = app.account.get_or_create_session(&sid).subscribe_token();
         assert_eq!(rx.borrow().as_deref(), Some("ahs_reg_456"));
 
-        // 3. 首次初始化接口转发到 /api/setup 并更新令牌
         let cookie_pair = format!("{SESSION_COOKIE_NAME}={sid}");
         let ok_setup = router
             .oneshot(

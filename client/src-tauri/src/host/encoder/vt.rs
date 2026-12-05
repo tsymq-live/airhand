@@ -1,11 +1,3 @@
-//! macOS VideoToolbox 硬件编码（Apple 芯片的媒体引擎 / Intel 核显），支持 H.264 和 HEVC。
-//!
-//! * 实时模式、低延迟码率控制（H.264）、无 B 帧、超长 GOP（只在需要时插入关键帧）；
-//! * 画面的两种来路：ScreenCaptureKit 已经缩放好的 NV12（GPU 零拷贝，`CVPixelBuffer` 原样交给编码器，见
-//!   `capture/sck.rs`）；内存里的 BGRA 直接转换进编码器自己缓冲池里的 NV12 缓冲（IOSurface），没有多余拷贝；
-//! * 编码器是异步的：提交一帧后等它完成（`CompleteFrames`），变成"一进一出"的同步调用；
-//! * 输出是 AVCC / HVCC（长度前缀），转换成控制端使用的 Annex-B，关键帧前面带上参数集。
-
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Mutex;
@@ -52,14 +44,12 @@ const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 fn codec_type(c: Codec) -> CMVideoCodecType {
     match c {
-        // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
         Codec::H264 | Codec::Unknown(_) => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
         Codec::AV1 => kCMVideoCodecType_AV1,
     }
 }
 
-/// 只要硬件编码器；指定了显卡 Registry ID 时绑定到该 GPU
 fn hardware_spec(low_latency: bool, gpu_registry_id: Option<u64>) -> CFRetained<CFDictionary> {
     let yes: &CFType = CFBoolean::new(true);
     let reg_num = gpu_registry_id.map(|id| CFNumber::new_i64(id as i64));
@@ -80,13 +70,10 @@ fn hardware_spec(low_latency: bool, gpu_registry_id: Option<u64>) -> CFRetained<
 }
 
 fn opaque(d: CFRetained<CFDictionary<CFString, CFType>>) -> CFRetained<CFDictionary> {
-    // 带类型参数的字典和不带的是同一种对象
     unsafe { CFRetained::cast_unchecked(d) }
 }
 
-/// 本机是否有这种格式的硬件编码器（Apple 芯片：H.264 / HEVC）。
 pub fn has_hardware(codec: Codec) -> bool {
-    // AV1 的输出是 OBU 而不是 NAL，这里只实现了 H.264 / HEVC 的打包（目前的 Apple 芯片也只能硬件解码 AV1）
     if codec == Codec::AV1 {
         return false;
     }
@@ -108,7 +95,6 @@ pub fn has_hardware(codec: Codec) -> bool {
             &mut props,
         )
     };
-    // 两个输出都是 +1 引用，交给 CFRetained 释放
     unsafe {
         let _ = NonNull::new(id.cast_mut()).map(|p| CFRetained::from_raw(p));
         let _ = NonNull::new(props.cast_mut()).map(|p| CFRetained::from_raw(p));
@@ -118,7 +104,6 @@ pub fn has_hardware(codec: Codec) -> bool {
 
 type Output = Option<Result<Option<EncodedFrame>, String>>;
 
-/// 编码完成的回调（在 VideoToolbox 的线程上调用）。`refcon` 指向编码器里的 `Mutex<Output>`。
 unsafe extern "C-unwind" fn on_output(
     refcon: *mut c_void,
     _frame: *mut c_void,
@@ -131,7 +116,6 @@ unsafe extern "C-unwind" fn on_output(
         Err(format!("encoding failed: OSStatus {status}"))
     } else {
         match unsafe { sample.as_ref() } {
-            // 编码器丢弃了这一帧
             None => Ok(None),
             Some(sb) => to_annexb(sb, slot.1).map(Some),
         }
@@ -141,20 +125,16 @@ unsafe extern "C-unwind" fn on_output(
 
 pub struct VtEncoder {
     session: CFRetained<VTCompressionSession>,
-    /// 回调写入结果的地方（地址必须固定：交给了 VideoToolbox）
     out: Box<(Mutex<Output>, Codec)>,
     info: EncoderInfo,
     kbps: u32,
     epoch: Instant,
     last_pts: i64,
-    /// 紧密排列的 UV 平面（见 [`Self::pixel_buffer`]）
     uv_scratch: Vec<u8>,
-    /// 直接编码系统缩放好的画面（GPU 零拷贝）：画面的尺寸就是编码尺寸
     gpu: bool,
 }
 
 impl VtEncoder {
-    /// `gpu`：采集给的是系统缩放好的画面（[`GpuFrame`]），尺寸和编码尺寸一样时直接编码它们
     pub fn new(
         codec: Codec,
         w: u32,
@@ -188,7 +168,6 @@ impl VtEncoder {
                 &[&nv12, &width, &height, &iosurface],
             ))
         };
-        // 低延迟码率控制（为视频会议设计：没有缓冲、码率更平稳）。不支持的格式退回普通的实时模式
         let mut session = None;
         let mut low_latency = codec == Codec::H264;
         for attempt in [low_latency, false] {
@@ -241,7 +220,6 @@ impl VtEncoder {
                 hardware: true,
                 width: w,
                 height: h,
-                // 第几路画面由编码管线填（见 pipeline）
                 stream: 0,
             },
             kbps: 0,
@@ -257,7 +235,6 @@ impl VtEncoder {
             _ => unsafe { kVTProfileLevel_H264_High_AutoLevel },
         };
         let fps_num = CFNumber::new_i32(fps.max(1) as i32);
-        // 不主动插入关键帧（控制端需要时会请求）
         let gop = CFNumber::new_i32(i32::MAX);
         unsafe {
             me.set(kVTCompressionPropertyKey_RealTime, yes)?;
@@ -273,7 +250,6 @@ impl VtEncoder {
                     &CFNumber::new_i32(100_000),
                 )?;
             }
-            // 与软件编码器、Media Foundation 一致：BT.709、有限范围
             me.set(
                 kVTCompressionPropertyKey_ColorPrimaries,
                 kCVImageBufferColorPrimaries_ITU_R_709_2,
@@ -304,11 +280,6 @@ impl VtEncoder {
         Ok(())
     }
 
-    /// 从编码器的缓冲池取一个 NV12 缓冲，把 BGRA 转换进去。
-    ///
-    /// 宽度没有对齐时（例如 1662、1590）CoreVideo 会在每行末尾补字节，而 yuvutils 0.8 的 NV12 只接受紧密排列的
-    /// UV 平面（Y 平面没有这个限制）：UV 先转换进紧密排列的缓冲区，再逐行复制进去。
-    /// 不这样的话每帧都转换失败，连续失败三次后会话改用软件编码。
     fn pixel_buffer(&mut self, bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>> {
         let (w, h) = (self.info.width, self.info.height);
         let pool = unsafe { self.session.pixel_buffer_pool() }
@@ -335,7 +306,6 @@ impl VtEncoder {
             if y_ptr.is_null() || uv_ptr.is_null() || y_rows < h as usize {
                 bail!("unexpected pixel buffer layout");
             }
-            // UV 平面每行的有效字节数和行数（4:2:0，U、V 交错）
             let (uv_row, uv_h) = ((w as usize).div_ceil(2) * 2, (h as usize).div_ceil(2));
             if uv_stride < uv_row || uv_rows < uv_h {
                 bail!("unexpected pixel buffer layout");
@@ -394,7 +364,6 @@ impl VideoEncoder for VtEncoder {
         }
         self.kbps = kbps;
         let bps = kbps.saturating_mul(1000).min(i32::MAX as u32) as i32;
-        // 平均码率 + 上限：每秒最多比平均高 50%，场景切换时也不会一下子塞满网络
         let bytes = CFNumber::new_i64(bps as i64 * 3 / 2 / 8);
         let secs = CFNumber::new_f64(1.0);
         let limits =
@@ -406,7 +375,6 @@ impl VideoEncoder for VtEncoder {
             ) {
                 tracing::warn!("{e:#}");
             }
-            // 有的编码器（例如低延迟模式）不支持上限，忽略即可
             if let Err(e) = self.set(kVTCompressionPropertyKey_DataRateLimits, &limits) {
                 tracing::debug!("{e:#}");
             }
@@ -432,9 +400,7 @@ impl VideoEncoder for VtEncoder {
 }
 
 impl VtEncoder {
-    /// 交给编码器一帧，等它编完
     fn submit(&mut self, pb: &CVPixelBuffer, force_key: bool) -> Result<Option<EncodedFrame>> {
-        // 时间戳用真实时间：码率控制据此分配每帧的比特数（画面静止一段时间后的那一帧可以多用一些）
         let pts = (self.epoch.elapsed().as_micros() as i64).max(self.last_pts + 1);
         self.last_pts = pts;
         let props = force_key.then(|| {
@@ -458,7 +424,6 @@ impl VtEncoder {
         if status != 0 {
             bail!("VTCompressionSessionEncodeFrame: OSStatus {status}");
         }
-        // 等这一帧编码完（回调在返回之前一定会被调用）
         let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
         if status != 0 {
             bail!("VTCompressionSessionCompleteFrames: OSStatus {status}");
@@ -473,12 +438,10 @@ impl VtEncoder {
 
 impl Drop for VtEncoder {
     fn drop(&mut self) {
-        // 先让会话停下来（不会再调用回调），`out` 才能释放
         unsafe { self.session.invalidate() };
     }
 }
 
-/// 编码输出（长度前缀的 NAL）→ Annex-B；关键帧前面加上参数集（SPS/PPS，HEVC 还有 VPS）。
 fn to_annexb(sb: &CMSampleBuffer, codec: Codec) -> Result<EncodedFrame, String> {
     let desc = unsafe { sb.format_description() };
     let (params, nal_len) = match &desc {
@@ -515,7 +478,6 @@ fn to_annexb(sb: &CMSampleBuffer, codec: Codec) -> Result<EncodedFrame, String> 
     })
 }
 
-/// 格式描述里的参数集，以及 NAL 长度字段的字节数。
 fn parameter_sets(desc: &CMFormatDescription, codec: Codec) -> (Vec<Vec<u8>>, usize) {
     let get = |i: usize,
                ptr: &mut *const u8,
@@ -542,7 +504,6 @@ fn parameter_sets(desc: &CMFormatDescription, codec: Codec) -> (Vec<Vec<u8>>, us
     (sets, nal.clamp(1, 4) as usize)
 }
 
-/// 每个 NAL 前面是 `nal_len` 字节的大端长度 → 每个 NAL 前面是起始码。
 fn length_prefixed_to_annexb(raw: &[u8], nal_len: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(raw.len() + 16);
     let mut off = 0;
@@ -583,14 +544,12 @@ mod tests {
         assert!(length_prefixed_to_annexb(&[0, 0, 0, 9, 0x65], 4).is_err());
     }
 
-    /// 宽度没有对齐（CoreVideo 在行末补字节）时颜色转换也要成功，而且每一行都对
     #[test]
     fn converts_unaligned_widths() {
         if !has_hardware(Codec::H264) {
             println!("没有硬件编码器，跳过");
             return;
         }
-        // 纯红色：BT.709 有限范围 Y=63、U=102、V=240
         for (w, h) in [(1590u32, 994u32), (1662, 1080), (1728, 1080), (722, 406)] {
             let mut enc = VtEncoder::new(Codec::H264, w, h, 30, 4000, None).unwrap();
             let red = [0u8, 0, 255, 255].repeat((w * h) as usize);
@@ -641,7 +600,6 @@ mod tests {
         );
     }
 
-    /// 编码出的码流：Annex-B，第一帧是带参数集的关键帧，之后是 P 帧，强制关键帧有效
     #[test]
     fn encodes_annexb() {
         for codec in [Codec::H264, Codec::H265] {
@@ -655,7 +613,6 @@ mod tests {
             let hevc = codec == Codec::H265;
             let mut kinds = Vec::new();
             for i in 0..12u32 {
-                // 每帧画面都不一样（移动的色块），保证编码器有东西可编
                 for (p, px) in frame.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let (x, y) = (p as u32 % w, p as u32 / w);
                     let on = (x / 32 + y / 32 + i) % 2 == 0;
@@ -679,7 +636,6 @@ mod tests {
                 );
                 kinds.push(f.key);
                 if f.key {
-                    // 参数集：H.264 SPS(7)/PPS(8)，HEVC VPS(32)/SPS(33)/PPS(34)
                     let need: &[u8] = if hevc { &[32, 33, 34] } else { &[7, 8] };
                     for n in need {
                         assert!(types.contains(n), "关键帧缺少参数集 {n}");

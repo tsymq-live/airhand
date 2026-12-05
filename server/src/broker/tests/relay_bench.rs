@@ -1,7 +1,6 @@
 use super::*;
 use airhand_proto::SessionHeader;
 
-/// Runs one frame at a time to measure forwarding latency without a sender backlog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "run in release mode to measure loopback relay latency"]
 async fn relay_video_bench() {

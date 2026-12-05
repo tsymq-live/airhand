@@ -1,10 +1,3 @@
-//! SOCKS5 UDP ASSOCIATE 代理封装（RFC 1928 / RFC 1929）。
-//!
-//! 当客户端配置了 SOCKS5 代理且目标中转服务器未在绕过列表时，QUIC 底层通过本模块的
-//! [`Socks5UdpSocket`]（实现 [`quinn::AsyncUdpSocket`]）经由代理的 UDP 中继收发数据报。
-//! 控制 TCP 连接由 [`Socks5UdpSocket`] 持有直至端点关闭；配置了代理时同时停用直连打洞，
-//! 避免原生 UDP 流量绕过代理。
-
 use std::fmt;
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -23,7 +16,6 @@ use crate::direct::Punch;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// SOCKS5 代理配置（供 QUIC / UDP 中继使用）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Socks5Proxy {
     pub host: String,
@@ -42,8 +34,6 @@ impl fmt::Debug for Socks5Proxy {
     }
 }
 
-/// 完成一次 RFC 1928 / RFC 1929 SOCKS5 握手并发送 `UDP ASSOCIATE`，返回保持存活的 TCP 控制流和代理分配的 UDP 中继地址。
-/// 桌面客户端代理测试也会调用此函数验证 UDP ASSOCIATE 是否可用。
 pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, SocketAddr)> {
     let target = (proxy.host.as_str(), proxy.port);
     let mut tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target))
@@ -65,7 +55,6 @@ pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, Soc
         .as_deref()
         .is_some_and(|u| !u.is_empty());
 
-    // 1. 认证方法协商
     let greeting: &[u8] = if has_user {
         &[0x05, 0x02, 0x00, 0x02]
     } else {
@@ -105,7 +94,6 @@ pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, Soc
             other => bail!("SOCKS5 proxy selected unsupported auth method {other:#x}"),
         }
 
-        // 2. UDP ASSOCIATE（地址填未指定 0.0.0.0:0 / [::]:0）
         let req: Vec<u8> = if tcp_peer.is_ipv6() {
             let mut r = vec![0x05, 0x03, 0x00, 0x04];
             r.extend_from_slice(&[0u8; 16]);
@@ -165,15 +153,11 @@ pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, Soc
     .map_err(|_| anyhow!("SOCKS5 handshake with {}:{} timed out", proxy.host, proxy.port))?
 }
 
-/// 通过 SOCKS5 UDP ASSOCIATE 转发的 QUIC socket（实现 [`AsyncUdpSocket`]）。
 #[derive(Debug)]
 struct Socks5UdpSocket {
     inner: Arc<dyn AsyncUdpSocket>,
-    /// 保持 TCP 控制流存活，Drop 时代理可回收 UDP ASSOCIATE 映射
     _control: TcpStream,
-    /// 发给代理服务器 UDP 中继端口的目标地址（与 inner 地址族一致）
     relay_target: SocketAddr,
-    /// quinn 看到的本地地址（决定 Endpoint::ipv6；必要时对 IPv4 对端映射为 IPv6）
     reported_local: SocketAddr,
     report_ipv6: bool,
 }
@@ -186,7 +170,6 @@ impl Socks5UdpSocket {
             }
             other => other,
         };
-        // RSV (2) + FRAG (1)
         out.extend_from_slice(&[0x00, 0x00, 0x00]);
         match canonical {
             SocketAddr::V4(v4) => {
@@ -202,12 +185,10 @@ impl Socks5UdpSocket {
         }
     }
 
-    /// 解析并剥离 SOCKS5 UDP 头，返回 `(原始发送方地址, payload 起始偏移)`。
     fn parse_header(pkt: &[u8]) -> Option<(SocketAddr, usize)> {
         if pkt.len() < 10 {
             return None;
         }
-        // RSV 必须为 0，不支持分片包（FRAG != 0 丢弃）
         if pkt[0] != 0 || pkt[1] != 0 || pkt[2] != 0 {
             return None;
         }
@@ -282,7 +263,6 @@ impl AsyncUdpSocket for Socks5UdpSocket {
                             continue;
                         }
                         if kept != i {
-                            // 将有效负载写到目标槽位
                             let (dst_slice, src_slice) = if kept < i {
                                 let (left, right) = bufs.split_at_mut(i);
                                 (&mut left[kept][..payload_len], &right[0][off..total])
@@ -319,7 +299,6 @@ impl AsyncUdpSocket for Socks5UdpSocket {
                     if kept > 0 {
                         return Poll::Ready(Ok(kept));
                     }
-                    // 所有收到的包都无效：继续读下一批直到 Pending 或有效数据到来
                 }
                 other => return other,
             }
@@ -343,7 +322,6 @@ impl AsyncUdpSocket for Socks5UdpSocket {
     }
 }
 
-/// 绑定一个经由 SOCKS5 代理收发的 QUIC UDP socket（停用直连打洞）。
 pub(crate) async fn bind_socks5(
     proxy: &Socks5Proxy,
     peer: SocketAddr,
@@ -445,7 +423,6 @@ mod tests {
             rep.extend_from_slice(&relay_addr.port().to_be_bytes());
             stream.write_all(&rep).await.unwrap();
 
-            // UDP relay echo loop: forward SOCKS5 payload to target, echo back wrapped
             let mut rbuf = [0u8; 2048];
             let (n, client_udp) = relay_udp.recv_from(&mut rbuf).await.unwrap();
             let (dst, off) = Socks5UdpSocket::parse_header(&rbuf[..n]).unwrap();
@@ -463,7 +440,6 @@ mod tests {
             back.extend_from_slice(&rbuf[..rn]);
             relay_udp.send_to(&back, client_udp).await.unwrap();
 
-            // Hold control TCP open until client drops it
             let mut sink = [0u8; 16];
             let _ = stream.read(&mut sink).await;
         });

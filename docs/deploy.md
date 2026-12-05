@@ -4,109 +4,73 @@
 
 ## Relay server
 
-The server listens on **UDP 4433** (QUIC signaling and relay) and **TCP 8443** (single-port dual HTTP/HTTPS account control plane and `admin/` dashboard). On first start it generates a self-signed certificate in the `data/` directory next to `docker-compose.yml`. **Keep that directory**: clients recognise the server by the certificate's fingerprint, and it holds the SQLite database with the hosts' fixed control codes and account system data (`airhand.db`, plus its `-wal` / `-shm` files while the server runs). Every host that keeps its code (the desktop client with its `config.toml`, Android, iOS) gets the same code back from it, however long it has been offline. After initial deployment, open `https://<server-address>:8443` to complete the `/setup` wizard, create the first admin user, and configure registration policy, guest relay throttling, and OAuth providers.
-
-Upgrade the clients, web console service and relay together. All use signaling v11 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
-
-On its first start a newer server upgrades `airhand.db` to a new format (a table of retired control codes was added); older servers then refuse to open it and won't start. Back up the `data/` directory before upgrading, and restore the backup if you need to go back (and pin the old version with `AIRHAND_VERSION`, see [Images and upgrades](#images-and-upgrades)).
-
-Environment variables (see `docker-compose.yml`):
+Listens on **UDP 4433** (QUIC signaling/relay) and **TCP 8443** (dual HTTP/HTTPS account API + `admin/` SPA, mapped to host `TCP 8091` by `docker-compose.yml`). Generates self-signed cert/key and `airhand.db` in `data/` on first run — **keep `data/`** (holds cert fingerprint identity, fixed/retired control codes, and account/node tables). Open `https://<host>:8091` (or `http://`) to finish `/setup`. Upgrade server, `web/`, and clients together (signaling v12 / [frame streams](architecture.md#frame-streams-and-reference-invalidation)); back up `data/` before upgrading as DB migrations prevent downgrade.
 
 | Variable | Default | Description |
 |---|---|---|
-| `AIRHAND_LISTEN` | `0.0.0.0:4433` | Listen address (UDP, QUIC signaling and relay) |
-| `AIRHAND_PORT` | `4433` | UDP port published on the Docker host (used by `docker-compose.yml` only) |
-| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | HTTP/HTTPS control plane & admin dashboard listen address (TCP, single port supporting both HTTP and HTTPS; set to `off`, `disabled`, or `none` to disable) |
-| `AIRHAND_HTTP_PORT` | `8091` | TCP port published on the Docker host for the admin dashboard and account API (used by `docker-compose.yml` only; set `AIRHAND_API_URL` accordingly when changing this) |
-| `AIRHAND_HTTP_ROOT` | auto-detected | Directory serving the admin dashboard static assets (probes `admin` next to the binary, `/usr/share/airhand/admin`, then `admin/dist`) |
-| `AIRHAND_API_URL` | empty | Public HTTP/HTTPS control-plane URL advertised to clients in `ServerHello` and used for OAuth callbacks (e.g., `https://relay.example.com:8443`) |
-| `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem` / `data/key.pem` next to the server binary (`/data/cert.pem` / `/data/key.pem` in the Docker image) | Certificate paths; generated automatically if missing; the `data/` folder is created if it doesn't exist |
-| `AIRHAND_HTTP_CERT` / `AIRHAND_HTTP_KEY` | reuses `AIRHAND_CERT` / `AIRHAND_KEY` | Optional separate TLS certificate and private key for the HTTPS control plane; defaults to the QUIC certificate |
-| `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
-| `AIRHAND_DB` | `airhand.db` next to the certificate (by default `data/airhand.db` next to the server binary) | SQLite database holding fixed control codes (code, hash of the host's secret, last seen), retired codes, and account system tables (users, sessions, device bindings, device groups, OAuth providers, traffic/audit logs, and settings). If it can't be opened, or was written by a newer server, the server doesn't start and logs an error (rather than handing codes out again from an empty table) |
+| `AIRHAND_LISTEN` | `0.0.0.0:4433` | QUIC UDP listen address |
+| `AIRHAND_PORT` | `4433` | Compose published UDP port |
+| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | Dual HTTP/HTTPS control plane & admin UI (`off`/`disabled`/`none` disables) |
+| `AIRHAND_HTTP_PORT` | `8091` | Compose published TCP port (update `AIRHAND_API_URL` if changed) |
+| `AIRHAND_HTTP_ROOT` | auto-probed | Admin static root (`./admin`, `/usr/share/airhand/admin`, `admin/dist`) |
+| `AIRHAND_API_URL` | empty | Public control-plane URL sent in `ServerHello` & used for OAuth callbacks |
+| `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem`, `data/key.pem` (`/data/...` in Docker) | Auto-generated TLS cert/key |
+| `AIRHAND_HTTP_CERT` / `AIRHAND_HTTP_KEY` | reuses `AIRHAND_CERT`/`KEY` | Optional separate HTTPS cert/key |
+| `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs for generated cert |
+| `AIRHAND_DB` | `airhand.db` next to cert | SQLite DB; startup fails if unreadable or newer schema |
 | `AIRHAND_MAX_SESSIONS` | `4` | Max simultaneous controllers per host |
-| `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max simultaneous connections per IPv4 address / IPv6 /64 (a web console uses one per browser tab; raise it if many hosts share one public IP) |
-| `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 address / IPv6 /48 per 10 minutes (getting an existing code back doesn't count) |
-| `AIRHAND_CONNECTS_PER_MINUTE` | `6` | Max connections per minute from one IPv4 address / IPv6 /64 to the same host (never lower than `AIRHAND_MAX_SESSIONS`; raise it if many controllers behind one public IP connect to the same host) |
-| `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Clipboard file transfer: the most one paste may send through the relay (`512KiB`, `2GiB` or a byte count; `0`: the relay carries no files; `unlimited`: no limit). Doesn't apply while the two ends have a direct path. The server only sees ciphertext and enforces it per stream: it's a resource limit, not a security boundary |
+| `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max concurrent connections per IPv4 / IPv6 `/64` |
+| `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 / IPv6 `/48` per 10 min |
+| `AIRHAND_CONNECTS_PER_MINUTE` | `6` | Max connect attempts per IPv4 / IPv6 `/64` per min to same host (`>= AIRHAND_MAX_SESSIONS`) |
+| `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Max clipboard paste over relay (`0`, `unlimited`, `512KiB`, `2GiB`, or bytes; direct path unlimited) |
 | `RUST_LOG` | `info` | Log level |
 
-The image (`ghcr.io/tsymq-live/airhand-plus-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
+The distroless image (`ghcr.io/tsymq-live/airhand-plus-server`, ~28 MB) runs as root so bind-mounted `data/` is always writable.
 
-**UDP buffers**: the server sets its socket's send and receive buffers to 8 MiB (the system default is only about 208 KB, which a burst of video at a few tens of Mbps fills up, dropping whole batches of packets: stutter and latency spikes). The Linux kernel silently caps anything above `net.core.rmem_max` / `wmem_max` (this can't be changed from inside the container; set it on the host), and the server logs a warning at startup when that happens:
+**UDP buffers**: Server requests 8 MiB socket buffers; raise host kernel caps to avoid video bursts dropping packets:
 
 ```bash
 sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
-# to keep it after a reboot:
 echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand-plus.conf
 ```
 
 ## Web console (Docker)
 
-The controller can also run in a container: start it with Docker Compose and open one port in a browser to get the console, with nothing to install or build on the computer you control from. It's the same console as the desktop one (several sessions, multi-screen overview, quality, sound, clipboard…); the computers being controlled still run the Airhand Plus client.
+Runs the controller in Docker and exposes the React console on one HTTP+HTTPS port (`8090` host → `8080` container):
 
 ```bash
 cd web
-AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<relay certificate fingerprint> docker compose up -d
-# or: cp .env.example .env, edit it, then just docker compose up -d
+AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp> docker compose up -d
+# or edit .env from .env.example and run: docker compose up -d
 ```
 
-Then open it in a browser:
-
-- On the computer running the container: `http://localhost:8090`
-- From other computers: `https://<this computer's address>:8090`
-
-The same port speaks both HTTP and HTTPS. Browsers only offer WebCodecs video decoding on secure pages (HTTPS or localhost), so use https:// from other computers (opened over http://, the page links you to the https address). The certificate is a self-signed one generated on first start and kept in `web/data/` (a bind mount; keep that directory so the browser doesn't warn again); the first time, the browser warns about it, and you continue to the site. Needs Chrome / Edge, Safari 16.4+ or Firefox 130+.
-
-Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
+Access via `http://localhost:8090` locally or `https://<host>:8090` remotely (WebCodecs requires HTTPS or localhost; self-signed cert saved in `web/data/`). Requires Chrome/Edge, Safari 16.4+, or Firefox 130+.
 
 | Variable | Default | Description |
 |---|---|---|
-| `AIRHAND_SERVER` | (required) | Relay server address `host:port` |
-| `AIRHAND_API_URL` | empty (learned from signaling) | Explicit HTTP/HTTPS URL for the relay's control plane when accessed through the web console (proxies account login, device binding, and cloud device sync) |
-| `AIRHAND_SERVER_FP` | empty | Relay certificate fingerprint. Empty means the relay's certificate is remembered on the first connection (`data/server-trust.txt`) and a different one is refused later; delete that file if the relay really gets a new certificate |
-| `AIRHAND_NAME` | `Airhand Plus Web` | The name shown in the host's tray under who is controlling it |
-| `AIRHAND_WEB_IDENTITY` | `controller-key.txt` next to `AIRHAND_WEB_CERT` (`/data/controller-key.txt` in the image) | The web console's end-to-end identity (one private key shared by all tabs, file mode 600). Computers paired with the web console recognize it by this key; without a place to keep it the key lives in memory and every restart needs pairing again. Account sessions and cloud device lists are isolated per browser via `HttpOnly` session cookies and protected against CSRF by a same-origin `X-Airhand-Web: 1` header. End-to-end encryption ends at the web console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |
-| `AIRHAND_WEB_PASSWORD` | empty | Access password: the browser shows a login prompt, any user name works. Empty means anyone who can reach the port can use the console (connecting to a computer still needs its control code) |
-| `AIRHAND_WEB_PORT` | `8090` | Port published on the Docker host |
-| `AIRHAND_VERSION` | `latest` | Image version to run (see [Images and upgrades](#images-and-upgrades)) |
-| `AIRHAND_WEB_CERT_NAMES` | `localhost` | Names / IPs written into the generated HTTPS certificate (comma-separated). List the address you actually use if you want the OS to trust the certificate |
-| `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY` | `/data/cert.pem` / `/data/key.pem` | HTTPS certificate paths; to use your own certificate, put it in `web/data/` (or change these paths) |
+| `AIRHAND_SERVER` | (required) | Relay `host:port` |
+| `AIRHAND_API_URL` | empty (from signaling) | Explicit control-plane base URL for proxied account/device APIs |
+| `AIRHAND_SERVER_FP` | empty | Relay SHA-256 cert fingerprint; empty uses TOFU (`data/server-trust.txt`) |
+| `AIRHAND_NAME` | `Airhand Plus Web` | Controller name shown in host tray |
+| `AIRHAND_WEB_IDENTITY` | `controller-key.txt` (`/data/controller-key.txt`) | Shared E2EE identity (mode `0600`). Browser accounts are isolated per session cookie (`HttpOnly` + `X-Airhand-Web: 1` CSRF). E2EE terminates here ([Security](security.md#end-to-end-encryption)) |
+| `AIRHAND_WEB_PASSWORD` | empty | Optional HTTP Basic gate password (any username) |
+| `AIRHAND_WEB_PORT` | `8090` | Published Docker host TCP port |
+| `AIRHAND_VERSION` | `latest` | Image tag ([Images and upgrades](#images-and-upgrades)) |
+| `AIRHAND_WEB_CERT_NAMES` | `localhost` | SANs (comma-separated) for auto-generated HTTPS cert |
+| `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY` | `/data/cert.pem`, `/data/key.pem` | HTTPS cert/key paths |
 | `RUST_LOG` | `info` | Log level |
 
-- Each browser tab is a separate console with its own connection to the relay; closing or reloading the tab disconnects its sessions (the browser asks first while there are sessions). If the connection to the web service drops, the page reconnects and the sessions resume on their own
-- Frames are acknowledged only once the browser has them, so the host's in-flight control covers the service-to-browser link too, and a slow link there doesn't make frames pile up. The latency in the toolbar is the service-host round trip plus the browser-service round trip, so run the service close to the browser (on the same LAN, for example)
-- The clipboard is the browser's: text copied on the remote computer is written to this computer's clipboard (while the page is in front); text copied here is sent when you come back to the page, which needs the browser's permission to read the clipboard (Chrome / Edge ask the first time). Firefox doesn't let pages read the clipboard on their own, so there it only syncs from the remote side
-- Outside fullscreen the browser keeps some shortcuts (Ctrl+W, Ctrl+T…) for itself; in fullscreen Chrome / Edge lock the keyboard, so the Win key, Alt+Tab and the like go to the remote computer
-- Behind a reverse proxy (for your own domain and certificate): proxy to the container's `http://…:8080`, forward WebSockets (`/ws`) and keep the `Host` header (or set `X-Forwarded-Host`), otherwise the WebSocket is rejected as cross-site. A sub-path works too
-- The image (`ghcr.io/tsymq-live/airhand-plus-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It needs outbound UDP (to the relay), outbound TCP HTTP/HTTPS (to the relay control plane on TCP 8091 or `AIRHAND_API_URL` when account features are used), and this one inbound TCP port
+- Each tab is a separate session; browser confirms closing active sessions and auto-reconnects on transient drops.
+- Frame ACKs wait for browser receipt, so latency reflects relay-to-host + service-to-browser RTT (deploy near browsers).
+- Clipboard: Chrome/Edge prompt once for `readText`; Firefox syncs remote→local only. Fullscreen Chrome/Edge lock system shortcuts (`Win`, `Alt+Tab`).
+- Reverse proxy: proxy HTTP to `:8080`, forward WebSockets (`/ws`), and preserve `Host` (or `X-Forwarded-Host`). Sub-paths work.
+- Image (`ghcr.io/tsymq-live/airhand-plus-web`, ~30 MB, distroless/root) needs outbound UDP (`4433`), outbound TCP (`8091` or `AIRHAND_API_URL` if accounts used), and inbound `8080/tcp`.
 
 ## Images and upgrades
 
-Every release also publishes the Docker images of the relay server and the web console to the GitHub Container Registry, for linux/amd64 and linux/arm64:
+Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/airhand-plus-server` (`docker-compose.yml`) and `ghcr.io/tsymq-live/airhand-plus-web` (`web/docker-compose.yml`). Tagged by full version (`0.4.2`, `0.4.2-rc.1`), minor (`0.4`), and `latest`.
 
-| Image | For |
-|---|---|
-| `ghcr.io/tsymq-live/airhand-plus-server` | Relay server (`docker-compose.yml`) |
-| `ghcr.io/tsymq-live/airhand-plus-web` | Web console (`web/docker-compose.yml`) |
-
-Every release is tagged with its version (`0.4.2`; pre-releases `0.4.2-rc.1`); stable releases also move the minor-version tag (such as `0.4`) and `latest`.
-
-Both Compose files use `latest`, the newest stable release, by default. `docker compose up -d` pulls the image if it isn't on the machine yet, and builds it from source only if the pull fails (for example, when there's no published image for this platform); an image already on the machine is used as is and never updated on its own.
-
-- **Upgrade**:
-
-  ```bash
-  docker compose pull     # fetch the newest image
-  docker compose up -d    # recreate the container from it; the certificates and database in data/ are kept
-  ```
-
-  Back up the relay's `data/` first (a newer server may upgrade the database format, see [Relay server](#relay-server)). Upgrade the clients, web console and relay together
-- **Pin a version**: put `AIRHAND_VERSION=0.4.2` in a `.env` file next to the Compose file (the repository root for the relay, `web/.env` for the web console). All `docker compose` commands then use that version, and `docker compose pull` doesn't move past it. To upgrade, change the version and run the two commands above; to go back, change it back to the old version (and, for the relay, restore the `data/` backup from before the upgrade)
-- **Build from source** (you changed the code, or want changes that aren't released yet): `docker compose up -d --build`. The built image gets the same name as above, so a later `docker compose pull` replaces it with the published one
-- Without Compose, run the image directly, e.g. the relay (pass environment variables with `-e`):
-
-  ```bash
-  docker run -d --name airhand-plus-server --restart unless-stopped \
-    -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest
-  ```
+- **Upgrade** (back up relay `data/` first): `docker compose pull && docker compose up -d`
+- **Pin version**: set `AIRHAND_VERSION=0.4.2` in `.env` (`web/.env` for web console)
+- **Build from source**: `docker compose up -d --build`
+- **Direct Docker run**: `docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

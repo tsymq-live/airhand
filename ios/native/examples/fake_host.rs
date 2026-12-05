@@ -70,7 +70,7 @@ fn main() {
     let saved = Arc::new(Mutex::new(saved));
     let cfg: HostConfig = serde_json::from_value(serde_json::json!({
         "server": server, "fingerprint": "", "name": "Fake PC", "os": "Windows 11 (fake)",
-        "version": "0.4.1", "reclaim": saved.lock().unwrap().get("reclaim").cloned().unwrap_or_default(),
+        "version": "0.4.2", "reclaim": saved.lock().unwrap().get("reclaim").cloned().unwrap_or_default(),
         "pairing": saved.lock().unwrap().get("pairing").cloned().unwrap_or_default(),
         "identity": saved.lock().unwrap().get("identity").cloned().unwrap_or_default(),
         "displays": [{"index":0,"name":"Fake","x":0,"y":0,"width":w,"height":h,"primary":true}],
@@ -79,7 +79,6 @@ fn main() {
     .unwrap();
     let host = Host::start(cfg).expect("host");
 
-    // 鼠标位置（控制端发来的绝对坐标，0..1 × 10000）
     let mouse = Arc::new((AtomicU32::new(5000), AtomicU32::new(5000)));
     let settings = Arc::new(Mutex::new((30u8, 4000u32, false)));
     {
@@ -204,7 +203,6 @@ fn main() {
     }
 }
 
-/// 移动的彩色条纹 + 跟着鼠标的十字 + 左上角的走动方块（看得出卡没卡）
 fn draw(f: &mut I420, n: u64, mouse: &(AtomicU32, AtomicU32)) {
     let (w, h) = (f.w, f.h);
     for y in 0..h {

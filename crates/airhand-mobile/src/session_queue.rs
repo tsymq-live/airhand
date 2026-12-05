@@ -1,5 +1,3 @@
-//! 控制端到 Kotlin 的会话信箱。视频和控制事件可靠、有字节预算；音频独立，只保留最近几包。
-//! 不能静默丢弃等待 Kotlin ACK 的视频，否则发送端窗口会永远关闭。可靠队列满时显式结束会话。
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -106,7 +104,6 @@ impl SessionUi for SessionQueue {
         if s.closed {
             return Err(UiClosed);
         }
-        // 音频不占用可靠队列的额度，不挤掉视频、Hello 或 Bye。
         if packet.len() > media::MAX_AUDIO_PACKET {
             return Ok(());
         }
@@ -153,7 +150,6 @@ mod tests {
         let mut flow = FlowState::default();
         q.event(SessionEvent::Clipboard { text: "hi".into() })
             .unwrap();
-        // 在途的帧最多这么多
         for seq in 1..=MAX_WINDOW {
             let p = VideoHeader {
                 seq,

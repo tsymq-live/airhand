@@ -128,13 +128,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/**
- * 远程终端（全屏）：上面一条标题栏（连的是哪台、延迟、菜单），中间是终端（[TerminalWebView]），
- * 下面是快捷键栏（Esc、Tab、Ctrl、Alt、方向键……），弹出软键盘时终端缩到键盘上面（对方跟着改终端的大小）。
- *
- * 会话本身在 [TerminalSession] 里（属于整个应用），这个界面只是显示它：返回键回到首页、终端保持打开
- * （首页上点一下回来），菜单里"关闭终端"才结束它（里面的程序随之结束）。
- */
 class TerminalActivity : ComponentActivity() {
     private val app get() = AirhandApp.instance
     private var session: TerminalSession? = null
@@ -160,17 +153,9 @@ class TerminalActivity : ComponentActivity() {
                 TerminalScreen(s, k, input, onLeave = ::finish)
             }
         }
-        // 焦点放在接键盘的视图上（还不弹出软键盘）：外接键盘按键时界面上的按钮不会出现焦点框
         input.post { input.requestFocus() }
     }
 
-    /**
-     * 外接键盘（和别的应用模拟的按键）：连着的时候发给终端（特殊键按名字，别的按打出来的字），不管焦点在哪：
-     * 回车、方向键不会去按界面上的按钮。返回、音量键这些留给本机。
-     * 输入法要的键（打拼音）在这之前已经给了它，软键盘发来的按键走输入连接（[TerminalInputView]）。
-     *
-     * RestrictedApi：androidx 的 ComponentActivity 把它重写的这个方法标成了库内部的，其实是 Activity 的公开方法
-     */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val s = session
@@ -214,11 +199,9 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
 
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onLeave() }
 
-    // 键盘：点一下终端、快捷键栏上的按钮打开；用系统的返回收起时同步状态
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(keyboard, live) { if (keyboard && live) input.showKeyboard() else input.hideKeyboard() }
-    // 程序退出了、开不了：收起键盘（不然挡着卡片上的按钮）
     LaunchedEffect(termState) {
         if (termState == TerminalSession.TermState.EXITED || termState == TerminalSession.TermState.FAILED) keyboard = false
     }
@@ -237,7 +220,6 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
         }
     }
 
-    // 页面上的手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
     LaunchedEffect(s) {
         var lastBell = 0L
         s.gestures.collect { g ->
@@ -263,11 +245,8 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
         }
     }
 
-    // 返回键：回到首页，终端保持打开（软键盘开着时是系统先收起键盘）
     BackHandler { onLeave() }
 
-    // 软键盘盖在终端上、终端不改大小（不然每开关一次键盘对方就重排一次，见 terminal.js）：快捷键栏挪到键盘上面，
-    // 盖住终端底下这么高（键盘比导航栏高出的部分），页面把光标所在的行挪到它上面
     val density = LocalDensity.current
     val lift = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
     val liftDp = with(density) { lift.toDp() }
@@ -329,7 +308,6 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // 页面换了（页面的进程没了，会话换了一个新的）时换上新的
             key(web) {
                 AndroidView(
                     factory = { c -> web.also { it.attach(c) } },
@@ -361,7 +339,6 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
 
             ConnectionStatus(s, phase, who, onClose = { app.endTerminal(s) })
 
-            // 组字中的文字（拼音等），显示在快捷键栏上方
             if (keys.composing.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -498,7 +475,6 @@ private fun TopBar(
                     leadingIcon = { Icon(Icons.Outlined.KeyboardDoubleArrowDown, null) },
                     onClick = onBottom,
                 )
-                // 字号：− 13 +
                 Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { s.setFont(font - 1) }, enabled = font > Settings.TERMINAL_FONT_MIN) {
                         Icon(Icons.Outlined.Remove, stringResource(R.string.terminal_font_smaller))
@@ -529,7 +505,6 @@ private fun TopBar(
     }
 }
 
-/** 终端里的程序退出了 / 开不了终端：重新打开一个，或者关掉 */
 @Composable
 private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClose: () -> Unit) {
     val ctx = LocalContext.current
@@ -539,7 +514,6 @@ private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClo
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.6f))
-            // 盖住的时候点不到终端
             .pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
     ) {
@@ -584,7 +558,6 @@ private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClo
     }
 }
 
-/** 会话不在正常连着时盖在终端上的说明：正在连接、断线重连、等对方上线、已结束（和远程画面的 SessionStatus 一样） */
 @Composable
 private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who: String, onClose: () -> Unit) {
     val ctx = LocalContext.current
@@ -605,7 +578,6 @@ private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.72f))
-                // 盖住的时候点不到终端
                 .pointerInput(Unit) { detectTapGestures { } },
             contentAlignment = Alignment.Center,
         ) {
@@ -641,7 +613,6 @@ private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who
     }
 }
 
-/** 快捷键栏：终端里常用、软键盘上没有的键；最右边是粘贴和键盘的开关 */
 @Composable
 private fun KeyBar(keys: TerminalKeys, keyboardOpen: Boolean, onPaste: () -> Unit, onKeyboard: () -> Unit, modifier: Modifier) {
     Row(
@@ -660,7 +631,6 @@ private fun KeyBar(keys: TerminalKeys, keyboardOpen: Boolean, onPaste: () -> Uni
         ) {
             Key("Esc") { keys.key("Escape") }
             Key("Tab") { keys.key("Tab") }
-            // Shift + Tab：反向（claude code 用它切换模式）
             Key("⇧Tab") { keys.key("Tab", shift = true) }
             ModKey("Ctrl", keys.ctrl) { keys.toggleCtrl() }
             ModKey("Alt", keys.alt) { keys.toggleAlt() }
@@ -690,9 +660,6 @@ private fun KeyBar(keys: TerminalKeys, keyboardOpen: Boolean, onPaste: () -> Uni
     }
 }
 
-/**
- * 快捷键栏上的一个键：松手时按一下（在键上开始横着滑是滚动快捷键栏，不算按）；`repeat` 的按住不放一会儿之后连着按
- */
 @Composable
 private fun Key(label: String, repeat: Boolean = false, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
@@ -739,7 +706,6 @@ private fun Key(label: String, repeat: Boolean = false, onClick: () -> Unit) {
     }
 }
 
-/** Ctrl / Alt：点一下对下一个键有效，再点锁定，再点取消（和远程画面的快捷键栏一样） */
 @Composable
 private fun ModKey(label: String, state: Sticky, onClick: () -> Unit) {
     Box(
@@ -764,7 +730,6 @@ private fun ModKey(label: String, state: Sticky, onClick: () -> Unit) {
     }
 }
 
-/** 复制文字：终端里最近的输出，选中一段复制，或者全部复制 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun CopySheet(text: String, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
@@ -793,7 +758,6 @@ private fun CopySheet(text: String, onCopy: (String) -> Unit, onDismiss: () -> U
             if (text.isEmpty()) {
                 Text(stringResource(R.string.terminal_copy_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                // 一打开就在最后（最新的输出）
                 val scroll = rememberScrollState()
                 var atEnd by remember { mutableStateOf(false) }
                 LaunchedEffect(scroll.maxValue) {

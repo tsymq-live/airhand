@@ -21,7 +21,6 @@ export interface GpuStatus {
 
 const DEVICE_PREFIX = "device:";
 
-/** Map a structured preference into a <select> option value without splitting colons inside device IDs. */
 export function preferenceToOptionValue(pref: GpuPreference): string {
   switch (pref.mode) {
     case "auto":
@@ -33,7 +32,6 @@ export function preferenceToOptionValue(pref: GpuPreference): string {
   }
 }
 
-/** Parse a <select> option value back into a structured GpuPreference. */
 export function optionValueToPreference(value: string): GpuPreference {
   if (value === "auto") return { mode: "auto" };
   if (value === "software") return { mode: "software" };

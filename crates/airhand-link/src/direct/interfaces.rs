@@ -1,5 +1,3 @@
-//! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
@@ -7,7 +5,6 @@ use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
 use tracing::debug;
 
-/// 系统枚举可能阻塞。枚举失败时照样发中转观察到的地址和路由选出的地址。
 pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32) {
     let interfaces = tokio::task::spawn_blocking(if_addrs::get_if_addrs)
         .await
@@ -32,8 +29,6 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
             .insert(SocketAddr::new(ip, local.port()));
     }
 
-    // 每块网卡先取一个地址，再取第二个。同一层里普通接口优先于点对点隧道，IPv4 优先于 IPv6。
-    // 固定顺序也使下一轮可以从上次没发到的地方继续，与系统枚举地址的先后无关。
     let mut extra = Vec::new();
     for ((point_to_point, _), addrs) in by_interface {
         for (ordinal, addr) in addrs.into_iter().enumerate() {

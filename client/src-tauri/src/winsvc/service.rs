@@ -1,13 +1,3 @@
-//! `--service`：系统服务（SYSTEM，会话 0）。
-//!
-//! 只做一件事：在当前的控制台会话里以 SYSTEM 身份运行被控端（`airhand.exe --agent`，见 [`super::agent`]），并看护它：
-//!
-//! * 控制台会话变了（切换用户、注销后回到登录界面）就把被控端挪过去；
-//! * 被控端意外退出就重新启动（退避 1 → 30 秒，运行超过一分钟后从头算）；
-//! * 服务停止时通知被控端退出（它会断开控制端、关闭到服务器的连接），5 秒内没有退出就强制结束。
-//!
-//! 被控端监视服务进程，服务进程意外退出时它也退出，不会留下没人管的被控端。
-
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -39,7 +29,6 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use super::SERVICE_NAME;
 
-/// 句柄，Drop 时关闭
 struct Owned(HANDLE);
 
 impl Drop for Owned {
@@ -50,15 +39,12 @@ impl Drop for Owned {
     }
 }
 
-// 内核对象句柄可以在线程之间使用
 unsafe impl Send for Owned {}
 unsafe impl Sync for Owned {}
 
 struct Globals {
     status: SendHandle,
-    /// 服务要停止了（手动重置）
     stop: Owned,
-    /// 会话有变化（自动重置）
     session: Owned,
 }
 
@@ -68,7 +54,6 @@ unsafe impl Sync for SendHandle {}
 
 static GLOBALS: OnceLock<Globals> = OnceLock::new();
 
-/// 由服务管理器启动时的入口
 pub fn run() -> i32 {
     super::init_debug_logging();
     let mut name: Vec<u16> = SERVICE_NAME.encode_utf16().chain([0]).collect();
@@ -79,7 +64,6 @@ pub fn run() -> i32 {
         },
         SERVICE_TABLE_ENTRYW::default(),
     ];
-    // 阻塞到服务停止
     match unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } {
         Ok(()) => 0,
         Err(e) => {
@@ -166,7 +150,6 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     report(SERVICE_RUNNING, Duration::ZERO);
     info!("service started (version {})", crate::config::VERSION);
 
-    // 按 config.toml 同步开机自动启动（手动改过配置文件的话以文件为准）
     if let Err(e) = super::apply_autostart(crate::config::settings().autostart) {
         warn!("can't apply the autostart setting: {e:#}");
     }
@@ -177,10 +160,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     report(SERVICE_STOPPED, Duration::ZERO);
 }
 
-/// 运行中的被控端进程
 struct Agent {
     process: Owned,
-    /// 通知它退出的事件（被控端继承了这个句柄）
     stop: Owned,
     session: u32,
     started: Instant,
@@ -191,7 +172,6 @@ impl Agent {
         unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
     }
 
-    /// 通知被控端退出，等它一会儿，还不退出就强制结束
     fn stop(self) {
         unsafe {
             let _ = SetEvent(self.stop.0);
@@ -211,7 +191,6 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
     let mut backoff = Duration::from_secs(1);
     let mut next_try = Instant::now();
     loop {
-        // 0xFFFFFFFF：正在切换会话；会话 0 不能显示界面
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(a) = &agent {
             if a.exited() {
@@ -264,7 +243,6 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
     }
 }
 
-/// 以 SYSTEM 身份（复制服务自己的令牌，改成目标会话）在 `session` 的 `winsta0\default` 桌面上运行 `airhand.exe --agent`
 fn spawn_agent(session: u32) -> Result<Agent> {
     unsafe {
         let mut token = HANDLE::default();
@@ -298,7 +276,6 @@ fn spawn_agent(session: u32) -> Result<Agent> {
         )
         .context("SetTokenInformation(TokenSessionId)")?;
 
-        // 被控端继承这个事件的句柄，服务用它通知被控端退出
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: std::ptr::null_mut(),

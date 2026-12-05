@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
 struct ConnectView: View {
     @Bindable var app: AppModel
     @State private var digits = ""
@@ -9,7 +8,6 @@ struct ConnectView: View {
     @State private var renaming: SavedDevice?
     @State private var newName = ""
     @State private var deleting: SavedDevice?
-    /// 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
     @State private var replacing: (code: String, hostKey: String?, resume: String?)?
     @State private var closingTerminal = false
     @State private var selectedGroup: String? = nil
@@ -66,9 +64,7 @@ struct ConnectView: View {
                 let n = groupInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 newGroupSheet = false
                 if !n.isEmpty {
-                    Task {
-                        do { try await app.account.createGroup(n) } catch { app.show(error.localizedDescription) }
-                    }
+                    runAccount { try await app.account.createGroup(n) }
                 }
             }
             Button(L.t("cancel"), role: .cancel) { newGroupSheet = false }
@@ -78,9 +74,7 @@ struct ConnectView: View {
             Button(L.t("save")) {
                 if let g = renamingGroup {
                     let n = groupInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Task {
-                        do { try await app.account.renameGroup(g.id, name: n) } catch { app.show(error.localizedDescription) }
-                    }
+                    runAccount { try await app.account.renameGroup(g.id, name: n) }
                 }
                 renamingGroup = nil
             }
@@ -93,13 +87,9 @@ struct ConnectView: View {
             Button(L.t("save")) {
                 let n = cloudNameInput
                 if let d = renamingOwned {
-                    Task {
-                        do { try await app.account.renameOwnedDevice(d.id, alias: n) } catch { app.show(error.localizedDescription) }
-                    }
+                    runAccount { try await app.account.renameOwnedDevice(d.id, alias: n) }
                 } else if let d = renamingCloudSaved {
-                    Task {
-                        do { try await app.account.renameSavedDevice(d.id, alias: n) } catch { app.show(error.localizedDescription) }
-                    }
+                    runAccount { try await app.account.renameSavedDevice(d.id, alias: n) }
                 }
                 renamingOwned = nil
                 renamingCloudSaved = nil
@@ -113,9 +103,7 @@ struct ConnectView: View {
                             titleVisibility: .visible, presenting: deletingGroup) { g in
             Button(L.t("delete"), role: .destructive) {
                 if selectedGroup == g.id { selectedGroup = nil }
-                Task {
-                    do { try await app.account.deleteGroup(g.id) } catch { app.show(error.localizedDescription) }
-                }
+                runAccount { try await app.account.deleteGroup(g.id) }
             }
         } message: { g in
             Text(L.t("account_group_delete_text", g.name))
@@ -123,36 +111,16 @@ struct ConnectView: View {
         .confirmationDialog(L.t("account_move_group"), isPresented: Binding(get: { movingTarget != nil }, set: { if !$0 { movingTarget = nil } }),
                             titleVisibility: .visible) {
             if let t = movingTarget {
-                Button(L.t("account_group_ungrouped")) {
-                    Task {
-                        do {
-                            if t.isOwned { try await app.account.moveOwnedDevice(t.id, groupId: nil) } else {
-                                try await app.account.moveSavedDevice(t.id, groupId: nil)
-                            }
-                        } catch { app.show(error.localizedDescription) }
-                    }
-                    movingTarget = nil
-                }
+                Button(L.t("account_group_ungrouped")) { moveDevice(t, to: nil) }
                 ForEach(app.account.cloud.groups) { g in
-                    Button(g.name) {
-                        Task {
-                            do {
-                                if t.isOwned { try await app.account.moveOwnedDevice(t.id, groupId: g.id) } else {
-                                    try await app.account.moveSavedDevice(t.id, groupId: g.id)
-                                }
-                            } catch { app.show(error.localizedDescription) }
-                        }
-                        movingTarget = nil
-                    }
+                    Button(g.name) { moveDevice(t, to: g.id) }
                 }
             }
         }
         .confirmationDialog(L.t("account_unbind_device_title"), isPresented: Binding(get: { unbindingOwned != nil }, set: { if !$0 { unbindingOwned = nil } }),
                             titleVisibility: .visible, presenting: unbindingOwned) { d in
             Button(L.t("account_unbind"), role: .destructive) {
-                Task {
-                    do { try await app.account.unbindOwnedDevice(d.id) } catch { app.show(error.localizedDescription) }
-                }
+                runAccount { try await app.account.unbindOwnedDevice(d.id) }
             }
         } message: { d in
             Text(L.t("account_unbind_device_text", d.label))
@@ -160,9 +128,7 @@ struct ConnectView: View {
         .confirmationDialog(L.t("device_delete_title"), isPresented: Binding(get: { deletingCloudSaved != nil }, set: { if !$0 { deletingCloudSaved = nil } }),
                             titleVisibility: .visible, presenting: deletingCloudSaved) { d in
             Button(L.t("delete"), role: .destructive) {
-                Task {
-                    do { try await app.account.deleteSavedDevice(d.id) } catch { app.show(error.localizedDescription) }
-                }
+                runAccount { try await app.account.deleteSavedDevice(d.id) }
             }
         } message: { d in
             Text(L.t("device_delete_text", d.label))
@@ -188,7 +154,6 @@ struct ConnectView: View {
         }
     }
 
-    /// 终端还开着（连着或者在重连）：首页上显示它的卡片，点一下回去
     private static func showsCard(_ p: RemoteSession.Phase) -> Bool {
         switch p {
         case .live, .reconnecting: return true
@@ -257,7 +222,6 @@ struct ConnectView: View {
         .buttonStyle(.plain)
     }
 
-    /// 终端还开着：点一下回到终端，右边的 × 关掉它（先问一下）
     private func terminalCard(_ t: TerminalSession) -> some View {
         Button { app.showingTerminal = true } label: {
             HStack(spacing: 12) {
@@ -279,8 +243,6 @@ struct ConnectView: View {
         }
         .buttonStyle(.plain)
     }
-
-    // ── 控制码 ──
 
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
     private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
@@ -322,7 +284,6 @@ struct ConnectView: View {
                     .tint(Theme.cardHi)
                     Spacer()
                 }
-                // 终端（不传画面）和连接（远程画面），和桌面控制台一样并排。输满控制码时用的是最近一次点的那种（实心的）
                 HStack(spacing: 10) {
                     let ready = Code.parse(digits) != nil
                     let preferTerminal = app.settings.preferTerminal
@@ -352,7 +313,6 @@ struct ConnectView: View {
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    /// 点了“终端” / “连接”：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连）
     private func choose(terminal: Bool) {
         if app.settings.preferTerminal != terminal { app.settings.preferTerminal = terminal }
         if Code.parse(digits) != nil { submit() } else { focused = true }
@@ -375,7 +335,6 @@ struct ConnectView: View {
         if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code) }
     }
 
-    /// 在这台电脑上开远程终端。开着别的电脑的终端时先问一下（[replacing]）
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
         if let t = app.terminal, t.code != code, Self.showsCard(t.phase) {
             replacing = (code, hostKey, resume)
@@ -383,8 +342,6 @@ struct ConnectView: View {
         }
         app.openTerminal(code: code, hostKey: hostKey, resume: resume)
     }
-
-    // ── 云端账号设备与分组 ──
 
     private func matchesGroup(_ groupId: String?) -> Bool {
         switch selectedGroup {
@@ -407,9 +364,7 @@ struct ConnectView: View {
                 }
                 Spacer()
                 Button {
-                    Task {
-                        do { _ = try await acct.refreshDevices() } catch { app.show(error.localizedDescription) }
-                    }
+                    runAccount { _ = try await acct.refreshDevices() }
                 } label: {
                     if acct.loading {
                         ProgressView().controlSize(.small)
@@ -551,8 +506,6 @@ struct ConnectView: View {
         .buttonStyle(.plain)
     }
 
-    // ── 我的设备 ──
-
     private var devices: some View {
         let cloudCodes: Set<String> = app.account.signedIn
             ? Set(app.account.cloud.ownedDevices.map(\.code) + app.account.cloud.savedDevices.map(\.code))
@@ -602,9 +555,25 @@ struct ConnectView: View {
         app.devices.remove(d.code)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
     }
+
+    private func runAccount(_ op: @escaping () async throws -> Void) {
+        Task {
+            do { try await op() } catch { app.show(error.localizedDescription) }
+        }
+    }
+
+    private func moveDevice(_ target: (isOwned: Bool, id: String), to groupId: String?) {
+        movingTarget = nil
+        runAccount {
+            if target.isOwned {
+                try await app.account.moveOwnedDevice(target.id, groupId: groupId)
+            } else {
+                try await app.account.moveSavedDevice(target.id, groupId: groupId)
+            }
+        }
+    }
 }
 
-/// 6 个数字格子
 struct CodeBoxes: View {
     let digits: String
     let focused: Bool
@@ -642,7 +611,6 @@ private struct Blink: ViewModifier {
     }
 }
 
-/// 与服务器的连接状态
 struct ServerPill: View {
     let app: AppModel
 
@@ -655,7 +623,6 @@ struct ServerPill: View {
     }
 }
 
-/// 首页的“终端” / “连接”：输满控制码时用的那种是实心的（翡翠绿），另一种是描边的
 private struct ModeButtonStyle: ButtonStyle {
     var primary: Bool
     var enabled: Bool
@@ -675,7 +642,6 @@ private struct ModeButtonStyle: ButtonStyle {
     }
 }
 
-/// “我的设备”里的一行：点一下连远程画面，右边的终端图标只开终端（不传画面）
 struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
@@ -739,7 +705,6 @@ struct DeviceRow: View {
     }
 }
 
-/// 输入配对码（对方要求配对、或者对方的身份变了）
 struct PairingSheet: View {
     let app: AppModel
     let request: AppModel.PairingRequest

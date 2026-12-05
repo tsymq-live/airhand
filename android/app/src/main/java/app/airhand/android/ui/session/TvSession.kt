@@ -82,16 +82,6 @@ import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-/**
- * 电视上的远程画面：只看，不操作。遥控器：
- *
- * * 确认键 / 菜单键：打开右侧菜单（声音、音画同步、显示器、画质、编码格式、画面缩放、信息、断开）
- * * 左 / 右：切换对方的显示器（有多个时）
- * * 返回：关菜单；没开菜单时确认断开
- *
- * 手柄（对方能接时）插到对方电脑上，可以在电视上玩电脑里的游戏；同时按手柄的 Select + Start 打开菜单，
- * 菜单、对话框开着时手柄用来选（见 [Gamepads.paused]）
- */
 @Composable
 fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit: () -> Unit) {
     val ctx = LocalContext.current
@@ -130,7 +120,6 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
         }
     }
     LaunchedEffect(menu, confirmExit) { if (!menu && !confirmExit) runCatching { root.requestFocus() } }
-    // 菜单、对话框开着时手柄用来选；只有手柄的人用 Select + Start 打开菜单
     LaunchedEffect(pads, menu, confirmExit) { pads?.paused = menu || confirmExit }
     DisposableEffect(pads) {
         pads?.onMenuChord = { menu = true }
@@ -155,7 +144,6 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
             .focusRequester(root)
             .focusable()
             .onPreviewKeyEvent { e ->
-                // 菜单里有焦点时，Compose 会拿第一下返回键去清除焦点：这里直接关掉菜单
                 if (menu && e.key.nativeKeyCode == AndroidKeyEvent.KEYCODE_BACK) {
                     if (e.type == KeyEventType.KeyUp) menu = false
                     return@onPreviewKeyEvent true
@@ -183,7 +171,6 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
 
         SessionStatus(session, big = true, onExit = onExit)
 
-        // 被控端的提示（电视只看不操作：不能操作的提示不显示）
         Column(Modifier.align(Alignment.TopCenter).padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (guestThrottled && phase == RemoteSession.Phase.Live) {
                 Text(
@@ -289,9 +276,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.let { "${it.fps.roundToInt()} fps" },
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
-        // 画面走的路：收到画面之后才知道
         stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
-        // 安全码：对方显示的是同一个，不一样就是中间有人
         safety?.let { stringResource(R.string.session_safety, it) },
     )
     Text(
@@ -332,7 +317,6 @@ private fun TvMenu(
             .fillMaxHeight()
             .width(380.dp)
             .background(Color(0xF0101420))
-            // 项目多，屏幕矮的电视上放不下：焦点移到哪一项就滚到哪一项
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
@@ -355,7 +339,6 @@ private fun TvMenu(
             val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
             session.setQuality(next.quality(q.codec))
         }
-        // 编码格式：自动 → 双方都支持的各种格式，按一下换一个；选择会记下来
         if (hello != null) {
             val usable = session.usableCodecs().reversed()
             val prefCodec by session.preferredCodec.collectAsState()
@@ -373,7 +356,6 @@ private fun TvMenu(
             session.setTvScale(next)
         }
         TvMenuItem(Icons.Outlined.Info, stringResource(R.string.tv_info), stringResource(if (info) R.string.on else R.string.off)) { onInfo() }
-        // 手柄：对方说了它能不能接才显示（电脑能接，手机不能）
         val gamepad by session.gamepadState.collectAsState()
         val gamepadOn by session.gamepadEnabled.collectAsState()
         gamepad?.let { st ->

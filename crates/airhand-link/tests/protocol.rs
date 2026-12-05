@@ -1,13 +1,3 @@
-//! 三种界面（桌面 / 网页控制台的 TypeScript、Android 的 Kotlin）和这里共用的协议样例：`tests/protocol.json`。
-//!
-//! * 媒体包：界面按 `airhand_proto::media` 的格式解析（`client/src/lib/media.ts`、`android/.../controller/Protocol.kt`）。
-//!   其中有一个头更长的包（以后的版本在头里加了字段）：界面要按头里的长度找负载；
-//! * 输入事件、界面命令、连接选项：界面拼出来的 JSON 要和这里的一样（`airhand_link::controller::Command`、
-//!   `ConnectOptions`），全都是 camelCase。
-//!
-//! 这个测试检查文件和 Rust 的实现一致；另外两边的测试（`npm test`、`./gradlew testDebugUnitTest`）读同一个文件。
-//! 改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外两边跟上。
-
 use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
@@ -21,14 +11,12 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 交给界面的包（线上的包去掉长度前缀）
 fn packet(header: &[u8], payload: &[u8]) -> Vec<u8> {
     media::frame(header, &[payload])[4..].to_vec()
 }
 
 fn inputs() -> Vec<InputEvent> {
     vec![
-        // 第 0 路画面上的位置不写 stream（只看一个显示器的界面不用管它）
         InputEvent::MouseMove {
             x: 0.5,
             y: 0.25,
@@ -57,7 +45,6 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::System {
             action: SystemAction::Back,
         },
-        // 手柄的状态：按钮是 XInput 的位（A = 0x1000），Y 轴向上为正
         InputEvent::Gamepad {
             pad: 1,
             buttons: 0x1000 | 0x0001,
@@ -79,7 +66,6 @@ fn settings() -> QualitySettings {
         max_short: 1080,
         adaptive: true,
         codec: Codec::H265,
-        // 不带时不把光标画进画面（Android 不带）
         draw_cursor: false,
     }
 }
@@ -109,7 +95,6 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "display", "sid": 3, "index": 1 }),
             Command::Display { sid: 3, index: 1 },
         ),
-        // 多屏同时显示：第 i 项是第 i 路画面（Android 只看一个显示器，不用它）
         (
             json!({ "cmd": "view", "sid": 3, "streams": [{ "display": 1, "maxShort": 720 }, { "display": 0, "maxShort": 0 }] }),
             Command::View {
@@ -137,7 +122,6 @@ fn commands() -> Vec<(Value, Command)> {
                 enabled: true,
             },
         ),
-        // 防窥模式（装了虚拟显示器驱动的 Windows 被控端、允许了辅助功能的 macOS 被控端支持）
         (
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
@@ -181,7 +165,6 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "disconnect", "sid": 3 }),
             Command::Disconnect { sid: 3 },
         ),
-        // 远程终端（终端会话里；手机还没有终端的界面）。接回断线前的终端时带着凭证和收到了哪里
         (
             json!({ "cmd": "terminalOpen", "sid": 3, "term": 1, "size": { "cols": 120, "rows": 40 },
                     "resume": { "token": "0f".repeat(16), "offset": 4096 } }),
@@ -236,7 +219,6 @@ fn commands() -> Vec<(Value, Command)> {
     ]
 }
 
-/// `connect` 的选项（三种界面的 `connect` 命令都是这些字段加上 `code`）
 fn connect_options() -> (Value, ConnectOptions) {
     (
         json!({
@@ -245,7 +227,6 @@ fn connect_options() -> (Value, ConnectOptions) {
             "pairing": "482913",
             "settings": { "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "h265" },
             "audio": true,
-            // 重连时接着保持防窥模式（四种界面都带）
             "privacy": true
         }),
         ConnectOptions {
@@ -290,7 +271,6 @@ fn fixture() -> Value {
         capture_us: capture_us + 16_667,
         reference: None,
     };
-    // 带参考帧扩展的增量帧（协议 v10，头的长度是 30）：界面不用管它，照样按头的长度找负载
     let referenced = VideoHeader {
         seq: 11,
         stream: 0,
@@ -298,7 +278,6 @@ fn fixture() -> Value {
         capture_us: capture_us + 33_333,
         ..delta
     };
-    // 第 1 路画面（多屏同时显示）的关键帧：第几路在第 12 个字节，界面交给那一路的解码器
     let second = VideoHeader {
         seq: 1,
         stream: 1,
@@ -334,7 +313,6 @@ fn fixture() -> Value {
         visibility: CursorVisibility::Hidden,
         shape: None,
     });
-    // 画在画面里的光标（被控端改用了软件光标）：界面照常用绝对坐标，本地光标看设置；形状换成槽位里已有的
     let drawn = media::cursor_packet(&CursorState {
         visibility: CursorVisibility::InFrame,
         shape: Some(CursorSlot {
@@ -342,8 +320,6 @@ fn fixture() -> Value {
             image: None,
         }),
     });
-    // 以后的版本在头里加了一个 8 字节的扩展（类型 0xee、长度 6，头的长度是 32）：
-    // 负载照样从头的长度处开始，不认识的扩展跳过
     let longer = {
         let mut p = AudioHeader {
             seq: 4,
@@ -421,7 +397,6 @@ fn fixture_matches_the_implementation() {
     let text = serde_json::to_string_pretty(&want).unwrap() + "\n";
     let contract_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../client/tests/protocol-contract.ts");
-    // 字面量由 Rust 生成并由 tsc 检查，不能把 JSON.parse 的 any 当作类型契约。
     let contract_data = json!({
         "input": want["input"], "commands": want["commands"], "connectOptions": want["connectOptions"],
     });
@@ -435,7 +410,6 @@ fn fixture_matches_the_implementation() {
         std::fs::write(path(), &text).unwrap();
         std::fs::write(&contract_path, &contract).unwrap();
     }
-    // Windows 上检出的文件可能是 CRLF
     assert_eq!(
         std::fs::read_to_string(contract_path)
             .unwrap()
@@ -461,14 +435,12 @@ fn json_shapes_roundtrip() {
         assert_eq!(parsed, cmd);
         assert_eq!(parsed.sid(), 3);
     }
-    // 认不出的命令是错误（界面会收到 failed）
     assert!(serde_json::from_value::<Command>(json!({ "cmd": "nope", "sid": 1 })).is_err());
     let (json, opts) = connect_options();
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
     );
-    // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),
         ConnectOptions::default()

@@ -1,19 +1,11 @@
-// 本机麦克风的采集（主线程只负责打开和关掉）：getUserMedia → AudioWorklet（mic-worklet.ts：混成单声道、换成 48 kHz、
-// 每 20 ms 一块）→ 经 MessageChannel 直接交给控制台的 Worker（mic-encoder.ts：编成 Opus、打包、发给控制端服务）。
-//
-// 被控端把这些声音放进它的虚拟麦克风 Airhand Microphone，那台电脑上的程序就听得到
-// （协议见 crates/airhand-proto/src/session.rs 的"麦克风"）。打开浏览器的回声消除：远程的声音从这台电脑的扬声器放出来，
-// 不会再被麦克风录回去。
 import workletUrl from "./mic-worklet?worker&url";
 import { MIC_CONFIG } from "./mic-encoder";
 import type { MicControl } from "./mic-worklet";
 
-/** 本机为什么采集不了：浏览器不支持、没允许、没有麦克风、别的原因 */
 export type MicError = "unsupported" | "denied" | "noDevice" | "failed";
 
 let support: Promise<boolean> | null = null;
 
-/** 这个浏览器 / WebView 能不能采集并编码麦克风（getUserMedia、AudioWorklet、WebCodecs 的 Opus 编码） */
 export function micSupported(): Promise<boolean> {
   support ??= (async () => {
     if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") return false;
@@ -35,14 +27,12 @@ function errorOf(e: unknown): MicError {
 }
 
 export class MicCapture {
-  /** 麦克风没了（拔掉了、被系统收回了）：采集已经停了 */
   onEnded: (() => void) | null = null;
 
   private gen = 0;
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
-  /** 把采集到的声音接到 Worker 上；null = 停止 */
   private readonly attach: (port: MessagePort | null) => void;
 
   constructor(attach: (port: MessagePort | null) => void) {
@@ -53,7 +43,6 @@ export class MicCapture {
     return this.node !== null;
   }
 
-  /** 开始采集（第一次会请用户允许使用麦克风）。失败时抛出 MicError；中途被 stop 了就什么也不做 */
   async start(): Promise<void> {
     if (this.running) return;
     const gen = ++this.gen;
@@ -70,7 +59,6 @@ export class MicCapture {
       for (const t of stream.getTracks()) t.stop();
       return;
     }
-    // 不指定采样率：有的浏览器不允许把麦克风接到采样率不一样的 AudioContext 上，换成 48 kHz 由音频线程做
     const ctx = new AudioContext({ latencyHint: "interactive" });
     try {
       await ctx.audioWorklet.addModule(workletUrl);
@@ -81,7 +69,6 @@ export class MicCapture {
         outputChannelCount: [1],
       });
       ctx.createMediaStreamSource(stream).connect(node);
-      // 输出的是静音：接上扬声器只是为了让音频线程一直处理它
       node.connect(ctx.destination);
       const pipe = new MessageChannel();
       node.port.postMessage({ port: pipe.port2 } satisfies MicControl, [pipe.port2]);

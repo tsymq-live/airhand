@@ -1,32 +1,22 @@
-//! 被控端时钟：画面帧和声音包的采集时间都换算到同一个单调时钟（微秒），控制端据此做音画同步。
-//!
-//! 只要两种时间戳来自同一个时钟，控制端就不需要知道两台电脑之间的时钟差：
-//! 未知的时钟差对画面和声音是一样的，比较时会抵消掉。
-
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 static EPOCH: LazyLock<Instant> = LazyLock::new(|| {
     let now = Instant::now();
-    // 留出余量：比首次调用更早的采集时间也不会被截断为 0
     now.checked_sub(Duration::from_secs(60)).unwrap_or(now)
 });
 
-/// 提前确定时钟零点（被控端服务启动时调用）。
 pub fn init() {
     LazyLock::force(&EPOCH);
 }
 
-/// 某一时刻在被控端时钟上的位置（微秒）。
 pub fn us(t: Instant) -> u64 {
     t.saturating_duration_since(*EPOCH).as_micros() as u64
 }
 
-/// 系统 API 给出的时间戳只比现在早这么多以内才可信
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_AGE: Duration = Duration::from_secs(5);
 
-/// `age_secs` 秒之前的时刻（macOS：CoreMedia 主机时钟上的时间差）；稍晚于现在（读取顺序造成的误差）按现在处理。
 #[cfg(target_os = "macos")]
 pub fn ago(age_secs: f64) -> Option<Instant> {
     if !age_secs.is_finite() {
@@ -39,14 +29,12 @@ pub fn ago(age_secs: f64) -> Option<Instant> {
     Instant::now().checked_sub(age)
 }
 
-/// `QueryPerformanceCounter` 计数（DXGI 的 `LastPresentTime`）对应的时刻。
 #[cfg(windows)]
 pub fn from_qpc(ticks: i64) -> Option<Instant> {
     let (now, freq) = qpc();
     from_age(now.checked_sub(ticks)?, freq)
 }
 
-/// 以 100 ns 为单位的 QPC 时间（WASAPI `GetBuffer` 的 `u64QPCPosition`）对应的时刻。
 #[cfg(windows)]
 pub fn from_qpc_100ns(t: u64) -> Option<Instant> {
     let (now, freq) = qpc();
@@ -65,7 +53,6 @@ fn qpc() -> (i64, i64) {
     (now, freq.max(1))
 }
 
-/// `age` 个时钟周期（频率 `freq`）之前的时刻；时间戳稍晚于现在（读取顺序造成的误差）按现在处理。
 #[cfg(windows)]
 fn from_age(age: i64, freq: i64) -> Option<Instant> {
     let age = Duration::from_nanos((age.max(0) as i128 * 1_000_000_000 / freq as i128) as u64);

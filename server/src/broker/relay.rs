@@ -1,5 +1,3 @@
-//! 会话中转、字节统计、纯游客令牌桶限速、实时路径观测与强制断开。
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,9 +20,7 @@ use super::throttle::{BandwidthTracker, SessionThrottle};
 use super::{ActiveSessionSnapshot, Broker, HANDSHAKE_TIMEOUT};
 use crate::nodes::{EdgeSessionStats, ServerMode};
 
-/// 中心直转两端的控制通道最多等这么久
 const PENDING_TTL: Duration = Duration::from_secs(20);
-/// 边缘中继等待首次心跳确认与心跳超时阈值
 const EDGE_PENDING_TTL: Duration = Duration::from_secs(45);
 const EDGE_HEARTBEAT_STALE: Duration = Duration::from_secs(25);
 
@@ -39,9 +35,7 @@ pub(super) struct EdgeSessionLive {
     pub(super) last_seen: Instant,
 }
 
-/// 一个会话：从服务器批准开始，到任何一端的控制通道结束为止
 pub(super) struct Session {
-    /// 两端的连接（编号和连接）
     pub(super) host: (u64, quinn::Connection),
     pub(super) ctrl: (u64, quinn::Connection),
     pub(super) host_code: u32,
@@ -64,24 +58,15 @@ pub(super) struct Session {
     pub(super) edge_live: Mutex<Option<EdgeSessionLive>>,
     pub(super) created: Instant,
     pub(super) started_at_unix: i64,
-    /// 每一端开过哪些通道（第 i 位是 i 号通道），`[被控端, 控制端]`
     pub(super) opened: [u8; 2],
-    /// 每一端同时开着几条帧流，`[被控端, 控制端]`
     pub(super) frames: [u16; 2],
-    /// 每一端同时开着几条文件流
     pub(super) files: [u16; 2],
-    /// 这个会话的文件流一共转发了多少字节
     pub(super) file_bytes: Arc<AtomicU64>,
-    /// 这个会话经中转转发的总字节数
     pub(super) relay_bytes: Arc<AtomicU64>,
-    /// 上一次 1s 采样时的中转字节数与最近每秒速率（B/s）
     pub(super) prev_relay_bytes: AtomicU64,
     pub(super) current_bps: AtomicU64,
-    /// 最近一次经中转转发视频帧流数据的时间（相对于 `created` 的毫秒数；`u64::MAX` 表示尚未通过中转转发过视频）
     pub(super) last_video_ms: Arc<AtomicU64>,
-    /// 会话结束时告诉所有转发任务
     pub(super) ended: watch::Sender<bool>,
-    /// 被控端的一个会话槽位，会话结束时归还
     pub(super) _slot: SlotGuard,
     pub(super) label: String,
 }
@@ -653,7 +638,6 @@ impl Broker {
                 peers.entry(session_id).or_insert(entry)
             };
             let (to, _ended, throttle, sess_bytes) = entry;
-            // 控制数据报（Ping/Pong/画面确认/直连探测）永远不被限速；仅在纯游客且为音频数据报时限速。
             if datagram::kind(&d) == Some(datagram::AUDIO)
                 && let Some(t) = throttle
                 && !t.try_consume_datagram(d.len())
@@ -780,7 +764,6 @@ impl Broker {
                     left: s.file_limit.map(files::wire_size),
                     counted: [s.file_bytes.clone(), self.file_bytes.clone()],
                 });
-                // 控制通道不限速（确保直连 P2P 打洞协商、输入指令和 Bye 永不堵塞）。
                 let throttle = (lane != SessionLane::Control)
                     .then(|| s.throttle.clone())
                     .flatten();

@@ -13,7 +13,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
-/** 最小的 EGL 环境：一个 GLES2 上下文，可以往编码器的输入 Surface 上画 */
 class Egl {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val config: EGLConfig
@@ -77,7 +76,6 @@ class Egl {
     }
 }
 
-/** 把 SurfaceTexture（外部纹理）原样画满当前的 Surface */
 class OesBlit {
     val texture: Int
     private val program: Int
@@ -85,7 +83,6 @@ class OesBlit {
     private val aTex: Int
     private val uTexMatrix: Int
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-        // x, y, s, t（三角形带）
         put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
         position(0)
     }

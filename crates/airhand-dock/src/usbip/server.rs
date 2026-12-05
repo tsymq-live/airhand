@@ -1,9 +1,3 @@
-//! A USB/IP server on TCP: answers device list and import requests, then hands each imported
-//! connection to the device's [`link`](super::link).
-//!
-//! The usbip-win2 backend runs one on loopback for its kernel driver to connect to; the export
-//! backend runs one on any address for `usbip attach` from elsewhere.
-
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -18,18 +12,12 @@ use crate::usbip::link::{self, StartFrame, StartFrameSource};
 use crate::usbip::proto::{self, BUSID_LEN, DEVICE_RECORD_LEN, INTERFACE_RECORD_LEN, OP_COMMON_LEN};
 use crate::usbip::stream::Stream;
 
-/// A client has this long to send its request after connecting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Connections in their handshake at once; more are closed on arrival (unless admitted).
 const MAX_HANDSHAKES: usize = 16;
-/// Connection threads only parse headers and copy small buffers.
 const THREAD_STACK: usize = 256 * 1024;
 
-/// Who may list and import devices.
 pub(crate) enum Admission {
-    /// Anyone who can reach the listening address.
     Any,
-    /// A predicate on the accepted connection (e.g. "owned by the kernel").
     #[cfg_attr(not(windows), allow(dead_code))]
     Only(Box<dyn Fn(&TcpStream) -> bool + Send + Sync>),
 }
@@ -43,8 +31,6 @@ impl Admission {
     }
 }
 
-/// Called with the bus id of an import the server does not export (and the server's own address),
-/// after the client closed the connection.
 pub(crate) type UnknownImport = Box<dyn Fn(&str, SocketAddr) + Send + Sync>;
 
 struct Shared {
@@ -53,7 +39,6 @@ struct Shared {
     on_unknown: Option<UnknownImport>,
     handshakes: AtomicUsize,
     stopping: AtomicBool,
-    /// What isochronous replies of every connection report as their start frame.
     start_frames: StartFrameSource,
 }
 
@@ -64,7 +49,6 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    /// Listens on the first address of `addrs` that can be bound.
     pub(crate) fn bind(
         addrs: &[SocketAddr],
         admission: Admission,
@@ -95,20 +79,15 @@ impl Server {
         self.addr
     }
 
-    /// What isochronous replies report as their start frame (see [`StartFrame`]), from the next
-    /// reply on, in connections already running too. 0 until set.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn set_start_frame(&self, start_frame: StartFrame) {
         self.shared.start_frames.set(start_frame);
     }
 
-    /// Makes `device` importable as `id`.
     pub(crate) fn export(&self, id: DeviceId, device: AnyDevice) {
         lock(&self.shared.exports).insert(id, device);
     }
 
-    /// Withdraws `id`, but only if it still names `device` (a late call for a device that was
-    /// replaced must not withdraw its successor).
     pub(crate) fn unexport(&self, id: DeviceId, device: &AnyDevice) {
         let mut exports = lock(&self.shared.exports);
         if exports.get(&id).is_some_and(|d| Arc::ptr_eq(&d.0, &device.0)) {
@@ -120,7 +99,6 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
-        // Wake the blocking accept.
         let _ = TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
         if let Some(t) = self.accept.take() {
             let _ = t.join();
@@ -131,7 +109,6 @@ impl Drop for Server {
     }
 }
 
-/// An address that reaches a listener bound to `addr` (an unspecified address is reached on loopback).
 fn wake_addr(addr: SocketAddr) -> SocketAddr {
     let mut a = addr;
     if a.ip().is_unspecified() {
@@ -163,9 +140,6 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
         }
-        // Each connection holds a thread only until its handshake deadline; past the limit new
-        // ones are closed at once unless they come from an admitted client (the kernel driver
-        // runs its imports one at a time, so a flood of other connections never turns it away).
         if shared.handshakes.fetch_add(1, Ordering::SeqCst) >= MAX_HANDSHAKES && !shared.admission.admits(&stream) {
             shared.handshakes.fetch_sub(1, Ordering::SeqCst);
             continue;
@@ -183,7 +157,6 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
     }
 }
 
-/// Counts a connection as "in its handshake" until dropped.
 struct Handshake<'a>(&'a Shared, bool);
 
 impl Handshake<'_> {
@@ -229,7 +202,6 @@ fn connection(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
             let busid = proto::read_cstr(&busid);
             let mut reply = [0u8; OP_COMMON_LEN + DEVICE_RECORD_LEN];
             if !admitted {
-                // Refused before the bus id is looked up: the answer says nothing about what is exported.
                 log::warn!("refused a USB/IP import from {:?}", stream.peer_addr().ok());
                 proto::write_op_common(&mut reply, proto::OP_REP_IMPORT, proto::ST_NA);
                 return stream.write_all(&reply[..OP_COMMON_LEN]);
@@ -271,9 +243,6 @@ fn connection(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
     }
 }
 
-/// An import of a bus id this server does not export is usually a re-attach attempt the
-/// client keeps for an earlier server (usbip-win2 retries for hours after a connection was
-/// lost). Once the client has closed the connection, let the owner cancel those attempts.
 fn forget_unknown(shared: &Shared, stream: &mut TcpStream, busid: &[u8]) {
     let Some(on_unknown) = &shared.on_unknown else { return };
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));

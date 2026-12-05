@@ -138,7 +138,6 @@ fn crash_recovery_uses_only_the_recorded_stage() {
         fs::create_dir(&stage.item).unwrap();
         symlink(&other, stage.item.join("outside")).unwrap();
         fs::write(stage.item.join("unfinished"), b"partial").unwrap();
-        // Simulate a process killed before it could clean up. Only the recovery link survives.
     }
     recover(config.path()).unwrap();
     recover(config.path()).unwrap();

@@ -7,7 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
-    /** 拖动窗口时显示本地光标：默认打开（保存的设置里没有这一项也是打开），关掉之后记得住 */
     @Test
     fun localCursorIsOnByDefaultAndRemembered() {
         assertTrue(Settings().localCursor)
@@ -17,7 +16,6 @@ class SettingsTest {
         assertEquals(off, Settings.parse(off.toJson()))
     }
 
-    /** 外接鼠标滚轮与双指滑动偏好：默认值、范围校验与持久化 */
     @Test
     fun wheelPreferences() {
         val old = Settings.parse(JSONObject())
@@ -38,11 +36,9 @@ class SettingsTest {
         assertEquals(custom, Settings.parse(custom.toJson()))
         assertEquals(100, Settings.parse(JSONObject().put("wheelSpeed", 0)).wheelSpeed)
         assertEquals(100, Settings.parse(JSONObject().put("touchScrollSpeed", 1)).touchScrollSpeed)
-        // 双指滚动能设到按 dp 换算之前的速度（密度 3 的手机是 600%）
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()

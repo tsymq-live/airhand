@@ -20,20 +20,12 @@ import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import java.io.FileNotFoundException
 
-/**
- * 对方复制的文件（[ClipFiles.apply] 放进剪贴板的 content URI：`content://<包名>.clipfiles/<key>/<路径>`）：
- * 别的应用读的时候才经 Rust 向对方取（见 Rust 端的 `android/native/src/files.rs`）。
- *
- * Android 8 起给的是代理文件描述符（[StorageManager.openProxyFileDescriptor]）：读的一方跳着读也行，读到哪里取到哪里；
- * 之前的版本给一个管道，从头读到尾。名字、大小直接用公告里的，不用先取内容
- */
 class ClipFilesProvider : ContentProvider() {
     private val thread by lazy { HandlerThread("airhand-clipfiles").apply { start() } }
     private val handler by lazy { Handler(thread.looper) }
 
     override fun onCreate() = true
 
-    /** URI 是哪个公告里的哪一项 */
     private fun entry(uri: Uri): Pair<Long, ClipFiles.Entry>? {
         val segs = uri.pathSegments
         val key = segs.firstOrNull()?.toLongOrNull() ?: return null
@@ -69,7 +61,6 @@ class ClipFilesProvider : ContentProvider() {
             val sm = context!!.getSystemService(StorageManager::class.java)
             return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, Proxy(file, e.size), handler)
         }
-        // Android 7：管道，从头读到尾
         val (read, write) = ParcelFileDescriptor.createReliablePipe()
         Thread {
             ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
@@ -95,7 +86,6 @@ class ClipFilesProvider : ContentProvider() {
         return read
     }
 
-    /** 代理文件描述符：读的时候才向对方取（在 [thread] 上，可以阻塞） */
     @RequiresApi(Build.VERSION_CODES.O)
     private class Proxy(private val file: Long, private val size: Long) : ProxyFileDescriptorCallback() {
         override fun onGetSize() = size

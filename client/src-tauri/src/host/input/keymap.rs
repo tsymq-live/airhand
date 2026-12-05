@@ -1,13 +1,6 @@
-//! W3C `KeyboardEvent.code` → PC/AT Set-1 扫描码。
-//!
-//! 使用扫描码（而不是虚拟键码）注入，远端的键盘布局/输入法可以正常工作，
-//! 与本地按下物理键的行为一致。
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
-    /// (扫描码, 是否 E0 扩展)
     Scan(u16, bool),
-    /// 没有稳定扫描码的按键（如 Pause），用虚拟键码
     Vk(u16),
 }
 
@@ -121,7 +114,6 @@ pub fn lookup(code: &str) -> Option<Key> {
         "NonConvert" => Scan(0x7B, false),
         "IntlYen" => Scan(0x7D, false),
         "NumpadComma" => Scan(0x7E, false),
-        // E0 扩展键
         "MediaTrackPrevious" => Scan(0x10, true),
         "MediaTrackNext" => Scan(0x19, true),
         "NumpadEnter" => Scan(0x1C, true),
@@ -161,7 +153,6 @@ pub fn lookup(code: &str) -> Option<Key> {
         "LaunchApp1" => Scan(0x6B, true),
         "LaunchMail" => Scan(0x6C, true),
         "MediaSelect" => Scan(0x6D, true),
-        // 无单一扫描码
         "Pause" => Vk(0x13),
         _ => return None,
     };

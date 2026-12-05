@@ -1,14 +1,5 @@
-// 剪贴板里的文件（见 crates/airhand-link/src/files、console.rs 的"剪贴板里的文件"）：复制时只发清单，粘贴时才传。
-//
-// * 这里的文件（只有网页版：在画面上粘贴、拖到画面上；桌面版的本机剪贴板由 Rust 端自己同步）：
-//   LocalFiles 记着它们（File、目录的 FileSystemDirectoryEntry），公告给被控端；被控端粘贴时控制端服务来问
-//   （fileList / fileRead，console.ts 转到这里），这里读出来答；
-// * 被控端复制的文件（clipboardFiles 事件，只有网页版）：用户点"下载"时才一个个取下来（download）。
-//   Chromium 写进用户选的文件夹 / 文件（showDirectoryPicker / showSaveFilePicker，边取边写），
-//   别的浏览器在内存里拼成文件（几个文件、文件夹时打成 ZIP，不压缩）再交给浏览器下载。
 import type { Backend, FileEntry, FileError } from "./api";
 
-/** FileError 在线上的编号（二进制的文件内容里的错误，见 console.rs） */
 export const FILE_ERRORS: FileError[] = [
   "notFound",
   "denied",
@@ -22,16 +13,13 @@ export const FILE_ERRORS: FileError[] = [
   "closed",
 ];
 
-/** 一次取多少 */
 const CHUNK = 1 << 20;
-/** 在内存里拼的（没有文件夹选择器的浏览器）最多这么大 */
 const MAX_IN_MEMORY = 1 << 30;
 
 type Node =
   | { kind: "file"; name: string; file: File | null; entry: FileSystemFileEntry | null; size: number; mtime: number | null }
   | { kind: "dir"; name: string; entry: FileSystemDirectoryEntry; children: Map<string, Node> | null };
 
-/** 名字能不能用在协议里（见 airhand_proto::files::valid_name） */
 function validName(n: string): boolean {
   return n !== "" && n !== "." && n !== ".." && !/[/\\\0]/.test(n);
 }
@@ -40,7 +28,6 @@ function fileOf(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
-/** 目录下面的一层（readEntries 一次只给一部分，读到空为止） */
 async function readDir(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
   const reader = dir.createReader();
   const out: FileSystemEntry[] = [];
@@ -57,7 +44,6 @@ function entryOf(n: Node): FileEntry {
     : { path: [n.name], kind: "dir", size: 0, mtime: null };
 }
 
-/** 这里复制的一组文件（见文件开头） */
 export class LocalFiles {
   private readonly roots: Map<string, Node>;
 
@@ -65,10 +51,6 @@ export class LocalFiles {
     this.roots = roots;
   }
 
-  /**
-   * 粘贴、拖放带来的文件（要在事件里同步地调用：事件结束后 DataTransfer 就空了）。目录只有拖放才拿得到。
-   * 一个都没有时为 null
-   */
   static fromDataTransfer(dt: DataTransfer | null): LocalFiles | null {
     if (!dt) return null;
     const roots = new Map<string, Node>();
@@ -89,12 +71,10 @@ export class LocalFiles {
     return roots.size > 0 ? new LocalFiles(roots) : null;
   }
 
-  /** 公告里的那几项 */
   items(): FileEntry[] {
     return [...this.roots.values()].map(entryOf);
   }
 
-  /** 有没有这一项（控制端服务问的时候找是哪一次复制的） */
   has(name: string): boolean {
     return this.roots.has(name);
   }
@@ -124,14 +104,12 @@ export class LocalFiles {
     return map;
   }
 
-  /** 列出目录（第一段是公告里的一项）下面的一层 */
   async list(path: string[]): Promise<FileEntry[]> {
     const n = await this.node(path);
     if (!n || n.kind !== "dir") throw "notFound";
     return [...(await this.children(n)).values()].map(entryOf).sort((a, b) => (a.path[0] < b.path[0] ? -1 : 1));
   }
 
-  /** 从 offset 开始最多读 len 字节（比 len 短就是到末尾了） */
   async read(path: string[], offset: number, len: number): Promise<Uint8Array> {
     const n = await this.node(path);
     if (!n || n.kind !== "file") throw "notFound";
@@ -142,14 +120,10 @@ export class LocalFiles {
   }
 }
 
-/** 粘贴键（Ctrl+V、Mac 上的 ⌘V、Shift+Insert） */
 export function isPasteKey(e: KeyboardEvent): boolean {
   return (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === "Insert" && e.shiftKey);
 }
 
-// ───────────────────────── 下载被控端复制的文件 ─────────────────────────
-
-/** 要取下来的一项：对方那里的路径，大小 */
 interface Wanted {
   path: string[];
   kind: "file" | "dir";
@@ -159,7 +133,6 @@ interface Wanted {
 
 let nextFile = 1;
 
-/** 列出整棵树（文件夹里的链接这里表示不了，跳过） */
 async function plan(api: Backend, sid: number, clip: number, items: FileEntry[]): Promise<Wanted[]> {
   const out: Wanted[] = [];
   for (const item of items) {
@@ -174,7 +147,6 @@ async function plan(api: Backend, sid: number, clip: number, items: FileEntry[])
   return out;
 }
 
-/** 取一个文件，一块一块交给 sink */
 async function fetchFile(
   api: Backend,
   sid: number,
@@ -203,10 +175,6 @@ type Picker = {
   showSaveFilePicker?: (o?: { suggestedName?: string }) => Promise<FileSystemFileHandle>;
 };
 
-/**
- * 把被控端复制的文件（clipboardFiles 的 items）取下来（见文件开头）。`progress(已取, 一共)` 按字节。
- * 用户取消了选择框时什么也不做（返回 false）
- */
 export async function download(
   api: Backend,
   sid: number,
@@ -221,17 +189,19 @@ export async function download(
   progress(0, total);
   const picker = window as unknown as Picker;
   const single = wanted.length === 1 && wanted[0].kind === "file" ? wanted[0] : null;
+  const writeHandle = async (handle: FileSystemFileHandle, want: Wanted) => {
+    const w = await handle.createWritable();
+    try {
+      await fetchFile(api, sid, clip, want, (c) => w.write(c as unknown as BufferSource), step);
+      await w.close();
+    } catch (e) {
+      await w.abort();
+      throw e;
+    }
+  };
   try {
     if (single && picker.showSaveFilePicker) {
-      const handle = await picker.showSaveFilePicker({ suggestedName: single.path[single.path.length - 1] });
-      const w = await handle.createWritable();
-      try {
-        await fetchFile(api, sid, clip, single, (c) => w.write(c as unknown as BufferSource), step);
-        await w.close();
-      } catch (e) {
-        await w.abort();
-        throw e;
-      }
+      await writeHandle(await picker.showSaveFilePicker({ suggestedName: single.path[single.path.length - 1] }), single);
       return true;
     }
     if (!single && picker.showDirectoryPicker) {
@@ -240,27 +210,15 @@ export async function download(
         let dir = root;
         for (const part of want.path.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
         const name = want.path[want.path.length - 1];
-        if (want.kind === "dir") {
-          await dir.getDirectoryHandle(name, { create: true });
-          continue;
-        }
-        const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
-        try {
-          await fetchFile(api, sid, clip, want, (c) => w.write(c as unknown as BufferSource), step);
-          await w.close();
-        } catch (e) {
-          await w.abort();
-          throw e;
-        }
+        if (want.kind === "dir") await dir.getDirectoryHandle(name, { create: true });
+        else await writeHandle(await dir.getFileHandle(name, { create: true }), want);
       }
       return true;
     }
   } catch (e) {
-    // 用户关掉了选择框
     if (e instanceof DOMException && e.name === "AbortError") return false;
     throw e;
   }
-  // 没有选择器：在内存里拼
   if (total > MAX_IN_MEMORY) throw "tooLarge";
   if (single) {
     const parts: Uint8Array[] = [];
@@ -295,8 +253,6 @@ function save(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-// ───────────────────────── ZIP（不压缩） ─────────────────────────
-
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -313,7 +269,6 @@ export function crc32(parts: Uint8Array[]): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** DOS 时间、日期（ZIP 里的修改时间，本地时间，精确到 2 秒） */
 function dosTime(ms: number | null): [number, number] {
   const d = new Date(ms ?? Date.now());
   const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
@@ -321,7 +276,6 @@ function dosTime(ms: number | null): [number, number] {
   return [time, date];
 }
 
-/** 不压缩的 ZIP（名字是 UTF-8），在内存里拼（见 download） */
 export class ZipWriter {
   private parts: BlobPart[] = [];
   private central: Uint8Array[] = [];
@@ -344,29 +298,19 @@ export class ZipWriter {
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
     local.setUint16(4, 20, true);
-    // 第 11 位：名字是 UTF-8
     local.setUint16(6, 0x0800, true);
-    local.setUint16(8, 0, true);
     local.setUint16(10, time, true);
     local.setUint16(12, date, true);
     local.setUint32(14, crc, true);
     local.setUint32(18, size, true);
     local.setUint32(22, size, true);
     local.setUint16(26, nameBytes.length, true);
-    local.setUint16(28, 0, true);
     this.parts.push(local.buffer, nameBytes as BlobPart, ...(data as BlobPart[]));
     const cd = new DataView(new ArrayBuffer(46));
     cd.setUint32(0, 0x02014b50, true);
     cd.setUint16(4, 20, true);
     cd.setUint16(6, 20, true);
-    cd.setUint16(8, 0x0800, true);
-    cd.setUint16(10, 0, true);
-    cd.setUint16(12, time, true);
-    cd.setUint16(14, date, true);
-    cd.setUint32(16, crc, true);
-    cd.setUint32(20, size, true);
-    cd.setUint32(24, size, true);
-    cd.setUint16(28, nameBytes.length, true);
+    new Uint8Array(cd.buffer, 8, 22).set(new Uint8Array(local.buffer, 6, 22));
     cd.setUint32(38, attrs, true);
     cd.setUint32(42, this.offset, true);
     this.central.push(new Uint8Array(cd.buffer), nameBytes);

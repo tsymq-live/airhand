@@ -5,222 +5,92 @@
 ## Tests
 
 ```bash
-# repository root: protocol + link library + server (debug builds check the order of every server lock, see server/src/broker/lock.rs)
-cargo test
-# the server only uses airhand-link's wire module (default client feature off); the cargo test above always builds it with client, so check this separately
-cargo test -p airhand-link --no-default-features
-
-# crates/airhand-proto/fuzz/ covers the signaling handshake, signaling messages and session headers (nightly and cargo-fuzz)
-cargo +nightly fuzz run signal    # also hello, session_header
-
-# web/: web console (WebSocket protocol, account cookie/CSRF proxy, password, HTTPS certificate)
-cargo test --locked
-
-# admin/: admin dashboard SPA tests & production build
-cd admin && npm test && npm run build
-
-# client/: UI (jitter buffer and A/V sync simulations, account sync, H.264 conversion, UI strings)
-npm test
-
-# client/src-tauri/: client Rust (encoders incl. hardware probing, Opus packing, format conversion…)
-# with ffmpeg installed, ltr_recovery_decodes_without_the_lost_frames also uses it to check that frames
-# recovered from a long-term reference decode bit-identically to the stream without loss
-cargo test --lib
-# what each hardware encoder reports about long-term reference frames (for investigating new GPUs)
-cargo test --lib ltr_probe -- --ignored --nocapture
-# audio loopback capture (needs an audio output device; plays a 1.5 s test tone at -60 dBFS, barely audible)
-cargo test --lib loopback_captures_tone -- --ignored --nocapture
-# Windows: the controller's microphone into a USB microphone plugged through airhand-dock (needs usbip-win2), recorded back
-# as a 1 kHz tone; still plugged after it's turned off, unplugged when the session ends. AIRHAND_TEST_MIC_SERIAL=<new serial>
-# makes it a microphone this computer has never seen (Windows sets it up the first time)
-cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
-# a virtual Xbox 360 gamepad plugged and unplugged through airhand-dock (Windows: needs usbip-win2; Linux: root or access to /dev/uinput)
-cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
-# macOS 14.2+ / Linux with PipeWire and pactl: crash recovery, disconnect and uninstall during forwarding
-cargo test --lib native_mic_cleanup -- --ignored --nocapture
-# Windows: list the current displays, which ones are virtual, and the main monitor's mode (read-only, changes nothing)
-cargo test --lib list_displays -- --ignored --nocapture
-# macOS privacy mode: blank the main display for a second, read back black and restored; the capture doesn't change
-# while it's blank (needs Screen Recording). The local screen goes black briefly
-cargo test --lib blanks_and_restores -- --ignored --nocapture
-cargo test --lib gamma_is_not_captured -- --ignored --nocapture
-
-# The phone core shared by Android and iOS (crates/airhand-mobile: in-flight control, keyframes, audio fan-out, command format) runs in the root cargo test
-# ios/: Swift unit tests (protocol fixture, Annex-B, AV1, Opus, jitter buffer, gestures); end-to-end tests in the simulator are in docs/ios.md#testing
-xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17' test
-# android/: gestures (trackpad / touch / multi-touch / pass-through), keyboard, control codes, strings (every Rust problem / notice / system action has English and Chinese text)
-./gradlew testDebugUnitTest -Pairhand.abis=x86_64
+cargo test                                         # root: proto, link, mobile, server (checks lock order)
+cargo test -p airhand-link --no-default-features   # verify server-only wire/udp feature build
+cargo +nightly fuzz run signal                     # crates/airhand-proto/fuzz/ (also: hello, session_header)
+(cd web && cargo test --locked)                    # web console
+(cd admin && npm test && npm run build)            # admin SPA
+(cd client && npm test)                            # UI, jitter/A/V sync, protocol, i18n
+(cd client/src-tauri && cargo test --lib)          # encoders, Opus, conversion, config
+(cd ios && xcodegen generate && xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17' test)
+(cd android && ./gradlew testDebugUnitTest -Pairhand.abis=x86_64)
 ```
 
-Testing the Android host doesn't need a second phone: `android/native` has a protocol-level controller that connects to the phone's code from a computer, counts frames / audio, and can tap and type. Each run is a new controller identity, so pass the pairing code from the phone's Share screen tab:
-
-```bash
-# android/native/ (an app in the emulator reaches a server on this computer at 10.0.2.2:4433)
-cargo run --example probe -- <phone's control code> 8 --tap 0.5,0.5 --text hello --audio --pairing <pairing code>
-# multi-touch and system actions: pinch out, open quick settings
-cargo run --example probe -- <phone's control code> 6 --pinch --action QuickSettings --pairing <pairing code>
-```
-
-On macOS the screen / audio capture tests (`sck_capture`, `loopback_captures_tone`, video and audio in the end-to-end test) and the input injection test (`mac_move_to_center`) need the Screen & System Audio Recording and Accessibility permissions for the terminal that runs them (System Settings → Privacy & Security). Without them `sck_capture`, `loopback_captures_tone` and `mac_move_to_center` skip themselves; the end-to-end test checks that the host reports the missing permission (rather than a capture failure) and then skips the video and audio checks (clipboard, ping, disconnect and the rest are still checked).
-
-End to end (a real server, a real host with screen capture and encoding, and a protocol-level controller):
-
-```bash
-# repository root: start a server without certificate pinning
-cargo build -p airhand-server
-AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &
-
-# client/src-tauri/
-cargo test --lib e2e_roundtrip -- --ignored --nocapture   # video frame streams / codec switching / clipboard / audio / ping / disconnect
-cargo test --lib e2e_reconnect -- --ignored --nocapture   # getting the code back after a server restart, changing the code
-cargo test --lib e2e_multi_display -- --ignored --nocapture  # showing two displays at once, then one (skipped with a single display)
-cargo test --lib e2e_mic -- --ignored --nocapture         # record a 1 kHz tone from the OS device (Swift on Mac, pipewire-pulse and parec on Linux, usbip-win2 on Windows)
-cargo test --lib e2e_terminal -- --ignored --nocapture    # remote terminal: refused when turned off, then run a command and exit
-```
-
-The clipboard file tests use this computer's real clipboard and replace what's on it, so they're skipped by default too (run them one at a time):
-
-```bash
-# client/src-tauri/
-cargo test --lib clipfiles -- --ignored --test-threads=1
-# Windows: puts virtual files on the clipboard, then has Explorer really paste them into a temporary folder (explorer_pastes_the_virtual_files)
-# Linux: needs FUSE and X11 (WSLg works); mounts, reads the files and checks text/uri-list on the clipboard
-```
+Optional hardware/e2e tests (`client/src-tauri/`, `--ignored --nocapture`):
+- `ltr_probe`, `loopback_captures_tone`, `mic_reaches_airhand_microphone` (`AIRHAND_TEST_MIC_SERIAL=...`), `plugs_a_virtual_gamepad`, `native_mic_cleanup`, `list_displays`, `blanks_and_restores`, `gamma_is_not_captured`, `clipfiles --test-threads=1`.
+- Against local `airhand-server` (`AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &`): `e2e_roundtrip`, `e2e_reconnect`, `e2e_multi_display`, `e2e_mic`, `e2e_terminal`.
+- `android/native/`: `cargo run --example probe -- <code> 8 --tap 0.5,0.5 --text hello --audio --pairing <pair>` (also `--pinch --action QuickSettings`).
+- macOS capture/input tests skip automatically when Screen Recording / Accessibility permissions are missing.
 
 ## Debugging tools
 
 ```bash
-# client/: controller-only debug build: opens the console right away and doesn't start this computer's host
-# (so it doesn't fight the headless_host below over the same control code); AIRHAND_LOG sets the log level
-AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev
-# client/: A/V sync measurement (the host plays a white flash + short beep; usage at the top of the script)
-node scripts/measure-avsync.mjs <control-code> [pairing-code]
-
-# client/src-tauri/: headless host, for testing the controller on the same machine
-# (mute the controller, otherwise the played-back audio is captured again and echoes)
-cargo run --release --example headless_host
-# client/src-tauri/: encoder benchmark (captures the real screen and compares the encoders)
-cargo run --release --example encode_bench
-# macOS: log of the helper that pauses AirDrop during remote control (src/awdl/helper.c, runs as root). While it pauses, `ifconfig awdl0` shows no UP flag
-# (cargo test --lib awdl runs the embedded helper as an ordinary user and only checks the protocol: without root it can't take awdl0 down)
-log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug
+AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev   # controller-only dev UI (in client/)
+node scripts/measure-avsync.mjs <code> [pairing]               # A/V sync measurement (in client/)
+cargo run --release --example headless_host                    # local test host (mute controller; in client/src-tauri/)
+cargo run --release --example encode_bench                     # encoder benchmark (in client/src-tauri/)
+log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug   # macOS AWDL helper log
 ```
 
-Use release builds when judging smoothness or A/V sync: if the host falls back to CPU scaling, a debug build can take about 0.5 s per frame to shrink 4K to 1080p.
+Judge smoothness/A/V sync in `--release` (debug CPU scaling can take ~0.5 s/frame).
 
 ## Debugging the Windows service
 
-Debug builds run the host inside the tray process, so `npm run tauri dev` needs no installation. To work on the service itself, install the installer, or register a build directly from an administrator terminal:
-
 ```powershell
-# client/src-tauri/
-target\release\airhand-plus.exe --install       # register and start the service for this airhand-plus.exe (creates config.toml next to it)
-target\release\airhand-plus.exe --stop          # stop the service and the tray before rebuilding: the exe is in use
-target\release\airhand-plus.exe --uninstall     # remove the service and the startup entry
+# client/src-tauri/ (admin terminal)
+target\release\airhand-plus.exe --install     # register & start service
+target\release\airhand-plus.exe --stop        # stop service & tray before rebuild
+target\release\airhand-plus.exe --uninstall   # remove service & startup entry
 ```
 
-The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug` to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus` and restart the service. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
+Service logs go to `OutputDebugString` (Sysinternals DebugView → Capture Global Win32). Set `AIRHAND_LOG=debug` in `HKLM\SYSTEM\CurrentControlSet\Services\AirhandPlus\Environment` (REG_MULTI_SZ) and restart the service.
 
 ## Web console
 
 ```bash
-# build the UI, then start the service in web/ (connects to a server on 127.0.0.1:4433, serves ../client/dist); open http://localhost:8080
 (cd client && npm run build)
-cd web && cargo run
-# while working on the UI: npm run dev in client/ and open http://localhost:1420 (/ws is proxied to airhand-web on port 8080)
+(cd web && cargo run)   # serves ../client/dist on http://localhost:8080, connects to 127.0.0.1:4433
+# Dev HMR: run `npm run dev` in client/ and open http://localhost:1420 (/ws proxies to :8080)
 ```
 
-The WebSocket protocol between the console and the controller service (the same for the desktop console and the browser) is described at the top of `crates/airhand-link/src/console.rs`.
+Console WebSocket protocol is documented in `crates/airhand-link/src/console.rs`.
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` runs all of the tests above (unit, X11 capture and input injection, audio loopback, end to end, frontend). The X11 tests open fullscreen windows and inject input, so the script starts its own Xvfb screen and leaves your desktop alone; audio tests are skipped without PulseAudio / PipeWire. It needs `sudo apt install xvfb x11-apps`.
-
-On Windows you can use WSL2 (tested on Ubuntu 24.04; WSLg ships with PulseAudio):
-
-```bash
-# Copy the repository to WSL's own disk first (building under /mnt/c or /mnt/d is much slower)
-rsync -a --exclude target --exclude node_modules /mnt/<drive>/<path-to>/airhand/ ~/airhand/
-cd ~/airhand && bash client/scripts/linux-test.sh
-```
-
-- The console works in WSLg: `AIRHAND_DEV_CONTROLLER=1 npm run tauri dev` opens it on the Windows desktop
-- To run a host: `Xvfb :99 &`, then `DISPLAY=:99 cargo run --example headless_host` (WSLg's own desktop is Wayland)
-- WSL2 uses NAT networking by default: Windows programs reach a server inside WSL through WSL's IP (`ip addr show eth0`), e.g. `AIRHAND_SERVER=172.30.x.x:4433`
+`bash client/scripts/linux-test.sh` runs unit, Xvfb X11, audio, e2e, and frontend suites (needs `xvfb` and `x11-apps`). On WSL2, copy repo to the Linux filesystem first (`rsync`), use `AIRHAND_DEV_CONTROLLER=1` on WSLg or `Xvfb :99` for a host, and connect from Windows via WSL's `eth0` IP.
 
 ## Conventions
 
 ### PR titles
 
-PRs are squash-merged and the PR title becomes the commit title on main and the line in the release notes. Titles follow [Conventional Commits](https://www.conventionalcommits.org/), which `.github/workflows/pr-title.yml` checks, and are written in English where possible.
+Squash-merged PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (enforced by `.github/workflows/pr-title.yml`): `type(scope): subject` (add `!` before `:` for breaking changes, imperative lowercase subject without trailing period).
 
-```text
-type(scope): subject
-
-fix(macos): keep the picture sharp after closing the lid
-feat(android): copy crash logs from settings
-feat(android,ios): add a privacy mode switch
-feat(proto)!: bump SIGNAL_VERSION to 11
-ci: build all platforms when a tag is pushed
-```
-
-- **Type**: `feat` (new feature), `fix` (bug fix), `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert`
-- **Scope** (optional, several separated by commas):
-
-  | Scope | Area |
-  |---|---|
-  | `windows`, `macos`, `linux` | Desktop code specific to that OS (host or controller) |
-  | `android`, `ios` | The Android / iOS app |
-  | `client` | The desktop client in general (`client/`): UI, console, cross-platform host and controller code |
-  | `admin` | Embedded admin SPA (`admin/`): setup wizard, users, devices, audit logs, and OAuth/policy settings |
-  | `web` | Web console service (`web/`) |
-  | `server` | Relay server and HTTP/HTTPS control plane (`server/`) |
-  | `proto`, `link`, `mobile` | `crates/airhand-proto`, `crates/airhand-link`, `crates/airhand-mobile` |
-  | `clipboard`, `privacy`, `audio`, `video`, `input`, `update` | Features across platforms: clipboard and file copying, privacy mode, sound and microphone, capture / encoding / display, keyboard / mouse / touch, auto-update |
-  | `deps` | Dependency updates |
-
-- **Subject**: what changes for the user, not how; imperative, lowercase unless it starts with a name (`fix(windows): HDR capture …`), no trailing period
-- **Breaking changes** (e.g. a protocol version bump, which older builds can't talk to) add `!` before the colon
-- When merging someone else's PR, the title can be fixed before clicking *Squash and merge*; editing it re-runs the check
+- **Types**: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert`.
+- **Scopes**: `windows`, `macos`, `linux`, `android`, `ios`, `client`, `admin`, `web`, `server`, `proto`, `link`, `mobile`, `clipboard`, `privacy`, `audio`, `video`, `input`, `update`, `deps`.
 
 ### Protocol versions
 
-There are two version numbers (`crates/airhand-proto/src/lib.rs`). Each must match exactly; there are no version ranges or protocol capability bits:
+Exact version integers in `crates/airhand-proto/src/lib.rs` (no ranges/capability bits; see [Protocol evolution](architecture.md#protocol-evolution)):
+- `SIGNAL_VERSION` (`12`): client↔relay handshake (`v11` added account auth/pushes; `v12` adds multi-node discovery, probing, Ed25519 relay tickets).
+- `SESSION_VERSION` (`2`): E2EE host↔controller handshake (`v2` adds custom virtual displays & unified privacy).
 
-- `SIGNAL_VERSION` (12): the client and relay each report one version in `ClientHello` / `ServerHello`. Signaling v11 added optional account authentication tokens, `api_url` / account metadata exchange, `DeviceStatus` / `DeviceUnbound` pushes, `RefreshAuth`, and guest bandwidth policy state; v12 adds multi-node relay discovery, UDP latency probing, and Ed25519 relay ticket assignment. The relay does not process further requests if it differs.
-- `SESSION_VERSION` (2): the host and controller check it in the authenticated end-to-end handshake. Session v2 adds custom virtual display management and unified privacy settings. The relay does not see it; a mismatch prevents admission.
-
-During v12 development the wire format can change without keeping paths for older clients. Build the relay / edge nodes, desktop, Android, iOS, and web service from the same revision rather than mixing earlier builds. See [Protocol evolution](architecture.md#protocol-evolution) for codec conventions.
-
-Relay latency benchmark (local loopback over real QUIC, excluding media encode and decode):
-
-```bash
-cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture
-```
+Build all components from the same revision. Relay throughput bench: `cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture`.
 
 ### One protocol, four implementations
 
-`crates/airhand-proto/tests/v12.rs` pins the current v12/v2 wire bytes for handshakes, stream headers, control messages and media headers.
-
-The Rust side, the console (TypeScript), Android (Kotlin) and iOS (Swift) all speak the same formats: media packets (`crates/airhand-proto/src/media.rs`), input events, UI commands and connect options (`airhand_link::controller::Command`, `ConnectOptions`). All the JSON between the UIs and Rust is camelCase: field names, enum values (`"h264"`, `"android"`, `"quickSettings"`), and a field naming the variant of tagged unions (`cmd` for commands, `type` for events and input, `kind` for problems and notices). `crates/airhand-link/tests/protocol.json` holds samples of each, generated by a Rust test; `npm test` (`tests/protocol.test.ts`), `./gradlew testDebugUnitTest` (`ProtocolTest`) and iOS's `xcodebuild test` (`ios/Tests/ProtocolTests.swift`) check their parsers and builders against the same file. After changing a format, regenerate it with `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol`, then make the other three pass.
-
-`client/tests/protocol-contract.ts` contains literals generated by the same Rust test. `satisfies` checks every field against the actual TypeScript types, and `npm test` runs `tsc` first. A type annotation on `JSON.parse()` cannot replace this check because its `any` result bypasses validation.
+`crates/airhand-proto/tests/v12.rs` pins v12/v2 wire bytes. Rust, TypeScript, Kotlin, and Swift share camelCase JSON (`cmd` / `type` / `kind` tags) validated against `crates/airhand-link/tests/protocol.json` and `client/tests/protocol-contract.ts` (`satisfies`). Regenerate after changes: `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol`.
 
 ### Messages are types, not text
 
-Anything the user may see that crosses the network or comes from the Rust side is an enum (`ConnectError`, `Notice`, `ByeReason`, `Problem`…). The UI turns it into text in the user's language:
-
-- Console strings live in `client/src/locales/zh.ts` (the full list of keys) and `en.ts`
-- Tray strings use `tr!` in `client/src-tauri/src/tray.rs`
-- `npm test` fails if a Rust `Problem` / `NoticeView` variant has no string in either language
-- Android strings live in `android/app/src/main/res/values/strings.xml` (English, the default) and `values-zh/strings.xml`; `Messages.kt` maps the types to them. `./gradlew testDebugUnitTest` (`MessagesTest`) fails if a Rust `Problem` / `NoticeView` has no Android string, a string for a variant with `detail` doesn't show it, or the two languages differ in keys or placeholders
-- Logs and internal errors are English
+User-facing Rust/network messages are enums rendered per locale in the UI:
+- Console: `client/src/locales/{zh,en}.ts`; Tray: `tr!` in `client/src-tauri/src/tray.rs`.
+- Android: `android/app/src/main/res/values*/strings.xml` + `Messages.kt`.
+- `npm test` (`i18n.test.ts`) and `./gradlew testDebugUnitTest` (`MessagesTest`) enforce full `Problem` / `NoticeView` / `SystemAction` / placeholder parity. Logs remain English.
 
 ### Icon
 
-The PNG master is `assets/logo.png` (1024×1024 transparent RGBA), and the vector version used in `README` is `assets/icon.svg`. After updating `assets/logo.png`:
-
-- Desktop Tauri icons: run `npx tauri icon ../assets/logo.png -o src-tauri/icons` in `client/`, then copy `src-tauri/icons/32x32.png` to `src-tauri/icons/tray.png`.
-- Web / UI logos: update `client/public/icon.png` (192×192), `client/src/assets/logo.png` (256×256), and `admin/public/icon.png` (192×192).
-- Android: run `python3 android/scripts/gen_icons.py` (adaptive monochrome/notification vectors live in `android/app/src/main/res/drawable/ic_launcher_monochrome.xml` and `ic_stat_airhand.xml`).
-- iOS: update `ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png` (1024×1024 opaque) and `Logo.imageset/Logo.png` (256×256 RGBA).
+From `assets/logo.png` (1024×1024 RGBA) and `assets/icon.svg`:
+- Tauri: `(cd client && npx tauri icon ../assets/logo.png -o src-tauri/icons)` then copy `32x32.png` to `tray.png`.
+- Web UIs: `client/public/icon.png` (192×192), `client/src/assets/logo.png` (256×256), `admin/public/icon.png` (192×192).
+- Android: `python3 android/scripts/gen_icons.py`.
+- iOS: `ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png` (1024×1024 opaque), `Logo.imageset/Logo.png` (256×256 RGBA).

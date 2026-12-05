@@ -1,21 +1,3 @@
-//! 自动更新（桌面版）：从 GitHub Releases 查新版本，下载安装包，校验之后安装。
-//!
-//! * **更新源**：构建时的环境变量 `AIRHAND_UPDATE_REPO`（`owner/repo`，见 [`REPO`]）。发布流程
-//!   （`.github/workflows/release.yml`）把它设成仓库自己（`sqlpxc/airhand`），发布的客户端就从这个仓库的 Releases 更新。
-//!   没有设置时（自己构建的）不检查更新：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器的人
-//!   装上它就连到别人的服务器上去了；
-//! * **通道**（[`Channel`]）：正式版（默认）只看正式发布的版本（GitHub 上没有标成 Pre-release、版本号不带 `-rc.N`）；
-//!   预发布版也看 Pre-release，哪个版本号大就用哪个。只往新版本升级：从预发布版换回正式版不会降级，
-//!   等比现在新的正式版出来了再升级；
-//! * **检查**：打开了"自动检查更新"（默认打开）时，启动 1 分钟后检查一次，之后每 6 小时一次；托盘菜单、控制台里
-//!   也可以马上检查。用 GitHub 的 REST API（不登录，每个 IP 每小时 60 次，够用）；
-//! * **安装**：发现新版本只提示（托盘菜单、托盘图标的提示文字、控制台的设置），用户点了才下载、安装：装新版本要停下
-//!   被控端，正在进行的远程控制会断开（控制端随后自动重连），不能挑用户不知道的时候装。下载的文件按 GitHub 给每个文件
-//!   记下的 SHA-256（没有的话按发布里的 SHA256SUMS.txt）校验，对不上不装。各平台怎么装见 [`install`]；
-//!   不能自己装的（调试构建、不是用安装包装的）打开发布页面，手动下载；
-//! * 选的通道、要不要自动检查记在 config.toml 的 `update_channel`、`check_updates` 里（见 [`crate::config`]）。
-//!   下载的文件放在临时目录里，装完就没用了，之后启动时删掉。
-
 mod install;
 
 use std::sync::mpsc;
@@ -29,14 +11,11 @@ use crate::status::StatusHub;
 
 pub use install::{Target, open_external_url, open_url};
 
-/// 更新源：GitHub 仓库 `owner/repo`，构建时用环境变量 `AIRHAND_UPDATE_REPO` 指定（见模块说明）。
-/// 没有设置（或者是空的）时为 `None`：不检查更新
 pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
     Some(r) if !r.is_empty() => Some(r),
     _ => None,
 };
 
-// 写错了在编译时就报错（拼进 URL 里，只允许 GitHub 用户名、仓库名里的字符）
 const _: () = assert!(
     match REPO {
         Some(r) => repo_is_valid(r),
@@ -66,7 +45,6 @@ const fn repo_is_valid(s: &str) -> bool {
     slashes == 1 && part > 0
 }
 
-/// 本平台的安装包在发布里叫 `AirhandPlus_<版本>_<这个>`（见 release.yml 的"发布的文件"）
 pub const ASSET_SUFFIX: &str = if cfg!(windows) {
     "windows-x64-setup.exe"
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -79,24 +57,18 @@ pub const ASSET_SUFFIX: &str = if cfg!(windows) {
     "linux-x64.deb"
 };
 
-/// 启动后多久第一次自动检查（不和启动时的其它事情抢；安装包重新打开托盘时也已经退出了，下载目录删得掉）
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-/// 之后多久自动检查一次
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// 更新通道
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Channel {
-    /// 只升级到正式版（默认）
     #[default]
     Stable,
-    /// 也升级到预发布版（`-rc.N`）
     Prerelease,
 }
 
 impl Channel {
-    /// 配置文件里的写法（`update_channel`）
     pub fn code(self) -> &'static str {
         match self {
             Channel::Stable => "stable",
@@ -104,7 +76,6 @@ impl Channel {
         }
     }
 
-    /// [`Channel::code`] 反过来，认不出来时为 `None`
     pub fn from_code(code: &str) -> Option<Channel> {
         match code.trim() {
             "stable" => Some(Channel::Stable),
@@ -114,42 +85,31 @@ impl Channel {
     }
 }
 
-/// 找到的新版本
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
-    /// 版本号（`0.4.2`、`0.4.2-rc.1`）
     pub version: String,
-    /// 是预发布版
     pub prerelease: bool,
-    /// 发布页面（更新说明、手动下载）
     pub page: String,
-    /// 本平台的安装包
     #[serde(skip)]
     pub asset: Asset,
 }
 
-/// 发布里的一个文件
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// GitHub 记下的 SHA-256（`digest`）。没有时用 [`Asset::sums`]
     pub sha256: Option<[u8; 32]>,
-    /// 同一个发布里的 SHA256SUMS.txt
     pub sums: Option<String>,
 }
 
-/// 更新的状态（托盘菜单、控制台显示）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum UpdateState {
-    /// 还没检查过
     #[default]
     Idle,
     Checking,
-    /// 已经是最新的
     UpToDate,
     Available {
         release: Release,
@@ -159,11 +119,9 @@ pub enum UpdateState {
         received: u64,
         total: u64,
     },
-    /// 安装包在运行（Windows），或者正在换新版本（macOS、Linux）
     Installing {
         release: Release,
     },
-    /// 检查、下载或者安装失败了。`release`：已经找到的新版本（重试就是再装一次）
     Failed {
         problem: UpdateProblem,
         release: Option<Release>,
@@ -171,7 +129,6 @@ pub enum UpdateState {
 }
 
 impl UpdateState {
-    /// 找到了的新版本
     pub fn release(&self) -> Option<&Release> {
         match self {
             UpdateState::Available { release }
@@ -182,7 +139,6 @@ impl UpdateState {
         }
     }
 
-    /// 正在检查、下载或者安装
     pub fn busy(&self) -> bool {
         matches!(
             self,
@@ -193,7 +149,6 @@ impl UpdateState {
     }
 }
 
-/// 为什么没能更新。和别的问题一样只传类型，界面按语言显示（见 `client/src/locales/`、`tray.rs`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UpdateProblem {
@@ -209,26 +164,18 @@ pub enum UpdateProblem {
     Install { detail: String },
 }
 
-/// 托盘菜单、控制台里的更新状态（[`crate::status::AppStatus::update`]）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
-    /// 这个构建有更新源（[`REPO`]）。没有时托盘和控制台里都没有更新的选项
     pub enabled: bool,
-    /// 现在的版本
     pub current: String,
     pub channel: Channel,
-    /// 自动检查更新
     pub auto_check: bool,
-    /// 这一份 Airhand 能自己装新版本；不能的话"更新"打开发布页面
     pub can_install: bool,
     #[serde(flatten)]
     pub state: UpdateState,
 }
 
-// ───────────────────────────── 选版本 ─────────────────────────────
-
-/// GitHub API 里的一个发布（只取用得到的字段）
 #[derive(Debug, Deserialize)]
 pub struct GhRelease {
     pub tag_name: String,
@@ -248,24 +195,19 @@ pub struct GhAsset {
     pub browser_download_url: String,
     #[serde(default)]
     pub size: u64,
-    /// `sha256:<64 位十六进制>`（GitHub 2025 年起给每个文件记下的）
     #[serde(default)]
     pub digest: Option<String>,
 }
 
-/// tag（`v0.4.2`、`v0.4.2-rc.1`）里的版本号
 pub fn parse_tag(tag: &str) -> Option<Version> {
     Version::parse(tag.trim().strip_prefix('v')?).ok()
 }
 
-/// `sha256:…` → 32 字节
 fn parse_digest(d: &str) -> Option<[u8; 32]> {
     let hex = d.trim().strip_prefix("sha256:")?;
     airhand_link::secure::unhex32(&hex.to_ascii_lowercase())
 }
 
-/// 从 `releases` 里挑出这个通道上比 `current` 新、有本平台安装包（`AirhandPlus_<版本>_<suffix>`）的最新版本。
-/// 文件的地址必须在 `repo` 的发布下载地址下面
 pub fn pick(
     releases: Vec<GhRelease>,
     channel: Channel,
@@ -318,7 +260,6 @@ pub fn pick(
         .map(|(_, r)| r)
 }
 
-/// SHA256SUMS.txt（`sha256sum` 的输出：`<64 位十六进制>  <文件名>`）里 `name` 的校验值
 pub fn sum_of(sums: &str, name: &str) -> Option<[u8; 32]> {
     sums.lines().find_map(|line| {
         let (hash, file) = line.trim().split_once(char::is_whitespace)?;
@@ -328,32 +269,23 @@ pub fn sum_of(sums: &str, name: &str) -> Option<[u8; 32]> {
     })
 }
 
-// ───────────────────────────── 检查、安装 ─────────────────────────────
-
 enum Cmd {
-    /// 检查（`manual`：用户点的，失败了要说）
     Check { manual: bool },
-    /// 下载、安装找到的新版本（还没找过就先检查）
     Install,
-    /// 换了通道：重新检查
     Recheck,
-    /// 打开、关掉了自动检查
     Auto,
 }
 
-/// 后台的更新线程（[`start`]）。网络请求是阻塞的（ureq），都在这个线程上做
 pub struct Updater {
     tx: mpsc::Sender<Cmd>,
     hub: StatusHub,
 }
 
 impl Updater {
-    /// 马上检查一次（托盘菜单、控制台里点的）
     pub fn check(&self) {
         let _ = self.tx.send(Cmd::Check { manual: true });
     }
 
-    /// 更新到找到的新版本。这一份不能自己装（或者刚才没有权限换掉它）时打开发布页面，手动下载
     pub fn install(&self) {
         let st = self.hub.borrow().update.clone();
         let no_permission = matches!(
@@ -370,7 +302,6 @@ impl Updater {
         let _ = self.tx.send(Cmd::Install);
     }
 
-    /// 换通道（马上生效，重新检查）。记进配置文件由调用方做（Windows 为所有用户安装时经服务里的被控端写）
     pub fn set_channel(&self, channel: Channel) {
         let changed = self.hub.send_if_modified(|s| {
             let changed = s.update.channel != channel;
@@ -383,7 +314,6 @@ impl Updater {
         }
     }
 
-    /// 打开、关掉自动检查。记进配置文件由调用方做
     pub fn set_auto_check(&self, on: bool) {
         let changed = self.hub.send_if_modified(|s| {
             let changed = s.update.auto_check != on;
@@ -396,14 +326,12 @@ impl Updater {
         }
     }
 
-    /// 打开发布页面：找到了新版本的话是它的页面
     pub fn open_page(&self) {
         let st = self.hub.borrow().update.clone();
         open_url(&page_of(st.state.release()));
     }
 }
 
-/// 发布页面：`release` 的，或者全部发布的列表
 fn page_of(release: Option<&Release>) -> String {
     match (release, REPO) {
         (Some(r), _) => r.page.clone(),
@@ -412,7 +340,6 @@ fn page_of(release: Option<&Release>) -> String {
     }
 }
 
-/// 更新的初始状态（写进 [`crate::status::AppStatus::update`]）：设置从 config.toml 读
 pub fn initial(target: &Target) -> UpdateStatus {
     let s = crate::config::settings();
     UpdateStatus {
@@ -425,8 +352,6 @@ pub fn initial(target: &Target) -> UpdateStatus {
     }
 }
 
-/// 启动更新线程。没有更新源（[`REPO`]）时返回 `None`。`restart`：macOS / Linux 换好了新版本之后退出
-/// （重新打开由 [`install`] 安排好了）
 pub fn start(
     hub: StatusHub,
     target: Target,
@@ -473,7 +398,6 @@ impl Worker {
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
-            // 上次下载的文件：安装包重新打开托盘的时候它还在运行，删不掉，等一会儿再删
             if !swept && (cmd.is_some() || Instant::now() >= next) {
                 swept = true;
                 install::sweep(&self.target);
@@ -481,7 +405,6 @@ impl Worker {
             match cmd {
                 Some(Cmd::Check { manual }) => self.check(manual),
                 Some(Cmd::Install) => self.install(),
-                // 换了通道：之前找到的新版本可能不算了。检查过（或者会自动检查）的话马上按新的通道再查一次
                 Some(Cmd::Recheck) => {
                     let st = self.hub.borrow().update.clone();
                     if !st.state.busy() {
@@ -492,7 +415,6 @@ impl Worker {
                         }
                     }
                 }
-                // 刚打开自动检查：过一会儿就查（不用等 6 小时）
                 Some(Cmd::Auto) => next = next.min(Instant::now() + Duration::from_secs(5)),
                 None if auto => {
                     next = Instant::now() + CHECK_EVERY;
@@ -513,7 +435,6 @@ impl Worker {
         });
     }
 
-    /// 检查。自动检查失败时不打扰：之前找到的新版本、已经是最新的结果留着
     fn check(&self, manual: bool) {
         let before = self.hub.borrow().update.state.clone();
         if matches!(
@@ -533,7 +454,6 @@ impl Worker {
                     Some(r) => info!(version = r.version, "a new version is available"),
                     None => info!(channel = channel.code(), "Airhand Plus is up to date"),
                 }
-                // 检查期间换了通道：这次的结果不算，按新的通道再查（Recheck 已经排着了）
                 if self.hub.borrow().update.channel != channel {
                     return;
                 }
@@ -583,7 +503,6 @@ impl Worker {
         });
         let mut shown = (0u64, Instant::now());
         let progress = |received: u64, total: u64| {
-            // 托盘菜单每次都要重建：百分之一以上、隔 300 毫秒以上才更新
             let step = (total / 100).max(256 * 1024);
             if received < total
                 && (received < shown.0 + step || shown.1.elapsed() < Duration::from_millis(300))
@@ -618,8 +537,6 @@ impl Worker {
                 info!("the new version is in place, restarting");
                 (self.restart)();
             }
-            // Windows：安装包停下这一份 Airhand、装好之后重新打开托盘，一般等不到这里；
-            // 等到了（例如装的是别的地方的那一份）就当装好了，再查一次
             Ok(install::Done::InstallerExited) => {
                 info!("the installer finished");
                 self.check(false);
@@ -693,19 +610,16 @@ mod tests {
             Some("0.4.0".into())
         );
         assert_eq!(picked(list(), Channel::Stable, "0.4.0"), None);
-        // 装着预发布版、换回了正式版：不降级，等新的正式版
         assert_eq!(picked(list(), Channel::Stable, "0.4.1-rc.4"), None);
     }
 
     #[test]
     fn prerelease_channel_takes_the_newest() {
-        // rc.10 比 rc.4 新（按数字比，不按字符串）
         assert_eq!(
             picked(list(), Channel::Prerelease, "0.4.0"),
             Some("0.4.1-rc.10".into())
         );
         assert_eq!(picked(list(), Channel::Prerelease, "0.4.1-rc.10"), None);
-        // 正式版比同一版本的 rc 新
         let mut l = list();
         l.push(release("v0.4.1", false, true));
         assert_eq!(
@@ -718,7 +632,6 @@ mod tests {
     fn skips_drafts_odd_tags_and_releases_without_the_installer() {
         let mut draft = release("v0.5.0", false, true);
         draft.draft = true;
-        // 版本号带 -rc 却没标成 Pre-release 的也算预发布
         let unmarked = release("v0.4.2-rc.1", false, true);
         let l = vec![
             draft,
@@ -760,7 +673,6 @@ mod tests {
 
     #[test]
     fn github_json() {
-        // GitHub API 的回答（截取）
         let json = r#"[{"tag_name":"v0.4.1-rc.4","draft":false,"prerelease":true,
             "html_url":"https://github.com/sqlpxc/airhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
             "assets":[{"name":"AirhandPlus_0.4.1-rc.4_windows-x64-setup.exe","size":4331010,
@@ -792,7 +704,6 @@ mod tests {
             Some([0xcd; 32])
         );
         assert_eq!(sum_of(&sums, "AirhandPlus_0.4.1_linux-x64.deb"), None);
-        // sha256sum -b 的写法
         assert_eq!(
             sum_of(&format!("{} *a.deb", "22".repeat(32)), "a.deb"),
             Some([0x22; 32])
@@ -819,7 +730,6 @@ mod tests {
         assert_eq!(Channel::default(), Channel::Stable);
     }
 
-    /// 真的问 GitHub、下载一个安装包并校验（要联网）：`cargo test --lib update::tests::live -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live() {
@@ -849,11 +759,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(std::fs::metadata(&file).unwrap().len(), r.asset.size);
-        // 没有 digest 时按 SHA256SUMS.txt 校验
         let mut by_sums = r.asset.clone();
         by_sums.sha256 = None;
         let again = install::download(&agent, &by_sums, |_, _| {}).unwrap();
-        // 校验值对不上：不要
         let mut wrong = r.asset.clone();
         wrong.sha256 = Some([0; 32]);
         assert_eq!(

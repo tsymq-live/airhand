@@ -116,7 +116,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 一级设置分类（与会话悬浮窗的分类完全对齐） */
 private enum class SettingsCategory {
     ACCOUNT,
     VIDEO,
@@ -128,7 +127,6 @@ private enum class SettingsCategory {
     ABOUT,
 }
 
-/** "设置"页：一级分类导航 + 二级详情页，所有设置保存在应用私有目录里 */
 @Composable
 fun SettingsTab(
     modifier: Modifier,
@@ -204,7 +202,6 @@ fun SettingsTab(
                 stringResource(R.string.cat_network_device),
                 Messages.server(ctx, server),
             ) { category = SettingsCategory.NETWORK_DEVICE }
-            // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
             CategoryRow(
                 Icons.Outlined.Info,
                 stringResource(R.string.cat_about_data),
@@ -384,8 +381,6 @@ fun SettingsTab(
                 if (host.running) {
                     HostService.newCode()
                 } else {
-                    // 没在共享：忘掉保存的控制码，下次共享时服务器分配新的（旧的绑定 180 天不用会被清理）；
-                    // 配对也全部重来（和共享时更换控制码一样）：新的配对码，配对过的都忘掉
                     app.hostCodes.save(null)
                     app.pairing.save(null)
                     HostState.update { it.copy(code = null) }
@@ -408,33 +403,17 @@ fun SettingsTab(
             title = stringResource(R.string.default_quality),
             options = Preset.entries,
             selected = Preset.of(s.preset),
-            label = { p ->
-                Column {
-                    Text(presetName(p))
-                    Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
+            label = { p -> ChoiceLabel(presetName(p), presetDesc(p)) },
             onDismiss = { dialog = null },
-            onSelect = { p ->
-                dialog = null
-                app.updateSettings { it.copy(preset = p.id) }
-            },
+            onSelect = { p -> dialog = null; app.updateSettings { it.copy(preset = p.id) } },
         )
         "mode" -> ChoiceDialog(
             title = stringResource(R.string.touch_mode),
             options = TouchMode.entries,
             selected = s.touchMode,
-            label = { m ->
-                Column {
-                    Text(touchModeName(m))
-                    Text(touchModeDesc(m), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
+            label = { m -> ChoiceLabel(touchModeName(m), touchModeDesc(m)) },
             onDismiss = { dialog = null },
-            onSelect = { m ->
-                dialog = null
-                app.updateSettings { it.copy(touchMode = m) }
-            },
+            onSelect = { m -> dialog = null; app.updateSettings { it.copy(touchMode = m) } },
         )
         "wheelSpeed" -> PercentSliderDialog(
             title = stringResource(R.string.wheel_speed),
@@ -443,26 +422,15 @@ fun SettingsTab(
             max = Settings.WHEEL_SPEED_MAX,
             step = Settings.WHEEL_SPEED_STEP,
             onDismiss = { dialog = null },
-            onSave = { p ->
-                dialog = null
-                app.updateSettings { it.copy(wheelSpeed = p) }
-            },
+            onSave = { p -> dialog = null; app.updateSettings { it.copy(wheelSpeed = p) } },
         )
         "wheelMode" -> ChoiceDialog(
             title = stringResource(R.string.wheel_mode),
             options = WheelMode.entries,
             selected = s.wheelMode,
-            label = { m ->
-                Column {
-                    Text(wheelModeName(m))
-                    Text(wheelModeDesc(m), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
+            label = { m -> ChoiceLabel(wheelModeName(m), wheelModeDesc(m)) },
             onDismiss = { dialog = null },
-            onSelect = { m ->
-                dialog = null
-                app.updateSettings { it.copy(wheelMode = m) }
-            },
+            onSelect = { m -> dialog = null; app.updateSettings { it.copy(wheelMode = m) } },
         )
         "touchScrollSpeed" -> PercentSliderDialog(
             title = stringResource(R.string.touch_scroll_speed),
@@ -471,30 +439,20 @@ fun SettingsTab(
             max = Gestures.maxScrollPercent(LocalDensity.current.density, Settings.TOUCH_SCROLL_STEP),
             step = Settings.TOUCH_SCROLL_STEP,
             onDismiss = { dialog = null },
-            onSave = { p ->
-                dialog = null
-                app.updateSettings { it.copy(touchScrollSpeed = p) }
-            },
+            onSave = { p -> dialog = null; app.updateSettings { it.copy(touchScrollSpeed = p) } },
         )
         "updateChannel" -> ChoiceDialog(
             title = stringResource(R.string.update_channel),
             options = UpdateChannel.entries,
             selected = s.updateChannel,
             label = { c ->
-                Column {
-                    Text(updateChannelName(c))
-                    Text(
-                        stringResource(if (c == UpdateChannel.STABLE) R.string.update_channel_stable_desc else R.string.update_channel_prerelease_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                ChoiceLabel(
+                    updateChannelName(c),
+                    stringResource(if (c == UpdateChannel.STABLE) R.string.update_channel_stable_desc else R.string.update_channel_prerelease_desc),
+                )
             },
             onDismiss = { dialog = null },
-            onSelect = { c ->
-                dialog = null
-                app.updateSettings { it.copy(updateChannel = c) }
-            },
+            onSelect = { c -> dialog = null; app.updateSettings { it.copy(updateChannel = c) } },
         )
         "crashLog" -> CrashLogDialog(
             onDismiss = { dialog = null },
@@ -580,36 +538,32 @@ private fun AccountSettingsPanel(
         }
     }
 
+    fun launchWithDoneMsg(doneRes: Int, block: suspend () -> Unit) {
+        scope.launch {
+            val err = runCatching { block() }.exceptionOrNull()
+            snackbar.showSnackbar(err?.message ?: ctx.getString(doneRes))
+        }
+    }
+
     if (acct.serverInfo?.needsSetup == true) {
         Item(
             Icons.Outlined.Info,
             stringResource(R.string.settings_account),
             stringResource(R.string.account_setup_needed),
             warn = true,
-        ) {
-            onOpenAuth(AuthModalMode.LOGIN)
-        }
+        ) { onOpenAuth(AuthModalMode.LOGIN) }
     }
 
     val sess = acct.session
     if (sess != null) {
         val role = stringResource(if (sess.user.role == "admin") R.string.account_role_admin else R.string.account_role_user)
-        Item(
-            Icons.Outlined.Person,
-            sess.user.label,
-            "@${sess.user.username} · $role",
-        )
+        Item(Icons.Outlined.Person, sess.user.label, "@${sess.user.username} · $role")
         Item(
             Icons.Outlined.Sync,
             stringResource(R.string.account_sync_now),
             if (acct.loading) "…" else stringResource(R.string.account_synced),
             enabled = !acct.loading,
-        ) {
-            scope.launch {
-                val err = runCatching { app.account.refreshDevices() }.exceptionOrNull()
-                snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_synced))
-            }
-        }
+        ) { launchWithDoneMsg(R.string.account_synced) { app.account.refreshDevices() } }
         if (acct.hostBinding != null) {
             Item(
                 Icons.Outlined.VerifiedUser,
@@ -625,26 +579,15 @@ private fun AccountSettingsPanel(
                 stringResource(R.string.share_unbound_desc, sess.user.label),
                 enabled = !acct.loading,
             ) {
-                scope.launch {
-                    val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
-                    val err = runCatching { app.account.bindThisDevice(currentCode = code) }.exceptionOrNull()
-                    snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_bind_done))
-                }
+                val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
+                launchWithDoneMsg(R.string.account_bind_done) { app.account.bindThisDevice(currentCode = code) }
             }
         }
         val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
         if (webUrl != null) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) {
-                openExternal(webUrl)
-            }
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }
         }
-        Item(
-            Icons.Outlined.DeleteSweep,
-            stringResource(R.string.account_sign_out),
-            sess.user.label,
-            warn = true,
-            onClick = onSignOut,
-        )
+        Item(Icons.Outlined.DeleteSweep, stringResource(R.string.account_sign_out), sess.user.label, warn = true, onClick = onSignOut)
     } else {
         val needsSetup = acct.serverInfo?.needsSetup == true
         val regText = when (AccountAuthRules.normalizeRegistrationMode(acct.serverInfo?.registrationMode)) {
@@ -675,10 +618,7 @@ private fun AccountSettingsPanel(
                         Icon(Icons.Outlined.Person, null, tint = MaterialTheme.colorScheme.primary)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            stringResource(R.string.settings_account),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
+                        Text(stringResource(R.string.settings_account), style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = acct.error ?: regText,
                             style = MaterialTheme.typography.bodySmall,
@@ -734,40 +674,24 @@ private fun AccountSettingsPanel(
             }
         }
         val oauth = acct.serverInfo?.oauth
-        if (oauth?.google == true) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_google), regText, enabled = !acct.loading) {
-                scope.launch {
-                    runCatching { app.account.startBrowserLogin() }
-                        .onSuccess { s -> openExternal(app.account.oauthUrl("google", s)) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
-                }
-            }
-        }
-        if (oauth?.github == true) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_github), regText, enabled = !acct.loading) {
-                scope.launch {
-                    runCatching { app.account.startBrowserLogin() }
-                        .onSuccess { s -> openExternal(app.account.oauthUrl("github", s)) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
-                }
-            }
-        }
-        if (oauth?.wechat == true) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_oauth_wechat), regText, enabled = !acct.loading) {
-                scope.launch {
-                    runCatching { app.account.startBrowserLogin() }
-                        .onSuccess { s -> openExternal(app.account.oauthUrl("wechat", s)) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+        listOf(
+            Triple(oauth?.google == true, "google", R.string.account_oauth_google),
+            Triple(oauth?.github == true, "github", R.string.account_oauth_github),
+            Triple(oauth?.wechat == true, "wechat", R.string.account_oauth_wechat),
+        ).forEach { (enabled, provider, labelRes) ->
+            if (enabled) {
+                Item(Icons.Outlined.Dns, stringResource(labelRes), regText, enabled = !acct.loading) {
+                    scope.launch {
+                        runCatching { app.account.startBrowserLogin() }
+                            .onSuccess { s -> openExternal(app.account.oauthUrl(provider, s)) }
+                            .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * 崩溃日志：说明记了什么、内容预览（复制之前看得到里面有什么），复制 / 分享 / 清除。
- * 复制、分享的是全部（[CrashLog.export]，不超过 GitHub 一条评论的长度）
- */
 @Composable
 private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onShare: (String) -> Unit, onClear: () -> Unit) {
     val text by produceState<String?>(null) { value = withContext(Dispatchers.IO) { CrashLog.export() } }
@@ -806,9 +730,6 @@ private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onSh
     )
 }
 
-/**
- * 自动更新（关于页里，见 core/Update.kt）：现在怎么样（点一下检查 / 更新 / 重试 / 继续安装）、更新说明、更新通道、自动检查
- */
 @Composable
 private fun UpdateItems(
     state: UpdateState,
@@ -867,10 +788,8 @@ fun updateChannelName(c: UpdateChannel): String = stringResource(
     },
 )
 
-/** 预览只显示开头这么多（长文本放进 Text 里会卡），复制、分享的是全部 */
 private const val CRASH_PREVIEW_CHARS = 8_000
 
-/** `host:port`，端口 1–65535（IPv6 写成 `[::1]:4433`） */
 fun validServer(v: String): Boolean {
     val s = v.trim()
     val i = s.lastIndexOf(':')
@@ -880,6 +799,14 @@ fun validServer(v: String): Boolean {
     if (port !in 1..65535) return false
     if (host.any { it.isWhitespace() }) return false
     return host.startsWith("[") == host.endsWith("]") && (host.startsWith("[") || !host.contains(':'))
+}
+
+@Composable
+private fun ChoiceLabel(title: String, desc: String) {
+    Column {
+        Text(title)
+        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -957,7 +884,6 @@ fun presetDesc(p: Preset): String = stringResource(
     },
 )
 
-
 @Composable
 fun touchModeName(m: TouchMode): String = stringResource(
     when (m) {
@@ -992,7 +918,6 @@ fun wheelModeDesc(m: WheelMode): String = stringResource(
     },
 )
 
-/** 百分比设置（[min]..[max]，按 [step] 取整）：拖动滑块，保存时才写进设置 */
 @Composable
 private fun PercentSliderDialog(
     title: String,

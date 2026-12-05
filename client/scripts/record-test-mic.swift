@@ -1,4 +1,3 @@
-// Independent Core Audio input for e2e_mic. Read only the test aggregate, never a default input.
 import CoreAudio
 import Foundation
 

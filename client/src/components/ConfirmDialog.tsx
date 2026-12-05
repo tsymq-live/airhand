@@ -1,4 +1,3 @@
-// 关闭控制台之前的确认：会断开所有会话。
 import { useEffect } from "react";
 import { quit } from "../lib/actions";
 import { useT } from "../lib/i18n";
@@ -36,7 +35,6 @@ export function ConfirmDialog() {
           <button className="ghost-btn" onClick={cancel}>
             {t("confirm.cancel")}
           </button>
-          {/* 默认焦点在这里：Enter 确认，Esc 取消 */}
           <button className="danger-btn" autoFocus onClick={() => void quit()}>
             {t(`confirm.${c.kind}.ok`)}
           </button>

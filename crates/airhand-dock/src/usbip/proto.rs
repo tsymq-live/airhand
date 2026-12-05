@@ -1,13 +1,5 @@
-//! USB/IP wire format (protocol version 1.1.1).
-//!
-//! References: Linux `Documentation/usb/usbip_protocol.rst`, and the peers this crate talks to:
-//! usbip-win2 (`include/usbip/proto.h`, `proto_op.h`, `consts.h`) and Linux `drivers/usb/usbip`.
-//! Every multi-byte field is big-endian, except the SETUP packet, which keeps USB's little-endian
-//! byte order.
-
 use std::fmt;
 
-/// Protocol version carried by every OP_* message.
 pub const VERSION: u16 = 0x0111;
 
 pub const OP_REQ_DEVLIST: u16 = 0x8005;
@@ -15,7 +7,6 @@ pub const OP_REP_DEVLIST: u16 = 0x0005;
 pub const OP_REQ_IMPORT: u16 = 0x8003;
 pub const OP_REP_IMPORT: u16 = 0x0003;
 
-/// `op_common.status` values.
 pub const ST_OK: u32 = 0;
 pub const ST_NA: u32 = 1;
 pub const ST_DEV_BUSY: u32 = 2;
@@ -26,58 +17,44 @@ pub const CMD_UNLINK: u32 = 2;
 pub const RET_SUBMIT: u32 = 3;
 pub const RET_UNLINK: u32 = 4;
 
-/// `usbip_header` is 48 bytes for every command and reply.
 pub const HEADER_LEN: usize = 48;
-/// `op_common`: version, code, status.
 pub const OP_COMMON_LEN: usize = 8;
-/// `usbip_iso_packet_descriptor`.
 pub const ISO_DESCRIPTOR_LEN: usize = 16;
 pub const BUSID_LEN: usize = 32;
 pub const PATH_LEN: usize = 256;
-/// `usbip_usb_device`: path, busid, busnum, devnum, speed, ids and class bytes.
 pub const DEVICE_RECORD_LEN: usize = PATH_LEN + BUSID_LEN + 12 + 6 + 6;
-/// `usbip_usb_interface`: class, subclass, protocol, padding.
 pub const INTERFACE_RECORD_LEN: usize = 4;
 
-/// Most isochronous packets one URB may carry (usbip-win2 `max_iso_packets`, Linux `USBIP_MAX_ISO_PACKETS`).
 pub const MAX_ISO_PACKETS: u32 = 1024;
-/// Largest transfer this implementation accepts; anything bigger is a broken or hostile peer.
 pub const MAX_TRANSFER: u32 = 16 << 20;
 
-/// Linux errno values: USB/IP reports URB status as a negative errno, and both usbip-win2 and
-/// Linux map them back to their own status codes.
 pub mod errno {
     pub const EPIPE: i32 = 32;
     pub const ECONNRESET: i32 = 104;
     pub const ESHUTDOWN: i32 = 108;
 }
 
-/// Data direction of a CMD_SUBMIT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Out,
     In,
 }
 
-/// A decoded CMD_SUBMIT header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Submit {
     pub seqnum: u32,
     pub devid: u32,
     pub direction: Direction,
-    /// Endpoint number, without the direction bit.
     pub ep: u8,
     pub transfer_flags: u32,
     pub transfer_buffer_length: u32,
     pub start_frame: i32,
-    /// Isochronous packet count; non-isochronous transfers carry 0 (Linux) or -1 (usbip-win2).
     pub number_of_packets: i32,
     pub interval: i32,
     pub setup: [u8; 8],
 }
 
 impl Submit {
-    /// Endpoint address with the direction bit (0x81 for IN 1).
     pub fn endpoint_address(&self) -> u8 {
         match self.direction {
             Direction::In => self.ep | 0x80,
@@ -85,7 +62,6 @@ impl Submit {
         }
     }
 
-    /// Bytes of OUT data that follow the header.
     pub fn out_len(&self) -> usize {
         match self.direction {
             Direction::Out => self.transfer_buffer_length as usize,
@@ -93,20 +69,17 @@ impl Submit {
         }
     }
 
-    /// Isochronous packet descriptors that follow the OUT data.
     pub fn iso_packets(&self) -> usize {
         self.number_of_packets.max(0) as usize
     }
 }
 
-/// A decoded command from the client side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Submit(Submit),
     Unlink { seqnum: u32, victim: u32 },
 }
 
-/// The peer sent something that is not USB/IP.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolError(pub String);
 
@@ -132,7 +105,6 @@ fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_be_bytes());
 }
 
-/// Decodes a CMD_SUBMIT or CMD_UNLINK header.
 pub fn parse_command(h: &[u8; HEADER_LEN]) -> Result<Command, ProtocolError> {
     let seqnum = be32(h, 4);
     match be32(h, 0) {
@@ -171,7 +143,6 @@ pub fn parse_command(h: &[u8; HEADER_LEN]) -> Result<Command, ProtocolError> {
     }
 }
 
-/// Writes a RET_SUBMIT header into `h[..48]`. A server's devid, direction and ep are zero.
 pub fn write_ret_submit(h: &mut [u8], seqnum: u32, status: i32, actual_length: u32) {
     let h = &mut h[..HEADER_LEN];
     h.fill(0);
@@ -179,11 +150,8 @@ pub fn write_ret_submit(h: &mut [u8], seqnum: u32, status: i32, actual_length: u
     put32(h, 4, seqnum);
     put32(h, 20, status as u32);
     put32(h, 24, actual_length);
-    // start_frame, number_of_packets (0: not isochronous) and error_count stay zero.
 }
 
-/// Writes the RET_SUBMIT header of an isochronous transfer into `h[..48]`: `number_of_packets`
-/// descriptors (and, for IN, `actual_length` bytes of packed data before them) follow it.
 pub fn write_ret_submit_iso(
     h: &mut [u8],
     seqnum: u32,
@@ -199,12 +167,6 @@ pub fn write_ret_submit_iso(
     put32(h, 36, error_count);
 }
 
-/// One `usbip_iso_packet_descriptor`: where a packet sits in the transfer buffer, how long it may
-/// be, how long it was and how it went.
-///
-/// In a RET_SUBMIT the packets' IN data is sent packed (no gaps, `actual_length` each) while
-/// `offset` keeps the value of the request; the client spreads the data back out
-/// (Linux `usbip_pad_iso`, usbip-win2 `fill_isoc_data`, which checks the offsets).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IsoPacket {
     pub offset: u32,
@@ -218,7 +180,6 @@ impl IsoPacket {
         Self { offset: be32(b, 0), length: be32(b, 4), actual_length: be32(b, 8), status: be32(b, 12) as i32 }
     }
 
-    /// Writes the descriptor into `b[..16]`.
     pub fn write(&self, b: &mut [u8]) {
         put32(b, 0, self.offset);
         put32(b, 4, self.length);
@@ -227,7 +188,6 @@ impl IsoPacket {
     }
 }
 
-/// Writes a RET_UNLINK header into `h[..48]`.
 pub fn write_ret_unlink(h: &mut [u8], seqnum: u32, status: i32) {
     let h = &mut h[..HEADER_LEN];
     h.fill(0);
@@ -236,19 +196,16 @@ pub fn write_ret_unlink(h: &mut [u8], seqnum: u32, status: i32) {
     put32(h, 20, status as u32);
 }
 
-/// Writes `op_common` into `b[..8]`.
 pub fn write_op_common(b: &mut [u8], code: u16, status: u32) {
     b[0..2].copy_from_slice(&VERSION.to_be_bytes());
     b[2..4].copy_from_slice(&code.to_be_bytes());
     put32(b, 4, status);
 }
 
-/// Decodes `op_common` into (version, code, status).
 pub fn parse_op_common(b: &[u8; OP_COMMON_LEN]) -> (u16, u16, u32) {
     (u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]]), be32(b, 4))
 }
 
-/// The fields of a `usbip_usb_device` record.
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceRecord<'a> {
     pub path: &'a str,
@@ -265,8 +222,6 @@ pub struct DeviceRecord<'a> {
     pub num_interfaces: u8,
 }
 
-/// Writes a `usbip_usb_device` record into `b[..312]`. Strings are NUL padded (and truncated so a
-/// NUL always remains).
 pub fn write_device_record(b: &mut [u8], r: &DeviceRecord<'_>) {
     let b = &mut b[..DEVICE_RECORD_LEN];
     b.fill(0);
@@ -287,14 +242,12 @@ pub fn write_device_record(b: &mut [u8], r: &DeviceRecord<'_>) {
     t[23] = r.num_interfaces;
 }
 
-/// Copies `s` into a fixed-size, NUL-terminated field.
 pub fn copy_cstr(dst: &mut [u8], s: &str) {
     let n = s.len().min(dst.len().saturating_sub(1));
     dst[..n].copy_from_slice(&s.as_bytes()[..n]);
     dst[n..].fill(0);
 }
 
-/// Reads a NUL-terminated string out of a fixed-size field.
 pub fn read_cstr(src: &[u8]) -> &[u8] {
     let end = src.iter().position(|&b| b == 0).unwrap_or(src.len());
     &src[..end]

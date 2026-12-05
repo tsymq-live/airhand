@@ -1,6 +1,3 @@
-//! 会话期间发布的 Airhand Plus Microphone。原生回调只从单生产者、单消费者的环形缓冲区取样本。
-//! 设备和回调的生命周期由播放线程持有，所有阻塞的系统调用都在打开或关闭设备时执行。
-
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::NonNull;
 
@@ -54,8 +51,6 @@ pub(super) fn probe() -> Status {
     (MicState::Ready, None)
 }
 
-// Core Audio publishes these system-wide. Fast user switching and development tests must not
-// remove another user's device. Keep the identifiers stable across upgrades and crashes.
 pub(super) fn identifiers() -> (CString, CString) {
     let user = unsafe { libc::getuid() };
     #[cfg(test)]
@@ -81,7 +76,6 @@ pub(super) fn identifiers() -> (CString, CString) {
 }
 
 fn message(buf: &[c_char]) -> String {
-    // All error paths write with snprintf, and callers initialize the entire buffer to zero.
     unsafe { CStr::from_ptr(buf.as_ptr()) }
         .to_string_lossy()
         .into_owned()
@@ -146,7 +140,6 @@ impl Output for Device {
         if queued < 0 {
             bail!("{}", message(&error));
         }
-        // The native ring holds 4096 frames. Expose only the desired 40 ms of headroom.
         Ok((
             queued as usize,
             self.format().rate as usize * AHEAD_MS / 1000,

@@ -1,12 +1,3 @@
-//! 托盘 ⇄ 系统服务里的被控端：命名管道，每行一条 JSON 消息。
-//!
-//! * 管道名带会话编号（`\\.\pipe\airhand-host-<会话>`），每个会话的托盘只连自己会话里的被控端；
-//!   被控端还会核对连上来的进程是不是在同一个会话里；
-//! * 只有交互登录的用户（和 SYSTEM、管理员）能连接，而且不能另开同名管道冒充被控端（见 [`PIPE_SDDL`]）；
-//!   托盘还会核对管道的所有者是 SYSTEM（或管理员），普通用户的程序抢先开了同名管道也骗不了托盘；
-//! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；
-//! * 托盘 → 被控端：[`ToAgent`]。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,12 +31,8 @@ use crate::host::HostCmd;
 use crate::host::gate::DesktopGate;
 use crate::status::{HostStatus, ServiceStatus, StatusHub};
 
-/// 管道的访问权限：SYSTEM、管理员和创建者（OW，所有者）完全控制；交互登录的用户（IU）可以读写，
-/// 但没有 `FILE_CREATE_PIPE_INSTANCE`（0x12019b = 读 + 写数据，不含 FILE_APPEND_DATA），不能再开一个同名的
-/// 管道实例冒充被控端
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
 
-/// 本进程所在的会话
 pub(super) fn my_session() -> u32 {
     let mut s = 0;
     unsafe {
@@ -58,18 +45,14 @@ fn pipe_name(session: u32) -> String {
     format!(r"\\.\pipe\airhand-plus-host-{session}")
 }
 
-/// 被控端 → 托盘
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentStatus {
     pub host: HostStatus,
     pub autostart: bool,
-    /// 被控端现在用的中转服务器设置。托盘的控制台跟着它：控制台里改了服务器设置，被控端写进配置文件、换好了，
-    /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
 }
 
-/// 托盘 → 被控端
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToAgent {
@@ -78,85 +61,65 @@ pub enum ToAgent {
     SetAutostart {
         on: bool,
     },
-    /// 控制台的"我的设备"：整个列表写进 config.toml（托盘没有写安装目录的权限）。
     /// 已经由托盘整理好、`code` 用那个用户的 DPAPI 加密过（见 [`crate::devices::for_file`]）
     SaveDevices {
         devices: Vec<crate::devices::Device>,
     },
-    /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
-    /// 忘掉所有配对过的控制端
     ForgetPaired,
     /// 控制台的身份（那个用户的 DPAPI 加密过，见 [`crate::config::controller_identity`]）写进 config.toml
     SaveControllerKey {
         key: String,
     },
-    /// 托盘菜单、控制台里选的界面语言：写进 config.toml，被控端自己也换成它（它写进配置文件的说明按这个语言写）
     SetLanguage {
         lang: crate::i18n::Lang,
     },
-    /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
     },
-    /// 托盘菜单里的"允许远程终端"（见 `crate::host::terminal`）：写进 config.toml，马上生效
     SetRemoteTerminal {
         on: bool,
     },
-    /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
-    /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
         channel: crate::update::Channel,
         check: bool,
     },
-    /// 控制台里改的中转服务器设置：写进 config.toml，被控端马上用新的设置重新连接，
-    /// 然后在 [`AgentStatus::server`] 里告诉托盘（托盘的控制台随之换过去）。被控端自己再检查一遍
     SetServer {
         server: String,
         fingerprint: String,
     },
-    /// 刷新被控端向服务器提交的账号绑定凭证
     RefreshAuth,
     /// 更新控制台账号登录会话列表（托盘按当前用户 DPAPI 加密好后交由服务落盘）
     SaveAccountSessions {
         entries: Vec<String>,
     },
-    /// 保存本机被控端绑定信息并刷新服务端认证
     SetHostBinding {
         binding: crate::config::HostBinding,
     },
-    /// 清除本机被控端绑定信息并刷新服务端认证
     ClearHostBinding {
         server: Option<String>,
     },
-    /// 保存控制台显示与操控偏好
     SaveDisplay {
         display: crate::client_settings::DisplaySettings,
     },
-    /// 保存热键穿透与 macOS 键盘映射设置
     SaveKeyboard {
         keyboard: crate::client_settings::KeyboardSettings,
     },
-    /// 保存本机安全策略并立即生效（关闭远程控制时踢出在途连接）
     SaveSecurity {
         security: crate::client_settings::StoredSecurityConfig,
         lock_on_end: bool,
         remote_terminal: bool,
         privacy_mode: bool,
     },
-    /// 保存或清除软件锁屏密码哈希
     SaveLockPasswordHash {
         hash: Option<String>,
     },
-    /// 保存并应用网络代理设置
     SaveProxy {
         proxy: crate::client_settings::ProxyConfig,
     },
-    /// 控制台 / 托盘切换编码显卡偏好
     SetGpu {
         preference: crate::host::gpu::GpuPreference,
     },
-    /// 重新检测本机可用编码显卡
     RefreshGpus,
 }
 
@@ -167,9 +130,6 @@ async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Re
     Ok(())
 }
 
-// ───────────────────────────── 被控端一侧 ─────────────────────────────
-
-/// 管道的安全属性（整个进程期间都要用，不释放）
 struct Attrs(SECURITY_ATTRIBUTES);
 unsafe impl Send for Attrs {}
 unsafe impl Sync for Attrs {}
@@ -210,7 +170,6 @@ pub(super) fn create(name: &str, first: bool) -> Result<NamedPipeServer> {
     Ok(server)
 }
 
-/// 被控端那一侧：发给被控端的命令、开机自动启动的设置、配对
 #[derive(Clone)]
 pub struct Agent {
     pub cmds: mpsc::UnboundedSender<HostCmd>,
@@ -219,7 +178,6 @@ pub struct Agent {
     pub sync: crate::host::BindingSync,
 }
 
-/// 在本会话的管道上接受托盘的连接
 pub async fn serve(hub: StatusHub, agent: Agent) {
     serve_on(pipe_name(my_session()), hub, agent).await
 }
@@ -240,7 +198,6 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         }
-        // 先开好下一个实例给后面的托盘，再处理这一个
         let next = loop {
             match create(&name, false) {
                 Ok(s) => break s,
@@ -363,7 +320,6 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             server,
             fingerprint,
         } => {
-            // 写进配置文件、换好了之后，状态里的服务器设置跟着变（serve_tray 看着它），托盘随之换过去
             let r = tokio::task::spawn_blocking(move || {
                 let choice = crate::config::ServerChoice::new(&server, &fingerprint)?;
                 crate::config::set_server(&choice)
@@ -391,7 +347,6 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             }
         }
         ToAgent::SaveDevices { devices } => {
-            // 只改 [[device]]，每一项写之前再检查一遍（见 devices::to_table）
             let n = devices.len();
             let r =
                 tokio::task::spawn_blocking(move || crate::config::save_devices(&devices)).await;
@@ -525,23 +480,18 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
     }
 }
 
-// ───────────────────────────── 托盘一侧 ─────────────────────────────
-
-/// 托盘到服务里被控端的连接：断了自动重连，状态写进 [`AppStatus`](crate::status::AppStatus)
 pub struct AgentLink {
     tx: mpsc::UnboundedSender<ToAgent>,
     task: JoinHandle<()>,
 }
 
 impl AgentLink {
-    /// `on_stopped`：服务运行过、后来停止了（托盘"退出"、卸载、升级）时调用，托盘随之退出
     pub fn start(hub: StatusHub, on_stopped: impl FnOnce() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(run(hub, rx, on_stopped));
         Self { tx, task }
     }
 
-    /// 发给被控端（没连上时丢弃）
     pub fn send(&self, msg: ToAgent) {
         let _ = self.tx.send(msg);
     }
@@ -560,7 +510,6 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、更新的设置：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut update = None;
     loop {
@@ -583,7 +532,6 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、更新的设置除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
@@ -608,7 +556,6 @@ async fn run(
             };
             let before = *svc;
             svc.running = running;
-            // 被控端只在控制台会话（物理屏幕前的那个）里运行
             svc.elsewhere = console != my_session();
             *svc != before
         });
@@ -616,7 +563,6 @@ async fn run(
     }
 }
 
-/// 管道的所有者是不是 SYSTEM 或管理员（被控端以 SYSTEM 运行；普通用户开的管道属于这个用户）
 fn owned_by_system(handle: HANDLE) -> bool {
     unsafe {
         let mut owner = PSID::default();
@@ -641,8 +587,6 @@ fn owned_by_system(handle: HANDLE) -> bool {
     }
 }
 
-/// 连接被控端的管道。只要读和写数据的权限（`GENERIC_WRITE` 里还有管道没有给的 `FILE_CREATE_PIPE_INSTANCE`），
-/// 并核对管道的所有者
 fn open(name: &str) -> std::io::Result<NamedPipeClient> {
     open_pipe(name, true)
 }
@@ -688,7 +632,6 @@ async fn talk(
                 let Some(line) = line? else { return Ok(()) };
                 let st: AgentStatus = serde_json::from_str(&line)?;
                 *seen_running = true;
-                // 控制台跟着被控端用同一个服务器（控制台里改了服务器设置时，被控端换好了才到这里）
                 if let Some(server) = &st.server {
                     crate::config::apply_server(server);
                 }
@@ -715,7 +658,6 @@ mod tests {
     use super::*;
     use crate::status;
 
-    /// 被控端一侧和托盘一侧的消息往返。管道的所有者是运行测试的用户：托盘本来会拒绝它（不是 SYSTEM），这里不检查
     #[tokio::test]
     async fn status_and_commands() {
         let name = format!(r"\\.\pipe\airhand-test-{:016x}", rand::random::<u64>());
@@ -729,7 +671,6 @@ mod tests {
         };
         tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
 
-        // 只用托盘的权限（读 + 写数据）就能收发消息
         let pipe = loop {
             match open_pipe(&name, false) {
                 Ok(p) => break p,
@@ -753,7 +694,6 @@ mod tests {
         hub.send_modify(|s| s.host.code = Some(123_456));
         assert_eq!(next().await.host.code, Some(123_456));
 
-        // 托盘菜单里关掉"结束远程后锁屏"：被控端记下，托盘里跟着变
         send_line(&mut w, &ToAgent::SetLockOnEnd { on: false })
             .await
             .unwrap();
@@ -767,8 +707,6 @@ mod tests {
             .unwrap();
         assert!(matches!(cmd, Some(HostCmd::NewCode)));
 
-        // 控制台里改了服务器设置：被控端再检查一遍、换好，状态里的服务器设置跟着变（托盘据此换过去）。
-        // 不对的设置不换
         let current = || crate::config::ServerChoice::of(&crate::config::link());
         let before = current();
         assert_eq!(first.server.as_ref(), Some(&before));

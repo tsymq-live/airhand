@@ -1,9 +1,4 @@
 #![cfg_attr(target_os = "linux", forbid(unsafe_code))]
-//! 编码显卡发现与偏好管理（自动选择 / 指定显卡 / 仅软件编码）。
-//!
-//! * 配置持久化在 `config.toml` 的 `gpu` 字段（可用 `AIRHAND_GPU` 环境变量临时覆盖）；
-//! * 修改后立即更新内存偏好、递增代数 [`generation`]、清空编码格式探测缓存与运行时拉黑记录，
-//!   使活动中的编码管线无需重启即可在下一帧切到新的显卡。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,21 +10,16 @@ use tracing::warn;
 
 use crate::status::StatusHub;
 
-/// 用户选择的编码显卡偏好。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum GpuPreference {
-    /// 自动选择（默认：优先使用当前正在输出画面的显卡 / 系统默认策略）
     #[default]
     Auto,
-    /// 手动指定一块显卡（使用跨重启稳定的设备标识符，见 [`GpuInfo::id`]）
     Device { id: String },
-    /// 禁用硬件编码，仅使用 CPU 软件编码（OpenH264）
     Software,
 }
 
 impl GpuPreference {
-    /// 从配置文件或环境变量字符串解析偏好；无法识别的非法控制字符会回退为 `Auto`。
     pub fn parse_config_str(raw: &str) -> Self {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
@@ -50,7 +40,6 @@ impl GpuPreference {
         }
     }
 
-    /// 规范化并校验从前端 / IPC 传入的偏好。
     pub fn normalized(self) -> Result<Self> {
         match self {
             Self::Auto => Ok(Self::Auto),
@@ -79,7 +68,6 @@ impl GpuPreference {
         }
     }
 
-    /// 序列化到 `config.toml` 的字符串值。
     pub fn to_config_str(&self) -> &str {
         match self {
             Self::Auto => "auto",
@@ -93,30 +81,21 @@ fn default_true() -> bool {
     true
 }
 
-/// 本机检测到的可用于视频编码的显卡条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
-    /// 跨重启稳定的显卡标识符（如 `dxgi:10de:2786:0`、`vaapi:pci:0000:00:02.0`、`nvenc:pci:0000:01:00.0`、`vt:...`）
     pub id: String,
-    /// 展示名称（同名多卡时自动附加 `#1`、`#2` 区分）
     pub name: String,
-    /// 厂商短名（NVIDIA / Intel / AMD / Apple 等）
     pub vendor: String,
-    /// 编码后端名称（Media Foundation / VA-API / NVENC / VideoToolbox）
     pub backend: String,
-    /// 补充信息（显存容量、DRM 节点路径或 CUDA 序号）
     #[serde(default)]
     pub detail: Option<String>,
-    /// 当前是否正驱动着已连接的显示器
     #[serde(default)]
     pub has_display: bool,
-    /// 当前是否检测到对应硬编能力（用于界面提示）
     #[serde(default = "default_true")]
     pub has_encoder: bool,
 }
 
-/// 显卡列表与当前生效偏好快照（发往托盘与控制台界面）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuStatus {
@@ -157,12 +136,10 @@ static PREF: LazyLock<Mutex<GpuPreference>> = LazyLock::new(|| {
 static RUNTIME_EXPLICIT: AtomicBool = AtomicBool::new(false);
 static GPU_GEN: AtomicU64 = AtomicU64::new(1);
 
-/// 是否通过 `AIRHAND_GPU` 环境变量覆盖了显卡选择。
 pub fn env_override() -> bool {
     std::env::var("AIRHAND_GPU").is_ok_and(|v| !v.trim().is_empty())
 }
 
-/// 当前生效的编码显卡偏好（环境变量 `AIRHAND_GPU` 优先于内存/配置文件）。
 pub fn current_preference() -> GpuPreference {
     if let Ok(raw) = std::env::var("AIRHAND_GPU") {
         let trimmed = raw.trim();
@@ -173,7 +150,6 @@ pub fn current_preference() -> GpuPreference {
     PREF.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// 运行时是否已显式覆盖过 Linux 旧版 `hw_encoder` / `vaapi_device` 启动配置。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn runtime_overrides_legacy() -> bool {
     RUNTIME_EXPLICIT.load(Ordering::Acquire)
@@ -181,17 +157,14 @@ pub(crate) fn runtime_overrides_legacy() -> bool {
         || current_preference() != GpuPreference::Auto
 }
 
-/// 显卡偏好 / 硬件列表变化代次；编码管线据此重建编码器。
 pub fn generation() -> u64 {
     GPU_GEN.load(Ordering::Acquire)
 }
 
-/// 当前偏好是否为仅软件编码。
 pub fn is_software() -> bool {
     matches!(current_preference(), GpuPreference::Software)
 }
 
-/// 更新运行时显卡偏好；发生变化时使编码缓存失效并递增代数。
 pub fn set_preference(pref: GpuPreference) -> Result<bool> {
     let pref = pref.normalized()?;
     let changed = {
@@ -216,13 +189,11 @@ pub fn set_preference(pref: GpuPreference) -> Result<bool> {
     Ok(changed)
 }
 
-/// 测试辅助：重置运行时显式标志与偏好并使代次失效。
 #[cfg(test)]
 pub(crate) fn set_preference_for_test(pref: GpuPreference) {
     let _ = set_preference(pref);
 }
 
-/// 枚举本机显卡并构建当前状态快照。
 pub fn snapshot() -> GpuStatus {
     GpuStatus {
         preference: current_preference(),
@@ -231,7 +202,6 @@ pub fn snapshot() -> GpuStatus {
     }
 }
 
-/// 保存偏好到 `config.toml`、立即应用到当前进程并刷新 `StatusHub`。
 pub fn save_and_apply(hub: &StatusHub, pref: GpuPreference) -> Result<GpuStatus> {
     if env_override() {
         bail!("GPU selection is overridden by AIRHAND_GPU");
@@ -244,7 +214,6 @@ pub fn save_and_apply(hub: &StatusHub, pref: GpuPreference) -> Result<GpuStatus>
     Ok(st)
 }
 
-/// 重新枚举本机显卡并更新 `StatusHub`；若显卡列表发生变化则使编码缓存失效。
 pub fn refresh(hub: &StatusHub) -> GpuStatus {
     let st = snapshot();
     let list_changed = {
@@ -278,7 +247,6 @@ fn disambiguate_names(items: &mut [GpuInfo]) {
     }
 }
 
-/// 构造 Windows DXGI 显卡的跨重启稳定 ID（同一型号多卡按出现顺序编号）。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn format_dxgi_gpu_id(vendor_id: u32, device_id: u32, ordinal: u32) -> String {
     format!("dxgi:{vendor_id:04x}:{device_id:04x}:{ordinal}")
@@ -314,8 +282,6 @@ fn pci_vendor_name(vendor_id: u32) -> &'static str {
         _ => "",
     }
 }
-
-// ───────────────────────────── Windows ─────────────────────────────
 
 #[cfg(windows)]
 mod platform {
@@ -462,8 +428,6 @@ pub(crate) fn resolved_windows_target() -> ResolvedWindowsGpu {
     platform::resolved_target()
 }
 
-/// Windows 虚拟显示器驱动（MttVDD）写入 `<gpu><friendlyname>` 时要用的显卡名称；
-/// 未指定（或找不到显卡 / 仅软件编码）时返回 `None`，写入 `"default"`。
 #[cfg(windows)]
 pub(crate) fn preferred_vdd_gpu_name() -> Option<String> {
     match resolved_windows_target() {
@@ -476,8 +440,6 @@ pub(crate) fn preferred_vdd_gpu_name() -> Option<String> {
 pub fn list_gpus() -> Vec<GpuInfo> {
     platform::list_gpus()
 }
-
-// ───────────────────────────── Linux ─────────────────────────────
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn lookup_pci_device_name(
@@ -504,7 +466,6 @@ pub(crate) fn lookup_pci_device_name(
             continue;
         }
         if !line.starts_with('\t') {
-            // 新的一段类别（如 `C 00  Unclassified device`）或另一个厂商
             if in_vendor {
                 return None;
             }
@@ -669,7 +630,6 @@ mod platform {
                 .collect();
         }
 
-        // 无闭源驱动 procfs 时扫描 PCI sysfs 中的 NVIDIA 显示卡（VGA/3D）
         let mut pci_entries = Vec::new();
         if let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") {
             for entry in entries.flatten() {
@@ -707,7 +667,6 @@ mod platform {
                 .collect();
         }
 
-        // 容器 / WSL2 环境兜底
         if Path::new("/dev/nvidiactl").exists() || Path::new("/dev/dxg").exists() {
             return vec![NvidiaSlot {
                 idx: 0,
@@ -723,7 +682,6 @@ mod platform {
         let connected = crate::host::encoder::linux::connected_drm_card_paths();
         let mut list = Vec::new();
 
-        // 1. VA-API DRM 渲染节点（跳过 NVIDIA）
         let mut saw_drm = false;
         if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
             let mut render_names = Vec::new();
@@ -812,7 +770,6 @@ mod platform {
             }
         }
 
-        // 2. NVIDIA NVENC GPU
         for nv in discover_nvidia_slots() {
             let id = match &nv.pci_slot {
                 Some(slot) => format!("nvenc:pci:{slot}"),
@@ -913,8 +870,6 @@ pub(crate) fn resolved_linux_target() -> ResolvedLinuxGpu {
 pub fn list_gpus() -> Vec<GpuInfo> {
     platform::list_gpus()
 }
-
-// ───────────────────────────── macOS ─────────────────────────────
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -1101,7 +1056,6 @@ mod tests {
                 id: "dxgi:10de:2786:0".into()
             }
         );
-        // 含控制字符或过长时回退 Auto
         assert_eq!(
             GpuPreference::parse_config_str("bad\nid"),
             GpuPreference::Auto
@@ -1218,7 +1172,6 @@ C 00  Unclassified device
             lookup_pci_device_name(sample_pci_ids, "0x1002", "0x744c").as_deref(),
             Some("Navi 31 [Radeon RX 7900 XT/XTX/GRE]")
         );
-        // 不把另一个厂商的 device id 当成当前厂商的
         assert_eq!(
             lookup_pci_device_name(sample_pci_ids, "0x8086", "0x2786"),
             None

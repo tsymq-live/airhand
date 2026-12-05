@@ -1,13 +1,3 @@
-// 远程终端（终端会话，见 Rust 的 airhand_proto::terminal）：不传画面，在对方电脑上开一个终端，用 xterm.js 显示。
-// 只想在对方电脑上跑命令行程序（pi、claude、codex、编译……）时不用传整个桌面。
-//
-// * 连接、断线重连和桌面会话一样（重连凭证、配对码、等对方上线），只是连接选项里带着 terminal：对方不采集画面；
-// * 一个标签一个终端。会话断了（网络断了）对方把终端留着、里面的程序照常运行；重连之后带着对方给的凭证（token）和
-//   收到了哪里（offset）再开，就接回原来的终端，断开期间的输出补上；
-// * 流量控制：xterm 处理完一段输出才确认（terminalAck）。对方发出去、没确认的输出有上限，`cat` 大文件时输出不会在中间
-//   越积越多，Ctrl+C 也马上起作用；
-// * 复制粘贴：选中文字后 Ctrl+C（macOS 是 ⌘C）复制，没选中时 Ctrl+C 照常发给终端；Ctrl+V（⌘V）、右键粘贴。
-//   Linux 终端的习惯 Ctrl+Shift+C / V 也行。
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -28,12 +18,9 @@ import { t } from "./i18n";
 import { OS } from "./platform";
 import type { SessionState } from "./session";
 
-/** 连不上服务器时多久试一次（连上时马上试，见 serverConnected） */
 const NO_SERVER_RETRY_MS = 5_000;
-/** 等对方上线时，保险起见每隔这么久也试一次（正常情况下服务器会在对方上线时马上通知） */
 const WAIT_CHECK_MS = 60_000;
 const MAX_RETRIES = 30;
-/** 和桌面会话一样（session.ts）：服务器的明确回答、要用户决定的问题，不自动重试 */
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
   "remoteControlDisabled", "doNotDisturb",
@@ -41,23 +28,16 @@ const GIVE_UP = new Set<Problem["kind"]>([
   "terminalUnavailable",
 ]);
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
-/** 显示了这么多还没确认就马上确认，不然攒一会儿（对方的窗口是 128 KiB） */
 const ACK_BYTES = 32 * 1024;
 const ACK_DELAY_MS = 30;
-/** 窗口大小停下来这么久才告诉对方（拖动窗口边框时不用每一下都让对方重排） */
 const RESIZE_DELAY_MS = 80;
-/** 一次最多粘贴这么多（再多控制台和对方之间的队列放不下） */
 const MAX_PASTE = 512 * 1024;
-/** 一条输入最多这么长（长的粘贴分几条发） */
 const INPUT_CHUNK = 64 * 1024;
-/** 开终端之后这么久没有回答：对方的 Airhand 多半太旧，不认识终端的消息 */
 const OPEN_TIMEOUT_MS = 15_000;
-/** 字号：可以调，记在这台电脑上 */
 const FONT_KEY = "airhand.termFontSize";
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
 const DEFAULT_FONT = 14;
 
-/** 终端现在怎么样（会话连着的时候）：opening = 正在开 / 接回；open；exited = 里面的程序退出了；failed = 开不了 */
 export type TermState = "opening" | "open" | "exited" | "failed";
 
 let nextId = 1;
@@ -71,7 +51,6 @@ function loadFontSize(): number {
   }
 }
 
-/** 复制文字：浏览器不给剪贴板接口（网页版不是 HTTPS）时用老办法 */
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -89,7 +68,6 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** 终端的配色：深松石板底色配薄荷绿光标，和淡绿 Material 3 控制台工具栏自然衔接 */
 const THEME = {
   background: "#111815",
   foreground: "#E4EFE8",
@@ -124,10 +102,8 @@ export class TerminalSession {
   hostName = "";
   hostOs = "";
   hostPlatform: Platform | null = null;
-  /** 对方的端到端加密公钥：我的设备里记着的，或者第一次连上时记下的 */
   hostKey: string | null = null;
   safety: string | null = null;
-  /** 往返时延（输入、输出都走控制通道，直连通着时两条路各发一份，先到的算数） */
   rttMs: number | null = null;
   retries = 0;
   termState: TermState = "opening";
@@ -135,7 +111,6 @@ export class TerminalSession {
   termError: { error: TermError; detail: string | null } | null = null;
   fontSize = loadFontSize();
 
-  /** 连上了（第一次和每次重连）：记进我的设备 */
   onConnected: ((s: TerminalSession) => void) | null = null;
 
   version = 0;
@@ -150,7 +125,6 @@ export class TerminalSession {
   private attemptAt = 0;
   private onlineAt = -1;
 
-  /** xterm 和它所在的元素：一直是同一个，切换标签时整个挪走、挪回来 */
   readonly element: HTMLDivElement;
   private readonly term: Terminal;
   private readonly fit = new FitAddon();
@@ -158,13 +132,9 @@ export class TerminalSession {
   private host: HTMLElement | null = null;
   private resizeObs: ResizeObserver | null = null;
   private resizeTimer: number | undefined;
-  /** 这个会话里的终端的编号（重开一个时加一） */
   private termId = 0;
-  /** 接回终端用的凭证（对方开好时给的） */
   private token: string | null = null;
-  /** 交给 xterm 的输出到了哪里（下一个字节的位置）：接回终端时从这里接着要 */
   private received = 0;
-  /** xterm 处理完了的、告诉了对方的 */
   private processed = 0;
   private acked = 0;
   private ackTimer: number | undefined;
@@ -199,15 +169,12 @@ export class TerminalSession {
     this.term.onData((data) => this.input(data));
     this.term.onResize(() => this.scheduleResize());
     this.term.attachCustomKeyEventHandler((e) => this.onKey(e));
-    // 右键：选中了就复制，没选中就粘贴（和 Windows Terminal 一样）
     this.element.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       if (this.term.hasSelection()) void this.copySelection();
       else void this.pasteClipboard();
     });
   }
-
-  // ───────────────────────── 订阅 ─────────────────────────
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -219,8 +186,6 @@ export class TerminalSession {
     this.version++;
     for (const l of this.listeners) l();
   }
-
-  // ───────────────────────── 连接 ─────────────────────────
 
   private async start(): Promise<void> {
     const gen = this.attempt.begin();
@@ -236,7 +201,6 @@ export class TerminalSession {
           resume: this.resume,
           hostKey: this.hostKey,
           pairing: this.pairing,
-          // 终端会话用不上画质和声音，Rust 那边按默认的
           settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
           audio: false,
           terminal: true,
@@ -271,7 +235,6 @@ export class TerminalSession {
     this.onConnected?.(this);
   }
 
-  /** 连一次；重连凭证作废了的处理和桌面会话一样（见 session.ts 的 connect） */
   private async connect(): Promise<void> {
     try {
       await this.start();
@@ -283,7 +246,6 @@ export class TerminalSession {
     }
   }
 
-  /** 第一次连接：带着重连凭证时，对方不在线不算失败，等它上线（见 session.ts 的 open） */
   async open(): Promise<void> {
     try {
       await this.connect();
@@ -338,26 +300,22 @@ export class TerminalSession {
     this.connect().catch((e) => this.scheduleRetry(toProblem(e)));
   }
 
-  /** 服务器通知：控制码为 `code` 的被控端重新上线了 */
   hostOnline(code: number) {
     if (code !== this.codeNum || this.disposed) return;
     this.onlineAt = performance.now();
     if (this.state === "waiting") this.retryNow();
   }
 
-  /** 与服务器（重新）连上了 */
   serverConnected() {
     const kind = this.closedReason?.kind;
     if (this.state === "waiting" || (this.state === "reconnecting" && kind && NO_SERVER.has(kind))) this.retryNow();
   }
 
-  /** 带着用户输入的配对码重新连（见 session.ts 的 pairWith） */
   pairWith(pairing: string) {
     this.pairing = pairing.replace(/\D/g, "");
     this.reconnect();
   }
 
-  /** 手动重连（关闭状态下） */
   reconnect() {
     if (this.disposed) return;
     this.retries = 0;
@@ -374,7 +332,6 @@ export class TerminalSession {
     clearTimeout(this.resizeTimer);
     clearTimeout(this.openTimer);
     if (this.sid !== null) {
-      // 关掉终端（里面的程序随之结束），再断开
       this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
       this.command({ cmd: "disconnect", sid: this.sid });
     }
@@ -385,12 +342,8 @@ export class TerminalSession {
     this.emit();
   }
 
-  // ───────────────────────── 终端 ─────────────────────────
-
-  /** 会话连上了：开终端，断线前开着的就接回来 */
   private openTerminal() {
     if (this.sid === null) return;
-    // 程序退出了、开不了的不再接（用户点"重新打开"才开新的）
     if (this.termState === "exited" || this.termState === "failed") return;
     this.termState = "opening";
     this.termId++;
@@ -406,7 +359,6 @@ export class TerminalSession {
     }, OPEN_TIMEOUT_MS);
   }
 
-  /** 程序退出了 / 开不了之后，开一个新的终端 */
   restart() {
     this.token = null;
     this.termState = "opening";
@@ -428,7 +380,6 @@ export class TerminalSession {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
-        // 对方是 Windows：输出来自 ConPTY（换行、改大小时的重排由它做）
         this.term.options.windowsPty = ev.platform === "windows" ? { backend: "conpty", buildNumber: 22000 } : {};
         break;
       case "stats":
@@ -438,17 +389,14 @@ export class TerminalSession {
         if (ev.term !== this.termId) return;
         const resumedFrom = this.received;
         if (ev.resumed && ev.offset > resumedFrom) {
-          // 断开太久，中间有一段输出对方没留住
           this.term.write(`\r\n\x1b[2m${t("terminal.gap")}\x1b[0m\r\n`);
         } else if (!ev.resumed && this.token !== null) {
-          // 原来的终端已经不在了，这是新开的
           this.term.write(`\r\n\x1b[2m${t("terminal.newShell")}\x1b[0m\r\n`);
         }
         clearTimeout(this.openTimer);
         this.token = ev.token;
         this.received = this.processed = this.acked = ev.offset;
         this.termState = "open";
-        // 对方开的时候按的是那时的大小：期间窗口可能变了
         this.sendResize();
         break;
       }
@@ -472,7 +420,6 @@ export class TerminalSession {
         if (ev.term !== this.termId) return;
         clearTimeout(this.openTimer);
         if (ev.error === "expired" && this.token !== null) {
-          // 要接回的终端不在了（断开太久、对方重启过）：开一个新的
           this.token = null;
           this.term.write(`\r\n\x1b[2m${t("terminal.expired")}\x1b[0m\r\n`);
           this.openTerminal();
@@ -492,7 +439,6 @@ export class TerminalSession {
           this.closedReason = ev.reason;
           if (ev.reason.kind === "codeChanged" || ev.reason.kind === "kicked") {
             this.resume = null;
-            // 对方断开了所有控制端：终端也结束了
             this.token = null;
           }
           this.state = "closed";
@@ -505,7 +451,6 @@ export class TerminalSession {
     this.emit();
   }
 
-  /** xterm 处理完了一段输出：攒一会儿再确认（攒够了马上确认） */
   private scheduleAck() {
     if (this.processed - this.acked >= ACK_BYTES) {
       this.sendAck();
@@ -522,10 +467,8 @@ export class TerminalSession {
     this.command({ cmd: "terminalAck", sid: this.sid, term: this.termId, offset: this.acked });
   }
 
-  /** 键盘输入、粘贴 */
   private input(data: string) {
     if (this.sid === null || this.termState !== "open" || !data) return;
-    // 太长的粘贴截掉（控制台和对方之间的队列放不下）
     if (data.length > MAX_PASTE) data = data.slice(0, cut(data, MAX_PASTE));
     for (const part of chunks(data, INPUT_CHUNK)) {
       this.command({ cmd: "terminalInput", sid: this.sid, term: this.termId, data: part });
@@ -543,7 +486,6 @@ export class TerminalSession {
     this.command({ cmd: "terminalResize", sid: this.sid, term: this.termId, size: this.size() });
   }
 
-  /** 复制粘贴的快捷键（见文件开头）。返回 false：xterm 不处理这个键 */
   private onKey(e: KeyboardEvent): boolean {
     if (e.type !== "keydown") return true;
     const mod = OS === "mac" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
@@ -553,7 +495,6 @@ export class TerminalSession {
       e.preventDefault();
       return false;
     }
-    // 粘贴：交给浏览器（xterm 在粘贴事件里处理，括号粘贴模式也由它加）
     if (e.code === "KeyV") return false;
     return true;
   }
@@ -571,19 +512,14 @@ export class TerminalSession {
       const text = await api.localClipboardText();
       if (text) this.paste(text);
     } catch {
-      // 读不了剪贴板（浏览器不让）：用 Ctrl+V
     }
     this.focus();
   }
 
-  /** 粘贴一段文字（太长的截掉） */
   paste(text: string) {
     this.term.paste(text.slice(0, cut(text, MAX_PASTE)));
   }
 
-  // ───────────────────────── 显示 ─────────────────────────
-
-  /** 显示在 `host` 里（同一时刻只在一个地方） */
   attach(host: HTMLElement) {
     this.detach();
     this.host = host;
@@ -604,13 +540,11 @@ export class TerminalSession {
     this.host = null;
   }
 
-  /** 按显示区域的大小重排（行数、列数变了 xterm 会触发 onResize，再告诉对方） */
   private refit() {
     if (!this.host || this.host.clientWidth === 0 || this.host.clientHeight === 0) return;
     try {
       this.fit.fit();
     } catch {
-      // 还没渲染出来（字体没加载完）：下一次再算
     }
   }
 
@@ -618,7 +552,6 @@ export class TerminalSession {
     this.term.focus();
   }
 
-  /** 字号：所有终端共用，记在这台电脑上 */
   setFontSize(size: number) {
     if (!(FONT_SIZES as readonly number[]).includes(size) || size === this.fontSize) return;
     this.fontSize = size;
@@ -626,13 +559,11 @@ export class TerminalSession {
     try {
       globalThis.localStorage?.setItem(FONT_KEY, String(size));
     } catch {
-      // 存不了：只在这次有效
     }
     this.refit();
     this.emit();
   }
 
-  /** 和桌面会话一样的接口（store 切换标签时调用）：切到这个标签时把键盘给终端 */
   setVisible(_visible: boolean) {}
 
   setForeground(foreground: boolean) {
@@ -644,7 +575,6 @@ export class TerminalSession {
   }
 }
 
-/** 终端开不了的原因 */
 export function termErrorText(e: { error: TermError; detail: string | null }): string {
   return t(`terminal.error.${e.error}` as const, { detail: e.detail ?? "—" });
 }

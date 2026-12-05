@@ -1,6 +1,3 @@
-//! Export only: devices are offered on a USB/IP server and attached by whoever connects, e.g.
-//! `sudo usbip attach -r <host> -b <busid>` on Linux, or usbip-win2 on another machine.
-
 use std::net::{Ipv4Addr, SocketAddr};
 
 use crate::backend::{Attached, Backend, BackendKind};
@@ -10,7 +7,6 @@ use crate::usb::AnyDevice;
 use crate::usbip::DeviceId;
 use crate::usbip::server::{Admission, Server};
 
-/// The standard USB/IP port.
 pub(crate) const DEFAULT_PORT: u16 = 3240;
 
 pub(crate) struct Export {

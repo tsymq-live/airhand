@@ -4,14 +4,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.4.1"
+val appVersion = "0.4.2"
 
-/**
- * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
- * 例：0.4.0-rc.1 → 40001，0.4.0 → 40099，0.4.1 → 40199。只增不减，rc 总比同版本的正式版小，
- * 装了 rc 的设备可以直接升级到正式版；不用手动维护，同一个版本号算出来的总是同一个值
- */
 val appVersionCode: Int = run {
     val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?""").matchEntire(appVersion)) {
         "appVersion must be X.Y.Z or X.Y.Z-rc.N, got $appVersion"
@@ -24,16 +18,13 @@ val appVersionCode: Int = run {
     major.toInt() * 1_000_000 + minor.toInt() * 10_000 + patch.toInt() * 100 + suffix
 }
 
-/** 构建参数：先找 Gradle 属性（-Pairhand.server=...），再找环境变量（AIRHAND_SERVER） */
 fun setting(prop: String, env: String): String? =
     (findProperty(prop) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
-// 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），装好之后可以在"设置"里改
 val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "airhand.rw2.cc:4433"
 val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
 run {
-    // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
     val hexDigits = "0123456789abcdef"
     val ok = defaultFingerprint.all { it.isWhitespace() || it == ':' || it.lowercaseChar() in hexDigits }
     val digits = defaultFingerprint.count { it.lowercaseChar() in hexDigits }
@@ -42,18 +33,14 @@ run {
     }
 }
 
-// 自动更新从哪个 GitHub 仓库的 Releases 取新版本（owner/repo，见 core/Update.kt）。发布流程设成仓库自己；
-// 没有设置时不检查更新：发布的 APK 里编译进去的是发布者的中转服务器，自己部署服务器的不该被它替换
 val updateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim() ?: ""
 require(updateRepo.isEmpty() || Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").matches(updateRepo)) {
     "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand, got $updateRepo"
 }
 
-// 编译哪些 ABI 的 Rust 库：默认手机 / 电视常见的三种；调试时可以只编一种（-Pairhand.abis=x86_64）
 val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7a,x86_64")
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
-// 发布版签名：设置了 AIRHAND_KEYSTORE 就用它，否则用调试签名（这样构建出来的 APK 也能直接安装）
 val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
 
 android {
@@ -109,7 +96,6 @@ android {
         buildConfig = true
     }
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
-    // 远程终端的页面（见下面的 terminalAssets）
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -122,8 +108,6 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
-            // MessagesTest 直接读 Rust 源码里的 Problem / NoticeView 和两种语言的 strings.xml，检查每一种都有文案。
-            // 把这些文件声明为输入：只改了 Rust 或者只改了某一种语言时测试也会重新跑，不会被当成"已是最新"跳过
             val repo = rootProject.projectDir.parentFile
             test.systemProperty("airhand.repo", repo.absolutePath)
             test.inputs.files(
@@ -131,7 +115,6 @@ android {
                 repo.resolve("crates/airhand-link/src/controller/session.rs"),
                 repo.resolve("crates/airhand-proto/src/session.rs"),
             ).withPropertyName("rustMessageEnums").withPathSensitivity(PathSensitivity.RELATIVE)
-            // ProtocolTest 读和 Rust、桌面控制台共用的协议样例
             test.inputs.file(repo.resolve("crates/airhand-link/tests/protocol.json"))
                 .withPropertyName("protocolFixture").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.files(fileTree("src/main/res") { include("values*/strings.xml") })
@@ -144,7 +127,6 @@ base {
     archivesName.set("AirhandPlus-$appVersion")
 }
 
-// ───────────── Rust 核心：用 cargo-ndk 编译 ../native，输出到 build/rustJniLibs/<abi>/ ─────────────
 val cargoBuild by tasks.registering(Exec::class) {
     description = "Builds the Rust core (android/native) for $rustAbis with cargo-ndk"
     group = "build"
@@ -158,7 +140,6 @@ val cargoBuild by tasks.registering(Exec::class) {
     outputs.dir(outDir)
     doFirst {
         environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-        // CI 的运行环境预先把 ANDROID_NDK_ROOT 设成它自带的 NDK：不一致的话 cargo-ndk 会警告（它用的是 ANDROID_NDK_HOME）
         environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
     }
     val args = mutableListOf("cargo", "ndk")
@@ -168,8 +149,6 @@ val cargoBuild by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(cargoBuild) }
 
-// ───────────── 远程终端的页面：client/mobile-terminal 加上 xterm.js，拷到 build/generated/terminalAssets/terminal/ ─────────────
-// xterm.js 从 client/node_modules 拷（和桌面控制台同一个版本）：先在 client 里 npm ci
 val terminalAssets by tasks.registering(Sync::class) {
     description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
     group = "build"
@@ -182,7 +161,6 @@ val terminalAssets by tasks.registering(Sync::class) {
     )
     from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
     from(required)
-    // 没有拷 .map：去掉指向它的注释
     filesMatching("*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
     into(layout.buildDirectory.dir("generated/terminalAssets/terminal"))
     doFirst {

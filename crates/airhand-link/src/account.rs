@@ -1,0 +1,599 @@
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ALL_VERSIONS, ClientConfig};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const API_PORT: u16 = 8091;
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountError {
+    pub code: String,
+    pub message: String,
+}
+
+impl AccountError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for AccountError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountUser {
+    pub id: String,
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAuthStatus {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub verify_on_register: bool,
+    #[serde(default)]
+    pub verify_on_login: bool,
+    #[serde(default)]
+    pub password_reset_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginChallenge {
+    pub requires_email_verification: bool,
+    pub challenge_token: String,
+    #[serde(default)]
+    pub masked_email: String,
+    #[serde(default)]
+    pub needs_email_binding: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendEmailCodeResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub expires_in_secs: u64,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthProviders {
+    #[serde(default)]
+    pub google: bool,
+    #[serde(default)]
+    pub github: bool,
+    #[serde(default)]
+    pub wechat: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerAuthInfo {
+    #[serde(default)]
+    pub needs_setup: bool,
+    #[serde(default)]
+    pub registration_mode: String,
+    #[serde(default)]
+    pub guest_relay_kbps: u64,
+    #[serde(default)]
+    pub public_api_url: Option<String>,
+    #[serde(default)]
+    pub oauth: OAuthProviders,
+    #[serde(default)]
+    pub email: EmailAuthStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountState<H> {
+    pub server: String,
+    pub api_url: Option<String>,
+    pub resolved_api_url: Option<String>,
+    pub signed_in: bool,
+    pub user: Option<AccountUser>,
+    pub host_bound: Option<H>,
+    pub pending_ticket: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserLoginPoll<H> {
+    pub status: String,
+    pub state: Option<AccountState<H>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedDevice<P = ()> {
+    pub id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub owner_username: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub code: u32,
+    pub hostname: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub host_key: String,
+    #[serde(default)]
+    pub prefs: P,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub last_seen_at: i64,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub active_sessions: usize,
+    #[serde(default)]
+    pub live_name: Option<String>,
+    #[serde(default)]
+    pub live_os: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDevice<P = ()> {
+    pub id: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    pub code: u32,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub host_os: String,
+    #[serde(default)]
+    pub host_key: String,
+    #[serde(default)]
+    pub resume_token: Option<Vec<u8>>,
+    #[serde(default)]
+    pub prefs: P,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", bound(deserialize = "P: Default + Deserialize<'de>"))]
+pub struct CloudDevicesSnapshot<P = ()> {
+    #[serde(default)]
+    pub owned_devices: Vec<OwnedDevice<P>>,
+    #[serde(default)]
+    pub saved_devices: Vec<SavedDevice<P>>,
+    #[serde(default)]
+    pub groups: Vec<DeviceGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDevicePatch<P = ()> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group_id: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<P>,
+}
+
+impl<P> Default for UpdateDevicePatch<P> {
+    fn default() -> Self {
+        Self {
+            alias: None,
+            group_id: None,
+            prefs: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertSavedDeviceInput<P = ()> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    pub code: u32,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub host_os: String,
+    #[serde(default)]
+    pub host_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<P>,
+}
+
+#[derive(Deserialize)]
+pub struct ServerApiErrorBody {
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeResponse {
+    pub user: AccountUser,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginResponse {
+    pub user: AccountUser,
+    pub session_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketResponse {
+    pub ticket_id: String,
+    pub poll_secret: String,
+    pub expires_in_secs: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollTicketResponse {
+    pub status: String,
+    pub token: Option<String>,
+    pub user: Option<AccountUser>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "P: Default + Deserialize<'de>"))]
+pub struct BindDeviceResponse<P = ()> {
+    pub device_token: String,
+    pub device: OwnedDevice<P>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "P: Default + Deserialize<'de>"))]
+pub struct DeviceWrapper<P = ()> {
+    pub device: OwnedDevice<P>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "P: Default + Deserialize<'de>"))]
+pub struct SavedWrapper<P = ()> {
+    pub device: SavedDevice<P>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupWrapper {
+    pub group: DeviceGroup,
+}
+
+pub fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+pub fn error_from_status(status: u16, parsed: Option<&ServerApiErrorBody>) -> AccountError {
+    let code = parsed
+        .map(|p| p.error.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if status == 401 {
+            "unauthorized"
+        } else {
+            "http_error"
+        });
+    let message = parsed
+        .map(|p| p.message.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    AccountError::new(code, message)
+}
+
+pub fn validate_path_segment(id: &str) -> Result<&str, AccountError> {
+    let s = id.trim();
+    if s.is_empty()
+        || s.len() > 128
+        || s.contains('/')
+        || s.contains('\\')
+        || s.contains('?')
+        || s.contains('#')
+        || s.contains("..")
+        || s.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return Err(AccountError::new("bad_request", "invalid resource identifier"));
+    }
+    Ok(s)
+}
+
+pub fn is_valid_http_base(url: &str) -> bool {
+    if url.is_empty() || url.chars().any(|c| c.is_ascii_control() || c.is_whitespace()) {
+        return false;
+    }
+    let rest = if url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &url[7..]
+    } else if url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &url[8..]
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((host, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        !host.is_empty()
+            && (tail.is_empty()
+                || tail
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok()))
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => {
+                !host.is_empty()
+                    && !host.contains(['[', ']'])
+                    && !port.is_empty()
+                    && port.parse::<u16>().is_ok()
+            }
+            None => !authority.contains(['[', ']']),
+        }
+    }
+}
+
+pub fn normalize_api_base(url: Option<&str>) -> Option<String> {
+    url.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| is_valid_http_base(s))
+        .map(str::to_string)
+}
+
+pub fn extract_relay_host(relay_server: &str) -> Option<(String, bool)> {
+    let s = relay_server.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bare = if let Some(rest) = s.strip_prefix('[') {
+        rest.split_once(']')?.0.trim()
+    } else if s.matches(':').count() == 1 {
+        s.split_once(':')?.0.trim()
+    } else {
+        s
+    };
+    if bare.is_empty()
+        || bare
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let is_loopback =
+        bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1";
+    let formatted = if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        bare.to_string()
+    };
+    Some((formatted, is_loopback))
+}
+
+pub fn resolve_api_url(advertised: Option<&str>, relay_server: &str) -> Result<String, AccountError> {
+    if let Some(base) = normalize_api_base(advertised) {
+        return Ok(base);
+    }
+    let (host, _) = extract_relay_host(relay_server).ok_or_else(|| {
+        AccountError::new(
+            "invalid_server",
+            "cannot determine control-plane HTTP URL from server address",
+        )
+    })?;
+    Ok(format!("https://{host}:{API_PORT}"))
+}
+
+pub fn candidate_api_urls(
+    advertised: Option<&str>,
+    relay_server: &str,
+) -> Result<Vec<String>, AccountError> {
+    let primary = resolve_api_url(advertised, relay_server)?;
+    let mut urls = vec![primary.clone()];
+    if normalize_api_base(advertised).is_none()
+        && let Some((host, true)) = extract_relay_host(relay_server)
+    {
+        let fallback = format!("http://{host}:{API_PORT}");
+        if fallback != primary {
+            urls.push(fallback);
+        }
+    }
+    Ok(urls)
+}
+
+#[derive(Debug)]
+pub struct PinnedVerifier {
+    expected: [u8; 32],
+    algs: WebPkiSupportedAlgorithms,
+}
+
+impl PinnedVerifier {
+    pub fn new(expected: [u8; 32]) -> Self {
+        Self {
+            expected,
+            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }
+    }
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        if digest == self.expected {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(Arc::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "server certificate fingerprint mismatch",
+                )))),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+}
+
+pub fn pinned_tls_config(expected: [u8; 32]) -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Arc::new(
+        ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(ALL_VERSIONS)
+            .expect("all TLS versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedVerifier::new(expected)))
+            .with_no_client_auth(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_and_validate_urls() {
+        assert_eq!(
+            resolve_api_url(Some("https://portal.example.com/"), "relay.example.com:4433").unwrap(),
+            "https://portal.example.com"
+        );
+        assert_eq!(
+            resolve_api_url(None, "relay.example.com:4433").unwrap(),
+            "https://relay.example.com:8091"
+        );
+        assert_eq!(
+            resolve_api_url(Some("invalid-url"), "[::1]:4433").unwrap(),
+            "https://[::1]:8091"
+        );
+        assert_eq!(
+            candidate_api_urls(None, "127.0.0.1:4433").unwrap(),
+            vec![
+                "https://127.0.0.1:8091".to_string(),
+                "http://127.0.0.1:8091".to_string(),
+            ]
+        );
+        assert_eq!(
+            candidate_api_urls(None, "relay.example.com:4433").unwrap(),
+            vec!["https://relay.example.com:8091".to_string()]
+        );
+        assert!(is_valid_http_base("https://[::1]:8091/api"));
+        assert!(!is_valid_http_base("ftp://example.com"));
+        assert!(!is_valid_http_base("https://"));
+        assert!(!is_valid_http_base("https://host with space"));
+    }
+
+    #[test]
+    fn pinned_verifier_checks_sha256() {
+        let cert_bytes = b"shared-account-test-cert";
+        let expected: [u8; 32] = Sha256::digest(cert_bytes).into();
+        let verifier = PinnedVerifier::new(expected);
+        let cert = CertificateDer::from(cert_bytes.as_slice());
+        let name = ServerName::try_from("localhost").unwrap();
+        let now = UnixTime::now();
+        assert!(verifier.verify_server_cert(&cert, &[], &name, &[], now).is_ok());
+        let wrong = CertificateDer::from(b"tampered".as_slice());
+        assert!(verifier.verify_server_cert(&wrong, &[], &name, &[], now).is_err());
+    }
+
+    #[test]
+    fn validate_path_segment_checks() {
+        assert_eq!(validate_path_segment(" dev-123 ").unwrap(), "dev-123");
+        for bad in ["", "a/b", "a\\b", "a?b", "a#b", "../x", "a b"] {
+            assert!(validate_path_segment(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_path_segment(&"x".repeat(129)).is_err());
+    }
+}

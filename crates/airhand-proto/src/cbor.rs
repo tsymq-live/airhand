@@ -1,33 +1,8 @@
-//! CBOR 编码的辅助：哪些地方、怎样容忍对方版本里新增的东西（见 [`crate::framing`] 的"兼容规则"）。
-//!
-//! # 两种枚举
-//!
-//! * **只有编号的枚举**（编码格式、平台、结束原因、握手模式……）一律是"开放枚举"（`open_enum!`，见本模块）：线上就是一个整数，
-//!   不认识的值解码成 `Unknown(原值)`，**从不出错**。收的一方自己决定怎么对待它（跳过、当作某个默认值、
-//!   当成"对方的版本更新"），日志里还看得到原值。所以它们放在哪里都行：字段、列表、`Option` 里；
-//! * **带字段的枚举**（消息、提示、输入事件）不认识的变体没法表示，只能整个跳过。只有三个地方允许跳过，而且都要写明：
-//!   顶层的消息（[`crate::framing::decode`]）、[`opt`]（`Option<枚举>` 字段）、[`open_vec`]（列表里的元素）。
-//!   别的地方遇到不认识的变体是**解码错误**，不会悄悄跳过别的东西。
-//!
-//! # 为什么跳过要这么严格
-//!
-//! minicbor 派生的代码对 `Option<T>` 字段自带一个"容忍"：解 `T` 时遇到**任何深度**的不认识的变体，就把这个字段当成
-//! `None`，再从出错的位置跳过一项。可出错的位置在 `T` 的中间，跳过一项之后后面的字段就都错位了（`T` 后面还有
-//! 两个以上的字段时，解出来的是错的值，或者报一个莫名其妙的错）。所以：
-//!
-//! * 带字段的枚举不能出现在派生的 `Option<…>` 里（包括放在结构体里、结构体再放进 `Option`），要用 [`opt`]；
-//! * 这里的跳过只认"这一项**本身**的变体不认识"（[`unknown_here`]）。更深处的不认识换成普通的解码错误（[`strict`]）：
-//!   外层派生的 `Option` 处理只认"不认识的变体"这种错误，换掉之后它就没法再把错误吞掉、错位跳过。
-//!
-//! 只有编号的枚举都是开放的，不会产生"不认识的变体"，所以上面的问题只可能来自带字段的枚举，而它们只有那三个地方能放。
-
 use minicbor::data::Type;
 use minicbor::decode::{Decoder, Error};
 use minicbor::encode::{Encoder, Write};
 use minicbor::{Decode, Encode};
 
-/// `item`（一个完整的 CBOR 值）的变体编号在哪里：带字段的枚举是 `[编号, 字段]`，编号在数组头后面；
-/// 只有编号的枚举就是开头
 fn variant_at(item: &[u8]) -> usize {
     let mut d = Decoder::new(item);
     match d.datatype() {
@@ -36,19 +11,16 @@ fn variant_at(item: &[u8]) -> usize {
     }
 }
 
-/// `item` 的变体编号（日志用）；不是枚举时为 `None`
 pub fn variant_of(item: &[u8]) -> Option<i64> {
     let mut d = Decoder::new(item);
     d.set_position(variant_at(item));
     d.i64().ok()
 }
 
-/// 解码 `item` 遇到的错误是不是"`item` 本身的变体不认识"（不是里面更深处的）
 pub fn unknown_here(e: &Error, item: &[u8]) -> bool {
     e.is_unknown_variant() && e.position() == Some(variant_at(item))
 }
 
-/// 把"不认识的变体"换成普通的解码错误（见模块说明）。别的错误原样返回
 pub fn strict(e: Error) -> Error {
     if !e.is_unknown_variant() {
         return e;
@@ -63,7 +35,6 @@ pub fn strict(e: Error) -> Error {
     }
 }
 
-/// 解码 `d` 接下来的一个值；这个值本身是不认识的变体时返回 `Ok(None)`（整个跳过），其它错误照常返回
 fn tolerant<'b, Ctx, T: Decode<'b, Ctx>>(
     d: &mut Decoder<'b>,
     ctx: &mut Ctx,
@@ -82,8 +53,6 @@ fn tolerant<'b, Ctx, T: Decode<'b, Ctx>>(
     }
 }
 
-/// 列表里不认识的元素（对方版本新增的带字段的枚举变体，例如新的输入事件）跳过，其余照收。
-/// 用法：`#[cbor(n(i), with = "crate::cbor::open_vec")]`
 pub mod open_vec {
     use super::*;
 
@@ -122,8 +91,6 @@ pub mod open_vec {
     }
 }
 
-/// `Option<带字段的枚举>`：没有值（null）、或者不认识的变体（整个跳过）都是 `None`（见模块说明）。
-/// 用法：`#[cbor(n(i), with = "crate::cbor::opt", has_nil)]`
 pub mod opt {
     use super::*;
 
@@ -195,15 +162,12 @@ macro_rules! open_enum {
                 $(#[$vmeta])*
                 $variant,
             )+
-            /// 本版本不认识的值（对方版本新增的）：线上的原值。只由解码产生
             Unknown(u32),
         }
 
         impl $name {
-            /// 本版本认识的所有值
             pub const KNOWN: &'static [$name] = &[$($name::$variant),+];
 
-            /// 线上的编号
             pub const fn code(self) -> u32 {
                 match self {
                     $($name::$variant => $code,)+
@@ -218,12 +182,10 @@ macro_rules! open_enum {
                 }
             }
 
-            /// 本版本认识这个值
             pub const fn is_known(self) -> bool {
                 !matches!(self, $name::Unknown(_))
             }
 
-            /// JSON 里的名字；不认识的值没有名字
             pub const fn name(self) -> Option<&'static str> {
                 match self {
                     $($name::$variant => Some($json),)+
@@ -315,7 +277,6 @@ mod tests {
         }
     }
 
-    /// 带字段的枚举（只能整个跳过）
     #[derive(Encode, Decode, Debug, PartialEq, Clone)]
     enum OldEvent {
         #[n(0)]
@@ -369,7 +330,6 @@ mod tests {
         extra: Option<u32>,
     }
 
-    /// 新版本加了枚举值、事件和字段：旧版本照样解得出来。开放枚举留着原值，事件只跳过不认识的那一个
     #[test]
     fn old_reads_new() {
         let wire = minicbor::to_vec(NewMsg {
@@ -392,7 +352,6 @@ mod tests {
                 after: 9,
             }
         );
-        // 新版本读旧版本：缺的 Option 字段是 None
         let wire = minicbor::to_vec(OldMsg {
             list: vec![Old::B],
             one: Old::B,
@@ -406,11 +365,8 @@ mod tests {
         assert_eq!(new.event, Some(NewEvent::Move { x: 1 }));
     }
 
-    /// 没有标明可以跳过的地方遇到不认识的变体：是错误，不是悄悄跳过、更不是错位
     #[test]
     fn unknown_variants_elsewhere_are_errors() {
-        // 派生的 Option<结构体>，结构体里有一个带字段的枚举：派生代码会把它当成 None 并错位跳过。
-        // 我们自己的跳过（open_vec）只认这一项本身的变体，更深处的变成普通错误，外层就吞不掉
         #[derive(Encode, Decode, Debug, PartialEq)]
         struct OldInner {
             #[n(0)]
@@ -482,7 +438,6 @@ mod tests {
             #[n(2)]
             y: u32,
         }
-        // 标明了可以跳过（opt）：放在派生的 Option<结构体> 里也没问题，后面的字段照样对
         let wire = minicbor::to_vec(NewOpt {
             inner: Some(NewStrictInner {
                 e: Some(NewEvent::Pen { pressure: 1 }),

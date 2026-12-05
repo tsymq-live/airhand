@@ -10,7 +10,6 @@ import org.junit.Test
 class CodeTest {
     @Test
     fun parse() {
-        // 与 airhand_proto::parse_code 相同的规则
         assertEquals("123456", Code.parse("123 456"))
         assertEquals("123456", Code.parse("123-456"))
         assertNull(Code.parse("012345"))

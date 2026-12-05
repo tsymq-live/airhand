@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { normalizeFingerprint, validServer } from "../src/lib/server-config.ts";
 
 test("服务器地址：和 Rust 的 config::check_server 相同的规则", () => {
-  // 与 client/src-tauri/src/config.rs 的 server_address_rules 相同
   for (const ok of ["relay.example.com:4433", "127.0.0.1:1", "[2001:db8::1]:65535", "中转.example:4433", " relay:4433 "]) {
     assert.ok(validServer(ok), ok);
   }

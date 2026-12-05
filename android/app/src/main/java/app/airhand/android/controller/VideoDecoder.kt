@@ -14,7 +14,6 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import java.nio.ByteBuffer
 
-/** 一帧画面（`airhand_link` 的视频包去掉头），确认回调至多执行一次。 */
 class VideoPacket(
     val seq: Int,
     val key: Boolean,
@@ -38,18 +37,6 @@ class VideoPacket(
     }
 }
 
-/**
- * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（TextureView）。
- *
- * * 低延迟模式送入解码器后确认；音画同步模式在有界等待队列中确认，避免主动等待被误判为网络拥塞；
- * * 格式 / 分辨率变了、解码出错、Surface 换了：重建解码器，从下一个关键帧开始（主动向被控端要关键帧）；
- * * 没有 Surface（应用在后台）时收到的帧直接确认、丢掉；
- * * 画面尺寸超出本机解码器的能力（例如竖屏手机的 1080×2400 之于只到 1080p 的电视）：照样试着解码，
- *   同时通过 `onTooLarge` 让会话请对方缩小画面。
- *
- * `onStats`：现在用的解码器和一帧解码要多久（画面上方的状态信息用）。解码器建好、关掉时马上报（关掉时是 null），
- * 之后解出画面时最多 [STATS_EVERY_MS] 报一次；在解码线程上调用。
- */
 class VideoDecoder(
     private val sync: AvSync,
     private val requestKeyframe: () -> Unit,
@@ -64,7 +51,6 @@ class VideoDecoder(
     private var codec: MediaCodec? = null
     private var config: Triple<Codec, Int, Int>? = null
 
-    /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
     private var statsAt = 0L
     private val pending = ArrayDeque<VideoPacket>()
@@ -77,7 +63,6 @@ class VideoDecoder(
     private val decoding = LinkedHashMap<Long, Long>()
     private val feedTask = Runnable { feed() }
 
-    /** 开关改变、声音结束：重新计算等待时间，让画面及时恢复低延迟。 */
     fun refreshTiming() {
         handler.post { feed() }
     }
@@ -98,7 +83,6 @@ class VideoDecoder(
         handler.post { onPacket(p) }
     }
 
-    /** 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始 */
     fun resetStream() {
         handler.post {
             pending.clear()
@@ -162,7 +146,6 @@ class VideoDecoder(
         pending.addLast(p)
         pendingBytes += p.length
         if (pending.size > (if (sync.enabled) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
-            // 解码器卡住了：丢掉排队的帧，等下一个关键帧
             Log.w(TAG, "decoder is not keeping up (${pending.size} frames queued), waiting for a keyframe")
             pending.forEach { it.ack() }
             pending.clear()
@@ -181,7 +164,6 @@ class VideoDecoder(
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
             val first = pending.first()
             val now = System.nanoTime()
-            // 等待期间音频可能停了或重新缓冲，以最新播放时钟为准。
             val dueNs = minOf(first.decodeDeadlineNs, sync.decodeTimeNs(first.ptsUs, now, decodeAvgNs))
             val waitNs = dueNs - now
             if (waitNs > 1_000_000) {
@@ -224,8 +206,6 @@ class VideoDecoder(
         pending.clear()
         releaseCodec()
         val s = surface ?: return false
-        // MediaFormat(MediaFormat) is API 29+. Build both variants from the
-        // same recipe so Android 7–9 never calls that constructor.
         val parameterSets = csd(p)
         fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
@@ -235,7 +215,6 @@ class VideoDecoder(
         val lowLatency = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
-            // 各家芯片自己的低延迟开关（不认识的键会被忽略），与 Moonlight 相同
             setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
@@ -245,7 +224,6 @@ class VideoDecoder(
         val name = decoderInfo(p.codec)?.name
         for (f in listOf(lowLatency, format)) {
             val mc = try {
-                // 与判断尺寸用的是同一个解码器
                 name?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
                     ?: MediaCodec.createDecoderByType(p.codec.mime)
             } catch (e: Exception) {
@@ -337,10 +315,8 @@ class VideoDecoder(
         private const val MAX_SYNC_PENDING = 120
         private const val MAX_PENDING_BYTES = 32 * 1024 * 1024
 
-        /** [onStats] 最多多久报一次 */
         private const val STATS_EVERY_MS = 500L
 
-        /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
             val nals = AnnexB.split(p.data, p.offset, p.length)
             val start = byteArrayOf(0, 0, 0, 1)
@@ -363,7 +339,6 @@ class VideoDecoder(
             runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList() }.getOrDefault(emptyList())
         }
 
-        /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
         private val decoders: Map<Codec, Pair<MediaCodecInfo, String>?> by lazy {
             Codec.entries.associateWith { c ->
                 val all = infos.mapNotNull { i ->
@@ -382,7 +357,6 @@ class VideoDecoder(
 
         fun decoderInfo(c: Codec): MediaCodecInfo? = decoders[c]?.first
 
-        /** 本机解码器支不支持这个尺寸（不知道时算支持）。有的解码器要求 16 对齐，对齐之后也试一次 */
         fun fits(c: Codec, w: Int, h: Int): Boolean {
             val (info, type) = decoders[c] ?: return true
             val caps = runCatching { info.getCapabilitiesForType(type).videoCapabilities }.getOrNull() ?: return true
@@ -390,10 +364,8 @@ class VideoDecoder(
             return ok(w, h) || ok((w + 15) / 16 * 16, (h + 15) / 16 * 16)
         }
 
-        /** 对方屏幕 `w`×`h`：本机解码器放得下的短边上限（放得下 `maxShort` 时原样返回，0 = 不限） */
         fun fitMaxShort(c: Codec, w: Int, h: Int, maxShort: Int): Int = VideoFit.maxShort(w, h, maxShort) { a, b -> fits(c, a, b) }
 
-        /** 本机能硬件解码的格式（H.264 只要有解码器就算） */
         val decodable: List<Codec> by lazy {
             Codec.entries.filter { c ->
                 infos.any { i ->
@@ -409,9 +381,7 @@ class VideoDecoder(
     }
 }
 
-/** Annex-B 码流（起始码分隔的 NAL 单元） */
 object AnnexB {
-    /** 各个 NAL 单元（不含起始码）在 `data` 里的范围 */
     fun split(data: ByteArray, offset: Int, length: Int): List<IntRange> {
         val out = ArrayList<IntRange>()
         val end = offset + length

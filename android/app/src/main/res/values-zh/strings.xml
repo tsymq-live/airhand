@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <!-- 通用 -->
     <string name="cancel">取消</string>
     <string name="close">关闭</string>
     <string name="save">保存</string>
@@ -29,20 +27,14 @@
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>
     <string name="software">软件</string>
-
-    <!-- 页签 -->
     <string name="tab_connect">远程</string>
     <string name="tab_share">共享本机</string>
     <string name="tab_settings">设置</string>
-
-    <!-- 服务器 -->
     <string name="server">服务器</string>
     <string name="server_online">已连接</string>
     <string name="server_offline">未连接</string>
     <string name="server_connecting">正在连接服务器…</string>
     <string name="server_connected">已连接到服务器</string>
-
-    <!-- 远程页 -->
     <string name="connect_title">连接到设备</string>
     <string name="connect_hint">输入对方 Airhand Plus 上显示的 6 位控制码</string>
     <string name="connect_paste">粘贴控制码</string>
@@ -56,11 +48,9 @@
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
     <string name="device_deleted">已删除</string>
-
-    <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
     <string name="share_intro_title">让别人远程协助这台手机</string>
-    <string name="share_intro_body">开始共享后，对方在 Airhand Plus 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
+    <string name="share_intro_body">开始共享后，对方凭控制码与配对码（仅首次需要）可查看屏幕，开启“远程操作”后可操控。请仅分享给信任的人。</string>
     <string name="share_start">开始共享屏幕</string>
     <string name="share_cancelled">已取消，没有开始共享</string>
     <string name="share_your_code">本机控制码</string>
@@ -95,7 +85,7 @@
     <string name="share_new_code">更换控制码</string>
     <string name="share_new_code_button">更换控制码</string>
     <string name="share_new_code_title">更换控制码？</string>
-    <string name="share_new_code_text">旧的控制码立即失效，正在连接的设备会被断开，之前保存了本机的设备也连不上了。配对码也会换一个，配对过的设备全部忘掉。</string>
+    <string name="share_new_code_text">旧码立即失效并断开连接，配对码刷新且忘掉所有已配对设备。</string>
     <string name="share_stop">停止共享</string>
     <string name="share_stop_title">停止共享？</string>
     <plurals name="share_stop_text">
@@ -113,15 +103,13 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand Plus 托盘菜单里，手机在 Airhand Plus 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（电脑托盘菜单 / 手机“共享本机”页），配对后自动记住</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
-    <string name="a11y_guide_steps">1. 点“打开设置”，在无障碍里找到“Airhand Plus 远程操作”（可能在“已下载的应用”或“已安装的服务”里）\n2. 打开开关并确认\n3. 返回 Airhand Plus</string>
-    <string name="a11y_guide_restricted">如果开关是灰色的、提示“受限制的设置”：先点“应用信息”，再点右上角 ⋮ →“允许受限制的设置”，然后回来重新打开。</string>
+    <string name="a11y_guide_steps">1. 打开设置并在无障碍找到“Airhand Plus 远程操作”\n2. 开启开关并确认\n3. 返回 Airhand Plus</string>
+    <string name="a11y_guide_restricted">若显示“受限制的设置”，点“应用信息”→ 右上角 ⋮ →“允许受限制的设置”后重试。</string>
     <string name="accessibility_label">Airhand Plus 远程操作</string>
-
-    <!-- 剪贴板里的文件（core/ClipFiles.kt） -->
     <string name="share_label">发给对方</string>
     <string name="clip_files_channel">复制的文件</string>
     <string name="clip_files_title">对方复制了 %1$d 项</string>
@@ -133,9 +121,7 @@
     <string name="clip_files_offered">已放进对方的剪贴板，到对方那里粘贴即可</string>
     <string name="clip_files_no_target">没有连着的设备</string>
     <string name="accessibility_summary">让正在查看本机的设备可以操作这台手机</string>
-    <string name="accessibility_description">开启后，通过 Airhand Plus 连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。Airhand Plus 不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
-
-    <!-- 通知 -->
+    <string name="accessibility_description">开启后允许已连设备在共享期间点击、滑动与输入文字，不读取屏幕内容，可随时关闭。</string>
     <string name="notification_channel">屏幕共享</string>
     <string name="notification_sharing">正在共享屏幕</string>
     <plurals name="notification_viewers">
@@ -143,8 +129,6 @@
     </plurals>
     <string name="notification_code">控制码 %1$s</string>
     <string name="notification_connecting">正在连接服务器…</string>
-
-    <!-- 设置 -->
     <string name="cat_video">视频与画面</string>
     <string name="cat_audio">音频</string>
     <string name="cat_mouse_touch">鼠标与触控</string>
@@ -154,14 +138,6 @@
     <string name="cat_about_data">关于与数据</string>
     <string name="on_screen_keys_game_note">控制电脑时的游戏按键在远程画面的菜单 → 屏幕按键里打开，每台电脑分别记住</string>
     <string name="settings_server">服务器</string>
-    <string name="server_address">服务器地址</string>
-    <string name="server_address_hint">中转服务器的 地址:端口，例如 relay.example.com:4433</string>
-    <string name="server_address_invalid">格式应为 地址:端口</string>
-    <string name="server_fingerprint">证书指纹</string>
-    <string name="fingerprint_none">未设置：第一次连接时记住服务器的证书</string>
-    <string name="fingerprint_learned">未设置，已记住第一次连接时的证书（%1$s…）</string>
-    <string name="fingerprint_hint">服务器日志里打印的 SHA-256 指纹（64 位十六进制，可以带冒号）。留空则第一次连接时记住服务器的证书，之后证书变了就拒绝连接（重新保存一次会忘掉记住的证书）</string>
-    <string name="fingerprint_invalid">指纹应为 64 位十六进制数字</string>
     <string name="settings_this_device">本机</string>
     <string name="device_name">设备名称</string>
     <string name="device_name_hint">连接时对方看到的名字</string>
@@ -192,7 +168,7 @@
     <string name="nav_keys">控制手机时显示导航键</string>
     <string name="nav_keys_desc">在画面下方显示返回、主页、最近任务</string>
     <string name="local_cursor">拖动窗口时显示本地光标</string>
-    <string name="local_cursor_desc">对方拖动、缩放窗口时会把光标画进画面里。打开时照样画本机的光标，跟手不延迟；关闭时只看画面里的那个</string>
+    <string name="local_cursor_desc">画面内含远端光标时仍显示本机指针以保持跟手，关闭则仅看画面光标。</string>
     <string name="reverse_wheel">反转鼠标滚轮</string>
     <string name="reverse_wheel_desc">外接鼠标的滚轮往反方向滚，屏幕上的双指滑动不变</string>
     <string name="wheel_speed">鼠标滚轮速度</string>
@@ -210,7 +186,7 @@
     <string name="clear_devices">清除已保存的设备</string>
     <string name="clear_devices_desc">共 %1$d 台</string>
     <string name="clear_devices_confirm">“我的设备”里的所有设备都会被删除。</string>
-    <string name="data_note">所有数据（设置、保存的设备、本机控制码、崩溃日志）只保存在本应用的私有目录里，不会备份到其他地方，卸载应用时一并删除。</string>
+    <string name="data_note">配置、设备列表、控制码与崩溃日志仅存于应用私有目录，不备份，卸载即删。</string>
     <string name="settings_about">关于</string>
     <string name="version">版本</string>
     <string name="version_value">%1$s · 协议版本 %2$d</string>
@@ -219,12 +195,10 @@
     <plurals name="crash_log_count">
         <item quantity="other">%1$d 条 · 最近一次：%2$s</item>
     </plurals>
-    <string name="crash_log_text">Airhand Plus 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
+    <string name="crash_log_text">记录闪退/无响应堆栈与设备版本（不含画面及输入），存于私有目录，卸载即删。</string>
     <string name="crash_log_cleared">已清除崩溃日志</string>
     <string name="crash_log_notice">Airhand Plus 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
-
-    <!-- 更新（见 core/Update.kt） -->
     <string name="update_title">更新</string>
     <string name="update_check">检查更新</string>
     <string name="update_idle">还没有检查过</string>
@@ -258,8 +232,6 @@
     <string name="update_problem_declined">安装被取消了</string>
     <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand Plus，再从发布页面安装</string>
     <string name="update_problem_install">安装失败（%1$s）</string>
-
-    <!-- 画质预设（与桌面控制台相同） -->
     <string name="preset_saver">省流</string>
     <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps，适合移动网络</string>
     <string name="preset_balanced">均衡</string>
@@ -272,8 +244,6 @@
     <string name="preset_native_desc">原始分辨率 · 60 fps · 30 Mbps</string>
     <string name="codec">编码格式</string>
     <string name="encoder_info">正在使用 %1$s %2$d×%3$d（%4$s，%5$s）</string>
-
-    <!-- 远程画面 -->
     <string name="session_connecting">正在连接 %1$s…</string>
     <string name="session_waiting_video">正在等待画面…</string>
     <string name="session_reconnecting">连接中断，正在重连…</string>
@@ -281,8 +251,6 @@
     <string name="session_waiting_host_detail">对方重新上线后会自动连接</string>
     <string name="session_ended">连接已结束</string>
     <string name="session_active">正在连接 · 点按回到远程画面</string>
-
-    <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
     <string name="terminal_open">打开终端（不传画面）</string>
     <string name="terminal_connect_hint">终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）</string>
@@ -311,7 +279,7 @@
     <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
     <string name="terminal_replace_title">关闭现在的终端？</string>
     <string name="terminal_replace_text">同一时间只能开一个终端。“%1$s”上终端里正在运行的程序会随之结束。</string>
-    <string name="terminal_help">上下滑动看前面的输出，双指捏合改字号，长按复制文字。快捷键栏上的 Ctrl、Alt 对下一个键有效（点两下锁定）。断线后自动重连，终端里的程序照常运行，重连后接着显示</string>
+    <string name="terminal_help">滑动翻看历史，捏合改字号，长按复制；Ctrl/Alt 对下一次按键生效（双击锁定）；断线自动重连且进程持续运行</string>
     <string name="terminal_error_unavailable">对方开不了终端（%1$s）</string>
     <string name="terminal_error_no_user">对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行</string>
     <string name="terminal_error_too_many">对方开的终端太多了，先关掉几个</string>
@@ -320,7 +288,6 @@
     <string name="disconnect_title">断开连接？</string>
     <string name="disconnect_text">断开与“%1$s”的连接。</string>
     <string name="latency_ms">延迟 %1$d ms</string>
-    <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
     <string name="path_direct">直连</string>
     <string name="path_relayed">中转</string>
     <string name="hud_connection">连接</string>
@@ -366,28 +333,24 @@
     <string name="clipboard_sent">已发送到对方的剪贴板</string>
     <string name="clipboard_type">作为键盘输入发送</string>
     <string name="clipboard_type_desc">直接把本机复制的文字打到对方当前的输入框里</string>
-
-    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏、键盘鼠标不起作用，只有你看得到、操作得了 -->
     <string name="privacy_toggle">防窥模式</string>
-    <string name="privacy_off">打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复</string>
-    <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复</string>
-    <string name="privacy_starting">正在打开：对方电脑正在换成虚拟显示器，要几秒钟</string>
+    <string name="privacy_off">开启虚拟屏并黑屏锁定对方电脑键鼠，断开后自动恢复</string>
+    <string name="privacy_off_mac">开启虚拟屏、黑屏对方 Mac 并屏蔽键鼠触控板，断开后自动恢复</string>
+    <string name="privacy_starting">正在切换至虚拟屏并开启防窥…</string>
     <string name="privacy_starting_mac">正在打开</string>
-    <string name="privacy_on">已打开：对方的显示器全部黑屏、键盘鼠标不起作用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
-    <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
-    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand Plus，并在安装时装上虚拟显示器驱动</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand Plus（挡住它的键盘鼠标要用到）</string>
+    <string name="privacy_on">已开启：对方已黑屏且键鼠锁定，断连 30 秒后自动恢复</string>
+    <string name="privacy_failed">防窥开启失败（%1$s），对方屏幕已恢复</string>
+    <string name="privacy_unavailable">需在对方电脑为所有用户安装 Airhand Plus 及虚拟屏驱动</string>
+    <string name="privacy_unavailable_mac">对方 Mac 需在“系统设置 → 隐私与安全性 → 辅助功能”授权 Airhand Plus</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
-    <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
-
-    <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
+    <string name="privacy_note">对端断网或重启可立即结束防窥模式</string>
     <string name="gamepads">手柄</string>
     <string name="gamepad_toggle">把手柄插到对方电脑上</string>
-    <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
-    <string name="gamepad_no_driver_windows">对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand Plus 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand Plus</string>
+    <string name="gamepad_ready">本地手柄映射为对方 Xbox 360 手柄（支持震动）</string>
+    <string name="gamepad_no_driver_windows">对方需安装 usbip-win2 驱动（重跑安装包或 github.com/vadimgrn/usbip-win2/releases），无需重启</string>
     <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
-    <string name="gamepad_no_permission">对方电脑上的 Airhand Plus 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand Plus 文档加一条 udev 规则</string>
-    <string name="gamepad_failed">对方电脑没能插上虚拟手柄（%1$s），再用手柄时会重试</string>
+    <string name="gamepad_no_permission">对方无 /dev/uinput 权限，请安装 steam-devices 或按文档添加 udev 规则</string>
+    <string name="gamepad_failed">挂载虚拟手柄失败（%1$s），使用时重试</string>
     <string name="gamepad_unsupported">对方电脑不能接手柄</string>
     <string name="gamepad_unsupported_mac">对方是 Mac：macOS 不允许插虚拟手柄</string>
     <string name="gamepad_none">在这台设备接着的手柄上按一下按键就开始用它</string>
@@ -398,8 +361,6 @@
     <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
     <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：菜单 → 键盘与输入里的“手柄”关着</string>
     <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand Plus 版本太旧，不能接手柄，在那台电脑上更新一下</string>
-
-    <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>
     <string name="game_show_desc">按住按钮就是按着对应的键；其他地方照常操作，游戏隐藏了光标时拖动就是转视角</string>
     <string name="game_layouts">方案</string>
@@ -453,7 +414,7 @@
     <string name="game_pad_dpad">手柄方向键</string>
     <string name="game_pad_left_stick">手柄左摇杆</string>
     <string name="game_pad_right_stick">手柄右摇杆</string>
-    <string name="game_pad_note">手柄的按钮、摇杆发给对方电脑上的虚拟 Xbox 360 手柄（和这里接着的手柄一样），对方要能接手柄（Windows 要装 usbip-win2）</string>
+    <string name="game_pad_note">映射至对方虚拟 Xbox 360 手柄（Windows 需装 usbip-win2）</string>
     <string name="game_opacity">不透明度</string>
     <string name="game_look_speed">转视角灵敏度</string>
     <string name="game_look_speed_desc">空白处拖动、能转视角的按钮都按这个</string>
@@ -491,8 +452,6 @@
     <string name="game_tip_pad">手柄按钮</string>
     <string name="game_tip_pad_desc">A B X Y、摇杆、方向键：画面上的 Xbox 手柄，插在对方电脑上</string>
     <string name="game_tip_edit">菜单 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
-
-    <!-- 快捷键 -->
     <string name="shortcut_add">添加快捷键</string>
     <string name="shortcut_edit">编辑</string>
     <string name="shortcut_name">名称</string>
@@ -523,8 +482,6 @@
     <string name="combo_copy_mac">Command + C 复制</string>
     <string name="combo_paste_mac">Command + V 粘贴</string>
     <string name="combo_undo_mac">Command + Z 撤销</string>
-
-    <!-- 系统操作（手机） -->
     <string name="action_back">返回</string>
     <string name="action_home">主页</string>
     <string name="action_recents">最近任务</string>
@@ -535,8 +492,6 @@
     <string name="action_power_menu">电源菜单</string>
     <string name="action_volume_up">音量 +</string>
     <string name="action_volume_down">音量 −</string>
-
-    <!-- 手势说明 -->
     <string name="tips_trackpad">触控板模式</string>
     <string name="tips_touch">触屏模式</string>
     <string name="tips_passthrough">像操作自己的手机一样</string>
@@ -567,8 +522,6 @@
     <string name="g_fingers">两个及以上手指</string>
     <string name="g_fingers_desc">也原样传过去：双指缩放、多指手势</string>
     <string name="g_menu_keyboard">菜单 → 键盘</string>
-
-    <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
     <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
@@ -576,11 +529,9 @@
     <string name="notice_android_no_input">对方手机没有开启 Airhand Plus 的“远程操作”（无障碍服务），只能看不能操作</string>
     <string name="notice_mac_no_screen_input">对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作</string>
     <string name="notice_mac_no_input">对方 Mac 没有允许 Airhand Plus 使用“辅助功能”，不能操作键盘和鼠标</string>
-    <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand Plus 菜单里打开“远程控制时暂停隔空投送”</string>
-    <string name="notice_windows_to_go">对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码，帧率低。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启</string>
+    <string name="notice_mac_awdl">对方 Mac 使用 Wi-Fi，隔空投送等可能造成周期卡顿；建议改接网线或暂停 AWDL</string>
+    <string name="notice_windows_to_go">对方 Windows 标为 Windows To Go 导致禁用硬编；若非外置启动，将注册表 PortableOperatingSystem 改为 0 后重启</string>
     <string name="notice_mac_no_screen">对方 Mac 没有允许 Airhand Plus 使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
-
-    <!-- 问题（类型，见 Rust 的 problem.rs） -->
     <string name="problem_server_unreachable">无法连接服务器：%1$s</string>
     <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，在设置里重新保存一次证书指纹</string>
     <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand Plus</string>
@@ -594,13 +545,13 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_guest_relay_disabled">服务器已禁止双方均未登录的游客连接，请先登录账号</string>
-    <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand Plus，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand Plus 托盘菜单里，手机在对方 Airhand Plus 的“共享本机”页</string>
+    <string name="problem_host_key_changed">对方身份与上次不符（重装或冒充），确认后请用当前配对码重配对</string>
+    <string name="problem_pairing_required">首次连接需输入配对码（对方电脑托盘 / 手机“共享本机”页）</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand Plus</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand Plus</string>
-    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand Plus 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持</string>
+    <string name="problem_terminal_unavailable">对方未开启远程终端或设备不支持</string>
     <string name="problem_remote_control_disabled">对方已关闭“允许远程控制本机”</string>
     <string name="problem_do_not_disturb">对方当前处于勿扰时段</string>
     <string name="problem_host_ended">对方结束了会话</string>
@@ -611,8 +562,6 @@
     <string name="problem_no_session">会话不存在</string>
     <string name="problem_no_clipboard_text">本机剪贴板没有文本</string>
     <string name="problem_failed">出错了：%1$s</string>
-
-    <!-- 电视 -->
     <string name="tv_enter_code">输入控制码</string>
     <string name="tv_enter_code_hint">用遥控器的数字键或下面的键盘输入 6 位控制码</string>
     <string name="tv_recent">最近连接</string>
@@ -627,7 +576,6 @@
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
     <string name="guest_throttled_banner">当前为访客限速模式，登录账号可解除中转带宽限制</string>
-
     <string name="settings_account">账号</string>
     <string name="account_signed_out_summary">登录后可同步设备列表、分组并绑定本机</string>
     <string name="account_signed_in_summary">%1$s (@%2$s)</string>
@@ -648,12 +596,11 @@
     <string name="account_open_dashboard">打开 Web 控制台 / 个人中心</string>
     <string name="account_sign_out">退出登录</string>
     <string name="account_sign_out_title">退出登录？</string>
-    <string name="account_sign_out_text">退出后将隐藏云端设备列表，重新登录后恢复。若本机已绑定为被控端，绑定仍保留，同账号设备可继续免配对直连。</string>
+    <string name="account_sign_out_text">退出后隐藏云端设备，重新登录恢复；已绑定主机保持同账号免配对直连。</string>
     <string name="account_setup_needed">当前服务器尚未初始化管理员账号，点击可直接在应用内创建初始管理员账号。</string>
     <string name="account_registration_open">已开放注册 / OAuth</string>
     <string name="account_registration_invite">仅限邀请码注册</string>
     <string name="account_registration_closed">仅管理员创建账号</string>
-
     <string name="account_sign_in_short">登录</string>
     <string name="account_sign_in_now">立即登录</string>
     <string name="account_sign_in_or_register">立即登录 / 注册账号</string>
@@ -686,10 +633,10 @@
     <string name="account_back_to_login">返回账号登录</string>
     <string name="account_open_portal">打开网页管理端</string>
     <string name="account_register_disabled_title">服务器已关闭公开注册</string>
-    <string name="account_register_disabled_desc">当前服务器采用「仅管理员创建」策略，请联系管理员为你开通账号，或使用已有账号/第三方浏览器登录。</string>
+    <string name="account_register_disabled_desc">仅管理员可创建账号，请联系管理员或使用已有账号/第三方登录。</string>
     <string name="account_show_password">显示密码</string>
     <string name="account_hide_password">隐藏密码</string>
-    <string name="account_err_username_rule">用户名需为 3–32 位，以字母或数字开头，仅支持字母、数字、_、-、.</string>
+    <string name="account_err_username_rule">用户名需为 3–32 位字母或数字开头（仅支持 _ - .）</string>
     <string name="account_err_password_length">密码长度需在 8 到 128 个字符之间。</string>
     <string name="account_err_password_mismatch">两次输入的密码不一致。</string>
     <string name="account_err_invite_required">当前服务器需要填写邀请码才能注册。</string>
@@ -735,20 +682,18 @@
     <string name="account_err_smtp_not_configured">服务器尚未启用 SMTP 发信服务。</string>
     <string name="account_err_invalid_login_challenge">登录验证已过期，请重新输入密码。</string>
     <string name="account_err_ambiguous_email">多个账号共用此邮箱，请联系管理员。</string>
-
     <string name="share_binding_title">账号绑定</string>
     <string name="share_bound_title">已绑定到当前账号</string>
     <string name="share_unbound_title">尚未绑定账号</string>
-    <string name="share_bound_desc">已绑定到 %1$s。登录同一账号的控制端可免配对码直接连接本机。</string>
-    <string name="share_unbound_desc">当前登录：%1$s。绑定后可在云端看到本机在线状态，同一账号下设备也可免配对码连接。</string>
+    <string name="share_bound_desc">已绑定 %1$s，同账号设备可免配对码直连。</string>
+    <string name="share_unbound_desc">当前登录 %1$s；绑定后可在云端显示状态并同账号免配对直连。</string>
     <string name="share_binding_signed_out">在“设置 › 账号”登录后，即可将本机绑定到你的账号。</string>
     <string name="account_bind_this">绑定本机到账号</string>
     <string name="account_unbind_this">解除本机绑定</string>
     <string name="account_bind_done">本机已绑定到账号</string>
     <string name="account_unbind_done">已解除本机绑定</string>
     <string name="account_unbind_confirm_title">解除本机绑定？</string>
-    <string name="account_unbind_confirm_text">确定解除本机与当前账号的绑定吗？解除后同账号控制端重新连接本机需要配对码。</string>
-
+    <string name="account_unbind_confirm_text">解除绑定后，同账号控制端连本机需重新输入配对码。</string>
     <string name="account_bound_hosts">名下绑定的设备</string>
     <string name="account_cloud_saved">云端收藏的设备</string>
     <string name="account_local_devices">仅本机设备</string>
@@ -764,7 +709,7 @@
     <string name="account_move_group">移动到分组</string>
     <string name="account_unbind">解绑</string>
     <string name="account_unbind_device_title">解绑设备？</string>
-    <string name="account_unbind_device_text">确定将“%1$s”从当前账号解绑吗？解绑后需要重新输入配对码。</string>
+    <string name="account_unbind_device_text">解绑“%1$s”？后续连接需重新输入配对码。</string>
     <string name="account_refresh">刷新</string>
     <string name="account_badge">账号：%1$s</string>
     <string name="account_tv_manage_hint">分组与 OAuth 管理请在手机端设置或 Web 管理后台操作。</string>

@@ -1,19 +1,3 @@
-//! Linux without root: the dock drives the device itself and exposes it through uinput, the way
-//! the kernel's own driver would.
-//!
-//! vhci-hcd needs root to attach a device. uinput only needs access to `/dev/uinput`, which
-//! desktop distributions commonly give the user at the seat (Steam's udev rules do, for one). So
-//! when vhci-hcd cannot be used, the dock plays the USB host as well: one end of a socket pair
-//! goes to the device's USB/IP link as usual, and a thread on the other end speaks USB/IP to it
-//! like vhci-hcd does (configuration, interrupt transfers) and does what the kernel's `xpad`
-//! driver would do with the result: input reports become evdev events of a uinput device, and
-//! force feedback uploaded to that device becomes the pad's rumble command. Programs see the same
-//! input device either way: name, ids, buttons, axes (Y pointing down) and rumble.
-//!
-//! The device model and the link are the same as with every other backend; only devices this
-//! module has a driver for can be plugged (the Xbox 360 controller).
-
-// Elsewhere only the platform-independent parts are built, for their tests.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::collections::HashMap;
@@ -21,14 +5,11 @@ use std::time::{Duration, Instant};
 
 use crate::usb::{DeviceInfo, EndpointKind};
 
-/// Whether this backend can drive `info`: an Xbox 360 class pad (vendor-specific interface
-/// FF/5D/01 with interrupt endpoints IN 1 and OUT 1), which is what xpad binds.
 pub(crate) fn is_xbox360(info: &DeviceInfo) -> bool {
     let interrupt = |address| info.endpoint(address).is_some_and(|e| e.kind == EndpointKind::Interrupt);
     info.interface_classes().next() == Some((0xFF, 0x5D, 0x01)) && interrupt(xpad::EP_IN) && interrupt(xpad::EP_OUT)
 }
 
-/// What xpad makes of an Xbox 360 pad: evdev capabilities and the events for one input report.
 pub(crate) mod xpad {
     pub(crate) const EP_IN: u8 = 0x81;
     pub(crate) const EP_OUT: u8 = 0x01;
@@ -59,7 +40,6 @@ pub(crate) mod xpad {
     const ABS_HAT0X: u16 = 0x10;
     const ABS_HAT0Y: u16 = 0x11;
 
-    /// Keys and the bit of the report's button field (bytes 2-3, little endian) behind each.
     pub(crate) const KEYS: [(u16, u16); 11] = [
         (BTN_A, 0x1000),
         (BTN_B, 0x2000),
@@ -74,7 +54,6 @@ pub(crate) mod xpad {
         (BTN_THUMBR, 0x0080),
     ];
 
-    /// An absolute axis: code, minimum, maximum, fuzz, flat (`input_set_abs_params` in xpad).
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Axis {
         pub(crate) code: u16,
@@ -107,7 +86,6 @@ pub(crate) mod xpad {
         hat(ABS_HAT0Y),
     ];
 
-    /// The name xpad gives the pad: programs and controller databases know pads by it.
     pub(crate) fn name(vendor: u16, product: u16) -> &'static str {
         match (vendor, product) {
             (0x045E, 0x028E) => "Microsoft X-Box 360 pad",
@@ -115,9 +93,6 @@ pub(crate) mod xpad {
         }
     }
 
-    /// One report as evdev events (type, code, value), as `xpad360_process_packet` reports it:
-    /// sticks with Y inverted (evdev's Y points down), triggers as axes, the D-pad as a hat.
-    /// `None` for anything but a 20-byte input report.
     pub(crate) fn events(report: &[u8]) -> Option<[(u16, u16, i32); 19]> {
         if report.len() < 14 || report[0] != 0x00 || report[1] != 0x14 {
             return None;
@@ -125,7 +100,6 @@ pub(crate) mod xpad {
         let buttons = u16::from_le_bytes([report[2], report[3]]);
         let pressed = |bit: u16| i32::from(buttons & bit != 0);
         let axis = |at: usize| i32::from(i16::from_le_bytes([report[at], report[at + 1]]));
-        // `~value`, as xpad does: 32767 (up) becomes -32768, -32768 (down) becomes 32767.
         let inverted = |at: usize| !axis(at);
         let mut out = [(0, 0, 0); 19];
         for (slot, (code, bit)) in out.iter_mut().zip(KEYS) {
@@ -144,23 +118,18 @@ pub(crate) mod xpad {
         Some(out)
     }
 
-    /// The pad's rumble command for motor speeds 0-255.
     pub(crate) fn rumble(large: u8, small: u8) -> [u8; 8] {
         [0x00, 0x08, 0x00, large, small, 0x00, 0x00, 0x00]
     }
 }
 
-/// How many force feedback effects a program may upload (xpad: ff-memless's 16).
 pub(crate) const MAX_EFFECTS: u32 = 16;
 
-/// A rumble effect as uploaded (`ff_effect` with `FF_RUMBLE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rumble {
     pub(crate) strong: u16,
     pub(crate) weak: u16,
-    /// How long one play lasts; 0: until stopped.
     pub(crate) length: Duration,
-    /// How long after the play request it starts.
     pub(crate) delay: Duration,
 }
 
@@ -170,8 +139,6 @@ struct Playing {
     end: Option<Instant>,
 }
 
-/// Uploaded rumble effects and which of them play, combined into motor speeds the way the
-/// kernel's ff-memless does for xpad: magnitudes scaled by the gain and summed, capped.
 #[derive(Debug)]
 pub(crate) struct Effects {
     uploaded: HashMap<i16, Rumble>,
@@ -186,7 +153,6 @@ impl Default for Effects {
 }
 
 impl Effects {
-    /// A program uploaded (or changed) effect `id`.
     pub(crate) fn upload(&mut self, id: i16, effect: Rumble) {
         self.uploaded.insert(id, effect);
     }
@@ -196,7 +162,6 @@ impl Effects {
         self.playing.remove(&id);
     }
 
-    /// `EV_FF` for effect `id`: play it `count` times (0 stops it).
     pub(crate) fn play(&mut self, id: i16, count: i32, now: Instant) {
         let Some(effect) = self.uploaded.get(&id).filter(|_| count > 0) else {
             self.playing.remove(&id);
@@ -207,12 +172,10 @@ impl Effects {
         self.playing.insert(id, Playing { start, end });
     }
 
-    /// `EV_FF` / `FF_GAIN`.
     pub(crate) fn set_gain(&mut self, gain: i32) {
         self.gain = gain.clamp(0, i32::from(u16::MAX)) as u16;
     }
 
-    /// Motor speeds (large, small) at `now`, and when they may change next.
     pub(crate) fn level(&mut self, now: Instant) -> ((u8, u8), Option<Instant>) {
         self.playing.retain(|_, p| p.end.is_none_or(|end| end > now));
         let (mut strong, mut weak, mut next) = (0u32, 0u32, None::<Instant>);
@@ -270,7 +233,6 @@ mod imp {
     const FF_GAIN: u16 = 0x60;
     const BUS_USB: u16 = 0x03;
 
-    /// `_IOC` as on x86, ARM, RISC-V and most other architectures.
     const fn ioc(dir: u32, nr: u32, size: usize) -> libc::Ioctl {
         ((dir << 30) | ((size as u32) << 16) | ((b'U' as u32) << 8) | nr) as libc::Ioctl
     }
@@ -290,7 +252,6 @@ mod imp {
     const UI_BEGIN_FF_ERASE: libc::Ioctl = ioc(READ | WRITE, 202, size_of::<libc::uinput_ff_erase>());
     const UI_END_FF_ERASE: libc::Ioctl = ioc(WRITE, 203, size_of::<libc::uinput_ff_erase>());
 
-    /// How long a write to the device's link may wait for room.
     const WRITE_WAIT: Duration = Duration::from_secs(2);
 
     fn find() -> Option<&'static str> {
@@ -328,7 +289,6 @@ mod imp {
     pub(crate) struct Uinput {
         path: &'static str,
         attach_timeout: Duration,
-        /// The host thread of each plugged device; joined when it is unplugged.
         hosts: Mutex<HashMap<DeviceId, JoinHandle<()>>>,
     }
 
@@ -384,7 +344,6 @@ mod imp {
                     return Err(Error::io("cannot start the uinput host thread", e));
                 }
             };
-            // Like the kernel, return once the device is configured (its first report follows).
             if ready.recv_timeout(self.attach_timeout).is_err() {
                 device.0.link.kick();
                 let _ = host.join();
@@ -395,8 +354,6 @@ mod imp {
         }
 
         fn detach(&self, id: DeviceId, device: &AnyDevice, _attached: &Attached) {
-            // The link closes its end; the host thread sees the connection end and removes the
-            // input device before it exits.
             device.0.link.kick();
             let host = self.hosts.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             if host.is_some_and(|h| h.join().is_err()) {
@@ -417,7 +374,6 @@ mod imp {
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
-    /// The evdev device, created through uinput. Removed when dropped.
     struct InputDevice {
         file: File,
     }
@@ -475,7 +431,6 @@ mod imp {
             Ok(Self { file })
         }
 
-        /// Writes events followed by a SYN_REPORT, in one write.
         fn emit(&self, events: &[(u16, u16, i32)]) -> io::Result<()> {
             let size = size_of::<libc::input_event>();
             let mut buf = Vec::with_capacity((events.len() + 1) * size);
@@ -491,7 +446,6 @@ mod imp {
             (&self.file).write_all(&buf)
         }
 
-        /// The next event a program sent the device (force feedback), if any.
         fn next_event(&self) -> io::Result<Option<libc::input_event>> {
             // SAFETY: plain data; all zero is valid.
             let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
@@ -515,20 +469,15 @@ mod imp {
         }
     }
 
-    /// The USB host of one device: a USB/IP client on one end of the socket pair, plus what xpad
-    /// does with the device. Runs on its own thread until the connection ends.
     struct Host {
         sock: UnixStream,
         input: InputDevice,
         devid: u32,
         seq: u32,
-        /// The interrupt IN request waiting for a report.
         pending_in: Option<u32>,
-        /// SET_CONFIGURATION, and who waits for it to succeed.
         configure: Option<(u32, mpsc::Sender<()>)>,
         rx: Vec<u8>,
         effects: Effects,
-        /// Motor speeds last sent to the device.
         rumble: (u8, u8),
     }
 
@@ -549,7 +498,6 @@ mod imp {
 
         fn run(&mut self) -> io::Result<()> {
             self.sock.set_nonblocking(true)?;
-            // SET_CONFIGURATION(1), then wait for reports.
             let seq = self.submit(0, false, [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00], &[])?;
             if let Some(c) = &mut self.configure {
                 c.0 = seq;
@@ -596,7 +544,6 @@ mod imp {
             Ok(())
         }
 
-        /// Sends a CMD_SUBMIT; IN transfers ask for 32 bytes. Returns its sequence number.
         fn submit(&mut self, ep: u32, dir_in: bool, setup: [u8; 8], out: &[u8]) -> io::Result<u32> {
             self.seq = self.seq.wrapping_add(1).max(1);
             let len = if dir_in { 32 } else { out.len() as u32 };
@@ -616,7 +563,6 @@ mod imp {
             Ok(self.seq)
         }
 
-        /// Writes the whole message, waiting (briefly) for room if the link is behind.
         fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
             let deadline = Instant::now() + WRITE_WAIT;
             while !bytes.is_empty() {
@@ -639,7 +585,6 @@ mod imp {
             Ok(())
         }
 
-        /// Reads what the link sent and handles every complete reply. `false`: the link closed.
         fn read_link(&mut self) -> io::Result<bool> {
             let mut chunk = [0u8; 4096];
             loop {
@@ -686,7 +631,6 @@ mod imp {
             Ok(true)
         }
 
-        /// Handles what programs sent the input device: force feedback uploads, erasures, plays.
         fn read_input(&mut self) -> io::Result<()> {
             while let Some(ev) = self.input.next_event()? {
                 match (ev.type_, ev.code) {
@@ -707,7 +651,6 @@ mod imp {
             ioctl_ptr(&self.input.file, UI_BEGIN_FF_UPLOAD, &mut up)?;
             let e = &up.effect;
             up.retval = if e.type_ == FF_RUMBLE {
-                // The union starts with ff_rumble_effect: strong_magnitude, weak_magnitude.
                 // SAFETY: `u` is at least 4 bytes and suitably aligned for u16.
                 let [strong, weak]: [u16; 2] = unsafe { std::ptr::read((&raw const e.u).cast()) };
                 self.effects.upload(
@@ -741,7 +684,6 @@ mod imp {
     mod tests {
         use super::*;
 
-        /// The request codes of linux/uinput.h on 64-bit targets.
         #[test]
         #[cfg(target_pointer_width = "64")]
         fn ioctl_numbers_match_the_header() {
@@ -766,13 +708,13 @@ mod tests {
     #[test]
     fn reports_become_xpad_events() {
         let report = [
-            0x00, 0x14, // input report, 20 bytes
-            0x09, 0x14, // D-pad up + right, A, guide
-            0x10, 0xFF, // triggers
-            0x00, 0x80, // left x -32768
-            0xFF, 0x7F, // left y 32767 (up)
-            0x34, 0x12, // right x
-            0x00, 0x80, // right y -32768 (down)
+            0x00, 0x14,
+            0x09, 0x14,
+            0x10, 0xFF,
+            0x00, 0x80,
+            0xFF, 0x7F,
+            0x34, 0x12,
+            0x00, 0x80,
             0, 0, 0, 0, 0, 0,
         ];
         let events = xpad::events(&report).unwrap();
@@ -786,7 +728,6 @@ mod tests {
         assert_eq!(value(xpad::EV_ABS, 0x04), 32767);
         assert_eq!((value(xpad::EV_ABS, 0x02), value(xpad::EV_ABS, 0x05)), (0x10, 0xFF));
         assert_eq!((value(xpad::EV_ABS, 0x10), value(xpad::EV_ABS, 0x11)), (1, -1));
-        // Every capability is reported, each once.
         let mut codes: Vec<_> = events.iter().map(|e| (e.0, e.1)).collect();
         codes.sort_unstable();
         codes.dedup();
@@ -815,16 +756,13 @@ mod tests {
         fx.play(0, 1, t0);
         assert_eq!(fx.level(t0), ((0x80, 0x40), Some(t0 + ms(100))));
         fx.play(1, 1, t0);
-        // Effect 1 starts 50 ms later; together they saturate the large motor.
         assert_eq!(fx.level(t0), ((0x80, 0x40), Some(t0 + ms(50))));
         assert_eq!(fx.level(t0 + ms(60)), ((0xFF, 0x40), Some(t0 + ms(100))));
-        // Effect 0 ends; effect 1 plays until stopped.
         assert_eq!(fx.level(t0 + ms(100)), ((0x90, 0), None));
         fx.set_gain(0x8000);
         assert_eq!(fx.level(t0 + ms(200)), ((0x48, 0), None));
         fx.play(1, 0, t0 + ms(300));
         assert_eq!(fx.level(t0 + ms(300)), ((0, 0), None));
-        // Repeats lengthen a play; erasing stops it.
         fx.set_gain(0xFFFF);
         fx.play(0, 3, t0);
         assert_eq!(fx.level(t0 + ms(250)).0, (0x80, 0x40));

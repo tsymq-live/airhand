@@ -1,9 +1,3 @@
-//! 按中心下发的候选边缘中继序列建连并执行确定性超时回落。
-//!
-//! 两端共享中心下发的同一份有序候选列表：
-//! * 第 0 顺位边缘节点拥有 `3.5s`（`PRIMARY_RELAY_BUDGET`）总汇合预算（含 `3s` QUIC 建连 + `RelayAuth`/`RelayReady`）；
-//! * 若第 0 顺位任一端建连失败、超时或 3.5s 内未收到 `RelayReady { ok: true }`，两端均确定性地推进到下一候选（次优边缘或 `CENTER_NODE_ID`）。
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,14 +15,10 @@ use crate::net;
 use crate::tasks::OwnedTask;
 use crate::wire::{read_msg, write_msg};
 
-/// 单个边缘候选节点 QUIC 握手超时。
 pub const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// 第 0 顺位边缘节点从发起到收到 `RelayReady` 的总预算（3.5s）。
 pub const PRIMARY_RELAY_BUDGET: Duration = Duration::from_millis(3500);
-/// 备用边缘节点总预算（6s）。
 pub const FALLBACK_RELAY_BUDGET: Duration = Duration::from_secs(6);
 
-/// 持有专属边缘 QUIC 连接及对应 [`Router`] 任务；会话结束时自动关闭连接。
 pub struct EdgeRelayGuard {
     conn: Connection,
     _router: OwnedTask<()>,
@@ -40,7 +30,6 @@ impl Drop for EdgeRelayGuard {
     }
 }
 
-/// [`select_relay`] 的选路结果：可能落在某个边缘 QUIC 连接，或回落至既有的中心连接。
 pub struct SelectedRelay {
     pub conn: Connection,
     pub router: Arc<Router>,
@@ -84,8 +73,6 @@ async fn connect_edge_candidate(
     }
     let conn = connected.ok_or(last_err)?;
 
-    // 在发 RelayAuth 之前先启动 Router：一旦对端稍早收到 RelayReady 并立刻开出流，
-    // Router 会把早到的控制流暂存到 early 队列里，防止竞争丢流。
     let (router, router_task) = Router::start(&conn);
     let auth_res: Result<()> = async {
         let (mut send, mut recv) = conn.open_bi().await?;
@@ -123,7 +110,6 @@ async fn connect_edge_candidate(
     Ok((conn, router, router_task))
 }
 
-/// 按中心下发的有序 `relays` 依次尝试边缘节点或中心兜底通道。
 pub async fn select_relay(
     endpoint: &Endpoint,
     center_conn: &Connection,

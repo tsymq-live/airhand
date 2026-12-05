@@ -1,9 +1,3 @@
-//! ScreenCaptureKit 流（macOS 12.3+，声音 13+）：画面采集（`capture/sck.rs`）和声音采集（`audio/sck.rs`）共用。
-//!
-//! ScreenCaptureKit 是异步 API：样本在我们创建的串行队列上回调。这里把它包装成
-//! "启动（等待完成）→ 回调交给闭包 → Drop 时停止（等待完成）"，调用方各自把样本放进自己的收件箱，
-//! 由采集线程按需取用。
-
 use std::ptr::NonNull;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -22,14 +16,11 @@ use objc2_screen_capture_kit::{
     SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
-/// ScreenCaptureKit 的异步调用最多等这么久
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 把不是 `Send` 的对象交给另一个线程（只在交接时用，之后只有一个线程访问）。
 struct Handoff<T>(T);
 unsafe impl<T> Send for Handoff<T> {}
 
-/// 已经 retain 过的样本，可以交给采集线程处理（CMSampleBuffer 的引用计数是线程安全的）。
 pub struct Sample(pub CFRetained<CMSampleBuffer>);
 unsafe impl Send for Sample {}
 
@@ -39,8 +30,6 @@ impl Sample {
     }
 }
 
-/// 错误的英文说明：只有错误域和错误码，不含操作系统按本机语言给出的文字（会发给控制端，见 `wire_detail`）。
-/// 本地化的说明只写进日志。
 pub fn error_code(e: &NSError) -> String {
     tracing::debug!("ScreenCaptureKit error: {}", e.localizedDescription());
     format!("{} {}", e.domain(), e.code())
@@ -90,15 +79,11 @@ impl StreamOutput {
     }
 }
 
-/// 要采集的显示器（ScreenCaptureKit 里的对象）和采集时要去掉的窗口
 pub struct Target {
     display: Retained<SCDisplay>,
     excluded: Retained<NSArray<SCWindow>>,
 }
 
-/// ScreenCaptureKit 里与某个 CoreGraphics 显示器对应的对象。`exclude`：采集时要去掉的窗口（窗口编号，
-/// 防窥模式的黑窗口），都得在 ScreenCaptureKit 列出的窗口里（这时连不在屏幕上的窗口也列出来：睡着的显示器上的
-/// 也要找得到）；还没列出来就报错，过一会儿再来
 pub fn shareable_display(id: u32, exclude: &[u32]) -> Result<Target> {
     let (tx, rx) = mpsc::channel::<Result<Handoff<Retained<SCShareableContent>>, String>>();
     let block = RcBlock::new(
@@ -149,17 +134,13 @@ pub fn shareable_display(id: u32, exclude: &[u32]) -> Result<Target> {
     })
 }
 
-/// 一个正在运行的采集流，Drop 时停止。
 pub struct Stream {
     stream: Retained<SCStream>,
-    // 流只弱引用代理对象，需要自己持有
     _output: Retained<StreamOutput>,
     _queue: DispatchRetained<DispatchQueue>,
 }
 
 impl Stream {
-    /// 采集整个显示器（去掉 `target` 说的那几个窗口），`kinds` 里的每种样本都交给 `on_sample`（在内部的串行
-    /// 队列上调用）；流被系统停止（例如显示器拔掉、权限被收回）时调用 `on_stop`。
     pub fn start(
         target: &Target,
         config: &SCStreamConfiguration,
@@ -205,7 +186,6 @@ impl Stream {
         })
     }
 
-    /// 修改配置（例如帧率），不中断采集。
     pub fn update(&self, config: &SCStreamConfiguration) {
         unsafe {
             self.stream
@@ -224,7 +204,6 @@ impl Drop for Stream {
     }
 }
 
-/// 调用一个带完成回调的异步方法并等待结果。
 fn wait(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let block = RcBlock::new(move |e: *mut NSError| {
@@ -238,11 +217,9 @@ fn wait(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<()
     }
 }
 
-/// 画面样本的状态（`SCFrameStatus`）：只有 `Complete` 的样本带有新画面，`Idle` 表示画面没有变化。
 pub fn frame_status(sb: &CMSampleBuffer) -> Option<isize> {
     use objc2_foundation::NSDictionary;
     let array = unsafe { sb.sample_attachments_array(false) }?;
-    // CFArray / CFDictionary 与 NSArray / NSDictionary 是"免费桥接"的同一种对象
     let array: &NSArray<NSDictionary<NSString, NSNumber>> =
         unsafe { &*CFRetained::as_ptr(&array).as_ptr().cast() };
     if array.count() == 0 {
@@ -253,7 +230,6 @@ pub fn frame_status(sb: &CMSampleBuffer) -> Option<isize> {
     info.objectForKey(key).map(|n| n.integerValue())
 }
 
-// SCStream 本身是线程安全的（启动、停止、更新配置都可以在任意线程调用）
 unsafe impl Send for Stream {}
 
 #[cfg(test)]

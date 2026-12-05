@@ -1,5 +1,3 @@
-//! 进程里唯一的 tokio 运行时，以及日志（Android 上写到 logcat，标签 `airhand`）。
-
 use std::sync::{LazyLock, Once};
 
 use tokio::runtime::Runtime;
@@ -16,7 +14,6 @@ pub fn rt() -> &'static Runtime {
     &RT
 }
 
-/// 初始化日志（只生效一次）。`filter` 是 `tracing` 的 EnvFilter 语法，例如 `info,quinn=warn`。
 pub fn init_logging(filter: &str) {
     static ONCE: Once = Once::new();
     let filter = filter.to_string();
@@ -47,7 +44,6 @@ mod logcat {
 
     pub struct MakeLogcat;
 
-    /// 一条日志：先攒在缓冲区里，drop 时一次写进 logcat
     pub struct Line {
         prio: LogPriority,
         buf: Vec<u8>,

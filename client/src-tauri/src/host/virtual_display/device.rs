@@ -1,20 +1,3 @@
-//! 虚拟显示器的设备：MttVDD（Virtual Display Driver，<https://github.com/VirtualDrivers/Virtual-Display-Driver>，MIT 许可）。
-//!
-//! 驱动随安装包带着（`windows/vdd/`，见那里的 README），为所有用户安装时安装程序问用户要不要装，
-//! 装的时候运行 `airhand-plus.exe --install-vdd`，卸载时可以选择一起删除（`--uninstall-vdd`，见 `crate::winsvc`）。
-//!
-//! * 设备是 Airhand Plus 自己建的一个根设备 [`INSTANCE`]，硬件 ID 是驱动的 INF 认的 [`HARDWARE_ID`]。平时**停用**着：
-//!   MttVDD 启用着就至少有一个虚拟显示器（个数写 0 也当成 1），会多出一块看不见的扩展屏，鼠标、窗口都会跑过去。
-//!   要用的时候启用、用完停用（[`set_enabled`]，要管理员权限：被控端以 SYSTEM 身份运行）。停用是持久的：
-//!   重启之后还停用着；
-//! * 驱动启用时读设置文件 `vdd_settings.xml`，所在的目录在注册表 [`DRIVER_KEY`] 的 `VDDPATH` 里（不设置时是
-//!   `C:\VirtualDisplayDriver`）。安装时设成 [`settings_dir`]，被控端每次启用之前重写它（[`write_settings`]）：
-//!   一个显示器，想要的分辨率排第一（驱动把第一个当作首选，第一次见到它的 Windows 就用这个）；
-//! * 安装时在 [`RECORD`] 记下这是 Airhand Plus 装的设备。这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 或原版 Airhand 用的）时不装、
-//!   也不用它：同一个驱动的两个设备会抢同一个设置文件和命名管道，启用、停用也会打断别人的虚拟显示器；
-//! * 驱动的签名是 SignPath Foundation 的代码签名证书（不是微软的）：安装时 Windows 会问用户要不要安装这个发布者的
-//!   设备软件（所以由安装程序在前台装，不由服务在后台悄悄装）。Windows 11 的 ARM64 版只认微软签名的驱动，装不上。
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -39,19 +22,12 @@ use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
 
 use super::Mode;
 
-/// 驱动的 INF 认的硬件 ID
 pub const HARDWARE_ID: &str = r"Root\MttVDD";
-/// Airhand Plus 建的设备（固定的实例 ID：重装、升级都是同一个设备，Windows 记着的显示设置也接着用）
 pub const INSTANCE: &str = r"ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000";
-/// Airhand Plus 记下的安装信息：`Instance`（是 Airhand Plus 装的）、`Isolated`（防窥撤下了本机的显示器，还没恢复）。
-/// 安装程序还在这里记 `Asked`（问过用户要不要装了，见 `windows/hooks.nsh`）
 pub const RECORD: &str = r"SOFTWARE\AirhandPlus\VirtualDisplay";
-/// 驱动读的注册表：`VDDPATH` 是设置文件所在的目录
 const DRIVER_KEY: &str = r"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
-/// 设置文件所在的目录：SYSTEM 和管理员能改，别人（包括运行驱动的 LOCAL SERVICE）只能读
 const SETTINGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)";
 
-/// 设置文件所在的目录：`%ProgramData%\AirhandPlus\VirtualDisplay`
 pub fn settings_dir() -> PathBuf {
     let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
     PathBuf::from(data)
@@ -63,7 +39,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// 本进程有管理员权限（被控端是 SYSTEM；仅为当前用户安装时的托盘进程没有，用不了虚拟显示器）
 pub(super) fn elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
@@ -85,7 +60,6 @@ pub(super) fn elevated() -> bool {
     }
 }
 
-/// 记下的是 Airhand 装的这个设备
 fn recorded() -> bool {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(RECORD, KEY_READ)
@@ -93,7 +67,6 @@ fn recorded() -> bool {
         .is_ok_and(|i| i.eq_ignore_ascii_case(INSTANCE))
 }
 
-/// 设备节点（不在时为 `None`）
 pub(super) fn devnode() -> Option<u32> {
     let id = HSTRING::from(INSTANCE);
     let mut node = 0u32;
@@ -101,12 +74,10 @@ pub(super) fn devnode() -> Option<u32> {
     (r == CR_SUCCESS).then_some(node)
 }
 
-/// 能用虚拟显示器：Airhand 装的设备在，本进程有权限启用、停用它
 pub(super) fn usable() -> bool {
     recorded() && devnode().is_some() && (crate::winsvc::is_agent() || elevated())
 }
 
-/// 设备启用着（不管启动成功没有）
 pub(super) fn enabled() -> Result<bool> {
     let node = devnode().context("the virtual display device is gone")?;
     let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
@@ -115,7 +86,6 @@ pub(super) fn enabled() -> Result<bool> {
     Ok(!(status.contains(DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED))
 }
 
-/// 打开设备（`SetupDi*` 用的设备信息集合和它在里面的那一项）
 fn open() -> Result<(Owned<HDEVINFO>, SP_DEVINFO_DATA)> {
     unsafe {
         let set = Owned::new(SetupDiCreateDeviceInfoList(
@@ -132,7 +102,6 @@ fn open() -> Result<(Owned<HDEVINFO>, SP_DEVINFO_DATA)> {
     }
 }
 
-/// 启用 / 停用设备（持久的：重启之后还这样）。启用之后驱动读设置文件、报告虚拟显示器，Windows 要一两秒才认出它
 pub(super) fn set_enabled(on: bool) -> Result<()> {
     let (set, data) = open()?;
     let params = SP_PROPCHANGE_PARAMS {
@@ -161,7 +130,6 @@ pub(super) fn set_enabled(on: bool) -> Result<()> {
     Ok(())
 }
 
-/// 防窥撤下了本机的显示器、还没恢复（进程意外退出时下次启动按它恢复，见 `super::recover`）
 pub(super) fn was_isolated() -> bool {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(RECORD, KEY_READ)
@@ -187,7 +155,6 @@ pub(super) fn set_isolated(on: bool) {
     }
 }
 
-/// 常见的分辨率：想要的那个之外也给 Windows 几个可选的（控制端在显示设置里换分辨率）
 const COMMON: [(u32, u32); 10] = [
     (1920, 1080),
     (2560, 1440),
@@ -228,7 +195,6 @@ fn build_resolutions(modes: &[Mode]) -> Vec<(u32, u32, Vec<u32>)> {
     list
 }
 
-/// 写入配置时包含的去重分辨率列表
 pub(super) fn resolution_list(modes: &[Mode]) -> Vec<(u32, u32)> {
     build_resolutions(modes)
         .into_iter()
@@ -251,8 +217,6 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-/// 设置文件的内容：指定数量与所需的分辨率，再加上几个常见的分辨率（都是 60 Hz）。
-/// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
 pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>) -> String {
     let count = count.clamp(1, airhand_proto::session::MAX_VIRTUAL_DISPLAYS);
     let list = build_resolutions(modes);
@@ -286,7 +250,6 @@ pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>)
     out
 }
 
-/// 建好设置文件所在的目录（只有 SYSTEM 和管理员能改）
 fn make_settings_dir() -> Result<PathBuf> {
     let dir = settings_dir();
     if dir.is_dir() {
@@ -320,7 +283,6 @@ fn make_settings_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 重写设置文件（启用之前，见模块说明）并返回实际写入的分辨率清单
 pub(super) fn write_settings(
     count: usize,
     modes: &[Mode],
@@ -333,20 +295,13 @@ pub(super) fn write_settings(
     Ok(resolution_list(modes))
 }
 
-// ───────────────────────────── 安装 / 卸载 ─────────────────────────────
-
-/// [`install`] 的结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
-    /// 装好了（或者已经是这个版本）
     Done,
-    /// 用户在 Windows 的提示里选了不安装
     Declined,
-    /// 这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 用的）：没有装（见模块说明）
     Foreign,
 }
 
-/// 设备集合里第 `i` 项的一个字符串属性（硬件 ID 是 REG_MULTI_SZ：按 NUL 拆开）
 fn string_property(
     set: HDEVINFO,
     data: &SP_DEVINFO_DATA,
@@ -384,7 +339,6 @@ fn instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// 这台电脑上有别的（不是 Airhand Plus 建的）MttVDD 设备
 fn foreign_device() -> Result<bool> {
     unsafe {
         let set = Owned::new(SetupDiGetClassDevsW(
@@ -413,7 +367,6 @@ fn foreign_device() -> Result<bool> {
     }
 }
 
-/// 建设备节点（已经有了的话什么也不做）。返回是不是新建的
 fn create_device() -> Result<bool> {
     unsafe {
         let set = Owned::new(SetupDiCreateDeviceInfoList(
@@ -437,7 +390,6 @@ fn create_device() -> Result<bool> {
             Err(e) if e.code() == ERROR_DEVINST_ALREADY_EXISTS.to_hresult() => return Ok(false),
             Err(e) => return Err(e).context("creating the virtual display device"),
         }
-        // SPDRP_HARDWAREID 是两个 NUL 结尾的 REG_MULTI_SZ
         let ids: Vec<u8> = wide(HARDWARE_ID)
             .into_iter()
             .chain([0])
@@ -456,7 +408,6 @@ fn remove_device() -> Result<()> {
         .context("removing the virtual display device")
 }
 
-/// 驱动在驱动库里的名字（`oem12.inf`）：设备的驱动键里的 `InfPath`
 fn driver_inf() -> Option<String> {
     let (set, data) = open().ok()?;
     let key = string_property(*set, &data, SPDRP_DRIVER)
@@ -471,15 +422,11 @@ fn driver_inf() -> Option<String> {
         .ok()
 }
 
-/// 用户在 Windows 的"要安装这个设备软件吗"里选了不安装（或者关掉了它）
 fn declined(e: &windows::core::Error) -> bool {
-    // ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED、ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED（SetupAPI 的错误码）
     const NOT_TRUSTED: [u32; 2] = [0xE000_0242, 0xE000_0243];
     e.code() == ERROR_CANCELLED.to_hresult() || NOT_TRUSTED.contains(&(e.code().0 as u32))
 }
 
-/// `--install-vdd`：装上（升级）驱动，建好设备并停用它（见模块说明）。`inf`：安装目录里的 `vdd\MttVDD.inf`。
-/// 要管理员权限；Windows 可能会弹出确认框，所以由安装程序在前台调用
 pub fn install(inf: &Path) -> Result<Installed> {
     ensure!(elevated(), "administrator rights are needed");
     ensure!(inf.is_file(), "{} is missing", inf.display());
@@ -487,7 +434,6 @@ pub fn install(inf: &Path) -> Result<Installed> {
         info!("another Virtual Display Driver device is installed, leaving it alone");
         return Ok(Installed::Foreign);
     }
-    // 设置文件先写好：设备第一次启动时就读到它
     let gpu_name = crate::host::gpu::preferred_vdd_gpu_name();
     write_settings(1, &[Mode::default()], gpu_name.as_deref())?;
     let dir = settings_dir();
@@ -497,7 +443,6 @@ pub fn install(inf: &Path) -> Result<Installed> {
         .context("writing the driver's settings path")?;
     let created = create_device()?;
     if created {
-        // 还没有驱动的时候就停用：装好驱动之后不会先冒出一块显示器
         if let Err(e) = set_enabled(false) {
             info!("can't disable the virtual display before installing the driver: {e:#}");
         }
@@ -514,7 +459,6 @@ pub fn install(inf: &Path) -> Result<Installed> {
     };
     match r {
         Ok(()) => {}
-        // 驱动库里已经有同版或更新的驱动，设备用的就是它
         Err(e) if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {}
         Err(e) => {
             if created {
@@ -539,7 +483,6 @@ pub fn install(inf: &Path) -> Result<Installed> {
     Ok(Installed::Done)
 }
 
-/// `--uninstall-vdd`：删掉 Airhand Plus 装的设备、驱动和设置（卸载时用户勾选了的话）。不是 Airhand Plus 装的什么也不动
 pub fn uninstall() -> Result<()> {
     ensure!(elevated(), "administrator rights are needed");
     if !recorded() {
@@ -592,7 +535,6 @@ pub fn uninstall() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// 想要的分辨率排在前面（驱动把前面的当作可选首选），常见的分辨率不重复，没有全局的刷新率
     #[test]
     fn settings_put_the_wanted_mode_first() {
         let xml = settings_xml(
@@ -622,7 +564,6 @@ mod tests {
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>3</count>"));
         assert!(xml.contains("<friendlyname>default</friendlyname>"));
-        // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
         let plain = settings_xml(1, &[Mode::default()], Some("NVIDIA GeForce RTX 4070 & Co"));
         assert_eq!(

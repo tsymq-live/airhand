@@ -1,26 +1,3 @@
-//! 被控端：与服务器的连接（注册、取回控制码、断开所有控制端、更换控制码），以及每个会话。
-//!
-//! 桌面版（`client/src-tauri/src/host/`）和 Android（`android/native/src/host/`）共用这里，协议层的事只有这一份；
-//! 采集、编码、注入输入这些各平台不同的事情由它们实现 [`Platform`]：
-//!
-//! * [`run`]：一直连着服务器（掉线自动重连，取回原来的控制码），每来一个控制端就调用 `session` 开始一个会话；
-//!   发生了什么通过 [`HostEvents`] 告诉外面（托盘、Android 的界面）；
-//! * [`serve`]（[`session`]）：一个会话从端到端握手到结束：失联检测、踢人时发 Bye、画质设置的校验，
-//!   控制端的请求换成 [`Request`] 交给 [`Platform`]；
-//! * [`HostStreams`]：会话的链路（写任务在 `write`）。先回答端到端握手（[`crate::secure::respond`]，控制端的第一条消息在
-//!   [`Incoming::init`] 里）：让不让这个控制端进来由平台给的 [`Gate`] 决定（配对过的、输对配对码的），
-//!   发出决定就开始，控制端确认了才显示它（重放的握手消息走不到这一步）。
-//!   配对码、配对过的控制端、未成功尝试的预算在 [`pairing`]（桌面版和 Android 共用，保存在哪里由平台决定）。
-//!   过时的输入在读任务里就换成了"释放所有按键"（见 [`InputClock`]）；
-//!   Ping（控制数据报）在读任务里回 Pong，画面确认在读任务里交给平台的 [`Acks`]，控制端麦克风的声音交给平台的
-//!   [`MicSink`]，都不等会话的主循环；
-//! * [`Outbox`]（[`queue`]）：发给控制端的消息。按消息挑通道（大的走大块通道），只关心最新值的状态
-//!   （显示器列表、光标可见性）只留最新的一个、排在前面；
-//! * [`CursorCache`]：控制端缓存了哪些光标形状；
-//! * [`terminal`]：远程终端（终端会话里开的终端、断线后留着等控制端接回来的），平台只实现开伪终端的 [`Shells`]；
-//! * 每条服务器连接一个 [`Router`]（控制端的通道、数据报按会话 ID 交给会话）和一个 [`DirectHub`]
-//!   （接受控制端连过来的直连），每个会话一个直连任务（在 [`HostStreams`] 里，见 [`crate::direct`]）。
-
 mod clock;
 mod cursor;
 pub mod pairing;
@@ -65,19 +42,14 @@ pub use session::{
 pub use streams::{Admitted, ControllerReceiver, HostStreams, Writer};
 pub use terminal::{Pty, PtyControl, SessionTerms, Shells, SpawnError, TermHost};
 
-/// 本机用户的命令（托盘菜单、Android 的界面）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostCmd {
-    /// 断开所有正在控制本机的控制端
     KickAll,
-    /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
-    /// 重新向服务器发送本机账号绑定凭证（不踢掉现有控制端）
     RefreshAuth,
 }
 
 impl HostCmd {
-    /// 告诉被断开的控制端的原因
     pub fn reason(self) -> ByeReason {
         match self {
             HostCmd::KickAll | HostCmd::RefreshAuth => ByeReason::Kicked,
@@ -86,69 +58,40 @@ impl HostCmd {
     }
 }
 
-/// 被控端服务发生的事（桌面版写进托盘的状态，Android 变成给 Kotlin 的事件）
 pub trait HostEvents: Send + Sync + 'static {
-    /// 与服务器的连接状态（注册成功之后才算 `Connected`）
     fn server(&self, state: ServerState);
-    /// 本机的端到端加密身份公钥（32 字节 X25519）；绑定账号时随 [`ClientMsg::Register`] 发给服务器
     fn host_key(&self) -> Option<[u8; 32]> {
         None
     }
-    /// 当前本机绑定账号的设备凭证（`ahd_...`），随信令认证或刷新命令发给服务器
     fn auth_token(&self) -> Option<String> {
         None
     }
-    /// 握手完成拿到服务器公开元信息（`api_url` 与当前生效账号）
     fn hello(&self, _api_url: Option<&str>, _account: Option<&airhand_proto::signal::AccountInfo>) {
     }
-    /// 响应 [`HostCmd::RefreshAuth`] 后收到服务器返回的最新绑定账号
     fn auth_changed(&self, _account: Option<&airhand_proto::signal::AccountInfo>) {}
-    /// 服务器解绑了本机账号绑定凭证（网页端操作）
     fn unbound(&self, _device_id: &str) {}
-    /// 注册成功（每次连上服务器都会），或者服务器换了密钥（本机用户断开所有控制端之后）。
-    /// `changed`：和带去的不一样（第一次注册、原来的控制码取不回来了、换了密钥），要保存下来，下次启动时带上
     fn registered(&self, code: Reclaim, changed: bool) -> impl Future<Output = ()> + Send;
-    /// 放弃了控制码（更换控制码）：保存的控制码也要忘掉，之后重新注册
     fn released(&self) -> impl Future<Output = ()> + Send;
-    /// 会话结束了
     fn ended(&self, session_id: u64);
-    /// 与服务器的连接断了（所有会话随之结束）
     fn offline(&self);
-    /// 本机用户断开了所有控制端（包括更换控制码），会话正在结束
     fn kicked(&self, _cmd: HostCmd) {}
 }
 
-/// 有控制端要连进来（交给 `run` 的 `session`）
 pub struct Incoming {
     pub conn: Connection,
-    /// 这条服务器连接上的会话的通道、数据报从这里来
     pub router: Arc<Router>,
     pub session_id: u64,
-    /// 控制端的端到端握手的第一条消息（`ServerMsg::Incoming::init`）
     pub init: Vec<u8>,
-    /// 本机现在的控制码（配对时要用）
     pub code: u32,
-    /// 服务器看到的控制端（名称是控制端自己报的，IP 是服务器看到的）
     pub peer: Peer,
-    /// 本机用户断开所有控制端时收到原因：会话应发 Bye 然后结束
     pub kick: watch::Receiver<ByeReason>,
-    /// 直连（见 [`crate::direct`]）：这条服务器连接上的 [`DirectHub`] 和服务器看到的本机地址；`None`：不建直连
     pub direct: Option<HostLink>,
-    /// 一次粘贴经中转最多传多少（剪贴板里的文件，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
-    /// 服务器确认发起会话的控制端与本被控端登录于同一账号
     pub same_account: bool,
-    /// 与信令连接共享本地 UDP 端口的 QUIC Endpoint（用于边缘节点建连）。
     pub endpoint: quinn::Endpoint,
-    /// 中心调度的有序边缘/中心中继候选列表。
     pub relays: Vec<RelayAssignment>,
 }
 
-/// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
-///
-/// * `keep`：让服务器一直为本机保留控制码（被控端会保存控制码，见 `airhand_proto::signal` 的"固定控制码"）；
-/// * `reclaim`：上次保存的控制码，第一次连接就取回它；
-/// * `session`：开始一个会话（[`serve`]）。
 pub async fn run<E, S, F>(
     link: Arc<LinkConfig>,
     keep: bool,
@@ -178,16 +121,11 @@ pub async fn run<E, S, F>(
     }
 }
 
-/// 被控端在服务器上是谁：取回控制码用的控制码和密钥，以及有没有还没换成的密钥
 struct Identity {
     reclaim: Option<Reclaim>,
-    /// 发了 [`ClientMsg::Rekey`] 还没收到 [`ServerMsg::Rekeyed`]（例如这时断线了）。下次注册时请服务器顺便换密钥
-    /// （[`ClientMsg::Register::rekey`]）：服务器可能根本没收到 `Rekey`，或者收到之后还没记下来就重启了，
-    /// 手里的旧密钥又成了有效的，被断开的控制端拿着旧凭证就能连回来
     rekey: bool,
 }
 
-/// 返回 `Ok(())` 表示需要立即重连（更换控制码），`Err` 表示掉线。
 async fn connect_once<E, S, F>(
     link: &LinkConfig,
     keep: bool,
@@ -201,7 +139,6 @@ where
     S: Fn(Incoming) -> F,
     F: Future<Output = ()> + Send + 'static,
 {
-    // 注册紧跟着版本握手发出去，不等服务器回答 Hello（省一个往返）
     let register = ClientMsg::Register {
         reclaim: id.reclaim,
         keep,
@@ -214,7 +151,6 @@ where
     events.hello(sig.api_url.as_deref(), sig.account.as_ref());
     let reclaim = &mut id.reclaim;
 
-    // 独立的读任务，保证 select 中的接收是取消安全的
     let (tx, mut rx) = mpsc::channel::<ServerMsg>(16);
     let mut recv = sig.recv;
     let _reader = OwnedTask(tokio::spawn(async move {
@@ -231,7 +167,6 @@ where
         .await
         .map_err(|_| anyhow!("registration timed out"))?;
     let Some(first) = first else {
-        // 例如这个网络短时间内申请了太多新的控制码：服务器关闭连接时写明了原因
         match tokio::time::timeout(Duration::from_secs(2), sig.conn.closed()).await {
             Ok(quinn::ConnectionError::ApplicationClosed(c)) => bail!(
                 "the server refused to register: {}",
@@ -255,13 +190,11 @@ where
             "the server changed this host's secret while registering"
         );
     }
-    // 带着 rekey 注册成功：要么换了密钥，要么拿到的是新的控制码，旧凭证都作废了
     id.rekey = false;
     *reclaim = Some(got);
     events.registered(got, changed).await;
     info!(code, "host connected to the server");
     events.server(ServerState::Connected);
-    // 控制端的通道和数据报按会话交给会话；控制端连过来的直连（见 crate::direct），走 SOCKS5 代理或建不了时只走中转
     let (router, _router) = Router::start(&sig.conn);
     let direct = if link.socks5_proxy.is_none() {
         DirectHub::start(&sig.endpoint, &sig.punch, &sig.conn)
@@ -308,9 +241,7 @@ where
     }
 
     let mut sessions: JoinSet<u64> = JoinSet::new();
-    // 每次发送都会让所有会话向控制端发送 Bye（带上这个原因）并结束
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
-    // 换钥过程中再次踢人：先保存当前回答，再轮换一次，覆盖两次操作之间发出的凭证。
     let mut rekey_again = false;
     loop {
         tokio::select! {
@@ -353,7 +284,6 @@ where
                 Some(ServerMsg::RelayNodes { nodes }) => {
                     let _ = probe_tx.try_send(nodes);
                 }
-                // 服务器换了取回控制码的密钥（断开所有控制端之后，见 HostCmd::KickAll）：保存下来，下次取回用它
                 Some(ServerMsg::Rekeyed { secret }) => {
                     let got = Reclaim { code, secret };
                     *reclaim = Some(got);
@@ -395,9 +325,6 @@ where
                     continue;
                 }
                 if cmd == HostCmd::KickAll {
-                    // 先让服务器换密钥（之前发出的重连凭证随之作废），再让会话发 Bye：
-                    // 被断开的控制端不能带着凭证马上连回来。更换控制码时旧码直接作废，不用换。
-                    // 收到 Rekeyed 之前一直记着：断线了就在下次注册时换（见 Identity::rekey）
                     if id.rekey {
                         rekey_again = true;
                     } else {
@@ -409,15 +336,12 @@ where
                 events.kicked(cmd);
                 kick_tx.send_replace(cmd.reason());
                 if cmd == HostCmd::NewCode {
-                    // 给会话一点时间把 Bye 发出去，然后放弃旧控制码重新注册
                     let _ = tokio::time::timeout(Duration::from_millis(800), async {
                         while sessions.join_next().await.is_some() {}
                     })
                     .await;
-                    // 解除服务器上的绑定，并忘掉保存的控制码（万一重新注册之前就退出了，下次启动也不会再用旧码）
                     let release = async {
                         write_msg(&mut sig.send, &ClientMsg::Release).await?;
-                        // 服务器处理完 Release 才会读到控制流结束、断开连接
                         let _ = sig.send.finish();
                         sig.conn.closed().await;
                         anyhow::Ok(())

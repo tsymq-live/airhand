@@ -3,7 +3,6 @@ import UIKit
 
 private let barColor = Color(red: 23 / 255, green: 30 / 255, blue: 27 / 255)
 
-/// 终端上面的标题栏：返回（终端保持打开）、连的是哪台、延迟、菜单
 struct TerminalTopBar: View {
     struct Actions {
         var back: () -> Void
@@ -81,7 +80,6 @@ struct TerminalTopBar: View {
     }
 }
 
-/// 快捷键栏：终端里常用、软键盘上没有的键（Ctrl / Alt 点一下对下一个键有效，再点锁定）；最右边是粘贴和键盘的开关
 struct TerminalKeyBar: View {
     let keys: TerminalKeyState
     let ui: TerminalUIState
@@ -94,7 +92,6 @@ struct TerminalKeyBar: View {
                 HStack(spacing: 6) {
                     key("Esc") { keys.key("Escape") }
                     key("Tab") { keys.key("Tab") }
-                    // Shift + Tab：反向（claude code 用它切换模式）
                     key("⇧Tab") { keys.key("Tab", shift: true) }
                     sticky("Ctrl", keys.ctrl) { keys.toggleCtrl() }
                     sticky("Alt", keys.alt) { keys.toggleAlt() }
@@ -164,7 +161,6 @@ struct TerminalKeyBar: View {
     }
 }
 
-/// 终端上面的短提示（已复制、剪贴板是空的……）：终端全屏盖着首页，首页的提示看不到
 struct TerminalToast: View {
     let app: AppModel
 
@@ -186,7 +182,6 @@ struct TerminalToast: View {
     }
 }
 
-/// 盖在终端上的那一层：正在打开、程序退出了 / 开不了，连接中、断线重连、对方离线、已结束（和远程画面的 SessionOverlay 一样）
 struct TerminalOverlay: View {
     let session: TerminalSession
     let close: () -> Void
@@ -223,7 +218,6 @@ struct TerminalOverlay: View {
         .preferredColorScheme(.dark)
     }
 
-    /// 程序退出了 / 开不了终端：重新打开一个，或者关掉
     private var done: some View {
         VStack(spacing: 16) {
             let failed = session.termState == .failed

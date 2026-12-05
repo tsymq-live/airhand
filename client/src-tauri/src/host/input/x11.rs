@@ -1,10 +1,3 @@
-//! Linux X11 `XTEST` 注入。
-//!
-//! * 按键按**物理键码**注入（evdev + 8），远端的键盘布局/输入法照常工作；
-//! * 按住不放时由 X 服务器自己产生自动重复，所以控制端发来的重复按下会被忽略，避免双重重复；
-//! * 输入文字（"以键盘输入方式发送"）：当前布局里有的字符直接按对应的键（必要时加 Shift），
-//!   没有的字符（中文、特殊符号等）临时绑定到一个空闲键码上再按，会话结束时恢复。
-
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -19,7 +12,6 @@ use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use super::evdev;
 use crate::host::x11::X11;
 
-/// 滚轮：120 = 一格（与 Windows 相同的单位）
 const WHEEL_STEP: i32 = 120;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_CAPS_LOCK: u32 = 0xffe5;
@@ -28,10 +20,8 @@ const XK_CAPS_LOCK: u32 = 0xffe5;
 pub struct X11Injector {
     conn: Option<Conn>,
     retry_at: Option<Instant>,
-    /// 按下的键（X11 键码）
     keys: HashSet<u8>,
     buttons: HashSet<MouseButton>,
-    /// 还不够一格的滚动量 (水平, 垂直)
     wheel: (i32, i32),
 }
 
@@ -89,7 +79,6 @@ impl X11Injector {
 
     fn apply(&mut self, events: &[InputEvent], d: &DisplayInfo) -> Result<()> {
         let c = self.conn.as_mut().expect("connected");
-        // 不读的话 MappingNotify 之类的事件会一直堆在连接里
         while c.x.conn.poll_for_event()?.is_some() {}
         for ev in events {
             match ev {
@@ -97,13 +86,11 @@ impl X11Injector {
                     let (px, py) = to_root(d, *x, *y);
                     c.fake(xproto::MOTION_NOTIFY_EVENT, 0, px, py)?;
                 }
-                // 相对移动：XTEST 的移动事件 detail = 1 表示相对（同 XTestFakeRelativeMotionEvent）
                 InputEvent::MouseDelta { dx, dy } => {
                     let clamp = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                     c.fake(xproto::MOTION_NOTIFY_EVENT, 1, clamp(*dx), clamp(*dy))?;
                 }
                 InputEvent::MouseButton { button, down } => {
-                    // 不认识的按钮（对方版本新增的）HostStreams 已经滤掉了，这里再防一手
                     if !button.is_known() {
                         continue;
                     }
@@ -115,7 +102,6 @@ impl X11Injector {
                     c.button(button_number(*button), *down)?;
                 }
                 InputEvent::Wheel { dx, dy } => {
-                    // X11 只有"一格"的滚轮按键（4/5 垂直、6/7 水平），触控板的小幅滚动先累积
                     self.wheel.1 = accumulate(self.wheel.1, *dy as i32);
                     while self.wheel.1.abs() >= WHEEL_STEP {
                         let up = self.wheel.1 > 0;
@@ -136,11 +122,9 @@ impl X11Injector {
                     };
                     if *down {
                         if !self.keys.insert(kc) {
-                            // 已经按着：自动重复由 X 服务器负责
                             continue;
                         }
                     } else if !self.keys.remove(&kc) {
-                        // 没按下过的键不发送抬起，避免干扰本地用户
                         continue;
                     }
                     c.key(kc, *down)?;
@@ -155,7 +139,6 @@ impl X11Injector {
                     }
                     self.wheel = (0, 0);
                 }
-                // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发；手柄由会话交给虚拟手柄（见 gamepad），不到这里
                 InputEvent::Touch { .. }
                 | InputEvent::System { .. }
                 | InputEvent::Gamepad { .. }
@@ -167,7 +150,6 @@ impl X11Injector {
     }
 }
 
-/// 换方向时丢弃反方向的余量
 fn accumulate(acc: i32, d: i32) -> i32 {
     if acc.signum() * d.signum() < 0 {
         d
@@ -183,12 +165,10 @@ fn button_number(b: MouseButton) -> u8 {
         MouseButton::Right => 3,
         MouseButton::Back => 8,
         MouseButton::Forward => 9,
-        // 不会用到：不认识的按钮不注入（见 apply）
         MouseButton::Unknown(_) => 0,
     }
 }
 
-/// 显示器内的归一化坐标 → 根窗口坐标。
 fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
     let px = d.x as f64 + x.clamp(0.0, 1.0) as f64 * (d.width.max(1) - 1) as f64;
     let py = d.y as f64 + y.clamp(0.0, 1.0) as f64 * (d.height.max(1) - 1) as f64;
@@ -198,12 +178,11 @@ fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
     )
 }
 
-/// 字符 → X11 keysym（Latin-1 直接对应，其余用 Unicode keysym）。
 fn keysym(c: char) -> Option<u32> {
     Some(match c {
-        '\r' | '\n' => 0xff0d, // Return
-        '\t' => 0xff09,        // Tab
-        '\u{8}' => 0xff08,     // BackSpace
+        '\r' | '\n' => 0xff0d,
+        '\t' => 0xff09,
+        '\u{8}' => 0xff08,
         c if c.is_control() => return None,
         c if matches!(c as u32, 0x20..=0x7e | 0xa0..=0xff) => c as u32,
         c => 0x0100_0000 | c as u32,
@@ -213,7 +192,6 @@ fn keysym(c: char) -> Option<u32> {
 struct Conn {
     x: X11,
     xkb: bool,
-    /// 为了输入文字临时绑定到空闲键码上的字符：键码 → (keysym, 最近一次使用)
     bound: HashMap<u8, (u32, u64)>,
     tick: u64,
 }
@@ -306,7 +284,6 @@ impl Conn {
                 0
             }
         };
-        // 之前的绑定如果被别人改掉了就作废
         self.bound.retain(|&kc, (ks, _)| sym(kc, 0) == *ks);
         let spare: Vec<u8> = (min..=max)
             .filter(|&kc| self.bound.contains_key(&kc) || (0..per).all(|c| sym(kc, c) == 0))
@@ -322,8 +299,6 @@ impl Conn {
         } else {
             (0, ModMask::from(0u16))
         };
-        // 当前布局里能直接按出来的字符：(键码, 是否需要 Shift)。不在第一组布局时只用临时绑定。
-        // 我们自己的临时绑定不算（随时可能被换成别的字符，由 slot() 管理）
         let mut existing: HashMap<u32, (u8, bool)> = HashMap::new();
         if group == 0 {
             for col in [0, 1] {
@@ -336,7 +311,6 @@ impl Conn {
             }
         }
         let shift = existing.get(&XK_SHIFT_L).filter(|e| !e.1).map(|e| e.0);
-        // Caps Lock 开着时会把字母变成大写：先关掉，输完再打开
         let caps = existing
             .get(&XK_CAPS_LOCK)
             .filter(|e| !e.1)
@@ -364,7 +338,6 @@ impl Conn {
             let slot = match self.slot(ks, &spare, segment) {
                 Some(s) => Some(s),
                 None if !keys.is_empty() => {
-                    // 空闲键码都被这一段文字占用了：先把这一段输出去，等对方程序处理完再复用
                     self.flush(&mut binds, &mut keys, shift)?;
                     self.x.sync()?;
                     std::thread::sleep(Duration::from_millis(20));
@@ -390,8 +363,6 @@ impl Conn {
         Ok(())
     }
 
-    /// 给 keysym 找一个键码：已经绑定过的直接用；否则用空闲键码，都占满了就挤掉最久没用的（本段文字用到的除外）。
-    /// 返回 (键码, 是否需要新绑定)。
     fn slot(&mut self, ks: u32, spare: &[u8], segment: u64) -> Option<(u8, bool)> {
         let tick = self.tick;
         if let Some((&kc, e)) = self.bound.iter_mut().find(|(_, e)| e.0 == ks) {
@@ -427,7 +398,6 @@ impl Conn {
             for (kc, ks) in binds.drain(..) {
                 self.x.conn.change_keyboard_mapping(1, kc, 2, &[ks, ks])?;
             }
-            // 让各个程序先处理 MappingNotify（刷新键盘映射），再收到按键
             self.x.sync()?;
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -441,11 +411,9 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        // 恢复临时绑定的键码
         for &kc in self.bound.keys() {
             let _ = self.x.conn.change_keyboard_mapping(1, kc, 2, &[0, 0]);
         }
-        // 等服务器处理完再断开（只 flush 的话，别的程序可能在恢复之前就读到了键盘映射）
         let _ = self.x.sync();
     }
 }

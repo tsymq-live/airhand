@@ -1,24 +1,15 @@
 import UIKit
 import WebKit
 
-/// 显示远程终端的页面：xterm.js（`client/mobile-terminal/`，构建时和 xterm.js 一起拷进 App 的 terminal 文件夹，
-/// 见 scripts/terminal-page.sh），和桌面控制台、Android 是同一个终端。消息的格式见那里的 terminal.js。
-///
-/// 属于 TerminalSession（整个应用一份），界面只是把它放进来、拿走：离开终端界面再回来，显示的内容都还在。
-/// 不拿键盘焦点：键盘在原生那边（TerminalController 的 KeyField），页面里的 xterm 只负责显示和手势。都在主线程上用
 final class TerminalWebView: UIView, WKNavigationDelegate {
-    /// 页面发来的消息（主线程）
     var onMessage: ((JSON) -> Void)?
-    /// 页面的进程没了（系统在后台收回了内存、崩溃）：这个页面不能再用了
     var onGone: (() -> Void)?
 
-    /// 和页面的背景一样（index.html），页面出来之前不闪白
     static let background = UIColor(red: 17 / 255, green: 24 / 255, blue: 21 / 255, alpha: 1)
 
     private let web: WKWebView
     private var ready = false
     private var released = false
-    /// 页面好之前要调用的（按顺序）：好了一起执行
     private var pending: [String] = []
 
     init(fontSize: Int) {
@@ -34,14 +25,12 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         web.isOpaque = false
         web.backgroundColor = Self.background
         web.scrollView.backgroundColor = Self.background
-        // 手势都由页面里的 terminal.js 处理：网页自己不滚动、不缩放
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
         web.navigationDelegate = self
         #if DEBUG
-        // 调试版可以用 Mac 上的 Safari（开发 → 设备）看页面
         web.isInspectable = true
         #endif
         web.frame = bounds
@@ -62,7 +51,6 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         web.loadFileURL(c?.url ?? index, allowingReadAccessTo: index.deletingLastPathComponent())
     }
 
-    /// 页面发来的消息（WKScriptMessageHandler，主线程）
     fileprivate func received(_ body: Any) {
         guard !released, let s = body as? String, let m = Json.parse(s) else { return }
         if m.str("t") == "ready" {
@@ -74,7 +62,6 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         onMessage?(m)
     }
 
-    /// 调用页面里的 `airhand.<fn>(args…)`（参数按 JSON 传过去）。页面还没好时先记下来
     func call(_ fn: String, _ args: Any...) {
         guard !released else { return }
         let script = "airhand.\(fn).apply(null, \(Json.string(args)))"
@@ -85,7 +72,6 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         }
     }
 
-    /// 最近 `max` 行的文字（"复制文字"）。页面还没好时是空的
     func copyText(_ max: Int, _ done: @escaping (String) -> Void) {
         guard ready, !released else {
             done("")
@@ -101,7 +87,6 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         onGone?()
     }
 
-    /// 会话结束了（或者换了一个新的页面）：这个页面不要了
     func release() {
         guard !released else { return }
         released = true
@@ -115,7 +100,6 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
     }
 }
 
-/// WKUserContentController 强引用消息的接收者：经过它弱引用页面，不然页面一直释放不了
 private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: TerminalWebView?
 

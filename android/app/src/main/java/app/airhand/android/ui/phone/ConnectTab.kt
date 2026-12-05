@@ -107,15 +107,6 @@ import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.launch
 
-/**
- * "远程"页：输入控制码连接，或者点一下连接过的设备。
- *
- * 连接的过程留在这一页（按钮 / 设备上转圈），连上了才进入远程画面；连不上就在原地说明原因。
- * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
- *
- * "终端"（控制码下面的按钮、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
- * 连接的过程和远程画面一样留在这一页。同一时间一个终端，和远程画面互不影响。
- */
 @Composable
 fun ConnectTab(
     modifier: Modifier,
@@ -149,15 +140,12 @@ fun ConnectTab(
     var movingGroupTarget by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var unbindingOwned by remember { mutableStateOf<OwnedDevice?>(null) }
     var deletingCloudSaved by remember { mutableStateOf<CloudSavedDevice?>(null) }
-    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题、是不是在开终端
     var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    // 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
     var replacing by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
     var closingTerminal by remember { mutableStateOf(false) }
     val clipHasText = rememberClipHasText()
 
-    // 第一次连接失败：在原地显示原因，会话作废
     LaunchedEffect(session, phase) {
         val s = session ?: return@LaunchedEffect
         if (phase is RemoteSession.Phase.Failed) {
@@ -166,10 +154,8 @@ fun ConnectTab(
             if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, false)
             app.endSession(s)
         }
-        // 连上了：这台已经在“我的设备”里，输入框清空
         if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
     }
-    // 终端也一样
     LaunchedEffect(terminal, termPhase) {
         val t = terminal ?: return@LaunchedEffect
         if (termPhase is RemoteSession.Phase.Failed) {
@@ -188,7 +174,6 @@ fun ConnectTab(
             errorCode = c
             return
         }
-        // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
         if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
@@ -197,7 +182,6 @@ fun ConnectTab(
         focus.clearFocus()
     }
 
-    /** 在这台电脑上开远程终端。已经开着它的就回到终端；开着别的先问一下（[replacing]） */
     fun openTerminal(
         c: String,
         confirmed: Boolean = false,
@@ -233,12 +217,10 @@ fun ConnectTab(
     val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
     val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
 
-    // 输满控制码、粘贴控制码时怎么连：跟着最近一次点的是"终端"还是"连接"（实心的按钮就是它）
     val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
     val codeFocus = remember { FocusRequester() }
     fun go(c: String) = if (preferTerminal) openTerminal(c) else connect(c)
 
-    /** 点了"终端" / "连接"：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连） */
     fun choose(terminalMode: Boolean) {
         if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
         if (code.length == 6) {
@@ -356,7 +338,6 @@ fun ConnectTab(
                             Text(stringResource(R.string.connect_paste))
                         }
                     }
-                    // 终端（不传画面）和连接（远程画面），和桌面控制台一样并排
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ModeButton(
                             primary = preferTerminal,
@@ -397,7 +378,6 @@ fun ConnectTab(
             }
         }
 
-        // 会话还在（例如按了主页键离开了远程画面）：一键回去
         val s = session
         if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
@@ -409,7 +389,6 @@ fun ConnectTab(
                 )
             }
         }
-        // 终端也还开着（返回键离开了终端）：一键回去
         val t = terminal
         if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
             item {
@@ -496,7 +475,6 @@ fun ConnectTab(
         }
     }
 
-    // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
     askUser?.let { (c, p, term) ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
@@ -584,6 +562,11 @@ fun ConnectTab(
             },
         )
     }
+    fun launchSnack(block: suspend () -> Unit) {
+        scope.launch {
+            runCatching { block() }.onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+        }
+    }
     if (showNewGroup) {
         EditTextDialog(
             title = stringResource(R.string.account_group_new),
@@ -593,10 +576,7 @@ fun ConnectTab(
             onDismiss = { showNewGroup = false },
             onSave = { name ->
                 showNewGroup = false
-                scope.launch {
-                    runCatching { app.account.createGroup(name) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.createGroup(name) }
             },
         )
     }
@@ -609,10 +589,7 @@ fun ConnectTab(
             onDismiss = { renamingGroup = null },
             onSave = { name ->
                 renamingGroup = null
-                scope.launch {
-                    runCatching { app.account.renameGroup(g.id, name) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.renameGroup(g.id, name) }
             },
         )
     }
@@ -626,10 +603,7 @@ fun ConnectTab(
             onConfirm = {
                 deletingGroup = null
                 if (selectedGroup == g.id) selectedGroup = null
-                scope.launch {
-                    runCatching { app.account.deleteGroup(g.id) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.deleteGroup(g.id) }
             },
         )
     }
@@ -641,10 +615,7 @@ fun ConnectTab(
             onDismiss = { renamingOwned = null },
             onSave = { alias ->
                 renamingOwned = null
-                scope.launch {
-                    runCatching { app.account.renameOwnedDevice(d.id, alias) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.renameOwnedDevice(d.id, alias) }
             },
         )
     }
@@ -656,10 +627,7 @@ fun ConnectTab(
             onDismiss = { renamingCloudSaved = null },
             onSave = { alias ->
                 renamingCloudSaved = null
-                scope.launch {
-                    runCatching { app.account.renameSavedDevice(d.id, alias) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.renameSavedDevice(d.id, alias) }
             },
         )
     }
@@ -678,14 +646,9 @@ fun ConnectTab(
             onDismiss = { movingGroupTarget = null },
             onSelect = { g ->
                 movingGroupTarget = null
-                scope.launch {
-                    runCatching {
-                        if (isOwned) {
-                            app.account.moveOwnedDevice(deviceId, g?.id)
-                        } else {
-                            app.account.moveSavedDevice(deviceId, g?.id)
-                        }
-                    }.onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
+                launchSnack {
+                    if (isOwned) app.account.moveOwnedDevice(deviceId, g?.id)
+                    else app.account.moveSavedDevice(deviceId, g?.id)
                 }
             },
         )
@@ -699,10 +662,7 @@ fun ConnectTab(
             onDismiss = { unbindingOwned = null },
             onConfirm = {
                 unbindingOwned = null
-                scope.launch {
-                    runCatching { app.account.unbindOwnedDevice(d.id) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.unbindOwnedDevice(d.id) }
             },
         )
     }
@@ -715,10 +675,7 @@ fun ConnectTab(
             onDismiss = { deletingCloudSaved = null },
             onConfirm = {
                 deletingCloudSaved = null
-                scope.launch {
-                    runCatching { app.account.deleteSavedDevice(d.id) }
-                        .onFailure { e -> snackbar.showSnackbar(e.message ?: "Failed") }
-                }
+                launchSnack { app.account.deleteSavedDevice(d.id) }
             },
         )
     }
@@ -1052,7 +1009,6 @@ private fun CloudDeviceRow(
     }
 }
 
-/** 首页的"终端" / "连接"：输满控制码时用的那种是实心的 */
 @Composable
 private fun ModeButton(
     primary: Boolean,
@@ -1198,7 +1154,6 @@ private fun DeviceRow(
             }
             waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             else -> Row {
-                // 只开终端（不传画面）
                 IconButton(onClick = onTerminal) { Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_open)) }
                 Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
@@ -1230,7 +1185,6 @@ private fun DeviceRow(
     }
 }
 
-/** 剪贴板里有没有文本（只看描述，不读内容：Android 12+ 读剪贴板会弹出提示） */
 @Composable
 private fun rememberClipHasText(): Boolean {
     val ctx = LocalContext.current

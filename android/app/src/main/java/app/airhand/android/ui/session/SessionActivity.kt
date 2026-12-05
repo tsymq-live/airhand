@@ -70,14 +70,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
-/**
- * 远程画面（全屏）。手机上可以操作（[PhoneSession]），电视上只看画面（[TvSession]）。
- *
- * 会话本身在 [RemoteSession] 里（属于整个应用），这个界面只是显示它：旋转、弹出键盘都不会重建，
- * 切到后台时会话降到很低的帧率，回来时马上恢复。离开这个界面（确认断开）才结束会话。
- *
- * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
- */
 class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
@@ -88,16 +80,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var autoRotate = true
     private var manualLandscape: Boolean? = null
 
-    /** 这台设备接着的手柄：对方能接时插到对方电脑上（见 [Gamepads]） */
     private var gamepads: Gamepads? = null
 
-    /** 界面在前台（手柄的输入只在这时候来） */
     private val started = MutableStateFlow(false)
 
-    /**
-     * 窗口有焦点：通知栏、对话框、分屏时别的窗口拿走了焦点，手柄的按键、摇杆（包括正按着的那几个的松开）就不来了，
-     * 这时也不把手柄交给对方（交出去之前让对方放回原位，见 [Gamepads.active]）
-     */
     private val focused = MutableStateFlow(false)
 
     override val keyboard = KeyboardController(
@@ -131,7 +117,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 showCursor = false
             }
         }
-        // 横竖屏：默认跟随手机重力感应自动旋转，也可在设置里关闭改为跟随对方画面方向，或菜单里手动切换；电视保持横屏
         if (AirhandApp.isTv(this)) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
@@ -155,7 +140,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 }
             }
         }
-        // 对方复制了文本：已经写进本机剪贴板，提示一下
         lifecycleScope.launch {
             s.clipboardIn.collect { Toast.makeText(this@SessionActivity, R.string.clipboard_received, Toast.LENGTH_SHORT).show() }
         }
@@ -171,11 +155,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
-    /**
-     * 手柄：会话连着、对方说了它能不能接、开关打开、界面在前台时拦下手柄的输入：对方能接就发给它，
-     * 接不了就在按下按钮时说一声为什么（每次对方的说法变了只说一次）。游戏让它震动时这里跟着震。
-     * 游戏按键里画面上的手柄也交给它（[onScreenPad]）：开关关着、对方没说它能不能接（旧版本）时按下也说一声
-     */
     private fun startGamepads(s: RemoteSession): Gamepads {
         val pads = Gamepads(this) { events, now -> s.gamepad(events, now) }
         gamepads = pads
@@ -210,7 +189,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 pads.refuse = st?.usable != true
                 pads.active = active
                 if (st == null) told = false
-                // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
                 screenTold = false
             }
         }
@@ -218,7 +196,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         return pads
     }
 
-    /** 对方画面的尺寸：收到的画面；还没收到时用对方当前显示器的尺寸 */
     private fun remoteSize(video: Pair<Int, Int>?, displays: List<DisplayInfo>, current: Int): Pair<Int, Int>? =
         video ?: displays.firstOrNull { it.index == current }?.let { it.width to it.height }
 
@@ -245,7 +222,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
-    /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */
     private fun rotate() {
         if (autoRotate) {
             manualLandscape = !landscape.value
@@ -255,7 +231,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         applyOrientation()
     }
 
-    /** 结束会话并离开 */
     fun exit() {
         session?.let { app.endSession(it) }
         finish()
@@ -278,12 +253,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         focused.value = hasFocus
     }
 
-    /**
-     * 不是从界面上离开的（[exit]）却要结束了：在最近任务里把应用划掉了，而进程还活着（例如本机正在被控，前台服务撑着进程）。
-     * 这时没人看得到画面、也没处点断开，会话不能留在后台一直连着（对方开着防窥的话一直黑屏、本机的人用不了）：
-     * 正常断开，对方马上锁屏、退出防窥。进程直接被杀掉时走不到这里，对方等它断线（见被控端的 ending）。
-     * 转屏等配置变化重建界面时不算
-     */
     override fun onDestroy() {
         val s = session
         gamepads?.release()
@@ -298,22 +267,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         super.onDestroy()
     }
 
-    /**
-     * 外接键盘：连上了就发给对方，不管焦点在哪个视图上（[RemoteView.hardwareKey]）。这里已经在输入法之后：
-     * 输入法要的键（打拼音）照样给它，Ctrl / ⌘ 的组合键在它之前就发了（[RemoteView.onKeyPreIme]）。
-     * 连接中、断线时不拦：盖在画面上的按钮还能用键盘操作。
-     *
-     * RestrictedApi：androidx 的 ComponentActivity 把它重写的这个方法标成了库内部的，其实是 Activity 的公开方法，重写、调用 super 都没问题
-     */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 手柄的按键先给手柄（对方能接时）：方向键不要变成键盘的方向键
         if (gamepads?.key(event) == true) return true
         if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
-    /** 手柄的摇杆、扳机（对方能接时）；别的（鼠标、触控板）照常给画面 */
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (gamepads?.motion(ev) == true) return true
         return super.dispatchGenericMotionEvent(ev)
@@ -340,10 +300,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 }
 
-/**
- * 会话不在正常显示时盖在画面上的说明：正在连接、断线重连、等对方上线、已结束。
- * 返回 true 表示盖住了（画面不可操作）。
- */
 @Composable
 fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boolean {
     val ctx = LocalContext.current

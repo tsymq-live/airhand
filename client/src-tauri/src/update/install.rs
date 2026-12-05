@@ -1,17 +1,3 @@
-//! 更新的网络部分（查发布、下载）和各平台怎么装新版本。
-//!
-//! * **Windows**：以被动模式运行安装包（`/P`：有进度条、不问问题）。为所有用户安装的那一份要管理员权限：
-//!   以管理员身份运行（用户账户控制的确认）。安装包先停下这一份 Airhand Plus（旧版本的 `--stop`，托盘也退出），
-//!   装完再以登录的用户的身份打开托盘（见 `windows/hooks.nsh`）。所以托盘只管启动安装包，之后被它关掉；
-//! * **macOS**：挂载下载的 dmg，把里面的 Airhand Plus.app 复制到现在这个 App 的旁边，两个换一下名字，
-//!   退出之后由一个小脚本删掉旧的、打开新的。在普通用户写不了的地方（例如标准账户的"应用程序"文件夹）换不了：
-//!   提示用管理员账户更新，或者手动下载。下载的文件没有"隔离"标记（不是浏览器下载的），新的 App 不会被
-//!   门禁（Gatekeeper）拦下；不过它是 ad-hoc 签名的，换了版本系统就不认之前给的"屏幕与系统录音""辅助功能"权限了，
-//!   要重新允许一次（和手动更新一样）。旧的权限记录在系统设置里还显示为打开、其实不管用，不删掉的话新版本加不进去，
-//!   所以退出之后、打开新的之前清除它们（`tccutil reset All <bundle ID>`，和卸载一样），新版本像第一次安装那样请求权限；
-//! * **Linux**：`pkexec apt-get install <deb>`（系统弹出输入管理员密码的对话框），装好后由小脚本等本进程退出再打开新的。
-//!   只在用 deb 装的（`/usr/bin/airhand-plus`）上这样做。
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,32 +6,23 @@ use tracing::{debug, warn};
 
 use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
 
-/// 下载目录的前缀（见 [`download_root`]）
 pub(super) const DIR_PREFIX: &str = "airhand-plus-update-";
-/// 安装包不会有这么大：超过了就不是它
 const MAX_SIZE: u64 = 512 << 20;
 
-/// 这一份 Airhand Plus 怎么装新版本
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// 不能自己装（调试构建、不是用安装包装的……）：打开发布页面，手动下载
     Manual,
-    /// Windows 为所有用户安装：以管理员身份运行安装包
     #[cfg(windows)]
     WindowsAllUsers,
-    /// Windows 仅为当前用户安装
     #[cfg(windows)]
     WindowsUser,
-    /// macOS：换掉这个 App
     #[cfg(target_os = "macos")]
     App(PathBuf),
-    /// Linux：用 deb 装的，这是装好的程序（`/usr/bin/airhand-plus`）
     #[cfg(target_os = "linux")]
     Deb(PathBuf),
 }
 
 impl Target {
-    /// 看看这一份 Airhand Plus 是怎么装的。`service_mode` / `user_install`：Windows 为所有用户 / 仅为当前用户安装（见 `crate::winsvc`）
     #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn detect(service_mode: bool, user_install: bool) -> Target {
         #[cfg(windows)]
@@ -62,7 +39,6 @@ impl Target {
         }
         #[cfg(target_os = "macos")]
         {
-            // 从下载目录、磁盘映像里直接打开的 App 被系统挪到临时位置运行（App Translocation），换不了
             match crate::login_item::bundle() {
                 Some(app)
                     if app.parent().is_some()
@@ -93,9 +69,6 @@ impl Target {
     }
 }
 
-// ───────────────────────────── 网络 ─────────────────────────────
-
-/// 连 GitHub 用的 HTTP 客户端。证书按系统的信任列表校验；代理按控制台配置的网络代理设置（none / system / http / https / socks5）
 pub(super) fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     let proxy = crate::config::proxy_config()
@@ -114,7 +87,6 @@ pub(super) fn agent() -> ureq::Agent {
         ))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        // 下载不限总时长（慢的网络上要好几分钟），一分钟收不到数据就算断了
         .timeout_per_read(Some(Duration::from_secs(60)))
         .tls_config(
             TlsConfig::builder()
@@ -125,10 +97,8 @@ pub(super) fn agent() -> ureq::Agent {
         .new_agent()
 }
 
-/// 给日志和界面看的错误（英文）
 fn describe(e: ureq::Error) -> String {
     match e {
-        // 不登录的 API 每个 IP 每小时 60 次
         ureq::Error::StatusCode(c @ (403 | 429)) => {
             format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
         }
@@ -137,7 +107,6 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
-/// 这个通道上的发布：正式版问 GitHub 标成"最新"的那一个（发布流程把每个正式版标成最新），预发布版要最近的 30 个
 pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
@@ -154,7 +123,6 @@ pub(super) fn releases(
         .call();
     let mut resp = match resp {
         Ok(r) => r,
-        // 还没有正式版
         Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
         Err(e) => return Err(describe(e)),
     };
@@ -171,7 +139,6 @@ pub(super) fn releases(
     parsed.map_err(|e| format!("unexpected answer from GitHub: {e}"))
 }
 
-/// 下载目录在哪里：临时目录；Linux 上是只有本用户能进的 `XDG_RUNTIME_DIR`（`/tmp` 里别的用户可能抢先建同名的东西）
 pub(super) fn download_root() -> PathBuf {
     #[cfg(target_os = "linux")]
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
@@ -183,7 +150,6 @@ pub(super) fn download_root() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// 这次下载用的目录（每次一个新的，只有本用户能进，之后启动时删掉，见 [`sweep`]）
 fn new_download_dir() -> std::io::Result<PathBuf> {
     let dir = download_root().join(format!("{DIR_PREFIX}{:016x}", rand::random::<u64>()));
     #[cfg(unix)]
@@ -196,7 +162,6 @@ fn new_download_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// 下载 `asset`，边下边算 SHA-256，和发布时记下的对不上就不要。`progress(已收到, 总共)`
 pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,
@@ -221,7 +186,6 @@ pub(super) fn download(
                 .map_err(net)?;
             sum_of(&text, &asset.name).ok_or(UpdateProblem::Corrupted)?
         }
-        // 没法校验：不装
         (None, None) => return Err(UpdateProblem::Corrupted),
     };
     let dir = new_download_dir().map_err(io)?;
@@ -275,7 +239,6 @@ pub(super) fn download(
     Ok(path)
 }
 
-/// 删掉之前下载的文件（装完了就没用了），macOS 上还有换 App 时没删掉的旧 App
 pub(super) fn sweep(target: &Target) {
     let remove = |dir: &Path, prefixes: &[&str]| {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -304,14 +267,9 @@ pub(super) fn sweep(target: &Target) {
     let _ = target;
 }
 
-// ───────────────────────────── 安装 ─────────────────────────────
-
-/// 装完之后
 pub(super) enum Done {
-    /// 新版本已经就位：退出，重新打开已经安排好了
     #[cfg_attr(windows, allow(dead_code))]
     Restart,
-    /// 安装包运行完了，本进程还在（Windows）
     #[cfg_attr(not(windows), allow(dead_code))]
     InstallerExited,
 }
@@ -332,7 +290,6 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
     }
 }
 
-/// 在浏览器里打开发布页面。只打开 GitHub 的地址
 pub fn open_url(url: &str) {
     if !url.starts_with("https://github.com/") {
         return;
@@ -340,7 +297,6 @@ pub fn open_url(url: &str) {
     launch_url(url.to_string());
 }
 
-/// 在系统浏览器里打开已验证过协议的 http(s) 地址（例如账号网页登录与门户入口）
 pub fn open_external_url(url: &str) -> anyhow::Result<()> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -373,8 +329,6 @@ fn launch_url(url: String) {
     });
 }
 
-/// macOS / Linux：等本进程退出之后在后台运行 `script`（`$1` 是本进程的 pid，后面是 `args`）。
-/// 脚本在自己的会话里（setsid），本进程退出时不会跟着结束
 #[cfg(unix)]
 fn after_exit(script: &str, args: &[&std::ffi::OsStr]) -> Result<(), UpdateProblem> {
     use std::os::unix::process::CommandExt;
@@ -419,13 +373,9 @@ mod windows {
 
     use super::{Done, UpdateProblem};
 
-    /// 安装包没有提升权限、又需要管理员权限时的退出码（见 hooks.nsh）
     const ERROR_ELEVATION_REQUIRED: u32 = 740;
 
-    /// 运行安装包（被动模式），等它结束。`elevate`：以管理员身份运行（为所有用户安装的那一份）。
-    /// 一般等不到结束：安装包停下这一份 Airhand 的时候本进程就退出了
     pub(super) fn run_installer(file: &Path, elevate: bool) -> Result<Done, UpdateProblem> {
-        // ShellExecuteEx 可能用到外壳扩展（COM）
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         }
@@ -435,13 +385,11 @@ mod windows {
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
             lpVerb: if elevate { w!("runas") } else { PCWSTR::null() },
             lpFile: PCWSTR(path.as_ptr()),
-            // 被动模式：有进度条，不问问题（安装方式按已有的那一份，见 hooks.nsh）
             lpParameters: w!("/P"),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
         if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
-            // 用户在用户账户控制的确认里选了"否"
             if e.code() == ERROR_CANCELLED.to_hresult() {
                 return Err(UpdateProblem::Declined);
             }
@@ -499,7 +447,6 @@ mod macos {
 
     use super::{Done, UpdateProblem, after_exit};
 
-    /// 复制过来的新 App、换下来的旧 App（藏起来的名字，在现在的 App 旁边）。没删掉的之后启动时删（见 [`super::sweep`]）
     pub(super) const STAGED: &str = ".AirhandPlus-update-";
     pub(super) const OLD: &str = ".AirhandPlus-old-";
 
@@ -532,7 +479,6 @@ mod macos {
         unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
     }
 
-    /// 磁盘映像里的 App，而且确实是 Airhand（bundle ID 对得上）
     fn find_app(mnt: &Path) -> Result<PathBuf, UpdateProblem> {
         let app = std::fs::read_dir(mnt)
             .map_err(|e| failed("can't read the disk image", e))?
@@ -555,10 +501,8 @@ mod macos {
         Ok(app)
     }
 
-    /// 用 `dmg` 里的新版本换掉 `app`，退出之后打开新的
     pub(super) fn replace(app: &Path, dmg: &Path) -> Result<Done, UpdateProblem> {
         let parent = app.parent().ok_or(UpdateProblem::NoPermission)?;
-        // 换名字要能写 App 所在的文件夹（换到别处的目录还要能写它自己）
         if !writable(parent) || !writable(app) {
             return Err(UpdateProblem::NoPermission);
         }
@@ -590,7 +534,6 @@ mod macos {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(e);
         }
-        // 换名字之前看：换好之后旧的就不在原来的位置了
         let stale = permissions_go_stale(app, &staged);
         let old = parent.join(format!("{OLD}{tag}.app"));
         if let Err(e) = std::fs::rename(app, &old) {
@@ -607,8 +550,6 @@ mod macos {
             return Err(failed("can't put the new version in place", e));
         }
         info!(stale, "replaced {}", app.display());
-        // 权限记录在本进程退出之后清：还在运行时清的话，正在录屏的被控端会被系统拦下、可能弹出请求权限的对话框。
-        // 这时新的 App 已经在原来的位置，系统按 bundle ID 找得到它（找不到就清不了，见 uninstall.rs）
         let reset = if stale {
             OsStr::new(crate::config::BUNDLE_ID)
         } else {
@@ -621,9 +562,6 @@ mod macos {
         Ok(Done::Restart)
     }
 
-    /// 换成 `new` 之后，之前给 `app` 的权限是不是就不管用了。系统记下权限时连同 App 的指定要求（designated requirement）
-    /// 一起记下，之后按它认 App：ad-hoc 签名的是 `cdhash H"…"`，每个版本都不一样；用开发者证书签名的是
-    /// bundle ID 加团队，换了版本也认，不用清。看不出来就当不管用了（发布的都是 ad-hoc 签名的）
     fn permissions_go_stale(app: &Path, new: &Path) -> bool {
         match (requirement(app), requirement(new)) {
             (Some(a), Some(b)) => a != b,
@@ -631,7 +569,6 @@ mod macos {
         }
     }
 
-    /// `codesign -d -r-` 输出的指定要求（`# designated => …`）
     fn requirement(app: &Path) -> Option<String> {
         let out = Command::new("/usr/bin/codesign")
             .args(["-d", "-r-"])
@@ -647,7 +584,6 @@ mod macos {
     mod tests {
         use super::*;
 
-        /// 一个最小的 App；`sign`：ad-hoc 签名。`marker` 让每个「版本」的内容不一样
         fn make_app(dir: &Path, name: &str, marker: &str, sign: bool) -> PathBuf {
             let app = dir.join(name);
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -668,7 +604,6 @@ mod macos {
                     .arg(&app))
                 .unwrap();
             } else {
-                // 复制来的 /usr/bin/true 带着苹果的签名：没签名的用脚本
                 std::fs::write(&exe, "#!/bin/sh\n").unwrap();
             }
             app
@@ -685,7 +620,6 @@ mod macos {
             assert!(requirement(&a).is_some_and(|r| r.contains("cdhash")));
             assert!(permissions_go_stale(&a, &b));
             assert!(!permissions_go_stale(&a, &a));
-            // 看不出来：当不管用了
             assert!(requirement(&unsigned).is_none());
             assert!(permissions_go_stale(&a, &unsigned));
             std::fs::remove_dir_all(&dir).unwrap();
@@ -702,14 +636,10 @@ mod linux {
 
     use super::{Done, UpdateProblem, after_exit};
 
-    /// pkexec：用户关掉了输入密码的对话框
     const PKEXEC_DISMISSED: i32 = 126;
-    /// pkexec：没有授权（密码错了、没有输入密码的程序……）
     const PKEXEC_NOT_AUTHORIZED: i32 = 127;
 
-    /// 以管理员身份装 deb，装好后退出、重新打开 `exe`
     pub(super) fn install(exe: &Path, deb: &Path) -> Result<Done, UpdateProblem> {
-        // apt-get 会顺带装上新版本多出来的依赖；没有它就用 dpkg
         let mut cmd = Command::new("pkexec");
         if Path::new("/usr/bin/apt-get").exists() {
             cmd.args(["/usr/bin/apt-get", "install", "-y"]);

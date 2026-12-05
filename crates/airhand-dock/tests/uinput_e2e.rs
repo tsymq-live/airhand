@@ -19,9 +19,7 @@ use std::time::{Duration, Instant};
 
 use airhand_dock::{BackendKind, Buttons, Dock, DockOptions, GamepadState, Xbox360, Xbox360Output};
 
-/// `_IOW('E', 0x80, struct ff_effect)`
 const EVIOCSFF: libc::c_ulong = 0x4030_4580;
-/// `_IOR('E', 0x02, struct input_id)`
 const EVIOCGID: libc::c_ulong = 0x8008_4502;
 
 const EV_KEY: u16 = 0x01;
@@ -35,14 +33,12 @@ const ABS_RZ: u16 = 0x05;
 const ABS_HAT0X: u16 = 0x10;
 const FF_RUMBLE: u16 = 0x50;
 
-/// The uinput device of the pad, opened.
 struct Evdev {
     fd: OwnedFd,
     node: PathBuf,
 }
 
 impl Evdev {
-    /// Waits for the pad's input device (a virtual one: uinput's, not xpad's) and opens it.
     fn open() -> Self {
         let deadline = Instant::now() + Duration::from_secs(5);
         let node = loop {
@@ -72,7 +68,6 @@ impl Evdev {
         id
     }
 
-    /// Reads events until one has `kind`, `code` and `value`.
     fn wait(&self, kind: u16, code: u16, value: i32) {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -93,7 +88,6 @@ impl Evdev {
         }
     }
 
-    /// Uploads a rumble effect of `length_ms` (0: until stopped); returns its id.
     fn upload(&self, strong: u16, weak: u16, length_ms: u16) -> i16 {
         assert_eq!(size_of::<libc::ff_effect>(), 48, "EVIOCSFF encodes the struct size");
         // SAFETY: ff_effect is plain data; all zero is valid.
@@ -101,7 +95,6 @@ impl Evdev {
         effect.type_ = FF_RUMBLE;
         effect.id = -1;
         effect.replay.length = length_ms;
-        // The union's ff_rumble_effect: strong_magnitude, weak_magnitude.
         effect.u[0] = u64::from(strong) | u64::from(weak) << 16;
         // SAFETY: the ioctl reads and updates one ff_effect.
         let r = unsafe { libc::ioctl(self.fd.as_raw_fd(), EVIOCSFF, &mut effect) };
@@ -109,7 +102,6 @@ impl Evdev {
         effect.id
     }
 
-    /// Plays (`count` > 0) or stops (0) an uploaded effect.
     fn play(&self, id: i16, count: i32) {
         // SAFETY: plain data.
         let mut play: libc::input_event = unsafe { std::mem::zeroed() };
@@ -153,7 +145,6 @@ fn through_uinput() {
     assert!(pad.is_connected());
     assert_eq!(pad.device().configuration(), 1, "the host configured the pad");
 
-    // Buttons, sticks (Y inverted, as xpad does), triggers and the D-pad as a hat.
     pad.set_state(&GamepadState { buttons: Buttons::A | Buttons::GUIDE, ..Default::default() });
     input.wait(EV_KEY, BTN_A, 1);
     pad.set_state(&GamepadState {
@@ -171,7 +162,6 @@ fn through_uinput() {
     pad.set_state(&GamepadState::default());
     input.wait(EV_KEY, BTN_A, 0);
 
-    // Force feedback from a program becomes rumble at the pad, and stops when the effect does.
     let id = input.upload(0x8000, 0x4000, 0);
     input.play(id, 1);
     wait_output(&outputs, |o| (o.large_motor, o.small_motor) == (0x80, 0x40));
@@ -184,8 +174,6 @@ fn through_uinput() {
     wait_output(&outputs, |o| o.large_motor == 0);
     assert!(started.elapsed() >= Duration::from_millis(50), "a timed effect ends on its own");
 
-    // Latency: a state change until a reader of the evdev node has it. Steps are larger than the
-    // axis' fuzz (16, as xpad sets it): the input core drops smaller changes.
     let rounds = 2000;
     let start = Instant::now();
     for i in 0..rounds {

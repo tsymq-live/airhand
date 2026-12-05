@@ -1,13 +1,3 @@
-// 控制台和控制端服务之间的连接，桌面版和网页版共用：两边只是 WebSocket 的地址不同
-// （backend/tauri.ts：本程序只监听 127.0.0.1 的服务；backend/web.ts：airhand-web），再加上各自的功能。
-//
-// 协议见 crates/airhand-link/src/console.rs。WebSocket、画面和声音的解码、绘制都在 Worker 里（console-worker.ts），
-// 这里（主线程）只处理 JSON：
-// * 命令 `{"id", "cmd", ...参数}`；对会话的操作就是 Command。输入这类高频消息不带 id，不等回复。
-//   命令都经同一个 Worker、同一条 WebSocket，按调用的先后到达；
-// * 会话的画面是一个 canvas：交给 Worker（transferControlToOffscreen）之后由它绘制，这边是 MediaView；
-// * 画面确认由 Worker 收到画面时自己发（二进制，见 ack.ts）；
-// * 显示的延迟 = 控制端服务到被控端的往返 + 这里到控制端服务的往返（网页版是网络，桌面版是本机）。
 import type {
   AppInfo,
   Codec,
@@ -24,7 +14,6 @@ import type {
 } from "./api";
 import { FILE_ERRORS, type LocalFiles } from "./files";
 
-/** 读文件时抛出来的东西变成 FileError（不认识的当作读不了） */
 function fileError(e: unknown): FileError {
   return typeof e === "string" && (FILE_ERRORS as string[]).includes(e) ? (e as FileError) : "io";
 }
@@ -33,38 +22,23 @@ import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
 
-/** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
-  /** 第 stream 路画面的大小（像素）变了 */
   size(stream: number, w: number, h: number): void;
-  /** 光标包（见 media.ts） */
   cursor(pkt: Uint8Array): void;
-  /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
-  /** 解出了画面（之前的解码问题没了） */
   recovered(codec: Codec): void;
-  /** 约每秒一次：平均解码耗时、音画同步 */
   stats(decodeMs: number, sync: AvSyncStats): void;
 }
 
-/** 主线程对一个会话的画面（在 Worker 里）的操作 */
 export interface MediaView {
   readonly id: number;
-  /** 音画同步是否生效（开关打开且正在播放声音） */
   setSync(on: boolean): void;
-  /** 声音输出：音频线程的端口（见 audio.ts）；null = 不播放 */
   setAudio(port: MessagePort | null): void;
-  /** 本机麦克风：采集它的音频线程的端口（见 mic.ts），Worker 编码之后发给被控端；null = 不发 */
   setMic(port: MessagePort | null): void;
-  /** 声音时钟（见 avsync.ts）：`localMs` 是主线程 performance.now() 的时基 */
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
-  /** 请被控端给每一路画面编一个关键帧（例如刚切回这个会话）。和解码出错时 Worker 自己要的一起限流 */
   requestKeyframe(): void;
-  /** 第 stream 路画面（多屏）画在 canvas 上：要看这一路之前交过去（之后主线程不能再画它） */
   addCanvas(stream: number, canvas: HTMLCanvasElement): void;
-  /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
-  /** 会话关掉了 */
   dispose(): void;
 }
 
@@ -75,17 +49,12 @@ type Incoming =
   | { type: "hostOnline"; code: number }
   | ({ type: "deviceStatus" } & DeviceStatusUpdate)
   | ({ type: "serverMeta" } & ServerMeta)
-  /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
-  /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
   | { type: "fileRead"; req: number; path: string[]; offset: number; len: number };
 
-/** 二进制消息的类型：这里复制的文件的内容（console.rs 的 BINARY_FILE） */
 const BINARY_FILE = 3;
 const NO_ERROR = 0xffffffff;
-/** 最多记着这么多次复制的文件（最新的和之前的：被控端可能还在从之前的那次复制） */
 const KEEP_LOCAL = 2;
-/** 等一块被控端的文件最多这么久 */
 const READ_TIMEOUT_MS = 120_000;
 
 interface Pending {
@@ -94,14 +63,11 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** 会话的一次连接（connect 时选的 ch） */
 interface Chan {
-  /** connect 返回之后才知道 */
   sid: number | null;
   onEvent: (ev: SessionEvent) => void;
 }
 
-/** 与控制端服务的连接断了 */
 export const LOST: Problem = { kind: "consoleLost" };
 const RECONNECT_MAX_MS = 5000;
 const PING_MS = 2000;
@@ -125,15 +91,11 @@ export class ConsoleLink {
   private onlineListeners = new Set<(code: number) => void>();
   private deviceStatusListeners = new Set<(u: DeviceStatusUpdate) => void>();
   private serverMetaListeners = new Set<(m: ServerMeta) => void>();
-  /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
-  /** 这里复制的文件（最新的在后面，见 files.ts） */
   private local: LocalFiles[] = [];
-  /** 在等的被控端的文件的一块 */
   private reads = new Map<number, { resolve: (d: Uint8Array) => void; reject: (e: FileError) => void; timer: ReturnType<typeof setTimeout> }>();
   private nextRead = 1;
 
-  /** `url`：控制端服务的 WebSocket 地址（每次连接前取一次） */
   constructor(url: () => Promise<string>) {
     this.url = url;
     this.worker = new ConsoleWorker();
@@ -141,8 +103,6 @@ export class ConsoleLink {
     void this.open();
     setInterval(() => void this.ping(), PING_MS);
   }
-
-  // ───────────────────────── 连接 ─────────────────────────
 
   private async open() {
     try {
@@ -172,7 +132,6 @@ export class ConsoleLink {
       p.reject(LOST);
     }
     this.pending.clear();
-    // 服务那边的会话随这条连接一起结束了（Worker 已经扔掉了它们的通道）：告诉会话，它们会自己重试
     const chans = [...this.chans.values()];
     this.chans.clear();
     for (const c of chans) if (c.sid !== null) c.onEvent({ type: "closed", reason: LOST, retry: true });
@@ -200,7 +159,6 @@ export class ConsoleLink {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(LOST);
-        // 回复丢了（不应该发生）：断开重来，免得那边留下没人管的会话
         this.post({ t: "close", reason: "command timeout" });
       }, CALL_TIMEOUT_MS);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
@@ -208,7 +166,6 @@ export class ConsoleLink {
     });
   }
 
-  /** 不要回复的命令 */
   private notify(c: Command): Promise<void> {
     if (!this.connected) return Promise.reject(LOST);
     this.post({ t: "send", text: JSON.stringify(c) });
@@ -231,8 +188,6 @@ export class ConsoleLink {
     const ms = performance.now() - t0;
     this.rtt = this.rtt === null ? ms : this.rtt * 0.7 + ms * 0.3;
   }
-
-  // ───────────────────────── 收到的 ─────────────────────────
 
   private onWorker(m: FromWorker) {
     switch (m.t) {
@@ -319,7 +274,6 @@ export class ConsoleLink {
     }
   }
 
-  /** 复制了这一项的那一次（新的优先） */
   private localFor(path: string[]): LocalFiles | null {
     for (let i = this.local.length - 1; i >= 0; i--) if (this.local[i].has(path[0] ?? "")) return this.local[i];
     return null;
@@ -359,7 +313,6 @@ export class ConsoleLink {
   private onEvent(ch: number, ev: SessionEvent) {
     const chan = this.chans.get(ch);
     if (!chan) return;
-    // 被控端测的是它到控制端服务的往返，再加上这一段
     if (ev.type === "stats" && ev.rttMs !== null && this.rtt !== null) ev = { ...ev, rttMs: ev.rttMs + this.rtt };
     if (ev.type === "closed") this.unbind(ch);
     chan.onEvent(ev);
@@ -369,10 +322,7 @@ export class ConsoleLink {
     if (this.chans.delete(ch)) this.post({ t: "unbind", ch });
   }
 
-  // ───────────────────────── Backend 的会话部分 ─────────────────────────
-
   async appInfo(): Promise<AppInfo> {
-    // 刚打开时可能还没连上（或者服务暂时不在）：等连上再问
     for (;;) {
       await this.whenOpen();
       try {
@@ -417,7 +367,6 @@ export class ConsoleLink {
       setSync: (on) => this.post({ t: "sync", id, on }),
       setAudio: (port) => this.post({ t: "audio", id, port }, port ? [port] : []),
       setMic: (port) => this.post({ t: "mic", id, port }, port ? [port] : []),
-      // Worker 的 performance.now() 从它自己创建时算起：换成绝对时间交过去
       audioClock: (hostUs, localMs, appliedMs) =>
         this.post({ t: "clock", id, hostUs, at: performance.timeOrigin + localMs, appliedMs }),
       requestKeyframe: () => this.post({ t: "keyframe", id }),
@@ -443,10 +392,8 @@ export class ConsoleLink {
     const ch = this.nextCh++;
     const chan: Chan = { sid: null, onEvent };
     this.chans.set(ch, chan);
-    // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
     if (view) this.post({ t: "bind", ch, id: view.id });
     try {
-      // connect 命令是控制码、ch、剪贴板开关加上 ConnectOptions 的字段（和 Android 一样）
       const info = await this.call<SessionInfo>("connect", { ...opts, code, ch, clipboard });
       chan.sid = info.sid;
       if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
@@ -456,8 +403,6 @@ export class ConsoleLink {
       throw e;
     }
   }
-
-  // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────
 
   async offerFiles(sid: number, files: LocalFiles): Promise<void> {
     this.local.push(files);
@@ -505,12 +450,10 @@ export class ConsoleLink {
     if (this.connected) this.post({ t: "send", text: JSON.stringify({ cmd: "remoteClose", sid, file }) });
   }
 
-  /** 对会话的操作。输入这类高频消息不等回复 */
   command(c: Command): Promise<void> {
     switch (c.cmd) {
       case "input":
       case "ack":
-      // 终端的输入、确认、改大小也很频繁：不等回复（和输入一样按先后到达）
       case "terminalInput":
       case "terminalAck":
       case "terminalResize":

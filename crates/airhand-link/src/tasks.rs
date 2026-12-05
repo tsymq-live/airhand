@@ -1,5 +1,3 @@
-//! Owned async task: dropping the owner cancels the task, including on error,
-//! timeout and parent cancellation. A bare JoinHandle would detach instead.
 use std::ops::{Deref, DerefMut};
 use tokio::task::JoinHandle;
 
@@ -21,8 +19,6 @@ impl<T> DerefMut for OwnedTask<T> {
     }
 }
 
-/// 等一组 future 都完成，有一个出错就马上返回它的错误（其余的随之丢掉）。个数运行时才知道（画面有几路），
-/// `tokio::try_join!` 用不了；为它不引入 futures
 pub(crate) async fn try_join_all<F, E>(futures: Vec<F>) -> Result<(), E>
 where
     F: Future<Output = Result<(), E>>,
@@ -78,7 +74,6 @@ mod tests {
         );
     }
 
-    /// 轮询一次：完成了是 `Some`
     async fn futures_poll_once<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
         std::future::poll_fn(|cx| {
             std::task::Poll::Ready(match std::pin::Pin::new(&mut *f).poll(cx) {
