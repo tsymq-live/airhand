@@ -289,6 +289,7 @@ final class AccountManager {
     var signedIn: Bool { session != nil }
 
     @ObservationIgnored private let settings: () -> AppSettings
+    @ObservationIgnored private let learnTrust: ((String, String) -> Void)?
     @ObservationIgnored private let tokenLock = NSLock()
     @ObservationIgnored private var _cachedToken: String?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -307,8 +308,9 @@ final class AccountManager {
         tokenLock.unlock()
     }
 
-    init(settings: @escaping () -> AppSettings) {
+    init(settings: @escaping () -> AppSettings, learnTrust: ((String, String) -> Void)? = nil) {
         self.settings = settings
+        self.learnTrust = learnTrust
         let curServer = settings().server
         if let saved = AccountSession.load(), saved.server.isEmpty || saved.server == curServer {
             self.session = saved
@@ -346,6 +348,11 @@ final class AccountManager {
         }.value
         guard let parsed = Json.parse(respStr) else {
             throw AccountError(code: "invalid_response", message: "Invalid native account response")
+        }
+        if let lt = parsed.obj("learnedTrust"),
+           let srv = lt.str("server")?.trimmingCharacters(in: .whitespaces), !srv.isEmpty,
+           let fp = lt.str("fp")?.trimmingCharacters(in: .whitespaces), !fp.isEmpty {
+            DispatchQueue.main.async { self.learnTrust?(srv, fp) }
         }
         if let err = parsed.obj("err") {
             throw AccountError(

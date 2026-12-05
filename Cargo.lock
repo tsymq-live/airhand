@@ -83,6 +83,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "quinn",
+ "rcgen",
  "rustls",
  "serde",
  "serde_json",

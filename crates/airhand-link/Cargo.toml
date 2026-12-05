@@ -25,6 +25,7 @@ client = [
     "dep:ring",
     "dep:rustls",
     "dep:serde",
+    "dep:serde_json",
     "dep:sha2",
     "dep:snow",
     "dep:spake2",

@@ -69,7 +69,17 @@ final class AppModel {
 
     private init() {
         settings = AppSettings.load()
-        account = AccountManager(settings: { AppModel.shared.settings })
+        account = AccountManager(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
+            let cur = AppModel.shared.settings
+            let curServer = cur.server.trimmingCharacters(in: .whitespaces)
+            let alreadyLearned = cur.trustServer?.trimmingCharacters(in: .whitespaces) == server
+                && !(cur.trustFp?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
+            guard curServer == server,
+                  cur.fingerprint.trimmingCharacters(in: .whitespaces).isEmpty,
+                  !alreadyLearned else { return }
+            AppModel.shared.settings.trustServer = server
+            AppModel.shared.settings.trustFp = fp
+        })
         controller = ControllerClient(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
             AppModel.shared.settings.trustServer = server
             AppModel.shared.settings.trustFp = fp
