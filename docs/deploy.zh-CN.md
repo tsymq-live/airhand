@@ -79,7 +79,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 - 剪贴板用的是浏览器的剪贴板：对方复制的文本写进本机剪贴板（页面在前台时）；本机复制的文本在回到这个页面时发给对方，需要浏览器允许读取剪贴板（Chrome / Edge 第一次会询问）。Firefox 不允许网页自动读取剪贴板，只能从对方同步过来
 - 不全屏时，Ctrl+W、Ctrl+T 等快捷键会被浏览器拦截；全屏时 Chrome / Edge 会锁定键盘，Win、Alt+Tab 等也发给远端
 - 放在反向代理后面（例如用自己的域名和证书）：代理到容器的 `http://…:8080`，需要转发 WebSocket（`/ws`）并保留 `Host` 头（或设置 `X-Forwarded-Host`），否则会被当成跨站请求拒绝。可以放在子路径下
-- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。除了到中转服务器的出站 UDP 和入站的这一个 TCP 端口外，启用账号功能时还需要到中转控制面（默认 TCP 8443 或 `AIRHAND_API_URL`）的出站 HTTP/HTTPS TCP 连接
+- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。除了到中转服务器的出站 UDP 和入站的这一个 TCP 端口外，启用账号功能时还需要到中转控制面（默认 TCP 8091 或 `AIRHAND_API_URL`）的出站 HTTP/HTTPS TCP 连接
 
 ## 镜像与升级
 

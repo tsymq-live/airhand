@@ -6,7 +6,7 @@
 //!
 //! 环境变量：
 //! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`
-//! * `AIRHAND_API_URL`         可选，中转服务器 HTTP(S) 控制面公开基址（用于账号登录/门户，未设置时由信令下发或从 `AIRHAND_SERVER` 推导为 `https://<host>:8443`）
+//! * `AIRHAND_API_URL`         可选，中转服务器 HTTP(S) 控制面公开基址（用于账号登录/门户，未设置时由信令下发或从 `AIRHAND_SERVER` 推导为 `https://<host>:8091`）
 //! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
 //!   之后只认它（见 [`trust`]）
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
