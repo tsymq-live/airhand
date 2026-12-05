@@ -374,7 +374,7 @@ pub fn install(dir: &Path) -> Result<Installed> {
         UpdateDriverForPlugAndPlayDevicesW(
             None,
             &HSTRING::from(HARDWARE_ID),
-            &HSTRING::from(&ude_inf),
+            &HSTRING::from(ude_inf.as_path()),
             INSTALLFLAG_FORCE,
             Some(&mut reboot),
         )
