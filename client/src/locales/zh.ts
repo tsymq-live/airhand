@@ -868,5 +868,21 @@ export default {
   "settings.proxy.testBtn": "测试连接",
   "settings.proxy.saveBtn": "保存代理设置",
   "settings.proxy.saved": "代理设置已保存并立即生效",
+
+  // 编码显卡选择
+  "gpu.title": "编码显卡",
+  "gpu.selectLabel": "显卡选择",
+  "gpu.auto": "自动选择",
+  "gpu.software": "仅软件编码 (CPU)",
+  "gpu.refresh": "重新检测",
+  "gpu.hint": "切换后立即生效，无需重启；活动会话会在下一帧切换到所选显卡",
+  "gpu.envOverrideHint": "当前由 AIRHAND_GPU 环境变量固定，界面切换已禁用",
+  "gpu.emptyHint": "未检测到支持的硬件显卡，将使用 CPU 软件编码",
+  "gpu.missingOption": "已选显卡不可用 ({id})",
+  "gpu.missingHint": "当前配置的显卡未连接到本机或暂不可用，实际编码将回退到自动选择",
+  "gpu.noEncoderHint": "未在该显卡上检测到可用的硬件编码器，若编码失败将自动回退",
+  "gpu.tagDisplay": "当前显示器",
+  "gpu.tagNoEncoder": "无硬编",
+  "gpu.applyFailed": "切换编码显卡失败：{reason}",
 } satisfies Record<string, Msg>;
 

@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -36,6 +36,7 @@ use super::{
 #[cfg(test)]
 use super::{annexb_nal_types, av1_has_sequence_header};
 use crate::config::{self, HwEncoderPref};
+use crate::host::gpu::{ResolvedLinuxGpu, resolved_linux_target, runtime_overrides_legacy};
 
 /// PCI vendor IDs
 const PCI_VENDOR_NVIDIA: &str = "0x10de";
@@ -309,7 +310,7 @@ pub(crate) fn backend_order(pref: HwEncoderPref, owner: DisplayOwner) -> Vec<Bac
     }
 }
 
-fn effective_pref() -> HwEncoderPref {
+fn effective_pref(ignore_legacy_config: bool) -> HwEncoderPref {
     if let Ok(raw) = std::env::var("AIRHAND_HW_ENCODER") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
@@ -322,17 +323,25 @@ fn effective_pref() -> HwEncoderPref {
             );
         }
     }
-    config::settings().hw_encoder
+    if ignore_legacy_config {
+        HwEncoderPref::Auto
+    } else {
+        config::settings().hw_encoder
+    }
 }
 
-fn effective_vaapi_device() -> Option<String> {
+fn effective_vaapi_device(ignore_legacy_config: bool) -> Option<String> {
     if let Ok(raw) = std::env::var("AIRHAND_VAAPI_DEVICE") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
-    config::settings().vaapi_device.clone()
+    if ignore_legacy_config {
+        None
+    } else {
+        config::settings().vaapi_device.clone()
+    }
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -379,6 +388,10 @@ fn connected_drm_cards() -> Vec<(PathBuf, Option<String>)> {
         out.push((canon, vendor));
     }
     out
+}
+
+pub(crate) fn connected_drm_card_paths() -> Vec<(PathBuf, Option<String>)> {
+    connected_drm_cards()
 }
 
 /// 通过 DRM sysfs 与 X11 RandR 判断当前已连接显示器归属哪一侧显卡（进程内缓存一次）。
@@ -498,6 +511,10 @@ fn validate_vaapi_device(raw: &str) -> Result<(String, String)> {
         canon.to_string_lossy().into_owned(),
         vendor_label(vendor.as_deref(), &sysfs),
     ))
+}
+
+pub(crate) fn validate_vaapi_render_path(raw: &str) -> Result<(String, String)> {
+    validate_vaapi_device(raw)
 }
 
 /// 枚举适合 VA-API 编码的 DRM render 节点（跳过 NVIDIA，按显示归属和设备路径排序）。
@@ -704,40 +721,164 @@ pub(crate) fn parse_va_factory_node(factory_name: &str) -> Option<String> {
     Some(format!("/dev/dri/renderD{digits}"))
 }
 
-/// 为 NVENC 枚举目标 `codec` 的现代 `GstNvEncoder` 候选工厂（跳过 1.22/1.24 的旧版 `GstNvBaseEnc`）。
-fn discover_nvenc_candidates(codec: Codec) -> Vec<Candidate> {
-    let names: &[&str] = match codec {
-        Codec::H264 => &["nvcudah264enc", "nvh264enc"],
-        Codec::H265 => &["nvcudah265enc", "nvh265enc"],
-        // GStreamer 1.26 的 CUDA 模式 AV1 编码器就叫 `nvav1enc`（没有 `nvcudaav1enc`）
-        Codec::AV1 => &["nvav1enc"],
-        Codec::Unknown(_) => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    for &name in names {
-        let Some(factory) = gst::ElementFactory::find(name) else {
+/// 轻量检查 GStreamer `va` 插件中是否存在对应 `dev_path` 的硬编工厂（不切 READY，也不做冒烟编码）。
+pub(crate) fn has_va_factory_for_node(dev_path: &str) -> bool {
+    if ensure_gst().is_err() {
+        return false;
+    }
+    let want = canonicalize_or_keep(dev_path.to_string());
+    let factories = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::ENCODER | gst::ElementFactoryType::MEDIA_VIDEO,
+        gst::Rank::NONE,
+    );
+    for factory in factories {
+        if factory.plugin_name().as_deref() != Some("va") {
             continue;
-        };
+        }
+        let supports_any = factory.static_pad_templates().iter().any(|tpl| {
+            tpl.direction() == gst::PadDirection::Src
+                && tpl.caps().iter().any(|s| {
+                    matches!(
+                        s.name().as_str(),
+                        "video/x-h264" | "video/x-h265" | "video/x-av1"
+                    )
+                })
+        });
+        if !supports_any {
+            continue;
+        }
+        let name = factory.name().to_string();
+        if let Some(node) = parse_va_factory_node(&name) {
+            if canonicalize_or_keep(node) == want {
+                return true;
+            }
+            continue;
+        }
+        if let Ok(el) = factory.create().build() {
+            if let Some(p) = read_str_prop(&el, "device-path").filter(|s| !s.is_empty()) {
+                if canonicalize_or_keep(p) == want {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(p) = el
+                .find_property("rate-control")
+                .and_then(|pspec| parse_va_rate_control_type_node(pspec.value_type().name()))
+            {
+                if canonicalize_or_keep(p) == want {
+                    return true;
+                }
+                continue;
+            }
+        }
+        if want == "/dev/dri/renderD128" {
+            return true;
+        }
+    }
+    false
+}
+
+/// 从 GStreamer `nvcodec` 工厂名中解析 CUDA 设备序号（如 `nvcudah264device1enc` -> `Some(1)`）。
+/// 默认工厂（`nvcudah264enc`、`nvh264enc` 等，对应 CUDA #0）与 `nvautogpu*` 返回 `None`。
+pub(crate) fn parse_nvenc_factory_device_id(factory_name: &str) -> Option<u32> {
+    if factory_name.starts_with("nvautogpu") {
+        return None;
+    }
+    let stem = factory_name.strip_suffix("enc")?;
+    let (_, digits) = stem.rsplit_once("device")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// 轻量检查 GStreamer `nvcodec` 插件中是否存在对应 `device_id` 的编码工厂。
+pub(crate) fn has_nvenc_factory_for_device(device_id: u32) -> bool {
+    if ensure_gst().is_err() {
+        return false;
+    }
+    Codec::KNOWN
+        .iter()
+        .any(|&c| !discover_nvenc_candidates(c, Some(device_id)).is_empty())
+}
+
+/// 为 NVENC 枚举目标 `codec` 与指定 CUDA 设备（`None` 默认 CUDA #0）的现代 `GstNvEncoder` 候选工厂（跳过 `nvautogpu*` 与旧版 `GstNvBaseEnc`）。
+fn discover_nvenc_candidates(codec: Codec, target_device: Option<u32>) -> Vec<Candidate> {
+    let Some(media_type) = codec_media_type(codec) else {
+        return Vec::new();
+    };
+    let want_dev = target_device.unwrap_or(0);
+    let factories = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::ENCODER | gst::ElementFactoryType::MEDIA_VIDEO,
+        gst::Rank::NONE,
+    );
+    let mut ranked: Vec<(bool, String, Option<u32>)> = Vec::new();
+    for factory in factories {
+        if factory.plugin_name().as_deref() != Some("nvcodec") {
+            continue;
+        }
+        let name = factory.name().to_string();
+        if !name.ends_with("enc") || name.starts_with("nvautogpu") {
+            continue;
+        }
+        let matches_codec = factory.static_pad_templates().iter().any(|tpl| {
+            tpl.direction() == gst::PadDirection::Src
+                && tpl.caps().iter().any(|s| s.name().as_str() == media_type)
+        });
+        if !matches_codec {
+            continue;
+        }
+        let parsed_id = parse_nvenc_factory_device_id(&name);
+        if let Some(id) = parsed_id
+            && id != want_dev
+        {
+            continue;
+        }
         // 旧版 `nvh264enc`/`nvh265enc`（GstNvBaseEnc）没有 `zero-reorder-delay` 也不支持无 IDR 软重配；
         // 1.26+ 统一后的 `nv*enc` 与 1.22+ `nvcuda*enc` 均基于 `GstNvEncoder`。
-        if (name == "nvh264enc" || name == "nvh265enc")
-            && factory.create().build().ok().is_none_or(|el| {
+        let is_legacy_named =
+            !name.starts_with("nvcuda") && matches!(codec, Codec::H264 | Codec::H265);
+        let built = factory.create().build().ok();
+        if is_legacy_named
+            && built.as_ref().is_none_or(|el| {
                 el.find_property("zero-reorder-delay").is_none()
                     && el.find_property("tune").is_none()
             })
         {
             continue;
         }
-        out.push(Candidate {
+        let dev_id = parsed_id.or_else(|| {
+            built.as_ref().and_then(|el| {
+                el.find_property("cuda-device-id")?;
+                let val = el.property_value("cuda-device-id");
+                val.get::<u32>()
+                    .ok()
+                    .or_else(|| val.get::<i32>().ok().and_then(|v| u32::try_from(v).ok()))
+            })
+        });
+        let actual_dev = dev_id.unwrap_or(0);
+        if actual_dev != want_dev {
+            continue;
+        }
+        let is_cuda = name.starts_with("nvcuda");
+        ranked.push((!is_cuda, name, dev_id));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked.dedup_by(|a, b| a.1 == b.1);
+    ranked
+        .into_iter()
+        .map(|(_, factory, dev_id)| Candidate {
             backend: Backend::Nvenc,
             codec,
-            factory: name.to_string(),
+            factory,
             device_path: None,
-            label: format!("NVENC {}", codec_label(codec)),
+            label: match dev_id.or(Some(want_dev)).filter(|&id| id > 0) {
+                Some(id) => format!("NVENC {} (CUDA #{id})", codec_label(codec)),
+                None => format!("NVENC {}", codec_label(codec)),
+            },
             low_power: false,
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// 纯探测逻辑（可注入自定义枚举与打开函数以便无硬件单元测试）。
@@ -792,49 +933,139 @@ fn probe_with(
     cache
 }
 
-fn probe_cache() -> &'static ProbeCache {
-    static CACHE: OnceLock<ProbeCache> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        let pref = effective_pref();
-        if pref == HwEncoderPref::Software {
-            info!("Linux hardware encoding disabled by configuration");
-            return ProbeCache::default();
+type ProbeCacheEntry = (u64, Arc<ProbeCache>);
+
+static CACHE: OnceLock<Mutex<Option<ProbeCacheEntry>>> = OnceLock::new();
+
+pub(crate) fn invalidate_probe_cache() {
+    if let Some(m) = CACHE.get() {
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn build_probe_cache() -> ProbeCache {
+    let target = resolved_linux_target();
+    if target == ResolvedLinuxGpu::Software {
+        info!("Linux hardware encoding disabled by GPU preference");
+        return ProbeCache::default();
+    }
+    if let Err(e) = ensure_gst() {
+        warn!("GStreamer unavailable, using software encoding: {e:#}");
+        return ProbeCache::default();
+    }
+    match target {
+        ResolvedLinuxGpu::Software => unreachable!(),
+        ResolvedLinuxGpu::Vaapi(dev_path) => {
+            let va_nodes = discover_vaapi_nodes(Some(&dev_path));
+            info!(
+                device = %dev_path,
+                va_nodes = va_nodes.len(),
+                "probing Linux VA-API encoders for selected GPU"
+            );
+            probe_with(
+                HwEncoderPref::Vaapi,
+                DisplayOwner::Vaapi,
+                false,
+                |backend, codec| match backend {
+                    Backend::Vaapi => discover_va_candidates(codec, &va_nodes),
+                    Backend::Nvenc => Vec::new(),
+                },
+                |cand| {
+                    if is_factory_broken(&cand.factory) {
+                        return false;
+                    }
+                    let opened =
+                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                            .is_ok();
+                    opened && !is_factory_broken(&cand.factory)
+                },
+            )
         }
-        if let Err(e) = ensure_gst() {
-            warn!("GStreamer unavailable, using software encoding: {e:#}");
-            return ProbeCache::default();
+        ResolvedLinuxGpu::Nvenc(dev_idx) => {
+            info!(
+                cuda_device = dev_idx,
+                "probing Linux NVENC encoders for selected GPU"
+            );
+            probe_with(
+                HwEncoderPref::Nvenc,
+                DisplayOwner::Nvidia,
+                true,
+                |backend, codec| match backend {
+                    Backend::Nvenc => discover_nvenc_candidates(codec, Some(dev_idx)),
+                    Backend::Vaapi => Vec::new(),
+                },
+                |cand| {
+                    if is_factory_broken(&cand.factory) {
+                        return false;
+                    }
+                    let opened =
+                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                            .is_ok();
+                    opened && !is_factory_broken(&cand.factory)
+                },
+            )
         }
-        let owner = display_owner();
-        let device_override = effective_vaapi_device();
-        let va_nodes = discover_vaapi_nodes(device_override.as_deref());
-        let allow_nvenc_in_auto = has_nvidia_hint();
-        info!(
-            ?pref,
-            ?owner,
-            va_nodes = va_nodes.len(),
-            allow_nvenc_in_auto,
-            "probing Linux GStreamer hardware encoders"
-        );
-        probe_with(
-            pref,
-            owner,
-            allow_nvenc_in_auto,
-            |backend, codec| match backend {
-                Backend::Vaapi => discover_va_candidates(codec, &va_nodes),
-                Backend::Nvenc => discover_nvenc_candidates(codec),
-            },
-            |cand| {
-                if is_factory_broken(&cand.factory) {
-                    return false;
-                }
-                // 先关掉（这条语句结束时释放）再看：关闭时卡住的 factory 已经被拉黑，
-                // `new()` 不会再用它，就不能报告成可用的格式
-                let opened =
-                    LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000).is_ok();
-                opened && !is_factory_broken(&cand.factory)
-            },
-        )
-    })
+        ResolvedLinuxGpu::Auto => {
+            let ignore_legacy = runtime_overrides_legacy();
+            let pref = effective_pref(ignore_legacy);
+            if pref == HwEncoderPref::Software {
+                info!("Linux hardware encoding disabled by configuration");
+                return ProbeCache::default();
+            }
+            let owner = display_owner();
+            let device_override = effective_vaapi_device(ignore_legacy);
+            let va_nodes = discover_vaapi_nodes(device_override.as_deref());
+            let allow_nvenc_in_auto = has_nvidia_hint();
+            info!(
+                ?pref,
+                ?owner,
+                va_nodes = va_nodes.len(),
+                allow_nvenc_in_auto,
+                "probing Linux GStreamer hardware encoders"
+            );
+            probe_with(
+                pref,
+                owner,
+                allow_nvenc_in_auto,
+                |backend, codec| match backend {
+                    Backend::Vaapi => discover_va_candidates(codec, &va_nodes),
+                    Backend::Nvenc => discover_nvenc_candidates(codec, None),
+                },
+                |cand| {
+                    if is_factory_broken(&cand.factory) {
+                        return false;
+                    }
+                    // 先关掉（这条语句结束时释放）再看：关闭时卡住的 factory 已经被拉黑，
+                    // `new()` 不会再用它，就不能报告成可用的格式
+                    let opened =
+                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                            .is_ok();
+                    opened && !is_factory_broken(&cand.factory)
+                },
+            )
+        }
+    }
+}
+
+fn probe_cache() -> Arc<ProbeCache> {
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let mut cur_gen = crate::host::gpu::generation();
+    loop {
+        if let Some((cached_gen, arc)) =
+            cell.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && *cached_gen == cur_gen
+        {
+            return Arc::clone(arc);
+        }
+        let built = Arc::new(build_probe_cache());
+        let now_gen = crate::host::gpu::generation();
+        if now_gen != cur_gen {
+            cur_gen = now_gen;
+            continue;
+        }
+        *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some((cur_gen, Arc::clone(&built)));
+        return built;
+    }
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
@@ -1315,7 +1546,8 @@ impl LinuxHwEncoder {
     /// 按已缓存的探测结果创建硬件编码器；无硬件支持或分辨率超出静态模板范围时立刻失败，不重复探测。
     pub fn new(codec: Codec, w: u32, h: u32, fps: u8, kbps: u32) -> Result<Self> {
         validate_dimensions(w, h)?;
-        let candidates = probe_cache().candidates(codec);
+        let cache = probe_cache();
+        let candidates = cache.candidates(codec);
         if candidates.is_empty() {
             bail!("no Linux hardware encoder available for {codec:?}");
         }
@@ -1376,7 +1608,7 @@ impl LinuxHwEncoder {
     pub(crate) fn new_nvenc(codec: Codec, w: u32, h: u32, fps: u8, kbps: u32) -> Result<Self> {
         validate_dimensions(w, h)?;
         ensure_gst()?;
-        let candidates = discover_nvenc_candidates(codec);
+        let candidates = discover_nvenc_candidates(codec, None);
         if candidates.is_empty() {
             bail!("no NVENC GStreamer encoder factory found for {codec:?}");
         }
@@ -2656,5 +2888,27 @@ mod tests {
                 assert_eq!(n, 8);
             }
         }
+    }
+
+    #[test]
+    fn nvenc_factory_device_id_parsing() {
+        assert_eq!(parse_nvenc_factory_device_id("nvcudah264device1enc"), Some(1));
+        assert_eq!(parse_nvenc_factory_device_id("nvav1device2enc"), Some(2));
+        assert_eq!(parse_nvenc_factory_device_id("nvh265device0enc"), Some(0));
+        assert_eq!(parse_nvenc_factory_device_id("nvcudah264enc"), None);
+        assert_eq!(parse_nvenc_factory_device_id("nvh264enc"), None);
+        assert_eq!(parse_nvenc_factory_device_id("nvav1enc"), None);
+        assert_eq!(parse_nvenc_factory_device_id("nvautogpuh264enc"), None);
+        assert_eq!(parse_nvenc_factory_device_id("nvautogpuh264device1enc"), None);
+    }
+
+    #[test]
+    fn invalidate_probe_cache_resets_cached_entry() {
+        let cell = CACHE.get_or_init(|| Mutex::new(None));
+        *cell.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((u64::MAX, Arc::new(ProbeCache::default())));
+        assert!(cell.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        invalidate_probe_cache();
+        assert!(cell.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     }
 }

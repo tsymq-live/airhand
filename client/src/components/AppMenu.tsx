@@ -5,8 +5,14 @@
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type GpuInfo, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
+import {
+  findSelectedGpu,
+  isMissingSelectedGpu,
+  optionValueToPreference,
+  preferenceToOptionValue,
+} from "../lib/gpu";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { serverStatus, store, useStore } from "../lib/store";
@@ -115,6 +121,8 @@ function AppMenu({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
+      <GpuGroup />
+
       <UpdateGroup />
 
       {/* 网页版：浏览器会拦下这些快捷键。桌面版没有“切换为被控端”：被控端一直运行，打开控制台时本机照样能被控制 */}
@@ -142,6 +150,123 @@ function AppMenu({ onClose }: { onClose: () => void }) {
         </div>
       )}
     </Popover>
+  );
+}
+
+// ───────────────────────── 编码显卡 ─────────────────────────
+
+function gpuOptionLabel(g: GpuInfo, tr: ReturnType<typeof useT>): string {
+  const tags: string[] = [];
+  if (g.hasDisplay) tags.push(tr("gpu.tagDisplay"));
+  if (!g.hasEncoder) tags.push(tr("gpu.tagNoEncoder"));
+  const suffix = g.detail ? ` (${g.detail})` : "";
+  return tags.length > 0 ? `${g.name} · ${tags.join(" · ")}${suffix}` : `${g.name}${suffix}`;
+}
+
+/**
+ * 本机编码显卡选择（桌面版）：自动选择 / 检测到的本机显卡 / 仅软件编码 (CPU)。
+ * 状态与切换都由 Rust 维护（托盘菜单与环境变量 AIRHAND_GPU 也会同步过来）。
+ */
+export function GpuGroup({ hideTitle = false }: { hideTitle?: boolean }) {
+  const t = useT();
+  const gpu = useStore((s) => s.gpu);
+  const gpuSettings = api.gpuSettings;
+  const selectId = useId();
+  const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!gpuSettings) return null;
+
+  const selected = gpu ? findSelectedGpu(gpu) : null;
+  const missing = gpu ? isMissingSelectedGpu(gpu) : false;
+
+  const onSelect = async (value: string) => {
+    setErr(null);
+    setBusy(true);
+    try {
+      const next = await gpuSettings.setPreference(optionValueToPreference(value));
+      store.setGpu(next);
+    } catch (e) {
+      setErr(t("gpu.applyFailed", { reason: problemText(toProblem(e)) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onRefresh = async () => {
+    setErr(null);
+    setRefreshing(true);
+    try {
+      const next = await gpuSettings.refresh();
+      store.setGpu(next);
+    } catch (e) {
+      setErr(t("gpu.applyFailed", { reason: problemText(toProblem(e)) }));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const hint = gpu?.envOverride
+    ? t("gpu.envOverrideHint")
+    : missing
+      ? t("gpu.missingHint")
+      : selected && !selected.hasEncoder
+        ? t("gpu.noEncoderHint")
+        : gpu && gpu.gpus.length === 0
+          ? t("gpu.emptyHint")
+          : t("gpu.hint");
+
+  return (
+    <div className="am-group">
+      <div className="am-row am-stack">
+        <div className="am-row-line">
+          <label className="am-label" htmlFor={selectId}>
+            {hideTitle ? t("gpu.selectLabel") : t("gpu.title")}
+          </label>
+          <button
+            type="button"
+            className="chip-btn"
+            disabled={refreshing || busy}
+            onClick={() => void onRefresh()}
+          >
+            <IconRefresh size={13} className={refreshing ? "spin" : undefined} />
+            <span>{t("gpu.refresh")}</span>
+          </button>
+        </div>
+        <select
+          id={selectId}
+          className="gpu-select"
+          disabled={!gpu || gpu.envOverride || busy}
+          value={gpu ? preferenceToOptionValue(gpu.preference) : "auto"}
+          onChange={(e) => void onSelect(e.target.value)}
+        >
+          <option value="auto">{t("gpu.auto")}</option>
+          {(gpu?.gpus ?? []).map((g) => (
+            <option key={g.id} value={preferenceToOptionValue({ mode: "device", id: g.id })}>
+              {gpuOptionLabel(g, t)}
+            </option>
+          ))}
+          {gpu && missing && gpu.preference.mode === "device" && (
+            <option value={preferenceToOptionValue(gpu.preference)}>
+              {t("gpu.missingOption", { id: gpu.preference.id })}
+            </option>
+          )}
+          <option value="software">{t("gpu.software")}</option>
+        </select>
+        {selected && (
+          <div className="gpu-meta">
+            {selected.backend}
+            {selected.detail ? ` · ${selected.detail}` : ""}
+          </div>
+        )}
+        <div className="am-hint">{hint}</div>
+        {err && (
+          <div className="sp-invalid" role="alert">
+            {err}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

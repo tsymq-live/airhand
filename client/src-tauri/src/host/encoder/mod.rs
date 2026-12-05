@@ -17,9 +17,9 @@
 //!   读出 BGRA，按需缩放并转换成 YUV 4:2:0。
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(windows)]
-mod mf;
+pub(crate) mod mf;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -179,9 +179,11 @@ pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     (even(w), even(h))
 }
 
-static PROBED: OnceLock<Vec<Codec>> = OnceLock::new();
+type ProbedCodecsEntry = (u64, Vec<Codec>);
+
+static PROBED: OnceLock<Mutex<Option<ProbedCodecsEntry>>> = OnceLock::new();
 static BLACKLIST: OnceLock<Mutex<HashSet<Codec>>> = OnceLock::new();
-static PREWARMED: OnceLock<()> = OnceLock::new();
+static PREWARMED: OnceLock<Mutex<bool>> = OnceLock::new();
 
 pub const PROBE_ARG: &str = "--probe-encoders";
 
@@ -219,35 +221,98 @@ pub(crate) fn clear_blacklist_for_test() {
 }
 
 /// 被控端支持的编码格式（H.264 永远可用，其余取决于硬件编码器试编结果与运行时拉黑状态）。
+pub fn on_gpu_preference_changed() {
+    if let Some(cache) = PROBED.get() {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if let Some(bl) = BLACKLIST.get() {
+        bl.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    #[cfg(target_os = "linux")]
+    linux::invalidate_probe_cache();
+    #[cfg(not(test))]
+    prewarm();
+}
+
 pub fn available_codecs() -> Vec<Codec> {
-    let probed = PROBED.get_or_init(|| {
+    let cache = PROBED.get_or_init(|| Mutex::new(None));
+    let mut cur_gen = super::gpu::generation();
+    loop {
+        if let Some((cached_gen, list)) =
+            cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && *cached_gen == cur_gen
+        {
+            return list
+                .iter()
+                .copied()
+                .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
+                .collect();
+        }
         #[allow(unused_mut)]
         let mut list = vec![Codec::H264];
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        for c in [Codec::H265, Codec::AV1] {
-            if has_hardware(c) {
-                list.push(c);
+        if !super::gpu::is_software() {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            for c in [Codec::H265, Codec::AV1] {
+                if has_hardware(c) {
+                    list.push(c);
+                }
             }
         }
-        info!(?list, "available codecs");
-        list
-    });
-    probed
-        .iter()
-        .copied()
-        .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
-        .collect()
+        let now_gen = super::gpu::generation();
+        if now_gen != cur_gen {
+            cur_gen = now_gen;
+            continue;
+        }
+        info!(?list, gpu_gen = cur_gen, "available codecs");
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((cur_gen, list.clone()));
+        return list
+            .into_iter()
+            .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
+            .collect();
+    }
 }
 
 /// 启动时在后台线程预热硬件编码探测，避免首次建连时卡顿。
 pub fn prewarm() {
-    PREWARMED.get_or_init(|| {
-        let _ = std::thread::Builder::new()
-            .name("airhand-encoder-probe".into())
-            .spawn(|| {
+    let busy = PREWARMED.get_or_init(|| Mutex::new(false));
+    let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard {
+        return;
+    }
+    *guard = true;
+    drop(guard);
+    if std::thread::Builder::new()
+        .name("airhand-encoder-probe".into())
+        .spawn(|| {
+            loop {
                 let _ = available_codecs();
-            });
-    });
+                let mut g = PREWARMED
+                    .get()
+                    .unwrap()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let cached_gen = PROBED
+                    .get()
+                    .and_then(|m| {
+                        m.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                            .map(|(x, _)| *x)
+                    });
+                if cached_gen == Some(super::gpu::generation()) {
+                    *g = false;
+                    break;
+                }
+            }
+        })
+        .is_err()
+    {
+        *PREWARMED
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+    }
 }
 
 /// 独立的硬件编码探测子进程入口（`airhand --probe-encoders <h265|av1>`）。
@@ -293,6 +358,61 @@ pub(crate) fn parse_probe_output(stdout: &str, codec: Codec) -> bool {
     };
     let expected = format!("OK {token}");
     stdout.lines().any(|line| line.trim() == expected)
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_probe_args(args: &[String]) -> Result<(Codec, Option<u64>, Option<u32>)> {
+    let mut codec: Option<Codec> = None;
+    let mut luid: Option<u64> = None;
+    let mut vendor: Option<u32> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--luid" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --luid"))?;
+                let hex = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+                if hex.is_empty() {
+                    anyhow::bail!("empty --luid value");
+                }
+                let parsed = u64::from_str_radix(hex, 16)
+                    .map_err(|_| anyhow::anyhow!("invalid --luid hex value: {raw}"))?;
+                if luid.replace(parsed).is_some() {
+                    anyhow::bail!("duplicate --luid flag");
+                }
+            }
+            "--vendor" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --vendor"))?;
+                let hex = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+                if hex.is_empty() {
+                    anyhow::bail!("empty --vendor value");
+                }
+                let parsed = u32::from_str_radix(hex, 16)
+                    .map_err(|_| anyhow::anyhow!("invalid --vendor hex value: {raw}"))?;
+                if vendor.replace(parsed).is_some() {
+                    anyhow::bail!("duplicate --vendor flag");
+                }
+            }
+            other if other.starts_with('-') => {
+                anyhow::bail!("unknown probe flag: {other}");
+            }
+            token => {
+                let parsed = codec_from_probe_token(token)
+                    .ok_or_else(|| anyhow::anyhow!("unknown codec argument: {token}"))?;
+                if codec.replace(parsed).is_some() {
+                    anyhow::bail!("unexpected extra codec argument: {token}");
+                }
+            }
+        }
+        i += 1;
+    }
+    let codec = codec.ok_or_else(|| anyhow::anyhow!("missing codec argument"))?;
+    Ok((codec, luid, vendor))
 }
 
 #[allow(dead_code)]
@@ -385,6 +505,8 @@ pub struct Encoder {
     source: Option<u64>,
     /// 直接编码 GPU 上的画面（GPU 零拷贝）
     gpu: bool,
+    /// 创建时的显卡偏好代次；切换显卡后强制重建编码器
+    gpu_gen: u64,
 }
 
 impl Encoder {
@@ -402,6 +524,8 @@ impl Encoder {
         blacklist_on_fail: bool,
     ) -> Result<Self> {
         let started = std::time::Instant::now();
+        let gpu_gen = super::gpu::generation();
+        let allow_hw = allow_hw && !super::gpu::is_software();
         let (src_w, src_h) = (frame.width, frame.height);
         let (w, h) = target_size(src_w, src_h, s.max_short);
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
@@ -459,6 +583,7 @@ impl Encoder {
             codec: s.codec,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
+            gpu_gen,
         })
     }
 
@@ -470,6 +595,7 @@ impl Encoder {
             && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
+            && self.gpu_gen == super::gpu::generation()
     }
 
     pub fn info(&self) -> &EncoderInfo {
@@ -886,11 +1012,67 @@ mod tests {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn hardware_all() {
+        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for c in available_codecs() {
             match check(c, true) {
                 Some(name) => println!("{c:?}: {name}"),
                 None => println!("{c:?}: 回退到其他编码器"),
             }
         }
+    }
+
+    #[test]
+    fn probe_args_parsing() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_probe_args(&s(&["h265"])).unwrap(),
+            (Codec::H265, None, None)
+        );
+        assert_eq!(
+            parse_probe_args(&s(&["av1", "--luid", "0x0000000100020003", "--vendor", "10de"])).unwrap(),
+            (Codec::AV1, Some(0x0000_0001_0002_0003), Some(0x10de))
+        );
+        assert_eq!(
+            parse_probe_args(&s(&["--vendor", "0X8086", "hevc"])).unwrap(),
+            (Codec::H265, None, Some(0x8086))
+        );
+        assert!(parse_probe_args(&s(&[])).is_err());
+        assert!(parse_probe_args(&s(&["vp9"])).is_err());
+        assert!(parse_probe_args(&s(&["h265", "--luid"])).is_err());
+        assert!(parse_probe_args(&s(&["h265", "--vendor", "zzzz"])).is_err());
+        assert!(parse_probe_args(&s(&["h265", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn gpu_preference_switching_clears_blacklist_and_forces_h264() {
+        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::host::gpu::set_preference_for_test(crate::host::gpu::GpuPreference::Auto);
+                clear_blacklist_for_test();
+            }
+        }
+        let _restore = Restore;
+
+        blacklist_codec(Codec::H265);
+        assert!(is_codec_blacklisted(Codec::H265));
+
+        crate::host::gpu::set_preference_for_test(crate::host::gpu::GpuPreference::Software);
+        assert!(!is_codec_blacklisted(Codec::H265));
+        assert_eq!(available_codecs(), vec![Codec::H264]);
+
+        let frame = synthetic(640, 360);
+        let settings = QualitySettings {
+            codec: Codec::H265,
+            max_short: 0,
+            ..Default::default()
+        };
+        let enc = Encoder::new(&frame, &settings, 2000, true, true, false).unwrap();
+        assert_eq!(enc.info().name, "OpenH264");
+        assert!(enc.compatible(&frame, &settings));
+
+        crate::host::gpu::set_preference_for_test(crate::host::gpu::GpuPreference::Auto);
+        assert!(!enc.compatible(&frame, &settings));
     }
 }

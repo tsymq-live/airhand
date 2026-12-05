@@ -10,6 +10,7 @@ import {
   type CloudDevicesSnapshot,
   type Codec,
   type DeviceStatusUpdate,
+  type GpuStatus,
   type Problem,
   type QualitySettings,
   type SavedDevice,
@@ -92,6 +93,8 @@ interface State {
   app: AppInfo | null;
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
+  /** 本机编码显卡列表与当前偏好（桌面版）；网页版、还没读到时为 null */
+  gpu: GpuStatus | null;
   decoders: Codec[];
   immersive: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
@@ -180,6 +183,7 @@ let state: State = {
   switchingServer: false,
   app: null,
   update: null,
+  gpu: null,
   decoders: ["h264"],
   immersive: false,
   enhance: loadEnhance(),
@@ -268,6 +272,7 @@ export const store = {
   },
   setApp: (app: AppInfo) => set({ app }),
   setUpdate: (update: UpdateStatus) => set({ update }),
+  setGpu: (gpu: GpuStatus | null) => set({ gpu }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {
     if (view === "new" && !state.draft) return store.newTab();

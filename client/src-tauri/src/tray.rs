@@ -9,6 +9,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Wry};
 
+use crate::host::gpu::{GpuPreference, GpuStatus};
 use crate::i18n::{self, Lang};
 use crate::status::{AppStatus, ServiceStatus};
 use crate::update::{Channel, UpdateProblem, UpdateState, UpdateStatus};
@@ -224,6 +225,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();
         menu.append(&MenuItem::with_id(app, id, title, enabled, None::<&str>)?)?;
+    }
+    if st.service.is_none_or(|s| s.connected)
+        && let Some(gpu) = &st.host.gpu
+    {
+        menu.append(&gpu_menu(app, gpu)?)?;
     }
     if st.update.enabled {
         menu.append(&update_menu(app, &st.update)?)?;
@@ -684,6 +690,90 @@ fn update_problem(p: &UpdateProblem) -> String {
         ),
         UpdateProblem::Install { .. } => tr!("安装失败", "installation failed"),
     }
+}
+
+/// 编码显卡子菜单：自动选择 / 检测到的本机显卡 / 仅软件编码 / 重新检测
+fn gpu_menu(app: &AppHandle, gpu: &GpuStatus) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, tr!("编码显卡", "Encoding GPU"), true)?;
+    let selectable = !gpu.env_override;
+    if gpu.env_override {
+        sub.append(&label(
+            app,
+            tr!(
+                "已由 AIRHAND_GPU 环境变量固定",
+                "Overridden by AIRHAND_GPU"
+            ),
+        )?)?;
+        sub.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    sub.append(&CheckMenuItem::with_id(
+        app,
+        "gpu_auto",
+        tr!("自动选择", "Automatic"),
+        selectable,
+        gpu.preference == GpuPreference::Auto,
+        None::<&str>,
+    )?)?;
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    if gpu.gpus.is_empty() {
+        sub.append(&label(
+            app,
+            tr!("未检测到硬件显卡", "No hardware GPU detected"),
+        )?)?;
+    } else {
+        for g in &gpu.gpus {
+            let mut text = g.name.clone();
+            if g.has_display {
+                text.push_str(&tr!(" · 当前显示器", " · Display"));
+            }
+            if !g.has_encoder {
+                text.push_str(&tr!(" · 无硬编", " · No HW"));
+            }
+            if let Some(d) = &g.detail {
+                text.push_str(&format!(" ({d})"));
+            }
+            let checked = matches!(&gpu.preference, GpuPreference::Device { id } if id == &g.id);
+            sub.append(&CheckMenuItem::with_id(
+                app,
+                format!("gpu_dev:{}", g.id),
+                text,
+                selectable,
+                checked,
+                None::<&str>,
+            )?)?;
+        }
+    }
+    if let GpuPreference::Device { id } = &gpu.preference
+        && !gpu.gpus.iter().any(|g| &g.id == id)
+    {
+        sub.append(&CheckMenuItem::with_id(
+            app,
+            format!("gpu_dev:{id}"),
+            format!(
+                "{} ({id})",
+                tr!("未找到已选显卡", "Selected GPU unavailable")
+            ),
+            selectable,
+            true,
+            None::<&str>,
+        )?)?;
+    }
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    sub.append(&CheckMenuItem::with_id(
+        app,
+        "gpu_software",
+        tr!("仅软件编码 (CPU)", "Software only (CPU)"),
+        selectable,
+        gpu.preference == GpuPreference::Software,
+        None::<&str>,
+    )?)?;
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    sub.append(&item(
+        app,
+        "gpu_refresh",
+        tr!("重新检测显卡", "Refresh GPUs"),
+    )?)?;
+    Ok(sub)
 }
 
 /// 语言子菜单。标题中英并列，看不懂当前语言的人也能找到；选项各用自己的语言书写。
