@@ -27,7 +27,6 @@ struct AuthSheet: View {
     private var acct: AccountManager { app.account }
     private var isSetup: Bool { acct.serverInfo?.needsSetup == true }
     private var regMode: String { AccountManager.normalizedRegistrationMode(acct.serverInfo?.registrationMode) }
-    private var serverHost: String { acct.apiUrl ?? acct.serverInfo?.publicApiUrl ?? app.settings.server }
     private var portalUrl: String? { acct.apiUrl ?? acct.serverInfo?.publicApiUrl }
 
     var body: some View {
@@ -113,21 +112,6 @@ struct AuthSheet: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.sub)
                 .multilineTextAlignment(.center)
-
-            if !serverHost.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "server.rack")
-                        .font(.caption2)
-                    Text(serverHost)
-                        .font(.caption2.monospaced())
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Theme.sub)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Theme.cardHi, in: Capsule())
-                .overlay(Capsule().stroke(Theme.stroke))
-            }
         }
     }
 

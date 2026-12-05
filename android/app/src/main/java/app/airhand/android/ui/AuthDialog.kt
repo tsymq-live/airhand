@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
@@ -77,7 +76,6 @@ import app.airhand.android.R
 import app.airhand.android.data.AccountAuthRules
 import app.airhand.android.data.AccountException
 import app.airhand.android.ui.theme.Brand
-import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.launch
 
 enum class AuthModalMode {
@@ -118,7 +116,6 @@ fun AuthDialog(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val acct by app.account.state.collectAsState()
-    val settings by app.settings.flow.collectAsState()
 
     var mode by remember(initialMode) { mutableStateOf(initialMode) }
     var username by remember { mutableStateOf("") }
@@ -140,7 +137,6 @@ fun AuthDialog(
 
     val isSetup = acct.serverInfo?.needsSetup == true
     val regMode = AccountAuthRules.normalizeRegistrationMode(acct.serverInfo?.registrationMode)
-    val serverHost = acct.apiUrl ?: acct.serverInfo?.publicApiUrl ?: settings.server
     val portalUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
 
     fun switchMode(next: AuthModalMode) {
@@ -356,35 +352,6 @@ fun AuthDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-
-                    if (serverHost.isNotBlank()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Dns,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(13.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    serverHost,
-                                    fontFamily = Mono,
-                                    fontSize = 11.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
 
                     if (!isSetup && !acct.browserLoginPending) {
                         AuthSegmentedTabs(

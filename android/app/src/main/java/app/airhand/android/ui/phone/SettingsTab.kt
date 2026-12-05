@@ -83,7 +83,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -203,7 +202,7 @@ fun SettingsTab(
             CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_network_device),
-                "${s.server} · ${Messages.server(ctx, server)}",
+                Messages.server(ctx, server),
             ) { category = SettingsCategory.NETWORK_DEVICE }
             // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
             CategoryRow(
@@ -307,23 +306,7 @@ fun SettingsTab(
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
                     SectionTitle(stringResource(R.string.settings_server))
-                    Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
-                    val learned = s.learnedFp
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.server_fingerprint),
-                        when {
-                            s.fingerprint.isNotBlank() -> s.fingerprint
-                            learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
-                            else -> stringResource(R.string.fingerprint_none)
-                        },
-                    ) { dialog = "fingerprint" }
-                    Text(
-                        Messages.server(ctx, server),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
-                    )
+                    Item(Icons.Outlined.Dns, stringResource(R.string.server), Messages.server(ctx, server))
 
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
@@ -380,33 +363,6 @@ fun SettingsTab(
     }
 
     when (dialog) {
-        "server" -> EditTextDialog(
-            title = stringResource(R.string.server_address),
-            initial = s.server,
-            placeholder = "relay.example.com:4433",
-            supporting = stringResource(R.string.server_address_hint),
-            keyboardType = KeyboardType.Uri,
-            validate = { v -> if (validServer(v)) null else ctx.getString(R.string.server_address_invalid) },
-            onDismiss = { dialog = null },
-            onSave = { v ->
-                dialog = null
-                app.updateSettings { it.copy(server = v.trim()) }
-            },
-        )
-        "fingerprint" -> EditTextDialog(
-            title = stringResource(R.string.server_fingerprint),
-            initial = s.fingerprint,
-            placeholder = "3A:5F:…",
-            supporting = stringResource(R.string.fingerprint_hint),
-            singleLine = false,
-            validate = { v -> Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) } },
-            onDismiss = { dialog = null },
-            onSave = { v ->
-                dialog = null
-                // 第一次连接时记下的指纹也不要了：填了指纹就用填的，清空了就下次连接时重新记
-                app.updateSettings { it.copy(fingerprint = v.trim(), trustedServer = "", trustedFp = "") }
-            },
-        )
         "name" -> EditTextDialog(
             title = stringResource(R.string.device_name),
             initial = s.deviceName,
@@ -678,14 +634,14 @@ private fun AccountSettingsPanel(
         }
         val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
         if (webUrl != null) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard), webUrl) {
+            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) {
                 openExternal(webUrl)
             }
         }
         Item(
             Icons.Outlined.DeleteSweep,
             stringResource(R.string.account_sign_out),
-            sess.server,
+            sess.user.label,
             warn = true,
             onClick = onSignOut,
         )
@@ -945,14 +901,16 @@ private fun CategoryRow(icon: ImageVector, title: String, summary: String, onCli
 private fun Item(
     icon: ImageVector,
     title: String,
-    value: String,
+    value: String? = null,
     enabled: Boolean = true,
     warn: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     ListItem(
         headlineContent = { Text(title) },
-        supportingContent = { Text(value, color = if (warn) Brand.warn else Color.Unspecified, maxLines = 3) },
+        supportingContent = if (!value.isNullOrEmpty()) {
+            { Text(value, color = if (warn) Brand.warn else Color.Unspecified, maxLines = 3) }
+        } else null,
         leadingContent = { Icon(icon, null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier

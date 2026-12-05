@@ -4,8 +4,6 @@ import UIKit
 /// 设置：账号、服务器、本机、远程控制的默认值、数据、关于
 struct SettingsView: View {
     @Bindable var app: AppModel
-    @State private var server = ""
-    @State private var fingerprint = ""
     @State private var name = ""
     @State private var confirmNewCode = false
     @State private var confirmForget = false
@@ -16,23 +14,8 @@ struct SettingsView: View {
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
 
-    private var serverError: String? {
-        let s = server.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { return nil }
-        guard let i = s.lastIndex(of: ":"), let port = Int(s[s.index(after: i)...]), port > 0, port < 65536, i != s.startIndex else {
-            return L.t("server_address_invalid")
-        }
-        return nil
-    }
-
-    private var fpError: String? {
-        let f = fingerprint.trimmingCharacters(in: .whitespaces)
-        return f.isEmpty ? nil : (Native.checkFingerprint(f) == nil ? nil : L.t("fingerprint_invalid"))
-    }
-
     private var dirty: Bool {
-        server.trimmingCharacters(in: .whitespaces) != app.settings.server || fingerprint.trimmingCharacters(in: .whitespaces) != app.settings.fingerprint
-            || name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName
+        name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName
     }
 
     var body: some View {
@@ -40,26 +23,13 @@ struct SettingsView: View {
             Form {
                 accountSection
 
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_address"), text: $server, prompt: Text("relay.example.com:4433"))
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        if let e = serverError { Text(e).font(.caption).foregroundStyle(Theme.bad) }
+                Section(L.t("settings_server")) {
+                    HStack {
+                        Text(L.t("settings_server"))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        ServerPill(app: app)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_fingerprint"), text: $fingerprint, prompt: Text(L.t("server_fingerprint")), axis: .vertical)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
-                        if let e = fpError {
-                            Text(e).font(.caption).foregroundStyle(Theme.bad)
-                        } else if fingerprint.isEmpty {
-                            Text(app.settings.trustFp.map { L.t("fingerprint_learned", String($0.prefix(12))) } ?? L.t("fingerprint_none"))
-                                .font(.caption).foregroundStyle(Theme.sub)
-                        }
-                    }
-                } header: {
-                    Text(L.t("settings_server"))
-                } footer: {
-                    Text(L.t("fingerprint_hint"))
                 }
 
                 Section(L.t("settings_this_device")) {
@@ -85,11 +55,8 @@ struct SettingsView: View {
                 if dirty {
                     Section {
                         Button(L.t("save")) { save() }
-                            .disabled(serverError != nil || fpError != nil)
                             .frame(maxWidth: .infinity)
                             .font(.headline)
-                    } footer: {
-                        Text(L.t("server_restart_note"))
                     }
                 }
 
@@ -267,10 +234,7 @@ struct SettingsView: View {
                 }
                 if let webUrl = acct.apiUrl ?? acct.serverInfo?.publicApiUrl, let url = URL(string: webUrl) {
                     Button { UIApplication.shared.open(url) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L.t("account_open_dashboard")).foregroundStyle(Theme.text)
-                            Text(webUrl).font(.caption).foregroundStyle(Theme.sub)
-                        }
+                        Text(L.t("account_open_dashboard")).foregroundStyle(Theme.text)
                     }
                 }
                 Button(L.t("account_sign_out"), role: .destructive) { confirmSignOut = true }
@@ -403,8 +367,6 @@ struct SettingsView: View {
     }
 
     private func load() {
-        server = app.settings.server
-        fingerprint = app.settings.fingerprint
         name = app.settings.deviceName
         hostCode = SavedHostCode.load()
         paired = PairingFile.pairedCount
@@ -412,21 +374,8 @@ struct SettingsView: View {
 
     private func save() {
         var s = app.settings
-        let newServer = server.trimmingCharacters(in: .whitespaces)
-        let newFp = fingerprint.trimmingCharacters(in: .whitespaces)
-        let serverChanged = newServer != s.server
-        if serverChanged || newFp != s.fingerprint {
-            // 换了服务器或者重新保存了指纹：忘掉第一次连接时记下的证书
-            s.trustServer = nil
-            s.trustFp = nil
-        }
-        s.server = newServer
-        s.fingerprint = newFp
         s.deviceName = name.trimmingCharacters(in: .whitespaces)
         app.settings = s
-        if serverChanged {
-            app.account.onServerSwitched(newServer)
-        }
         app.closeSession()
         app.closeTerminal()
         app.controller.restart()

@@ -426,7 +426,7 @@ fun ConnectTab(
 
         if (server is ServerState.Disconnected) {
             item {
-                ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) }, onOpenSettings)
+                ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) })
             }
         }
 
@@ -727,19 +727,9 @@ fun ConnectTab(
             onDismissRequest = { serverDetails = false },
             title = { Text(stringResource(R.string.server)) },
             text = {
-                Column {
-                    Text(app.settings.value.server, style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
             confirmButton = { TextButton(onClick = { serverDetails = false }) { Text(stringResource(R.string.close)) } },
-            dismissButton = {
-                TextButton(onClick = {
-                    serverDetails = false
-                    onOpenSettings()
-                }) { Text(stringResource(R.string.open_settings)) }
-            },
         )
     }
 }
@@ -1108,7 +1098,7 @@ private fun ActiveSessionCard(
 }
 
 @Composable
-private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
+private fun ServerProblemCard(text: String) {
     Card(
         Modifier
             .fillMaxWidth()
@@ -1116,14 +1106,13 @@ private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text,
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) }
         }
     }
 }
