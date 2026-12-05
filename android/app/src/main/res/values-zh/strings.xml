@@ -713,4 +713,10 @@
     <string name="account_refresh">刷新</string>
     <string name="account_badge">账号：%1$s</string>
     <string name="account_tv_manage_hint">分组与 OAuth 管理请在手机端设置或 Web 管理后台操作。</string>
+    <string name="server_connecting_short">连接中…</string>
+    <string name="connect_clear">清空</string>
+    <string name="share_saved_code_hint">已分配控制码，开始共享屏幕后即可连接</string>
+    <string name="account_group_empty">该分组下暂无设备</string>
+    <string name="settings_group_remote">远程控制</string>
+    <string name="settings_group_device">设备与关于</string>
 </resources>

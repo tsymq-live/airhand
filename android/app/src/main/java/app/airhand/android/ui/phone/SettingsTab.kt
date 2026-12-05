@@ -2,12 +2,19 @@ package app.airhand.android.ui.phone
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +36,6 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
@@ -50,8 +56,7 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -65,7 +70,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +80,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -83,6 +88,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,8 +112,10 @@ import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.IconBadge
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.SettingsCard
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
@@ -146,217 +154,391 @@ fun SettingsTab(
     val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    val scroll = rememberScrollState()
 
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category) { scroll.scrollTo(0) }
 
-    Column(
-        modifier
-            .verticalScroll(scroll)
-            .padding(bottom = 24.dp),
-    ) {
-        val current = category
-        if (current == null) {
-            Text(
-                stringResource(R.string.tab_settings),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 8.dp),
-            )
-            val onText = stringResource(R.string.on)
-            val offText = stringResource(R.string.off)
-            CategoryRow(
-                Icons.Outlined.Person,
-                stringResource(R.string.settings_account),
-                acct.session?.let { u ->
-                    stringResource(R.string.account_signed_in_summary, u.user.label, u.user.username)
-                } ?: stringResource(R.string.account_signed_out_summary),
-            ) { category = SettingsCategory.ACCOUNT }
-            CategoryRow(
-                Icons.Outlined.HighQuality,
-                stringResource(R.string.cat_video),
-                "${presetName(Preset.of(s.preset))} · ${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}",
-            ) { category = SettingsCategory.VIDEO }
-            CategoryRow(
-                Icons.AutoMirrored.Outlined.VolumeUp,
-                stringResource(R.string.cat_audio),
-                "${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText} · ${stringResource(R.string.av_sync)} ${if (s.avSync) onText else offText}",
-            ) { category = SettingsCategory.AUDIO }
-            CategoryRow(
-                Icons.Outlined.Mouse,
-                stringResource(R.string.cat_mouse_touch),
-                "${touchModeName(s.touchMode)} · ${stringResource(R.string.percent, s.wheelSpeed)} / ${stringResource(R.string.percent, s.touchScrollSpeed)}",
-            ) { category = SettingsCategory.MOUSE_TOUCH }
-            CategoryRow(
-                Icons.Outlined.Keyboard,
-                stringResource(R.string.cat_keyboard),
-                "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
-            ) { category = SettingsCategory.KEYBOARD }
-            CategoryRow(
-                Icons.Outlined.SportsEsports,
-                stringResource(R.string.cat_on_screen_keys),
-                "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
-            ) { category = SettingsCategory.ON_SCREEN_KEYS }
-            CategoryRow(
-                Icons.Outlined.Dns,
-                stringResource(R.string.cat_network_device),
-                Messages.server(ctx, server),
-            ) { category = SettingsCategory.NETWORK_DEVICE }
-            CategoryRow(
-                Icons.Outlined.Info,
-                stringResource(R.string.cat_about_data),
-                if (app.updater.enabled && update is UpdateState.Available) {
-                    Messages.update(ctx, update)
-                } else if (crashes.count > 0) {
-                    "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
-                } else {
-                    "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
-                },
-            ) { category = SettingsCategory.ABOUT }
-        } else {
-            val title = stringResource(
-                when (current) {
-                    SettingsCategory.ACCOUNT -> R.string.settings_account
-                    SettingsCategory.VIDEO -> R.string.cat_video
-                    SettingsCategory.AUDIO -> R.string.cat_audio
-                    SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
-                    SettingsCategory.KEYBOARD -> R.string.cat_keyboard
-                    SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
-                    SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
-                    SettingsCategory.ABOUT -> R.string.cat_about_data
-                },
-            )
-            Row(
-                Modifier.padding(start = 8.dp, top = 12.dp, end = 20.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { category = null }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
-                }
-                Text(title, style = MaterialTheme.typography.titleLarge)
+    AnimatedContent(
+        targetState = category,
+        modifier = modifier,
+        transitionSpec = {
+            if (targetState != null) {
+                (fadeIn() + slideInHorizontally { it / 6 }) togetherWith (fadeOut() + slideOutHorizontally { -it / 6 })
+            } else {
+                (fadeIn() + slideInHorizontally { -it / 6 }) togetherWith (fadeOut() + slideOutHorizontally { it / 6 })
             }
-
-            when (current) {
-                SettingsCategory.ACCOUNT -> {
-                    AccountSettingsPanel(
-                        acct = acct,
-                        host = host,
-                        app = app,
-                        snackbar = snackbar,
-                        onOpenAuth = onOpenAuth,
-                        onSignOut = { dialog = "signOut" },
-                        onUnbindThis = { dialog = "unbindThis" },
-                    )
-                }
-                SettingsCategory.VIDEO -> {
-                    Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
-                    Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
-                        app.updateSettings { it.copy(showStats = v) }
-                    }
-                    Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
-                        app.updateSettings { it.copy(autoRotate = v) }
-                    }
-                }
-                SettingsCategory.AUDIO -> {
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
-                        app.updateSettings { it.copy(audio = v) }
-                    }
-                    Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
-                        app.updateSettings { it.copy(avSync = v) }
-                    }
-                }
-                SettingsCategory.MOUSE_TOUCH -> {
-                    Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
-                    Toggle(Icons.Outlined.Mouse, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
-                        app.updateSettings { it.copy(localCursor = v) }
-                    }
-                    SectionTitle(stringResource(R.string.scroll_section_mouse))
-                    Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
-                    Item(Icons.Outlined.Mouse, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
-                    Toggle(Icons.Outlined.Gesture, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
-                        app.updateSettings { it.copy(smoothWheel = v) }
-                    }
-                    Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
-                        app.updateSettings { it.copy(reverseWheel = v) }
-                    }
-                    SectionTitle(stringResource(R.string.scroll_section_touch))
-                    Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
-                    Toggle(Icons.Outlined.Gesture, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
-                        app.updateSettings { it.copy(touchScrollFling = v) }
-                    }
-                }
-                SettingsCategory.KEYBOARD -> {
-                    Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
-                        app.updateSettings { it.copy(doubleTapKeyboard = v) }
-                    }
-                }
-                SettingsCategory.ON_SCREEN_KEYS -> {
-                    Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
-                        app.updateSettings { it.copy(navKeys = v) }
-                    }
+        },
+        label = "settings-nav",
+    ) { current ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+        ) {
+            if (current == null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        stringResource(R.string.on_screen_keys_game_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
+                        stringResource(R.string.tab_settings),
+                        style = MaterialTheme.typography.titleLarge,
                     )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
-                SettingsCategory.NETWORK_DEVICE -> {
-                    SectionTitle(stringResource(R.string.settings_server))
-                    Item(Icons.Outlined.Dns, stringResource(R.string.server), Messages.server(ctx, server))
 
-                    SectionTitle(stringResource(R.string.settings_this_device))
-                    Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
-                    val saved = host.code ?: app.hostCodes.load()?.code?.toString()
-                    Item(
-                        Icons.Outlined.Refresh,
-                        stringResource(R.string.share_new_code),
-                        if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
-                        enabled = saved != null,
-                    ) { dialog = "newCode" }
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.settings_paired),
-                        if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
-                        enabled = paired > 0,
-                    ) { dialog = "forgetPaired" }
-                }
-                SettingsCategory.ABOUT -> {
-                    SectionTitle(stringResource(R.string.settings_data))
-                    Item(
-                        Icons.Outlined.DeleteSweep,
-                        stringResource(R.string.clear_devices),
-                        stringResource(R.string.clear_devices_desc, devices.size),
-                        enabled = devices.isNotEmpty(),
-                    ) { dialog = "clear" }
-                    Text(
-                        stringResource(R.string.data_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-                    )
-
-                    SectionTitle(stringResource(R.string.settings_about))
-                    Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
-                    if (app.updater.enabled) {
-                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
-                            app.updateSettings { it.copy(checkUpdates = v) }
+                SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    val user = acct.session?.user
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { category = SettingsCategory.ACCOUNT }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (user != null) {
+                                Text(
+                                    user.label.firstOrNull()?.uppercase() ?: "U",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Person, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        if (user != null) {
+                            val roleLabel = stringResource(
+                                if (user.role == "admin") R.string.account_role_admin else R.string.account_role_user,
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        user.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                    ) {
+                                        Text(
+                                            roleLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "@${user.username}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    stringResource(R.string.settings_account),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                                Text(
+                                    stringResource(R.string.account_signed_out_summary),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Button(
+                                onClick = { onOpenAuth(AuthModalMode.LOGIN) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(stringResource(R.string.account_sign_in_short), style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
-                    Item(
-                        Icons.Outlined.BugReport,
-                        stringResource(R.string.crash_log),
-                        if (crashes.count == 0) {
-                            stringResource(R.string.crash_log_none)
+                }
+
+                val onText = stringResource(R.string.on)
+                val offText = stringResource(R.string.off)
+
+                SectionTitle(stringResource(R.string.settings_group_remote))
+                SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                    CategoryRow(
+                        Icons.Outlined.HighQuality,
+                        stringResource(R.string.cat_video),
+                        "${presetName(Preset.of(s.preset))} · ${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}",
+                    ) { category = SettingsCategory.VIDEO }
+                    SettingsDivider()
+                    CategoryRow(
+                        Icons.AutoMirrored.Outlined.VolumeUp,
+                        stringResource(R.string.cat_audio),
+                        "${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText} · ${stringResource(R.string.av_sync)} ${if (s.avSync) onText else offText}",
+                    ) { category = SettingsCategory.AUDIO }
+                    SettingsDivider()
+                    CategoryRow(
+                        Icons.Outlined.Mouse,
+                        stringResource(R.string.cat_mouse_touch),
+                        "${touchModeName(s.touchMode)} · ${stringResource(R.string.percent, s.wheelSpeed)} / ${stringResource(R.string.percent, s.touchScrollSpeed)}",
+                    ) { category = SettingsCategory.MOUSE_TOUCH }
+                    SettingsDivider()
+                    CategoryRow(
+                        Icons.Outlined.Keyboard,
+                        stringResource(R.string.cat_keyboard),
+                        "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
+                    ) { category = SettingsCategory.KEYBOARD }
+                    SettingsDivider()
+                    CategoryRow(
+                        Icons.Outlined.SportsEsports,
+                        stringResource(R.string.cat_on_screen_keys),
+                        "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
+                    ) { category = SettingsCategory.ON_SCREEN_KEYS }
+                }
+
+                val hasUpdate = app.updater.enabled && update is UpdateState.Available
+                SectionTitle(stringResource(R.string.settings_group_device))
+                SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                    CategoryRow(
+                        Icons.Outlined.Dns,
+                        stringResource(R.string.cat_network_device),
+                        Messages.server(ctx, server),
+                    ) { category = SettingsCategory.NETWORK_DEVICE }
+                    SettingsDivider()
+                    CategoryRow(
+                        Icons.Outlined.Info,
+                        stringResource(R.string.cat_about_data),
+                        if (hasUpdate) {
+                            Messages.update(ctx, update)
+                        } else if (crashes.count > 0) {
+                            "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
                         } else {
-                            pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
+                            "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
                         },
-                        enabled = crashes.count > 0,
-                    ) { dialog = "crashLog" }
+                        badgeDot = hasUpdate,
+                    ) { category = SettingsCategory.ABOUT }
+                }
+            } else {
+                val title = stringResource(
+                    when (current) {
+                        SettingsCategory.ACCOUNT -> R.string.settings_account
+                        SettingsCategory.VIDEO -> R.string.cat_video
+                        SettingsCategory.AUDIO -> R.string.cat_audio
+                        SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
+                        SettingsCategory.KEYBOARD -> R.string.cat_keyboard
+                        SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
+                        SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
+                        SettingsCategory.ABOUT -> R.string.cat_about_data
+                    },
+                )
+                Row(
+                    Modifier.padding(start = 8.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { category = null }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                    }
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                }
+
+                when (current) {
+                    SettingsCategory.ACCOUNT -> {
+                        AccountSettingsPanel(
+                            acct = acct,
+                            host = host,
+                            app = app,
+                            snackbar = snackbar,
+                            onOpenAuth = onOpenAuth,
+                            onSignOut = { dialog = "signOut" },
+                            onUnbindThis = { dialog = "unbindThis" },
+                        )
+                    }
+                    SettingsCategory.VIDEO -> {
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
+                                app.updateSettings { it.copy(showStats = v) }
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
+                                app.updateSettings { it.copy(autoRotate = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.AUDIO -> {
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
+                                app.updateSettings { it.copy(audio = v) }
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
+                                app.updateSettings { it.copy(avSync = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.MOUSE_TOUCH -> {
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Mouse, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
+                                app.updateSettings { it.copy(localCursor = v) }
+                            }
+                        }
+                        SectionTitle(stringResource(R.string.scroll_section_mouse))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
+                            SettingsDivider()
+                            Item(Icons.Outlined.Mouse, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Gesture, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
+                                app.updateSettings { it.copy(smoothWheel = v) }
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
+                                app.updateSettings { it.copy(reverseWheel = v) }
+                            }
+                        }
+                        SectionTitle(stringResource(R.string.scroll_section_touch))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Gesture, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
+                                app.updateSettings { it.copy(touchScrollFling = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.KEYBOARD -> {
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
+                                app.updateSettings { it.copy(doubleTapKeyboard = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.ON_SCREEN_KEYS -> {
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
+                                app.updateSettings { it.copy(navKeys = v) }
+                            }
+                        }
+                        Text(
+                            stringResource(R.string.on_screen_keys_game_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
+                    }
+                    SettingsCategory.NETWORK_DEVICE -> {
+                        SectionTitle(stringResource(R.string.settings_server), Modifier.padding(top = 4.dp))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Dns, stringResource(R.string.server), Messages.server(ctx, server))
+                        }
+
+                        SectionTitle(stringResource(R.string.settings_this_device))
+                        val saved = host.code ?: app.hostCodes.load()?.code?.toString()
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
+                            SettingsDivider()
+                            Item(
+                                Icons.Outlined.Refresh,
+                                stringResource(R.string.share_new_code),
+                                if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
+                                enabled = saved != null,
+                            ) { dialog = "newCode" }
+                            SettingsDivider()
+                            Item(
+                                Icons.Outlined.VerifiedUser,
+                                stringResource(R.string.settings_paired),
+                                if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
+                                enabled = paired > 0,
+                            ) { dialog = "forgetPaired" }
+                        }
+                    }
+                    SettingsCategory.ABOUT -> {
+                        SectionTitle(stringResource(R.string.settings_data), Modifier.padding(top = 4.dp))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(
+                                Icons.Outlined.DeleteSweep,
+                                stringResource(R.string.clear_devices),
+                                stringResource(R.string.clear_devices_desc, devices.size),
+                                enabled = devices.isNotEmpty(),
+                            ) { dialog = "clear" }
+                        }
+                        Text(
+                            stringResource(R.string.data_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
+
+                        SectionTitle(stringResource(R.string.settings_about))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                            if (app.updater.enabled) {
+                                SettingsDivider()
+                                UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                                    app.updateSettings { it.copy(checkUpdates = v) }
+                                }
+                            }
+                            SettingsDivider()
+                            Item(
+                                Icons.Outlined.BugReport,
+                                stringResource(R.string.crash_log),
+                                if (crashes.count == 0) {
+                                    stringResource(R.string.crash_log_none)
+                                } else {
+                                    pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
+                                },
+                                enabled = crashes.count > 0,
+                            ) { dialog = "crashLog" }
+                        }
+                        if (app.updater.enabled) {
+                            val updateNote = when {
+                                !app.updater.canInstall -> R.string.update_debug_note
+                                update.release != null -> R.string.update_restart_note
+                                else -> null
+                            }
+                            if (updateNote != null) {
+                                Text(
+                                    stringResource(updateNote),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     when (dialog) {
@@ -546,48 +728,100 @@ private fun AccountSettingsPanel(
     }
 
     if (acct.serverInfo?.needsSetup == true) {
-        Item(
-            Icons.Outlined.Info,
-            stringResource(R.string.settings_account),
-            stringResource(R.string.account_setup_needed),
-            warn = true,
-        ) { onOpenAuth(AuthModalMode.LOGIN) }
+        SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Item(
+                Icons.Outlined.Info,
+                stringResource(R.string.settings_account),
+                stringResource(R.string.account_setup_needed),
+                warn = true,
+            ) { onOpenAuth(AuthModalMode.LOGIN) }
+        }
     }
 
     val sess = acct.session
     if (sess != null) {
         val role = stringResource(if (sess.user.role == "admin") R.string.account_role_admin else R.string.account_role_user)
-        Item(Icons.Outlined.Person, sess.user.label, "@${sess.user.username} · $role")
-        Item(
-            Icons.Outlined.Sync,
-            stringResource(R.string.account_sync_now),
-            if (acct.loading) "…" else stringResource(R.string.account_synced),
-            enabled = !acct.loading,
-        ) { launchWithDoneMsg(R.string.account_synced) { app.account.refreshDevices() } }
-        if (acct.hostBinding != null) {
-            Item(
-                Icons.Outlined.VerifiedUser,
-                stringResource(R.string.account_unbind_this),
-                stringResource(R.string.share_bound_desc, sess.user.label),
-                enabled = !acct.loading,
-                onClick = onUnbindThis,
-            )
-        } else {
-            Item(
-                Icons.Outlined.VerifiedUser,
-                stringResource(R.string.account_bind_this),
-                stringResource(R.string.share_unbound_desc, sess.user.label),
-                enabled = !acct.loading,
+        SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
-                launchWithDoneMsg(R.string.account_bind_done) { app.account.bindThisDevice(currentCode = code) }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        sess.user.label.firstOrNull()?.uppercase() ?: "U",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            sess.user.label,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                            Text(
+                                role,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        "@${sess.user.username}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
-        val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
-        if (webUrl != null) {
-            Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }
+        SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Item(
+                Icons.Outlined.Sync,
+                stringResource(R.string.account_sync_now),
+                if (acct.loading) "…" else stringResource(R.string.account_synced),
+                enabled = !acct.loading,
+            ) { launchWithDoneMsg(R.string.account_synced) { app.account.refreshDevices() } }
+            SettingsDivider()
+            if (acct.hostBinding != null) {
+                Item(
+                    Icons.Outlined.VerifiedUser,
+                    stringResource(R.string.account_unbind_this),
+                    stringResource(R.string.share_bound_desc, sess.user.label),
+                    enabled = !acct.loading,
+                    onClick = onUnbindThis,
+                )
+            } else {
+                Item(
+                    Icons.Outlined.VerifiedUser,
+                    stringResource(R.string.account_bind_this),
+                    stringResource(R.string.share_unbound_desc, sess.user.label),
+                    enabled = !acct.loading,
+                ) {
+                    val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
+                    launchWithDoneMsg(R.string.account_bind_done) { app.account.bindThisDevice(currentCode = code) }
+                }
+            }
+            val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
+            if (webUrl != null) {
+                SettingsDivider()
+                Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }
+            }
+            SettingsDivider()
+            Item(Icons.Outlined.DeleteSweep, stringResource(R.string.account_sign_out), sess.user.label, warn = true, onClick = onSignOut)
         }
-        Item(Icons.Outlined.DeleteSweep, stringResource(R.string.account_sign_out), sess.user.label, warn = true, onClick = onSignOut)
     } else {
         val needsSetup = acct.serverInfo?.needsSetup == true
         val regText = when (AccountAuthRules.normalizeRegistrationMode(acct.serverInfo?.registrationMode)) {
@@ -595,14 +829,7 @@ private fun AccountSettingsPanel(
             "admin_only" -> stringResource(R.string.account_registration_closed)
             else -> stringResource(R.string.account_registration_open)
         }
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
+        SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -657,34 +884,37 @@ private fun AccountSettingsPanel(
                 }
             }
         }
-        Item(
-            Icons.Outlined.Sync,
-            if (acct.browserLoginPending) stringResource(R.string.account_browser_waiting) else stringResource(R.string.account_sign_in_browser),
-            if (acct.browserLoginPending) stringResource(R.string.account_browser_hint) else regText,
-            enabled = !acct.loading,
-        ) {
-            if (acct.browserLoginPending) {
-                app.account.cancelBrowserLogin()
-            } else {
-                scope.launch {
-                    runCatching { app.account.startBrowserLogin() }
-                        .onSuccess { start -> openExternal(start.loginUrl) }
-                        .onFailure { err -> snackbar.showSnackbar(err.message ?: ctx.getString(R.string.account_sign_in)) }
-                }
-            }
-        }
-        val oauth = acct.serverInfo?.oauth
-        listOf(
-            Triple(oauth?.google == true, "google", R.string.account_oauth_google),
-            Triple(oauth?.github == true, "github", R.string.account_oauth_github),
-            Triple(oauth?.wechat == true, "wechat", R.string.account_oauth_wechat),
-        ).forEach { (enabled, provider, labelRes) ->
-            if (enabled) {
-                Item(Icons.Outlined.Dns, stringResource(labelRes), regText, enabled = !acct.loading) {
+        SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Item(
+                Icons.Outlined.Sync,
+                if (acct.browserLoginPending) stringResource(R.string.account_browser_waiting) else stringResource(R.string.account_sign_in_browser),
+                if (acct.browserLoginPending) stringResource(R.string.account_browser_hint) else regText,
+                enabled = !acct.loading,
+            ) {
+                if (acct.browserLoginPending) {
+                    app.account.cancelBrowserLogin()
+                } else {
                     scope.launch {
                         runCatching { app.account.startBrowserLogin() }
-                            .onSuccess { s -> openExternal(app.account.oauthUrl(provider, s)) }
-                            .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                            .onSuccess { start -> openExternal(start.loginUrl) }
+                            .onFailure { err -> snackbar.showSnackbar(err.message ?: ctx.getString(R.string.account_sign_in)) }
+                    }
+                }
+            }
+            val oauth = acct.serverInfo?.oauth
+            listOf(
+                Triple(oauth?.google == true, "google", R.string.account_oauth_google),
+                Triple(oauth?.github == true, "github", R.string.account_oauth_github),
+                Triple(oauth?.wechat == true, "wechat", R.string.account_oauth_wechat),
+            ).forEach { (enabled, provider, labelRes) ->
+                if (enabled) {
+                    SettingsDivider()
+                    Item(Icons.Outlined.Dns, stringResource(labelRes), regText, enabled = !acct.loading) {
+                        scope.launch {
+                            runCatching { app.account.startBrowserLogin() }
+                                .onSuccess { s -> openExternal(app.account.oauthUrl(provider, s)) }
+                                .onFailure { e -> snackbar.showSnackbar(e.message ?: "OAuth failed") }
+                        }
                     }
                 }
             }
@@ -761,23 +991,13 @@ private fun UpdateItems(
         if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
     }
     if (release != null) {
+        SettingsDivider()
         Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
     }
+    SettingsDivider()
     Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
+    SettingsDivider()
     Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
-    val note = when {
-        !updater.canInstall -> R.string.update_debug_note
-        release != null -> R.string.update_restart_note
-        else -> null
-    }
-    if (note != null) {
-        Text(
-            stringResource(note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-        )
-    }
 }
 
 @Composable
@@ -810,12 +1030,33 @@ private fun ChoiceLabel(title: String, desc: String) {
 }
 
 @Composable
-private fun CategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
+private fun SettingsDivider() {
+    HorizontalDivider(
+        Modifier.padding(start = 68.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    )
+}
+
+@Composable
+private fun CategoryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    badgeDot: Boolean = false,
+    onClick: () -> Unit,
+) {
     ListItem(
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
+        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium)) },
         supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        leadingContent = { IconBadge(icon) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (badgeDot) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -838,10 +1079,16 @@ private fun Item(
         supportingContent = if (!value.isNullOrEmpty()) {
             { Text(value, color = if (warn) Brand.warn else Color.Unspecified, maxLines = 3) }
         } else null,
-        leadingContent = { Icon(icon, null) },
+        leadingContent = {
+            IconBadge(
+                icon,
+                tint = if (warn) Brand.warn else MaterialTheme.colorScheme.primary,
+            )
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
             .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 4.dp),
     )
@@ -852,7 +1099,7 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
-        leadingContent = { Icon(icon, null) },
+        leadingContent = { IconBadge(icon) },
         trailingContent = { Switch(checked = value, onCheckedChange = onChange) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier

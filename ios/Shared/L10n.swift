@@ -349,6 +349,14 @@ enum L {
         "account_unbind_device_text": "解绑“%@”？后续需输入配对码连接。",
         "account_refresh": "刷新",
         "account_badge": "账号：%@",
+        "server_short_online": "在线",
+        "server_short_connecting": "连接中…",
+        "server_short_offline": "离线",
+        "connect_clear": "清空",
+        "more": "更多",
+        "share_binding_title": "账号绑定",
+        "share_saved_code_hint": "已分配控制码，开始共享屏幕后即可连接",
+        "account_group_empty": "该分组下暂无设备",
     ]
 
     static let enTable: [String: String] = [
@@ -689,6 +697,14 @@ enum L {
         "account_unbind_device_text": "Unbind “%@”? Future connections require pairing.",
         "account_refresh": "Refresh",
         "account_badge": "Account: %@",
+        "server_short_online": "Online",
+        "server_short_connecting": "Connecting…",
+        "server_short_offline": "Offline",
+        "connect_clear": "Clear",
+        "more": "More",
+        "share_binding_title": "Account binding",
+        "share_saved_code_hint": "Assigned control code; start sharing to allow connections",
+        "account_group_empty": "No devices in this group",
     ]
 }
 

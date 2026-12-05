@@ -720,4 +720,10 @@
     <string name="account_refresh">Refresh</string>
     <string name="account_badge">Account: %1$s</string>
     <string name="account_tv_manage_hint">Manage groups and OAuth in phone Settings or the web dashboard.</string>
+    <string name="server_connecting_short">Connecting…</string>
+    <string name="connect_clear">Clear</string>
+    <string name="share_saved_code_hint">Assigned control code; start sharing to allow connections</string>
+    <string name="account_group_empty">No devices in this group</string>
+    <string name="settings_group_remote">Remote control</string>
+    <string name="settings_group_device">Device &amp; about</string>
 </resources>
