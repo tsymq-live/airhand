@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{
-    USER_SESSION_TTL_SECS, generate_device_token, generate_invite_code, generate_user_token,
-    hash_password, hash_token, validate_password, validate_username, verify_password,
+    USER_SESSION_TTL_SECS, generate_device_token, generate_invite_code, generate_relay_node_token,
+    generate_user_token, hash_password, hash_token, validate_password, validate_username,
+    verify_password,
 };
 use crate::db;
 use crate::oauth::{OAuthProfile, OAuthProvider};
 use crate::settings::{RuntimeSettings, Settings, SettingsDefaults};
+use crate::ticket::TicketSigner;
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -126,6 +128,7 @@ pub struct VerifiedDevice {
     pub device_id: String,
     pub user_id: String,
     pub username: String,
+    pub preferred_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +144,7 @@ pub struct OwnedDeviceRecord {
     pub alias: String,
     pub host_key: String,
     pub prefs: serde_json::Value,
+    pub preferred_node_id: Option<String>,
     pub created_at: i64,
     pub last_seen_at: i64,
 }
@@ -166,8 +170,50 @@ pub struct SavedDeviceRecord {
     pub host_key: String,
     pub resume_token: Option<Vec<u8>>,
     pub prefs: serde_json::Value,
+    pub preferred_node_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayNodeRecord {
+    pub id: String,
+    pub name: String,
+    pub region: String,
+    pub public_addr: String,
+    pub cert_fp: String,
+    pub weight: i64,
+    pub max_bandwidth_mbps: i64,
+    pub max_sessions: i64,
+    pub draining: bool,
+    pub disabled: bool,
+    pub status: String,
+    pub version: String,
+    pub last_heartbeat_at: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateRelayNodeParams {
+    pub name: String,
+    pub region: String,
+    pub public_addr: String,
+    pub weight: Option<i64>,
+    pub max_bandwidth_mbps: Option<i64>,
+    pub max_sessions: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateRelayNodeParams {
+    pub name: Option<String>,
+    pub region: Option<String>,
+    pub public_addr: Option<String>,
+    pub weight: Option<i64>,
+    pub max_bandwidth_mbps: Option<i64>,
+    pub max_sessions: Option<i64>,
+    pub draining: Option<bool>,
+    pub disabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +241,8 @@ pub struct NewConnectionLog {
     pub controller_ip: String,
     pub same_account: bool,
     pub guest_throttled: bool,
+    pub relay_node_id: Option<String>,
+    pub relay_node_name: String,
     pub started_at: i64,
 }
 
@@ -212,6 +260,8 @@ pub struct ConnectionLogEntry {
     pub controller_ip: String,
     pub same_account: bool,
     pub guest_throttled: bool,
+    pub relay_node_id: Option<String>,
+    pub relay_node_name: String,
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub relay_bytes: u64,
@@ -228,6 +278,7 @@ pub struct BindDeviceParams {
     pub code: Option<u32>,
     pub prefs: Option<serde_json::Value>,
     pub group_id: Option<String>,
+    pub preferred_node_id: Option<String>,
 }
 
 pub struct SavedDeviceUpsert {
@@ -240,6 +291,7 @@ pub struct SavedDeviceUpsert {
     pub host_key: String,
     pub resume_token: Option<Vec<u8>>,
     pub prefs: Option<serde_json::Value>,
+    pub preferred_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -296,6 +348,7 @@ pub struct ConnectionLogFilter {
     pub user: Option<String>,
     pub host_code: Option<u32>,
     pub ip: Option<String>,
+    pub node_id: Option<String>,
     pub end_reason: Option<String>,
     pub from_ts: Option<i64>,
     pub to_ts: Option<i64>,
@@ -322,6 +375,7 @@ pub struct StorageStats {
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     settings: Arc<RuntimeSettings>,
+    ticket_signer: Arc<TicketSigner>,
 }
 
 impl Store {
@@ -335,14 +389,45 @@ impl Store {
         let rows = load_settings_rows(&conn)?;
         settings.apply_db_rows(&rows);
         let runtime = RuntimeSettings::new(settings);
+
+        let existing_pkcs8: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'relay_ticket_ed25519_pkcs8'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let prev_pub: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'relay_ticket_prev_pubkey'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (ticket_signer, created_pkcs8) =
+            TicketSigner::from_pkcs8_or_generate(existing_pkcs8.as_deref(), prev_pub)?;
+        if let Some(pkcs8) = created_pkcs8 {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('relay_ticket_ed25519_pkcs8', ?1)",
+                [pkcs8],
+            )?;
+        }
+        // 启动时将所有边缘节点持久化状态归位为 offline，等待 WSS 心跳恢复。
+        let _ = conn.execute("UPDATE relay_nodes SET status = 'offline'", []);
+
         Ok(Arc::new(Self {
             db: Arc::new(Mutex::new(conn)),
             settings: runtime,
+            ticket_signer: Arc::new(ticket_signer),
         }))
     }
 
     pub fn settings(&self) -> Arc<RuntimeSettings> {
         self.settings.clone()
+    }
+
+    pub fn ticket_signer(&self) -> Arc<TicketSigner> {
+        self.ticket_signer.clone()
     }
 
     async fn db_task<F, T>(&self, f: F) -> StoreResult<T>
@@ -1513,10 +1598,19 @@ impl Store {
                     .take(128)
                     .collect();
                 let code = p.code.unwrap_or(0) as i64;
+                let pref_node = p
+                    .preferred_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(nid) = &pref_node {
+                    ensure_relay_node_exists(&tx, nid)?;
+                }
                 tx.execute(
                     "INSERT INTO account_devices
-                     (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, prefs_json, created_at, last_seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, prefs_json, preferred_node_id, created_at, last_seen_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         &id,
                         &p.user_id,
@@ -1528,6 +1622,7 @@ impl Store {
                         alias,
                         host_key,
                         prefs_json,
+                        pref_node,
                         now,
                         now
                     ],
@@ -1550,23 +1645,26 @@ impl Store {
         }
         let token_hash = hash_token(raw_token);
         self.db_task(move |conn| {
-            let row: Option<(String, String, String, i64)> = conn
+            let row: Option<(String, String, String, Option<String>, i64)> = conn
                 .query_row(
-                    "SELECT d.id, u.id, u.username, u.disabled
+                    "SELECT d.id, u.id, u.username, d.preferred_node_id, u.disabled
                      FROM account_devices d
                      JOIN users u ON u.id = d.user_id
                      WHERE d.device_token_hash = ?1",
                     [&token_hash],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            Ok(row.and_then(|(device_id, user_id, username, disabled)| {
-                (disabled == 0).then_some(VerifiedDevice {
-                    device_id,
-                    user_id,
-                    username,
-                })
-            }))
+            Ok(row.and_then(
+                |(device_id, user_id, username, preferred_node_id, disabled)| {
+                    (disabled == 0).then_some(VerifiedDevice {
+                        device_id,
+                        user_id,
+                        username,
+                        preferred_node_id,
+                    })
+                },
+            ))
         })
         .await
     }
@@ -1640,7 +1738,7 @@ impl Store {
         self.db_task(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
                  FROM account_devices d
                  JOIN users u ON u.id = d.user_id
                  WHERE d.user_id = ?1
@@ -1658,7 +1756,7 @@ impl Store {
         self.db_task(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
                  FROM account_devices d
                  JOIN users u ON u.id = d.user_id
                  ORDER BY d.last_seen_at DESC",
@@ -1678,6 +1776,7 @@ impl Store {
         alias: Option<String>,
         group_id: Option<Option<String>>,
         prefs: Option<serde_json::Value>,
+        preferred_node_id: Option<Option<String>>,
     ) -> StoreResult<OwnedDeviceRecord> {
         let user_id = user_id.to_string();
         let device_id = device_id.to_string();
@@ -1707,14 +1806,27 @@ impl Store {
                 Some(None) => None,
                 None => cur.group_id.clone(),
             };
+            let final_pref_node = match preferred_node_id {
+                Some(Some(nid)) => {
+                    let trimmed = nid.trim().to_string();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        ensure_relay_node_exists(&tx, &trimmed)?;
+                        Some(trimmed)
+                    }
+                }
+                Some(None) => None,
+                None => cur.preferred_node_id.clone(),
+            };
             let final_alias = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
             let final_prefs = validated_prefs
                 .unwrap_or_else(|| serde_json::to_string(&cur.prefs).unwrap_or_else(|_| "{}".into()));
             tx.execute(
-                "UPDATE account_devices SET alias = ?1, group_id = ?2, prefs_json = ?3 WHERE id = ?4",
-                params![final_alias, final_group, final_prefs, &device_id],
+                "UPDATE account_devices SET alias = ?1, group_id = ?2, prefs_json = ?3, preferred_node_id = ?4 WHERE id = ?5",
+                params![final_alias, final_group, final_prefs, final_pref_node, &device_id],
             )?;
             let updated = get_owned_device(&tx, &device_id)?.expect("device exists");
             tx.commit()?;
@@ -1916,7 +2028,7 @@ impl Store {
         let user_id = user_id.to_string();
         self.db_task(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at
+                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
                  FROM saved_devices WHERE user_id = ?1
                  ORDER BY updated_at DESC",
             )?;
@@ -1958,6 +2070,15 @@ impl Store {
                     ));
                 }
             }
+            let pref_node = s
+                .preferred_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            if let Some(nid) = &pref_node {
+                ensure_relay_node_exists(&tx, nid)?;
+            }
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT id FROM saved_devices WHERE user_id = ?1 AND code = ?2",
@@ -1971,8 +2092,8 @@ impl Store {
             let host_os: String = s.host_os.trim().chars().take(64).collect();
             let host_key: String = s.host_key.trim().chars().take(128).collect();
             tx.execute(
-                "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12)
+                "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)
                  ON CONFLICT(user_id, code) DO UPDATE SET
                     group_id = excluded.group_id,
                     alias = CASE WHEN excluded.alias != '' THEN excluded.alias ELSE saved_devices.alias END,
@@ -1981,6 +2102,7 @@ impl Store {
                     host_key = CASE WHEN excluded.host_key != '' THEN excluded.host_key ELSE saved_devices.host_key END,
                     resume_token = COALESCE(excluded.resume_token, saved_devices.resume_token),
                     prefs_json = COALESCE(?10, saved_devices.prefs_json),
+                    preferred_node_id = COALESCE(excluded.preferred_node_id, saved_devices.preferred_node_id),
                     updated_at = excluded.updated_at",
                 params![
                     &id,
@@ -1993,12 +2115,13 @@ impl Store {
                     host_key,
                     s.resume_token,
                     prefs_json,
+                    pref_node,
                     now,
                     now
                 ],
             )?;
             let rec = tx.query_row(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at
+                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
                  FROM saved_devices WHERE id = ?1",
                 [&id],
                 map_saved_device,
@@ -2016,6 +2139,7 @@ impl Store {
         alias: Option<String>,
         group_id: Option<Option<String>>,
         prefs: Option<serde_json::Value>,
+        preferred_node_id: Option<Option<String>>,
     ) -> StoreResult<SavedDeviceRecord> {
         let user_id = user_id.to_string();
         let saved_id = saved_id.to_string();
@@ -2024,7 +2148,7 @@ impl Store {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur: Option<SavedDeviceRecord> = tx
                 .query_row(
-                    "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at
+                    "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
                      FROM saved_devices WHERE id = ?1 AND user_id = ?2",
                     params![&saved_id, &user_id],
                     map_saved_device,
@@ -2053,6 +2177,19 @@ impl Store {
                 Some(None) => None,
                 None => cur.group_id.clone(),
             };
+            let final_pref_node = match preferred_node_id {
+                Some(Some(nid)) => {
+                    let trimmed = nid.trim().to_string();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        ensure_relay_node_exists(&tx, &trimmed)?;
+                        Some(trimmed)
+                    }
+                }
+                Some(None) => None,
+                None => cur.preferred_node_id.clone(),
+            };
             let final_alias = alias
                 .map(|a| a.trim().chars().take(64).collect())
                 .unwrap_or(cur.alias);
@@ -2060,11 +2197,11 @@ impl Store {
                 .unwrap_or_else(|| serde_json::to_string(&cur.prefs).unwrap_or_else(|_| "{}".into()));
             let now = now_secs();
             tx.execute(
-                "UPDATE saved_devices SET alias = ?1, group_id = ?2, prefs_json = ?3, updated_at = ?4 WHERE id = ?5",
-                params![final_alias, final_group, final_prefs, now, &saved_id],
+                "UPDATE saved_devices SET alias = ?1, group_id = ?2, prefs_json = ?3, preferred_node_id = ?4, updated_at = ?5 WHERE id = ?6",
+                params![final_alias, final_group, final_prefs, final_pref_node, now, &saved_id],
             )?;
             let updated = tx.query_row(
-                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, created_at, updated_at
+                "SELECT id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at
                  FROM saved_devices WHERE id = ?1",
                 [&saved_id],
                 map_saved_device,
@@ -2169,8 +2306,9 @@ impl Store {
             conn.execute(
                 "INSERT INTO connection_logs
                  (session_id, host_code, host_device_id, host_user_id, host_name,
-                  controller_user_id, controller_name, controller_ip, same_account, guest_throttled, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
+                  relay_node_id, relay_node_name, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     entry.session_id,
                     entry.host_code as i64,
@@ -2182,6 +2320,8 @@ impl Store {
                     entry.controller_ip,
                     i64::from(entry.same_account),
                     i64::from(entry.guest_throttled),
+                    entry.relay_node_id,
+                    entry.relay_node_name,
                     entry.started_at
                 ],
             )?;
@@ -2190,6 +2330,23 @@ impl Store {
         .await
     }
 
+    pub async fn update_connection_log_node(
+        &self,
+        session_id: String,
+        relay_node_id: Option<String>,
+        relay_node_name: String,
+    ) -> StoreResult<()> {
+        self.db_task(move |conn| {
+            conn.execute(
+                "UPDATE connection_logs SET relay_node_id = ?1, relay_node_name = ?2 WHERE session_id = ?3",
+                params![relay_node_id, relay_node_name, session_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[allow(dead_code)]
     pub async fn log_connection_end(
         &self,
         session_id: String,
@@ -2197,20 +2354,62 @@ impl Store {
         file_bytes: u64,
         end_reason: String,
     ) -> StoreResult<()> {
+        self.log_connection_end_with_node(
+            session_id,
+            relay_bytes,
+            file_bytes,
+            end_reason,
+            None,
+            None,
+        )
+        .await
+    }
+
+    pub async fn log_connection_end_with_node(
+        &self,
+        session_id: String,
+        relay_bytes: u64,
+        file_bytes: u64,
+        end_reason: String,
+        relay_node_id: Option<String>,
+        relay_node_name: Option<String>,
+    ) -> StoreResult<()> {
         let now = now_secs();
         self.db_task(move |conn| {
-            conn.execute(
+            let n = conn.execute(
                 "UPDATE connection_logs
-                 SET ended_at = ?1, relay_bytes = ?2, file_bytes = ?3, end_reason = ?4
-                 WHERE session_id = ?5 AND ended_at IS NULL",
+                 SET ended_at = ?1, relay_bytes = ?2, file_bytes = ?3, end_reason = ?4,
+                     relay_node_id = COALESCE(?5, relay_node_id),
+                     relay_node_name = COALESCE(?6, relay_node_name)
+                 WHERE session_id = ?7 AND ended_at IS NULL",
                 params![
                     now,
                     relay_bytes as i64,
                     file_bytes as i64,
                     end_reason,
+                    relay_node_id,
+                    relay_node_name,
                     session_id
                 ],
             )?;
+            // 管理员先发 KickSession 关闭中心会话后，边缘 SessionEnded 稍后送达精确总流量时允许补刷新字节统计。
+            if n == 0 {
+                conn.execute(
+                    "UPDATE connection_logs
+                     SET relay_bytes = MAX(relay_bytes, ?1),
+                         file_bytes = MAX(file_bytes, ?2),
+                         relay_node_id = COALESCE(?3, relay_node_id),
+                         relay_node_name = CASE WHEN ?4 IS NOT NULL AND ?4 != '' THEN ?4 ELSE relay_node_name END
+                     WHERE session_id = ?5",
+                    params![
+                        relay_bytes as i64,
+                        file_bytes as i64,
+                        relay_node_id,
+                        relay_node_name,
+                        session_id
+                    ],
+                )?;
+            }
             Ok(())
         })
         .await
@@ -2228,6 +2427,7 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
                         controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
+                        relay_node_id, relay_node_name,
                         started_at, ended_at, relay_bytes, file_bytes, end_reason
                  FROM connection_logs ORDER BY id DESC LIMIT ?1 OFFSET ?2",
             )?;
@@ -2252,6 +2452,7 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
                         controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
+                        relay_node_id, relay_node_name,
                         started_at, ended_at, relay_bytes, file_bytes, end_reason
                  FROM connection_logs
                  WHERE host_user_id = ?1 OR controller_user_id = ?1
@@ -2418,7 +2619,7 @@ impl Store {
 
             let mut dev_stmt = conn.prepare(
                 "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                        d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                        d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
                  FROM account_devices d
                  JOIN users u ON u.id = d.user_id
                  WHERE d.user_id = ?1
@@ -2476,7 +2677,7 @@ impl Store {
             let mut conn_stmt = conn.prepare(
                 "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
                         controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
-                        started_at, ended_at, relay_bytes, file_bytes, end_reason
+                        relay_node_id, relay_node_name, started_at, ended_at, relay_bytes, file_bytes, end_reason
                  FROM connection_logs
                  WHERE host_user_id = ?1 OR controller_user_id = ?1
                  ORDER BY id DESC
@@ -2605,7 +2806,7 @@ impl Store {
             Ok(conn
                 .query_row(
                     "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                            d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                            d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
                      FROM account_devices d
                      JOIN users u ON u.id = d.user_id
                      WHERE d.code = ?1
@@ -2629,7 +2830,7 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, session_id, host_code, host_device_id, host_user_id, host_name,
                         controller_user_id, controller_name, controller_ip, same_account, guest_throttled,
-                        started_at, ended_at, relay_bytes, file_bytes, end_reason
+                        relay_node_id, relay_node_name, started_at, ended_at, relay_bytes, file_bytes, end_reason
                  FROM connection_logs
                  WHERE host_code = ?1
                  ORDER BY id DESC
@@ -2821,6 +3022,23 @@ impl Store {
                 clauses.push(format!("LOWER(c.controller_ip) LIKE ?{idx} ESCAPE '\\'"));
                 bind.push(like_pattern(ip).into());
             }
+            if let Some(nid) = filter
+                .node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = bind.len() + 1;
+                if nid == airhand_proto::CENTER_NODE_ID {
+                    clauses.push(format!(
+                        "(c.relay_node_id IS NULL OR c.relay_node_id = ?{idx})"
+                    ));
+                    bind.push(airhand_proto::CENTER_NODE_ID.to_string().into());
+                } else {
+                    clauses.push(format!("c.relay_node_id = ?{idx}"));
+                    bind.push(nid.to_string().into());
+                }
+            }
             if let Some(reason) = filter
                 .end_reason
                 .as_deref()
@@ -2870,7 +3088,7 @@ impl Store {
             let sql = format!(
                 "SELECT c.id, c.session_id, c.host_code, c.host_device_id, c.host_user_id, c.host_name,
                         c.controller_user_id, c.controller_name, c.controller_ip, c.same_account, c.guest_throttled,
-                        c.started_at, c.ended_at, c.relay_bytes, c.file_bytes, c.end_reason
+                        c.relay_node_id, c.relay_node_name, c.started_at, c.ended_at, c.relay_bytes, c.file_bytes, c.end_reason
                  {join_sql}
                  {where_sql}
                  ORDER BY c.id DESC
@@ -3303,8 +3521,9 @@ fn map_owned_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedDeviceRecord
         alias: r.get(7)?,
         host_key: r.get(8)?,
         prefs,
-        created_at: r.get(10)?,
-        last_seen_at: r.get(11)?,
+        preferred_node_id: r.get(10)?,
+        created_at: r.get(11)?,
+        last_seen_at: r.get(12)?,
     })
 }
 
@@ -3312,7 +3531,7 @@ fn get_owned_device(conn: &Connection, device_id: &str) -> StoreResult<Option<Ow
     Ok(conn
         .query_row(
             "SELECT d.id, d.user_id, u.username, d.group_id, d.code, d.hostname, d.os,
-                    d.alias, d.host_key, d.prefs_json, d.created_at, d.last_seen_at
+                    d.alias, d.host_key, d.prefs_json, d.preferred_node_id, d.created_at, d.last_seen_at
              FROM account_devices d
              JOIN users u ON u.id = d.user_id
              WHERE d.id = ?1",
@@ -3335,8 +3554,9 @@ fn map_saved_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedDeviceRecord
         host_key: r.get(6)?,
         resume_token: r.get(7)?,
         prefs,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        preferred_node_id: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
     })
 }
 
@@ -3353,12 +3573,350 @@ fn map_connection_log(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionLogEn
         controller_ip: r.get(8)?,
         same_account: r.get::<_, i64>(9)? != 0,
         guest_throttled: r.get::<_, i64>(10)? != 0,
-        started_at: r.get(11)?,
-        ended_at: r.get(12)?,
-        relay_bytes: r.get::<_, i64>(13)?.max(0) as u64,
-        file_bytes: r.get::<_, i64>(14)?.max(0) as u64,
-        end_reason: r.get(15)?,
+        relay_node_id: r.get(11)?,
+        relay_node_name: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        started_at: r.get(13)?,
+        ended_at: r.get(14)?,
+        relay_bytes: r.get::<_, i64>(15)?.max(0) as u64,
+        file_bytes: r.get::<_, i64>(16)?.max(0) as u64,
+        end_reason: r.get(17)?,
     })
+}
+
+fn ensure_relay_node_exists(conn: &Connection, node_id: &str) -> StoreResult<()> {
+    let found: Option<String> = conn
+        .query_row("SELECT id FROM relay_nodes WHERE id = ?1", [node_id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if found.is_none() {
+        return Err(StoreError::BadRequest(
+            "invalid_node",
+            format!("relay node '{node_id}' does not exist"),
+        ));
+    }
+    Ok(())
+}
+
+fn map_relay_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<RelayNodeRecord> {
+    Ok(RelayNodeRecord {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        region: r.get(2)?,
+        public_addr: r.get(3)?,
+        cert_fp: r.get(4)?,
+        weight: r.get(5)?,
+        max_bandwidth_mbps: r.get(6)?,
+        max_sessions: r.get(7)?,
+        draining: r.get::<_, i64>(8)? != 0,
+        disabled: r.get::<_, i64>(9)? != 0,
+        status: r.get(10)?,
+        version: r.get(11)?,
+        last_heartbeat_at: r.get(12)?,
+        created_at: r.get(13)?,
+    })
+}
+
+fn get_relay_node_tx(conn: &Connection, id: &str) -> StoreResult<Option<RelayNodeRecord>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
+                    max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
+             FROM relay_nodes WHERE id = ?1",
+            [id],
+            map_relay_node,
+        )
+        .optional()?)
+}
+
+impl Store {
+    pub async fn list_relay_nodes(&self) -> StoreResult<Vec<RelayNodeRecord>> {
+        self.db_task(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
+                        max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
+                 FROM relay_nodes
+                 ORDER BY created_at DESC, name ASC",
+            )?;
+            let rows = stmt
+                .query_map([], map_relay_node)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn get_relay_node(&self, id: &str) -> StoreResult<Option<RelayNodeRecord>> {
+        let id = id.to_string();
+        self.db_task(move |conn| get_relay_node_tx(conn, &id)).await
+    }
+
+    pub async fn create_relay_node(
+        &self,
+        params: CreateRelayNodeParams,
+    ) -> StoreResult<(String, RelayNodeRecord)> {
+        let name: String = params.name.trim().chars().take(64).collect();
+        if name.is_empty() {
+            return Err(StoreError::BadRequest(
+                "invalid_node_name",
+                "relay node name is required".into(),
+            ));
+        }
+        let region: String = params.region.trim().chars().take(64).collect();
+        let public_addr: String = params.public_addr.trim().chars().take(256).collect();
+        let weight = params.weight.unwrap_or(100).clamp(1, 1000);
+        let max_bandwidth_mbps = params.max_bandwidth_mbps.unwrap_or(0).max(0);
+        let max_sessions = params.max_sessions.unwrap_or(500).clamp(1, 100_000);
+        let raw_token = generate_relay_node_token();
+        let token_hash = hash_token(&raw_token);
+        let id = Uuid::new_v4().to_string();
+        let now = now_secs();
+
+        let rec = self
+            .db_task(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let exists: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM relay_nodes WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                        [&name],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exists.is_some() {
+                    return Err(StoreError::Conflict(
+                        "node_name_taken",
+                        format!("relay node name '{name}' already exists"),
+                    ));
+                }
+                tx.execute(
+                    "INSERT INTO relay_nodes
+                     (id, name, region, public_addr, cert_fp, token_hash, weight, max_bandwidth_mbps,
+                      max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, 0, 0, 'offline', '', NULL, ?9)",
+                    params![
+                        &id,
+                        &name,
+                        &region,
+                        &public_addr,
+                        token_hash,
+                        weight,
+                        max_bandwidth_mbps,
+                        max_sessions,
+                        now
+                    ],
+                )?;
+                let rec = get_relay_node_tx(&tx, &id)?.expect("node inserted");
+                tx.commit()?;
+                Ok(rec)
+            })
+            .await?;
+
+        Ok((raw_token, rec))
+    }
+
+    pub async fn update_relay_node(
+        &self,
+        id: &str,
+        params: UpdateRelayNodeParams,
+    ) -> StoreResult<RelayNodeRecord> {
+        let id = id.to_string();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let cur = get_relay_node_tx(&tx, &id)?
+                .ok_or_else(|| StoreError::NotFound("node_not_found", "relay node not found".into()))?;
+            let final_name = match params.name {
+                Some(raw) => {
+                    let trimmed: String = raw.trim().chars().take(64).collect();
+                    if trimmed.is_empty() {
+                        return Err(StoreError::BadRequest(
+                            "invalid_node_name",
+                            "relay node name cannot be empty".into(),
+                        ));
+                    }
+                    let conflict: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM relay_nodes WHERE name = ?1 COLLATE NOCASE AND id != ?2 LIMIT 1",
+                            params![&trimmed, &id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if conflict.is_some() {
+                        return Err(StoreError::Conflict(
+                            "node_name_taken",
+                            format!("relay node name '{trimmed}' already exists"),
+                        ));
+                    }
+                    trimmed
+                }
+                None => cur.name,
+            };
+            let final_region = params
+                .region
+                .map(|r| r.trim().chars().take(64).collect())
+                .unwrap_or(cur.region);
+            let final_addr = params
+                .public_addr
+                .map(|a| a.trim().chars().take(256).collect())
+                .unwrap_or(cur.public_addr);
+            let final_weight = params.weight.unwrap_or(cur.weight).clamp(1, 1000);
+            let final_bw = params.max_bandwidth_mbps.unwrap_or(cur.max_bandwidth_mbps).max(0);
+            let final_sess = params.max_sessions.unwrap_or(cur.max_sessions).clamp(1, 100_000);
+            let final_draining = params.draining.unwrap_or(cur.draining);
+            let final_disabled = params.disabled.unwrap_or(cur.disabled);
+            let final_status = if final_disabled || cur.status == "offline" {
+                "offline"
+            } else if final_draining {
+                "draining"
+            } else {
+                "online"
+            };
+            tx.execute(
+                "UPDATE relay_nodes
+                 SET name = ?1, region = ?2, public_addr = ?3, weight = ?4,
+                     max_bandwidth_mbps = ?5, max_sessions = ?6, draining = ?7, disabled = ?8, status = ?9
+                 WHERE id = ?10",
+                params![
+                    final_name,
+                    final_region,
+                    final_addr,
+                    final_weight,
+                    final_bw,
+                    final_sess,
+                    i64::from(final_draining),
+                    i64::from(final_disabled),
+                    final_status,
+                    &id
+                ],
+            )?;
+            let updated = get_relay_node_tx(&tx, &id)?.expect("node exists");
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn reset_relay_node_token(&self, id: &str) -> StoreResult<(String, RelayNodeRecord)> {
+        let id = id.to_string();
+        let raw_token = generate_relay_node_token();
+        let token_hash = hash_token(&raw_token);
+        let updated = self
+            .db_task(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let n = tx.execute(
+                    "UPDATE relay_nodes SET token_hash = ?1, status = 'offline' WHERE id = ?2",
+                    params![token_hash, &id],
+                )?;
+                if n == 0 {
+                    return Err(StoreError::NotFound(
+                        "node_not_found",
+                        "relay node not found".into(),
+                    ));
+                }
+                let rec = get_relay_node_tx(&tx, &id)?.expect("node exists");
+                tx.commit()?;
+                Ok(rec)
+            })
+            .await?;
+        Ok((raw_token, updated))
+    }
+
+    pub async fn delete_relay_node(&self, id: &str) -> StoreResult<bool> {
+        let id = id.to_string();
+        self.db_task(move |conn| {
+            let n = conn.execute("DELETE FROM relay_nodes WHERE id = ?1", [&id])?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    pub async fn verify_relay_node_token(
+        &self,
+        token: &str,
+    ) -> StoreResult<Option<RelayNodeRecord>> {
+        if !token.starts_with("ahn_") {
+            return Ok(None);
+        }
+        let token_hash = hash_token(token);
+        self.db_task(move |conn| {
+            let rec = conn
+                .query_row(
+                    "SELECT id, name, region, public_addr, cert_fp, weight, max_bandwidth_mbps,
+                            max_sessions, draining, disabled, status, version, last_heartbeat_at, created_at
+                     FROM relay_nodes
+                     WHERE token_hash = ?1 AND disabled = 0",
+                    [&token_hash],
+                    map_relay_node,
+                )
+                .optional()?;
+            Ok(rec)
+        })
+        .await
+    }
+
+    pub async fn mark_relay_node_hello(
+        &self,
+        id: &str,
+        public_addr: &str,
+        cert_fp: &str,
+        version: &str,
+        region_hint: &str,
+    ) -> StoreResult<RelayNodeRecord> {
+        let id = id.to_string();
+        let public_addr: String = public_addr.trim().chars().take(256).collect();
+        let cert_fp: String = cert_fp.trim().chars().take(128).collect();
+        let version: String = version.trim().chars().take(64).collect();
+        let region_hint: String = region_hint.trim().chars().take(64).collect();
+        let now = now_secs();
+        self.db_task(move |conn| {
+            let n = conn.execute(
+                "UPDATE relay_nodes
+                 SET public_addr = CASE WHEN ?1 != '' THEN ?1 ELSE public_addr END,
+                     cert_fp = CASE WHEN ?2 != '' THEN ?2 ELSE cert_fp END,
+                     version = CASE WHEN ?3 != '' THEN ?3 ELSE version END,
+                     region = CASE WHEN region = '' AND ?4 != '' THEN ?4 ELSE region END,
+                     status = CASE WHEN draining != 0 THEN 'draining' ELSE 'online' END,
+                     last_heartbeat_at = ?5
+                 WHERE id = ?6",
+                params![public_addr, cert_fp, version, region_hint, now, &id],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound(
+                    "node_not_found",
+                    "relay node not found".into(),
+                ));
+            }
+            Ok(get_relay_node_tx(conn, &id)?.expect("node exists"))
+        })
+        .await
+    }
+
+    pub async fn touch_relay_node_heartbeat(&self, id: &str) -> StoreResult<()> {
+        let id = id.to_string();
+        let now = now_secs();
+        self.db_task(move |conn| {
+            conn.execute(
+                "UPDATE relay_nodes
+                 SET last_heartbeat_at = ?1,
+                     status = CASE WHEN disabled != 0 THEN 'offline' WHEN draining != 0 THEN 'draining' ELSE 'online' END
+                 WHERE id = ?2",
+                params![now, &id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn mark_relay_node_offline(&self, id: &str) -> StoreResult<()> {
+        let id = id.to_string();
+        self.db_task(move |conn| {
+            conn.execute(
+                "UPDATE relay_nodes SET status = 'offline' WHERE id = ?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 fn like_pattern(raw: &str) -> String {

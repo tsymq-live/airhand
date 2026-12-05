@@ -1,13 +1,13 @@
 //! 会话中转、字节统计、纯游客令牌桶限速、实时路径观测与强制断开。
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::files::{self, reset};
 use airhand_proto::{
-    MAX_FILE_STREAMS, MAX_FRAME_STREAMS, Role, SessionHeader, SessionLane, datagram,
+    CENTER_NODE_ID, MAX_FILE_STREAMS, MAX_FRAME_STREAMS, Role, SessionHeader, SessionLane, datagram,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
@@ -20,9 +20,24 @@ use tracing::{debug, info};
 use super::limits::SlotGuard;
 use super::throttle::{BandwidthTracker, SessionThrottle};
 use super::{ActiveSessionSnapshot, Broker, HANDSHAKE_TIMEOUT};
+use crate::nodes::{EdgeSessionStats, ServerMode};
 
-/// 两端的控制通道最多等这么久
+/// 中心直转两端的控制通道最多等这么久
 const PENDING_TTL: Duration = Duration::from_secs(20);
+/// 边缘中继等待首次心跳确认与心跳超时阈值
+const EDGE_PENDING_TTL: Duration = Duration::from_secs(45);
+const EDGE_HEARTBEAT_STALE: Duration = Duration::from_secs(25);
+
+#[derive(Debug, Clone)]
+pub(super) struct EdgeSessionLive {
+    pub(super) node_id: String,
+    pub(super) node_name: String,
+    pub(super) relay_bytes: u64,
+    pub(super) file_bytes: u64,
+    pub(super) current_bps: u64,
+    pub(super) path_mode: &'static str,
+    pub(super) last_seen: Instant,
+}
 
 /// 一个会话：从服务器批准开始，到任何一端的控制通道结束为止
 pub(super) struct Session {
@@ -41,6 +56,12 @@ pub(super) struct Session {
     pub(super) guest_throttled: bool,
     pub(super) file_limit: Option<u64>,
     pub(super) throttle: Option<Arc<SessionThrottle>>,
+    pub(super) routed_to_edge: bool,
+    pub(super) candidate_node_ids: Vec<String>,
+    pub(super) relay_node_id: Mutex<Option<String>>,
+    pub(super) relay_node_name: Mutex<String>,
+    pub(super) center_activated: AtomicBool,
+    pub(super) edge_live: Mutex<Option<EdgeSessionLive>>,
     pub(super) created: Instant,
     pub(super) started_at_unix: i64,
     /// 每一端开过哪些通道（第 i 位是 i 号通道），`[被控端, 控制端]`
@@ -83,6 +104,12 @@ impl Session {
     }
 
     fn path_mode(&self) -> &'static str {
+        if self.routed_to_edge && !self.center_activated.load(Ordering::Relaxed) {
+            if let Some(edge) = self.edge_live.lock().unwrap().as_ref() {
+                return edge.path_mode;
+            }
+            return "starting";
+        }
         if !self.started() {
             return "starting";
         }
@@ -99,25 +126,25 @@ impl Session {
     }
 }
 
-fn reject(recv: RecvStream) {
+pub(crate) fn reject(recv: RecvStream) {
     reject_with(recv, 1);
 }
 
-fn reject_with(mut recv: RecvStream, code: u32) {
+pub(crate) fn reject_with(mut recv: RecvStream, code: u32) {
     let _ = recv.stop(VarInt::from_u32(code));
 }
 
-pub(super) struct Budget {
-    left: Option<u64>,
-    counted: [Arc<AtomicU64>; 2],
+pub(crate) struct Budget {
+    pub(crate) left: Option<u64>,
+    pub(crate) counted: [Arc<AtomicU64>; 2],
 }
 
-struct Meter {
-    session_bytes: Arc<AtomicU64>,
-    global_bytes: Arc<AtomicU64>,
-    bandwidth: Arc<BandwidthTracker>,
-    video_tick: Option<(Instant, Arc<AtomicU64>)>,
-    throttle: Option<Arc<SessionThrottle>>,
+pub(crate) struct Meter {
+    pub(crate) session_bytes: Arc<AtomicU64>,
+    pub(crate) global_bytes: Arc<AtomicU64>,
+    pub(crate) bandwidth: Arc<BandwidthTracker>,
+    pub(crate) video_tick: Option<(Instant, Arc<AtomicU64>)>,
+    pub(crate) throttle: Option<Arc<SessionThrottle>>,
 }
 
 enum Stop {
@@ -127,7 +154,7 @@ enum Stop {
     Other,
 }
 
-async fn pipe(
+pub(crate) async fn pipe(
     mut rx: RecvStream,
     mut tx: SendStream,
     mut ended: watch::Receiver<bool>,
@@ -208,17 +235,20 @@ async fn pipe(
 }
 
 impl Broker {
-    pub(super) fn add_session(&self, s: Session) -> u64 {
+    pub(super) fn insert_session(&self, id: u64, s: Session) -> u64 {
         let mut sessions = self.sessions.lock();
-        let mut rng = rand::rng();
-        let id = loop {
-            let id: u64 = rng.random();
-            if id != 0 && !sessions.contains_key(&id) {
-                break id;
-            }
-        };
-        sessions.insert(id, s);
-        id
+        let mut final_id = id.max(1);
+        if sessions.contains_key(&final_id) {
+            let mut rng = rand::rng();
+            final_id = loop {
+                let candidate: u64 = rng.random();
+                if candidate != 0 && !sessions.contains_key(&candidate) {
+                    break candidate;
+                }
+            };
+        }
+        sessions.insert(final_id, s);
+        final_id
     }
 
     pub(super) fn end_session(&self, id: u64) {
@@ -231,8 +261,36 @@ impl Broker {
             return false;
         };
         s.ended.send_replace(true);
-        let file_bytes = s.file_bytes.load(Ordering::Relaxed);
-        let relay_bytes = s.relay_bytes.load(Ordering::Relaxed);
+        let edge_live = s.edge_live.lock().unwrap().clone();
+        let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Relaxed);
+        let (file_bytes, relay_bytes, node_id, node_name) = if !center_active {
+            if let Some(edge) = &edge_live {
+                (
+                    edge.file_bytes,
+                    edge.relay_bytes,
+                    Some(edge.node_id.clone()),
+                    edge.node_name.clone(),
+                )
+            } else {
+                (
+                    s.file_bytes.load(Ordering::Relaxed),
+                    s.relay_bytes.load(Ordering::Relaxed),
+                    s.relay_node_id.lock().unwrap().clone(),
+                    s.relay_node_name.lock().unwrap().clone(),
+                )
+            }
+        } else {
+            (
+                s.file_bytes.load(Ordering::Relaxed),
+                s.relay_bytes.load(Ordering::Relaxed),
+                s.relay_node_id.lock().unwrap().clone(),
+                s.relay_node_name.lock().unwrap().clone(),
+            )
+        };
+        if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) && reason == "admin_kick"
+        {
+            self.nodes.kick_session(id, &s.candidate_node_ids);
+        }
         if file_bytes > 0 {
             info!(
                 session_id = id,
@@ -255,7 +313,14 @@ impl Broker {
             let reason = reason.to_string();
             tokio::spawn(async move {
                 let _ = store
-                    .log_connection_end(sid_hex, relay_bytes, file_bytes, reason)
+                    .log_connection_end_with_node(
+                        sid_hex,
+                        relay_bytes,
+                        file_bytes,
+                        reason,
+                        node_id,
+                        Some(node_name),
+                    )
                     .await;
             });
         }
@@ -305,9 +370,143 @@ impl Broker {
         kicked
     }
 
+    pub fn sync_edge_heartbeat(&self, node_id: &str, node_name: &str, stats: &[EdgeSessionStats]) {
+        let now = Instant::now();
+        let mut node_updates: Vec<(String, String)> = Vec::new();
+        {
+            let sessions = self.sessions.lock();
+            for st in stats {
+                let Ok(sid) = u64::from_str_radix(st.session_id.trim(), 16) else {
+                    continue;
+                };
+                let Some(s) = sessions.get(&sid) else {
+                    continue;
+                };
+                if s.center_activated.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let path_mode = match st.path_mode.as_str() {
+                    "direct" => "direct",
+                    "relayed" => "relayed",
+                    _ => "starting",
+                };
+                *s.edge_live.lock().unwrap() = Some(EdgeSessionLive {
+                    node_id: node_id.to_string(),
+                    node_name: node_name.to_string(),
+                    relay_bytes: st.relay_bytes,
+                    file_bytes: st.file_bytes,
+                    current_bps: st.current_bps,
+                    path_mode,
+                    last_seen: now,
+                });
+                let mut cur_nid = s.relay_node_id.lock().unwrap();
+                if cur_nid.as_deref() != Some(node_id) {
+                    *cur_nid = Some(node_id.to_string());
+                    *s.relay_node_name.lock().unwrap() = node_name.to_string();
+                    node_updates.push((st.session_id.clone(), node_name.to_string()));
+                }
+            }
+        }
+        if !node_updates.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
+            let store = self.store.clone();
+            let nid = node_id.to_string();
+            tokio::spawn(async move {
+                for (sid_hex, name) in node_updates {
+                    let _ = store
+                        .update_connection_log_node(sid_hex, Some(nid.clone()), name)
+                        .await;
+                }
+            });
+        }
+    }
+
+    pub fn complete_edge_session(
+        &self,
+        node_id: &str,
+        node_name: &str,
+        session_id: u64,
+        relay_bytes: u64,
+        file_bytes: u64,
+        end_reason: &str,
+    ) {
+        let removed = {
+            let mut sessions = self.sessions.lock();
+            let matches_edge = sessions.get(&session_id).is_some_and(|s| {
+                !s.center_activated.load(Ordering::Relaxed)
+                    && (s
+                        .edge_live
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|e| e.node_id == node_id)
+                        || s.candidate_node_ids.iter().any(|c| c == node_id))
+            });
+            if matches_edge {
+                sessions.remove(&session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(s) = removed {
+            s.ended.send_replace(true);
+            info!(
+                session_id,
+                node_id,
+                relay_bytes,
+                file_bytes,
+                reason = end_reason,
+                "{}: edge session ended",
+                s.label
+            );
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let store = self.store.clone();
+            let sid_hex = format!("{session_id:016x}");
+            let reason = end_reason.to_string();
+            let nid = Some(node_id.to_string());
+            let nname = Some(node_name.to_string());
+            tokio::spawn(async move {
+                let _ = store
+                    .log_connection_end_with_node(
+                        sid_hex,
+                        relay_bytes,
+                        file_bytes,
+                        reason,
+                        nid,
+                        nname,
+                    )
+                    .await;
+            });
+        }
+    }
+
+    pub fn handle_edge_node_offline(&self, node_id: &str) {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| {
+                    !s.center_activated.load(Ordering::Relaxed)
+                        && s.edge_live
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|e| e.node_id == node_id)
+                })
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        for id in ids {
+            self.end_session_with_reason(id, "node_offline");
+        }
+    }
+
     pub fn tick_session_rates(&self) {
         let sessions = self.sessions.lock();
         for s in sessions.values() {
+            if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+                continue;
+            }
             let total = s.relay_bytes.load(Ordering::Relaxed);
             let prev = s.prev_relay_bytes.swap(total, Ordering::Relaxed);
             s.current_bps
@@ -319,24 +518,52 @@ impl Broker {
         let sessions = self.sessions.lock();
         let mut out: Vec<_> = sessions
             .iter()
-            .map(|(&id, s)| ActiveSessionSnapshot {
-                session_id: format!("{id:016x}"),
-                host_code: s.host_code,
-                host_device_id: s.host_device_id.clone(),
-                host_user_id: s.host_user_id.clone(),
-                host_name: s.host_name.clone(),
-                controller_user_id: s.ctrl_user_id.clone(),
-                controller_username: s.ctrl_username.clone(),
-                controller_name: s.ctrl_name.clone(),
-                controller_ip: s.ctrl_ip.clone(),
-                same_account: s.same_account,
-                guest_throttled: s.guest_throttled,
-                path_mode: s.path_mode(),
-                started_at: s.started_at_unix,
-                duration_secs: s.created.elapsed().as_secs(),
-                relay_bytes: s.relay_bytes.load(Ordering::Relaxed),
-                file_bytes: s.file_bytes.load(Ordering::Relaxed),
-                current_bps: s.current_bps.load(Ordering::Relaxed),
+            .map(|(&id, s)| {
+                let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Relaxed);
+                let edge = if !center_active {
+                    s.edge_live.lock().unwrap().clone()
+                } else {
+                    None
+                };
+                let (relay_node_id, relay_node_name, relay_bytes, file_bytes, current_bps) =
+                    if let Some(e) = edge {
+                        (
+                            Some(e.node_id),
+                            e.node_name,
+                            e.relay_bytes,
+                            e.file_bytes,
+                            e.current_bps,
+                        )
+                    } else {
+                        (
+                            s.relay_node_id.lock().unwrap().clone(),
+                            s.relay_node_name.lock().unwrap().clone(),
+                            s.relay_bytes.load(Ordering::Relaxed),
+                            s.file_bytes.load(Ordering::Relaxed),
+                            s.current_bps.load(Ordering::Relaxed),
+                        )
+                    };
+                ActiveSessionSnapshot {
+                    session_id: format!("{id:016x}"),
+                    host_code: s.host_code,
+                    host_device_id: s.host_device_id.clone(),
+                    host_user_id: s.host_user_id.clone(),
+                    host_name: s.host_name.clone(),
+                    controller_user_id: s.ctrl_user_id.clone(),
+                    controller_username: s.ctrl_username.clone(),
+                    controller_name: s.ctrl_name.clone(),
+                    controller_ip: s.ctrl_ip.clone(),
+                    same_account: s.same_account,
+                    guest_throttled: s.guest_throttled,
+                    relay_node_id,
+                    relay_node_name,
+                    path_mode: s.path_mode(),
+                    started_at: s.started_at_unix,
+                    duration_secs: s.created.elapsed().as_secs(),
+                    relay_bytes,
+                    file_bytes,
+                    current_bps,
+                }
             })
             .collect();
         out.sort_by_key(|s| s.started_at);
@@ -345,21 +572,49 @@ impl Broker {
 
     pub(super) fn session_counts(&self) -> (usize, usize) {
         let sessions = self.sessions.lock();
-        let starting = sessions.values().filter(|s| !s.started()).count();
+        let starting = sessions
+            .values()
+            .filter(|s| {
+                if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+                    s.edge_live.lock().unwrap().is_none()
+                } else {
+                    !s.started()
+                }
+            })
+            .count();
         (sessions.len(), starting)
     }
 
     pub(super) fn expire_sessions(&self, now: Instant) {
-        let expired: Vec<u64> = self
+        let expired: Vec<(u64, &'static str)> = self
             .sessions
             .lock()
             .iter()
-            .filter(|(_, s)| !s.started() && now - s.created > PENDING_TTL)
-            .map(|(id, _)| *id)
+            .filter_map(|(&id, s)| {
+                if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+                    let live = s.edge_live.lock().unwrap();
+                    match live.as_ref() {
+                        None if now.saturating_duration_since(s.created) > EDGE_PENDING_TTL => {
+                            Some((id, "timeout"))
+                        }
+                        Some(e)
+                            if now.saturating_duration_since(e.last_seen)
+                                > EDGE_HEARTBEAT_STALE =>
+                        {
+                            Some((id, "edge_lost"))
+                        }
+                        _ => None,
+                    }
+                } else if !s.started() && now - s.created > PENDING_TTL {
+                    Some((id, "timeout"))
+                } else {
+                    None
+                }
+            })
             .collect();
-        for id in expired {
-            debug!(session_id = id, "the session never started");
-            self.end_session_with_reason(id, "timeout");
+        for (id, reason) in expired {
+            debug!(session_id = id, reason, "expiring stale session");
+            self.end_session_with_reason(id, reason);
         }
     }
 
@@ -373,6 +628,9 @@ impl Broker {
         let mut peers: HashMap<u64, PeerEntry> = HashMap::new();
         let live = |ended: &watch::Receiver<bool>| matches!(ended.has_changed(), Ok(false));
         while let Ok(d) = conn.read_datagram().await {
+            if self.mode == ServerMode::Control {
+                continue;
+            }
             let Some(session_id) = datagram::session(&d) else {
                 continue;
             };
@@ -467,6 +725,10 @@ impl Broker {
         role: Role,
         mut recv: RecvStream,
     ) -> Result<()> {
+        if self.mode == ServerMode::Control {
+            reject(recv);
+            bail!("control-only node does not relay data lanes");
+        }
         let mut hdr = [0u8; SessionHeader::LEN];
         timeout(HANDSHAKE_TIMEOUT, recv.read_exact(&mut hdr))
             .await
@@ -479,6 +741,7 @@ impl Broker {
         let lane = h.lane;
         let file = lane == SessionLane::File;
         let is_video = matches!(lane, SessionLane::Video(_));
+        let mut switched_to_center = false;
         let found = {
             let mut sessions = self.sessions.lock();
             sessions.get_mut(&session_id).and_then(|s| {
@@ -507,6 +770,11 @@ impl Broker {
                     }
                     s.opened[side] |= bit;
                 }
+                if s.routed_to_edge && !s.center_activated.swap(true, Ordering::Relaxed) {
+                    *s.relay_node_id.lock().unwrap() = Some(CENTER_NODE_ID.to_string());
+                    *s.relay_node_name.lock().unwrap() = "Center".to_string();
+                    switched_to_center = true;
+                }
                 let peer = s.peer_of(conn_id).expect("one of the two ends").clone();
                 let budget = file.then(|| Budget {
                     left: s.file_limit.map(files::wire_size),
@@ -526,6 +794,19 @@ impl Broker {
                 Some(Ok((peer, s.ended.subscribe(), side, budget, meter)))
             })
         };
+        if switched_to_center && tokio::runtime::Handle::try_current().is_ok() {
+            let store = self.store.clone();
+            let sid_hex = format!("{session_id:016x}");
+            tokio::spawn(async move {
+                let _ = store
+                    .update_connection_log_node(
+                        sid_hex,
+                        Some(CENTER_NODE_ID.to_string()),
+                        "Center".to_string(),
+                    )
+                    .await;
+            });
+        }
         let (peer, ended, side, budget, meter) = match found {
             Some(Ok(found)) => found,
             Some(Err("file_disabled")) => {

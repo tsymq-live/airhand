@@ -83,3 +83,97 @@ export function buildOAuthCallbackUrl(
   const base = raw.replace(/\/+$/, "");
   return `${base}/api/auth/oauth/${provider}/callback`;
 }
+
+export function calcUtilizationPct(current: number, max: number): number | null {
+  if (!Number.isFinite(max) || max <= 0) return null;
+  if (!Number.isFinite(current) || current <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current / max) * 100)));
+}
+
+export interface RelayDockerParams {
+  name?: string;
+  controlUrl: string;
+  controlCertFp?: string;
+  nodeToken: string;
+  publicAddr?: string;
+  region?: string;
+  image?: string;
+}
+
+function shellEscape(val: string): string {
+  return `'${val.replace(/'/g, "'\"'\"'")}'`;
+}
+
+function sanitizeServiceName(raw: string | undefined): string {
+  const clean = (raw ?? "airhand-relay")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return clean || "airhand-relay";
+}
+
+export function buildRelayDockerRun(params: RelayDockerParams): string {
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-server:latest").trim();
+  const containerName = sanitizeServiceName(params.name);
+  const lines = [
+    "docker run -d --restart unless-stopped \\",
+    `  --name ${containerName} \\`,
+    "  -p 4433:4433/udp \\",
+    "  -v airhand-relay-data:/data \\",
+    "  -e AIRHAND_MODE=relay \\",
+    `  -e AIRHAND_CONTROL_URL=${shellEscape(params.controlUrl.trim())} \\`,
+  ];
+  if (params.controlCertFp?.trim()) {
+    lines.push(`  -e AIRHAND_CONTROL_FP=${shellEscape(params.controlCertFp.trim())} \\`);
+  }
+  lines.push(`  -e AIRHAND_RELAY_TOKEN=${shellEscape(params.nodeToken.trim())} \\`);
+  if (params.publicAddr?.trim()) {
+    lines.push(`  -e AIRHAND_RELAY_PUBLIC_ADDR=${shellEscape(params.publicAddr.trim())} \\`);
+  }
+  if (params.region?.trim()) {
+    lines.push(`  -e AIRHAND_RELAY_REGION=${shellEscape(params.region.trim())} \\`);
+  }
+  lines.push(
+    "  -e AIRHAND_RELAY_CERT=/data/relay-cert.pem \\",
+    "  -e AIRHAND_RELAY_KEY=/data/relay-key.pem \\",
+    `  ${image}`,
+  );
+  return lines.join("\n");
+}
+
+export function buildRelayDockerCompose(params: RelayDockerParams): string {
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-server:latest").trim();
+  const serviceName = sanitizeServiceName(params.name);
+  const lines = [
+    "services:",
+    `  ${serviceName}:`,
+    `    image: ${image}`,
+    "    restart: unless-stopped",
+    "    ports:",
+    '      - "4433:4433/udp"',
+    "    volumes:",
+    "      - airhand-relay-data:/data",
+    "    environment:",
+    "      AIRHAND_MODE: relay",
+    `      AIRHAND_CONTROL_URL: ${JSON.stringify(params.controlUrl.trim())}`,
+  ];
+  if (params.controlCertFp?.trim()) {
+    lines.push(`      AIRHAND_CONTROL_FP: ${JSON.stringify(params.controlCertFp.trim())}`);
+  }
+  lines.push(`      AIRHAND_RELAY_TOKEN: ${JSON.stringify(params.nodeToken.trim())}`);
+  if (params.publicAddr?.trim()) {
+    lines.push(`      AIRHAND_RELAY_PUBLIC_ADDR: ${JSON.stringify(params.publicAddr.trim())}`);
+  }
+  if (params.region?.trim()) {
+    lines.push(`      AIRHAND_RELAY_REGION: ${JSON.stringify(params.region.trim())}`);
+  }
+  lines.push(
+    "      AIRHAND_RELAY_CERT: /data/relay-cert.pem",
+    "      AIRHAND_RELAY_KEY: /data/relay-key.pem",
+    "",
+    "volumes:",
+    "  airhand-relay-data:",
+  );
+  return lines.join("\n");
+}

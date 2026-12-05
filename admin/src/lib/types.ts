@@ -1,10 +1,12 @@
 export type RegistrationMode = "open" | "invite" | "admin_only";
 export type OAuthProviderName = "google" | "github" | "wechat";
+export type ServerMode = "full" | "control" | "relay";
 
 export interface HealthInfo {
   ok: boolean;
   version: string;
   signalVersion: number;
+  serverMode?: ServerMode;
   needsSetup: boolean;
   registrationMode: RegistrationMode;
   fileLimitBytes: number | null;
@@ -85,6 +87,7 @@ export interface OwnedDeviceView {
   alias: string;
   hostKey: string;
   prefs: Record<string, unknown>;
+  preferredNodeId?: string | null;
   createdAt: number;
   lastSeenAt: number;
   online: boolean;
@@ -110,6 +113,7 @@ export interface SavedDeviceRecord {
   hostKey: string;
   resumeToken: number[] | null;
   prefs: Record<string, unknown>;
+  preferredNodeId?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -131,6 +135,7 @@ export interface AdminBoundDeviceView {
   alias: string;
   hostKey: string;
   prefs: Record<string, unknown>;
+  preferredNodeId?: string | null;
   createdAt: number;
   lastSeenAt: number;
   online: boolean;
@@ -159,6 +164,8 @@ export interface ActiveSessionSnapshot {
   controllerIp: string;
   sameAccount: boolean;
   guestThrottled: boolean;
+  relayNodeId?: string | null;
+  relayNodeName?: string;
   pathMode: string;
   startedAt: number;
   durationSecs: number;
@@ -214,6 +221,8 @@ export interface SettingsUpdate {
 export interface AdminOverview {
   uptimeSecs: number;
   certFingerprint: string;
+  serverMode?: ServerMode;
+  nodesSummary?: NodesSummary;
   stats: {
     hosts: number;
     sessions: number;
@@ -230,6 +239,77 @@ export interface AdminOverview {
   bandwidthCurrentBps: number;
   bandwidthHistory: BandwidthPoint[];
   settings: MaskedSettings;
+}
+
+export interface NodesSummary {
+  total: number;
+  online: number;
+  draining: number;
+  offline: number;
+  totalBps: number;
+  totalActiveSessions: number;
+}
+
+export interface AdminRelayNode {
+  id: string;
+  name: string;
+  region: string;
+  publicAddr: string;
+  certFp: string;
+  weight: number;
+  maxBandwidthMbps: number;
+  maxSessions: number;
+  draining: boolean;
+  disabled: boolean;
+  status: string;
+  version: string;
+  lastHeartbeatAt: number | null;
+  createdAt: number;
+  activeSessions: number;
+  currentBps: number;
+  relayTotalBytes: number;
+  fileTotalBytes: number;
+  connected: boolean;
+}
+
+export interface NodesListResponse {
+  serverMode: ServerMode;
+  controlUrl: string | null;
+  controlCertFp: string;
+  nodes: AdminRelayNode[];
+  summary: NodesSummary;
+}
+
+export interface CreateNodePayload {
+  name: string;
+  region?: string;
+  publicAddr?: string;
+  weight?: number;
+  maxBandwidthMbps?: number;
+  maxSessions?: number;
+}
+
+export interface UpdateNodePayload {
+  name?: string;
+  region?: string;
+  publicAddr?: string;
+  weight?: number;
+  maxBandwidthMbps?: number;
+  maxSessions?: number;
+  draining?: boolean;
+  disabled?: boolean;
+}
+
+export interface CreateNodeResponse {
+  node: AdminRelayNode;
+  nodeToken: string;
+  controlUrl: string | null;
+  controlCertFp: string;
+}
+
+export interface NodeDetailResponse {
+  node: AdminRelayNode;
+  activeSessions: ActiveSessionSnapshot[];
 }
 
 export interface AuditLogEntry {
@@ -255,6 +335,8 @@ export interface ConnectionLogEntry {
   controllerIp: string;
   sameAccount: boolean;
   guestThrottled: boolean;
+  relayNodeId?: string | null;
+  relayNodeName?: string;
   startedAt: number;
   endedAt: number | null;
   relayBytes: number;
@@ -321,6 +403,7 @@ export interface AdminSessionsQuery {
   q?: string;
   pathMode?: string;
   throttled?: string;
+  nodeId?: string;
   sort?: string;
 }
 
@@ -340,6 +423,7 @@ export interface AdminConnectionLogsQuery {
   user?: string;
   hostCode?: string | number;
   ip?: string;
+  nodeId?: string;
   endReason?: string;
   fromTs?: number;
   toTs?: number;

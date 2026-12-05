@@ -38,7 +38,14 @@ impl BandwidthTracker {
     }
 
     pub fn tick_1s(&self) {
-        let bytes = self.current.swap(0, Ordering::Relaxed);
+        self.tick_1s_with_extra(0);
+    }
+
+    pub fn tick_1s_with_extra(&self, extra_bytes_per_sec: u64) {
+        let bytes = self
+            .current
+            .swap(0, Ordering::Relaxed)
+            .saturating_add(extra_bytes_per_sec);
         let mut h = self.history.lock().unwrap();
         if h.len() >= 60 {
             h.pop_front();

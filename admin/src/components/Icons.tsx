@@ -390,3 +390,15 @@ export function IconEye(props: IconProps) {
     </svg>
   );
 }
+
+export function IconNodes(props: IconProps) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <rect x="2" y="3" width="8" height="6" rx="1.5" />
+      <rect x="14" y="3" width="8" height="6" rx="1.5" />
+      <rect x="8" y="15" width="8" height="6" rx="1.5" />
+      <path d="M6 9v3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9" />
+      <path d="M12 14v1" />
+    </svg>
+  );
+}

@@ -20,13 +20,17 @@ pub async fn overview(
     let stats = state.broker.stats();
     let online_hosts = state.broker.online_hosts_snapshot();
     let active_sessions = state.broker.active_sessions_snapshot();
-    let (bandwidth_current_bps, bandwidth_history) = state.broker.bandwidth_snapshot();
+    let (bandwidth_current_bps, bandwidth_history) = state.broker.cluster_bandwidth_snapshot();
+    let (_, edge_relay_total, edge_file_total, _) = state.broker.nodes().aggregate_runtime_stats();
+    let node_records = state.store.list_relay_nodes().await?;
+    let (_, nodes_summary) = state.broker.nodes().merge_admin_views(node_records);
     let user_count = state.store.user_count().await?;
     let bound_devices = state.store.list_all_bound_devices().await?;
     let settings = state.settings.snapshot().masked();
 
     Ok(Json(serde_json::json!({
         "uptimeSecs": state.broker.uptime_secs(),
+        "serverMode": state.broker.mode(),
         "certFingerprint": state.broker.cert_fingerprint(),
         "stats": {
             "hosts": stats.hosts,
@@ -35,12 +39,13 @@ pub async fn overview(
             "fixed": stats.fixed,
             "retired": stats.retired,
         },
+        "nodesSummary": nodes_summary,
         "userCount": user_count,
         "boundDeviceCount": bound_devices.len(),
         "onlineHostCount": online_hosts.len(),
         "activeSessionCount": active_sessions.len(),
-        "relayTotalBytes": state.broker.relay_total_bytes(),
-        "relayedFileBytes": state.broker.relayed_file_bytes(),
+        "relayTotalBytes": state.broker.relay_total_bytes().saturating_add(edge_relay_total),
+        "relayedFileBytes": state.broker.relayed_file_bytes().saturating_add(edge_file_total),
         "bandwidthCurrentBps": bandwidth_current_bps,
         "bandwidthHistory": bandwidth_history,
         "settings": settings,
@@ -761,6 +766,7 @@ pub struct ListSessionsQuery {
     q: Option<String>,
     path_mode: Option<String>,
     throttled: Option<String>,
+    node_id: Option<String>,
     sort: Option<String>,
 }
 
@@ -772,6 +778,7 @@ pub async fn list_sessions(
     let q_lc = clean_opt(query.q).map(|s| s.to_ascii_lowercase());
     let path_mode = clean_opt(query.path_mode).filter(|s| s != "all");
     let throttled = clean_opt(query.throttled).filter(|s| s != "all");
+    let node_id = clean_opt(query.node_id).filter(|s| s != "all");
     let sort = clean_opt(query.sort);
 
     let mut sessions: Vec<_> = state
@@ -786,6 +793,7 @@ pub async fn list_sessions(
                     || s.host_name.to_ascii_lowercase().contains(q)
                     || s.controller_name.to_ascii_lowercase().contains(q)
                     || s.controller_ip.to_ascii_lowercase().contains(q)
+                    || s.relay_node_name.to_ascii_lowercase().contains(q)
                     || s.controller_username
                         .as_deref()
                         .is_some_and(|u| u.to_ascii_lowercase().contains(q));
@@ -797,6 +805,17 @@ pub async fn list_sessions(
                 && s.path_mode != pm
             {
                 return false;
+            }
+            if let Some(nid) = node_id.as_deref() {
+                if nid == airhand_proto::CENTER_NODE_ID {
+                    if s.relay_node_id.is_some()
+                        && s.relay_node_id.as_deref() != Some(airhand_proto::CENTER_NODE_ID)
+                    {
+                        return false;
+                    }
+                } else if s.relay_node_id.as_deref() != Some(nid) {
+                    return false;
+                }
             }
             if let Some(th) = throttled.as_deref() {
                 match th {
@@ -1100,6 +1119,7 @@ pub struct ConnectionLogsQuery {
     user: Option<String>,
     host_code: Option<String>,
     ip: Option<String>,
+    node_id: Option<String>,
     end_reason: Option<String>,
     from_ts: Option<String>,
     to_ts: Option<String>,
@@ -1123,6 +1143,7 @@ impl ConnectionLogsQuery {
             user: clean_opt(self.user),
             host_code: parse_opt_u32(self.host_code.as_deref(), "hostCode")?,
             ip: clean_opt(self.ip),
+            node_id: clean_opt(self.node_id).filter(|n| n != "all"),
             end_reason: clean_opt(self.end_reason).filter(|r| r != "all"),
             from_ts: parse_opt_i64(self.from_ts.as_deref(), "fromTs")?,
             to_ts: parse_opt_i64(self.to_ts.as_deref(), "toTs")?,
@@ -1197,11 +1218,11 @@ pub async fn export_connection_logs(
     }
 
     let mut csv = String::from(
-        "\u{FEFF}id,sessionId,hostCode,hostDeviceId,hostUserId,hostName,controllerUserId,controllerName,controllerIp,sameAccount,guestThrottled,startedAt,endedAt,relayBytes,fileBytes,endReason\r\n",
+        "\u{FEFF}id,sessionId,hostCode,hostDeviceId,hostUserId,hostName,controllerUserId,controllerName,controllerIp,sameAccount,guestThrottled,relayNodeId,relayNodeName,startedAt,endedAt,relayBytes,fileBytes,endReason\r\n",
     );
     for row in &logs {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
             csv_cell(&row.id.to_string()),
             csv_cell(&row.session_id),
             csv_cell(&format!("{:06}", row.host_code)),
@@ -1213,6 +1234,8 @@ pub async fn export_connection_logs(
             csv_cell(&row.controller_ip),
             csv_cell(if row.same_account { "true" } else { "false" }),
             csv_cell(if row.guest_throttled { "true" } else { "false" }),
+            csv_cell(row.relay_node_id.as_deref().unwrap_or("")),
+            csv_cell(&row.relay_node_name),
             csv_cell(&row.started_at.to_string()),
             csv_cell(&row.ended_at.map_or_else(String::new, |v| v.to_string())),
             csv_cell(&row.relay_bytes.to_string()),

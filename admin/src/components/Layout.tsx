@@ -9,6 +9,7 @@ import {
   IconLogs,
   IconMenu,
   IconMoon,
+  IconNodes,
   IconOverview,
   IconSecurity,
   IconSessions,
@@ -52,6 +53,7 @@ export function Layout({
 
   const adminNav: NavItemDef[] = [
     { path: "/admin", label: t.nav.overview, icon: <IconOverview /> },
+    { path: "/admin/nodes", label: t.nav.nodes, icon: <IconNodes /> },
     { path: "/admin/users", label: t.nav.users, icon: <IconUsers /> },
     { path: "/admin/invites", label: t.nav.invites, icon: <IconTicket /> },
     { path: "/admin/devices", label: t.nav.devices, icon: <IconDevices /> },

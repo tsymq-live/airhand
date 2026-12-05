@@ -1,0 +1,184 @@
+//! 客户端对健康边缘中继节点的轻量 24 字节 UDP RTT 探测器。
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use airhand_proto::probe::{FLAG_RESP, PROBE_LEN, ProbePacket};
+use airhand_proto::signal::{NodeLatency, RelayNodeSummary};
+use tokio::net::UdpSocket;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+
+/// 每次测速通过信令最多上报的边缘节点数量。
+pub const MAX_REPORTED_LATENCIES: usize = 8;
+
+const PROBE_SAMPLES: usize = 3;
+const PROBE_INTERVAL: Duration = Duration::from_millis(100);
+const SAMPLE_TIMEOUT: Duration = Duration::from_millis(500);
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PROBE_NODES: usize = 32;
+
+fn now_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+async fn probe_single(node: RelayNodeSummary) -> Option<NodeLatency> {
+    let addr_str = node.addr.trim();
+    if addr_str.is_empty() {
+        return None;
+    }
+    let resolved = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr_str))
+        .await
+        .ok()?
+        .ok()?;
+    let target = resolved.into_iter().next()?;
+    let bind_addr: SocketAddr = if target.is_ipv6() {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    };
+    let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    sock.connect(target).await.ok()?;
+
+    let mut samples: Vec<u32> = Vec::with_capacity(PROBE_SAMPLES);
+    let mut buf = [0u8; 64];
+    for idx in 0..PROBE_SAMPLES {
+        if idx > 0 {
+            sleep(PROBE_INTERVAL).await;
+        }
+        let nonce: u64 = rand::random();
+        let req = ProbePacket::request(nonce, now_us()).encode();
+        let started = Instant::now();
+        if sock.send(&req).await.is_err() {
+            continue;
+        }
+        let deadline = tokio::time::Instant::now() + SAMPLE_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match timeout(remaining, sock.recv(&mut buf)).await {
+                Ok(Ok(n)) if n == PROBE_LEN => {
+                    if let Some(pkt) = ProbePacket::decode(&buf[..n])
+                        && pkt.flags == FLAG_RESP
+                        && pkt.nonce == nonce
+                    {
+                        let rtt = started.elapsed().as_millis().clamp(1, 60_000) as u32;
+                        samples.push(rtt);
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let median = samples[samples.len() / 2];
+    Some(NodeLatency {
+        node_id: node.id,
+        rtt_ms: median,
+    })
+}
+
+/// 并发向最多 32 个节点各发 3 个 24B UDP 探测包取中位数，返回按延迟升序排列的前 8 个结果。
+pub async fn probe_nodes(nodes: &[RelayNodeSummary]) -> Vec<NodeLatency> {
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let mut set = JoinSet::new();
+    for node in nodes.iter().take(MAX_PROBE_NODES).cloned() {
+        set.spawn(probe_single(node));
+    }
+    let mut out = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(lat)) = res {
+            out.push(lat);
+        }
+    }
+    // 使用最小堆或排序保留前 MAX_REPORTED_LATENCIES 个最低延迟结果。
+    let mut heap = BinaryHeap::with_capacity(out.len());
+    for item in out {
+        heap.push((Reverse(item.rtt_ms), Reverse(item.node_id), item.rtt_ms));
+    }
+    let mut sorted = Vec::with_capacity(heap.len().min(MAX_REPORTED_LATENCIES));
+    while let Some((_, Reverse(node_id), rtt_ms)) = heap.pop() {
+        sorted.push(NodeLatency { node_id, rtt_ms });
+        if sorted.len() >= MAX_REPORTED_LATENCIES {
+            break;
+        }
+    }
+    sorted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn spawn_echo_server(delay: Duration) -> (String, tokio::task::JoinHandle<()>) {
+        let sock = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = sock.local_addr().unwrap().to_string();
+        let h = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+                if let Some(resp) = ProbePacket::make_response(&buf[..n]) {
+                    if !delay.is_zero() {
+                        sleep(delay).await;
+                    }
+                    let _ = sock.send_to(&resp, from).await;
+                }
+            }
+        });
+        (addr, h)
+    }
+
+    #[tokio::test]
+    async fn probes_median_rtt_and_sorts_fastest_first() {
+        let (fast_addr, fast_task) = spawn_echo_server(Duration::from_millis(2)).await;
+        let (slow_addr, slow_task) = spawn_echo_server(Duration::from_millis(45)).await;
+        let nodes = vec![
+            RelayNodeSummary {
+                id: "node-slow".into(),
+                name: "Slow".into(),
+                region: "us".into(),
+                addr: slow_addr,
+                cert_fp: String::new(),
+            },
+            RelayNodeSummary {
+                id: "node-fast".into(),
+                name: "Fast".into(),
+                region: "hk".into(),
+                addr: fast_addr,
+                cert_fp: String::new(),
+            },
+            RelayNodeSummary {
+                id: "node-empty".into(),
+                name: "Empty".into(),
+                region: "eu".into(),
+                addr: String::new(),
+                cert_fp: String::new(),
+            },
+        ];
+
+        let results = probe_nodes(&nodes).await;
+        fast_task.abort();
+        slow_task.abort();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].node_id, "node-fast");
+        assert_eq!(results[1].node_id, "node-slow");
+        assert!(results[0].rtt_ms < results[1].rtt_ms);
+        assert!(results[1].rtt_ms >= 35);
+    }
+}

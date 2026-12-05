@@ -1,15 +1,20 @@
-//! 当前 v11 格式的固定字节样例，覆盖握手、账号信令扩展、流头、CBOR 消息和媒体包头。
+//! 当前 v12 格式的固定字节样例，覆盖握手、账号与多节点中继信令扩展、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
     Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
+use airhand_proto::probe::{FLAG_RESP, PROBE_LEN, ProbePacket};
+use airhand_proto::relay::{RelayAuth, RelayReady, RelayTicket, RelayTicketPayload};
 use airhand_proto::session::*;
 use airhand_proto::signal::{
-    AccountInfo, ClientHello, ClientMsg, ConnectError, Peer, ServerHello, ServerMsg, SessionGrant,
+    AccountInfo, ClientHello, ClientMsg, ConnectError, NodeLatency, Peer, RelayAssignment,
+    RelayNodeSummary, ServerHello, ServerMsg, SessionGrant,
 };
 use airhand_proto::terminal::{TermEvent, TermRequest};
-use airhand_proto::{Role, SESSION_VERSION, SessionHeader, SessionLane, framing};
+use airhand_proto::{
+    CENTER_NODE_ID, RELAY_ALPN, Role, SESSION_VERSION, SessionHeader, SessionLane, framing,
+};
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
@@ -26,15 +31,15 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
 fn signal_and_handshake_layout() {
     golden(
         ClientHello::new(Role::Host, "PC".into(), "W".into()),
-        "840b006250436157",
+        "840c006250436157",
     );
     golden(
         ClientHello::new(Role::Controller, "PC".into(), "W".into())
             .with_auth_token(Some("tok".into())),
-        "850b01625043615763746f6b",
+        "850c01625043615763746f6b",
     );
-    golden(ServerHello::new(None), "810b");
-    golden(ServerHello::new(Some(0)), "820b00");
+    golden(ServerHello::new(None), "810c");
+    golden(ServerHello::new(Some(0)), "820c00");
     golden(
         ServerHello::new(None)
             .with_api_url(Some("https://a".into()))
@@ -42,7 +47,7 @@ fn signal_and_handshake_layout() {
                 user_id: "u".into(),
                 username: "a".into(),
             })),
-        "840bf66968747470733a2f2f618261756161",
+        "840cf66968747470733a2f2f618261756161",
     );
     golden(
         ClientMsg::Register {
@@ -68,6 +73,7 @@ fn signal_and_handshake_layout() {
             code: 123456,
             resume: None,
             init: vec![1, 2],
+            preferred_node: None,
         },
         "820284071a0001e240f6420102",
     );
@@ -86,6 +92,10 @@ fn signal_and_handshake_layout() {
         "82028301f605",
     );
     golden(
+        ServerMsg::connect_result(3, Err(ConnectError::NoRelayAvailable)),
+        "82028303f606",
+    );
+    golden(
         ServerMsg::Incoming {
             session_id: 1,
             peer: Peer {
@@ -96,6 +106,7 @@ fn signal_and_handshake_layout() {
             init: vec![1, 2],
             file_limit: Some(1024),
             same_account: true,
+            relays: Vec::new(),
         },
         "82038601826250438200447f000001820082447f000001191151420102190400f5",
     );
@@ -110,6 +121,7 @@ fn signal_and_handshake_layout() {
                 observed: "127.0.0.1:4433".parse().unwrap(),
                 file_limit: Some(1024),
                 guest_throttled: true,
+                relays: Vec::new(),
             }),
         ),
         "82028202870162504361575007070707070707070707070707070707820082447f000001191151190400f5",
@@ -139,6 +151,115 @@ fn signal_and_handshake_layout() {
         },
         "8208816164",
     );
+    let node = RelayNodeSummary {
+        id: "edge-hk-1".into(),
+        name: "Hong Kong 1".into(),
+        region: "ap-east".into(),
+        addr: "hk1.example.com:4433".into(),
+        cert_fp: "ab".repeat(32),
+    };
+    let hello_with_nodes = ServerHello::new(Some(1024)).with_relay_nodes(vec![node.clone()]);
+    let hello_wire = framing::to_vec(&hello_with_nodes);
+    let hello_dec: ServerHello = framing::decode_known(&hello_wire).unwrap();
+    assert_eq!(framing::to_vec(&hello_dec), hello_wire);
+    assert_eq!(hello_dec.relay_nodes.len(), 1);
+    assert_eq!(hello_dec.relay_nodes[0].id, "edge-hk-1");
+
+    let report_lat = ClientMsg::ReportLatency {
+        latencies: vec![NodeLatency {
+            node_id: "edge-hk-1".into(),
+            rtt_ms: 28,
+        }],
+    };
+    let lat_wire = framing::to_vec(&report_lat);
+    let lat_dec: ClientMsg = framing::decode_known(&lat_wire).unwrap();
+    assert_eq!(framing::to_vec(&lat_dec), lat_wire);
+
+    let relay_push = ServerMsg::RelayNodes {
+        nodes: vec![node.clone()],
+    };
+    let push_wire = framing::to_vec(&relay_push);
+    let push_dec: ServerMsg = framing::decode_known(&push_wire).unwrap();
+    assert_eq!(framing::to_vec(&push_dec), push_wire);
+
+    let assignment = RelayAssignment {
+        node_id: "edge-hk-1".into(),
+        addr: "hk1.example.com:4433".into(),
+        cert_fp: "ab".repeat(32),
+        ticket: vec![1, 2, 3, 4],
+    };
+    let connect_pref = ClientMsg::Connect {
+        req_id: 9,
+        code: 654321,
+        resume: None,
+        init: vec![9],
+        preferred_node: Some("edge-hk-1".into()),
+    };
+    let pref_wire = framing::to_vec(&connect_pref);
+    let pref_dec: ClientMsg = framing::decode_known(&pref_wire).unwrap();
+    assert_eq!(framing::to_vec(&pref_dec), pref_wire);
+
+    let grant_with_relay = ServerMsg::connect_result(
+        9,
+        Ok(SessionGrant {
+            session_id: 42,
+            host_name: "PC".into(),
+            host_os: "W".into(),
+            resume: [8; 16],
+            observed: "127.0.0.1:4433".parse().unwrap(),
+            file_limit: None,
+            guest_throttled: false,
+            relays: vec![
+                assignment.clone(),
+                RelayAssignment {
+                    node_id: CENTER_NODE_ID.into(),
+                    addr: String::new(),
+                    cert_fp: String::new(),
+                    ticket: Vec::new(),
+                },
+            ],
+        }),
+    );
+    let grant_wire = framing::to_vec(&grant_with_relay);
+    let grant_dec: ServerMsg = framing::decode_known(&grant_wire).unwrap();
+    assert_eq!(framing::to_vec(&grant_dec), grant_wire);
+
+    assert_eq!(RELAY_ALPN, b"airhand-relay/1");
+    let ticket_payload = RelayTicketPayload {
+        session_id: 42,
+        node_id: "edge-hk-1".into(),
+        role: Role::Controller,
+        exp_unix: 1_900_000_000,
+        max_relay_kbps: Some(4096),
+        file_limit: Some(10_485_760),
+        guest_throttled: false,
+    };
+    let payload_bytes = framing::to_vec(&ticket_payload);
+    let ticket = RelayTicket {
+        payload: payload_bytes.clone(),
+        signature: [0x5a; 64],
+    };
+    let ticket_wire = framing::to_vec(&ticket);
+    let auth = RelayAuth {
+        ticket: ticket_wire.clone(),
+    };
+    assert_eq!(
+        framing::decode_known::<RelayAuth>(&framing::to_vec(&auth)).unwrap(),
+        auth
+    );
+    let ready = RelayReady {
+        ok: false,
+        reason: Some("expired".into()),
+    };
+    assert_eq!(
+        framing::decode_known::<RelayReady>(&framing::to_vec(&ready)).unwrap(),
+        ready
+    );
+
+    let req = ProbePacket::request(77, 12345).encode();
+    assert_eq!(req.len(), PROBE_LEN);
+    let resp = ProbePacket::make_response(&req).unwrap();
+    assert_eq!(ProbePacket::decode(&resp).unwrap().flags, FLAG_RESP);
     golden(
         HandshakeInit {
             pattern: Pattern::Known,

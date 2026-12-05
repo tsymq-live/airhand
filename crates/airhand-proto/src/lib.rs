@@ -34,6 +34,8 @@ pub mod files;
 pub mod framing;
 pub mod handshake;
 pub mod media;
+pub mod probe;
+pub mod relay;
 pub mod session;
 pub mod signal;
 mod stream;
@@ -45,7 +47,7 @@ pub use stream::{MAX_FILE_STREAMS, MAX_FRAME_STREAMS, MAX_STREAMS, SessionHeader
 use cbor::open_enum;
 
 /// 信令及中转格式版本（客户端 ⇄ 服务器）。
-pub const SIGNAL_VERSION: u16 = 11;
+pub const SIGNAL_VERSION: u16 = 12;
 /// 端到端会话格式版本（被控端 ⇄ 控制端）。
 pub const SESSION_VERSION: u16 = 2;
 
@@ -53,6 +55,10 @@ pub const SESSION_VERSION: u16 = 2;
 pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
+/// 边缘中继节点 QUIC ALPN。
+pub const RELAY_ALPN: &[u8] = b"airhand-relay/1";
+/// `full` 模式下中心控制面兼任兜底中继时的内置节点 ID。
+pub const CENTER_NODE_ID: &str = "__center__";
 
 /// 控制码范围：6 位数字，首位不为 0。
 pub const CODE_MIN: u32 = 100_000;

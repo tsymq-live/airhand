@@ -3,6 +3,7 @@
 mod admin;
 mod auth;
 mod devices;
+mod nodes;
 pub mod tls_dual;
 
 #[cfg(test)]
@@ -372,6 +373,9 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
     let is_api = path.starts_with("/api/");
     let is_immutable = !is_api && path.contains("/assets/");
     let mut resp = next.run(req).await;
+    if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return resp;
+    }
     let headers = resp.headers_mut();
     headers.insert(
         HeaderName::from_static("x-content-type-options"),
@@ -573,6 +577,23 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         )
         .route("/api/admin/logs/purge", post(admin::purge_logs))
         .route("/api/admin/storage-stats", get(admin::storage_stats))
+        // 多节点控制通道与节点管理接口
+        .route("/api/internal/nodes/connect", get(nodes::ws_connect))
+        .route(
+            "/api/admin/nodes",
+            get(nodes::list_nodes).post(nodes::create_node),
+        )
+        .route(
+            "/api/admin/nodes/{id}",
+            get(nodes::node_detail)
+                .patch(nodes::update_node)
+                .delete(nodes::delete_node),
+        )
+        .route("/api/admin/nodes/{id}/drain", post(nodes::set_drain))
+        .route(
+            "/api/admin/nodes/{id}/reset-token",
+            post(nodes::reset_token),
+        )
         .route("/api/{*rest}", any(api_not_found));
 
     let routed = match static_root.filter(|dir| dir.join("index.html").is_file()) {
