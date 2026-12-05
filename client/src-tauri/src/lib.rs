@@ -1245,6 +1245,10 @@ pub fn run() {
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();
+    // 独立的硬件编码试编探测子进程（避免劣质显卡驱动在枚举/试编阶段拖垮主服务进程）
+    if let Some(code) = host::encoder::cli() {
+        std::process::exit(code);
+    }
     // Windows：安装包和服务管理器用的命令行（--install、--service、--agent……）
     #[cfg(windows)]
     if let Some(code) = winsvc::cli() {

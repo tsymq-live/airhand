@@ -24,14 +24,15 @@ mod software;
 #[cfg(target_os = "macos")]
 mod vt;
 
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use airhand_proto::session::{Codec, EncoderInfo, Notice, QualitySettings};
+use airhand_proto::session::{Codec, EncoderInfo, QualitySettings};
 use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize as fir;
-use tracing::info;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::capture::{Frame, GpuFrame};
 
@@ -178,54 +179,144 @@ pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     (even(w), even(h))
 }
 
-/// 被控端支持的编码格式（H.264 永远可用，其余取决于是否有硬件编码器）。
-pub fn available_codecs() -> Vec<Codec> {
-    static CACHE: OnceLock<Vec<Codec>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            #[allow(unused_mut)]
-            let mut list = vec![Codec::H264];
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            for c in [Codec::H265, Codec::AV1] {
-                if has_hardware(c) {
-                    list.push(c);
-                }
-            }
-            info!(?list, "available codecs");
-            list
-        })
-        .clone()
+static PROBED: OnceLock<Vec<Codec>> = OnceLock::new();
+static BLACKLIST: OnceLock<Mutex<HashSet<Codec>>> = OnceLock::new();
+static PREWARMED: OnceLock<()> = OnceLock::new();
+
+pub const PROBE_ARG: &str = "--probe-encoders";
+
+fn blacklist_set() -> &'static Mutex<HashSet<Codec>> {
+    BLACKLIST.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// 会话开始时要告诉控制端的、和编码有关的情况：Windows 被标记成了 Windows To Go，因此一个硬件编码器也列不出来
-/// （[`Notice::WindowsToGo`]，控制端提示怎么办）。和 [`available_codecs`] 一样只算一次：要重启才会变
-pub fn environment_notice() -> Option<Notice> {
+/// 将运行时发现失效的硬件编码格式拉黑（仅限 H.265 / AV1；H.264 永远保留）。
+pub fn blacklist_codec(codec: Codec) {
+    if !matches!(codec, Codec::H265 | Codec::AV1) {
+        return;
+    }
+    let mut guard = blacklist_set().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.insert(codec) {
+        warn!(?codec, "blacklisting broken hardware codec");
+    }
+}
+
+pub fn is_codec_blacklisted(codec: Codec) -> bool {
+    if !matches!(codec, Codec::H265 | Codec::AV1) {
+        return false;
+    }
+    blacklist_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&codec)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_blacklist_for_test() {
+    blacklist_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+/// 被控端支持的编码格式（H.264 永远可用，其余取决于硬件编码器试编结果与运行时拉黑状态）。
+pub fn available_codecs() -> Vec<Codec> {
+    let probed = PROBED.get_or_init(|| {
+        #[allow(unused_mut)]
+        let mut list = vec![Codec::H264];
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        for c in [Codec::H265, Codec::AV1] {
+            if has_hardware(c) {
+                list.push(c);
+            }
+        }
+        info!(?list, "available codecs");
+        list
+    });
+    probed
+        .iter()
+        .copied()
+        .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
+        .collect()
+}
+
+/// 启动时在后台线程预热硬件编码探测，避免首次建连时卡顿。
+pub fn prewarm() {
+    PREWARMED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("airhand-encoder-probe".into())
+            .spawn(|| {
+                let _ = available_codecs();
+            });
+    });
+}
+
+/// 独立的硬件编码探测子进程入口（`airhand --probe-encoders <h265|av1>`）。
+pub fn cli() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some(PROBE_ARG) {
+        return None;
+    }
     #[cfg(windows)]
     {
-        static HIDDEN: OnceLock<bool> = OnceLock::new();
-        let hidden = *HIDDEN.get_or_init(|| {
-            // 有硬件编码器的话就没受影响（哪天 Windows 不再这样了也不乱报）
-            let hidden = mf::windows_to_go() && !mf::has_hardware(Codec::H264);
-            if hidden {
-                warn!(
-                    "Windows is marked as Windows To Go (HKLM\\SYSTEM\\CurrentControlSet\\Control\\PortableOperatingSystem), \
-                     so Media Foundation lists no hardware encoders: software encoding only"
-                );
-            }
-            hidden
-        });
-        hidden.then_some(Notice::WindowsToGo)
+        Some(mf::probe_cli(&args[1..]))
     }
     #[cfg(not(windows))]
     {
-        None
+        Some(0)
     }
 }
 
-/// Windows 被标记成了 Windows To Go，用不了硬件编码（见 `mf::windows_to_go`）。只读注册表，托盘建菜单时也能马上用
-#[cfg(windows)]
-pub fn windows_to_go() -> bool {
-    mf::windows_to_go()
+#[allow(dead_code)]
+pub(crate) fn codec_probe_token(codec: Codec) -> Option<&'static str> {
+    match codec {
+        Codec::H264 => Some("h264"),
+        Codec::H265 => Some("h265"),
+        Codec::AV1 => Some("av1"),
+        Codec::Unknown(_) => None,
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn codec_from_probe_token(s: &str) -> Option<Codec> {
+    match s.trim() {
+        "h264" => Some(Codec::H264),
+        "h265" | "hevc" => Some(Codec::H265),
+        "av1" => Some(Codec::AV1),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_probe_output(stdout: &str, codec: Codec) -> bool {
+    let Some(token) = codec_probe_token(codec) else {
+        return false;
+    };
+    let expected = format!("OK {token}");
+    stdout.lines().any(|line| line.trim() == expected)
+}
+
+#[allow(dead_code)]
+pub(crate) fn run_probe_command(mut cmd: Command, timeout: Duration) -> Result<Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to spawn encoder probe subprocess")?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait()?.is_some() {
+            return child
+                .wait_with_output()
+                .context("failed to collect encoder probe subprocess output");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("encoder probe subprocess timed out after {timeout:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(windows)]
@@ -308,6 +399,7 @@ impl Encoder {
         kbps: u32,
         allow_hw: bool,
         allow_gpu: bool,
+        blacklist_on_fail: bool,
     ) -> Result<Self> {
         let started = std::time::Instant::now();
         let (src_w, src_h) = (frame.width, frame.height);
@@ -318,12 +410,15 @@ impl Encoder {
 
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if allow_hw {
+            let probed = available_codecs();
             let mut order = vec![s.codec];
             if s.codec != Codec::H264 {
                 order.push(Codec::H264);
             }
             for codec in order {
-                if codec != Codec::H264 && !available_codecs().contains(&codec) {
+                if codec != Codec::H264
+                    && (!probed.contains(&codec) || is_codec_blacklisted(codec))
+                {
                     continue;
                 }
                 match hardware_encoder(codec, (w, h), s.fps, kbps, gpu) {
@@ -331,12 +426,17 @@ impl Encoder {
                         inner = Some(e);
                         break;
                     }
-                    Err(e) => warn!(?codec, "hardware encoder unavailable: {e:#}"),
+                    Err(e) => {
+                        warn!(?codec, "hardware encoder unavailable: {e:#}");
+                        if codec != Codec::H264 && blacklist_on_fail {
+                            blacklist_codec(codec);
+                        }
+                    }
                 }
             }
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = (allow_hw, gpu);
+        let _ = (allow_hw, gpu, blacklist_on_fail);
 
         let inner = match inner {
             Some(e) => e,
@@ -434,6 +534,13 @@ impl Encoder {
     }
 }
 
+/// AV1 2 字节 Temporal Delimiter OBU（`obu_type=2`, `has_size=1`, `size=0`）
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) const AV1_TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0x00];
+
 /// 在 Annex-B 码流中查找 NAL 类型（用于判断是否包含参数集 / 关键帧）。
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
@@ -454,9 +561,156 @@ pub(crate) fn annexb_nal_types(data: &[u8], hevc: bool) -> impl Iterator<Item = 
     })
 }
 
+/// 读取单个 AV1 OBU 头与长度，返回 `(obu_type, payload_len, next_offset)`。
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn parse_av1_obu(data: &[u8], offset: usize) -> Option<(u8, usize, usize)> {
+    let mut i = offset;
+    let hdr = *data.get(i)?;
+    i += 1;
+    // AV1 spec §5.3.2: obu_forbidden_bit (MSB) 必须为 0
+    if hdr & 0x80 != 0 {
+        return None;
+    }
+    let obu_type = (hdr >> 3) & 0x0f;
+    let has_ext = (hdr >> 2) & 1 != 0;
+    let has_size = (hdr >> 1) & 1 != 0;
+    if has_ext {
+        if i >= data.len() {
+            return None;
+        }
+        i += 1;
+    }
+    if !has_size {
+        return Some((obu_type, data.len() - i, data.len()));
+    }
+    // AV1 spec §4.10.5: leb128() 最多 8 字节，使用 u64 累加并限制在 u32::MAX 内
+    let mut size = 0u64;
+    let mut shift = 0u32;
+    let mut done = false;
+    while i < data.len() && shift < 56 {
+        let b = data[i];
+        i += 1;
+        size |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            done = true;
+            break;
+        }
+        shift += 7;
+    }
+    if !done || size > u64::from(u32::MAX) {
+        return None;
+    }
+    let size = usize::try_from(size).ok()?;
+    if size > data.len().saturating_sub(i) {
+        return None;
+    }
+    Some((obu_type, size, i + size))
+}
+
+/// AV1 OBU 码流中是否包含完整且合法的 Sequence Header OBU（`obu_type == 1`）。
+#[cfg(test)]
+pub(crate) fn av1_has_sequence_header(data: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < data.len() {
+        let Some((obu_type, size, next)) = parse_av1_obu(data, i) else {
+            return false;
+        };
+        if obu_type == 1 && size > 0 {
+            return true;
+        }
+        i = next;
+    }
+    false
+}
+
+/// AV1 访问单元是否是带序列头的关键帧：先有非空 Sequence Header OBU（`obu_type == 1`），
+/// 之后第一个帧 / 帧头 OBU（`obu_type == 6 | 3`）是 `KEY_FRAME`（不是 `show_existing_frame`）。
+/// 只看有没有序列头和帧不够：编码器可以在每一帧前都重复序列头，帧本身却是帧间帧。
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn av1_is_key_frame_with_sequence_header(data: &[u8]) -> bool {
+    let mut i = 0usize;
+    // Sequence Header 的 `reduced_still_picture_header`：为 1 时帧头里没有 frame_type，所有帧都是关键帧
+    let mut reduced_still = None;
+    while i < data.len() {
+        let Some((obu_type, size, next)) = parse_av1_obu(data, i) else {
+            return false;
+        };
+        let payload = &data[next - size..next];
+        match obu_type {
+            // seq_profile f(3)、still_picture f(1)、reduced_still_picture_header f(1)
+            1 if size > 0 => reduced_still = Some(payload[0] & 0x08 != 0),
+            3 | 6 if size > 0 => {
+                // 帧在序列头之前：这个访问单元解码不了
+                let Some(reduced) = reduced_still else {
+                    return false;
+                };
+                // uncompressed_header()：show_existing_frame f(1)、frame_type f(2)（KEY_FRAME = 0）
+                return reduced || (payload[0] & 0x80 == 0 && (payload[0] >> 5) & 0x03 == 0);
+            }
+            _ => {}
+        }
+        i = next;
+    }
+    false
+}
+
+/// 确保 AV1 帧以合法的 Temporal Delimiter OBU（`obu_type == 2`, `size == 0`）开头，
+/// 兼容带多字节 LEB128 零长度编码的硬件编码器，不重复插入 TD OBU（已经有的话原样返回，不复制）。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn ensure_av1_temporal_delimiter(data: Vec<u8>) -> Vec<u8> {
+    if let Some((2, 0, _)) = parse_av1_obu(&data, 0) {
+        return data;
+    }
+    let mut out = Vec::with_capacity(AV1_TEMPORAL_DELIMITER.len() + data.len());
+    out.extend_from_slice(&AV1_TEMPORAL_DELIMITER);
+    out.extend_from_slice(&data);
+    out
+}
+
+/// 纯码流关键帧判断（用于 Linux GStreamer 与 Windows Media Foundation 冒烟检验）。
+///
+/// 只有同时包含随机访问点（IDR / IRAP / Sequence Header + 编码帧）与完整带内参数集时才返回 `true`。
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn is_sync_keyframe_with_headers(codec: Codec, data: &[u8]) -> bool {
+    match codec {
+        Codec::H264 => {
+            let (mut idr, mut sps, mut pps) = (false, false, false);
+            for t in annexb_nal_types(data, false) {
+                idr |= t == 5;
+                sps |= t == 7;
+                pps |= t == 8;
+            }
+            idr && sps && pps
+        }
+        Codec::H265 => {
+            let (mut irap, mut vps, mut sps, mut pps) = (false, false, false, false);
+            for t in annexb_nal_types(data, true) {
+                irap |= (16..=21).contains(&t);
+                vps |= t == 32;
+                sps |= t == 33;
+                pps |= t == 34;
+            }
+            irap && vps && sps && pps
+        }
+        Codec::AV1 => av1_is_key_frame_with_sequence_header(data),
+        Codec::Unknown(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static BLACKLIST_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn sizes() {
@@ -477,6 +731,85 @@ mod tests {
             annexb_nal_types(&d, false).collect::<Vec<_>>(),
             vec![7, 8, 5]
         );
+    }
+
+    #[test]
+    fn sync_keyframe_headers_check() {
+        let h264_idr = [
+            0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88,
+        ];
+        assert!(is_sync_keyframe_with_headers(Codec::H264, &h264_idr));
+        let h264_no_sps = [0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88];
+        assert!(!is_sync_keyframe_with_headers(Codec::H264, &h264_no_sps));
+
+        let h265_idr = [
+            0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01, 0, 0, 0, 1,
+            0x26, 0x01,
+        ];
+        assert!(is_sync_keyframe_with_headers(Codec::H265, &h265_idr));
+        let h265_no_vps = [
+            0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01, 0, 0, 0, 1, 0x26, 0x01,
+        ];
+        assert!(!is_sync_keyframe_with_headers(Codec::H265, &h265_no_vps));
+
+        let av1_key = [0x12, 0x00, 0x0a, 0x02, 0x00, 0x00, 0x32, 0x02, 0x10, 0x00];
+        assert!(is_sync_keyframe_with_headers(Codec::AV1, &av1_key));
+        let av1_inter = [0x12, 0x00, 0x0a, 0x02, 0x00, 0x00, 0x32, 0x02, 0x20, 0x00];
+        assert!(!is_sync_keyframe_with_headers(Codec::AV1, &av1_inter));
+        let av1_no_seq = [0x12, 0x00, 0x32, 0x02, 0x10, 0x00];
+        assert!(!is_sync_keyframe_with_headers(Codec::AV1, &av1_no_seq));
+    }
+
+    #[test]
+    fn blacklist_only_affects_non_h264() {
+        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap();
+        clear_blacklist_for_test();
+        blacklist_codec(Codec::H264);
+        assert!(!is_codec_blacklisted(Codec::H264));
+        blacklist_codec(Codec::AV1);
+        assert!(is_codec_blacklisted(Codec::AV1));
+        assert!(!is_codec_blacklisted(Codec::H265));
+        blacklist_codec(Codec::H265);
+        assert!(is_codec_blacklisted(Codec::H265));
+        clear_blacklist_for_test();
+    }
+
+    #[test]
+    fn probe_token_and_output_parsing() {
+        assert_eq!(codec_from_probe_token("h265"), Some(Codec::H265));
+        assert_eq!(codec_from_probe_token("hevc"), Some(Codec::H265));
+        assert_eq!(codec_from_probe_token("av1"), Some(Codec::AV1));
+        assert_eq!(codec_from_probe_token("bogus"), None);
+
+        assert!(parse_probe_output("OK av1\n", Codec::AV1));
+        assert!(parse_probe_output("driver log\nOK h265\n", Codec::H265));
+        assert!(!parse_probe_output("OK h265\n", Codec::AV1));
+        assert!(!parse_probe_output("FAIL av1\n", Codec::AV1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subprocess_probe_handles_success_failure_and_timeout() {
+        let mut ok_cmd = Command::new("sh");
+        ok_cmd.args(["-c", "echo OK av1"]);
+        let out = run_probe_command(ok_cmd, Duration::from_millis(500)).unwrap();
+        assert!(out.status.success());
+        assert!(parse_probe_output(
+            &String::from_utf8_lossy(&out.stdout),
+            Codec::AV1
+        ));
+
+        let mut fail_cmd = Command::new("sh");
+        fail_cmd.args(["-c", "echo broken >&2; exit 1"]);
+        let out = run_probe_command(fail_cmd, Duration::from_millis(500)).unwrap();
+        assert!(!out.status.success());
+
+        let mut hang_cmd = Command::new("sh");
+        hang_cmd.args(["-c", "sleep 10"]);
+        let started = Instant::now();
+        let err = run_probe_command(hang_cmd, Duration::from_millis(120)).unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     fn synthetic(w: u32, h: u32) -> Frame {
@@ -500,7 +833,7 @@ mod tests {
             max_short: 0,
             ..Default::default()
         };
-        let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, true).unwrap();
+        let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, true, false).unwrap();
         assert!(!enc.uses_gpu());
         if enc.info().codec != codec {
             return None;

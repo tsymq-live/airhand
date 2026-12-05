@@ -42,7 +42,7 @@ export interface ViewOutput {
   /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
   /** 解出了画面（之前的解码问题没了） */
-  recovered(): void;
+  recovered(codec: Codec): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
   stats(decodeMs: number, sync: AvSyncStats): void;
 }
@@ -260,7 +260,7 @@ export class ConsoleLink {
         this.views.get(m.id)?.undecodable(m.codec);
         return;
       case "recovered":
-        this.views.get(m.id)?.recovered();
+        this.views.get(m.id)?.recovered(m.codec);
         return;
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync);
