@@ -122,10 +122,11 @@ function Console() {
   }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
+  const homeOnly = !immersive && !active && !(view === "grid" && sessions.some(isDesktop)) && sessions.length === 0;
 
   return (
-    <div className={`app ${immersive ? "immersive" : ""}`}>
-      {!immersive && <TitleBar />}
+    <div className={`app ${immersive ? "immersive" : ""} ${homeOnly ? "home-only" : ""}`}>
+      {!immersive && !homeOnly && <TitleBar />}
       <main className="main">
         {view === "grid" && sessions.some(isDesktop) ? (
           <GridView />
@@ -136,7 +137,7 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <ConnectView />
+          <ConnectView integratedChrome={homeOnly} />
         )}
       </main>
       <ConfirmDialog />

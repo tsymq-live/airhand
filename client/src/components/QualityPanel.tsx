@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
@@ -121,6 +121,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               max={100}
               step={0.5}
               value={toSlider(draftKbps)}
+              style={{ "--slider-pct": `${toSlider(draftKbps)}%` } as CSSProperties}
               aria-label={t("quality.bitrate")}
               onChange={(e) => {
                 const k = fromSlider(Number(e.target.value));

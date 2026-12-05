@@ -35,7 +35,7 @@ export function TitleBar() {
       {/* 只是标识，不能点（也是拖动窗口的地方）；macOS 这里是红绿灯 */}
       {!NATIVE_WINDOW_BUTTONS && (
         <div className="brand" aria-hidden>
-          <Logo size={18} />
+          <Logo size={20} />
         </div>
       )}
       <TabStrip />
@@ -249,7 +249,7 @@ const middleClickCloses = (view: string) => ({
 
 // ───────────────────────── 窗口按钮 ─────────────────────────
 
-function WindowButtons() {
+export function WindowButtons() {
   const t = useT();
   const frame = api.frame!;
   const [maximized, setMaximized] = useState(false);

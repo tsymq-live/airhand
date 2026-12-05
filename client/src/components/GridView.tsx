@@ -3,7 +3,7 @@ import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconClose, IconPlus } from "./Icons";
+import { IconClose, IconGrid, IconPlus } from "./Icons";
 import { CanvasHost } from "./SessionView";
 
 /** 多屏总览：所有桌面会话的实时画面（终端不在这里），点击进入控制 */
@@ -16,7 +16,13 @@ export function GridView() {
   const cols = total <= 1 ? 1 : total <= 4 ? 2 : total <= 9 ? 3 : 4;
   return (
     <div className="grid-view">
-      <div className="grid-head muted small">{t("grid.summary", { n })}</div>
+      <div className="grid-head">
+        <span className="dl-header-icon">
+          <IconGrid size={22} />
+        </span>
+        <h1>{t("tabs.grid")}</h1>
+        <span className="grid-head-sub muted small">{t("grid.summary", { n })}</span>
+      </div>
       <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {sessions.map((s) => (
           <Tile key={s.id} s={s} />
