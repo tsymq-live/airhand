@@ -42,6 +42,7 @@ val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
 val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
+val prebuiltJniLibs = setting("airhand.prebuiltJniLibs", "AIRHAND_PREBUILT_JNI_LIBS")?.let { file(it) }
 
 android {
     namespace = "app.airhand.android"
@@ -95,7 +96,7 @@ android {
         compose = true
         buildConfig = true
     }
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
+    sourceSets["main"].jniLibs.srcDir(prebuiltJniLibs ?: layout.buildDirectory.dir("rustJniLibs"))
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -148,7 +149,9 @@ val cargoBuild by tasks.registering(Exec::class) {
     args += listOf("--platform", "24", "-o", outDir.absolutePath, "build", "--release")
     commandLine(args)
 }
-tasks.named("preBuild") { dependsOn(cargoBuild) }
+if (prebuiltJniLibs == null) {
+    tasks.named("preBuild") { dependsOn(cargoBuild) }
+}
 
 val terminalAssets by tasks.registering(Sync::class) {
     description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"

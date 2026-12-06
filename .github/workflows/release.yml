@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build & publish (e.g. v0.4.6). Running from main populates shared main caches."
+        description: "Release tag to build & publish (e.g. v0.4.7). Creates the tag on current branch if missing; running from main populates shared main caches."
         required: true
         type: string
 
@@ -35,6 +35,8 @@ jobs:
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       sha: ${{ steps.meta.outputs.sha }}
@@ -43,18 +45,26 @@ jobs:
       registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Parse tag, check variables
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
           if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
             echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
             exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git fetch --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+              git checkout -f "refs/tags/$tag"
+            else
+              git tag "$tag" HEAD
+              git push origin "refs/tags/$tag"
+            fi
           fi
           sha="$(git rev-parse HEAD)"
           version="${tag#v}"
@@ -183,12 +193,13 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DEBIAN_FRONTEND: noninteractive
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - name: Install build dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git file build-essential cmake pkg-config nasm \
+            ca-certificates curl git file build-essential lld zstd cmake pkg-config nasm \
             libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libxdo-dev libpulse-dev libpipewire-0.3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
@@ -294,11 +305,73 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  android-native:
+    name: Android Rust ${{ matrix.abi }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/native
+          shared-key: android-native-${{ matrix.abi }}
+          cache-on-failure: true
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Install Android NDK
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+          else
+            echo "Android NDK already installed"
+          fi
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build native library
+        working-directory: android/native
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          cargo ndk -t "${{ matrix.abi }}" --platform 24 -o "$RUNNER_TEMP/jniLibs" build --release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-jni-${{ matrix.abi }}
+          path: ${{ runner.temp }}/jniLibs
+          if-no-files-found: error
+          retention-days: 1
+
   android:
     name: Android
-    needs: prepare
+    needs: [prepare, android-native]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -310,21 +383,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: android/native
-          shared-key: android-native
-          cache-on-failure: true
-
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
 
       - name: Install Android SDK packages
         run: |
@@ -339,6 +397,21 @@ jobs:
           fi
 
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: android/prebuilt-jni
+          pattern: android-jni-*
+          merge-multiple: true
+
+      - name: Verify native libraries
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "android/prebuilt-jni/$abi/libairhand_android.so"
+          done
+          ls -lh android/prebuilt-jni/*/*.so
 
       - uses: actions/setup-node@v6
         with:
@@ -370,7 +443,11 @@ jobs:
           AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
+          AIRHAND_PREBUILT_JNI_LIBS: ${{ github.workspace }}/android/prebuilt-jni
+        run: |
+          ./gradlew assembleRelease \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
 
       - name: Collect
         run: |
@@ -463,11 +540,12 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DEBIAN_FRONTEND: noninteractive
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential lld zstd
 
       - uses: actions/checkout@v6
         with:
@@ -550,14 +628,92 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  docker:
-    name: Docker ${{ matrix.image }} ${{ matrix.arch }}
+  docker-server:
+    name: Docker server ${{ matrix.arch }}
+    needs: [prepare, server-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            server_arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            server_arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-plus-server
+      DOCKER_BUILD_RECORD_UPLOAD: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-linux-${{ matrix.server_arch }}
+          path: ${{ runner.temp }}/prebuilt-server
+
+      - name: Extract prebuilt server binary
+        run: |
+          name="airhand-plus-server_${VERSION}_linux-${{ matrix.server_arch }}"
+          tar -xzOf "${RUNNER_TEMP}/prebuilt-server/${name}.tar.gz" "${name}/airhand-server" > ./airhand-server
+          chmod +x ./airhand-server
+          test -s ./airhand-server
+          ls -lh ./airhand-server
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: server/Dockerfile
+          target: prebuilt
+          platforms: linux/${{ matrix.arch }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+          labels: |
+            org.opencontainers.image.title=airhand-plus-server
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digest"
+          echo "$DIGEST" > "$RUNNER_TEMP/digest/server-${{ matrix.arch }}"
+          echo "$IMAGE@$DIGEST"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker-digest-server-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest/*
+          if-no-files-found: error
+
+  docker-web:
+    name: Docker web ${{ matrix.arch }}
     needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        image: [server, web]
-        arch: [amd64, arm64]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -570,7 +726,7 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-plus-${{ matrix.image }}
+      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-plus-web
       DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v6
@@ -597,12 +753,12 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ matrix.image }}/Dockerfile
+          file: web/Dockerfile
           platforms: linux/${{ matrix.arch }}
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
           labels: |
-            org.opencontainers.image.title=airhand-plus-${{ matrix.image }}
+            org.opencontainers.image.title=airhand-plus-web
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -614,18 +770,18 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p "$RUNNER_TEMP/digest"
-          echo "$DIGEST" > "$RUNNER_TEMP/digest/${{ matrix.image }}-${{ matrix.arch }}"
+          echo "$DIGEST" > "$RUNNER_TEMP/digest/web-${{ matrix.arch }}"
           echo "$IMAGE@$DIGEST"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
+          name: docker-digest-web-${{ matrix.arch }}
           path: ${{ runner.temp }}/digest/*
           if-no-files-found: error
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
+    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker-server, docker-web]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -643,7 +799,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: "!{docker-digest-*,*.dockerbuild}"
+          pattern: "!{docker-digest-*,android-jni-*,*.dockerbuild}"
           merge-multiple: true
 
       - uses: actions/download-artifact@v8
