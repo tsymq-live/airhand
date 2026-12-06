@@ -121,7 +121,6 @@ function settingsHarness() {
     fmtCode: (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`,
     ENHANCE_LEVELS: ["off", "low", "medium", "high"],
     SCROLL_STYLES: ["auto", "edge"],
-    DEFAULT_PRESET: "balanced",
     OS: "windows",
     sessionHotkeys: {},
     devices: {},

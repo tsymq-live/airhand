@@ -13,7 +13,7 @@ import { UNLOCK_PIN_MAX_LEN, deviceTitle, isLocalDevice, isValidUnlockPin, relat
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft, type HomeTab } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
@@ -158,7 +158,6 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 
   const groups: DeviceGroup[] = cloud?.groups ?? [];
   const codec = bestCodec(decoders);
-  const preset = draft?.preset ?? "balanced";
   const onlineServer = server.state === "connected";
   const busy = draft?.busy ?? false;
 
@@ -401,7 +400,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                 <DeviceTableRow
                   key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
                   groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
-                  onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(preset, codec), rowSessionOpts(row))}
+                  onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
                   onTerminal={() => { setMenuRowKey(null); if (row.code) void openTerminal(row.code, rowSessionOpts(row)); }}
                   onStartEdit={() => { setMenuRowKey(null); setEditingRowKey(row.key); }}
                   onConfigurePin={() => { setMenuRowKey(null); setPinRow(row); }}
@@ -574,7 +573,7 @@ function UnlockPinDialog({ row, savedPin, onClose }: { row: UnifiedDevice; saved
   );
 }
 
-function HostCodeCard() {
+function HostCodeSection() {
   const t = useT();
   const app = useStore((s) => s.app);
   const server = useStore((s) => s.server);
@@ -645,10 +644,13 @@ function HostCodeCard() {
   }
 
   return (
-    <section className="nt-card assist-host-card">
+    <div className="assist-host-section">
       <div className="assist-host-head">
         <div className="assist-host-head-row">
-          <h2>{t("assist.hostTitle")}</h2>
+          <div className="assist-host-title-wrap">
+            <h2>{t("assist.hostTitle")}</h2>
+            {app?.hostname && <span className="assist-host-name ellipsis" title={app.hostname}>{app.hostname}</span>}
+          </div>
           <span className={`assist-host-status ${statusKind}${fetching ? " trying" : ""}`}>
             <span className="dot" />
             <span>{statusLabel}</span>
@@ -657,13 +659,12 @@ function HostCodeCard() {
         <p className="muted">{t("assist.hostHint")}</p>
       </div>
 
-      <div className="nt-field">
-        <div className="nt-label">
-          <span>{t("settings.security.controlCode")}</span>
-          {app?.hostname && <span className="assist-host-name ellipsis" title={app.hostname}>{app.hostname}</span>}
-        </div>
+      <div className="assist-host-rows">
         <div className={`assist-code-panel ${rawCode ? "ready" : "empty"}`}>
-          <span className="assist-code-value mono">{formattedCode}</span>
+          <div className="assist-kv-main">
+            <span className="assist-kv-label">{t("settings.security.controlCode")}</span>
+            <span className="assist-code-value mono">{formattedCode}</span>
+          </div>
           <div className="assist-code-actions">
             {rawCode && <CopyButton text={rawCode} />}
             <button
@@ -678,46 +679,46 @@ function HostCodeCard() {
             </button>
           </div>
         </div>
-      </div>
 
-      <div className="nt-field">
-        <div className="nt-label">
-          <span>
-            {t("connect.pairing")}
-            {host?.pairingLocked && <span className="badge warn assist-inline-badge">{t("settings.security.pairingLocked")}</span>}
-          </span>
-        </div>
-        <div className="assist-pairing-row">
-          {host?.pairingLocked ? (
-            <>
-              <span className="muted small">{t("assist.pairingLockedHint")}</span>
-              <button type="button" className="chip-btn accent" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
-                <IconRefresh size={13} className={busyAction === "newPairingCode" ? "spin" : undefined} />
-                <span>{t("settings.security.refreshPairing")}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <span className={`assist-pairing-value mono${rawPairing ? "" : " empty"}`}>
-                {rawPairing ? (showPairing ? formattedPairing : "••• •••") : "—"}
-              </span>
-              <span className="sp-tools">
-                {rawPairing && (
-                  <button type="button" className="chip-btn" onClick={() => setShowPairing((v) => !v)}>
-                    {showPairing ? <IconEyeOff size={13} /> : <IconEye size={13} />}
-                    <span>{showPairing ? t("settings.security.hide") : t("settings.security.show")}</span>
-                  </button>
-                )}
-                {rawPairing && <CopyButton text={rawPairing} />}
-                <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
+        <div className="assist-pairing-block">
+          <div className="assist-pairing-row">
+            {host?.pairingLocked ? (
+              <>
+                <div className="assist-kv-main">
+                  <span className="assist-kv-label">{t("connect.pairing")}</span>
+                  <span className="badge warn">{t("settings.security.pairingLocked")}</span>
+                </div>
+                <button type="button" className="chip-btn accent" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
                   <IconRefresh size={13} className={busyAction === "newPairingCode" ? "spin" : undefined} />
                   <span>{t("settings.security.refreshPairing")}</span>
                 </button>
-              </span>
-            </>
-          )}
+              </>
+            ) : (
+              <>
+                <div className="assist-kv-main">
+                  <span className="assist-kv-label">{t("connect.pairing")}</span>
+                  <span className={`assist-pairing-value mono${rawPairing ? "" : " empty"}`}>
+                    {rawPairing ? (showPairing ? formattedPairing : "••• •••") : "—"}
+                  </span>
+                </div>
+                <span className="sp-tools">
+                  {rawPairing && (
+                    <button type="button" className="chip-btn" onClick={() => setShowPairing((v) => !v)}>
+                      {showPairing ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                      <span>{showPairing ? t("settings.security.hide") : t("settings.security.show")}</span>
+                    </button>
+                  )}
+                  {rawPairing && <CopyButton text={rawPairing} />}
+                  <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("newPairingCode")}>
+                    <IconRefresh size={13} className={busyAction === "newPairingCode" ? "spin" : undefined} />
+                    <span>{t("settings.security.refreshPairing")}</span>
+                  </button>
+                </span>
+              </>
+            )}
+          </div>
+          <div className="preset-desc muted small">{host?.pairingLocked ? t("assist.pairingLockedHint") : t("assist.pairingHint")}</div>
         </div>
-        <div className="preset-desc muted small">{t("assist.pairingHint")}</div>
       </div>
 
       {rawCode && rawPairing && !host?.pairingLocked && (
@@ -791,7 +792,7 @@ function HostCodeCard() {
           <span>{t("settings.tab.security")}</span>
         </button>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -816,7 +817,7 @@ function RemoteAssistPage() {
   useEffect(() => { if (!busy && error && !PAIRING_PROBLEMS.has(error.kind)) inputs.current[5]?.focus(); }, [busy, error]);
 
   if (!draft) return null;
-  const { digits, preset, presetTouched, pairing } = draft;
+  const { digits, pairing } = draft;
   const codec: Codec = bestCodec(decoders);
   const code = digits.join("");
   const ready = /^\d{6}$/.test(code) && code[0] !== "0";
@@ -843,97 +844,87 @@ function RemoteAssistPage() {
     inputs.current[Math.min(i, 5)]?.focus();
   };
 
-  const connect = () => ready && !busy && online && void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null, overrideQuality: presetTouched });
+  const connect = () => ready && !busy && online && void openSession(code, presetSettings(DEFAULT_PRESET, codec), { pairing: pairingReady ? pairing : null });
   const connectTerminal = () => ready && !busy && online && void openTerminal(code, { pairing: pairingReady ? pairing : null });
   const enter = () => (draft.terminal ? connectTerminal() : connect());
-
-  const connectCard = (
-    <section className="nt-card assist-card">
-      <div className="nt-head"><h2>{t("connect.title")}</h2><p className="muted">{t("connect.hint")}</p></div>
-
-      <div className="nt-field">
-        <div className="nt-label">
-          <span>{t("connect.code")}{knownTitle && <span className="nt-known">{t("devices.known", { name: knownTitle })}</span>}</span>
-          {code.length > 0 && !busy && <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>{t("connect.clear")}</button>}
-        </div>
-        <div className={`code-inputs ${error ? "invalid" : ""}`} onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}>
-          {digits.map((d, i) => (
-            <input
-              key={i} ref={(el) => { inputs.current[i] = el; }}
-              className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`} value={d}
-              inputMode="numeric" autoComplete="off" maxLength={1} disabled={busy}
-              aria-label={`${t("connect.code")} ${i + 1}`} onFocus={(e) => e.target.select()}
-              onChange={(e) => { const v = e.target.value; if (v.length > 1 || /^\d$/.test(v)) setFrom(i, v); }}
-              onKeyDown={(e) => {
-                if (e.key === "Backspace") {
-                  e.preventDefault();
-                  const next = [...digits];
-                  if (next[i]) next[i] = ""; else if (i > 0) { next[i - 1] = ""; inputs.current[i - 1]?.focus(); }
-                  store.patchDraft({ digits: next, error: null });
-                } else if (e.key === "Delete") {
-                  e.preventDefault();
-                  const next = [...digits]; next[i] = ""; store.patchDraft({ digits: next, error: null });
-                } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
-                else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
-                else if (e.key === "Home") inputs.current[0]?.focus();
-                else if (e.key === "End") inputs.current[5]?.focus();
-                else if (e.key === "Enter") enter();
-              }}
-            />
-          ))}
-        </div>
-      </div>
-
-      {(pairingProblem || pairing.length > 0) && (
-        <div className="nt-field">
-          <div className="nt-label"><span>{t("connect.pairing")}</span></div>
-          <input
-            className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
-            value={pairing} inputMode="numeric" autoComplete="off" maxLength={7} placeholder="000 000"
-            disabled={busy} aria-label={t("connect.pairing")} autoFocus={!!pairingProblem}
-            onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
-            onKeyDown={(e) => { if (e.key === "Enter") enter(); }}
-          />
-          <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
-        </div>
-      )}
-
-      <div className="nt-field">
-        <div className="nt-label"><span>{t("connect.quality")}</span></div>
-        <div className="segmented presets">
-          {PRESETS.map((p) => (
-            <button key={p.id} type="button" className={preset === p.id ? "active" : ""} title={presetDesc(p.id)} disabled={busy} onClick={() => store.patchDraft({ preset: p.id, presetTouched: true })}>
-              {presetName(p.id)}
-            </button>
-          ))}
-        </div>
-        <div className="preset-desc muted small">{presetDesc(preset)} · {t("connect.prefer", { codec: CODEC_LABEL[codec] })}</div>
-      </div>
-
-      {error && <div className="error-box" role="alert"><IconWarn size={15} /><span>{problemText(error)}</span></div>}
-      {!online && serverProblem && (
-        <div className="error-box soft" role="status">
-          <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
-          <span>{problemText(serverProblem)}<span className="muted small block">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span></span>
-        </div>
-      )}
-
-      <div className="nt-actions">
-        <button type="button" className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
-          {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
-          <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
-        </button>
-        <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
-          {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
-        </button>
-      </div>
-    </section>
-  );
 
   return (
     <div className="assist-page">
       <div className="dl-header"><span className="dl-header-icon"><IconAssist size={24} /></span><h1>{t("home.nav.assist")}</h1></div>
-      {api.kind === "web" ? connectCard : <div className="assist-grid"><HostCodeCard />{connectCard}</div>}
+      <section className={`nt-card assist-card${api.kind === "web" ? " web-only" : ""}`}>
+        <div className="assist-connect-section">
+          <div className="assist-section-head">
+            <h2>{t("connect.title")}</h2>
+            <p className="muted">{t("connect.hint")}</p>
+          </div>
+
+          <div className="nt-field">
+            <div className="nt-label">
+              <span>{t("connect.code")}{knownTitle && <span className="nt-known">{t("devices.known", { name: knownTitle })}</span>}</span>
+              {code.length > 0 && !busy && <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>{t("connect.clear")}</button>}
+            </div>
+            <div className={`code-inputs ${error ? "invalid" : ""}`} onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}>
+              {digits.map((d, i) => (
+                <input
+                  key={i} ref={(el) => { inputs.current[i] = el; }}
+                  className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`} value={d}
+                  inputMode="numeric" autoComplete="off" maxLength={1} disabled={busy}
+                  aria-label={`${t("connect.code")} ${i + 1}`} onFocus={(e) => e.target.select()}
+                  onChange={(e) => { const v = e.target.value; if (v.length > 1 || /^\d$/.test(v)) setFrom(i, v); }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Backspace") {
+                      e.preventDefault();
+                      const next = [...digits];
+                      if (next[i]) next[i] = ""; else if (i > 0) { next[i - 1] = ""; inputs.current[i - 1]?.focus(); }
+                      store.patchDraft({ digits: next, error: null });
+                    } else if (e.key === "Delete") {
+                      e.preventDefault();
+                      const next = [...digits]; next[i] = ""; store.patchDraft({ digits: next, error: null });
+                    } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
+                    else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
+                    else if (e.key === "Home") inputs.current[0]?.focus();
+                    else if (e.key === "End") inputs.current[5]?.focus();
+                    else if (e.key === "Enter") enter();
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {(pairingProblem || pairing.length > 0) && (
+            <div className="nt-field">
+              <div className="nt-label"><span>{t("connect.pairing")}</span></div>
+              <input
+                className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
+                value={pairing} inputMode="numeric" autoComplete="off" maxLength={7} placeholder="000 000"
+                disabled={busy} aria-label={t("connect.pairing")} autoFocus={!!pairingProblem}
+                onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+                onKeyDown={(e) => { if (e.key === "Enter") enter(); }}
+              />
+              <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
+            </div>
+          )}
+
+          {error && <div className="error-box" role="alert"><IconWarn size={15} /><span>{problemText(error)}</span></div>}
+          {!online && serverProblem && (
+            <div className="error-box soft" role="status">
+              <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
+              <span>{problemText(serverProblem)}<span className="muted small block">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span></span>
+            </div>
+          )}
+
+          <div className="nt-actions">
+            <button type="button" className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
+              {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
+              <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
+            </button>
+            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
+              {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
+            </button>
+          </div>
+        </div>
+        {api.kind !== "web" && <HostCodeSection />}
+      </section>
     </div>
   );
 }
