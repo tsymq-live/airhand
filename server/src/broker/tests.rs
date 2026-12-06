@@ -502,10 +502,12 @@ async fn bind_dev(
             os: os.into(),
             alias: None,
             host_key,
+            machine_id: None,
             code: None,
             prefs: None,
             group_id: None,
             preferred_node_id: None,
+            online_device_ids: Default::default(),
         })
         .await
         .unwrap()

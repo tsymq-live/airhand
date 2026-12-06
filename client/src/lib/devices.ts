@@ -24,7 +24,10 @@ export function remember(
   },
   now: number,
 ): SavedDevice[] {
-  const old = list.find((d) => d.code === seen.code);
+  const seenKey = seen.hostKey?.trim().toLowerCase() || "";
+  const old =
+    list.find((d) => d.code === seen.code) ??
+    (seenKey ? list.find((d) => (d.hostKey?.trim().toLowerCase() || "") === seenKey) : undefined);
   const d: SavedDevice = {
     code: seen.code,
     alias: old?.alias ?? null,
@@ -39,7 +42,12 @@ export function remember(
     prefs: seen.prefs !== undefined ? seen.prefs : (old?.prefs ?? null),
     unlockPin: old?.unlockPin ?? null,
   };
-  return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
+  return sortDevices([
+    d,
+    ...list.filter(
+      (x) => x.code !== seen.code && (!seenKey || (x.hostKey?.trim().toLowerCase() || "") !== seenKey),
+    ),
+  ]).slice(0, MAX_DEVICES);
 }
 
 export const UNLOCK_PIN_MIN_LEN = 4;

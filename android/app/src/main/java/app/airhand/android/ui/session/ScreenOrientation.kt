@@ -1,21 +1,29 @@
 package app.airhand.android.ui.session
 
-class ScreenOrientation {
-    private var remote: Boolean? = null
+import app.airhand.android.core.OsKind
 
-    private var chosen: Boolean? = null
+class ScreenOrientation(initialOs: OsKind = OsKind.UNKNOWN) {
+    private var defaultLandscape: Boolean = defaultLandscapeFor(initialOs)
 
-    val landscape: Boolean get() = chosen ?: remote ?: true
+    var chosen: Boolean? = null
+        private set
 
-    fun remote(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        val l = width >= height
-        if (l == remote) return
-        remote = l
+    val landscape: Boolean get() = chosen ?: defaultLandscape
+
+    fun remoteOs(os: OsKind) {
+        if (os == OsKind.UNKNOWN) return
+        defaultLandscape = defaultLandscapeFor(os)
+    }
+
+    fun toggle(currentLandscape: Boolean = landscape) {
+        chosen = !currentLandscape
+    }
+
+    fun clearChoice() {
         chosen = null
     }
 
-    fun toggle() {
-        chosen = !landscape
+    companion object {
+        fun defaultLandscapeFor(os: OsKind): Boolean = !os.isPhone
     }
 }

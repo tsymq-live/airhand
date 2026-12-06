@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# check=skip=SecretsUsedInArgOrEnv
+# AIRHAND_KEY holds the TLS key file path inside /data, not a secret literal.
 # ── 前端管理后台与账号门户（React + Vite）──────────────────
 FROM node:22-bookworm-slim AS ui
 WORKDIR /ui

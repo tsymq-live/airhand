@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -305,10 +305,12 @@ pub struct BindDeviceParams {
     pub os: String,
     pub alias: Option<String>,
     pub host_key: Option<String>,
+    pub machine_id: Option<String>,
     pub code: Option<u32>,
     pub prefs: Option<serde_json::Value>,
     pub group_id: Option<String>,
     pub preferred_node_id: Option<String>,
+    pub online_device_ids: HashSet<String>,
 }
 
 pub struct SavedDeviceUpsert {
@@ -2014,7 +2016,7 @@ impl Store {
         let token_hash = hash_token(&raw_token);
         let id = Uuid::new_v4().to_string();
         let now = now_secs();
-        let prefs_json = validate_prefs_json(p.prefs)?.unwrap_or_else(|| "{}".into());
+        let validated_prefs = validate_prefs_json(p.prefs)?;
 
         let record = self
             .db_task(move |conn| {
@@ -2024,47 +2026,211 @@ impl Store {
                 }
                 let hostname: String = p.hostname.trim().chars().take(64).collect();
                 let os: String = p.os.trim().chars().take(64).collect();
-                let alias: String = p
+                let explicit_alias: Option<String> = p
                     .alias
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(hostname.as_str())
-                    .chars()
-                    .take(64)
-                    .collect();
+                    .map(|s| s.chars().take(64).collect());
                 let host_key: String = p
                     .host_key
                     .as_deref()
                     .unwrap_or("")
                     .trim()
+                    .to_ascii_lowercase()
+                    .chars()
+                    .take(128)
+                    .collect();
+                let machine_id: String = p
+                    .machine_id
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
                     .chars()
                     .take(128)
                     .collect();
                 let code = p.code.unwrap_or(0) as i64;
                 let pref_node =
                     normalize_and_check_node_tx(&tx, p.preferred_node_id.as_deref())?;
-                tx.execute(
-                    "INSERT INTO account_devices
-                     (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, prefs_json, preferred_node_id, created_at, last_seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    params![
-                        &id,
-                        &p.user_id,
-                        &p.group_id,
-                        token_hash,
-                        code,
-                        hostname,
-                        os,
-                        alias,
-                        host_key,
-                        prefs_json,
-                        pref_node,
-                        now,
-                        now
-                    ],
-                )?;
-                let rec = get_owned_device(&tx, &id)?.expect("device inserted");
+
+                let mut existing_id: Option<String> = if !machine_id.is_empty() {
+                    tx.query_row(
+                        "SELECT id FROM account_devices
+                         WHERE user_id = ?1 AND LOWER(machine_id) = ?2
+                         ORDER BY last_seen_at DESC, created_at DESC LIMIT 1",
+                        params![&p.user_id, &machine_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+
+                if existing_id.is_none() && !host_key.is_empty() {
+                    existing_id = tx
+                        .query_row(
+                            "SELECT id FROM account_devices
+                             WHERE user_id = ?1 AND LOWER(host_key) = ?2
+                             ORDER BY last_seen_at DESC, created_at DESC LIMIT 1",
+                            params![&p.user_id, &host_key],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                }
+
+                if existing_id.is_none() && code > 0 {
+                    existing_id = tx
+                        .query_row(
+                            "SELECT id FROM account_devices
+                             WHERE user_id = ?1 AND code = ?2
+                             ORDER BY last_seen_at DESC, created_at DESC LIMIT 1",
+                            params![&p.user_id, code],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                }
+
+                if existing_id.is_none() && !hostname.is_empty() {
+                    let req_fam = os_family(&os);
+                    let rows = {
+                        let mut stmt = tx.prepare(
+                            "SELECT id, os, machine_id FROM account_devices
+                             WHERE user_id = ?1 AND LOWER(TRIM(hostname)) = LOWER(?2)
+                             ORDER BY last_seen_at DESC, created_at DESC",
+                        )?;
+                        stmt.query_map(params![&p.user_id, &hostname], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    existing_id = rows.into_iter().find_map(|(row_id, row_os, row_machine_id)| {
+                        let row_fam = os_family(&row_os);
+                        let same_os = row_fam == req_fam;
+                        let offline = !p.online_device_ids.contains(&row_id);
+                        let machine_compatible =
+                            row_machine_id.trim().is_empty() || machine_id.is_empty();
+                        (same_os && offline && machine_compatible).then_some(row_id)
+                    });
+                }
+
+                let rec = if let Some(eid) = existing_id {
+                    let (
+                        cur_group_id,
+                        cur_code,
+                        cur_hostname,
+                        cur_os,
+                        cur_alias,
+                        cur_host_key,
+                        cur_machine_id,
+                        cur_prefs_json,
+                        cur_pref_node,
+                    ): (
+                        Option<String>,
+                        i64,
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        Option<String>,
+                    ) = tx.query_row(
+                        "SELECT group_id, code, hostname, os, alias, host_key, machine_id, prefs_json, preferred_node_id
+                         FROM account_devices WHERE id = ?1",
+                        [&eid],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                                r.get(7)?,
+                                r.get(8)?,
+                            ))
+                        },
+                    )?;
+                    let final_group_id = p.group_id.or(cur_group_id);
+                    let final_code = if code > 0 { code } else { cur_code };
+                    let final_hostname = if !hostname.is_empty() {
+                        hostname
+                    } else {
+                        cur_hostname
+                    };
+                    let final_os = if !os.is_empty() { os } else { cur_os };
+                    let final_alias = explicit_alias.unwrap_or_else(|| {
+                        if !cur_alias.trim().is_empty() {
+                            cur_alias
+                        } else {
+                            final_hostname.clone()
+                        }
+                    });
+                    let final_host_key = if !host_key.is_empty() {
+                        host_key
+                    } else {
+                        cur_host_key
+                    };
+                    let final_machine_id = if !machine_id.is_empty() {
+                        machine_id
+                    } else {
+                        cur_machine_id
+                    };
+                    let final_prefs_json = validated_prefs.unwrap_or(cur_prefs_json);
+                    let final_pref_node = pref_node.or(cur_pref_node);
+                    tx.execute(
+                        "UPDATE account_devices
+                         SET group_id = ?1, device_token_hash = ?2, code = ?3, hostname = ?4, os = ?5,
+                             alias = ?6, host_key = ?7, machine_id = ?8, prefs_json = ?9, preferred_node_id = ?10, last_seen_at = ?11
+                         WHERE id = ?12",
+                        params![
+                            &final_group_id,
+                            token_hash,
+                            final_code,
+                            final_hostname,
+                            final_os,
+                            final_alias,
+                            final_host_key,
+                            final_machine_id,
+                            final_prefs_json,
+                            final_pref_node,
+                            now,
+                            &eid,
+                        ],
+                    )?;
+                    get_owned_device(&tx, &eid)?.expect("device updated")
+                } else {
+                    let alias = explicit_alias.unwrap_or_else(|| hostname.clone());
+                    let prefs_json = validated_prefs.unwrap_or_else(|| "{}".into());
+                    tx.execute(
+                        "INSERT INTO account_devices
+                         (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, machine_id, prefs_json, preferred_node_id, created_at, last_seen_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        params![
+                            &id,
+                            &p.user_id,
+                            &p.group_id,
+                            token_hash,
+                            code,
+                            hostname,
+                            os,
+                            alias,
+                            host_key,
+                            machine_id,
+                            prefs_json,
+                            pref_node,
+                            now,
+                            now
+                        ],
+                    )?;
+                    get_owned_device(&tx, &id)?.expect("device inserted")
+                };
                 tx.commit()?;
                 Ok(rec)
             })
@@ -2458,47 +2624,150 @@ impl Store {
                 verify_group_owned_tx(&tx, &s.user_id, gid)?;
             }
             let pref_node = normalize_and_check_node_tx(&tx, s.preferred_node_id.as_deref())?;
-            let existing: Option<String> = tx
+            let alias: String = s.alias.trim().chars().take(64).collect();
+            let host_name: String = s.host_name.trim().chars().take(64).collect();
+            let host_os: String = s.host_os.trim().chars().take(64).collect();
+            let host_key: String = s
+                .host_key
+                .trim()
+                .to_ascii_lowercase()
+                .chars()
+                .take(128)
+                .collect();
+
+            let existing_by_code: Option<String> = tx
                 .query_row(
                     "SELECT id FROM saved_devices WHERE user_id = ?1 AND code = ?2",
                     params![&s.user_id, s.code as i64],
                     |r| r.get(0),
                 )
                 .optional()?;
-            let id = existing.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let alias: String = s.alias.trim().chars().take(64).collect();
-            let host_name: String = s.host_name.trim().chars().take(64).collect();
-            let host_os: String = s.host_os.trim().chars().take(64).collect();
-            let host_key: String = s.host_key.trim().chars().take(128).collect();
-            tx.execute(
-                "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)
-                 ON CONFLICT(user_id, code) DO UPDATE SET
-                    group_id = excluded.group_id,
-                    alias = CASE WHEN excluded.alias != '' THEN excluded.alias ELSE saved_devices.alias END,
-                    host_name = CASE WHEN excluded.host_name != '' THEN excluded.host_name ELSE saved_devices.host_name END,
-                    host_os = CASE WHEN excluded.host_os != '' THEN excluded.host_os ELSE saved_devices.host_os END,
-                    host_key = CASE WHEN excluded.host_key != '' THEN excluded.host_key ELSE saved_devices.host_key END,
-                    resume_token = COALESCE(excluded.resume_token, saved_devices.resume_token),
-                    prefs_json = COALESCE(?10, saved_devices.prefs_json),
-                    preferred_node_id = COALESCE(excluded.preferred_node_id, saved_devices.preferred_node_id),
-                    updated_at = excluded.updated_at",
-                params![
-                    &id,
-                    &s.user_id,
-                    &s.group_id,
-                    s.code as i64,
-                    alias,
-                    host_name,
-                    host_os,
-                    host_key,
-                    s.resume_token,
-                    prefs_json,
-                    pref_node,
-                    now,
-                    now
-                ],
-            )?;
+
+            let id = if let Some(code_id) = existing_by_code {
+                tx.execute(
+                    "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)
+                     ON CONFLICT(user_id, code) DO UPDATE SET
+                        group_id = excluded.group_id,
+                        alias = CASE WHEN excluded.alias != '' THEN excluded.alias ELSE saved_devices.alias END,
+                        host_name = CASE WHEN excluded.host_name != '' THEN excluded.host_name ELSE saved_devices.host_name END,
+                        host_os = CASE WHEN excluded.host_os != '' THEN excluded.host_os ELSE saved_devices.host_os END,
+                        host_key = CASE WHEN excluded.host_key != '' THEN excluded.host_key ELSE saved_devices.host_key END,
+                        resume_token = COALESCE(excluded.resume_token, saved_devices.resume_token),
+                        prefs_json = COALESCE(?10, saved_devices.prefs_json),
+                        preferred_node_id = COALESCE(excluded.preferred_node_id, saved_devices.preferred_node_id),
+                        updated_at = excluded.updated_at",
+                    params![
+                        &code_id,
+                        &s.user_id,
+                        &s.group_id,
+                        s.code as i64,
+                        alias,
+                        host_name,
+                        host_os,
+                        host_key,
+                        s.resume_token,
+                        prefs_json,
+                        pref_node,
+                        now,
+                        now
+                    ],
+                )?;
+                if !host_key.is_empty() {
+                    tx.execute(
+                        "DELETE FROM saved_devices WHERE user_id = ?1 AND id != ?2 AND LOWER(host_key) = ?3",
+                        params![&s.user_id, &code_id, &host_key],
+                    )?;
+                }
+                code_id
+            } else if !host_key.is_empty() {
+                let existing_by_key: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM saved_devices WHERE user_id = ?1 AND LOWER(host_key) = ?2 ORDER BY updated_at DESC LIMIT 1",
+                        params![&s.user_id, &host_key],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(key_id) = existing_by_key {
+                    tx.execute(
+                        "UPDATE saved_devices SET
+                            code = ?1,
+                            group_id = COALESCE(?2, group_id),
+                            alias = CASE WHEN ?3 != '' THEN ?3 ELSE alias END,
+                            host_name = CASE WHEN ?4 != '' THEN ?4 ELSE host_name END,
+                            host_os = CASE WHEN ?5 != '' THEN ?5 ELSE host_os END,
+                            host_key = ?6,
+                            resume_token = COALESCE(?7, resume_token),
+                            prefs_json = COALESCE(?8, prefs_json),
+                            preferred_node_id = COALESCE(?9, preferred_node_id),
+                            updated_at = ?10
+                         WHERE id = ?11",
+                        params![
+                            s.code as i64,
+                            &s.group_id,
+                            alias,
+                            host_name,
+                            host_os,
+                            host_key,
+                            s.resume_token,
+                            prefs_json,
+                            pref_node,
+                            now,
+                            &key_id
+                        ],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM saved_devices WHERE user_id = ?1 AND id != ?2 AND LOWER(host_key) = ?3",
+                        params![&s.user_id, &key_id, &host_key],
+                    )?;
+                    key_id
+                } else {
+                    let new_id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)",
+                        params![
+                            &new_id,
+                            &s.user_id,
+                            &s.group_id,
+                            s.code as i64,
+                            alias,
+                            host_name,
+                            host_os,
+                            host_key,
+                            s.resume_token,
+                            prefs_json,
+                            pref_node,
+                            now,
+                            now
+                        ],
+                    )?;
+                    new_id
+                }
+            } else {
+                let new_id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)",
+                    params![
+                        &new_id,
+                        &s.user_id,
+                        &s.group_id,
+                        s.code as i64,
+                        alias,
+                        host_name,
+                        host_os,
+                        host_key,
+                        s.resume_token,
+                        prefs_json,
+                        pref_node,
+                        now,
+                        now
+                    ],
+                )?;
+                new_id
+            };
+
             let sel_sql = format!("SELECT {SAVED_DEVICE_COLS} FROM saved_devices WHERE id = ?1");
             let rec = tx.query_row(&sel_sql, [&id], map_saved_device)?;
             tx.commit()?;
@@ -4066,6 +4335,31 @@ fn resolve_preferred_node_tx(
         Some(Some(nid)) => normalize_and_check_node_tx(conn, Some(&nid)),
         Some(None) => Ok(None),
         None => Ok(current),
+    }
+}
+
+fn os_family(os: &str) -> String {
+    let lower = os.trim().to_ascii_lowercase();
+    if lower.contains("windows") || lower.contains("win32") {
+        "windows".into()
+    } else if lower.contains("macos") || lower.contains("mac os") || lower.contains("darwin") {
+        "macos".into()
+    } else if lower.contains("android") {
+        "android".into()
+    } else if lower.contains("ios") || lower.contains("ipados") {
+        "ios".into()
+    } else if lower.contains("linux")
+        || lower.contains("ubuntu")
+        || lower.contains("debian")
+        || lower.contains("fedora")
+        || lower.contains("arch")
+        || lower.contains("centos")
+        || lower.contains("opensuse")
+        || lower.contains("alpine")
+    {
+        "linux".into()
+    } else {
+        lower
     }
 }
 

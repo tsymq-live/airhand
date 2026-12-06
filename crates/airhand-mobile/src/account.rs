@@ -133,6 +133,8 @@ pub enum AccountOp {
         #[serde(default)]
         host_key: Option<String>,
         #[serde(default)]
+        machine_id: Option<String>,
+        #[serde(default)]
         identity: Option<String>,
     },
     ListDevices,
@@ -915,6 +917,7 @@ fn dispatch_inner(
             alias,
             code,
             host_key,
+            machine_id,
             identity,
         } => {
             let resolved_key = match host_key
@@ -938,6 +941,7 @@ fn dispatch_inner(
                 "alias": alias,
                 "code": code,
                 "hostKey": resolved_key,
+                "machineId": machine_id,
             });
             let resp: BindDeviceResponse = authed_json(
                 &server,
@@ -1284,6 +1288,7 @@ mod tests {
                 } else if req_line.starts_with("POST /api/devices/bind ") {
                     let req_body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                     assert_eq!(req_body["hostKey"].as_str().unwrap().len(), 64);
+                    assert_eq!(req_body["machineId"], "m-test-1");
                     serde_json::json!({
                         "deviceToken": "ahd_mobile",
                         "device": {
@@ -1368,6 +1373,7 @@ mod tests {
                 "hostname": "Pixel",
                 "os": "Android 15",
                 "alias": "My Phone",
+                "machineId": "m-test-1",
                 "identity": hex(id.private())
             })
             .to_string(),

@@ -2,6 +2,7 @@ package app.airhand.android.data
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Quality
+import app.airhand.android.core.VirtualDisplayRes
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -78,6 +79,53 @@ class SavedDeviceTest {
         assertTrue(patched.getBoolean("privacy"))
         assertEquals("DISPLAY2", patched.getString("displayName"))
         assertEquals("fill", patched.getString("tvScale"))
+    }
+
+    @Test
+    fun virtualDisplayAndClipboardSyncPrefsTest() {
+        assertEquals(1920 to 1080, VirtualDisplayRes.sanitize(1921, 1081))
+        assertEquals(640 to 4320, VirtualDisplayRes.sanitize(300, 9999))
+        assertNull(VirtualDisplayRes.sanitize(0, 1080))
+        assertEquals(0 to 0, VirtualDisplayRes.clamp(0, 1080))
+
+        val raw = JSONObject()
+            .put("virtualDisplay", true)
+            .put("virtualWidth", 2561)
+            .put("virtualHeight", 1441)
+            .put("clipboardSync", false)
+            .put("updatedAt", 1000L)
+        val parsed = DevicePrefs.parse(raw)!!
+        assertEquals(true, parsed.virtualDisplay)
+        assertEquals(2560, parsed.virtualWidth)
+        assertEquals(1440, parsed.virtualHeight)
+        assertEquals(false, parsed.clipboardSync)
+        assertEquals(parsed, DevicePrefs.parse(parsed.toJson()))
+
+        val olderWithCustom = DevicePrefs(virtualDisplay = true, virtualWidth = 1920, virtualHeight = 1080, updatedAt = 100L)
+        val newerAuto = DevicePrefs(virtualDisplay = true, updatedAt = 200L)
+        val mergedAuto = DevicePrefs.merge(olderWithCustom, newerAuto)!!
+        assertEquals(true, mergedAuto.virtualDisplay)
+        assertNull(mergedAuto.virtualWidth)
+        assertNull(mergedAuto.virtualHeight)
+
+        val newerLegacy = DevicePrefs(audio = false, updatedAt = 300L)
+        val mergedLegacy = DevicePrefs.merge(olderWithCustom, newerLegacy)!!
+        assertEquals(true, mergedLegacy.virtualDisplay)
+        assertEquals(1920, mergedLegacy.virtualWidth)
+        assertEquals(1080, mergedLegacy.virtualHeight)
+        assertEquals(false, mergedLegacy.audio)
+
+        val existing = JSONObject()
+            .put("note", "keep")
+            .put("virtualDisplay", true)
+            .put("virtualWidth", 1920)
+            .put("virtualHeight", 1080)
+        val patchedAuto = DevicePrefs.patchCloudJson(existing, DevicePrefs(virtualDisplay = true, clipboardSync = false, updatedAt = 9000L))
+        assertEquals("keep", patchedAuto.getString("note"))
+        assertTrue(patchedAuto.getBoolean("virtualDisplay"))
+        assertFalse(patchedAuto.has("virtualWidth"))
+        assertFalse(patchedAuto.has("virtualHeight"))
+        assertFalse(patchedAuto.getBoolean("clipboardSync"))
     }
 
     @Test

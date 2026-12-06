@@ -46,6 +46,14 @@ final class RemoteSession {
     private(set) var micOn = false
     private(set) var privacyState: PrivacyState?
     private(set) var privacyDetail: String?
+    private(set) var virtualDisplayState: VirtualDisplayState?
+    private(set) var virtualDisplayIndex: Int?
+    private(set) var virtualDisplayWidth = 0
+    private(set) var virtualDisplayHeight = 0
+    private(set) var virtualDisplayDetail: String?
+    private(set) var virtualWidth = 0
+    private(set) var virtualHeight = 0
+    private(set) var clipboardSync: Bool
     private(set) var gamepadState: GamepadSupport?
     private(set) var gamepadDetail: String?
     private(set) var gamepadEnabled: Bool
@@ -91,9 +99,14 @@ final class RemoteSession {
     @ObservationIgnored private var sentAudio = false
     @ObservationIgnored private var privacyPref = false
     @ObservationIgnored private var privacyWanted = false
+    @ObservationIgnored private var virtualDisplayPref = false
+    @ObservationIgnored private var virtualDisplayTouched = false
+    @ObservationIgnored private var virtualDisplayWanted = false
     @ObservationIgnored private var micPref = false
+    @ObservationIgnored private var swapCtrlCommandPref: Bool?
     @ObservationIgnored private var preferredDisplayName: String?
     @ObservationIgnored private var prefsUpdatedAt: Int64 = 0
+    @ObservationIgnored private var prefsDirtyByUser = false
     @ObservationIgnored private var zoomShown: CGSize?
     @ObservationIgnored private var zoomWanted: CGSize?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
@@ -117,12 +130,20 @@ final class RemoteSession {
         hostOs = savedDevice?.hostOs ?? ""
         audioOn = merged?.audio ?? app.settings.audio
         avSyncOn = merged?.avSync ?? app.settings.avSync
+        clipboardSync = merged?.clipboardSync ?? true
         gamepadEnabled = merged?.gamepad ?? true
         preferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
         preferredTouchMode = merged?.touchMode
         privacyPref = merged?.privacy ?? false
         privacyWanted = privacyPref
+        let savedRes = VirtualDisplayRes.sanitize(width: merged?.virtualWidth, height: merged?.virtualHeight)
+        virtualDisplayTouched = merged?.virtualDisplay != nil || savedRes != nil
+        virtualDisplayPref = merged?.virtualDisplay ?? false
+        virtualDisplayWanted = virtualDisplayPref || privacyPref
+        virtualWidth = savedRes?.width ?? 0
+        virtualHeight = savedRes?.height ?? 0
         micPref = merged?.mic ?? false
+        swapCtrlCommandPref = merged?.swapCtrlCommand
         preferredDisplayName = merged?.displayName
         prefsUpdatedAt = merged?.updatedAt ?? 0
         let fallbackCodec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
@@ -143,22 +164,30 @@ final class RemoteSession {
     }
 
     func exportPrefs() -> DevicePrefs {
-        DevicePrefs(
+        let hasVirtual = virtualDisplayTouched || virtualDisplayPref || (virtualWidth > 0 && virtualHeight > 0)
+        let vRes = hasVirtual ? VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) : nil
+        return DevicePrefs(
             privacy: privacyPref,
+            virtualDisplay: hasVirtual ? virtualDisplayPref : nil,
+            virtualWidth: vRes?.width,
+            virtualHeight: vRes?.height,
             audio: audioOn,
             avSync: avSyncOn,
             mic: micPref,
+            clipboardSync: clipboardSync,
             gamepad: gamepadEnabled,
             quality: quality,
             codec: preferredCodec ?? "",
+            swapCtrlCommand: swapCtrlCommandPref,
             displayName: preferredDisplayName,
             touchMode: preferredTouchMode,
-            updatedAt: prefsUpdatedAt > 0 ? prefsUpdatedAt : nil,
+            updatedAt: prefsUpdatedAt > 0 ? prefsUpdatedAt : nil
         )
     }
 
     private func persistPrefs(bumpTimestamp: Bool = true) {
         if bumpTimestamp {
+            prefsDirtyByUser = true
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             prefsUpdatedAt = max(nowMs, prefsUpdatedAt + 1)
         }
@@ -173,6 +202,60 @@ final class RemoteSession {
             guard let app else { return }
             app.devices.savePrefs(code: c, prefs: p, name: n, os: o, hostKey: hk)
             app.account.syncDevicePrefs(code: c, hostName: n, hostOs: o, hostKey: hk, resume: r, prefs: p)
+        }
+    }
+
+    private func refreshCloudPrefsBeforeConnect() {
+        let sem = DispatchSemaphore(value: 0)
+        Task { @MainActor [weak self] in
+            guard let self, let app = self.app else {
+                sem.signal()
+                return
+            }
+            if app.account.signedIn {
+                _ = try? await app.account.refreshDevices()
+            }
+            self.applyRefreshedCloudPrefs()
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + .milliseconds(800))
+    }
+
+    @MainActor
+    private func applyRefreshedCloudPrefs() {
+        guard !prefsDirtyByUser, !connectedOnce, handle == 0, sid < 0, let app else { return }
+        let latest = DevicePrefs.merge(
+            local: saved?.prefs,
+            cloud: app.account.resolveCloudPrefs(code: code, hostKey: hostKey ?? saved?.hostKey)
+        )
+        guard let latest, (latest.updatedAt ?? 0) > prefsUpdatedAt else { return }
+        prefsUpdatedAt = latest.updatedAt ?? prefsUpdatedAt
+        if let priv = latest.privacy {
+            privacyPref = priv
+            privacyWanted = priv
+        }
+        let latestRes = VirtualDisplayRes.sanitize(width: latest.virtualWidth, height: latest.virtualHeight)
+        if latest.virtualDisplay != nil || latestRes != nil {
+            virtualDisplayTouched = true
+            virtualDisplayPref = latest.virtualDisplay ?? virtualDisplayPref
+            virtualWidth = latestRes?.width ?? 0
+            virtualHeight = latestRes?.height ?? 0
+        }
+        virtualDisplayWanted = virtualDisplayPref || privacyPref
+        if let audio = latest.audio { audioOn = audio }
+        if let avSync = latest.avSync { avSyncOn = avSync }
+        if let mic = latest.mic { micPref = mic }
+        if let cs = latest.clipboardSync { clipboardSync = cs }
+        if let gp = latest.gamepad { gamepadEnabled = gp }
+        if let swap = latest.swapCtrlCommand { swapCtrlCommandPref = swap }
+        if let codec = latest.codec { preferredCodec = codec }
+        if let touch = latest.touchMode { preferredTouchMode = touch }
+        if let disp = latest.displayName { preferredDisplayName = disp }
+        if let q = latest.quality {
+            let fallback = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
+            var nextQ = q
+            if !VideoDecoder.decodable.contains(nextQ.codec) { nextQ.codec = fallback }
+            quality = nextQ
         }
     }
 
@@ -235,13 +318,21 @@ final class RemoteSession {
                 break
             }
             if closed { break }
+            if !connectedOnce {
+                let signedIn = DispatchQueue.main.sync { self.app?.account.signedIn == true }
+                if signedIn { refreshCloudPrefsBeforeConnect() }
+            }
             let h = client.handle
-            let (settings, privacy) = DispatchQueue.main.sync { (currentSettings(), privacyWanted) }
+            let (settings, privacy, vd, withAudio) = DispatchQueue.main.sync {
+                let cfg: VirtualDisplayConfig? = self.virtualDisplayWanted
+                    ? VirtualDisplayConfig(on: true, width: self.virtualWidth, height: self.virtualHeight)
+                    : nil
+                return (self.currentSettings(), self.privacyWanted, cfg, self.audioOn && !self.background)
+            }
             sentSettings = settings
-            let withAudio = audioOn && !background
             sentAudio = withAudio
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy)
+                                       privacy: privacy, virtualDisplay: vd)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -255,6 +346,11 @@ final class RemoteSession {
                 main {
                     self.privacyState = nil
                     self.privacyDetail = nil
+                    self.virtualDisplayState = nil
+                    self.virtualDisplayIndex = nil
+                    self.virtualDisplayWidth = 0
+                    self.virtualDisplayHeight = 0
+                    self.virtualDisplayDetail = nil
                 }
                 decoder.resetStream()
                 stopAudio()
@@ -332,11 +428,18 @@ final class RemoteSession {
             self.micOn = false
             self.privacyState = nil
             self.privacyDetail = nil
+            self.virtualDisplayState = nil
+            self.virtualDisplayIndex = nil
+            self.virtualDisplayWidth = 0
+            self.virtualDisplayHeight = 0
+            self.virtualDisplayDetail = nil
             self.gamepadState = nil
             self.gamepadDetail = nil
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
+        let syncClip = DispatchQueue.main.sync { self.clipboardSync }
+        if !syncClip { command { Commands.clipboardSync($0, false) } }
         Log.info("connected to \(code) (\(grantName), \(grantOs))")
     }
 
@@ -447,7 +550,8 @@ final class RemoteSession {
                 } else {
                     self.refreshSettings()
                 }
-                if let wanted = self.preferredDisplayName, !wanted.isEmpty,
+                if !self.virtualDisplayWanted && self.virtualDisplayState?.active != true,
+                   let wanted = self.preferredDisplayName, !wanted.isEmpty,
                    let match = h.displays.first(where: { $0.name == wanted }),
                    match.index != h.current {
                     self.command { Commands.display($0, match.index) }
@@ -491,6 +595,7 @@ final class RemoteSession {
         case "clipboard":
             if let text = e.str("text"), !text.isEmpty {
                 main {
+                    guard self.clipboardSync else { return }
                     UIPasteboard.general.string = text
                     self.app?.show(L.t("clipboard_received"))
                 }
@@ -499,6 +604,7 @@ final class RemoteSession {
             let items = (e.arr("items") ?? []).compactMap { $0 as? JSON }
             let clip = e.int("clip") ?? 0
             guard handle != 0, sid >= 0, !items.isEmpty else { return }
+            guard DispatchQueue.main.sync(execute: { self.clipboardSync }) else { return }
             let r = Json.parse(Native.ctlCall(handle, Json.string(["cmd": "remoteFiles", "sid": sid, "clip": clip])))
             if let key = (r?["ok"] as? NSNumber)?.int64Value {
                 main { ClipFiles.received(key: key, items: items) }
@@ -524,6 +630,30 @@ final class RemoteSession {
                 self.privacyState = state
                 self.privacyDetail = detail
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
+            }
+        case "virtualDisplay":
+            let state = VirtualDisplayState.fromWire(e.str("state"))
+            let disp = e.int("display")
+            let w = e.int("width") ?? 0
+            let h = e.int("height") ?? 0
+            let detail = e.str("detail")
+            main {
+                let was = self.virtualDisplayState
+                let wasActive = was?.active == true
+                self.virtualDisplayState = state
+                self.virtualDisplayIndex = disp
+                self.virtualDisplayWidth = w
+                self.virtualDisplayHeight = h
+                self.virtualDisplayDetail = detail
+                if state.active {
+                    self.virtualDisplayWanted = true
+                } else if state == .unavailable || state == .failed || (wasActive && state == .off) {
+                    self.virtualDisplayWanted = false
+                    if self.privacyState == .starting { self.privacyWanted = false }
+                }
+                if state == .failed, was != .failed {
+                    self.app?.show(L.t("virtual_failed", detail ?? "—"))
+                }
             }
         case "gamepad":
             let state = GamepadSupport.fromWire(e.str("state"))
@@ -643,7 +773,9 @@ final class RemoteSession {
     }
 
     func selectDisplay(_ index: Int) {
-        if let name = displays.first(where: { $0.index == index })?.name, !name.isEmpty {
+        if index != virtualDisplayIndex,
+           let name = displays.first(where: { $0.index == index })?.name,
+           !name.isEmpty {
             preferredDisplayName = name
         }
         command { Commands.display($0, index) }
@@ -762,16 +894,81 @@ final class RemoteSession {
         main { self.micOn = false }
     }
 
-    func setPrivacy(_ on: Bool) {
-        guard !viewOnly else { return }
-        if let s = privacyState, !s.usable { return }
-        privacyPref = on
-        privacyWanted = on
-        persistPrefs()
+    private func sendPrivacy(_ on: Bool) {
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }
         command { Commands.privacy($0, on) }
         privacyDetail = nil
         privacyState = on ? .starting : .off
+    }
+
+    private func sendVirtualDisplay(_ on: Bool) {
+        guard virtualDisplayState != nil, handle != 0, sid >= 0, !closed else { return }
+        let w = virtualWidth
+        let h = virtualHeight
+        command { Commands.virtualDisplay($0, on: on, width: w, height: h) }
+        virtualDisplayDetail = nil
+        virtualDisplayState = on ? .starting : .off
+        if !on {
+            virtualDisplayIndex = nil
+            virtualDisplayWidth = 0
+            virtualDisplayHeight = 0
+        }
+    }
+
+    func setPrivacy(_ on: Bool) {
+        guard !viewOnly else { return }
+        if let s = privacyState, !s.usable { return }
+        if on && virtualDisplayState == .unavailable { return }
+        if on && !(virtualDisplayWanted || virtualDisplayState?.active == true) {
+            virtualDisplayPref = true
+            virtualDisplayWanted = true
+            virtualDisplayTouched = true
+            sendVirtualDisplay(true)
+        }
+        privacyPref = on
+        privacyWanted = on
+        sendPrivacy(on)
+        persistPrefs()
+    }
+
+    func setVirtualDisplay(_ on: Bool, width: Int? = nil, height: Int? = nil) {
+        guard !viewOnly else { return }
+        if on && virtualDisplayState == .unavailable { return }
+        if let width, let height {
+            let clamped = VirtualDisplayRes.clamp(width: width, height: height)
+            virtualWidth = clamped.width
+            virtualHeight = clamped.height
+        }
+        let privWasOn = privacyWanted || privacyState?.active == true
+        virtualDisplayPref = on
+        virtualDisplayWanted = on
+        virtualDisplayTouched = true
+        if !on && privWasOn {
+            privacyPref = false
+            privacyWanted = false
+            sendPrivacy(false)
+        }
+        sendVirtualDisplay(on)
+        persistPrefs()
+    }
+
+    func setVirtualResolution(width: Int, height: Int) {
+        let clamped = VirtualDisplayRes.clamp(width: width, height: height)
+        let changed = virtualWidth != clamped.width || virtualHeight != clamped.height || !virtualDisplayTouched
+        virtualWidth = clamped.width
+        virtualHeight = clamped.height
+        virtualDisplayTouched = true
+        if virtualDisplayWanted || virtualDisplayState?.active == true {
+            sendVirtualDisplay(true)
+        }
+        if changed { persistPrefs() }
+    }
+
+    func setClipboardSync(_ on: Bool) {
+        guard clipboardSync != on else { return }
+        clipboardSync = on
+        command { Commands.clipboardSync($0, on) }
+        persistPrefs()
     }
 
     func system(_ a: SystemAction) {

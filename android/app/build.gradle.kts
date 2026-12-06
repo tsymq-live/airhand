@@ -99,6 +99,7 @@ android {
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs.useLegacyPackaging = true
     }
     lint {
         checkReleaseBuilds = true

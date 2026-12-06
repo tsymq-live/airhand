@@ -61,13 +61,12 @@ import app.airhand.android.controller.Gamepads
 import app.airhand.android.controller.PadState
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
-import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class SessionActivity : ComponentActivity(), RemoteView.Host {
@@ -77,8 +76,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
-    private var autoRotate = true
-    private var manualLandscape: Boolean? = null
+    private var autoRotate = false
 
     private var gamepads: Gamepads? = null
 
@@ -121,22 +119,24 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             autoRotate = app.settings.value.autoRotate
-            landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
+            orientation.remoteOs(s.os)
             applyOrientation()
             lifecycleScope.launch {
                 app.settings.flow.collect { st ->
                     if (autoRotate != st.autoRotate) {
                         autoRotate = st.autoRotate
-                        manualLandscape = null
+                        orientation.clearChoice()
                         applyOrientation()
                     }
                 }
             }
             lifecycleScope.launch {
-                combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
-                    orientation.remote(w, h)
-                    if (!autoRotate) applyOrientation()
+                combine(s.hostOs, s.hello) { hostOs, hello ->
+                    hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
+                }.distinctUntilChanged().collect { os ->
+                    val prev = orientation.landscape
+                    orientation.remoteOs(os)
+                    if (!autoRotate && orientation.landscape != prev) applyOrientation()
                 }
             }
         }
@@ -196,22 +196,18 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         return pads
     }
 
-    private fun remoteSize(video: Pair<Int, Int>?, displays: List<DisplayInfo>, current: Int): Pair<Int, Int>? =
-        video ?: displays.firstOrNull { it.index == current }?.let { it.width to it.height }
-
     private fun applyOrientation() {
-        val manual = manualLandscape
-        if (autoRotate && manual == null) {
+        if (autoRotate && orientation.chosen == null) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             return
         }
-        val wantLandscape = manual ?: orientation.landscape
+        val wantLandscape = orientation.landscape
         landscape.value = wantLandscape
         requestedOrientation = if (wantLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
@@ -223,11 +219,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     private fun rotate() {
-        if (autoRotate) {
-            manualLandscape = !landscape.value
+        val currentLandscape = if (autoRotate && orientation.chosen == null) {
+            landscape.value
         } else {
-            orientation.toggle()
+            orientation.landscape
         }
+        orientation.toggle(currentLandscape)
         applyOrientation()
     }
 

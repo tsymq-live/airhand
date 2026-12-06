@@ -61,7 +61,7 @@ jobs:
 
           src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
           if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
-            echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
+            echo "Source version is $src; building release $version from tag"
           fi
 
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"

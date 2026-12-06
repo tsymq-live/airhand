@@ -176,13 +176,17 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 
   const allRows = useMemo<UnifiedDevice[]>(() => {
     const localIdentity = { deviceId: localDeviceId, code: localHostCode, hostKey: localHostKey };
+    const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
     const localByCode = new Map(devices.map((d) => [d.code, d]));
     const seen = new Set<string>();
+    const seenHostKeys = new Set<string>();
     const list: UnifiedDevice[] = [];
     if (signedIn && cloud) {
       for (const d of cloud.ownedDevices) {
         const code = padCode(d.code);
+        const hk = normKey(d.hostKey);
         if (code) seen.add(code);
+        if (hk) seenHostKeys.add(hk);
         if (isLocalDevice({ id: d.id, code, hostKey: d.hostKey }, localIdentity)) continue;
         const local = code ? localByCode.get(code) : undefined;
         list.push({
@@ -193,12 +197,15 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       }
       for (const d of cloud.savedDevices) {
         const code = padCode(d.code);
+        const hk = normKey(d.hostKey);
         if (isLocalDevice({ code, hostKey: d.hostKey }, localIdentity)) {
           if (code) seen.add(code);
+          if (hk) seenHostKeys.add(hk);
           continue;
         }
-        if (code && seen.has(code)) continue;
+        if ((code && seen.has(code)) || (hk && seenHostKeys.has(hk))) continue;
         if (code) seen.add(code);
+        if (hk) seenHostKeys.add(hk);
         const local = code ? localByCode.get(code) : undefined;
         list.push({
           key: `saved:${d.id}`, source: "cloudSaved", id: d.id, code, title: cloudSavedTitle(d),
@@ -208,8 +215,16 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       }
     }
     for (const d of devices) {
-      if (seen.has(d.code) || isLocalDevice({ code: d.code, hostKey: d.hostKey }, localIdentity)) continue;
+      const hk = normKey(d.hostKey);
+      if (
+        seen.has(d.code) ||
+        (hk && seenHostKeys.has(hk)) ||
+        isLocalDevice({ code: d.code, hostKey: d.hostKey }, localIdentity)
+      ) {
+        continue;
+      }
       seen.add(d.code);
+      if (hk) seenHostKeys.add(hk);
       list.push({
         key: `local:${d.code}`, source: "local", id: d.code, code: d.code, title: deviceTitle(d),
         hostname: d.name, os: d.os, groupId: null, online: null, lastUsed: d.lastUsed, local: d,

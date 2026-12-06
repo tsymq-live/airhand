@@ -3,24 +3,33 @@ import Observation
 
 struct DevicePrefs: Codable, Equatable {
     var privacy: Bool? = nil
+    var virtualDisplay: Bool? = nil
+    var virtualWidth: Int? = nil
+    var virtualHeight: Int? = nil
     var audio: Bool? = nil
     var avSync: Bool? = nil
     var mic: Bool? = nil
+    var clipboardSync: Bool? = nil
     var gamepad: Bool? = nil
     var quality: Quality? = nil
     var codec: String? = nil
+    var swapCtrlCommand: Bool? = nil
     var displayName: String? = nil
     var touchMode: String? = nil
     var updatedAt: Int64? = nil
 
     var isEmpty: Bool {
         privacy == nil &&
+            virtualDisplay == nil &&
+            VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) == nil &&
             audio == nil &&
             avSync == nil &&
             mic == nil &&
+            clipboardSync == nil &&
             gamepad == nil &&
             quality == nil &&
             codec == nil &&
+            swapCtrlCommand == nil &&
             displayName == nil &&
             touchMode == nil
     }
@@ -28,20 +37,36 @@ struct DevicePrefs: Codable, Equatable {
     var json: JSON {
         var o: JSON = [:]
         if let privacy { o["privacy"] = privacy }
+        if let virtualDisplay { o["virtualDisplay"] = virtualDisplay }
+        if let vr = VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) {
+            o["virtualWidth"] = vr.width
+            o["virtualHeight"] = vr.height
+        }
         if let audio { o["audio"] = audio }
         if let avSync { o["avSync"] = avSync }
         if let mic { o["mic"] = mic }
+        if let clipboardSync { o["clipboardSync"] = clipboardSync }
         if let gamepad { o["gamepad"] = gamepad }
         if let quality { o["quality"] = quality.json }
         if let codec { o["codec"] = codec }
+        if let swapCtrlCommand { o["swapCtrlCommand"] = swapCtrlCommand }
         if let displayName { o["displayName"] = displayName }
         if let touchMode { o["touchMode"] = touchMode }
         if let updatedAt, updatedAt > 0 { o["updatedAt"] = updatedAt }
         return o
     }
 
+    private static func optRoundedInt(_ o: JSON, _ key: String) -> Int? {
+        guard let d = o.dbl(key), d.isFinite else { return nil }
+        return Int(d.rounded())
+    }
+
     static func parse(_ o: JSON?) -> DevicePrefs? {
         guard let o else { return nil }
+        let virtualRes = VirtualDisplayRes.sanitize(
+            width: optRoundedInt(o, "virtualWidth"),
+            height: optRoundedInt(o, "virtualHeight")
+        )
         let codec: String?
         if let raw = o.str("codec") {
             codec = raw.isEmpty ? "" : Codec.fromWire(raw)?.wire
@@ -59,15 +84,20 @@ struct DevicePrefs: Codable, Equatable {
         let updatedAt = o.int64("updatedAt").flatMap { $0 > 0 ? $0 : nil }
         let p = DevicePrefs(
             privacy: o.optBool("privacy"),
+            virtualDisplay: o.optBool("virtualDisplay"),
+            virtualWidth: virtualRes?.width,
+            virtualHeight: virtualRes?.height,
             audio: o.optBool("audio"),
             avSync: o.optBool("avSync"),
             mic: o.optBool("mic"),
+            clipboardSync: o.optBool("clipboardSync"),
             gamepad: o.optBool("gamepad"),
             quality: Quality.parse(o.obj("quality")),
             codec: codec,
+            swapCtrlCommand: o.optBool("swapCtrlCommand"),
             displayName: displayName,
             touchMode: touchMode,
-            updatedAt: updatedAt,
+            updatedAt: updatedAt
         )
         return p.isEmpty ? nil : p
     }
@@ -80,17 +110,26 @@ struct DevicePrefs: Codable, Equatable {
         let primary = lt > ct ? local : cloud
         let secondary = lt > ct ? cloud : local
         let ts = max(lt, ct)
+        let pRes = VirtualDisplayRes.sanitize(width: primary.virtualWidth, height: primary.virtualHeight)
+        let sRes = VirtualDisplayRes.sanitize(width: secondary.virtualWidth, height: secondary.virtualHeight)
+        let primaryOwnsVirtual = primary.virtualDisplay != nil || pRes != nil
+        let mergedRes = primaryOwnsVirtual ? pRes : sRes
         let merged = DevicePrefs(
             privacy: primary.privacy ?? secondary.privacy,
+            virtualDisplay: primary.virtualDisplay ?? secondary.virtualDisplay,
+            virtualWidth: mergedRes?.width,
+            virtualHeight: mergedRes?.height,
             audio: primary.audio ?? secondary.audio,
             avSync: primary.avSync ?? secondary.avSync,
             mic: primary.mic ?? secondary.mic,
+            clipboardSync: primary.clipboardSync ?? secondary.clipboardSync,
             gamepad: primary.gamepad ?? secondary.gamepad,
             quality: primary.quality ?? secondary.quality,
             codec: primary.codec ?? secondary.codec,
+            swapCtrlCommand: primary.swapCtrlCommand ?? secondary.swapCtrlCommand,
             displayName: primary.displayName ?? secondary.displayName,
             touchMode: primary.touchMode ?? secondary.touchMode,
-            updatedAt: ts > 0 ? ts : nil,
+            updatedAt: ts > 0 ? ts : nil
         )
         return merged.isEmpty ? nil : merged
     }
@@ -98,12 +137,22 @@ struct DevicePrefs: Codable, Equatable {
     static func patchCloudJson(existing: JSON?, next: DevicePrefs) -> JSON {
         var out = existing ?? [:]
         if let privacy = next.privacy { out["privacy"] = privacy }
+        if let virtualDisplay = next.virtualDisplay { out["virtualDisplay"] = virtualDisplay }
+        if let vr = VirtualDisplayRes.sanitize(width: next.virtualWidth, height: next.virtualHeight) {
+            out["virtualWidth"] = vr.width
+            out["virtualHeight"] = vr.height
+        } else if next.virtualDisplay != nil {
+            out.removeValue(forKey: "virtualWidth")
+            out.removeValue(forKey: "virtualHeight")
+        }
         if let audio = next.audio { out["audio"] = audio }
         if let avSync = next.avSync { out["avSync"] = avSync }
         if let mic = next.mic { out["mic"] = mic }
+        if let clipboardSync = next.clipboardSync { out["clipboardSync"] = clipboardSync }
         if let gamepad = next.gamepad { out["gamepad"] = gamepad }
         if let quality = next.quality { out["quality"] = quality.json }
         if let codec = next.codec { out["codec"] = codec }
+        if let swapCtrlCommand = next.swapCtrlCommand { out["swapCtrlCommand"] = swapCtrlCommand }
         if let displayName = next.displayName { out["displayName"] = displayName }
         if let touchMode = next.touchMode { out["touchMode"] = touchMode }
         if let updatedAt = next.updatedAt, updatedAt > 0 { out["updatedAt"] = updatedAt }

@@ -66,10 +66,11 @@ enum Commands {
     private static func cmd(_ name: String, _ sid: UInt32) -> JSON { ["cmd": name, "sid": sid] }
 
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, virtualDisplay: VirtualDisplayConfig? = nil) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
+        if let virtualDisplay { c["virtualDisplay"] = virtualDisplay.json }
         return c
     }
 
@@ -80,7 +81,19 @@ enum Commands {
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
+    static func virtualDisplay(_ sid: UInt32, on: Bool, width: Int = 0, height: Int = 0) -> JSON {
+        var c = cmd("virtualDisplay", sid)
+        c["on"] = on
+        c["width"] = width
+        c["height"] = height
+        return c
+    }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
+    static func clipboardSync(_ sid: UInt32, _ enabled: Bool) -> JSON {
+        var c = cmd("clipboardSync", sid)
+        c["enabled"] = enabled
+        return c
+    }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 
     static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?) -> JSON {

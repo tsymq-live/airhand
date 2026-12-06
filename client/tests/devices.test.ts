@@ -195,3 +195,39 @@ test("本机排除匹配：按 deviceId、hostKey（忽略大小写）与 6 位�
   assert.equal(isLocalDevice({ id: "", code: "000000", hostKey: "" }, emptyLocal), false);
   assert.equal(isLocalDevice({ id: "dev-self", code: "482913", hostKey: "aa11bb22" }, emptyLocal), false);
 });
+
+test("remember 按 hostKey（忽略大小写）去重并保留别名、解锁 PIN 与偏好设置", () => {
+  const key = "aa11bb22".repeat(8);
+  let list = remember(
+    [],
+    {
+      ...seen("482913", "Studio-PC"),
+      hostKey: key,
+      prefs: { privacy: true },
+    },
+    1000,
+  );
+  list = upsertUnlockPin(list, { code: "482913", hostKey: key }, "258099", 1100);
+  list = [
+    { ...list[0], alias: "工作室主力机" },
+    seen("111222", "Other-PC"),
+  ];
+
+  // Same host reconnects / reinstalls with a new control code and uppercase hostKey
+  list = remember(
+    list,
+    {
+      ...seen("654321", "Studio-PC-New"),
+      hostKey: key.toUpperCase(),
+    },
+    2000,
+  );
+
+  assert.equal(list.length, 2);
+  const studio = list.find((d) => d.code === "654321");
+  assert.ok(studio);
+  assert.equal(list.some((d) => d.code === "482913"), false);
+  assert.equal(studio.alias, "工作室主力机");
+  assert.equal(studio.unlockPin, "258099");
+  assert.deepEqual(studio.prefs, { privacy: true });
+});

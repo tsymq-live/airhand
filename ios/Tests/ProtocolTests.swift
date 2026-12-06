@@ -97,7 +97,9 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
+        XCTAssertTrue(same(Commands.clipboardSync(3, false), find("clipboardSync")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
+        XCTAssertTrue(same(Commands.virtualDisplay(3, on: true, width: 1920, height: 1080), find("virtualDisplay")))
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))
         XCTAssertTrue(same(Commands.terminalInput(3, 1, "ls\r"), find("terminalInput")))
@@ -113,6 +115,30 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(t["terminal"] as? Bool, true)
         let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
         XCTAssertNil(d["terminal"])
+    }
+
+    func testVirtualDisplayConnectOption() {
+        let q = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
+        let c = Commands.connect(
+            code: "123456",
+            resume: nil,
+            settings: q,
+            hostKey: nil,
+            pairing: nil,
+            audio: false,
+            virtualDisplay: VirtualDisplayConfig(on: true, width: 2560, height: 1440)
+        )
+        XCTAssertTrue(same(c["virtualDisplay"] as Any, ["on": true, "width": 2560, "height": 1440]))
+        let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
+        XCTAssertNil(d["virtualDisplay"])
+    }
+
+    func testVirtualDisplayStates() {
+        XCTAssertEqual(VirtualDisplayState.allCases.map(\.rawValue), ["unavailable", "off", "starting", "on", "failed"])
+        XCTAssertEqual(VirtualDisplayState.fromWire("somethingNew"), .unavailable)
+        XCTAssertEqual(VirtualDisplayState.fromWire(nil), .unavailable)
+        XCTAssertEqual(VirtualDisplayState.allCases.filter(\.active), [.starting, .on])
+        XCTAssertEqual(VirtualDisplayState.allCases.filter(\.usable), [.off, .starting, .on, .failed])
     }
 
     func testGamepads() {

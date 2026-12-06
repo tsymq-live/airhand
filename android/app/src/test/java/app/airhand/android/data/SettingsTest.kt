@@ -43,13 +43,31 @@ class SettingsTest {
     fun displayAndInteractionPreferences() {
         val def = Settings()
         assertFalse(def.showStats)
-        assertTrue(def.autoRotate)
+        assertFalse(def.autoRotate)
         assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
-        assertTrue(parsedEmpty.autoRotate)
+        assertFalse(parsedEmpty.autoRotate)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
+        val custom = Settings(showStats = true, autoRotate = true, doubleTapKeyboard = true)
+        assertEquals(custom, Settings.parse(custom.toJson()))
+    }
+
+    @Test
+    fun onScreenSessionControlsPreferences() {
+        val def = Settings()
+        assertFalse(def.floatingBall)
+        assertTrue(def.virtualScrollbar)
+        assertTrue(def.virtualMouseButtons)
+        val parsedEmpty = Settings.parse(JSONObject())
+        assertFalse(parsedEmpty.floatingBall)
+        assertTrue(parsedEmpty.virtualScrollbar)
+        assertTrue(parsedEmpty.virtualMouseButtons)
+        val custom = Settings(
+            floatingBall = true,
+            virtualScrollbar = false,
+            virtualMouseButtons = false,
+        )
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
 }

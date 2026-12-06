@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Quality
+import app.airhand.android.core.VirtualDisplayConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -83,10 +84,19 @@ object Commands {
         audio: Boolean = false,
         privacy: Boolean = false,
         terminal: Boolean = false,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
+        virtualDisplay: VirtualDisplayConfig? = null,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, virtualDisplay).put("cmd", "connect").put("code", code)
         .apply { if (terminal) put("terminal", true) }
 
-    fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
+    fun options(
+        resume: String?,
+        settings: Quality,
+        hostKey: String?,
+        pairing: String?,
+        audio: Boolean,
+        privacy: Boolean,
+        virtualDisplay: VirtualDisplayConfig? = null,
+    ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
             .put("hostKey", hostKey ?: JSONObject.NULL)
@@ -94,6 +104,7 @@ object Commands {
             .put("settings", settings.toJson())
             .put("audio", audio)
             .put("privacy", privacy)
+            .apply { if (virtualDisplay != null) put("virtualDisplay", virtualDisplay.toJson()) }
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
@@ -102,7 +113,10 @@ object Commands {
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
 
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
+    fun virtualDisplay(sid: Int, on: Boolean, width: Int = 0, height: Int = 0): JSONObject =
+        cmd("virtualDisplay", sid).put("on", on).put("width", width).put("height", height)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
+    fun clipboardSync(sid: Int, enabled: Boolean): JSONObject = cmd("clipboardSync", sid).put("enabled", enabled)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 
     private fun size(cols: Int, rows: Int): JSONObject = JSONObject().put("cols", cols).put("rows", rows)

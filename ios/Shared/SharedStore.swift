@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -71,6 +72,10 @@ struct AppSettings: Codable, Equatable {
     var checkUpdates: Bool = true
     var terminalFont: Int = 13
     var preferTerminal: Bool = false
+    var floatingBall: Bool = false
+    var virtualScrollbar: Bool = true
+    var virtualMouseButtons: Bool = true
+    var autoRotate: Bool = false
 
     init() {}
 
@@ -94,6 +99,10 @@ struct AppSettings: Codable, Equatable {
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
         terminalFont = (try? c.decode(Int.self, forKey: .terminalFont)).flatMap { (8...28).contains($0) ? $0 : nil } ?? d.terminalFont
         preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
+        floatingBall = (try? c.decode(Bool.self, forKey: .floatingBall)) ?? d.floatingBall
+        virtualScrollbar = (try? c.decode(Bool.self, forKey: .virtualScrollbar)) ?? d.virtualScrollbar
+        virtualMouseButtons = (try? c.decode(Bool.self, forKey: .virtualMouseButtons)) ?? d.virtualMouseButtons
+        autoRotate = (try? c.decode(Bool.self, forKey: .autoRotate)) ?? d.autoRotate
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
@@ -299,5 +308,67 @@ enum IPC {
             let box = Unmanaged<Box>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async { box.f() }
         }, name as CFString, nil, .deliverImmediately)
+    }
+}
+
+enum MachineIdStore {
+    private static let service = "app.airhandplus.machine-id"
+    private static let account = "machine-id"
+
+    static func hash(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let input = Data(("airhand-machine-id:v1:ios:" + trimmed.lowercased()).utf8)
+        let digest = SHA256.hash(data: input)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func loadSeed() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private static func saveSeed(_ seed: String) {
+        guard let data = seed.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func ensure(fallback: String? = nil) -> String? {
+        if let existing = loadSeed() {
+            return hash(existing)
+        }
+        let trimmedFallback = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let seed = trimmedFallback.isEmpty ? UUID().uuidString : trimmedFallback
+        saveSeed(seed)
+        return hash(seed)
     }
 }

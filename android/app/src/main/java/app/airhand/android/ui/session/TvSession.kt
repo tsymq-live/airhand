@@ -75,6 +75,8 @@ import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.Codec
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.VirtualDisplayRes
+import app.airhand.android.core.VirtualDisplayState
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.presetName
@@ -303,6 +305,11 @@ private fun TvMenu(
     val avSyncOn by session.avSyncOn.collectAsState()
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
+    val vdState by session.virtualDisplayState.collectAsState()
+    val vdW by session.virtualDisplayWidth.collectAsState()
+    val vdH by session.virtualDisplayHeight.collectAsState()
+    val prefW by session.virtualWidth.collectAsState()
+    val prefH by session.virtualHeight.collectAsState()
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val app = AirhandApp.instance
@@ -333,6 +340,27 @@ private fun TvMenu(
         }
         if (displays.size > 1) {
             TvMenuItem(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), stringResource(R.string.display_n, current + 1)) { onDisplay() }
+        }
+        vdState?.takeIf { !session.viewOnly }?.let { vd ->
+            val value = when {
+                !vd.usable -> stringResource(R.string.virtual_unavailable_short)
+                vd == VirtualDisplayState.FAILED -> stringResource(R.string.virtual_failed_short)
+                vd.active && vdW > 0 && vdH > 0 -> "${vdW}×${vdH}"
+                vd.active -> stringResource(R.string.on)
+                else -> stringResource(R.string.off)
+            }
+            TvMenuItem(Icons.Outlined.Monitor, stringResource(R.string.virtual_section), value) {
+                if (vd.usable) session.setVirtualDisplay(!vd.active)
+            }
+            if (vd.usable) {
+                val resLabel = if (prefW > 0 && prefH > 0) "${prefW}×${prefH}" else stringResource(R.string.virtual_auto)
+                TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.virtual_resolution), resLabel) {
+                    val idx = VirtualDisplayRes.PRESETS.indexOfFirst { it.first == prefW && it.second == prefH }
+                    val next = VirtualDisplayRes.PRESETS[(idx + 1) % VirtualDisplayRes.PRESETS.size]
+                    if (vd.active) session.setVirtualDisplay(true, next.first, next.second)
+                    else session.setVirtualResolution(next.first, next.second)
+                }
+            }
         }
         val preset = Preset.match(q) ?: Preset.DEFAULT
         TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {

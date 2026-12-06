@@ -7,6 +7,7 @@ import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.VirtualDisplayRes
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,7 +75,7 @@ data class Settings(
     val tvScale: ScaleMode = ScaleMode.FIT,
     val navKeys: Boolean = true,
     val showStats: Boolean = false,
-    val autoRotate: Boolean = true,
+    val autoRotate: Boolean = false,
     val doubleTapKeyboard: Boolean = false,
     val localCursor: Boolean = true,
     val reverseWheel: Boolean = false,
@@ -89,6 +90,9 @@ data class Settings(
     val checkUpdates: Boolean = true,
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
     val preferTerminal: Boolean = false,
+    val floatingBall: Boolean = false,
+    val virtualScrollbar: Boolean = true,
+    val virtualMouseButtons: Boolean = true,
 ) {
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
 
@@ -124,6 +128,9 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("floatingBall", floatingBall)
+        .put("virtualScrollbar", virtualScrollbar)
+        .put("virtualMouseButtons", virtualMouseButtons)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -171,6 +178,9 @@ data class Settings(
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                floatingBall = o.optBoolean("floatingBall", d.floatingBall),
+                virtualScrollbar = o.optBoolean("virtualScrollbar", d.virtualScrollbar),
+                virtualMouseButtons = o.optBoolean("virtualMouseButtons", d.virtualMouseButtons),
             )
         }
     }
@@ -233,8 +243,12 @@ class SettingsStore(context: Context) {
 
 data class DevicePrefs(
     val privacy: Boolean? = null,
+    val virtualDisplay: Boolean? = null,
+    val virtualWidth: Int? = null,
+    val virtualHeight: Int? = null,
     val audio: Boolean? = null,
     val avSync: Boolean? = null,
+    val clipboardSync: Boolean? = null,
     val gamepad: Boolean? = null,
     val quality: app.airhand.android.core.Quality? = null,
     val codec: String? = null,
@@ -246,8 +260,11 @@ data class DevicePrefs(
 ) {
     fun isEmpty(): Boolean =
         privacy == null &&
+            virtualDisplay == null &&
+            VirtualDisplayRes.sanitize(virtualWidth, virtualHeight) == null &&
             audio == null &&
             avSync == null &&
+            clipboardSync == null &&
             gamepad == null &&
             quality == null &&
             codec == null &&
@@ -258,8 +275,14 @@ data class DevicePrefs(
 
     fun toJson(): JSONObject = JSONObject().apply {
         privacy?.let { put("privacy", it) }
+        virtualDisplay?.let { put("virtualDisplay", it) }
+        VirtualDisplayRes.sanitize(virtualWidth, virtualHeight)?.let { (w, h) ->
+            put("virtualWidth", w)
+            put("virtualHeight", h)
+        }
         audio?.let { put("audio", it) }
         avSync?.let { put("avSync", it) }
+        clipboardSync?.let { put("clipboardSync", it) }
         gamepad?.let { put("gamepad", it) }
         quality?.let { put("quality", it.toJson()) }
         codec?.let { put("codec", it) }
@@ -274,11 +297,23 @@ data class DevicePrefs(
         private val TOUCH_MODES = setOf("trackpad", "touch")
         private val TV_SCALES = setOf("fit", "fill", "stretch")
 
+        private fun optRoundedInt(o: JSONObject, key: String): Int? {
+            val n = o.opt(key) as? Number ?: return null
+            val d = n.toDouble()
+            return if (d.isFinite()) kotlin.math.round(d).toInt() else null
+        }
+
         fun parse(o: JSONObject?): DevicePrefs? {
             if (o == null) return null
             val privacy = o.opt("privacy") as? Boolean
+            val virtualDisplay = o.opt("virtualDisplay") as? Boolean
+            val virtualRes = VirtualDisplayRes.sanitize(
+                optRoundedInt(o, "virtualWidth"),
+                optRoundedInt(o, "virtualHeight"),
+            )
             val audio = o.opt("audio") as? Boolean
             val avSync = o.opt("avSync") as? Boolean
+            val clipboardSync = o.opt("clipboardSync") as? Boolean
             val gamepad = o.opt("gamepad") as? Boolean
             val quality = app.airhand.android.core.Quality.parse(o.optJSONObject("quality"))
             val codecRaw = o.opt("codec") as? String
@@ -294,8 +329,12 @@ data class DevicePrefs(
             val updatedAt = (o.opt("updatedAt") as? Number)?.toLong()?.takeIf { it > 0L }
             return DevicePrefs(
                 privacy = privacy,
+                virtualDisplay = virtualDisplay,
+                virtualWidth = virtualRes?.first,
+                virtualHeight = virtualRes?.second,
                 audio = audio,
                 avSync = avSync,
+                clipboardSync = clipboardSync,
                 gamepad = gamepad,
                 quality = quality,
                 codec = codec,
@@ -314,10 +353,18 @@ data class DevicePrefs(
             val ct = cloud.updatedAt ?: 0L
             val (primary, secondary) = if (lt > ct) local to cloud else cloud to local
             val ts = maxOf(lt, ct).takeIf { it > 0L }
+            val pRes = VirtualDisplayRes.sanitize(primary.virtualWidth, primary.virtualHeight)
+            val sRes = VirtualDisplayRes.sanitize(secondary.virtualWidth, secondary.virtualHeight)
+            val primaryOwnsVirtual = primary.virtualDisplay != null || pRes != null
+            val mergedRes = if (primaryOwnsVirtual) pRes else sRes
             return DevicePrefs(
                 privacy = primary.privacy ?: secondary.privacy,
+                virtualDisplay = primary.virtualDisplay ?: secondary.virtualDisplay,
+                virtualWidth = mergedRes?.first,
+                virtualHeight = mergedRes?.second,
                 audio = primary.audio ?: secondary.audio,
                 avSync = primary.avSync ?: secondary.avSync,
+                clipboardSync = primary.clipboardSync ?: secondary.clipboardSync,
                 gamepad = primary.gamepad ?: secondary.gamepad,
                 quality = primary.quality ?: secondary.quality,
                 codec = primary.codec ?: secondary.codec,
@@ -332,8 +379,18 @@ data class DevicePrefs(
         fun patchCloudJson(existing: JSONObject?, next: DevicePrefs): JSONObject {
             val out = if (existing != null) JSONObject(existing.toString()) else JSONObject()
             next.privacy?.let { out.put("privacy", it) }
+            next.virtualDisplay?.let { out.put("virtualDisplay", it) }
+            val vr = VirtualDisplayRes.sanitize(next.virtualWidth, next.virtualHeight)
+            if (vr != null) {
+                out.put("virtualWidth", vr.first)
+                out.put("virtualHeight", vr.second)
+            } else if (next.virtualDisplay != null) {
+                out.remove("virtualWidth")
+                out.remove("virtualHeight")
+            }
             next.audio?.let { out.put("audio", it) }
             next.avSync?.let { out.put("avSync", it) }
+            next.clipboardSync?.let { out.put("clipboardSync", it) }
             next.gamepad?.let { out.put("gamepad", it) }
             next.quality?.let { out.put("quality", it.toJson()) }
             next.codec?.let { out.put("codec", it) }
