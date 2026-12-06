@@ -75,7 +75,15 @@ fn run() {
             }
             Err(e) => {
                 look_failures += 1;
-                if look_failures == 1 || look_failures.is_multiple_of(LOOK_TRIES) {
+                if look_failures == 1 {
+                    tracing::warn!("can't look at the displays: {e:#}");
+                    let detail = crate::host::capture::wire_detail(&e);
+                    {
+                        let mut w = HUB.wants.lock().unwrap();
+                        w.last_error = Some(detail);
+                    }
+                    crate::host::drivers::schedule_refresh();
+                } else if look_failures.is_multiple_of(LOOK_TRIES) {
                     warn!("can't look at the displays: {e:#}");
                 }
                 if stopping || !device::usable() {
@@ -177,10 +185,14 @@ fn run() {
                     if changed {
                         w.active_slots = next_active;
                     }
+                    if !w.active_slots.is_empty() {
+                        w.last_error = None;
+                    }
                     changed
                 };
                 if active_changed {
                     publish_virtual();
+                    crate::host::drivers::schedule_refresh();
                 }
             }
             Step::Wait => {
@@ -255,11 +267,18 @@ fn run() {
                         };
                         if cleared {
                             publish_virtual();
+                            crate::host::drivers::schedule_refresh();
                         }
                         bump();
                     }
                     Err(e) => {
                         warn!("{e:#}, trying again in a moment");
+                        let detail = crate::host::capture::wire_detail(&e);
+                        {
+                            let mut w = HUB.wants.lock().unwrap();
+                            w.last_error = Some(detail);
+                        }
+                        crate::host::drivers::schedule_refresh();
                         plan.disable_failed(Instant::now());
                     }
                 }
@@ -334,12 +353,14 @@ fn run() {
                 bump();
             }
         }
-        {
+        let on_changed = {
             let mut w = HUB.wants.lock().unwrap();
             let on = plan.isolated && step == Step::Idle && w.privacy(now);
-            if w.on != on {
+            let changed = w.on != on;
+            if changed {
                 w.on = on;
                 if on {
+                    w.last_error = None;
                     info!("privacy mode is on");
                 }
             }
@@ -347,6 +368,10 @@ fn run() {
             if stopping && step == Step::Idle {
                 break;
             }
+            changed
+        };
+        if on_changed {
+            crate::host::drivers::schedule_refresh();
         }
         let period = if busy {
             BUSY

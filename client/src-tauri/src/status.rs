@@ -60,6 +60,8 @@ pub struct HostStatus {
     pub pairing_updated_at: u64,
     #[serde(default)]
     pub gpu: Option<crate::host::gpu::GpuStatus>,
+    #[serde(default)]
+    pub drivers: Option<crate::host::drivers::DriversStatus>,
 }
 
 impl Default for HostStatus {
@@ -83,6 +85,7 @@ impl Default for HostStatus {
             dnd_active: false,
             pairing_updated_at: 0,
             gpu: None,
+            drivers: None,
         }
     }
 }

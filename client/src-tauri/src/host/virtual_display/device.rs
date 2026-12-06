@@ -408,18 +408,35 @@ fn remove_device() -> Result<()> {
         .context("removing the virtual display device")
 }
 
-fn driver_inf() -> Option<String> {
-    let (set, data) = open().ok()?;
-    let key = string_property(*set, &data, SPDRP_DRIVER)
+fn driver_meta() -> (Option<String>, Option<String>) {
+    let Ok((set, data)) = open() else {
+        return (None, None);
+    };
+    let Some(key) = string_property(*set, &data, SPDRP_DRIVER)
         .into_iter()
-        .next()?;
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(
-            format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"),
-            KEY_READ,
-        )
-        .and_then(|k| k.get_value::<String, _>("InfPath"))
+        .next()
+    else {
+        return (None, None);
+    };
+    let Ok(reg) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"),
+        KEY_READ,
+    ) else {
+        return (None, None);
+    };
+    let ver = reg
+        .get_value::<String, _>("DriverVersion")
         .ok()
+        .filter(|s| !s.trim().is_empty());
+    let inf = reg
+        .get_value::<String, _>("InfPath")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    (ver, inf)
+}
+
+fn driver_inf() -> Option<String> {
+    driver_meta().1
 }
 
 fn declined(e: &windows::core::Error) -> bool {
@@ -427,7 +444,40 @@ fn declined(e: &windows::core::Error) -> bool {
     e.code() == ERROR_CANCELLED.to_hresult() || NOT_TRUSTED.contains(&(e.code().0 as u32))
 }
 
+fn record_install_result(outcome: &str, error: Option<&str>) {
+    let Ok((k, _)) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RECORD) else {
+        return;
+    };
+    let _ = k.set_value("InstallOutcome", &outcome);
+    match error {
+        Some(err) if !err.trim().is_empty() => {
+            let _ = k.set_value("InstallError", &err);
+        }
+        _ => {
+            let _ = k.delete_value("InstallError");
+        }
+    }
+}
+
 pub fn install(inf: &Path) -> Result<Installed> {
+    match install_inner(inf) {
+        Ok(Installed::Done) => {
+            record_install_result("done", None);
+            Ok(Installed::Done)
+        }
+        Ok(Installed::Declined) => {
+            record_install_result("declined", None);
+            Ok(Installed::Declined)
+        }
+        Ok(Installed::Foreign) => Ok(Installed::Foreign),
+        Err(e) => {
+            record_install_result("failed", Some(&format!("{e:#}")));
+            Err(e)
+        }
+    }
+}
+
+fn install_inner(inf: &Path) -> Result<Installed> {
     ensure!(elevated(), "administrator rights are needed");
     ensure!(inf.is_file(), "{} is missing", inf.display());
     if foreign_device()? {
@@ -481,6 +531,62 @@ pub fn install(inf: &Path) -> Result<Installed> {
     }
     info!(inf = ?driver_inf(), "the virtual display driver is installed");
     Ok(Installed::Done)
+}
+
+pub(crate) fn probe_facts(service_mode_fallback: bool) -> crate::host::drivers::WinVddFacts {
+    let arch_supported = cfg!(target_arch = "x86_64");
+    let rec = recorded();
+    let foreign_present = foreign_device().unwrap_or(false);
+    let node = devnode();
+    let (devnode_status, devnode_status_error) = if let Some(n) = node {
+        let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+        let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, n, 0) };
+        if r == CR_SUCCESS {
+            (Some((status.0, problem.0)), None)
+        } else {
+            (None, Some(format!("CM_Get_DevNode_Status failed ({})", r.0)))
+        }
+    } else {
+        (None, None)
+    };
+    let (driver_version, driver_inf) = if node.is_some() {
+        driver_meta()
+    } else {
+        (None, None)
+    };
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let vdd_path_set = hklm
+        .open_subkey_with_flags(DRIVER_KEY, KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("VDDPATH"))
+        .is_ok_and(|s| !s.trim().is_empty());
+    let rec_key = hklm.open_subkey_with_flags(RECORD, KEY_READ).ok();
+    let install_outcome = rec_key
+        .as_ref()
+        .and_then(|k| k.get_value::<String, _>("InstallOutcome").ok())
+        .filter(|s| !s.trim().is_empty());
+    let install_error = rec_key
+        .as_ref()
+        .and_then(|k| k.get_value::<String, _>("InstallError").ok())
+        .filter(|s| !s.trim().is_empty());
+    let rt = super::runtime_state();
+    crate::host::drivers::WinVddFacts {
+        arch_supported,
+        recorded: rec,
+        foreign_present,
+        devnode_present: node.is_some(),
+        devnode_status,
+        devnode_status_error,
+        driver_version,
+        driver_inf,
+        vdd_path_set,
+        can_control: crate::winsvc::is_agent() || elevated(),
+        service_mode_fallback,
+        active_displays: rt.active_count,
+        privacy_active: rt.privacy_on,
+        install_outcome,
+        install_error,
+        runtime_error: rt.last_error,
+    }
 }
 
 pub fn uninstall() -> Result<()> {

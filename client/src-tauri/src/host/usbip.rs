@@ -213,18 +213,36 @@ fn remove_device(class_guid: &GUID, instance: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn driver_inf(class_guid: &GUID, instance: &str) -> Option<String> {
-    let (set, data) = open_instance(class_guid, instance).ok()?;
-    let key = string_property(*set, &data, SPDRP_DRIVER)
+fn driver_meta(class_guid: &GUID, instance: &str) -> (Option<String>, Option<String>) {
+    let Ok((set, data)) = open_instance(class_guid, instance) else {
+        return (None, None);
+    };
+    let Some(key) = string_property(*set, &data, SPDRP_DRIVER)
         .into_iter()
-        .next()?;
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(
-            format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"),
-            KEY_READ,
-        )
-        .and_then(|k| k.get_value::<String, _>("InfPath"))
+        .next()
+    else {
+        return (None, None);
+    };
+    let Ok(reg) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"),
+        KEY_READ,
+    ) else {
+        return (None, None);
+    };
+    let ver = reg
+        .get_value::<String, _>("DriverVersion")
         .ok()
+        .filter(|s| !s.trim().is_empty());
+    let inf = reg
+        .get_value::<String, _>("InfPath")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    (ver, inf)
+}
+
+#[cfg(windows)]
+fn driver_inf(class_guid: &GUID, instance: &str) -> Option<String> {
+    driver_meta(class_guid, instance).1
 }
 
 #[cfg(windows)]
@@ -309,7 +327,42 @@ fn create_ude_device(class_guid: &GUID, class_name: &[u16]) -> Result<String> {
 }
 
 #[cfg(windows)]
+fn record_install_result(outcome: &str, error: Option<&str>) {
+    let Ok((k, _)) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RECORD) else {
+        return;
+    };
+    let _ = k.set_value("InstallOutcome", &outcome);
+    match error {
+        Some(err) if !err.trim().is_empty() => {
+            let _ = k.set_value("InstallError", &err);
+        }
+        _ => {
+            let _ = k.delete_value("InstallError");
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn install(dir: &Path) -> Result<Installed> {
+    match install_inner(dir) {
+        Ok(Installed::Done) => {
+            record_install_result("done", None);
+            Ok(Installed::Done)
+        }
+        Ok(Installed::Declined) => {
+            record_install_result("declined", None);
+            Ok(Installed::Declined)
+        }
+        Ok(Installed::Foreign) => Ok(Installed::Foreign),
+        Err(e) => {
+            record_install_result("failed", Some(&format!("{e:#}")));
+            Err(e)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn install_inner(dir: &Path) -> Result<Installed> {
     ensure!(elevated(), "administrator rights are needed");
     let filter_inf = dir.join(FILTER_INF_NAME);
     let ude_inf = dir.join(UDE_INF_NAME);
@@ -388,6 +441,90 @@ pub fn install(dir: &Path) -> Result<Installed> {
         "usbip-win2 kernel driver {VERSION} is installed"
     );
     Ok(Installed::Done)
+}
+
+#[cfg(windows)]
+fn windows_build_supported() -> bool {
+    if !cfg!(target_arch = "x86_64") {
+        return false;
+    }
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_none_or(|b| b >= 18362)
+}
+
+#[cfg(windows)]
+pub(crate) fn probe_facts() -> crate::host::drivers::WinUsbipFacts {
+    use airhand_dock::{BackendKind, Dock, ErrorKind};
+
+    let os_supported = windows_build_supported();
+    let recorded_instance = recorded_value("Instance");
+    let recorded = recorded_instance.is_some();
+    let official_installed = official_installed();
+    let ude_instances = find_ude_instances().unwrap_or_default();
+    let primary = recorded_instance
+        .as_deref()
+        .filter(|rec| ude_instances.iter().any(|i| i.eq_ignore_ascii_case(rec)))
+        .or_else(|| ude_instances.first().map(String::as_str));
+
+    let mut devnode_status = None;
+    let mut devnode_status_error = None;
+    let (mut driver_version, mut driver_inf) = (None, None);
+    if let Some(inst) = primary {
+        let id = HSTRING::from(inst);
+        let mut node = 0u32;
+        let loc = unsafe { CM_Locate_DevNodeW(&mut node, &id, CM_LOCATE_DEVNODE_NORMAL) };
+        if loc == CR_SUCCESS {
+            let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+            let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) };
+            if r == CR_SUCCESS {
+                devnode_status = Some((status.0, problem.0));
+            } else {
+                devnode_status_error = Some(format!("CM_Get_DevNode_Status failed ({})", r.0));
+            }
+        }
+        (driver_version, driver_inf) = driver_meta(&GUID_DEVCLASS_USB, inst);
+    }
+
+    let driver_version = driver_version.or_else(|| recorded_value("Version"));
+    let driver_inf = driver_inf.or_else(|| recorded_value("UdeInf"));
+    let filter_service_present = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SYSTEM\CurrentControlSet\Services\usbip2_filter",
+            KEY_READ,
+        )
+        .is_ok();
+
+    let dock_status = Dock::status(BackendKind::UsbipWin2);
+    let dock_reason = dock_status.reason.map(|r| match r {
+        ErrorKind::DriverIncompatible => "driverIncompatible".to_string(),
+        ErrorKind::PermissionDenied => "permissionDenied".to_string(),
+        ErrorKind::BackendUnavailable => "backendUnavailable".to_string(),
+        other => format!("{other:?}"),
+    });
+
+    crate::host::drivers::WinUsbipFacts {
+        os_supported,
+        recorded,
+        official_installed,
+        ude_instances,
+        devnode_status,
+        devnode_status_error,
+        driver_version,
+        driver_inf,
+        filter_service_present,
+        dock_available: dock_status.available,
+        dock_driver: dock_status.driver,
+        dock_problem: dock_status.problem,
+        dock_reason,
+        active_devices: crate::host::dock::active_devices(),
+        install_outcome: recorded_value("InstallOutcome"),
+        install_error: recorded_value("InstallError"),
+        runtime_error: crate::host::dock::last_error(),
+    }
 }
 
 #[cfg(windows)]

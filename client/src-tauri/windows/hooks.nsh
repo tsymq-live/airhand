@@ -673,6 +673,10 @@ FunctionEnd
     ${If} $2 == ""
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
+    ReadRegStr $2 HKLM "${AIRHAND_USBIPKEY}" "Instance"
+    ${If} $2 == ""
+      DeleteRegKey HKLM "${AIRHAND_USBIPKEY}"
+    ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"

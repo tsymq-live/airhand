@@ -65,6 +65,7 @@ function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record
       preventSleep: null,
       pauseAwdl: null,
       supportsPrivacyMode: false,
+      drivers: null,
       ...hostOver,
     },
   };
@@ -284,3 +285,71 @@ test("HostRuntimeView 同步 hostKey、Windows 服务状态，并支持 startSer
 
   unlisten();
 });
+
+test("HostRuntimeView.drivers 同步健康与异常状态，并支持 refreshDrivers 动作", async () => {
+  const healthyDrivers = {
+    virtualDisplay: {
+      name: "MttVDD",
+      installState: "installed",
+      runState: "standby",
+      version: "1.0.0",
+      detail: "Virtual Display",
+      errorCode: null,
+      error: null,
+      needsReboot: false,
+      activeCount: 0,
+    },
+    usbip: {
+      name: "usbip-win2",
+      installState: "installed",
+      runState: "running",
+      version: "0.9.5",
+      detail: "USB/IP UDE",
+      errorCode: null,
+      error: null,
+      needsReboot: false,
+      activeCount: 1,
+    },
+  };
+  const erroredDrivers = {
+    virtualDisplay: {
+      name: "MttVDD",
+      installState: "notInstalled",
+      runState: "error",
+      version: null,
+      detail: null,
+      errorCode: "deviceMissing",
+      error: "Virtual display device node missing",
+      needsReboot: true,
+      activeCount: 0,
+    },
+    usbip: {
+      name: "usbip-win2",
+      installState: "installed",
+      runState: "error",
+      version: "0.9.5",
+      detail: "USB/IP UDE",
+      errorCode: "CM_PROB_FAILED_START (Code 10)",
+      error: "Device cannot start",
+      needsReboot: false,
+      activeCount: 0,
+    },
+  };
+
+  const h = settingsHarness();
+  h.setGetImpl(async () => mkSnapshot({ drivers: healthyDrivers }));
+  h.setHostActionImpl(async () => mkSnapshot({ drivers: erroredDrivers }));
+
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  assert.deepEqual(h.sandbox.store.get().settings.host.drivers, healthyDrivers);
+
+  const afterRefresh = await h.sandbox.runHostSettingsAction("refreshDrivers");
+  assert.deepEqual(afterRefresh.host.drivers, erroredDrivers);
+  assert.deepEqual(h.sandbox.store.get().settings.host.drivers, erroredDrivers);
+  assert.deepEqual(h.hostActionCalls, [{ action: "refreshDrivers", value: undefined }]);
+
+  unlisten();
+});
+

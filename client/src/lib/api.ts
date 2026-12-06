@@ -476,6 +476,38 @@ export interface ProxyTestResult {
   message: string;
 }
 
+export type DriverInstallState =
+  | "installed"
+  | "external"
+  | "builtIn"
+  | "notInstalled"
+  | "unsupported"
+  | "unknown";
+
+export type DriverRunState =
+  | "running"
+  | "standby"
+  | "stopped"
+  | "error"
+  | "unavailable";
+
+export interface DriverStatus {
+  name: string;
+  installState: DriverInstallState;
+  runState: DriverRunState;
+  version?: string | null;
+  detail?: string | null;
+  errorCode?: string | null;
+  error?: string | null;
+  needsReboot: boolean;
+  activeCount: number;
+}
+
+export interface DriversStatus {
+  virtualDisplay: DriverStatus;
+  usbip: DriverStatus;
+}
+
 export interface HostRuntimeView {
   code: number | null;
   hostKey?: string | null;
@@ -492,6 +524,7 @@ export interface HostRuntimeView {
   preventSleep: boolean | null;
   pauseAwdl: boolean | null;
   supportsPrivacyMode: boolean;
+  drivers?: DriversStatus | null;
 }
 
 export interface AllSettingsSnapshot {
@@ -511,7 +544,8 @@ export type HostSettingsAction =
   | "setAutostart"
   | "setPreventSleep"
   | "setPauseAwdl"
-  | "repairAwdl";
+  | "repairAwdl"
+  | "refreshDrivers";
 
 export interface ClientSettingsBackend {
   get(): Promise<AllSettingsSnapshot>;

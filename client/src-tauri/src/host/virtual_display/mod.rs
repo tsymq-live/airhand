@@ -106,6 +106,8 @@ struct Wanted {
     usable: bool,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     curtain: bool,
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    last_error: Option<String>,
     poked: bool,
     running: bool,
     stopping: bool,
@@ -347,66 +349,78 @@ fn publish(w: &Wanted) {
 #[cfg(any(windows, target_os = "macos"))]
 fn fail(detail: String) {
     tracing::warn!("privacy mode failed: {detail}");
-    let mut w = HUB.wants.lock().unwrap();
-    w.holders.clear();
-    w.linger = None;
-    w.linger_virtual = None;
-    w.failed = Some(detail);
-    publish(&w);
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-pub(super) fn fail_virtual_slot(slot: usize, detail: String) {
-    tracing::warn!(slot, "virtual display slot failed: {detail}");
-    let mut w = HUB.wants.lock().unwrap();
-    let sids: Vec<u64> = w
-        .virtuals
-        .iter()
-        .filter_map(|(&sid, sv)| (sv.slot == slot).then_some(sid))
-        .collect();
-    let mut priv_changed = false;
-    for sid in sids {
-        w.virtuals.remove(&sid);
-        w.virtual_failed.insert(sid, detail.clone());
-        if w.holders.remove(&sid) {
-            priv_changed = true;
-            if w.holders.is_empty() {
-                w.linger = None;
-                w.linger_virtual = None;
-            }
-        }
-    }
-    if priv_changed {
+    {
+        let mut w = HUB.wants.lock().unwrap();
+        w.holders.clear();
+        w.linger = None;
+        w.linger_virtual = None;
+        w.failed = Some(detail.clone());
+        w.last_error = Some(detail);
         publish(&w);
     }
-    publish_virtual();
+    crate::host::drivers::schedule_refresh();
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn fail_virtual_slot(slot: usize, detail: String) {
+    tracing::warn!(slot, "virtual display slot failed: {detail}");
+    {
+        let mut w = HUB.wants.lock().unwrap();
+        let sids: Vec<u64> = w
+            .virtuals
+            .iter()
+            .filter_map(|(&sid, sv)| (sv.slot == slot).then_some(sid))
+            .collect();
+        let mut priv_changed = false;
+        for sid in sids {
+            w.virtuals.remove(&sid);
+            w.virtual_failed.insert(sid, detail.clone());
+            if w.holders.remove(&sid) {
+                priv_changed = true;
+                if w.holders.is_empty() {
+                    w.linger = None;
+                    w.linger_virtual = None;
+                }
+            }
+        }
+        w.last_error = Some(detail);
+        if priv_changed {
+            publish(&w);
+        }
+        publish_virtual();
+    }
+    crate::host::drivers::schedule_refresh();
 }
 
 #[cfg(windows)]
 pub(super) fn fail_all_pending_virtual(detail: String) {
     tracing::warn!("virtual display failed: {detail}");
-    let mut w = HUB.wants.lock().unwrap();
-    let pending: Vec<u64> = w
-        .virtuals
-        .iter()
-        .filter_map(|(&sid, sv)| (!w.active_slots.contains_key(&sv.slot)).then_some(sid))
-        .collect();
-    let mut priv_changed = false;
-    for sid in pending {
-        w.virtuals.remove(&sid);
-        w.virtual_failed.insert(sid, detail.clone());
-        if w.holders.remove(&sid) {
-            priv_changed = true;
-            if w.holders.is_empty() {
-                w.linger = None;
-                w.linger_virtual = None;
+    {
+        let mut w = HUB.wants.lock().unwrap();
+        let pending: Vec<u64> = w
+            .virtuals
+            .iter()
+            .filter_map(|(&sid, sv)| (!w.active_slots.contains_key(&sv.slot)).then_some(sid))
+            .collect();
+        let mut priv_changed = false;
+        for sid in pending {
+            w.virtuals.remove(&sid);
+            w.virtual_failed.insert(sid, detail.clone());
+            if w.holders.remove(&sid) {
+                priv_changed = true;
+                if w.holders.is_empty() {
+                    w.linger = None;
+                    w.linger_virtual = None;
+                }
             }
         }
+        w.last_error = Some(detail);
+        if priv_changed {
+            publish(&w);
+        }
+        publish_virtual();
     }
-    if priv_changed {
-        publish(&w);
-    }
-    publish_virtual();
+    crate::host::drivers::schedule_refresh();
 }
 
 pub struct Lease {
@@ -620,6 +634,28 @@ pub fn release_privacy() {
     publish(&w);
     publish_virtual();
     w.poke();
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(crate) struct RuntimeState {
+    pub active_count: u32,
+    pub privacy_on: bool,
+    pub last_error: Option<String>,
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(crate) fn runtime_state() -> RuntimeState {
+    let w = HUB.wants.lock().unwrap();
+    RuntimeState {
+        active_count: w.active_slots.len() as u32,
+        privacy_on: w.on,
+        last_error: w.last_error.clone(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_usable() -> bool {
+    mac::usable()
 }
 
 #[cfg(target_os = "macos")]

@@ -214,10 +214,12 @@ mod imp {
                             pad.plugging = false;
                             drop(owners);
                             set_status((GamepadSupport::Ready, None));
+                            crate::host::dock::clear_error();
                         }
                         (Ok(plugged), None) => {
                             drop(owners);
                             drop(plugged);
+                            crate::host::drivers::schedule_refresh();
                         }
                         (Err(e), pad) => {
                             if let Some(pad) = pad {
@@ -226,11 +228,16 @@ mod imp {
                             }
                             drop(owners);
                             warn!(pad = index, "can't plug a virtual gamepad: {e}");
-                            set_status((support(Some(e.kind())), Some(e.to_string())));
+                            let msg = e.to_string();
+                            set_status((support(Some(e.kind())), Some(msg.clone())));
+                            crate::host::dock::record_error(msg);
                         }
                     }
                 }
-                Job::Discard(pads) => drop(pads),
+                Job::Discard(pads) => {
+                    drop(pads);
+                    crate::host::drivers::schedule_refresh();
+                }
             }
         }
     }

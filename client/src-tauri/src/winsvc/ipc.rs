@@ -121,6 +121,7 @@ pub enum ToAgent {
         preference: crate::host::gpu::GpuPreference,
     },
     RefreshGpus,
+    RefreshDrivers,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -475,6 +476,14 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 tokio::task::spawn_blocking(move || crate::host::gpu::refresh(&hub)).await
             {
                 warn!("can't refresh encoding GPUs: {e}");
+            }
+        }
+        ToAgent::RefreshDrivers => {
+            let hub = hub.clone();
+            if let Err(e) =
+                tokio::task::spawn_blocking(move || crate::host::drivers::refresh(&hub)).await
+            {
+                warn!("can't refresh driver status: {e}");
             }
         }
     }

@@ -222,6 +222,7 @@ function buildWebSnapshot(): AllSettingsSnapshot {
       preventSleep: null,
       pauseAwdl: null,
       supportsPrivacyMode: false,
+      drivers: null,
     },
   };
 }

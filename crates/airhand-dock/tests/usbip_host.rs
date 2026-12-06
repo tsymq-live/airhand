@@ -473,3 +473,15 @@ fn a_usbip_client_records_from_the_microphone() {
     plugged.unplug();
     assert!(!mic.is_connected());
 }
+
+#[cfg(feature = "xbox360")]
+#[test]
+fn active_count_tracks_plugged_devices() {
+    let dock = dock();
+    assert_eq!(dock.active_count(), 0);
+    let pad = Xbox360::new();
+    let plugged = dock.plug(&pad).unwrap();
+    assert_eq!(dock.active_count(), 1);
+    plugged.unplug();
+    assert_eq!(dock.active_count(), 0);
+}
