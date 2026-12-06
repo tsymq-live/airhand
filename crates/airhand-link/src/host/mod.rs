@@ -7,12 +7,15 @@ mod streams;
 pub mod terminal;
 mod write;
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use airhand_proto::MAX_SIGNAL_MSG;
 use airhand_proto::Role;
+use airhand_proto::debug::{HostSessionDebug, PeerDebugEnvelope};
 use airhand_proto::session::ByeReason;
 use airhand_proto::signal::{
     ClientMsg, NodeLatency, Peer, Reclaim, RelayAssignment, RelayNodeSummary, ServerMsg,
@@ -77,6 +80,159 @@ pub trait HostEvents: Send + Sync + 'static {
     fn kicked(&self, _cmd: HostCmd) {}
 }
 
+#[derive(Clone)]
+pub(crate) struct HostSessionCollector {
+    pub(crate) started_at: Instant,
+    pub(crate) socks5_proxy: bool,
+    pub(crate) paths: crate::paths::Paths,
+    pub(crate) frames: Vec<Arc<write::FrameStreams>>,
+    pub(crate) local_addr: Option<SocketAddr>,
+    pub(crate) relay_node_id: Option<String>,
+    pub(crate) direct_debug: Arc<Mutex<crate::debug::HostDirectState>>,
+    pub(crate) platform: Option<Arc<dyn crate::debug::HostPlatformDebug>>,
+}
+
+impl HostSessionCollector {
+    fn snapshot(&self, node_latencies: Vec<NodeLatency>) -> HostSessionDebug {
+        let mut snap = self
+            .platform
+            .as_ref()
+            .map(|p| p.snapshot())
+            .unwrap_or_default();
+        for s in &mut snap.streams {
+            if let Some(fs) = self.frames.get(s.stream as usize) {
+                s.active_frame_streams = fs.len();
+            }
+        }
+        let mut direct_state = self.direct_debug.lock().unwrap().clone();
+        if self.paths.media_is_direct() {
+            direct_state.media_path = "direct".into();
+        } else if direct_state.media_path.is_empty() {
+            direct_state.media_path = "relay".into();
+        }
+        let direct_quic = self
+            .paths
+            .direct()
+            .map(|c| crate::debug::quic_stats(&c, self.local_addr));
+        let relay_quic = Some(crate::debug::quic_stats(self.paths.relay(), self.local_addr));
+        HostSessionDebug {
+            hostname: snap.hostname,
+            os: if snap.os.is_empty() {
+                std::env::consts::OS.to_string()
+            } else {
+                snap.os
+            },
+            version: snap.version,
+            platform: snap.platform,
+            session_kind: snap.session_kind,
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            socks5_proxy: self.socks5_proxy,
+            relay_node_id: self.relay_node_id.clone(),
+            relay_quic,
+            direct: direct_state.into_proto(direct_quic),
+            audio_enabled: snap.audio_enabled,
+            mic_active: snap.mic_active,
+            awdl_active: snap.awdl_active,
+            streams: snap.streams,
+            node_latencies,
+        }
+    }
+}
+
+pub(crate) struct HostDebugGuard {
+    session_id: u64,
+    collector: Arc<HostSessionCollector>,
+    registry: Option<Arc<HostDebugRegistry>>,
+}
+
+impl Drop for HostDebugGuard {
+    fn drop(&mut self) {
+        if let Some(reg) = &self.registry {
+            let mut sessions = reg.sessions.lock().unwrap();
+            if sessions
+                .get(&self.session_id)
+                .is_some_and(|c| Arc::ptr_eq(c, &self.collector))
+            {
+                sessions.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct HostDebugSlot {
+    registry: Option<Arc<HostDebugRegistry>>,
+}
+
+impl HostDebugSlot {
+    pub(crate) fn socks5_proxy(&self) -> bool {
+        self.registry.as_ref().is_some_and(|r| r.socks5_proxy)
+    }
+
+    pub(crate) fn register(
+        &self,
+        session_id: u64,
+        collector: Arc<HostSessionCollector>,
+    ) -> HostDebugGuard {
+        if let Some(reg) = &self.registry {
+            reg.sessions
+                .lock()
+                .unwrap()
+                .insert(session_id, collector.clone());
+        }
+        HostDebugGuard {
+            session_id,
+            collector,
+            registry: self.registry.clone(),
+        }
+    }
+}
+
+pub(crate) struct HostDebugRegistry {
+    socks5_proxy: bool,
+    sessions: Mutex<HashMap<u64, Arc<HostSessionCollector>>>,
+    last_latencies: Mutex<Vec<NodeLatency>>,
+}
+
+impl HostDebugRegistry {
+    fn new(socks5_proxy: bool) -> Self {
+        Self {
+            socks5_proxy,
+            sessions: Mutex::default(),
+            last_latencies: Mutex::default(),
+        }
+    }
+
+    fn slot(self: &Arc<Self>) -> HostDebugSlot {
+        HostDebugSlot {
+            registry: Some(self.clone()),
+        }
+    }
+
+    fn set_latencies(&self, latencies: &[NodeLatency]) {
+        *self.last_latencies.lock().unwrap() = latencies.to_vec();
+    }
+
+    fn collect(&self, session_id: u64) -> PeerDebugEnvelope {
+        let collector = self.sessions.lock().unwrap().get(&session_id).cloned();
+        let latencies = self.last_latencies.lock().unwrap().clone();
+        match collector {
+            Some(c) => PeerDebugEnvelope {
+                found: true,
+                host: Some(c.snapshot(latencies)),
+                controller: None,
+                error: None,
+            },
+            None => PeerDebugEnvelope {
+                found: false,
+                host: None,
+                controller: None,
+                error: Some("session not active on host".into()),
+            },
+        }
+    }
+}
+
 pub struct Incoming {
     pub conn: Connection,
     pub router: Arc<Router>,
@@ -90,6 +246,7 @@ pub struct Incoming {
     pub same_account: bool,
     pub endpoint: quinn::Endpoint,
     pub relays: Vec<RelayAssignment>,
+    pub debug: HostDebugSlot,
 }
 
 pub async fn run<E, S, F>(
@@ -241,11 +398,13 @@ where
     }
 
     let mut sessions: JoinSet<u64> = JoinSet::new();
+    let debug_reg = Arc::new(HostDebugRegistry::new(link.socks5_proxy.is_some()));
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
     let mut rekey_again = false;
     loop {
         tokio::select! {
             Some(latencies) = lat_rx.recv() => {
+                debug_reg.set_latencies(&latencies);
                 write_msg(&mut sig.send, &ClientMsg::ReportLatency { latencies }).await?;
             }
             msg = rx.recv() => match msg {
@@ -275,6 +434,7 @@ where
                         same_account,
                         endpoint: sig.endpoint.clone(),
                         relays,
+                        debug: debug_reg.slot(),
                     });
                     sessions.spawn(async move {
                         run.await;
@@ -300,6 +460,19 @@ where
                 }
                 Some(ServerMsg::AuthResult { account }) => {
                     events.auth_changed(account.as_ref());
+                }
+                Some(ServerMsg::SessionDebugRequest { req_id, session_id }) => {
+                    let envelope = debug_reg.collect(session_id);
+                    let payload_json = serde_json::to_string(&envelope).unwrap_or_default();
+                    write_msg(
+                        &mut sig.send,
+                        &ClientMsg::SessionDebugReport {
+                            req_id,
+                            session_id,
+                            payload_json,
+                        },
+                    )
+                    .await?;
                 }
                 Some(other) => warn!("ignoring server message: {other:?}"),
                 None => match sig.conn.close_reason() {

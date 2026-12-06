@@ -167,6 +167,15 @@ pub enum ClientMsg {
         #[n(0)]
         latencies: Vec<NodeLatency>,
     },
+    #[n(7)]
+    SessionDebugReport {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        session_id: u64,
+        #[n(2)]
+        payload_json: String,
+    },
 }
 
 pub type ResumeToken = [u8; 16];
@@ -251,6 +260,13 @@ pub enum ServerMsg {
     RelayNodes {
         #[n(0)]
         nodes: Vec<RelayNodeSummary>,
+    },
+    #[n(10)]
+    SessionDebugRequest {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        session_id: u64,
     },
 }
 

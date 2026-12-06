@@ -31,6 +31,7 @@ impl Drop for EdgeRelayGuard {
 }
 
 pub struct SelectedRelay {
+    pub node_id: Option<String>,
     pub conn: Connection,
     pub router: Arc<Router>,
     pub guard: Option<EdgeRelayGuard>,
@@ -119,6 +120,7 @@ pub async fn select_relay(
 ) -> Result<SelectedRelay> {
     if relays.is_empty() {
         return Ok(SelectedRelay {
+            node_id: Some(CENTER_NODE_ID.to_string()),
             conn: center_conn.clone(),
             router: center_router.clone(),
             guard: None,
@@ -134,6 +136,7 @@ pub async fn select_relay(
                 "using center relay path for session"
             );
             return Ok(SelectedRelay {
+                node_id: Some(CENTER_NODE_ID.to_string()),
                 conn: center_conn.clone(),
                 router: center_router.clone(),
                 guard: None,
@@ -147,6 +150,7 @@ pub async fn select_relay(
         match timeout(budget, connect_edge_candidate(endpoint, cand, session_id)).await {
             Ok(Ok((conn, router, router_task))) => {
                 return Ok(SelectedRelay {
+                    node_id: Some(cand.node_id.clone()),
                     conn: conn.clone(),
                     router,
                     guard: Some(EdgeRelayGuard {

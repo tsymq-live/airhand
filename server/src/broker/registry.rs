@@ -309,6 +309,16 @@ impl Broker {
                 (ClientMsg::ReportLatency { latencies }, Some(c)) => {
                     self.update_host_latencies(conn_id, c, latencies);
                 }
+                (
+                    ClientMsg::SessionDebugReport {
+                        req_id,
+                        session_id: _,
+                        payload_json,
+                    },
+                    _,
+                ) => {
+                    self.resolve_debug_report(u64::from(req_id), payload_json);
+                }
                 (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
             }
         }
@@ -785,6 +795,13 @@ impl Broker {
                         }
                         let _ = tx.send(ServerMsg::AuthResult { account: info });
                     }
+                    ClientMsg::SessionDebugReport {
+                        req_id,
+                        session_id: _,
+                        payload_json,
+                    } => {
+                        self.resolve_debug_report(u64::from(req_id), payload_json);
+                    }
                     other => warn!(%peer, "invalid message from controller: {other:?}"),
                 }
             }
@@ -953,6 +970,7 @@ impl Broker {
                 .and_then(|a| a.preferred_node_id.as_deref())
         });
 
+        let throttle_kbps = both_guests.then(|| self.settings.guest_relay_kbps());
         let sched = self
             .nodes
             .schedule_relays(
@@ -961,27 +979,55 @@ impl Broker {
                 &host_latencies,
                 &ctrl.latencies,
                 eff_preferred,
-                both_guests.then(|| self.settings.guest_relay_kbps()),
+                throttle_kbps,
                 file_limit,
                 both_guests,
             )
             .map_err(|()| Denied::NoRelay)?;
+
+        let host_peer = observed(&host.conn);
+        let host_ip = host_peer.ip().to_canonical().to_string();
+        let ctrl_peer = SocketAddr::new(ctrl.peer.ip().to_canonical(), ctrl.peer.port());
+        let mut host_latencies_at_start: Vec<NodeLatency> = host_latencies
+            .iter()
+            .map(|(node_id, &rtt_ms)| NodeLatency {
+                node_id: node_id.clone(),
+                rtt_ms,
+            })
+            .collect();
+        host_latencies_at_start.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
+        let mut ctrl_latencies_at_start: Vec<NodeLatency> = ctrl
+            .latencies
+            .iter()
+            .map(|(node_id, &rtt_ms)| NodeLatency {
+                node_id: node_id.clone(),
+                rtt_ms,
+            })
+            .collect();
+        ctrl_latencies_at_start.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
 
         let session_id = self.insert_session(
             cand_session_id,
             Session {
                 host: (host.conn_id, host.conn.clone()),
                 ctrl: (ctrl.conn_id, ctrl.tx.conn.clone()),
+                host_tx: host.tx.clone(),
+                ctrl_tx: ctrl.tx.clone(),
+                host_peer,
+                ctrl_peer,
                 host_code: code,
                 host_device_id: host_device_id.clone(),
                 host_user_id: host_user_id.clone(),
                 host_name: host.name.clone(),
+                host_os: host.os.clone(),
+                host_ip,
                 ctrl_user_id: ctrl_user_id.clone(),
                 ctrl_username,
                 ctrl_name: ctrl.name.to_string(),
                 ctrl_ip: ctrl_ip_str.clone(),
                 same_account,
                 guest_throttled: both_guests,
+                throttle_kbps,
                 file_limit,
                 throttle,
                 routed_to_edge: sched.routed_to_edge,
@@ -990,6 +1036,8 @@ impl Broker {
                 relay_node_name: Mutex::new(sched.primary_node_name.clone()),
                 center_activated: AtomicBool::new(false),
                 edge_live: Mutex::new(None),
+                host_latencies_at_start,
+                ctrl_latencies_at_start,
                 created: Instant::now(),
                 started_at_unix,
                 opened: [0; 2],
@@ -1212,5 +1260,23 @@ impl Broker {
         self.kick_host_sessions(code);
         self.unregister(conn_id, code);
         true
+    }
+
+    pub(super) fn live_host_latencies(&self, code: u32, conn_id: u64) -> Option<Vec<NodeLatency>> {
+        let hosts = self.hosts.lock();
+        let h = hosts.get(&code)?;
+        if h.conn_id != conn_id {
+            return None;
+        }
+        let mut out: Vec<NodeLatency> = h
+            .latencies
+            .iter()
+            .map(|(node_id, (rtt_ms, _))| NodeLatency {
+                node_id: node_id.clone(),
+                rtt_ms: *rtt_ms,
+            })
+            .collect();
+        out.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
+        Some(out)
     }
 }

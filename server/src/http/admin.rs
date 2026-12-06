@@ -899,6 +899,7 @@ pub async fn list_sessions(
                 let hits = s.session_id.to_ascii_lowercase().contains(q)
                     || code_str.contains(q)
                     || s.host_name.to_ascii_lowercase().contains(q)
+                    || s.host_ip.to_ascii_lowercase().contains(q)
                     || s.controller_name.to_ascii_lowercase().contains(q)
                     || s.controller_ip.to_ascii_lowercase().contains(q)
                     || s.relay_node_name.to_ascii_lowercase().contains(q)
@@ -1038,6 +1039,21 @@ pub async fn kick_session(
     .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn session_debug(
+    State(state): State<HttpState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<crate::broker::debug::SessionDebugResponse>, ApiError> {
+    let sid = parse_session_id(&id)?;
+    let Some(report) = state.broker.collect_session_debug(sid).await else {
+        return Err(ApiError::not_found(
+            "session_not_found",
+            "active session not found",
+        ));
+    };
+    Ok(Json(report))
 }
 
 pub async fn get_settings(

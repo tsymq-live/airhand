@@ -19,8 +19,8 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_link::wire::{read_frame, write_msg};
@@ -30,7 +30,7 @@ use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -39,6 +39,7 @@ use crate::nodes::{NodeManager, ServerMode};
 use crate::settings::{RuntimeSettings, SettingsDefaults};
 use crate::store::Store;
 
+pub mod debug;
 mod limits;
 mod lock;
 mod registry;
@@ -84,7 +85,7 @@ impl Config {
 }
 
 #[derive(Clone)]
-struct SignalTx {
+pub(super) struct SignalTx {
     tx: mpsc::Sender<ServerMsg>,
     conn: quinn::Connection,
 }
@@ -122,6 +123,8 @@ pub struct Broker {
     settings: Arc<RuntimeSettings>,
     started_at: Instant,
     cert_fingerprint: String,
+    debug_waiters: Mutex<HashMap<u64, oneshot::Sender<String>>>,
+    next_debug_req: AtomicU64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +156,7 @@ pub struct ActiveSessionSnapshot {
     pub host_device_id: Option<String>,
     pub host_user_id: Option<String>,
     pub host_name: String,
+    pub host_ip: String,
     pub controller_user_id: Option<String>,
     pub controller_username: Option<String>,
     pub controller_name: String,
@@ -273,6 +277,8 @@ impl Broker {
             settings,
             started_at: Instant::now(),
             cert_fingerprint,
+            debug_waiters: Mutex::default(),
+            next_debug_req: AtomicU64::new(1),
         }))
     }
 

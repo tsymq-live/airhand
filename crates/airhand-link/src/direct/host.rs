@@ -16,6 +16,7 @@ use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
 use super::{Punch, Via, candidates, usable};
 use crate::clock::now_us;
+use crate::debug::{HostDirectState, canonical_addr};
 use crate::host::{Acks, Outbox, Request};
 use crate::lanes::{Feed, accept_direct, open_lane};
 use crate::paths::{DatagramSender, Paths};
@@ -146,9 +147,16 @@ pub(crate) struct Session {
     pub acks: Arc<OnceLock<Arc<dyn Acks>>>,
     pub keyframe: mpsc::WeakSender<Request>,
     pub started: Arc<Notify>,
+    pub debug: Arc<Mutex<HostDirectState>>,
 }
 
 pub(crate) async fn run(mut s: Session) {
+    {
+        let mut d = s.debug.lock().unwrap();
+        d.enabled = true;
+        d.state = "waiting_start".into();
+        d.observed_addr = Some(canonical_addr(s.link.observed));
+    }
     s.started.notified().await;
     let mut round = 0;
     let mut failures = 0;
@@ -156,6 +164,16 @@ pub(crate) async fn run(mut s: Session) {
         round += 1;
         let hub = s.link.hub.clone();
         let ours = candidates(&hub.endpoint, &hub.relay, s.link.observed, round).await;
+        {
+            let mut d = s.debug.lock().unwrap();
+            d.state = "probing".into();
+            d.round = round;
+            d.failures = failures as u32;
+            d.observed_addr = Some(canonical_addr(s.link.observed));
+            d.local_candidates = ours.iter().copied().map(canonical_addr).collect();
+            d.direct_peer_addr = None;
+            d.media_path = "relay".into();
+        }
         debug!(
             session_id = s.session_id,
             round,
@@ -175,17 +193,30 @@ pub(crate) async fn run(mut s: Session) {
         drop(offering);
         let used = match conn {
             Some((conn, first)) => {
+                let peer_str = canonical_addr(conn.remote_address());
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
                     "direct path established"
                 );
+                {
+                    let mut d = s.debug.lock().unwrap();
+                    d.state = "established".into();
+                    d.direct_peer_addr = Some(peer_str);
+                }
                 serve(&mut s, conn, first).await
             }
             None => false,
         };
         if used {
             failures = 0;
+            {
+                let mut d = s.debug.lock().unwrap();
+                d.failures = 0;
+                d.direct_peer_addr = None;
+                d.media_path = "relay".into();
+                d.state = "retrying_after_loss".into();
+            }
             tokio::time::sleep(RETRY_AFTER_LOSS).await;
             continue;
         }
@@ -194,9 +225,19 @@ pub(crate) async fn run(mut s: Session) {
                 session_id = s.session_id,
                 "no direct path (symmetric NAT or a firewall?), staying on the relay"
             );
+            let mut d = s.debug.lock().unwrap();
+            d.state = "failed_relay_only".into();
+            d.failures = failures as u32;
+            d.direct_peer_addr = None;
+            d.media_path = "relay".into();
             return;
         };
         failures += 1;
+        {
+            let mut d = s.debug.lock().unwrap();
+            d.failures = failures as u32;
+            d.state = "backoff".into();
+        }
         debug!(
             session_id = s.session_id,
             round, "no direct path this round"
@@ -218,8 +259,12 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     .ok()
     .flatten()?;
     let hub = s.link.hub.clone();
-    let (mut arrived, _expecting) = hub.expect(answer.cert);
     let addrs = usable(&answer.addrs, &hub.endpoint);
+    {
+        let mut d = s.debug.lock().unwrap();
+        d.peer_candidates = answer.addrs.iter().copied().map(canonical_addr).collect();
+    }
+    let (mut arrived, _expecting) = hub.expect(answer.cert);
     debug!(session_id = s.session_id, ?addrs, "punching");
     let punch = async {
         for _ in 0..PUNCHES {
@@ -292,12 +337,23 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 let probe = HostDatagram::Probe { t: now_us() };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
-                sel.decide(Instant::now())
+                let sw = sel.decide(Instant::now());
+                let mut d = s.debug.lock().unwrap();
+                d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
+                d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
+                d.media_path = match sel.media() {
+                    Via::Direct => "direct".into(),
+                    Via::Relay => "relay".into(),
+                };
+                sw
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
                 let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
                 sel.sample(via, rtt, Instant::now());
+                let mut d = s.debug.lock().unwrap();
+                d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
+                d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
                 None
             }
             r = broken.changed() => {

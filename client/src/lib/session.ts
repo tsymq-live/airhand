@@ -21,6 +21,7 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
+  type FrontendTelemetry,
 } from "./api";
 import { isMutableNoticeKind, type DevicePrefs, type MutableNoticeKind } from "./device-prefs";
 import { isValidUnlockPin } from "./devices";
@@ -40,7 +41,7 @@ import { OS } from "./platform";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
-import type { MediaView } from "./console";
+import type { MediaView, ViewDebugStats } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
@@ -221,6 +222,7 @@ export class RemoteSession implements GamepadTarget {
   private frames: { w: number; h: number }[] = [{ w: 16, h: 9 }];
   private wantName: string | null = null;
   private decodeMs = 0;
+  private videoDebug: ViewDebugStats = {};
   private videoSync: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
   private readonly attempt = new ConnectionAttempt();
   private disposed = false;
@@ -342,9 +344,10 @@ export class RemoteSession implements GamepadTarget {
         if ((this.codecWatchTarget ?? null) === codec) this.clearCodecWatch();
         if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
       },
-      stats: (decodeMs, sync) => {
+      stats: (decodeMs, sync, debug) => {
         this.decodeMs = decodeMs;
         this.videoSync = sync;
+        if (debug) this.videoDebug = debug;
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
@@ -829,6 +832,7 @@ export class RemoteSession implements GamepadTarget {
           direct: ev.direct,
         };
         this.syncStats = this.videoSync;
+        this.reportTelemetry();
         break;
       case "encoder":
         if ((ev.stream ?? 0) !== 0) return;
@@ -1919,6 +1923,35 @@ export class RemoteSession implements GamepadTarget {
   focus() { this.input.focus(); }
   private releaseAll() { this.input.releaseAll(); }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
+
+  private reportTelemetry() {
+    if (this.sid === null || this.disposed) return;
+    const vd = this.videoDebug ?? {};
+    const sync = this.videoSync;
+    const audioStats = this.audio?.stats ?? null;
+    const telemetry: FrontendTelemetry = {
+      ...(api.kind ? { frontendKind: api.kind } : {}),
+      decodeMs: this.decodeMs ?? 0,
+      ...(vd.decodeMaxMs !== undefined ? { decodeMaxMs: vd.decodeMaxMs } : {}),
+      ...(vd.decodeQueueSize !== undefined ? { decodeQueueSize: vd.decodeQueueSize } : {}),
+      ...(vd.renderMs !== undefined ? { renderMs: vd.renderMs } : {}),
+      ...(vd.enhanceLevel !== undefined ? { enhanceLevel: vd.enhanceLevel } : {}),
+      ...(vd.wsRttMs !== undefined && vd.wsRttMs !== null ? { wsRttMs: vd.wsRttMs } : {}),
+      avSyncEnabled: this.avSync,
+      ...(sync ? { avSyncVideoDelayMs: sync.videoDelayMs, avSyncExtraAudioMs: sync.extraMs } : {}),
+      ...(sync && sync.skewMs !== null ? { avSyncSkewMs: sync.skewMs } : {}),
+      audioEnabled: this.audioEnabled,
+      ...(audioStats
+        ? {
+            audioBufferedMs: audioStats.bufferedMs,
+            audioTargetMs: audioStats.targetMs,
+            audioUnderruns: audioStats.underruns,
+            audioSkips: audioStats.skips,
+          }
+        : {}),
+    };
+    void api.command?.({ cmd: "telemetry", sid: this.sid, telemetry })?.catch(() => {});
+  }
 }
 
 interface Detached {

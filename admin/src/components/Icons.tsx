@@ -170,6 +170,7 @@ export const IconMail = mk(
   </>
 );
 export const IconSend = mk(<path d="m22 2-7 20-4-9-9-4ZM22 2 11 13" />);
+export const IconActivity = mk(<path d="M22 12h-4l-3 9L9 3l-3 9H2" />);
 
 export function IconGoogle({ size = 16, ...rest }: BrandProps) {
   return (

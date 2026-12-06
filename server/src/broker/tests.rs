@@ -68,6 +68,7 @@ fn incoming(
         same_account,
         endpoint: host.endpoint.clone(),
         relays: Vec::new(),
+        debug: Default::default(),
     };
     (inc, kick_tx)
 }
@@ -2819,4 +2820,133 @@ async fn authenticate_device_status_unbind_and_force_kick() {
         }
         other => panic!("expected DeviceStatus(online=false), got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn session_debug_collects_host_controller_and_center_stats() {
+    use airhand_proto::debug::{
+        ControllerFrontendDebug, ControllerSessionDebug, HostDirectDebug, HostSessionDebug,
+        PeerDebugEnvelope,
+    };
+
+    let (broker, cfg) = start().await;
+    assert!(broker.collect_session_debug(0xdeadbeef).await.is_none());
+
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let grant = ask(&mut ctrl, 1, host_id.code, None).await.unwrap();
+    let sid = grant.session_id;
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+
+    let mut _h_ctrl = open_lane(&host.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    let mut _c_ctrl = open_lane(&ctrl.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    wait_until("session active", || broker.stats().starting == 0).await;
+
+    let snap = broker.active_sessions_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(!snap[0].host_ip.is_empty());
+
+    let b = broker.clone();
+    let probe = tokio::spawn(async move { b.collect_session_debug(sid).await });
+
+    let (h_msg, c_msg) = tokio::join!(next(&mut host), next(&mut ctrl));
+    let ServerMsg::SessionDebugRequest {
+        req_id: h_req,
+        session_id: h_sid,
+    } = h_msg
+    else {
+        panic!("expected host SessionDebugRequest, got {h_msg:?}");
+    };
+    assert_eq!(h_sid, sid);
+    let h_env = PeerDebugEnvelope {
+        found: true,
+        host: Some(HostSessionDebug {
+            hostname: "host-debug-test".into(),
+            os: "linux".into(),
+            version: "0.4.2".into(),
+            platform: "linux".into(),
+            session_kind: "desktop".into(),
+            direct: HostDirectDebug {
+                enabled: true,
+                state: "retrying".into(),
+                media_path: "relay".into(),
+                observed_addr: Some("203.0.113.5:41000".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        controller: None,
+        error: None,
+    };
+    write_msg(
+        &mut host.send,
+        &ClientMsg::SessionDebugReport {
+            req_id: h_req,
+            session_id: sid,
+            payload_json: serde_json::to_string(&h_env).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let ServerMsg::SessionDebugRequest {
+        req_id: c_req,
+        session_id: c_sid,
+    } = c_msg
+    else {
+        panic!("expected ctrl SessionDebugRequest, got {c_msg:?}");
+    };
+    assert_eq!(c_sid, sid);
+    let c_env = PeerDebugEnvelope {
+        found: true,
+        host: None,
+        controller: Some(ControllerSessionDebug {
+            name: "ctrl-debug-test".into(),
+            os: "macos".into(),
+            version: "0.4.2".into(),
+            media_path: "relay".into(),
+            app_rtt_ms: Some(36.0),
+            app_min_rtt_ms: Some(24.0),
+            frontend: Some(ControllerFrontendDebug {
+                frontend_kind: Some("web".into()),
+                decode_ms: Some(3.2),
+                render_ms: Some(0.9),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        error: None,
+    };
+    write_msg(
+        &mut ctrl.send,
+        &ClientMsg::SessionDebugReport {
+            req_id: c_req,
+            session_id: sid,
+            payload_json: serde_json::to_string(&c_env).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let report = probe
+        .await
+        .unwrap()
+        .expect("debug report should be present");
+    assert_eq!(report.host.as_ref().unwrap().hostname, "host-debug-test");
+    assert_eq!(
+        report.controller.as_ref().unwrap().name,
+        "ctrl-debug-test"
+    );
+    assert_eq!(
+        report.endpoints.host_observed_addr.as_deref(),
+        Some("203.0.113.5:41000")
+    );
+    assert!(!report.endpoints.host_public_ip.is_empty());
+    assert!(report.ai_report.contains("203.0.113.5:41000"));
+    assert!(report.ai_report.contains("host-debug-test"));
+    assert!(report.ai_report.contains("ctrl-debug-test"));
 }

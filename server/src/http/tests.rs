@@ -1534,3 +1534,47 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     let (_, final_list) = jget(&app, "/api/devices", Some(&admin_auth)).await;
     assert_eq!(final_list["savedDevices"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn admin_session_debug_requires_admin_and_handles_missing_session() {
+    let (app, _, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+
+    let (st, _) = jget(&app, "/api/admin/sessions/0000000000000001/debug", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _) = create_user(
+        &app,
+        &admin_auth,
+        json!({ "username": "bob", "password": "bobpassword123", "displayName": "Bob" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let user_auth = login_bearer(&app, "bob", "bobpassword123").await;
+    let (st, _) = jget(
+        &app,
+        "/api/admin/sessions/0000000000000001/debug",
+        Some(&user_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, body) = jget(
+        &app,
+        "/api/admin/sessions/not-hex/debug",
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_session_id");
+
+    let (st, body) = jget(
+        &app,
+        "/api/admin/sessions/0000000000000099/debug",
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "session_not_found");
+}
+

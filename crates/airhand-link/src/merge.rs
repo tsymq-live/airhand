@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use crate::clock::now_us;
+use crate::debug::MergeDebug;
 use crate::lanes::{LaneStream, LaneStreams, Via};
 use crate::secure::{Opener, counter_of};
 use crate::wire::read_packet_watched;
@@ -135,6 +136,7 @@ enum Dep {
 struct HeldVideo {
     data: Vec<u8>,
     arrived: u64,
+    arrived_at: Instant,
     direct: bool,
     seq: u32,
     dep: Dep,
@@ -153,12 +155,13 @@ struct VideoCore {
     asked_key: bool,
     rtt_ms: f64,
     stats: VideoStats,
+    debug: MergeDebug,
     handed: u64,
     anchor: (Instant, u64),
 }
 
 impl VideoCore {
-    fn new(opener: Opener) -> Self {
+    fn new(stream: u8, opener: Opener) -> Self {
         Self {
             next: opener.expected(),
             opener,
@@ -172,6 +175,7 @@ impl VideoCore {
             asked_key: false,
             rtt_ms: DEFAULT_RTT_MS,
             stats: VideoStats::default(),
+            debug: MergeDebug::new(stream),
             handed: 0,
             anchor: (Instant::now(), now_us()),
         }
@@ -204,6 +208,7 @@ impl VideoCore {
         if c < self.next || self.held.contains_key(&c) || !self.opener.is_fresh(c) {
             if c < self.next && self.opener.is_fresh(c) {
                 self.stats.record(true);
+                self.debug.on_stalled();
             }
             return Ok(());
         }
@@ -219,18 +224,24 @@ impl VideoCore {
             (false, None) => Dep::Prev,
         };
         let overtaken = self.held.keys().next_back().is_some_and(|&l| l > c);
-        self.stats.record(gap >= STALL && overtaken);
+        let stalled = gap >= STALL && overtaken;
+        self.stats.record(stalled);
+        if stalled {
+            self.debug.on_stalled();
+        }
         self.held_bytes += data.len();
         self.held.insert(
             c,
             HeldVideo {
                 data,
                 arrived,
+                arrived_at: Instant::now(),
                 direct,
                 seq: h.seq,
                 dep,
             },
         );
+        self.debug.set_held(self.held.len(), self.held_bytes);
         Ok(())
     }
 
@@ -259,11 +270,14 @@ impl VideoCore {
                 self.next += 1;
                 let arrived = self.hand_over(&h, now);
                 if !self.decodable(c, &h) {
+                    self.debug.on_skipped(self.held.len(), self.held_bytes);
                     return Some(Video::Skipped {
                         seq: h.seq,
                         arrived,
                     });
                 }
+                let wait_ms = now.saturating_duration_since(h.arrived_at).as_secs_f64() * 1000.0;
+                self.debug.on_delivered(wait_ms, self.held.len(), self.held_bytes);
                 self.last = Some((c, h.seq));
                 if self.decoded.len() == DECODED {
                     self.decoded.pop_front();
@@ -301,10 +315,12 @@ impl VideoCore {
             {
                 debug!(missing = self.next, decoded, "video: a frame isn't coming");
                 self.lost_at = Some(now);
+                self.debug.on_lost();
                 return Some(Video::Lost { decoded });
             }
             if !self.asked_key && now >= since + VIDEO_WAIT {
                 self.asked_key = true;
+                self.debug.on_keyframe();
                 return Some(Video::Keyframe { after: decoded });
             }
             return None;
@@ -404,7 +420,7 @@ impl Merge {
         let capacity = (4 * 1024 * 1024 / lane.max_frame_size()).clamp(2, 16);
         let (tx, rx) = mpsc::channel(capacity);
         let core = match lane {
-            SessionLane::Video(_) => Cores::Video(VideoCore::new(opener)),
+            SessionLane::Video(s) => Cores::Video(VideoCore::new(s, opener)),
             _ => Cores::Complete(Core::new(opener)),
         };
         Self {
@@ -426,6 +442,13 @@ impl Merge {
         match &self.core {
             Cores::Video(v) => v.stats.clone(),
             Cores::Complete(_) => VideoStats::default(),
+        }
+    }
+
+    pub fn debug(&self) -> MergeDebug {
+        match &self.core {
+            Cores::Video(v) => v.debug.clone(),
+            Cores::Complete(_) => MergeDebug::default(),
         }
     }
 
@@ -727,7 +750,7 @@ mod tests {
     fn video_waits_for_the_old_path() {
         let (mut s, o) = test_lane(false);
         let f: Vec<Vec<u8>> = (0..6).map(|i| video(&mut s, i, i == 0)).collect();
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let now = Instant::now();
         m.push(false, f[0].clone(), 0).unwrap();
         m.push(true, f[2].clone(), 0).unwrap();
@@ -752,7 +775,7 @@ mod tests {
         let f: Vec<Vec<u8>> = (0..10)
             .map(|i| video(&mut s, i, i == 0 || i == 4 || i == 9))
             .collect();
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         m.push(true, f[0].clone(), 0).unwrap();
         m.push(true, f[1].clone(), 0).unwrap();
@@ -769,7 +792,7 @@ mod tests {
     #[test]
     fn a_large_frame_that_is_still_arriving_is_not_lost() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         m.rtt_ms = 60.0;
         let t0 = Instant::now();
         let _big_key = frame(&mut s, 1, true, None);
@@ -794,7 +817,7 @@ mod tests {
     #[test]
     fn frames_waiting_for_earlier_ones_arrive_late() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         let base = m.clock_us(t0);
         let ms = Duration::from_millis;
@@ -822,7 +845,7 @@ mod tests {
         let f: Vec<Vec<u8>> = (0..5)
             .map(|i| frame(&mut s, i, i == 0, (i > 0).then(|| i - 1)))
             .collect();
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         m.rtt_ms = 80.0;
         let t0 = Instant::now();
         m.push(false, f[0].clone(), 0).unwrap();
@@ -842,7 +865,7 @@ mod tests {
     #[test]
     fn a_lost_frame_is_reported_and_recovered_from() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         m.rtt_ms = 100.0;
         let t0 = Instant::now();
         let k = frame(&mut s, 1, true, None);
@@ -877,7 +900,7 @@ mod tests {
     #[test]
     fn a_late_retransmission_is_still_used() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         let k = frame(&mut s, 1, true, None);
         let slow = frame(&mut s, 2, false, Some(1));
@@ -897,7 +920,7 @@ mod tests {
     #[test]
     fn frames_fall_back_to_a_keyframe() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         let k = frame(&mut s, 1, true, None);
         let _lost = frame(&mut s, 2, false, Some(1));
@@ -916,7 +939,7 @@ mod tests {
     #[test]
     fn a_reference_that_was_never_decoded_is_not_decodable() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         m.push(false, frame(&mut s, 1, true, None), 0).unwrap();
         m.push(false, frame(&mut s, 2, false, Some(77)), 0).unwrap();
@@ -1096,7 +1119,7 @@ mod tests {
     #[test]
     fn stalls_are_counted_for_the_report() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         let t0 = Instant::now();
         let f: Vec<Vec<u8>> = (0..7)
             .map(|i| frame(&mut s, i, i == 0, (i > 0).then(|| i - 1)))
@@ -1124,7 +1147,7 @@ mod tests {
     #[test]
     fn delivered_frames_carry_their_payload() {
         let (mut s, o) = test_lane(false);
-        let mut m = VideoCore::new(o);
+        let mut m = VideoCore::new(0, o);
         m.push(false, video(&mut s, 0, true), 7).unwrap();
         let Some(Video::Frame(f)) = m.pop(Instant::now()) else {
             panic!()

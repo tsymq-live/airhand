@@ -183,6 +183,14 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
                                     );
                                 }
                             }
+                            Ok(EdgeToCenter::SessionDebugReply {
+                                req_id,
+                                found,
+                                debug,
+                                error,
+                            }) => {
+                                nodes.resolve_session_debug(req_id, found, debug, error);
+                            }
                             Ok(EdgeToCenter::NodeHello { .. }) => {}
                             Err(e) => debug!(%node_id, "ignoring malformed edge WSS message: {e}"),
                         }

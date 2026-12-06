@@ -327,25 +327,31 @@ impl From<Notice> for NoticeView {
     }
 }
 
-struct Stats {
+pub(super) struct Stats {
     frames: [u32; MAX_STREAMS as usize],
     bytes: usize,
     total: u64,
     w: u16,
     h: u16,
     rtt: Option<f32>,
+    min_rtt: Option<f32>,
     last_rtt_sample: Option<f32>,
     jitter: Option<f32>,
     reported: u32,
     stalled: u32,
     skipped: u32,
+    total_skipped: u64,
     stall_pct: f32,
+    last_fps: f32,
+    last_kbps: f32,
     last_msg: Instant,
+    started_at: Instant,
     direct: bool,
 }
 
 impl Default for Stats {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             frames: [0; MAX_STREAMS as usize],
             bytes: 0,
@@ -353,14 +359,53 @@ impl Default for Stats {
             w: 0,
             h: 0,
             rtt: None,
+            min_rtt: None,
             last_rtt_sample: None,
             jitter: None,
             reported: 0,
             stalled: 0,
             skipped: 0,
+            total_skipped: 0,
             stall_pct: 0.0,
-            last_msg: Instant::now(),
+            last_fps: 0.0,
+            last_kbps: 0.0,
+            last_msg: now,
+            started_at: now,
             direct: false,
+        }
+    }
+}
+
+pub(super) struct StatsSnapshot {
+    pub uptime_secs: u64,
+    pub fps: f64,
+    pub kbps: f64,
+    pub rtt_ms: Option<f64>,
+    pub min_rtt_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    pub stall_pct: f64,
+    pub width: u16,
+    pub height: u16,
+    pub total_frames: u64,
+    pub skipped_frames: u64,
+    pub direct: bool,
+}
+
+impl Stats {
+    pub(super) fn snapshot(&self) -> StatsSnapshot {
+        StatsSnapshot {
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            fps: self.last_fps as f64,
+            kbps: self.last_kbps as f64,
+            rtt_ms: self.rtt.map(f64::from),
+            min_rtt_ms: self.min_rtt.map(f64::from),
+            jitter_ms: self.jitter.map(f64::from),
+            stall_pct: self.stall_pct as f64,
+            width: self.w,
+            height: self.h,
+            total_frames: self.total,
+            skipped_frames: self.total_skipped,
+            direct: self.direct,
         }
     }
 }
@@ -422,6 +467,7 @@ pub(super) struct SessionIo {
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
     pub files: (Files, OwnedTask<()>),
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    pub stats: Arc<std::sync::Mutex<Stats>>,
 }
 
 pub(super) struct Direct {
@@ -460,6 +506,7 @@ pub(super) async fn run(
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
+        stats,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -492,8 +539,6 @@ pub(super) async fn run(
         std::future::pending::<()>().await;
         anyhow::Ok(())
     };
-
-    let stats = std::sync::Arc::new(std::sync::Mutex::new(Stats::default()));
 
     let out = ui.clone();
     let st = stats.clone();
@@ -554,6 +599,7 @@ pub(super) async fn run(
                             let mut s = st.lock().unwrap();
                             s.last_msg = Instant::now();
                             s.skipped += 1;
+                            s.total_skipped += 1;
                             drop(s);
                             acker.ack(stream, seq, arrived);
                         }
@@ -587,6 +633,10 @@ pub(super) async fn run(
                             });
                         }
                         s.last_rtt_sample = Some(sample);
+                        s.min_rtt = Some(match s.min_rtt {
+                            Some(m) => m.min(sample),
+                            None => sample,
+                        });
                         let rtt = match s.rtt {
                             Some(r) => r * 0.7 + sample * 0.3,
                             None => sample,
@@ -834,9 +884,13 @@ pub(super) async fn run(
                     return Err(Problem::HostUnresponsive.into());
                 }
                 s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
+                let fps = s.frames.iter().copied().max().unwrap_or(0) as f32 / dt;
+                let kbps = s.bytes as f32 * 8.0 / 1000.0 / dt;
+                s.last_fps = fps;
+                s.last_kbps = kbps;
                 let e = SessionEvent::Stats {
-                    fps: s.frames.iter().copied().max().unwrap_or(0) as f32 / dt,
-                    kbps: s.bytes as f32 * 8.0 / 1000.0 / dt,
+                    fps,
+                    kbps,
                     rtt_ms: s.rtt,
                     jitter_ms: s.jitter,
                     stall_pct: s.stall_pct,

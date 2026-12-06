@@ -1160,3 +1160,337 @@ h1, h2, h3, h4, p { margin: 0; }
 .mode-pill.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .kpi-card-link { cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease; }
 .kpi-card-link:hover { border-color: var(--accent); transform: translateY(-1px); }
+
+.drawer-panel-wide {
+  width: min(1040px, 96vw);
+}
+.diag-status-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.diag-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.diag-kpi-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.diag-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.diag-kpi-val {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.25;
+}
+.diag-kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+  word-break: break-word;
+}
+.diag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.diag-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.diag-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+.diag-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.diag-finding {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.diag-finding-critical {
+  border-left: 4px solid var(--danger);
+  background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface-2));
+}
+.diag-finding-warning {
+  border-left: 4px solid var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface-2));
+}
+.diag-finding-info {
+  border-left: 4px solid var(--info);
+}
+.diag-finding-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.diag-finding-detail {
+  font-size: 13px;
+  color: var(--text);
+}
+.diag-finding-sug {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.diag-topology {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.diag-node-card {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.diag-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.diag-node-title {
+  font-size: 14px;
+  font-weight: 700;
+  word-break: break-word;
+}
+.diag-ip-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.diag-ip-list > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.diag-ip-list dt {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.diag-ip-list dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+}
+.diag-wrap-list {
+  max-height: 60px;
+  overflow-y: auto;
+}
+.diag-lanes-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: center;
+  min-width: 0;
+}
+.diag-lane-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0.85;
+}
+.diag-lane-active {
+  opacity: 1;
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface-2));
+}
+.diag-lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.diag-lane-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+.diag-lane-metrics {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.diag-lane-addrs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  word-break: break-all;
+}
+.diag-stacked-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.diag-stacked-bar {
+  display: flex;
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+.diag-stacked-seg {
+  height: 100%;
+  min-width: 3px;
+  transition: width 0.2s ease;
+}
+.diag-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+.diag-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.diag-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.diag-stage-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.diag-stage-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.3fr) minmax(120px, 1fr) 130px;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+}
+.diag-stage-hot {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 40%, var(--surface-2));
+}
+.diag-stage-meta {
+  min-width: 0;
+}
+.diag-stage-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.diag-stage-detail {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.diag-stage-bar-wrap {
+  min-width: 0;
+}
+.diag-stage-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.diag-stage-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.diag-stage-nums {
+  text-align: right;
+  font-size: 12px;
+}
+.diag-row-selected {
+  background: color-mix(in srgb, var(--teal-soft) 60%, transparent);
+}
+.diag-ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+}
+.diag-ai-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 460px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+@media (max-width: 880px) {
+  .diag-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diag-topology { grid-template-columns: 1fr; }
+  .diag-stage-row { grid-template-columns: 1fr; gap: 6px; }
+  .diag-stage-nums { text-align: left; }
+}
+@media (max-width: 560px) {
+  .diag-kpi-grid { grid-template-columns: 1fr; }
+}
+

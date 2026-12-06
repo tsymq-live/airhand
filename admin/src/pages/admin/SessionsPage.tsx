@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { FilterBar } from "../../components/FilterBar";
-import { IconRefresh, IconTrash } from "../../components/Icons";
+import { IconActivity, IconRefresh, IconTrash } from "../../components/Icons";
 import { ConfirmModal } from "../../components/Modal";
+import { SessionDebugDrawer } from "../../components/SessionDebugDrawer";
 import { useToast } from "../../components/Toast";
 import { PageHeader, SwitchRow, useSelection } from "../../components/Ui";
 import { api } from "../../lib/api";
@@ -27,6 +28,7 @@ export function SessionsPage() {
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [kicking, setKicking] = useState<ActiveSessionSnapshot | null>(null);
+  const [diagnosing, setDiagnosing] = useState<ActiveSessionSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async (silent = false) => {
@@ -116,7 +118,10 @@ export function SessionsPage() {
                     </td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{s.hostName || "—"}</div>
-                      <div className="mono small muted num">{formatControlCode(s.hostCode)}</div>
+                      <div className="mono small muted num">
+                        {formatControlCode(s.hostCode)}
+                        {s.hostIp ? ` · ${s.hostIp}` : ""}
+                      </div>
                     </td>
                     <td>
                       <div>{s.controllerName || "—"}{s.controllerUsername ? <span className="mono small muted"> (@{s.controllerUsername})</span> : null}</div>
@@ -133,7 +138,18 @@ export function SessionsPage() {
                     <td className={`mono num${s.currentBps > 0 ? " bps-active" : " muted"}`}>{formatBitrateBps(s.currentBps)}</td>
                     <td className="num">{formatUptime(s.durationSecs)}</td>
                     <td className="num small">{formatBytes(s.relayBytes)} / {formatBytes(s.fileBytes)}</td>
-                    <td><button type="button" className="btn btn-danger btn-sm" onClick={() => setKicking(s)}><IconTrash /><span>{t.sessions.kickBtn}</span></button></td>
+                    <td>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "nowrap" }}>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDiagnosing(s)}>
+                          <IconActivity />
+                          <span>{t.sessions.diagnoseBtn}</span>
+                        </button>
+                        <button type="button" className="btn btn-danger btn-sm" onClick={() => setKicking(s)}>
+                          <IconTrash />
+                          <span>{t.sessions.kickBtn}</span>
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -141,6 +157,7 @@ export function SessionsPage() {
           </div>
         )}
       </div>
+      <SessionDebugDrawer session={diagnosing} onClose={() => setDiagnosing(null)} />
       <ConfirmModal
         open={kicking !== null} title={t.sessions.kickTitle} body={t.sessions.kickBody.replace("{id}", kicking?.sessionId ?? "")} confirmLabel={t.sessions.kickBtn} busy={busy}
         onConfirm={() => kicking ? runAction(async () => { await api.adminKickSession(kicking.sessionId); setKicking(null); toast(t.sessions.kickedToast, "good"); }) : undefined}

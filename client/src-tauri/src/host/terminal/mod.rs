@@ -165,7 +165,30 @@ impl Platform for TerminalSession {
         Some(host())
     }
 
+    fn debug_source(&self) -> Option<Arc<dyn airhand_link::debug::HostPlatformDebug>> {
+        Some(Arc::new(TerminalDebugSource))
+    }
+
     async fn stop(self) {}
+}
+
+struct TerminalDebugSource;
+
+impl airhand_link::debug::HostPlatformDebug for TerminalDebugSource {
+    fn snapshot(&self) -> airhand_link::debug::HostPlatformSnapshot {
+        let (hostname, os) = crate::sysinfo::host_identity();
+        airhand_link::debug::HostPlatformSnapshot {
+            hostname,
+            os,
+            version: config::VERSION.to_string(),
+            platform: format!("{:?}", super::session::PLATFORM).to_ascii_lowercase(),
+            session_kind: "terminal".into(),
+            audio_enabled: false,
+            mic_active: false,
+            awdl_active: None,
+            streams: Vec::new(),
+        }
+    }
 }
 
 pub(crate) fn save_allowed(hub: &StatusHub, on: bool) {

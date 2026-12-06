@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::files::{self, reset};
+use airhand_proto::signal::NodeLatency;
 use airhand_proto::{
     CENTER_NODE_ID, MAX_FILE_STREAMS, MAX_FRAME_STREAMS, Role, SessionHeader, SessionLane, datagram,
 };
@@ -17,7 +19,7 @@ use tracing::{debug, info};
 
 use super::limits::SlotGuard;
 use super::throttle::{BandwidthTracker, SessionThrottle};
-use super::{ActiveSessionSnapshot, Broker, HANDSHAKE_TIMEOUT};
+use super::{ActiveSessionSnapshot, Broker, HANDSHAKE_TIMEOUT, SignalTx};
 use crate::nodes::{EdgeSessionStats, ServerMode};
 
 const PENDING_TTL: Duration = Duration::from_secs(20);
@@ -38,16 +40,23 @@ pub(super) struct EdgeSessionLive {
 pub(super) struct Session {
     pub(super) host: (u64, quinn::Connection),
     pub(super) ctrl: (u64, quinn::Connection),
+    pub(super) host_tx: SignalTx,
+    pub(super) ctrl_tx: SignalTx,
+    pub(super) host_peer: SocketAddr,
+    pub(super) ctrl_peer: SocketAddr,
     pub(super) host_code: u32,
     pub(super) host_device_id: Option<String>,
     pub(super) host_user_id: Option<String>,
     pub(super) host_name: String,
+    pub(super) host_os: String,
+    pub(super) host_ip: String,
     pub(super) ctrl_user_id: Option<String>,
     pub(super) ctrl_username: Option<String>,
     pub(super) ctrl_name: String,
     pub(super) ctrl_ip: String,
     pub(super) same_account: bool,
     pub(super) guest_throttled: bool,
+    pub(super) throttle_kbps: Option<u64>,
     pub(super) file_limit: Option<u64>,
     pub(super) throttle: Option<Arc<SessionThrottle>>,
     pub(super) routed_to_edge: bool,
@@ -56,6 +65,8 @@ pub(super) struct Session {
     pub(super) relay_node_name: Mutex<String>,
     pub(super) center_activated: AtomicBool,
     pub(super) edge_live: Mutex<Option<EdgeSessionLive>>,
+    pub(super) host_latencies_at_start: Vec<NodeLatency>,
+    pub(super) ctrl_latencies_at_start: Vec<NodeLatency>,
     pub(super) created: Instant,
     pub(super) started_at_unix: i64,
     pub(super) opened: [u8; 2],
@@ -88,7 +99,7 @@ impl Session {
         }
     }
 
-    fn path_mode(&self) -> &'static str {
+    pub(super) fn path_mode(&self) -> &'static str {
         if self.routed_to_edge && !self.center_activated.load(Ordering::Relaxed) {
             if let Some(edge) = self.edge_live.lock().unwrap().as_ref() {
                 return edge.path_mode;
@@ -534,6 +545,7 @@ impl Broker {
                     host_device_id: s.host_device_id.clone(),
                     host_user_id: s.host_user_id.clone(),
                     host_name: s.host_name.clone(),
+                    host_ip: s.host_ip.clone(),
                     controller_user_id: s.ctrl_user_id.clone(),
                     controller_username: s.ctrl_username.clone(),
                     controller_name: s.ctrl_name.clone(),

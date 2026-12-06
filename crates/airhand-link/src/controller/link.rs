@@ -27,6 +27,7 @@ pub struct Established {
     pub files: (FileKeys, LaneStreams),
     pub registration: Registration,
     pub relay_guard: Option<EdgeRelayGuard>,
+    pub relay_node_id: Option<String>,
 }
 
 pub async fn establish(
@@ -35,7 +36,7 @@ pub async fn establish(
     session_id: u64,
     initiator: Initiator,
 ) -> Result<Established> {
-    establish_selected(router, conn, None, session_id, initiator).await
+    establish_selected(router, conn, None, None, session_id, initiator).await
 }
 
 pub async fn establish_with_relays(
@@ -51,6 +52,7 @@ pub async fn establish_with_relays(
         &selected.router,
         &selected.conn,
         selected.guard,
+        selected.node_id,
         session_id,
         initiator,
     )
@@ -61,6 +63,7 @@ async fn establish_selected(
     router: &Arc<Router>,
     conn: &Connection,
     relay_guard: Option<EdgeRelayGuard>,
+    relay_node_id: Option<String>,
     session_id: u64,
     initiator: Initiator,
 ) -> Result<Established> {
@@ -104,5 +107,6 @@ async fn establish_selected(
         files: (secured.files, inbox.files),
         registration,
         relay_guard,
+        relay_node_id,
     })
 }

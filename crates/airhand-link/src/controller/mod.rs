@@ -5,9 +5,10 @@ mod receiver;
 mod session;
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::direct;
 use crate::files::{Files, Provider, RemoteOffer};
@@ -15,6 +16,9 @@ use crate::lanes::Router;
 use crate::secure::{self, Identity, InitiatorParams};
 use crate::tasks::OwnedTask;
 use crate::wire::{read_msg, write_msg};
+use airhand_proto::debug::{
+    ControllerFrontendDebug, ControllerSessionDebug, PeerDebugEnvelope,
+};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
@@ -23,7 +27,8 @@ use airhand_proto::session::{
     ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::signal::{
-    ClientMsg, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant, connect_outcome,
+    ClientMsg, NodeLatency, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant,
+    connect_outcome,
 };
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -192,6 +197,11 @@ pub enum Command {
         sid: u32,
         term: u32,
     },
+    Telemetry {
+        sid: u32,
+        #[serde(default)]
+        telemetry: ControllerFrontendDebug,
+    },
 }
 
 impl std::fmt::Debug for Command {
@@ -310,6 +320,10 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("term", term)
                 .finish(),
+            Self::Telemetry { sid, .. } => f
+                .debug_struct("Telemetry")
+                .field("sid", sid)
+                .finish(),
         }
     }
 }
@@ -345,7 +359,8 @@ impl Command {
             | Command::TerminalInput { sid, .. }
             | Command::TerminalResize { sid, .. }
             | Command::TerminalAck { sid, .. }
-            | Command::TerminalClose { sid, .. } => *sid,
+            | Command::TerminalClose { sid, .. }
+            | Command::Telemetry { sid, .. } => *sid,
         }
     }
 }
@@ -386,7 +401,79 @@ struct Live {
     pending: Pending,
 }
 
+struct ControllerDebugCollector {
+    name: String,
+    os: String,
+    version: String,
+    socks5_proxy: bool,
+    paths: crate::paths::Paths,
+    direct_debug: Arc<Mutex<crate::debug::ControllerDirectState>>,
+    merge_debug: Vec<crate::debug::MergeDebug>,
+    stats: Arc<Mutex<session::Stats>>,
+    relay_node_id: Option<String>,
+    local_addr: Option<SocketAddr>,
+    frontend: Mutex<Option<(ControllerFrontendDebug, Instant)>>,
+}
+
+impl ControllerDebugCollector {
+    fn snapshot(&self, node_latencies: Vec<NodeLatency>) -> ControllerSessionDebug {
+        let st = self.stats.lock().unwrap().snapshot();
+        let direct_state = self.direct_debug.lock().unwrap().clone();
+        let direct_conn = self.paths.direct();
+        let direct_connected = direct_conn.is_some();
+        let direct_peer_addr = direct_conn
+            .as_ref()
+            .map(|c| crate::debug::canonical_addr(c.remote_address()))
+            .or(direct_state.direct_peer_addr);
+        let direct_quic = direct_conn
+            .as_ref()
+            .map(|c| crate::debug::quic_stats(c, self.local_addr));
+        let relay_quic = Some(crate::debug::quic_stats(self.paths.relay(), self.local_addr));
+        let media_path = if self.paths.media_is_direct() || st.direct {
+            "direct".to_string()
+        } else {
+            "relay".to_string()
+        };
+        let streams = self.merge_debug.iter().map(|m| m.snapshot()).collect();
+        let frontend = self.frontend.lock().unwrap().as_ref().map(|(f, at)| {
+            let mut out = f.clone();
+            out.reported_age_ms = Some(at.elapsed().as_millis() as u64);
+            out
+        });
+        ControllerSessionDebug {
+            name: self.name.clone(),
+            os: self.os.clone(),
+            version: self.version.clone(),
+            uptime_secs: st.uptime_secs,
+            socks5_proxy: self.socks5_proxy,
+            media_path,
+            observed_addr: direct_state.observed_addr,
+            local_candidates: direct_state.local_candidates,
+            peer_candidates: direct_state.peer_candidates,
+            relay_node_id: self.relay_node_id.clone(),
+            relay_quic,
+            direct_connected,
+            direct_peer_addr,
+            direct_quic,
+            fps: st.fps,
+            kbps: st.kbps,
+            app_rtt_ms: st.rtt_ms,
+            app_min_rtt_ms: st.min_rtt_ms,
+            app_jitter_ms: st.jitter_ms,
+            stall_pct: st.stall_pct,
+            width: st.width,
+            height: st.height,
+            total_frames: st.total_frames,
+            skipped_frames: st.skipped_frames,
+            streams,
+            frontend,
+            node_latencies,
+        }
+    }
+}
+
 struct SessionHandle {
+    session_id: u64,
     tx: queue::Sender,
     bulk: mpsc::Sender<Bytes>,
     task: AbortHandle,
@@ -397,6 +484,7 @@ struct SessionHandle {
     files: Files,
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     remote: Arc<Mutex<Option<RemoteOffer>>>,
+    debug: Arc<ControllerDebugCollector>,
 }
 
 struct Mic {
@@ -444,6 +532,7 @@ struct Inner {
     server_meta: Mutex<Option<ServerMetaHandler>>,
     live: Mutex<Option<Live>>,
     sessions: Mutex<HashMap<u32, SessionHandle>>,
+    last_latencies: Mutex<Vec<NodeLatency>>,
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
@@ -488,6 +577,7 @@ impl ControllerService {
             server_meta: Mutex::default(),
             live: Mutex::default(),
             sessions: Mutex::default(),
+            last_latencies: Mutex::default(),
             next_req: AtomicU32::new(0),
             next_sid: AtomicU32::new(0),
             host_online,
@@ -634,6 +724,10 @@ impl ControllerService {
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
         let (offers_tx, mut offers) = mpsc::channel(4);
         let answer = tx.clone();
+        let direct_debug = Arc::new(Mutex::new(crate::debug::ControllerDirectState {
+            observed_addr: Some(crate::debug::canonical_addr(grant.observed)),
+            ..Default::default()
+        }));
         let direct: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
             if self.inner.cfg.socks5_proxy.is_some() {
                 Box::pin(async move {
@@ -650,6 +744,7 @@ impl ControllerService {
                     answer: Box::new(move |offer| {
                         let _ = answer.send(ControllerMsg::Direct(offer));
                     }),
+                    debug: direct_debug.clone(),
                 }))
             };
         let (mode, clipboard) = match frontend {
@@ -663,6 +758,23 @@ impl ControllerService {
             }
             Frontend::Browser => (session::Mode::Browser, None),
         };
+        let merge_debug = link.receiver.merge_debug();
+        let local_addr = live.endpoint.local_addr().ok();
+        let relay_node_id = link.relay_node_id.clone();
+        let stats = Arc::new(Mutex::new(session::Stats::default()));
+        let debug = Arc::new(ControllerDebugCollector {
+            name: self.inner.cfg.name.clone(),
+            os: self.inner.cfg.os.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            socks5_proxy: self.inner.cfg.socks5_proxy.is_some(),
+            paths: link.paths.clone(),
+            direct_debug,
+            merge_debug,
+            stats: stats.clone(),
+            relay_node_id,
+            local_addr,
+            frontend: Mutex::default(),
+        });
         let io = session::SessionIo {
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
@@ -680,6 +792,7 @@ impl ControllerService {
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
+            stats,
         };
         let registration = link.registration;
         let relay_guard = link.relay_guard;
@@ -695,6 +808,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                session_id: grant.session_id,
                 tx,
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
@@ -705,6 +819,7 @@ impl ControllerService {
                 files,
                 held: Arc::default(),
                 remote,
+                debug,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, guest_throttled = grant.guest_throttled, "session established");
@@ -839,6 +954,13 @@ impl ControllerService {
                 offset,
             } => (sid, terminal(TermRequest::Ack { id, offset })),
             Command::TerminalClose { sid, term: id } => (sid, terminal(TermRequest::Close { id })),
+            Command::Telemetry { sid, telemetry } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                if let Some(s) = sessions.get(&sid) {
+                    *s.debug.frontend.lock().unwrap() = Some((telemetry, Instant::now()));
+                }
+                return Ok(());
+            }
         };
         self.send(msg.0, msg.1)
     }
@@ -1027,6 +1149,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let allow_probe = cfg.socks5_proxy.is_none();
     let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
     let tx_probe = tx.clone();
+    let inner_probe = inner.clone();
     let _probe_task = OwnedTask(tokio::spawn(async move {
         if !allow_probe {
             while probe_rx.recv().await.is_some() {}
@@ -1051,6 +1174,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
             if !nodes.is_empty() {
                 let latencies = crate::probe::probe_nodes(&nodes).await;
                 if !latencies.is_empty() {
+                    *inner_probe.last_latencies.lock().unwrap() = latencies.clone();
                     let _ = tx_probe.try_send(ClientMsg::ReportLatency { latencies });
                 }
             }
@@ -1063,6 +1187,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let mut send = sig.send;
     let mut recv = sig.recv;
     let inner = inner.clone();
+    let tx_debug = tx.clone();
     let writer = async move {
         while let Some(m) = rx.recv().await {
             write_msg(&mut send, &m).await?;
@@ -1112,6 +1237,40 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                             os,
                         });
                     }
+                }
+                ServerMsg::SessionDebugRequest { req_id, session_id } => {
+                    let collector = {
+                        let sessions = inner.sessions.lock().unwrap();
+                        sessions
+                            .values()
+                            .find(|h| h.session_id == session_id)
+                            .map(|h| h.debug.clone())
+                    };
+                    let envelope = match collector {
+                        Some(c) => {
+                            let latencies = inner.last_latencies.lock().unwrap().clone();
+                            PeerDebugEnvelope {
+                                found: true,
+                                host: None,
+                                controller: Some(c.snapshot(latencies)),
+                                error: None,
+                            }
+                        }
+                        None => PeerDebugEnvelope {
+                            found: false,
+                            host: None,
+                            controller: None,
+                            error: Some("session not active on controller".into()),
+                        },
+                    };
+                    let payload_json = serde_json::to_string(&envelope).unwrap_or_default();
+                    let _ = tx_debug
+                        .send(ClientMsg::SessionDebugReport {
+                            req_id,
+                            session_id,
+                            payload_json,
+                        })
+                        .await;
                 }
                 ServerMsg::DeviceUnbound { .. } => {}
                 other => warn!("ignoring server message: {other:?}"),
