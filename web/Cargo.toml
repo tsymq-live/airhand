@@ -35,7 +35,7 @@ webpki-roots = "1"
 # 工作区的 profile 只在工作区根生效，与中转服务器（根目录 Cargo.toml）相同
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 strip = true

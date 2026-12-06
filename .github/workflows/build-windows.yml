@@ -40,6 +40,22 @@ jobs:
       CARGO_TERM_COLOR: always
       AIRHAND_UPDATE_REPO: ${{ github.repository }}
     steps:
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup",
+            "$env:LOCALAPPDATA\npm-cache",
+            $env:RUNNER_TEMP
+          ) | Where-Object { $_ }
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          } catch {
+            Write-Warning "Could not add Windows Defender exclusions: $_"
+          }
+
       - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v6
@@ -50,9 +66,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+          shared-key: desktop-windows-x64
+          cache-on-failure: true
+
       - name: Install NASM
         run: |
-          if choco install nasm -y --no-progress; then
+          if command -v nasm >/dev/null 2>&1; then
+            echo "NASM already installed"
+          elif choco install nasm -y --no-progress; then
             echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
           else
             echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
