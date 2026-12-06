@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -242,5 +243,16 @@ class AccountStoreTest {
         val partial = LocalDeviceIdentity(deviceId = "", code = "000000", hostKey = "")
         assertFalse(partial.matches(deviceId = "", code = "000000", hostKey = ""))
         assertFalse(partial.matches(deviceId = "dev-other", code = "482913", hostKey = "aa11bb22"))
+    }
+
+    @Test
+    fun hashAndroidMachineIdProducesStableDigest() {
+        assertNull(hashAndroidMachineId(byteArrayOf()))
+        val a = hashAndroidMachineId("widevine-unique-id-1".toByteArray(Charsets.UTF_8))
+        val b = hashAndroidMachineId("widevine-unique-id-1".toByteArray(Charsets.UTF_8))
+        val c = hashAndroidMachineId("widevine-unique-id-2".toByteArray(Charsets.UTF_8))
+        assertEquals(a, b)
+        assertEquals(64, a?.length)
+        assertNotEquals(a, c)
     }
 }

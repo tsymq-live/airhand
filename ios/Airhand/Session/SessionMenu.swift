@@ -11,14 +11,14 @@ struct SessionMenuActions {
     var tips: () -> Void
     var disconnect: () -> Void
     var minimize: () -> Void
+    var close: () -> Void
 }
 
 struct SessionMenu: View {
-    let app: AppModel
+    @Bindable var app: AppModel
     @Bindable var session: RemoteSession
     let ui: SessionUIState
     let actions: SessionMenuActions
-    @Environment(\.dismiss) private var dismiss
 
     private var computer: Bool { !session.os.isPhone }
 
@@ -50,6 +50,16 @@ struct SessionMenu: View {
                 }
             }
             Spacer(minLength: 0)
+            Button(action: actions.close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.sub)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.card, in: Circle())
+                    .overlay(Circle().stroke(Theme.stroke))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L.t("close"))
         }
         .padding(.top, 8)
     }
@@ -131,6 +141,14 @@ struct SessionMenu: View {
             NavigationLink { QualityPage(app: app, session: session) } label: {
                 row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
             }
+            Divider().overlay(Theme.stroke).padding(.leading, 50)
+            NavigationLink { OnScreenControlsPage(app: app, session: session) } label: {
+                row(
+                    "slider.horizontal.3",
+                    L.t("cat_on_screen_keys"),
+                    value: L.t(app.settings.floatingBall ? "control_entry_floating_ball" : "control_entry_virtual_keys")
+                )
+            }
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
@@ -138,6 +156,15 @@ struct SessionMenu: View {
             if session.displays.count > 1 {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
+            }
+            if let vd = session.virtualDisplayState, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { VirtualDisplayPage(session: session) } label: {
+                    let value: String = vd.active && session.virtualDisplayWidth > 0 && session.virtualDisplayHeight > 0
+                        ? "\(session.virtualDisplayWidth)×\(session.virtualDisplayHeight)"
+                        : L.t(vd.active ? "on" : "off")
+                    row(vd.active ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle", L.t("virtual_section"), value: value)
+                }
             }
             if let p = session.privacyState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
@@ -315,6 +342,14 @@ struct ClipboardPage: View {
     var body: some View {
         List {
             Section {
+                Toggle(isOn: Binding(get: { session.clipboardSync }, set: { session.setClipboardSync($0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.t("clipboard_sync"))
+                        Text(L.t("clipboard_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
+                    }
+                }
+            }
+            Section {
                 Button { send(type: false) } label: { item("doc.on.clipboard", "clipboard_send", "clipboard_send_desc") }
                 Button { send(type: true) } label: { item("keyboard.badge.ellipsis", "clipboard_type", "clipboard_type_desc") }
             }
@@ -358,7 +393,12 @@ struct DisplaysPage: View {
                         Image(systemName: "display").foregroundStyle(Theme.c3)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(d.name.isEmpty ? L.t("display_n", d.index + 1) : d.name).foregroundStyle(Theme.text)
-                            Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")").font(.caption).foregroundStyle(Theme.sub)
+                            let tags: [String] = [
+                                d.primary ? L.t("display_primary") : nil,
+                                d.index == session.virtualDisplayIndex ? L.t("virtual_tag") : nil
+                            ].compactMap { $0 }
+                            Text("\(d.width)×\(d.height)\(tags.isEmpty ? "" : " · " + tags.joined(separator: " · "))")
+                                .font(.caption).foregroundStyle(Theme.sub)
                         }
                         Spacer()
                         if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
@@ -370,22 +410,138 @@ struct DisplaysPage: View {
     }
 }
 
+struct VirtualDisplayPage: View {
+    let session: RemoteSession
+    @State private var wInput = ""
+    @State private var hInput = ""
+
+    var body: some View {
+        List {
+            if let s = session.virtualDisplayState {
+                Section {
+                    Toggle(isOn: Binding(get: { s.active }, set: { session.setVirtualDisplay($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("virtual_toggle"))
+                            Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
+                        }
+                    }
+                    .disabled(!s.usable)
+                }
+                if s.usable {
+                    Section {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
+                            ForEach(Array(VirtualDisplayRes.presets.enumerated()), id: \.offset) { _, p in
+                                let selected = session.virtualWidth == p.width && session.virtualHeight == p.height
+                                Button {
+                                    wInput = p.width > 0 ? String(p.width) : ""
+                                    hInput = p.height > 0 ? String(p.height) : ""
+                                    if s.active {
+                                        session.setVirtualDisplay(true, width: p.width, height: p.height)
+                                    } else {
+                                        session.setVirtualResolution(width: p.width, height: p.height)
+                                    }
+                                } label: {
+                                    Text(p.width == 0 ? L.t("virtual_auto") : "\(p.width)×\(p.height)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(selected ? .white : Theme.text)
+                                        .frame(maxWidth: .infinity, minHeight: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(selected ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.bg))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(selected ? Theme.c3 : Theme.stroke)
+                                        )
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        HStack(spacing: 8) {
+                            TextField(L.t("virtual_width"), text: $wInput)
+                                .keyboardType(.numberPad)
+                                .textFieldStyle(.roundedBorder)
+                            Text("×").foregroundStyle(Theme.sub)
+                            TextField(L.t("virtual_height"), text: $hInput)
+                                .keyboardType(.numberPad)
+                                .textFieldStyle(.roundedBorder)
+                            Button(L.t("virtual_apply")) {
+                                applyCustom()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    } header: {
+                        Text(L.t("virtual_resolution"))
+                    } footer: {
+                        Text(L.t("virtual_res_hint"))
+                    }
+                }
+            } else {
+                Text(L.t("session_reconnecting")).foregroundStyle(Theme.sub)
+            }
+        }
+        .sessionSubpage("virtual_section")
+        .onAppear {
+            syncInputs()
+        }
+        .onChange(of: session.virtualWidth) { _, _ in
+            syncInputs()
+        }
+        .onChange(of: session.virtualHeight) { _, _ in
+            syncInputs()
+        }
+    }
+
+    private func syncInputs() {
+        wInput = session.virtualWidth > 0 ? String(session.virtualWidth) : ""
+        hInput = session.virtualHeight > 0 ? String(session.virtualHeight) : ""
+    }
+
+    private func applyCustom() {
+        if let w = Int(wInput), let h = Int(hInput), w > 0, h > 0 {
+            session.setVirtualDisplay(true, width: w, height: h)
+        } else {
+            session.setVirtualDisplay(true, width: 0, height: 0)
+        }
+    }
+
+    private func hint(_ s: VirtualDisplayState) -> String {
+        switch s {
+        case .unavailable: return L.t("virtual_unavailable")
+        case .starting: return L.t("virtual_starting")
+        case .on:
+            if session.virtualDisplayWidth > 0 && session.virtualDisplayHeight > 0 {
+                return L.t("virtual_on", session.virtualDisplayWidth, session.virtualDisplayHeight)
+            }
+            return L.t("virtual_on_auto")
+        case .failed: return L.t("virtual_failed", session.virtualDisplayDetail ?? "—")
+        case .off: return L.t("virtual_off")
+        }
+    }
+}
+
 struct PrivacyPage: View {
     let session: RemoteSession
 
     var body: some View {
         List {
             if let s = session.privacyState {
+                let usable = s.usable && session.virtualDisplayState != .unavailable
                 Section {
                     Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L.t("privacy_toggle"))
                             Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
+                            if usable && !s.active {
+                                Text(L.t("privacy_need_virtual")).font(.caption2).foregroundStyle(Theme.faint)
+                            }
                         }
                     }
-                    .disabled(!s.usable)
+                    .disabled(!usable)
                 } footer: {
-                    if s.usable { Text(L.t("privacy_note")) }
+                    if usable { Text(L.t("privacy_note")) }
                 }
             } else {
                 Text(L.t("session_reconnecting")).foregroundStyle(Theme.sub)
@@ -396,6 +552,9 @@ struct PrivacyPage: View {
 
     private func hint(_ s: PrivacyState) -> String {
         let mac = session.os == .mac
+        if session.virtualDisplayState == .unavailable {
+            return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
+        }
         switch s {
         case .unavailable: return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
         case .notAllowed: return L.t("privacy_not_allowed")
@@ -552,5 +711,61 @@ private extension View {
             .navigationTitle(L.t(titleKey))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+struct OnScreenControlsPage: View {
+    @Bindable var app: AppModel
+    let session: RemoteSession
+
+    var body: some View {
+        List {
+            Section {
+                Picker(selection: $app.settings.floatingBall) {
+                    Text(L.t("control_entry_virtual_keys")).tag(false)
+                    Text(L.t("control_entry_floating_ball")).tag(true)
+                } label: {
+                    Text(L.t("control_entry"))
+                }
+            } footer: {
+                Text(L.t(app.settings.floatingBall ? "control_entry_floating_ball_desc" : "control_entry_virtual_keys_desc"))
+            }
+
+            Section {
+                Toggle(isOn: $app.settings.virtualScrollbar) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.t("virtual_scrollbar"))
+                        Text(L.t("virtual_scrollbar_desc")).font(.caption).foregroundStyle(Theme.sub)
+                    }
+                }
+                if !session.os.isPhone {
+                    Toggle(isOn: $app.settings.virtualMouseButtons) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("virtual_mouse_buttons"))
+                            Text(L.t("virtual_mouse_buttons_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                }
+                if session.os.isPhone && session.os != .ios {
+                    Toggle(isOn: $app.settings.navKeys) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("nav_keys"))
+                            Text(L.t("nav_keys_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                }
+            }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Section {
+                    Toggle(isOn: $app.settings.autoRotate) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("auto_rotate"))
+                            Text(L.t("auto_rotate_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                }
+            }
+        }
+        .sessionSubpage("cat_on_screen_keys")
     }
 }

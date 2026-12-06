@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 struct OAuthProviders: Equatable {
     var google = false
@@ -818,16 +819,18 @@ final class AccountManager {
         error = nil
         do {
             let hk = await resolveHostKey()
+            let machineId = MachineIdStore.ensure(fallback: UIDevice.current.identifierForVendor?.uuidString)
             var params: JSON = [
                 "hostname": AppModel.deviceName(settings()),
                 "os": AppModel.osName,
-                "identity": IdentityStore.ensure(),
+                "identity": IdentityStore.ensure()
             ]
             if let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
                 params["alias"] = alias
             }
             if let currentCode { params["code"] = currentCode }
             if let hk, !hk.isEmpty { params["hostKey"] = hk }
+            if let machineId, !machineId.isEmpty { params["machineId"] = machineId }
             let res = try await rpcObj("bindHost", params: params)
             guard let token = res.str("deviceToken"), !token.isEmpty, let devObj = res.obj("device") else {
                 throw AccountError(code: "invalid_response", message: "Missing bound device token")

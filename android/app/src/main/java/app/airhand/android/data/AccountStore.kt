@@ -37,6 +37,15 @@ internal fun parseCodeString(o: JSONObject): String = when (val c = o.opt("code"
     else -> ""
 }
 
+internal fun hashAndroidMachineId(raw: ByteArray): String? {
+    if (raw.isEmpty()) return null
+    val digest = java.security.MessageDigest.getInstance("SHA-256").apply {
+        update("airhand-machine-id:v1:android:".toByteArray(Charsets.UTF_8))
+        update(raw)
+    }.digest()
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
 data class AccountUser(
     val id: String,
     val username: String,
@@ -461,9 +470,36 @@ object AccountAuthRules {
 }
 
 class AccountManager(context: Context, private val settings: SettingsStore) {
+    private val appContext = context.applicationContext
     private val sessionFile = File(context.filesDir, "account_session.json")
     private val bindingFile = File(context.filesDir, "host_binding.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val cachedMachineId: String? by lazy { resolveMachineId() }
+
+    private fun resolveMachineId(): String? {
+        val widevine = runCatching {
+            val uuid = java.util.UUID(-0x121074568629b532L, -0x5c37d8232ae2de13L)
+            val drm = android.media.MediaDrm(uuid)
+            try {
+                drm.getPropertyByteArray(android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
+            } finally {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    drm.close()
+                } else {
+                    @Suppress("DEPRECATION")
+                    drm.release()
+                }
+            }
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (widevine != null) return hashAndroidMachineId(widevine)
+        val androidId = runCatching {
+            android.provider.Settings.Secure.getString(
+                appContext.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID,
+            )
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.toByteArray(Charsets.UTF_8)
+        return androidId?.let(::hashAndroidMachineId)
+    }
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<AccountState> = _state.asStateFlow()
@@ -912,6 +948,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                     .put("alias", alias?.trim()?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
                     .put("code", currentCode ?: JSONObject.NULL)
                     .put("hostKey", hostKey ?: JSONObject.NULL)
+                    .put("machineId", cachedMachineId ?: JSONObject.NULL)
                     .put("identity", settings.identity()),
             )
             val devObj = res.optJSONObject("device")

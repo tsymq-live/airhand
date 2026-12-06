@@ -669,10 +669,12 @@ async fn admin_phase1_users_filter_detail_sessions_and_batch() {
             os: "Windows".into(),
             alias: Some("Office PC".into()),
             host_key: Some("k1".into()),
+            machine_id: None,
             code: Some(654321),
             prefs: None,
             group_id: None,
             preferred_node_id: None,
+            online_device_ids: Default::default(),
         })
         .await
         .unwrap();
@@ -1305,4 +1307,230 @@ async fn email_verification_smtp_settings_and_logs_e2e() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(purged["deletedEmail"], email_count);
     assert_eq!(purged["deletedAudit"], 0);
+}
+
+#[tokio::test]
+async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_host_key() {
+    let (app, state, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+
+    let (st, grp) = jpost(
+        &app,
+        "/api/devices/groups",
+        json!({ "name": "Studio", "sortOrder": 1 }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let gid = grp["group"]["id"].as_str().unwrap().to_string();
+
+    // 1. Bind with machineId, then re-bind with the same machineId (new hostKey and new code)
+    let (st, b1) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Workstation-1",
+            "os": "Windows 11 23H2",
+            "alias": "Main Rig",
+            "hostKey": "aa".repeat(32),
+            "machineId": "m-alpha-1",
+            "code": 111222,
+            "groupId": gid
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let id1 = b1["device"]["id"].as_str().unwrap().to_string();
+    let tok1 = b1["deviceToken"].as_str().unwrap().to_string();
+
+    let (st, _) = jpatch(
+        &app,
+        &format!("/api/devices/owned/{id1}"),
+        json!({ "alias": "Renamed Rig", "prefs": { "privacy": true, "updatedAt": 123 } }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, b2) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Workstation-1",
+            "os": "Windows 11 24H2",
+            "hostKey": "bb".repeat(32),
+            "machineId": "M-ALPHA-1",
+            "code": 333444
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(b2["device"]["id"].as_str().unwrap(), id1);
+    let tok2 = b2["deviceToken"].as_str().unwrap().to_string();
+    assert_ne!(tok2, tok1);
+    assert_eq!(b2["device"]["alias"], "Renamed Rig");
+    assert_eq!(b2["device"]["groupId"], gid);
+    assert_eq!(b2["device"]["prefs"]["privacy"], true);
+    assert_eq!(b2["device"]["code"], 333444);
+    assert!(state.store.verify_device_token(&tok1).await.unwrap().is_none());
+    assert_eq!(
+        state.store.verify_device_token(&tok2).await.unwrap().unwrap().device_id,
+        id1
+    );
+
+    let (_, list) = jget(&app, "/api/devices", Some(&admin_auth)).await;
+    assert_eq!(list["ownedDevices"].as_array().unwrap().len(), 1);
+
+    // 2. Re-bind by same hostKey (case-insensitive) and by same valid code even if machineId is omitted
+    let (st, b3) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Other-Name",
+            "os": "Windows 11",
+            "hostKey": "BB".repeat(32),
+            "code": 555666
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(b3["device"]["id"].as_str().unwrap(), id1);
+
+    let (st, b4) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Other-Name-2",
+            "os": "Windows 11",
+            "hostKey": "cc".repeat(32),
+            "code": 555666
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(b4["device"]["id"].as_str().unwrap(), id1);
+
+    // 3. Two distinct machines with identical hostname & OS but different non-empty machineIds stay separate
+    let (_, d_other) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Workstation-1",
+            "os": "Windows 11 24H2",
+            "hostKey": "dd".repeat(32),
+            "machineId": "m-beta-2",
+            "code": 777888
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_ne!(d_other["device"]["id"].as_str().unwrap(), id1);
+
+    // 4. Legacy row without machineId is reused & backfilled when offline with matching (hostname, os_family)
+    let (_, legacy) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "Legacy-Mac",
+            "os": "macOS 14.5",
+            "hostKey": "ee".repeat(32),
+            "code": 222333
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    let legacy_id = legacy["device"]["id"].as_str().unwrap().to_string();
+    let (st, _) = jpatch(
+        &app,
+        &format!("/api/devices/owned/{legacy_id}"),
+        json!({ "alias": "Living Room Mac", "prefs": { "audio": false } }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Online guard via store.bind_device must NOT hijack an active online legacy row
+    let owner_uid = legacy["device"]["userId"].as_str().unwrap().to_string();
+    let (_, online_guard_res) = state
+        .store
+        .bind_device(crate::store::BindDeviceParams {
+            user_id: owner_uid.clone(),
+            hostname: "Legacy-Mac".into(),
+            os: "macOS 15.0".into(),
+            alias: None,
+            host_key: Some("ff".repeat(32)),
+            machine_id: Some("m-online-diff".into()),
+            code: Some(989898),
+            prefs: None,
+            group_id: None,
+            preferred_node_id: None,
+            online_device_ids: std::collections::HashSet::from([legacy_id.clone()]),
+        })
+        .await
+        .unwrap();
+    assert_ne!(online_guard_res.id, legacy_id);
+
+    // When legacy_id is offline, matching (hostname, os_family) + empty stored machineId reuses legacy_id and backfills machineId
+    let (st, reclaimed) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({
+            "hostname": "legacy-mac",
+            "os": "macOS 15.1",
+            "hostKey": "11".repeat(32),
+            "machineId": "m-legacy-mac",
+            "code": 444555
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(reclaimed["device"]["id"].as_str().unwrap(), legacy_id);
+    assert_eq!(reclaimed["device"]["alias"], "Living Room Mac");
+    assert_eq!(reclaimed["device"]["prefs"]["audio"], false);
+
+    // 5. saved_devices upserts by hostKey when control code changes and keeps alias & prefs
+    let (st, s1) = jpost(
+        &app,
+        "/api/devices/saved",
+        json!({
+            "code": 600001,
+            "alias": "Saved Office",
+            "hostName": "OFFICE-PC",
+            "hostOs": "Windows 11",
+            "hostKey": "ab".repeat(32),
+            "prefs": { "privacy": true, "gamepad": true }
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sid = s1["device"]["id"].as_str().unwrap().to_string();
+
+    let (st, s2) = jpost(
+        &app,
+        "/api/devices/saved",
+        json!({
+            "code": 600002,
+            "alias": "",
+            "hostName": "OFFICE-PC-V2",
+            "hostOs": "Windows 11",
+            "hostKey": "AB".repeat(32)
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(s2["device"]["id"].as_str().unwrap(), sid);
+    assert_eq!(s2["device"]["code"], 600002);
+    assert_eq!(s2["device"]["alias"], "Saved Office");
+    assert_eq!(s2["device"]["prefs"]["privacy"], true);
+    assert_eq!(s2["device"]["prefs"]["gamepad"], true);
+
+    let (_, final_list) = jget(&app, "/api/devices", Some(&admin_auth)).await;
+    assert_eq!(final_list["savedDevices"].as_array().unwrap().len(), 1);
 }

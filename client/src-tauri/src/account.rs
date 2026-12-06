@@ -1092,6 +1092,7 @@ impl AccountManager {
             "os": os,
             "alias": alias,
             "hostKey": host_key,
+            "machineId": crate::sysinfo::machine_id(),
             "code": code,
         });
         let (server, resp): (String, BindDeviceResponse) =

@@ -179,6 +179,8 @@ data class DecoderStats(
 enum class OsKind(val wire: String) {
     WINDOWS("windows"), MAC("mac"), LINUX("linux"), ANDROID("android"), IOS("ios"), UNKNOWN("");
 
+    val isPhone: Boolean get() = this == ANDROID || this == IOS
+
     companion object {
         fun fromWire(s: String?): OsKind = entries.firstOrNull { it.wire == s && s.isNotEmpty() } ?: UNKNOWN
 
@@ -214,6 +216,61 @@ enum class PrivacyState(val wire: String) {
     companion object {
         fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
     }
+}
+
+enum class VirtualDisplayState(val wire: String) {
+    UNAVAILABLE("unavailable"),
+    OFF("off"),
+    STARTING("starting"),
+    ON("on"),
+    FAILED("failed");
+
+    val active get() = this == ON || this == STARTING
+
+    val usable get() = this != UNAVAILABLE
+
+    companion object {
+        fun fromWire(s: String?): VirtualDisplayState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
+data class VirtualDisplayConfig(
+    val on: Boolean = true,
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("on", on)
+        .put("width", width)
+        .put("height", height)
+}
+
+object VirtualDisplayRes {
+    const val MIN_WIDTH = 640
+    const val MAX_WIDTH = 7680
+    const val MIN_HEIGHT = 480
+    const val MAX_HEIGHT = 4320
+
+    val PRESETS: List<Pair<Int, Int>> = listOf(
+        0 to 0,
+        1280 to 720,
+        1600 to 900,
+        1920 to 1080,
+        1920 to 1200,
+        2560 to 1440,
+        2560 to 1600,
+        3440 to 1440,
+        3840 to 2160,
+    )
+
+    fun sanitize(width: Int?, height: Int?): Pair<Int, Int>? {
+        if (width == null || height == null || width <= 0 || height <= 0) return null
+        val w = width.coerceIn(MIN_WIDTH, MAX_WIDTH) and -2
+        val h = height.coerceIn(MIN_HEIGHT, MAX_HEIGHT) and -2
+        return w to h
+    }
+
+    fun clamp(width: Int, height: Int): Pair<Int, Int> = sanitize(width, height) ?: (0 to 0)
 }
 
 enum class GamepadSupport(val wire: String) {

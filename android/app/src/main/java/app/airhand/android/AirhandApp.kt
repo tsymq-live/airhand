@@ -98,7 +98,12 @@ class AirhandApp : Application() {
         updater = Updater(this, settings)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
+            override fun onStart(owner: LifecycleOwner) {
+                controller.setForeground(true)
+                if (account.state.value.signedIn) {
+                    appScope.launch { runCatching { account.refreshDevices() } }
+                }
+            }
             override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
         })
         appScope.launch { account.restore() }

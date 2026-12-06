@@ -5,6 +5,8 @@ import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.VirtualDisplayConfig
+import app.airhand.android.core.VirtualDisplayState
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -108,7 +110,9 @@ class ProtocolTest {
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
+        assertSame(want["clipboardSync"], Commands.clipboardSync(3, false))
         assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, true, 1920, 1080))
         assertSame(want["disconnect"], Commands.disconnect(3))
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
         assertSame(want["terminalInput"], Commands.terminalInput(3, 1, "ls\r"))
@@ -117,9 +121,9 @@ class ProtocolTest {
         assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
         assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
         assertEquals(
-            setOf("ack", "clipboardSync", "clipboardCleared", "mic", "unlockPin", "view", "virtualDisplay"),
+            setOf("ack", "clipboardCleared", "mic", "unlockPin", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "clipboardSync", "privacy", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -130,6 +134,30 @@ class ProtocolTest {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
+    }
+
+    @Test
+    fun virtualDisplayConnectOption() {
+        val q = Quality(30, 4000, 1080, true, Codec.H264)
+        val vdCmd = Commands.connect("123456", null, q, virtualDisplay = VirtualDisplayConfig(on = true, width = 2560, height = 1440))
+        assertSame(JSONObject().put("on", true).put("width", 2560).put("height", 1440), vdCmd.getJSONObject("virtualDisplay"))
+        assertFalse(Commands.connect("123456", null, q).has("virtualDisplay"))
+    }
+
+    @Test
+    fun virtualDisplayStatesMatchRust() {
+        assertEquals(
+            listOf("unavailable", "off", "starting", "on", "failed"),
+            VirtualDisplayState.entries.map { it.wire },
+        )
+        for (s in VirtualDisplayState.entries) assertEquals(s, VirtualDisplayState.fromWire(s.wire))
+        assertEquals(VirtualDisplayState.UNAVAILABLE, VirtualDisplayState.fromWire("somethingNew"))
+        assertEquals(VirtualDisplayState.UNAVAILABLE, VirtualDisplayState.fromWire(null))
+        assertEquals(listOf(VirtualDisplayState.STARTING, VirtualDisplayState.ON), VirtualDisplayState.entries.filter { it.active })
+        assertEquals(
+            listOf(VirtualDisplayState.OFF, VirtualDisplayState.STARTING, VirtualDisplayState.ON, VirtualDisplayState.FAILED),
+            VirtualDisplayState.entries.filter { it.usable },
+        )
     }
 
     @Test

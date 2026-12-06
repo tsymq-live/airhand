@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -280,6 +280,16 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             CREATE INDEX email_logs_to_created ON email_logs (to_email COLLATE NOCASE, created_at DESC);
 
             PRAGMA user_version = 7;
+            COMMIT;",
+        )?;
+    }
+    if version < 8 {
+        db.execute_batch(
+            "BEGIN;
+            ALTER TABLE account_devices ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';
+            CREATE INDEX IF NOT EXISTS account_devices_user_machine ON account_devices (user_id, machine_id);
+            CREATE INDEX IF NOT EXISTS account_devices_user_host_key ON account_devices (user_id, host_key COLLATE NOCASE);
+            PRAGMA user_version = 8;
             COMMIT;",
         )?;
     }

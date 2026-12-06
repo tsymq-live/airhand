@@ -141,6 +141,34 @@ final class KeyboardState {
     }
 }
 
+struct ScreenOrientation {
+    private var defaultLandscape: Bool
+    private(set) var chosen: Bool?
+
+    init(initialOs: OsKind = .unknown) {
+        self.defaultLandscape = Self.defaultLandscape(for: initialOs)
+    }
+
+    var landscape: Bool { chosen ?? defaultLandscape }
+
+    mutating func remoteOs(_ os: OsKind) {
+        guard os != .unknown else { return }
+        defaultLandscape = Self.defaultLandscape(for: os)
+    }
+
+    mutating func toggle(currentLandscape: Bool? = nil) {
+        chosen = !(currentLandscape ?? landscape)
+    }
+
+    mutating func clearChoice() {
+        chosen = nil
+    }
+
+    static func defaultLandscape(for os: OsKind) -> Bool {
+        !os.isPhone
+    }
+}
+
 final class SessionController: UIViewController, Gestures.Out, UIPointerInteractionDelegate, UIGestureRecognizerDelegate,
     UIAdaptivePresentationControllerDelegate {
     let app: AppModel
@@ -152,14 +180,28 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let keyField = KeyField()
     private let keyboard = KeyboardState()
     private let inputPage = InputPageState()
+    private let virtualMouse = VirtualMouseState()
     private let game = GameLayerView()
     private let menuButton = FloatingMenuButton()
+    private let edgeGrabber = UIView()
+    private let edgeGrabberPill = UIView()
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
     private var accessory: UIHostingController<KeyBar>!
-    private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
-    private var shortcutsInputView: UIInputView!
+    private var customInput: UIHostingController<KeyboardInputPanel>!
+    private var customInputView: UIInputView!
+    private var edgeRailHost: UIHostingController<RightQuickRail>!
+    private var scrollbarHost: UIHostingController<VirtualScrollbarView>!
+    private var mouseBarHost: UIHostingController<VirtualMouseBar>!
+    private var lastScrollCompact: Bool?
+    private var edgePan: UIScreenEdgePanGestureRecognizer!
+    private var scrollGesture: UIPanGestureRecognizer!
+    private var drawerBackdrop: UIControl?
+    private var drawerContainer: UIView?
+    private var drawerHost: UIHostingController<SessionMenu>?
+    private var drawerDragOriginX: CGFloat = 0
+    private var drawerSwiping = false
 
     private var zoom: CGFloat = 1
     private var offset: CGPoint = .zero
@@ -175,8 +217,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var lockSuspended = false
     private var mice: [GCMouse] = []
     private var mouseButtonDown: String?
-    private var orientationPortrait: Bool?
-    private var manualOrientation = false
+    private var orientation: ScreenOrientation
+    private var autoRotate: Bool
+    private var appliedOrientationMask: UIInterfaceOrientationMask?
     private var shownFrames = false
     private var gamepads: Gamepads!
     private var onScreen = false
@@ -187,9 +230,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     init(app: AppModel, session: RemoteSession) {
         self.app = app
         self.session = session
+        self.orientation = ScreenOrientation(initialOs: session.os)
+        self.autoRotate = app.settings.autoRotate
         ui.mode = session.preferredTouchMode
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            AppDelegate.orientationLock = desiredOrientationMask
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -203,9 +251,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
     override var canBecomeFirstResponder: Bool { true }
 
+    private var desiredOrientationMask: UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        if autoRotate && orientation.chosen == nil {
+            return .allButUpsideDown
+        }
+        return orientation.landscape ? .landscapeRight : .portrait
+    }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        guard UIDevice.current.userInterfaceIdiom == .phone, let p = orientationPortrait else { return .all }
-        return p ? .portrait : .landscape
+        desiredOrientationMask
     }
 
     private var relative: Bool {
@@ -238,40 +293,71 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
         keyboard.send = { [weak self] e in self?.session.input(e) }
+        virtualMouse.sendButton = { [weak self] b, down in self?.session.input([Input.button(b, down)]) }
         keyField.onText = { [weak self] t in self?.keyboard.text(t) }
         keyField.onBackspace = { [weak self] in self?.keyboard.press("Backspace") }
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
-        shortcutsInput = UIHostingController(rootView: ShortcutInputPanel(
-            state: keyboard, os: session.os, page: inputPage,
+        customInput = UIHostingController(rootView: KeyboardInputPanel(
+            state: keyboard,
+            session: session,
+            page: inputPage,
             switchPage: { [weak self] page in self?.setInputPage(page) },
             hide: { [weak self] in self?.setKeyboard(false) },
             edit: { [weak self] item in self?.editShortcut(item) }
         ))
-        shortcutsInputView = UIInputView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 300),
-                                         inputViewStyle: .keyboard)
-        shortcutsInputView.backgroundColor = UIColor(Theme.bg)
-        shortcutsInput.view.backgroundColor = UIColor(Theme.bg)
-        shortcutsInput.view.translatesAutoresizingMaskIntoConstraints = false
-        shortcutsInputView.addSubview(shortcutsInput.view)
+        customInputView = UIInputView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 300),
+                                      inputViewStyle: .keyboard)
+        customInputView.backgroundColor = UIColor(Theme.bg)
+        customInput.view.backgroundColor = UIColor(Theme.bg)
+        customInput.view.translatesAutoresizingMaskIntoConstraints = false
+        customInputView.addSubview(customInput.view)
         NSLayoutConstraint.activate([
-            shortcutsInput.view.topAnchor.constraint(equalTo: shortcutsInputView.topAnchor),
-            shortcutsInput.view.leadingAnchor.constraint(equalTo: shortcutsInputView.leadingAnchor),
-            shortcutsInput.view.trailingAnchor.constraint(equalTo: shortcutsInputView.trailingAnchor),
-            shortcutsInput.view.bottomAnchor.constraint(equalTo: shortcutsInputView.bottomAnchor)
+            customInput.view.topAnchor.constraint(equalTo: customInputView.topAnchor),
+            customInput.view.leadingAnchor.constraint(equalTo: customInputView.leadingAnchor),
+            customInput.view.trailingAnchor.constraint(equalTo: customInputView.trailingAnchor),
+            customInput.view.bottomAnchor.constraint(equalTo: customInputView.bottomAnchor)
         ])
         accessory = UIHostingController(rootView: KeyBar(
-            state: keyboard, os: session.os, page: inputPage,
+            state: keyboard,
+            os: session.os,
+            page: inputPage,
             switchPage: { [weak self] page in self?.setInputPage(page) },
             hide: { [weak self] in self?.setKeyboard(false) }
         ))
         accessory.view.backgroundColor = .clear
         accessory.sizingOptions = [.intrinsicContentSize]
-        accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
+        accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 86)
         accessory.view.autoresizingMask = [.flexibleWidth]
         keyField.inputAccessoryView = accessory.view
         view.addSubview(keyField)
+
+        edgeRailHost = UIHostingController(rootView: makeEdgeRail())
+        edgeRailHost.view.backgroundColor = .clear
+        addChild(edgeRailHost)
+        view.addSubview(edgeRailHost.view)
+        edgeRailHost.didMove(toParent: self)
+
+        scrollbarHost = UIHostingController(rootView: makeScrollbar(compact: false))
+        scrollbarHost.view.backgroundColor = .clear
+        addChild(scrollbarHost)
+        view.addSubview(scrollbarHost.view)
+        scrollbarHost.didMove(toParent: self)
+
+        mouseBarHost = UIHostingController(rootView: VirtualMouseBar(state: virtualMouse))
+        mouseBarHost.view.backgroundColor = .clear
+        mouseBarHost.sizingOptions = [.intrinsicContentSize]
+        addChild(mouseBarHost)
+        view.addSubview(mouseBarHost.view)
+        mouseBarHost.didMove(toParent: self)
+
+        edgeGrabber.backgroundColor = .clear
+        edgeGrabberPill.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        edgeGrabberPill.layer.cornerRadius = 2
+        edgeGrabber.addSubview(edgeGrabberPill)
+        edgeGrabber.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(edgeTapMenu)))
+        view.addSubview(edgeGrabber)
 
         menuButton.onTap = { [weak self] in self?.openMenu() }
         view.addSubview(menuButton)
@@ -295,12 +381,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
         view.addGestureRecognizer(hover)
-        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
-        scroll.allowedScrollTypesMask = .all
-        scroll.allowedTouchTypes = []
-        scroll.cancelsTouchesInView = false
-        scroll.delegate = self
-        view.addGestureRecognizer(scroll)
+        scrollGesture = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
+        scrollGesture.allowedScrollTypesMask = .all
+        scrollGesture.allowedTouchTypes = []
+        scrollGesture.cancelsTouchesInView = false
+        scrollGesture.delegate = self
+        view.addGestureRecognizer(scrollGesture)
+        edgePan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeSwipeMenu(_:)))
+        edgePan.edges = .right
+        edgePan.delegate = self
+        view.addGestureRecognizer(edgePan)
         view.addInteraction(UIPointerInteraction(delegate: self))
 
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -353,6 +443,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        applyOrientation()
         session.decoder.setLayer(video.displayLayer)
         becomeFirstResponder()
         onScreen = true
@@ -411,6 +502,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.viewWillDisappear(animated)
         game.releaseAll()
         releaseKeys()
+        virtualMouse.releaseAll()
         onScreen = false
         gamepadsChanged()
     }
@@ -430,8 +522,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.phase
         _ = session.videoSize
         _ = session.mouseLock
+        _ = session.hostOs
         _ = session.hello
+        _ = app.settings.autoRotate
         _ = app.settings.navKeys
+        _ = app.settings.floatingBall
+        _ = app.settings.virtualScrollbar
+        _ = app.settings.virtualMouseButtons
         updateMode()
         updateOrientation()
         updateNavBar()
@@ -440,6 +537,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if session.phase != .live {
             game.releaseAll()
             releaseKeys()
+            virtualMouse.releaseAll()
         }
     }
 
@@ -448,13 +546,123 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         if l?.usesPad != true { gamepads?.screen(nil) }
+        updateFloatingControls()
+    }
+
+    private func makeEdgeRail() -> RightQuickRail {
+        let canRotate = UIDevice.current.userInterfaceIdiom == .phone
+        return RightQuickRail(
+            viewOnly: session.viewOnly,
+            compactOnly: keyboardHeight > 0,
+            keyboardOpen: keyField.isFirstResponder || keyboardHeight > 0,
+            activeTab: inputPage.selected,
+            canRotate: canRotate,
+            onMenu: { [weak self] in self?.openMenu() },
+            onKeyboard: { [weak self] in self?.toggleKeyboardTab(KeyboardTab.ime.rawValue) },
+            onShortcuts: { [weak self] in self?.toggleKeyboardTab(KeyboardTab.shortcuts.rawValue) },
+            onSecondary: { [weak self] in
+                if canRotate { self?.rotate() } else { self?.fitScreen() }
+            }
+        )
+    }
+
+    private func makeScrollbar(compact: Bool) -> VirtualScrollbarView {
+        VirtualScrollbarView(compact: compact) { [weak self] dy in
+            self?.wheel(0, dy)
+        }
+    }
+
+    private func updateFloatingControls() {
+        let live = session.phase == .live
+        let kbOpen = keyboardHeight > 0
+        let gameActive = game.layout != nil && !session.os.isPhone && !kbOpen
+        let showBall = live && app.settings.floatingBall
+        let showRail = live && !app.settings.floatingBall
+        let showScroll = live && !session.viewOnly && app.settings.virtualScrollbar && !kbOpen && !gameActive
+        let showMouse = live && !session.viewOnly && !session.os.isPhone && app.settings.virtualMouseButtons && !kbOpen && !gameActive
+
+        menuButton.isHidden = !showBall
+        edgeGrabber.isHidden = !showBall
+        edgeRailHost.view.isHidden = !showRail
+        scrollbarHost.view.isHidden = !showScroll
+        mouseBarHost.view.isHidden = !showMouse
+
+        if !showMouse { virtualMouse.releaseAll() }
+        edgeRailHost.rootView = makeEdgeRail()
+        let compact = view.bounds.width > view.bounds.height
+        if lastScrollCompact != compact {
+            lastScrollCompact = compact
+            scrollbarHost.rootView = makeScrollbar(compact: compact)
+        }
+        view.setNeedsLayout()
     }
 
     private func updateOverlay() {
         let live = session.phase == .live
         let hide = live && ui.hasVideo
         overlayHost.view.isHidden = hide
-        menuButton.isHidden = !live
+        updateFloatingControls()
+    }
+
+    private func layoutFloatingControls() {
+        let b = view.bounds
+        let safe = view.safeAreaInsets
+        let area = b.inset(by: safe)
+        let compact = b.width > b.height
+        if lastScrollCompact != compact {
+            lastScrollCompact = compact
+            scrollbarHost.rootView = makeScrollbar(compact: compact)
+        }
+
+        let navShowing = navHost?.view.isHidden == false
+        let bottomObstruction = max(keyboardHeight, navShowing ? 52 + safe.bottom : safe.bottom)
+        let usableBottom = b.height - bottomObstruction - 8
+
+        menuButton.layoutIn(area)
+
+        let grabH: CGFloat = 144
+        let grabW: CGFloat = 22
+        edgeGrabber.frame = CGRect(x: b.width - safe.right - grabW, y: max(area.minY + 4, area.midY - grabH / 2), width: grabW, height: grabH)
+        edgeGrabberPill.frame = CGRect(x: grabW - 7, y: (grabH - 44) / 2, width: 4, height: 44)
+
+        let railW: CGFloat = 42
+        let railH: CGFloat = keyboardHeight > 0 ? 44 : (session.viewOnly ? 86 : 168)
+        let scrollW: CGFloat = 30
+        let scrollH: CGFloat = compact ? 122 : 152
+        let showScroll = !scrollbarHost.view.isHidden
+
+        if !app.settings.floatingBall {
+            let groupH = railH + (showScroll ? 10 + scrollH : 0)
+            let groupY = max(area.minY + 4, area.minY + (usableBottom - area.minY - groupH) / 2)
+            edgeRailHost.view.frame = CGRect(x: b.width - safe.right - railW, y: groupY, width: railW, height: railH)
+            scrollbarHost.view.frame = CGRect(x: b.width - safe.right - scrollW - 6, y: groupY + railH + 10, width: scrollW, height: scrollH)
+        } else {
+            edgeRailHost.view.frame = CGRect(x: b.width - safe.right - railW, y: area.midY - railH / 2, width: railW, height: railH)
+            scrollbarHost.view.frame = CGRect(x: b.width - safe.right - scrollW - 10, y: max(area.minY + 8, usableBottom - scrollH - 10), width: scrollW, height: scrollH)
+        }
+
+        let intrinsicMouseW = mouseBarHost.view.intrinsicContentSize.width
+        let mouseW = min(250, max(intrinsicMouseW.isFinite && intrinsicMouseW > 0 ? intrinsicMouseW : 204, 196))
+        let mouseH: CGFloat = 38
+        mouseBarHost.view.frame = CGRect(x: area.minX + 10, y: max(area.minY + 8, usableBottom - mouseH - 6), width: mouseW, height: mouseH)
+    }
+
+    private func bringChromeToFront() {
+        if let nav = navHost { view.bringSubviewToFront(nav.view) }
+        view.bringSubviewToFront(edgeRailHost.view)
+        view.bringSubviewToFront(scrollbarHost.view)
+        view.bringSubviewToFront(mouseBarHost.view)
+        view.bringSubviewToFront(edgeGrabber)
+        view.bringSubviewToFront(menuButton)
+        view.bringSubviewToFront(bannerHost.view)
+        view.bringSubviewToFront(overlayHost.view)
+        if let backdrop = drawerBackdrop { view.bringSubviewToFront(backdrop) }
+        if let container = drawerContainer { view.bringSubviewToFront(container) }
+    }
+
+    private func drawerWidth(for bounds: CGRect) -> CGFloat {
+        let landscape = bounds.width > bounds.height
+        return min(360, bounds.width * (landscape ? 0.56 : 0.86))
     }
 
     override func viewDidLayoutSubviews() {
@@ -463,13 +671,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         overlayHost.view.frame = b
         game.frame = availableRect()
         game.setNeedsLayout()
-        menuButton.layoutIn(b.inset(by: view.safeAreaInsets))
+        layoutFloatingControls()
         let bannerSize = bannerHost.view.intrinsicContentSize
         let w = min(b.width - 32, max(bannerSize.width, 10))
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
+        }
+        if let backdrop = drawerBackdrop, let container = drawerContainer, !drawerSwiping {
+            backdrop.frame = b
+            let dw = drawerWidth(for: b)
+            container.frame = CGRect(x: b.width - dw, y: 0, width: dw, height: b.height)
         }
         layoutVideo()
     }
@@ -519,25 +732,40 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func updateOrientation() {
-        guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
-        if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
-            apply(vs.height > vs.width)
-        } else if orientationPortrait == nil, session.os.isPhone {
-            apply(true)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        if autoRotate != app.settings.autoRotate {
+            autoRotate = app.settings.autoRotate
+            orientation.clearChoice()
+        }
+        orientation.remoteOs(session.os)
+        applyOrientation()
+    }
+
+    private func applyOrientation() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let mask = desiredOrientationMask
+        let lockChanged = AppDelegate.orientationLock != mask
+        AppDelegate.orientationLock = mask
+        if lockChanged {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        if let scene = view.window?.windowScene, appliedOrientationMask != mask {
+            appliedOrientationMask = mask
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
         }
     }
 
-    private func apply(_ portrait: Bool) {
-        if orientationPortrait == portrait { return }
-        orientationPortrait = portrait
-        AppDelegate.orientationLock = portrait ? .portrait : .landscape
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: portrait ? .portrait : .landscape)) { _ in }
-    }
-
     func rotate() {
-        manualOrientation = true
-        apply(!(orientationPortrait ?? (view.bounds.height > view.bounds.width)))
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let currentLandscape: Bool
+        if autoRotate && orientation.chosen == nil {
+            currentLandscape = view.bounds.width > view.bounds.height
+        } else {
+            currentLandscape = orientation.landscape
+        }
+        orientation.toggle(currentLandscape: currentLandscape)
+        applyOrientation()
     }
 
     private func updateMode() {
@@ -573,8 +801,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             view.addSubview(h.view)
             h.didMove(toParent: self)
             navHost = h
-            view.bringSubviewToFront(menuButton)
-            view.bringSubviewToFront(overlayHost.view)
+            bringChromeToFront()
         } else if !show, let h = navHost {
             h.willMove(toParent: nil)
             h.view.removeFromSuperview()
@@ -820,26 +1047,47 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func setKeyboard(_ on: Bool) {
         if on {
             game.releaseAll()
+            virtualMouse.releaseAll()
             keyField.becomeFirstResponder()
+            updateFloatingControls()
         } else {
             keyField.resignFirstResponder()
             setInputPage(0)
             becomeFirstResponder()
+            updateFloatingControls()
+        }
+    }
+
+    private func toggleKeyboardTab(_ tab: Int) {
+        guard !session.viewOnly else { return }
+        let active = keyField.isFirstResponder || keyboardHeight > 0
+        if active, (tab == KeyboardTab.ime.rawValue ? inputPage.selected != KeyboardTab.shortcuts.rawValue : inputPage.selected == tab) {
+            setKeyboard(false)
+            return
+        }
+        virtualMouse.releaseAll()
+        setInputPage(tab)
+        if !keyField.isFirstResponder {
+            setKeyboard(true)
         }
     }
 
     private func setInputPage(_ page: Int) {
         guard inputPage.selected != page else { return }
         inputPage.selected = page
-        if page == 1 {
-            let h = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : 300
-            shortcutsInputView.frame.size.height = min(max(h, 220), view.bounds.height * 0.6)
+        let custom = page != KeyboardTab.ime.rawValue
+        if custom {
+            let isLandscape = view.bounds.width > view.bounds.height
+            let minH: CGFloat = isLandscape ? 236 : 300
+            let baseH = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : minH
+            customInputView.frame.size.height = min(max(baseH, minH), view.bounds.height * 0.68)
         }
-        accessory.view.frame.size.height = 54
+        accessory.view.frame.size.height = 86
         accessory.view.invalidateIntrinsicContentSize()
-        keyField.inputAccessoryView = page == 1 ? nil : accessory.view
-        keyField.inputView = page == 1 ? shortcutsInputView : nil
+        keyField.inputAccessoryView = custom ? nil : accessory.view
+        keyField.inputView = custom ? customInputView : nil
         if keyField.isFirstResponder { keyField.reloadInputViews() }
+        updateFloatingControls()
     }
 
     private func editShortcut(_ item: SavedShortcut) {
@@ -850,7 +1098,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             save: { changed in ShortcutStore.shared.upsert(changed, for: os) },
             close: { [weak self] in
                 self?.dismiss(animated: true) { [weak self] in
-                    self?.setInputPage(1)
+                    self?.setInputPage(KeyboardTab.shortcuts.rawValue)
                     self?.setKeyboard(true)
                 }
             }
@@ -870,6 +1118,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if h == keyboardHeight { return }
         keyboardHeight = h
         game.isHidden = h > 0
+        updateFloatingControls()
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
@@ -930,6 +1179,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     @objc private func resignActive() {
         game.releaseAll()
         releaseKeys()
+        virtualMouse.releaseAll()
         session.input([Input.releaseAll()])
     }
 
@@ -1004,15 +1254,42 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if dx != 0 || dy != 0 { session.input([Input.wheel(dx, dy)], now: false) }
     }
 
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        g === scrollGesture || other === scrollGesture
+    }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
         session.phase == .live && !session.os.isPhone ? .hidden() : nil
     }
 
+    @objc private func edgeTapMenu() {
+        openMenu()
+    }
+
+    @objc private func edgeSwipeMenu(_ g: UIScreenEdgePanGestureRecognizer) {
+        guard session.phase == .live, drawerContainer == nil, presentedViewController == nil else { return }
+        switch g.state {
+        case .began:
+            gestures.cancel()
+        case .changed, .ended:
+            if g.translation(in: view).x < -28 || g.velocity(in: view).x < -280 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                openMenu()
+                g.isEnabled = false
+                g.isEnabled = true
+            }
+        default:
+            break
+        }
+    }
+
     private func openMenu() {
+        guard drawerContainer == nil else { return }
         game.releaseAll()
         releaseKeys()
+        virtualMouse.releaseAll()
+        if keyField.isFirstResponder { setKeyboard(false) }
+
         let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
@@ -1022,19 +1299,117 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             editGame: { [weak self] l in self?.dismissThen { self?.editGame(l) } },
             tips: { [weak self] in self?.dismissThen { self?.showTips() } },
             disconnect: { [weak self] in self?.dismissThen { self?.disconnect(confirm: true) } },
-            minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } }
+            minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } },
+            close: { [weak self] in self?.closeMenu() }
         ))
+
+        let b = view.bounds
+        let dw = drawerWidth(for: b)
+        let backdrop = UIControl(frame: b)
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        backdrop.alpha = 0
+        backdrop.addTarget(self, action: #selector(backdropTapped), for: .touchUpInside)
+
+        let container = UIView(frame: CGRect(x: b.width, y: 0, width: dw, height: b.height))
+        container.backgroundColor = UIColor(Theme.bg)
+        container.layer.cornerRadius = 24
+        container.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        container.clipsToBounds = true
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(drawerPan(_:)))
+        container.addGestureRecognizer(pan)
+
         let host = UIHostingController(rootView: menu)
         host.view.backgroundColor = UIColor(Theme.bg)
         host.overrideUserInterfaceStyle = .dark
-        if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-            sheet.preferredCornerRadius = 24
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        container.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: container.topAnchor),
+            host.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
+
+        view.addSubview(backdrop)
+        view.addSubview(container)
+        drawerBackdrop = backdrop
+        drawerContainer = container
+        drawerHost = host
+        bringChromeToFront()
+
+        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.4) {
+            backdrop.alpha = 1
+            container.frame.origin.x = b.width - dw
         }
-        host.presentationController?.delegate = self
-        present(host, animated: true)
+    }
+
+    @objc private func backdropTapped() {
+        closeMenu()
+    }
+
+    @objc private func drawerPan(_ g: UIPanGestureRecognizer) {
+        guard let container = drawerContainer, let backdrop = drawerBackdrop else { return }
+        let b = view.bounds
+        let dw = container.frame.width
+        let restX = b.width - dw
+        switch g.state {
+        case .began:
+            drawerSwiping = true
+            drawerDragOriginX = container.frame.origin.x
+        case .changed:
+            let tx = max(0, g.translation(in: view).x)
+            container.frame.origin.x = restX + tx
+            backdrop.alpha = max(0, 1 - tx / max(dw, 1))
+        case .ended, .cancelled:
+            drawerSwiping = false
+            let tx = container.frame.origin.x - restX
+            let vx = g.velocity(in: view).x
+            if g.state == .ended, (tx > dw * 0.25 || vx > 320) {
+                closeMenu()
+            } else {
+                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.3) {
+                    container.frame.origin.x = restX
+                    backdrop.alpha = 1
+                }
+            }
+        default:
+            drawerSwiping = false
+        }
+    }
+
+    private func closeMenu(animated: Bool = true, completion: (() -> Void)? = nil) {
+        guard let container = drawerContainer, let backdrop = drawerBackdrop, let host = drawerHost else {
+            completion?()
+            return
+        }
+        drawerBackdrop = nil
+        drawerContainer = nil
+        drawerHost = nil
+        drawerSwiping = false
+        view.endEditing(true)
+
+        let cleanup = { [weak self] in
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            container.removeFromSuperview()
+            backdrop.removeFromSuperview()
+            if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
+            completion?()
+        }
+        if animated {
+            let offX = view.bounds.width
+            UIView.animate(withDuration: 0.22, animations: {
+                backdrop.alpha = 0
+                container.frame.origin.x = offX
+            }, completion: { _ in
+                cleanup()
+            })
+        } else {
+            cleanup()
+        }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -1042,7 +1417,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func dismissThen(_ f: @escaping () -> Void) {
-        if let p = presentedViewController {
+        if drawerContainer != nil {
+            closeMenu(animated: true, completion: f)
+        } else if let p = presentedViewController {
             p.dismiss(animated: true) { [weak self] in
                 if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
                 f()
@@ -1101,8 +1478,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func close() {
+        closeMenu(animated: false)
         game.releaseAll()
         releaseKeys()
+        virtualMouse.releaseAll()
         app.closeSession()
     }
 }

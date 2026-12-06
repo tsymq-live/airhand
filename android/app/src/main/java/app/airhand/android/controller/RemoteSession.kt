@@ -23,6 +23,9 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.VirtualDisplayConfig
+import app.airhand.android.core.VirtualDisplayRes
+import app.airhand.android.core.VirtualDisplayState
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.data.DevicePrefs
 import app.airhand.android.data.ScaleMode
@@ -39,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
@@ -83,6 +88,7 @@ class RemoteSession(
         saved?.effectivePrefs(),
         app.account.resolveCloudPrefs(code, this.hostKey ?: saved?.hostKey),
     )
+    private val initialVirtualRes = VirtualDisplayRes.sanitize(initialPrefs?.virtualWidth, initialPrefs?.virtualHeight)
     private val defaultCodec = VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264
 
     val hostName = MutableStateFlow(saved?.title() ?: "")
@@ -99,6 +105,7 @@ class RemoteSession(
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(initialPrefs?.audio ?: app.settings.value.audio)
     val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
+    val clipboardSync = MutableStateFlow(initialPrefs?.clipboardSync ?: true)
 
     val mouseLock = MutableStateFlow(false)
 
@@ -124,22 +131,85 @@ class RemoteSession(
     @Volatile
     private var prefsUpdatedAt: Long = initialPrefs?.updatedAt ?: 0L
 
-    private fun exportPrefs(): DevicePrefs = DevicePrefs(
-        privacy = privacyPref,
-        audio = audioOn.value,
-        avSync = avSyncOn.value,
-        gamepad = gamepadEnabled.value,
-        quality = quality.value,
-        codec = _preferredCodec.value ?: "",
-        swapCtrlCommand = swapCtrlCommand.value,
-        displayName = preferredDisplayName,
-        touchMode = _preferredTouchMode.value,
-        tvScale = _tvScale.value.name.lowercase(),
-        updatedAt = prefsUpdatedAt.takeIf { it > 0L },
+    @Volatile
+    private var prefsDirtyByUser = false
+
+    val audioError = MutableStateFlow<String?>(null)
+
+    private val _guestThrottled = MutableStateFlow(false)
+    val guestThrottled: StateFlow<Boolean> = _guestThrottled.asStateFlow()
+
+    val privacyState = MutableStateFlow<PrivacyState?>(null)
+
+    val privacyDetail = MutableStateFlow<String?>(null)
+
+    @Volatile
+    private var privacyPref = initialPrefs?.privacy ?: false
+
+    @Volatile
+    private var privacyWanted = privacyPref
+
+    val virtualDisplayState = MutableStateFlow<VirtualDisplayState?>(null)
+    val virtualDisplayIndex = MutableStateFlow<Int?>(null)
+    val virtualDisplayWidth = MutableStateFlow(0)
+    val virtualDisplayHeight = MutableStateFlow(0)
+    val virtualDisplayDetail = MutableStateFlow<String?>(null)
+    val virtualWidth = MutableStateFlow(initialVirtualRes?.first ?: 0)
+    val virtualHeight = MutableStateFlow(initialVirtualRes?.second ?: 0)
+
+    @Volatile
+    private var virtualDisplayPref = initialPrefs?.virtualDisplay ?: false
+
+    @Volatile
+    private var virtualDisplayTouched = initialPrefs?.virtualDisplay != null || initialVirtualRes != null
+
+    @Volatile
+    private var virtualDisplayWanted = virtualDisplayPref || privacyPref
+
+    val gamepadState = MutableStateFlow<GamepadSupport?>(null)
+
+    val gamepadDetail = MutableStateFlow<String?>(null)
+
+    val gamepadEnabled = MutableStateFlow(initialPrefs?.gamepad ?: true)
+
+    val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
+
+    @Volatile
+    var onReleaseAll: (() -> Unit)? = null
+
+    @Volatile
+    var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
+    val quality = MutableStateFlow(
+        initialPrefs?.quality?.let { q ->
+            if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
+        } ?: Preset.of(app.settings.value.preset).quality(defaultCodec),
     )
+
+    private fun exportPrefs(): DevicePrefs {
+        val hasVirtual = virtualDisplayTouched || virtualDisplayPref || (virtualWidth.value > 0 && virtualHeight.value > 0)
+        val vRes = if (hasVirtual) VirtualDisplayRes.sanitize(virtualWidth.value, virtualHeight.value) else null
+        return DevicePrefs(
+            privacy = privacyPref,
+            virtualDisplay = if (hasVirtual) virtualDisplayPref else null,
+            virtualWidth = vRes?.first,
+            virtualHeight = vRes?.second,
+            audio = audioOn.value,
+            avSync = avSyncOn.value,
+            clipboardSync = clipboardSync.value,
+            gamepad = gamepadEnabled.value,
+            quality = quality.value,
+            codec = _preferredCodec.value ?: "",
+            swapCtrlCommand = swapCtrlCommand.value,
+            displayName = preferredDisplayName,
+            touchMode = _preferredTouchMode.value,
+            tvScale = _tvScale.value.name.lowercase(),
+            updatedAt = prefsUpdatedAt.takeIf { it > 0L },
+        )
+    }
 
     private fun persistPrefs(bumpTimestamp: Boolean = true) {
         if (bumpTimestamp) {
+            prefsDirtyByUser = true
             prefsUpdatedAt = maxOf(System.currentTimeMillis(), prefsUpdatedAt + 1L)
         }
         val p = exportPrefs()
@@ -147,6 +217,50 @@ class RemoteSession(
         val osName = grantOs.ifBlank { hostOs.value }
         app.devices.savePrefs(code, p, hostName = name, hostOs = osName, hostKey = hostKey)
         app.account.syncDevicePrefsAsync(code, name, osName, hostKey, resume, p)
+    }
+
+    private fun refreshCloudPrefsBeforeConnect() {
+        runBlocking {
+            withTimeoutOrNull(800L) {
+                runCatching { app.account.refreshDevices() }
+            }
+        }
+        if (prefsDirtyByUser) return
+        val latest = DevicePrefs.merge(
+            saved?.effectivePrefs(),
+            app.account.resolveCloudPrefs(code, this.hostKey ?: saved?.hostKey),
+        ) ?: return
+        val nextTs = latest.updatedAt ?: 0L
+        if (nextTs <= prefsUpdatedAt) return
+        prefsUpdatedAt = nextTs
+        latest.privacy?.let {
+            privacyPref = it
+            privacyWanted = it
+        }
+        val latestRes = VirtualDisplayRes.sanitize(latest.virtualWidth, latest.virtualHeight)
+        if (latest.virtualDisplay != null || latestRes != null) {
+            virtualDisplayTouched = true
+            virtualDisplayPref = latest.virtualDisplay ?: virtualDisplayPref
+            virtualWidth.value = latestRes?.first ?: 0
+            virtualHeight.value = latestRes?.second ?: 0
+        }
+        virtualDisplayWanted = virtualDisplayPref || privacyPref
+        latest.audio?.let { audioOn.value = it }
+        latest.avSync?.let { avSyncOn.value = it }
+        latest.clipboardSync?.let { clipboardSync.value = it }
+        latest.gamepad?.let { gamepadEnabled.value = it }
+        latest.swapCtrlCommand?.let { swapCtrlCommand.value = it }
+        latest.codec?.let { _preferredCodec.value = it }
+        latest.touchMode?.let { _preferredTouchMode.value = it }
+        latest.tvScale?.let { scaleName ->
+            ScaleMode.entries.firstOrNull { it.name.equals(scaleName, ignoreCase = true) }?.let {
+                _tvScale.value = it
+            }
+        }
+        latest.displayName?.let { preferredDisplayName = it }
+        latest.quality?.let { q ->
+            quality.value = if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
+        }
     }
 
     fun setSwapCtrlCommand(on: Boolean) {
@@ -168,40 +282,6 @@ class RemoteSession(
         _tvScale.value = scale
         persistPrefs()
     }
-
-    val audioError = MutableStateFlow<String?>(null)
-
-    private val _guestThrottled = MutableStateFlow(false)
-    val guestThrottled: StateFlow<Boolean> = _guestThrottled.asStateFlow()
-
-    val privacyState = MutableStateFlow<PrivacyState?>(null)
-
-    val privacyDetail = MutableStateFlow<String?>(null)
-
-    @Volatile
-    private var privacyPref = initialPrefs?.privacy ?: false
-
-    @Volatile
-    private var privacyWanted = privacyPref
-
-    val gamepadState = MutableStateFlow<GamepadSupport?>(null)
-
-    val gamepadDetail = MutableStateFlow<String?>(null)
-
-    val gamepadEnabled = MutableStateFlow(initialPrefs?.gamepad ?: true)
-
-    val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
-
-    @Volatile
-    var onReleaseAll: (() -> Unit)? = null
-
-    @Volatile
-    var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        initialPrefs?.quality?.let { q ->
-            if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
-        } ?: Preset.of(app.settings.value.preset).quality(defaultCodec),
-    )
 
     private val _clipboard = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -295,12 +375,16 @@ class RemoteSession(
                     _phase.value = Phase.Failed(serverProblem)
                     break
                 }
+                if (!connectedOnce && app.account.state.value.signedIn) {
+                    refreshCloudPrefsBeforeConnect()
+                }
                 val h = client.handle()
                 val settings = currentSettings()
                 sentSettings = settings
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val vd = if (virtualDisplayWanted) VirtualDisplayConfig(on = true, width = virtualWidth.value, height = virtualHeight.value) else null
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, virtualDisplay = vd)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -314,6 +398,7 @@ class RemoteSession(
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
                     resetPrivacy()
+                    resetVirtualDisplay()
                     resetGamepads()
                     decoder.resetStream()
                     stats.value = null
@@ -389,6 +474,7 @@ class RemoteSession(
         sid = ok.getInt("sid")
         cursorSlots.clear()
         resetPrivacy()
+        resetVirtualDisplay()
         resetGamepads()
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
@@ -401,6 +487,7 @@ class RemoteSession(
         hostOs.value = grantOs
         if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
+        if (!clipboardSync.value) command { Commands.clipboardSync(it, false) }
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
     }
 
@@ -503,10 +590,12 @@ class RemoteSession(
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 val best = pickCodec(codecs)
                 if (quality.value.codec != best) setQuality(quality.value.copy(codec = best), fromUser = false) else refreshSettings()
-                preferredDisplayName?.takeIf { it.isNotBlank() }?.let { wanted ->
-                    val match = h.displays.firstOrNull { it.name == wanted }
-                    if (match != null && match.index != h.current) {
-                        command { Commands.display(it, match.index) }
+                if (!virtualDisplayWanted && virtualDisplayState.value?.active != true) {
+                    preferredDisplayName?.takeIf { it.isNotBlank() }?.let { wanted ->
+                        val match = h.displays.firstOrNull { it.name == wanted }
+                        if (match != null && match.index != h.current) {
+                            command { Commands.display(it, match.index) }
+                        }
                     }
                 }
             }
@@ -552,6 +641,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
+                if (!clipboardSync.value) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     scope.launch {
@@ -561,6 +651,7 @@ class RemoteSession(
                 }
             }
             "clipboardFiles" -> {
+                if (!clipboardSync.value) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -577,6 +668,21 @@ class RemoteSession(
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
+            }
+            "virtualDisplay" -> {
+                val wasActive = virtualDisplayState.value?.active == true
+                val s = VirtualDisplayState.fromWire(e.optStringOrNull("state"))
+                virtualDisplayIndex.value = if (e.has("display") && !e.isNull("display")) e.optInt("display") else null
+                virtualDisplayWidth.value = e.optInt("width")
+                virtualDisplayHeight.value = e.optInt("height")
+                virtualDisplayDetail.value = e.optStringOrNull("detail")
+                virtualDisplayState.value = s
+                if (s.active) {
+                    virtualDisplayWanted = true
+                } else if (s == VirtualDisplayState.UNAVAILABLE || s == VirtualDisplayState.FAILED || (wasActive && s == VirtualDisplayState.OFF)) {
+                    virtualDisplayWanted = false
+                    if (privacyState.value == PrivacyState.STARTING) privacyWanted = false
+                }
             }
             "gamepad" -> {
                 gamepadDetail.value = e.optStringOrNull("detail")
@@ -607,6 +713,14 @@ class RemoteSession(
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+    }
+
+    private fun resetVirtualDisplay() {
+        virtualDisplayState.value = null
+        virtualDisplayIndex.value = null
+        virtualDisplayWidth.value = 0
+        virtualDisplayHeight.value = 0
+        virtualDisplayDetail.value = null
     }
 
     fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
@@ -713,7 +827,7 @@ class RemoteSession(
 
     fun selectDisplay(index: Int) {
         displays.value.firstOrNull { it.index == index }?.name?.takeIf { it.isNotBlank() }?.let {
-            preferredDisplayName = it
+            if (index != virtualDisplayIndex.value) preferredDisplayName = it
         }
         command { Commands.display(it, index) }
         persistPrefs()
@@ -725,17 +839,81 @@ class RemoteSession(
         persistPrefs()
     }
 
+    private fun sendPrivacy(on: Boolean) {
+        if (privacyState.value == null || handle == 0L || sid < 0 || closed) return
+        command { Commands.privacy(it, on) }
+        privacyDetail.value = null
+        privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+    }
+
+    private fun sendVirtualDisplay(on: Boolean) {
+        if (virtualDisplayState.value == null || handle == 0L || sid < 0 || closed) return
+        command { Commands.virtualDisplay(it, on, virtualWidth.value, virtualHeight.value) }
+        virtualDisplayDetail.value = null
+        virtualDisplayState.value = if (on) VirtualDisplayState.STARTING else VirtualDisplayState.OFF
+        if (!on) {
+            virtualDisplayIndex.value = null
+            virtualDisplayWidth.value = 0
+            virtualDisplayHeight.value = 0
+        }
+    }
+
     fun setPrivacy(on: Boolean) {
         if (viewOnly) return
         val s = privacyState.value
         if (s != null && !s.usable) return
+        if (on && virtualDisplayState.value == VirtualDisplayState.UNAVAILABLE) return
+        if (on && !(virtualDisplayWanted || virtualDisplayState.value?.active == true)) {
+            virtualDisplayPref = true
+            virtualDisplayWanted = true
+            virtualDisplayTouched = true
+            sendVirtualDisplay(true)
+        }
         privacyPref = on
         privacyWanted = on
+        sendPrivacy(on)
         persistPrefs()
-        if (s == null || handle == 0L || sid < 0 || closed) return
-        command { Commands.privacy(it, on) }
-        privacyDetail.value = null
-        privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+    }
+
+    fun setVirtualDisplay(on: Boolean, width: Int? = null, height: Int? = null) {
+        if (viewOnly) return
+        val s = virtualDisplayState.value
+        if (on && s == VirtualDisplayState.UNAVAILABLE) return
+        if (width != null && height != null) {
+            val (w, h) = VirtualDisplayRes.clamp(width, height)
+            virtualWidth.value = w
+            virtualHeight.value = h
+        }
+        val privWasOn = privacyWanted || privacyState.value?.active == true
+        virtualDisplayPref = on
+        virtualDisplayWanted = on
+        virtualDisplayTouched = true
+        if (!on && privWasOn) {
+            privacyPref = false
+            privacyWanted = false
+            sendPrivacy(false)
+        }
+        sendVirtualDisplay(on)
+        persistPrefs()
+    }
+
+    fun setVirtualResolution(width: Int, height: Int) {
+        val (w, h) = VirtualDisplayRes.clamp(width, height)
+        val changed = virtualWidth.value != w || virtualHeight.value != h || !virtualDisplayTouched
+        virtualWidth.value = w
+        virtualHeight.value = h
+        virtualDisplayTouched = true
+        if (virtualDisplayWanted || virtualDisplayState.value?.active == true) {
+            sendVirtualDisplay(true)
+        }
+        if (changed) persistPrefs()
+    }
+
+    fun setClipboardSync(on: Boolean) {
+        if (clipboardSync.value == on) return
+        clipboardSync.value = on
+        command { Commands.clipboardSync(it, on) }
+        persistPrefs()
     }
 
     @Synchronized

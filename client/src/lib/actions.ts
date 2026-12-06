@@ -157,9 +157,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
-  const signedIn = Boolean(st.account?.signedIn);
-  const saved = resolveSavedTarget(st.devices, st.cloud, signedIn, code, opts);
-  const mergedPrefs = saved?.prefs ?? resolveMergedPrefs(st.devices, st.cloud, signedIn, code, opts.hostKey);
+  if (st.account?.signedIn) {
+    await refreshCloudDevicesIfStale(5000);
+  }
+  const latest = store.get();
+  const signedIn = Boolean(latest.account?.signedIn);
+  const saved = resolveSavedTarget(latest.devices, latest.cloud, signedIn, code, opts);
+  const mergedPrefs = saved?.prefs ?? resolveMergedPrefs(latest.devices, latest.cloud, signedIn, code, opts.hostKey);
   const effectiveSettings = opts.overrideQuality ? settings : (mergedPrefs.quality ?? settings);
   const initialPrefs: DevicePrefs = opts.overrideQuality
     ? { ...mergedPrefs, quality: settings, updatedAt: Date.now() }
@@ -737,6 +741,8 @@ export function toAccountError(e: unknown): AccountError {
   return { code: "unknown", message: e instanceof Error ? e.message : String(e) };
 }
 
+let lastCloudLoadAt = 0;
+
 export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
   const accountBackend = api.account;
   if (!accountBackend || !store.get().account?.signedIn) {
@@ -747,6 +753,7 @@ export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
   try {
     const snap = await accountBackend.listDevices();
     store.setCloud(snap);
+    lastCloudLoadAt = Date.now();
     return snap;
   } catch (e) {
     const err = toAccountError(e);
@@ -759,6 +766,15 @@ export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
   } finally {
     store.setCloudLoading(false);
   }
+}
+
+export async function refreshCloudDevicesIfStale(maxAgeMs = 5000): Promise<void> {
+  if (!api.account || !store.get().account?.signedIn) return;
+  if (store.get().cloud && Date.now() - lastCloudLoadAt < maxAgeMs) return;
+  await Promise.race([
+    loadCloudDevices(),
+    new Promise<null>((r) => setTimeout(() => r(null), 800)),
+  ]);
 }
 
 export function initAccount(): () => void {

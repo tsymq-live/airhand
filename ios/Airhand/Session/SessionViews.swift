@@ -181,21 +181,11 @@ struct KeyBar: View {
                     }
                     .padding(.horizontal, 8)
                 }
-                if ShortcutProfiles.supports(os) {
-                    keyButton(L.t(page.selected == 1 ? "menu_keyboard" : "menu_shortcuts"), highlight: .off) {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        switchPage(page.selected == 1 ? 0 : 1)
-                    }
-                    .padding(.leading, 6)
-                }
-                Button(action: hide) {
-                    Image(systemName: "keyboard.chevron.compact.down").font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white).frame(width: 46, height: 40)
-                }
-                .accessibilityLabel(L.t("hide_keyboard"))
             }
-            .frame(height: 50)
+            .frame(height: 44)
             .background(.ultraThinMaterial)
+
+            KeyboardTabBar(selected: page.selected, onSelect: switchPage, onHide: hide)
         }
         .preferredColorScheme(.dark)
     }
@@ -203,7 +193,7 @@ struct KeyBar: View {
     private func keyButton(_ label: String, highlight: KeyboardState.Sticky, _ f: @escaping () -> Void) -> some View {
         Button(action: f) {
             Text(label).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                .frame(minWidth: 42, minHeight: 36).padding(.horizontal, 6)
+                .frame(minWidth: 42, minHeight: 34).padding(.horizontal, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(highlight == .off ? Color.white.opacity(0.12) : (highlight == .locked ? Theme.c2 : Theme.c2.opacity(0.55)))
@@ -216,12 +206,9 @@ struct KeyBar: View {
     }
 }
 
-struct ShortcutInputPanel: View {
+struct ShortcutPanelContent: View {
     let state: KeyboardState
     let os: OsKind
-    let page: InputPageState
-    let switchPage: (Int) -> Void
-    let hide: () -> Void
     let edit: (SavedShortcut) -> Void
     @State private var editing = false
     @State private var flashedShortcut: String?
@@ -231,8 +218,6 @@ struct ShortcutInputPanel: View {
         let store = ShortcutStore.shared
         let items = store.list(for: os)
         VStack(spacing: 0) {
-            KeyBar(state: state, os: os, page: page, switchPage: switchPage, hide: hide)
-
             HStack {
                 Button { edit(SavedShortcut.custom()) } label: {
                     Label(L.t("shortcut_add"), systemImage: "plus")
@@ -305,7 +290,6 @@ struct ShortcutInputPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.bg)
-        .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(.dark)
     }
 

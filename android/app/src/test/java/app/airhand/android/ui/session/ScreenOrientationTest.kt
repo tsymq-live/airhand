@@ -1,61 +1,68 @@
 package app.airhand.android.ui.session
 
+import app.airhand.android.core.OsKind
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenOrientationTest {
     @Test
-    fun landscapeUntilTheRemotePictureIsKnown() {
+    fun computersAndUnknownDefaultToLandscape() {
         assertTrue(ScreenOrientation().landscape)
+        assertTrue(ScreenOrientation(OsKind.UNKNOWN).landscape)
+        assertTrue(ScreenOrientation(OsKind.WINDOWS).landscape)
+        assertTrue(ScreenOrientation(OsKind.MAC).landscape)
+        assertTrue(ScreenOrientation(OsKind.LINUX).landscape)
     }
 
     @Test
-    fun followsTheRemotePicture() {
+    fun phonesDefaultToPortrait() {
+        assertFalse(ScreenOrientation(OsKind.ANDROID).landscape)
+        assertFalse(ScreenOrientation(OsKind.IOS).landscape)
+    }
+
+    @Test
+    fun remoteOsUpdatesDefaultUntilUserManuallyRotates() {
         val o = ScreenOrientation()
-        o.remote(1080, 2400)
+        o.remoteOs(OsKind.UNKNOWN)
+        assertTrue(o.landscape)
+        o.remoteOs(OsKind.ANDROID)
         assertFalse(o.landscape)
-        o.remote(2400, 1080)
-        assertTrue(o.landscape)
-        o.remote(1000, 1000)
-        assertTrue(o.landscape)
-    }
-
-    @Test
-    fun ignoresEmptySizes() {
-        val o = ScreenOrientation()
-        o.remote(1080, 2400)
-        o.remote(0, 0)
+        o.remoteOs(OsKind.UNKNOWN)
         assertFalse(o.landscape)
+        o.remoteOs(OsKind.WINDOWS)
+        assertTrue(o.landscape)
     }
 
     @Test
-    fun theMenuSwitchesToTheOtherOrientation() {
-        val o = ScreenOrientation()
+    fun manualToggleLocksOrientationAgainstSubsequentRemoteOsUpdates() {
+        val o = ScreenOrientation(OsKind.WINDOWS)
+        assertNull(o.chosen)
         o.toggle()
+        assertEquals(false, o.chosen)
         assertFalse(o.landscape)
-        o.toggle()
-        assertTrue(o.landscape)
-    }
 
-    @Test
-    fun theChoiceStaysWhileTheRemoteKeepsItsOrientation() {
-        val o = ScreenOrientation()
-        o.remote(1920, 1080)
-        o.toggle()
-        o.remote(1280, 720)
+        o.remoteOs(OsKind.WINDOWS)
         assertFalse(o.landscape)
+        o.remoteOs(OsKind.ANDROID)
+        assertFalse(o.landscape)
+
+        o.toggle()
+        assertEquals(true, o.chosen)
+        assertTrue(o.landscape)
     }
 
     @Test
-    fun followsTheRemoteAgainWhenItRotates() {
-        val o = ScreenOrientation()
-        o.remote(1080, 2400)
-        o.toggle()
+    fun toggleWithExplicitCurrentAndClearChoice() {
+        val o = ScreenOrientation(OsKind.ANDROID)
+        o.toggle(currentLandscape = false)
+        assertEquals(true, o.chosen)
         assertTrue(o.landscape)
-        o.remote(2400, 1080)
-        assertTrue(o.landscape)
-        o.remote(1080, 2400)
+
+        o.clearChoice()
+        assertNull(o.chosen)
         assertFalse(o.landscape)
     }
 }

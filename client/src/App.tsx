@@ -15,6 +15,7 @@ import {
   initAccount,
   initSettings,
   loadDevices,
+  refreshCloudDevicesIfStale,
   refreshSettings,
   syncKeyboardLock,
 } from "./lib/actions";
@@ -63,6 +64,14 @@ function Console() {
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);
+    const onFocusRefresh = () => {
+      void refreshCloudDevicesIfStale(5000);
+    };
+    const onVisibilityRefresh = () => {
+      if (document.visibilityState === "visible") void refreshCloudDevicesIfStale(5000);
+    };
+    window.addEventListener("focus", onFocusRefresh);
+    document.addEventListener("visibilitychange", onVisibilityRefresh);
     const onKey = (e: KeyboardEvent) => {
       if (store.get().appLocked) return;
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
@@ -98,6 +107,8 @@ function Console() {
       unGpu?.();
       unClose?.();
       unWinFs();
+      window.removeEventListener("focus", onFocusRefresh);
+      document.removeEventListener("visibilitychange", onVisibilityRefresh);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("contextmenu", noMenu);
       window.removeEventListener("beforeunload", confirmLeave);

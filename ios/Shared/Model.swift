@@ -201,6 +201,61 @@ enum PrivacyState: String, CaseIterable {
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
+enum VirtualDisplayState: String, CaseIterable {
+    case unavailable
+    case off
+    case starting
+    case on
+    case failed
+
+    static func fromWire(_ s: String?) -> VirtualDisplayState {
+        s.flatMap(VirtualDisplayState.init(rawValue:)) ?? .unavailable
+    }
+
+    var active: Bool { self == .on || self == .starting }
+    var usable: Bool { self != .unavailable }
+}
+
+struct VirtualDisplayConfig: Equatable {
+    var on: Bool = true
+    var width: Int = 0
+    var height: Int = 0
+
+    var json: JSON {
+        ["on": on, "width": width, "height": height]
+    }
+}
+
+enum VirtualDisplayRes {
+    static let minWidth = 640
+    static let maxWidth = 7680
+    static let minHeight = 480
+    static let maxHeight = 4320
+
+    static let presets: [(width: Int, height: Int)] = [
+        (0, 0),
+        (1280, 720),
+        (1600, 900),
+        (1920, 1080),
+        (1920, 1200),
+        (2560, 1440),
+        (2560, 1600),
+        (3440, 1440),
+        (3840, 2160)
+    ]
+
+    static func sanitize(width: Int?, height: Int?) -> (width: Int, height: Int)? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        let w = min(max(width, minWidth), maxWidth) & ~1
+        let h = min(max(height, minHeight), maxHeight) & ~1
+        return (w, h)
+    }
+
+    static func clamp(width: Int, height: Int) -> (width: Int, height: Int) {
+        sanitize(width: width, height: height) ?? (0, 0)
+    }
+}
+
 enum GamepadSupport: String, CaseIterable {
     case unsupported
     case noDriver

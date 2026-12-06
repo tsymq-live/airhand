@@ -319,7 +319,7 @@ fun SettingsTab(
                     CategoryRow(
                         Icons.Outlined.SportsEsports,
                         stringResource(R.string.cat_on_screen_keys),
-                        "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
+                        "${stringResource(if (s.floatingBall) R.string.control_entry_floating_ball else R.string.control_entry_virtual_keys)} · ${stringResource(R.string.virtual_scrollbar)} ${if (s.virtualScrollbar) onText else offText}",
                     ) { category = SettingsCategory.ON_SCREEN_KEYS }
                 }
 
@@ -444,6 +444,20 @@ fun SettingsTab(
                     }
                     SettingsCategory.ON_SCREEN_KEYS -> {
                         SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(
+                                Icons.Outlined.SportsEsports,
+                                stringResource(R.string.control_entry),
+                                stringResource(if (s.floatingBall) R.string.control_entry_floating_ball else R.string.control_entry_virtual_keys),
+                            ) { dialog = "controlEntry" }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.SwapVert, stringResource(R.string.virtual_scrollbar), stringResource(R.string.virtual_scrollbar_desc), s.virtualScrollbar) { v ->
+                                app.updateSettings { it.copy(virtualScrollbar = v) }
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Mouse, stringResource(R.string.virtual_mouse_buttons), stringResource(R.string.virtual_mouse_buttons_desc), s.virtualMouseButtons) { v ->
+                                app.updateSettings { it.copy(virtualMouseButtons = v) }
+                            }
+                            SettingsDivider()
                             Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
                                 app.updateSettings { it.copy(navKeys = v) }
                             }
@@ -635,6 +649,19 @@ fun SettingsTab(
             },
             onDismiss = { dialog = null },
             onSelect = { c -> dialog = null; app.updateSettings { it.copy(updateChannel = c) } },
+        )
+        "controlEntry" -> ChoiceDialog(
+            title = stringResource(R.string.control_entry),
+            options = listOf(false, true),
+            selected = s.floatingBall,
+            label = { fb ->
+                ChoiceLabel(
+                    stringResource(if (fb) R.string.control_entry_floating_ball else R.string.control_entry_virtual_keys),
+                    stringResource(if (fb) R.string.control_entry_floating_ball_desc else R.string.control_entry_virtual_keys_desc),
+                )
+            },
+            onDismiss = { dialog = null },
+            onSelect = { fb -> dialog = null; app.updateSettings { it.copy(floatingBall = fb) } },
         )
         "crashLog" -> CrashLogDialog(
             onDismiss = { dialog = null },

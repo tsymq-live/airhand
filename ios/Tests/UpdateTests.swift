@@ -89,13 +89,94 @@ final class UpdateTests: XCTestCase {
         let def = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertEqual(def.updateChannel, "stable")
         XCTAssertTrue(def.checkUpdates)
+        XCTAssertFalse(def.floatingBall)
+        XCTAssertTrue(def.virtualScrollbar)
+        XCTAssertTrue(def.virtualMouseButtons)
+        XCTAssertFalse(def.autoRotate)
         var s = AppSettings()
         s.updateChannel = "prerelease"
         s.checkUpdates = false
+        s.floatingBall = true
+        s.virtualScrollbar = false
+        s.virtualMouseButtons = false
+        s.autoRotate = true
         let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(back.updateChannel, "prerelease")
         XCTAssertFalse(back.checkUpdates)
+        XCTAssertTrue(back.floatingBall)
+        XCTAssertFalse(back.virtualScrollbar)
+        XCTAssertFalse(back.virtualMouseButtons)
+        XCTAssertTrue(back.autoRotate)
         let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"updateChannel":"beta"}"#.utf8))
         XCTAssertEqual(odd.updateChannel, "stable")
+    }
+
+    func testScreenOrientation() {
+        XCTAssertTrue(ScreenOrientation().landscape)
+        XCTAssertTrue(ScreenOrientation(initialOs: .unknown).landscape)
+        XCTAssertTrue(ScreenOrientation(initialOs: .windows).landscape)
+        XCTAssertTrue(ScreenOrientation(initialOs: .mac).landscape)
+        XCTAssertTrue(ScreenOrientation(initialOs: .linux).landscape)
+        XCTAssertFalse(ScreenOrientation(initialOs: .android).landscape)
+        XCTAssertFalse(ScreenOrientation(initialOs: .ios).landscape)
+
+        var o = ScreenOrientation()
+        o.remoteOs(.unknown)
+        XCTAssertTrue(o.landscape)
+        o.remoteOs(.android)
+        XCTAssertFalse(o.landscape)
+        o.remoteOs(.unknown)
+        XCTAssertFalse(o.landscape)
+        o.remoteOs(.windows)
+        XCTAssertTrue(o.landscape)
+
+        XCTAssertNil(o.chosen)
+        o.toggle()
+        XCTAssertEqual(o.chosen, false)
+        XCTAssertFalse(o.landscape)
+        o.remoteOs(.windows)
+        XCTAssertFalse(o.landscape)
+        o.remoteOs(.android)
+        XCTAssertFalse(o.landscape)
+
+        o.toggle(currentLandscape: false)
+        XCTAssertEqual(o.chosen, true)
+        XCTAssertTrue(o.landscape)
+        o.clearChoice()
+        XCTAssertNil(o.chosen)
+        XCTAssertFalse(o.landscape)
+    }
+
+    func testVirtualScrollMathAndMouseRelease() {
+        var acc: CGFloat = 0
+        var total = 0
+        for _ in 0..<4 {
+            let (step, rem) = VirtualScrollMath.dragWheelDelta(dragDyPx: 1, density: 2, speedPercent: 100, acc: acc)
+            total += step
+            acc = rem
+        }
+        XCTAssertLessThan(total, 0)
+        XCTAssertGreaterThan(VirtualScrollMath.dragWheelDelta(dragDyPx: -20, density: 2, speedPercent: 100, acc: 0).0, 0)
+
+        XCTAssertEqual(VirtualScrollMath.edgeAutoScrollStep(normalized: 0), 0)
+        XCTAssertEqual(VirtualScrollMath.edgeAutoScrollStep(normalized: 0.71), 0)
+        XCTAssertEqual(VirtualScrollMath.edgeAutoScrollStep(normalized: -0.71), 0)
+        XCTAssertGreaterThan(VirtualScrollMath.edgeAutoScrollStep(normalized: -1), 0)
+        XCTAssertLessThan(VirtualScrollMath.edgeAutoScrollStep(normalized: 1), 0)
+        XCTAssertGreaterThan(VirtualScrollMath.arrowStep(up: true), 0)
+        XCTAssertLessThan(VirtualScrollMath.arrowStep(up: false), 0)
+
+        let mouse = VirtualMouseState()
+        var events: [(String, Bool)] = []
+        mouse.sendButton = { b, down in events.append((b, down)) }
+        mouse.toggleDragLock()
+        XCTAssertTrue(mouse.dragLocked)
+        mouse.press("right")
+        XCTAssertTrue(mouse.held.contains("right"))
+        mouse.releaseAll()
+        XCTAssertFalse(mouse.dragLocked)
+        XCTAssertTrue(mouse.held.isEmpty)
+        XCTAssertEqual(events.filter { $0.0 == "left" && !$0.1 }.count, 1)
+        XCTAssertEqual(events.filter { $0.0 == "right" && !$0.1 }.count, 1)
     }
 }

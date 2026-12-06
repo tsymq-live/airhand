@@ -79,11 +79,71 @@ final class DevicePrefsTests: XCTestCase {
             code: "123456",
             name: "Studio",
             hostOs: "macOS",
-            prefs: DevicePrefs(privacy: true, audio: false, mic: true, codec: "", touchMode: "trackpad", updatedAt: 4200),
+            prefs: DevicePrefs(privacy: true, audio: false, mic: true, codec: "", touchMode: "trackpad", updatedAt: 4200)
         )
         let encoded = try JSONEncoder().encode(withPrefs)
         let roundTrip = try JSONDecoder().decode(SavedDevice.self, from: encoded)
         XCTAssertEqual(roundTrip, withPrefs)
+    }
+
+    func testVirtualDisplayAndClipboardSyncPrefs() throws {
+        XCTAssertEqual(VirtualDisplayRes.sanitize(width: 1921, height: 1081)?.width, 1920)
+        XCTAssertEqual(VirtualDisplayRes.sanitize(width: 1921, height: 1081)?.height, 1080)
+        XCTAssertEqual(VirtualDisplayRes.sanitize(width: 300, height: 9999)?.width, 640)
+        XCTAssertEqual(VirtualDisplayRes.sanitize(width: 300, height: 9999)?.height, 4320)
+        XCTAssertNil(VirtualDisplayRes.sanitize(width: 0, height: 1080))
+        XCTAssertEqual(VirtualDisplayRes.clamp(width: 0, height: 1080).width, 0)
+
+        let raw: JSON = [
+            "virtualDisplay": true,
+            "virtualWidth": 2561,
+            "virtualHeight": 1441,
+            "clipboardSync": false,
+            "swapCtrlCommand": true,
+            "updatedAt": 1000
+        ]
+        let parsed = try XCTUnwrap(DevicePrefs.parse(raw))
+        XCTAssertEqual(parsed.virtualDisplay, true)
+        XCTAssertEqual(parsed.virtualWidth, 2560)
+        XCTAssertEqual(parsed.virtualHeight, 1440)
+        XCTAssertEqual(parsed.clipboardSync, false)
+        XCTAssertEqual(parsed.swapCtrlCommand, true)
+        XCTAssertEqual(DevicePrefs.parse(parsed.json), parsed)
+
+        let olderCustom = DevicePrefs(virtualDisplay: true, virtualWidth: 1920, virtualHeight: 1080, updatedAt: 100)
+        let newerAuto = DevicePrefs(virtualDisplay: true, updatedAt: 200)
+        let mergedAuto = try XCTUnwrap(DevicePrefs.merge(local: olderCustom, cloud: newerAuto))
+        XCTAssertEqual(mergedAuto.virtualDisplay, true)
+        XCTAssertNil(mergedAuto.virtualWidth)
+        XCTAssertNil(mergedAuto.virtualHeight)
+
+        let newerLegacy = DevicePrefs(audio: false, updatedAt: 300)
+        let mergedLegacy = try XCTUnwrap(DevicePrefs.merge(local: olderCustom, cloud: newerLegacy))
+        XCTAssertEqual(mergedLegacy.virtualDisplay, true)
+        XCTAssertEqual(mergedLegacy.virtualWidth, 1920)
+        XCTAssertEqual(mergedLegacy.virtualHeight, 1080)
+        XCTAssertEqual(mergedLegacy.audio, false)
+
+        let existing: JSON = [
+            "note": "keep",
+            "virtualDisplay": true,
+            "virtualWidth": 1920,
+            "virtualHeight": 1080
+        ]
+        let patchedAuto = DevicePrefs.patchCloudJson(
+            existing: existing,
+            next: DevicePrefs(virtualDisplay: true, clipboardSync: false, updatedAt: 9000)
+        )
+        XCTAssertEqual(patchedAuto.str("note"), "keep")
+        XCTAssertEqual(patchedAuto.optBool("virtualDisplay"), true)
+        XCTAssertNil(patchedAuto["virtualWidth"])
+        XCTAssertNil(patchedAuto["virtualHeight"])
+        XCTAssertEqual(patchedAuto.optBool("clipboardSync"), false)
+
+        let dev = SavedDevice(code: "123456", name: "Mac", hostOs: "macOS", prefs: parsed)
+        let coded = try JSONEncoder().encode(dev)
+        let decoded = try JSONDecoder().decode(SavedDevice.self, from: coded)
+        XCTAssertEqual(decoded, dev)
     }
 
     func testLocalDeviceIdentityMatchesByIdKeyAndCode() {
@@ -97,5 +157,15 @@ final class DevicePrefsTests: XCTestCase {
         let partial = LocalDeviceIdentity(deviceId: "", code: "000000", hostKey: "")
         XCTAssertFalse(partial.matches(deviceId: "", code: "000000", hostKey: ""))
         XCTAssertFalse(partial.matches(deviceId: "dev-other", code: "482913", hostKey: "aa11bb22"))
+    }
+
+    func testMachineIdStoreHashIsStableAndNormalized() {
+        XCTAssertNil(MachineIdStore.hash(""))
+        XCTAssertNil(MachineIdStore.hash("   \n"))
+        let a = MachineIdStore.hash("  1234-ABCD  ")
+        let b = MachineIdStore.hash("1234-abcd")
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a?.count, 64)
+        XCTAssertNotEqual(a, MachineIdStore.hash("other-device"))
     }
 }

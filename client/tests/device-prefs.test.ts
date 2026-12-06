@@ -272,4 +272,25 @@ test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同�
     virtualDisplay: true,
     updatedAt: 9000,
   });
+
+  const mergedAuto = mergeDevicePrefs(
+    { virtualDisplay: true, virtualWidth: 1920, virtualHeight: 1080, updatedAt: 100 },
+    { virtualDisplay: true, updatedAt: 200 },
+  );
+  assert.deepEqual(mergedAuto, {
+    virtualDisplay: true,
+    updatedAt: 200,
+  });
+
+  const mergedLegacy = mergeDevicePrefs(
+    { virtualDisplay: true, virtualWidth: 1920, virtualHeight: 1080, updatedAt: 100 },
+    { audio: false, updatedAt: 200 },
+  );
+  assert.deepEqual(mergedLegacy, {
+    virtualDisplay: true,
+    virtualWidth: 1920,
+    virtualHeight: 1080,
+    audio: false,
+    updatedAt: 200,
+  });
 });

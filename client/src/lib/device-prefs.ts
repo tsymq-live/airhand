@@ -232,6 +232,13 @@ export function mergeDevicePrefs(local?: DevicePrefs | null, cloud?: DevicePrefs
     fallback = c;
   }
   const merged: DevicePrefs = { ...fallback, ...primary };
+  if (
+    primary.virtualDisplay !== undefined &&
+    (primary.virtualWidth === undefined || primary.virtualHeight === undefined)
+  ) {
+    delete merged.virtualWidth;
+    delete merged.virtualHeight;
+  }
   const maxTs = Math.max(lt, ct);
   if (maxTs > 0) merged.updatedAt = maxTs;
   else delete merged.updatedAt;

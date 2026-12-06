@@ -386,4 +386,47 @@ mod tests {
             json!({ "type": "server", "state": { "state": "connecting" } })
         );
     }
+
+    #[test]
+    fn virtual_display_and_clipboard_sync_commands_parse() {
+        let connect: Cmd = serde_json::from_str(
+            r#"{"cmd":"connect","code":"123456","virtualDisplay":{"on":true,"width":2560,"height":1440}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            connect,
+            Cmd::Connect { code, opts }
+                if code == "123456"
+                    && opts.virtual_display
+                        == Some(airhand_proto::session::VirtualDisplayConfig {
+                            on: true,
+                            width: 2560,
+                            height: 1440,
+                        })
+        ));
+
+        let vd: Cmd = serde_json::from_str(
+            r#"{"cmd":"virtualDisplay","sid":3,"on":true,"width":1920,"height":1080}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            vd,
+            Cmd::Session(Command::VirtualDisplay {
+                sid: 3,
+                on: true,
+                width: 1920,
+                height: 1080,
+            })
+        ));
+
+        let cs: Cmd =
+            serde_json::from_str(r#"{"cmd":"clipboardSync","sid":3,"enabled":false}"#).unwrap();
+        assert!(matches!(
+            cs,
+            Cmd::Session(Command::ClipboardSync {
+                sid: 3,
+                enabled: false,
+            })
+        ));
+    }
 }

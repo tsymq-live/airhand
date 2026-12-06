@@ -74,6 +74,8 @@ pub struct BindDeviceRequest {
     os: String,
     alias: Option<String>,
     host_key: Option<String>,
+    #[serde(default)]
+    machine_id: Option<String>,
     code: Option<u32>,
     prefs: Option<serde_json::Value>,
     group_id: Option<String>,
@@ -85,6 +87,7 @@ pub async fn bind_device(
     AuthUser(user): AuthUser,
     Json(req): Json<BindDeviceRequest>,
 ) -> Result<Response, ApiError> {
+    let online_device_ids = state.broker.online_device_lives().into_keys().collect();
     let (device_token, device) = state
         .store
         .bind_device(BindDeviceParams {
@@ -93,10 +96,12 @@ pub async fn bind_device(
             os: req.os,
             alias: req.alias,
             host_key: req.host_key,
+            machine_id: req.machine_id,
             code: req.code,
             prefs: req.prefs,
             group_id: req.group_id,
             preferred_node_id: req.preferred_node_id,
+            online_device_ids,
         })
         .await?;
 

@@ -103,14 +103,35 @@ struct SettingsView: View {
                     }
                     Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc", icon: "speaker.wave.2") }
                     Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc", icon: "waveform") }
-                    Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc", icon: "menubar.rectangle") }
                     Toggle(isOn: $app.settings.localCursor) { labeled("local_cursor", "local_cursor_desc", icon: "cursorarrow") }
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Toggle(isOn: $app.settings.autoRotate) { labeled("auto_rotate", "auto_rotate_desc", icon: "rotate.right") }
+                    }
                     Button { showTips = true } label: {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemName: "hand.draw", tint: Theme.accent, size: 28)
                             Text(L.t("show_tips"))
                         }
                     }
+                }
+
+                Section(L.t("cat_on_screen_keys")) {
+                    Picker(selection: $app.settings.floatingBall) {
+                        Text(L.t("control_entry_virtual_keys")).tag(false)
+                        Text(L.t("control_entry_floating_ball")).tag(true)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "slider.horizontal.3", tint: Theme.accent, size: 28)
+                            Text(L.t("control_entry"))
+                        }
+                    }
+                    Toggle(isOn: $app.settings.virtualScrollbar) {
+                        labeled("virtual_scrollbar", "virtual_scrollbar_desc", icon: "arrow.up.and.down.circle")
+                    }
+                    Toggle(isOn: $app.settings.virtualMouseButtons) {
+                        labeled("virtual_mouse_buttons", "virtual_mouse_buttons_desc", icon: "computermouse")
+                    }
+                    Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc", icon: "menubar.rectangle") }
                 }
 
                 Section {

@@ -228,4 +228,30 @@ mod tests {
         q.close();
         assert!(task.join().unwrap().is_none());
     }
+
+    #[test]
+    fn virtual_display_event_serializes_reliably() {
+        let q = SessionQueue::default();
+        q.event(SessionEvent::VirtualDisplay {
+            state: airhand_proto::session::VirtualDisplayState::On,
+            display: Some(2),
+            width: 2560,
+            height: 1440,
+            detail: None,
+        })
+        .unwrap();
+        let ev: serde_json::Value =
+            serde_json::from_slice(&q.pop(Duration::ZERO).unwrap()).unwrap();
+        assert_eq!(
+            ev,
+            serde_json::json!({
+                "type": "virtualDisplay",
+                "state": "on",
+                "display": 2,
+                "width": 2560,
+                "height": 1440,
+                "detail": null,
+            })
+        );
+    }
 }

@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# check=skip=SecretsUsedInArgOrEnv
+# AIRHAND_WEB_KEY holds the TLS key file path inside /data, not a secret literal.
 # Airhand 网页控制台：控制端跑在容器里，在浏览器里使用。构建上下文是仓库根目录（见 web/docker-compose.yml）。
 # ── 控制台界面（React，与桌面版同一份）──────────────────
 FROM node:22-bookworm-slim AS ui

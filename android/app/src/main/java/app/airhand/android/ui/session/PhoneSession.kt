@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -50,7 +51,6 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
-import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -71,7 +71,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -79,7 +78,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -107,6 +105,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -115,6 +114,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.Input
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.Code
@@ -124,6 +124,8 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.VirtualDisplayRes
+import app.airhand.android.core.VirtualDisplayState
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.data.ShortcutDefaults
@@ -183,6 +185,8 @@ fun PhoneSession(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val virtualDisplay by session.virtualDisplayState.collectAsState()
+    val virtualDisplayDetail by session.virtualDisplayDetail.collectAsState()
     val phase by session.phase.collectAsState()
     val preferredTouchMode by session.preferredTouchMode.collectAsState()
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -199,12 +203,26 @@ fun PhoneSession(
         )
     }
     var menu by remember { mutableStateOf(false) }
-    var shortcutsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) shortcutsOpen = false }
+    var keyboardTab by remember { mutableStateOf(KeyboardTab.IME) }
+    LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) keyboardTab = KeyboardTab.IME }
+    var mouseDragLocked by remember { mutableStateOf(false) }
+    fun releaseVirtualMouse() {
+        if (mouseDragLocked) {
+            mouseDragLocked = false
+            session.input(listOf(Input.button(Input.LEFT, false)), true)
+        }
+    }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(virtualDisplay) { if (virtualDisplay != VirtualDisplayState.FAILED) dismissed = dismissed - VIRTUAL_NOTICE }
+    LaunchedEffect(phase, settings.virtualMouseButtons, menu, keyboardOpen.value) {
+        if (phase != RemoteSession.Phase.Live || !settings.virtualMouseButtons || menu || keyboardOpen.value) {
+            releaseVirtualMouse()
+        }
+    }
+    DisposableEffect(Unit) { onDispose { releaseVirtualMouse() } }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
@@ -240,36 +258,49 @@ fun PhoneSession(
 
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
-    val hasShortcuts = ShortcutDefaults.supports(os)
-    val shortcutPanel = hasShortcuts && keyboardOpen.value && shortcutsOpen
-    LaunchedEffect(keyboardOpen.value, shortcutPanel) {
-        if (keyboardOpen.value && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
+    val customPanel = keyboardOpen.value && keyboardTab != KeyboardTab.IME
+    LaunchedEffect(keyboardOpen.value, customPanel) {
+        if (keyboardOpen.value && !customPanel) view.showKeyboard() else view.hideKeyboard()
     }
     LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible && !shortcutPanel) keyboardOpen.value = false
+        if (imeWasVisible && !imeVisible && !customPanel) keyboardOpen.value = false
         imeWasVisible = imeVisible
     }
-    val inputBar = if (hasShortcuts) keyboardOpen.value else imeVisible
+    val inputBar = keyboardOpen.value
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     BackHandler(enabled = inputBar && !imeVisible && !menu && editor == null) { keyboardOpen.value = false }
+    BackHandler(enabled = menu) {
+        if (page != Page.MAIN) page = Page.MAIN else menu = false
+    }
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    val keyRow = if (landscape) 36.dp else 44.dp
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val tabRow = if (landscape) 36.dp else 42.dp
+    val keyRow = if (landscape) 34.dp else 42.dp
     var imeHeight by remember(landscape) { mutableStateOf(0.dp) }
     LaunchedEffect(imeBottom) { if (imeVisible && imeBottom > imeHeight) imeHeight = imeBottom }
-    val panelHeight = if (imeHeight >= 120.dp) imeHeight else if (landscape) 180.dp else 260.dp
+    val pcPanelHeight = if (landscape) 208.dp else 264.dp
+    val shortcutsPanelHeight = if (imeHeight >= 140.dp) imeHeight else if (landscape) 184.dp else 260.dp
     val keysBar = when {
-        shortcutPanel -> keyRow + panelHeight
-        inputBar -> keyRow
-        else -> 0.dp
+        !inputBar -> 0.dp
+        keyboardTab == KeyboardTab.PC -> pcPanelHeight + tabRow + navBottom
+        keyboardTab == KeyboardTab.SHORTCUTS -> shortcutsPanelHeight + tabRow + navBottom
+        else -> keyRow + tabRow
     }
-    val barBottom = if (shortcutPanel) 0.dp else imeBottom
+    val barBottom = if (customPanel) 0.dp else imeBottom
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
     val navBar = if (navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
     val density = LocalDensity.current
     val imeInsetPx = if (inputBar) with(density) { (barBottom + keysBar).toPx() } else 0f
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
+
+    fun openDrawer() {
+        releaseVirtualMouse()
+        keyboardOpen.value = false
+        page = Page.MAIN
+        menu = true
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
@@ -291,6 +322,7 @@ fun PhoneSession(
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                (VIRTUAL_NOTICE to ctx.getString(R.string.virtual_failed, virtualDisplayDetail ?: "—")).takeIf { virtualDisplay == VirtualDisplayState.FAILED },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -310,7 +342,7 @@ fun PhoneSession(
             }
         }
 
-        if (imeVisible && kb.composing.isNotEmpty()) {
+        if (imeVisible && keyboardTab == KeyboardTab.IME && kb.composing.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color.Black.copy(alpha = 0.8f),
@@ -324,11 +356,20 @@ fun PhoneSession(
 
         if (inputBar) {
             KeysBar(
-                kb,
-                os,
+                kb = kb,
+                os = os,
                 compact = landscape,
-                shortcuts = shortcutPanel,
-                onShortcuts = if (hasShortcuts) ({ shortcutsOpen = !shortcutsOpen }) else null,
+                tab = keyboardTab,
+                actions = actions,
+                onTab = { next ->
+                    if (next == KeyboardTab.IME && keyboardTab != KeyboardTab.IME) {
+                        keyboardTab = next
+                        view.showKeyboard()
+                    } else {
+                        keyboardTab = next
+                    }
+                },
+                onSystemAction = { session.system(it) },
                 onHide = { keyboardOpen.value = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -346,15 +387,92 @@ fun PhoneSession(
         }
 
         if (!covered && editor == null) {
-            MenuHandle(
-                bottomInset = barBottom + keysBar + navBar,
-                doubleTapKeyboard = settings.doubleTapKeyboard,
-                onClick = {
-                    page = Page.MAIN
-                    menu = true
-                },
-                onDoubleTap = { keyboardOpen.value = !keyboardOpen.value },
-            )
+            if (settings.virtualMouseButtons && !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && !showGame && !inputBar) {
+                VirtualMouseBar(
+                    dragLocked = mouseDragLocked,
+                    onButton = { b, down -> session.input(listOf(Input.button(b, down)), true) },
+                    onDragLockChange = { locked ->
+                        mouseDragLocked = locked
+                        session.input(listOf(Input.button(Input.LEFT, locked)), true)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = 10.dp, bottom = navBar + 12.dp),
+                )
+            }
+
+            if (settings.floatingBall) {
+                MenuHandle(
+                    bottomInset = barBottom + keysBar + navBar,
+                    doubleTapKeyboard = settings.doubleTapKeyboard,
+                    onClick = ::openDrawer,
+                    onDoubleTap = {
+                        keyboardTab = KeyboardTab.IME
+                        keyboardOpen.value = !keyboardOpen.value
+                    },
+                )
+                RightEdgeSwipeZone(
+                    onOpenMenu = ::openDrawer,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                )
+                if (settings.virtualScrollbar && !session.viewOnly && !showGame && !inputBar) {
+                    VirtualScrollbar(
+                        speedPercent = settings.touchScrollSpeed,
+                        compact = landscape,
+                        onWheel = { dy -> session.input(listOf(Input.wheel(0, dy)), false) },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(end = 10.dp, bottom = navBar + 16.dp),
+                    )
+                }
+            } else {
+                Column(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(bottom = if (inputBar) barBottom + keysBar + navBar else navBar),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RightQuickRail(
+                        viewOnly = session.viewOnly,
+                        compactOnly = inputBar,
+                        keyboardOpen = keyboardOpen.value,
+                        activeTab = keyboardTab,
+                        landscape = landscape,
+                        onMenu = ::openDrawer,
+                        onKeyboard = {
+                            if (keyboardOpen.value && keyboardTab != KeyboardTab.SHORTCUTS) {
+                                keyboardOpen.value = false
+                            } else {
+                                keyboardTab = KeyboardTab.IME
+                                keyboardOpen.value = true
+                            }
+                        },
+                        onShortcuts = {
+                            if (keyboardOpen.value && keyboardTab == KeyboardTab.SHORTCUTS) {
+                                keyboardOpen.value = false
+                            } else {
+                                keyboardTab = KeyboardTab.SHORTCUTS
+                                keyboardOpen.value = true
+                            }
+                        },
+                        onRotate = onRotate,
+                    )
+                    if (settings.virtualScrollbar && !session.viewOnly && !showGame && !inputBar) {
+                        VirtualScrollbar(
+                            speedPercent = settings.touchScrollSpeed,
+                            compact = landscape,
+                            onWheel = { dy -> session.input(listOf(Input.wheel(0, dy)), false) },
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+            }
         }
 
         if (guestThrottled && phase == RemoteSession.Phase.Live && "guestThrottled" !in dismissed) {
@@ -406,106 +524,106 @@ fun PhoneSession(
         }
     }
 
-    if (menu) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { menu = false },
-            sheetState = sheet,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    RightSideDrawer(visible = menu, onDismiss = { menu = false }) {
+        val menuScroll = rememberScrollState()
+        LaunchedEffect(page, menu) { if (menu) menuScroll.scrollTo(0) }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(menuScroll)
+                .padding(top = 8.dp, bottom = 16.dp),
         ) {
-            val menuScroll = rememberScrollState()
-            BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
-            LaunchedEffect(page) { menuScroll.scrollTo(0) }
-            Column(
-                Modifier
-                    .verticalScroll(menuScroll)
-                    .padding(bottom = 16.dp),
-            ) {
-                when (page) {
-                    Page.MAIN -> MainMenu(
-                        session, name, landscape, gameOn,
-                        onRotate = {
-                            menu = false
-                            onRotate()
-                        },
-                        onKeyboard = {
-                            menu = false
-                            keyboardOpen.value = true
-                        },
-                        onPage = { page = it },
+            when (page) {
+                Page.MAIN -> MainMenu(
+                    session, name, landscape, gameOn,
+                    onRotate = {
+                        menu = false
+                        onRotate()
+                    },
+                    onKeyboard = {
+                        menu = false
+                        keyboardTab = KeyboardTab.IME
+                        keyboardOpen.value = true
+                    },
+                    onPage = { page = it },
+                    onClose = { menu = false },
+                    onDisconnect = {
+                        menu = false
+                        confirmExit = true
+                    },
+                )
+                Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
+                    VideoCategoryPage(
+                        session = session,
+                        view = view,
+                        os = os,
+                        settings = settings,
+                        onUpdate = { update -> app.updateSettings(update) },
                         onClose = { menu = false },
-                        onDisconnect = {
-                            menu = false
-                            confirmExit = true
-                        },
                     )
-                    Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
-                        VideoCategoryPage(
-                            session = session,
-                            view = view,
-                            os = os,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
+                }
+                Page.AUDIO -> SubPage(stringResource(R.string.cat_audio), { page = Page.MAIN }) {
+                    AudioCategoryPage(session)
+                }
+                Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
+                    MouseTouchCategoryPage(
+                        session = session,
+                        os = os,
+                        mode = mode,
+                        settings = settings,
+                        onMode = {
+                            mode = it
+                            session.setTouchMode(if (it == UiMode.TOUCH) "touch" else "trackpad")
+                        },
+                        onUpdate = { update -> app.updateSettings(update) },
+                    )
+                }
+                Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
+                    KeyboardCategoryPage(
+                        session = session,
+                        os = os,
+                        actions = actions,
+                        settings = settings,
+                        onUpdate = { update -> app.updateSettings(update) },
+                        onSendCombo = { codes ->
+                            kb.chord(codes)
+                            menu = false
+                        },
+                        onSendAction = { a ->
+                            session.system(a)
+                            menu = false
+                        },
+                        onClose = { menu = false },
+                    )
+                }
+                Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
+                    SessionControlsPageSection(
+                        os = os,
+                        settings = settings,
+                        onUpdate = { update -> app.updateSettings(update) },
+                    )
+                    if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                        MenuSection(stringResource(R.string.game_layouts))
+                        GamePage(
+                            session.code,
+                            onEdit = { l ->
+                                menu = false
+                                keyboardOpen.value = false
+                                app.games.setDevice(session.code, on = true, layout = l.id)
+                                editor = view.newEditor(l)
+                            },
                             onClose = { menu = false },
                         )
+                    } else {
+                        ToggleRow(
+                            title = stringResource(R.string.nav_keys),
+                            desc = stringResource(R.string.nav_keys_desc),
+                            checked = settings.navKeys,
+                        ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                     }
-                    Page.AUDIO -> SubPage(stringResource(R.string.cat_audio), { page = Page.MAIN }) {
-                        AudioCategoryPage(session)
-                    }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                        MouseTouchCategoryPage(
-                            session = session,
-                            os = os,
-                            mode = mode,
-                            settings = settings,
-                            onMode = {
-                                mode = it
-                                session.setTouchMode(if (it == UiMode.TOUCH) "touch" else "trackpad")
-                            },
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                        KeyboardCategoryPage(
-                            session = session,
-                            os = os,
-                            actions = actions,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSendCombo = { codes ->
-                                kb.chord(codes)
-                                menu = false
-                            },
-                            onSendAction = { a ->
-                                session.system(a)
-                                menu = false
-                            },
-                            onClose = { menu = false },
-                        )
-                    }
-                    Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
-                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                            GamePage(
-                                session.code,
-                                onEdit = { l ->
-                                    menu = false
-                                    keyboardOpen.value = false
-                                    app.games.setDevice(session.code, on = true, layout = l.id)
-                                    editor = view.newEditor(l)
-                                },
-                                onClose = { menu = false },
-                            )
-                        } else {
-                            ToggleRow(
-                                title = stringResource(R.string.nav_keys),
-                                desc = stringResource(R.string.nav_keys_desc),
-                                checked = settings.navKeys,
-                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
-                        }
-                    }
-                    Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
-                        GestureHelp(gm)
-                    }
+                }
+                Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
+                    GestureHelp(gm)
                 }
             }
         }
@@ -526,9 +644,56 @@ fun PhoneSession(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionControlsPageSection(
+    os: OsKind,
+    settings: Settings,
+    onUpdate: ((Settings) -> Settings) -> Unit,
+) {
+    MenuSection(stringResource(R.string.on_screen_controls_section))
+    Text(
+        stringResource(R.string.control_entry),
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 4.dp),
+    )
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !settings.floatingBall,
+            onClick = { onUpdate { it.copy(floatingBall = false) } },
+            label = { Text(stringResource(R.string.control_entry_virtual_keys)) },
+        )
+        FilterChip(
+            selected = settings.floatingBall,
+            onClick = { onUpdate { it.copy(floatingBall = true) } },
+            label = { Text(stringResource(R.string.control_entry_floating_ball)) },
+        )
+    }
+    Text(
+        stringResource(if (settings.floatingBall) R.string.control_entry_floating_ball_desc else R.string.control_entry_virtual_keys_desc),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+    )
+    ToggleRow(
+        title = stringResource(R.string.virtual_scrollbar),
+        desc = stringResource(R.string.virtual_scrollbar_desc),
+        checked = settings.virtualScrollbar,
+    ) { v -> onUpdate { it.copy(virtualScrollbar = v) } }
+    if (os != OsKind.ANDROID && os != OsKind.IOS) {
+        ToggleRow(
+            title = stringResource(R.string.virtual_mouse_buttons),
+            desc = stringResource(R.string.virtual_mouse_buttons_desc),
+            checked = settings.virtualMouseButtons,
+        ) { v -> onUpdate { it.copy(virtualMouseButtons = v) } }
+    }
+}
+
 private const val GAME_TIPS = "game"
 
 private const val PRIVACY_NOTICE = "privacy"
+
+private const val VIRTUAL_NOTICE = "virtualDisplay"
 
 @Composable
 private fun MenuHandle(
@@ -696,6 +861,7 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val virtualDisplay by session.virtualDisplayState.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -755,7 +921,7 @@ private fun MainMenu(
         maxItemsInEachRow = 3,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
+        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
@@ -1016,7 +1182,12 @@ private fun SystemActions(actions: List<SystemAction>, onSend: (SystemAction) ->
 private fun Displays(session: RemoteSession, onDone: () -> Unit) {
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
+    val virtualIndex by session.virtualDisplayIndex.collectAsState()
     displays.forEach { d ->
+        val tags = buildList {
+            if (d.primary) add(stringResource(R.string.display_primary))
+            if (d.index == virtualIndex) add(stringResource(R.string.virtual_tag))
+        }.joinToString(" · ")
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1031,7 +1202,7 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(
-                    stringResource(R.string.display_n, d.index + 1) + if (d.primary) " · " + stringResource(R.string.display_primary) else "",
+                    stringResource(R.string.display_n, d.index + 1) + if (tags.isNotEmpty()) " · $tags" else "",
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Text("${d.width} × ${d.height}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1098,6 +1269,7 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val virtualDisplay by session.virtualDisplayState.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -1124,7 +1296,12 @@ private fun VideoCategoryPage(
         Displays(session, onDone = onClose)
     }
 
-    if (privacy != null) {
+    if (virtualDisplay != null && !session.viewOnly) {
+        MenuSection(stringResource(R.string.virtual_section))
+        VirtualDisplaySection(session)
+    }
+
+    if (privacy != null && !session.viewOnly) {
         MenuSection(stringResource(R.string.privacy_toggle))
         Privacy(session, os)
     }
@@ -1360,6 +1537,13 @@ private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Bo
 private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val sync by session.clipboardSync.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.clipboard_sync),
+        desc = stringResource(R.string.clipboard_sync_desc),
+        checked = sync,
+    ) { session.setClipboardSync(it) }
+    HorizontalDivider(Modifier.padding(vertical = 4.dp, horizontal = 16.dp))
     fun withText(f: (String) -> Unit) {
         val t = app.clipboard.read()
         if (t.isNullOrEmpty()) {
@@ -1380,10 +1564,125 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VirtualDisplaySection(session: RemoteSession) {
+    val state by session.virtualDisplayState.collectAsState()
+    val detail by session.virtualDisplayDetail.collectAsState()
+    val vdW by session.virtualDisplayWidth.collectAsState()
+    val vdH by session.virtualDisplayHeight.collectAsState()
+    val prefW by session.virtualWidth.collectAsState()
+    val prefH by session.virtualHeight.collectAsState()
+    val s = state ?: return
+
+    var wInput by remember { mutableStateOf(if (prefW > 0) prefW.toString() else "") }
+    var hInput by remember { mutableStateOf(if (prefH > 0) prefH.toString() else "") }
+    LaunchedEffect(prefW, prefH) {
+        wInput = if (prefW > 0) prefW.toString() else ""
+        hInput = if (prefH > 0) prefH.toString() else ""
+    }
+
+    val hint = when (s) {
+        VirtualDisplayState.UNAVAILABLE -> stringResource(R.string.virtual_unavailable)
+        VirtualDisplayState.STARTING -> stringResource(R.string.virtual_starting)
+        VirtualDisplayState.ON -> if (vdW > 0 && vdH > 0) {
+            stringResource(R.string.virtual_on, vdW, vdH)
+        } else {
+            stringResource(R.string.virtual_on_auto)
+        }
+        VirtualDisplayState.FAILED -> stringResource(R.string.virtual_failed, detail ?: "—")
+        VirtualDisplayState.OFF -> stringResource(R.string.virtual_off)
+    }
+
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.virtual_toggle)) },
+        supportingContent = {
+            Text(hint, color = if (s == VirtualDisplayState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
+        },
+        trailingContent = { Switch(checked = s.active, onCheckedChange = { session.setVirtualDisplay(it) }, enabled = s.usable) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = s.usable) { session.setVirtualDisplay(!s.active) }
+            .padding(horizontal = 8.dp),
+    )
+
+    if (s.usable) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.virtual_resolution), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stringResource(R.string.virtual_res_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VirtualDisplayRes.PRESETS.forEach { (w, h) ->
+                    val selected = prefW == w && prefH == h
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            wInput = if (w > 0) w.toString() else ""
+                            hInput = if (h > 0) h.toString() else ""
+                            if (s.active) session.setVirtualDisplay(true, w, h) else session.setVirtualResolution(w, h)
+                        },
+                        label = {
+                            Text(if (w == 0) stringResource(R.string.virtual_auto) else "${w}×${h}")
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = wInput,
+                    onValueChange = { v -> wInput = v.filter { it.isDigit() }.take(4) },
+                    label = { Text(stringResource(R.string.virtual_width)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                Text("×", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = hInput,
+                    onValueChange = { v -> hInput = v.filter { it.isDigit() }.take(4) },
+                    label = { Text(stringResource(R.string.virtual_height)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                Button(onClick = {
+                    val w = wInput.toIntOrNull()
+                    val h = hInput.toIntOrNull()
+                    if (w != null && h != null && w > 0 && h > 0) {
+                        session.setVirtualDisplay(true, w, h)
+                    } else {
+                        session.setVirtualDisplay(true, 0, 0)
+                    }
+                }) {
+                    Text(stringResource(R.string.virtual_apply))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
 @Composable
 private fun Privacy(session: RemoteSession, os: OsKind) {
     val state by session.privacyState.collectAsState()
     val detail by session.privacyDetail.collectAsState()
+    val virtualDisplay by session.virtualDisplayState.collectAsState()
     val s = state ?: run {
         Text(
             stringResource(R.string.session_reconnecting),
@@ -1394,27 +1693,38 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         return
     }
     val mac = os == OsKind.MAC
-    val hint = when (s) {
-        PrivacyState.UNAVAILABLE -> stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
-        PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
-        PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
-        PrivacyState.ON -> stringResource(R.string.privacy_on)
-        PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
-        PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
+    val usable = s.usable && virtualDisplay != VirtualDisplayState.UNAVAILABLE
+    val hint = when {
+        s == PrivacyState.UNAVAILABLE || virtualDisplay == VirtualDisplayState.UNAVAILABLE ->
+            stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
+        s == PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
+        s == PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
+        s == PrivacyState.ON -> stringResource(R.string.privacy_on)
+        s == PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
+        else -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }
     ListItem(
         headlineContent = { Text(stringResource(R.string.privacy_toggle)) },
         supportingContent = {
-            Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
+            Column {
+                Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
+                if (usable && !s.active) {
+                    Text(
+                        stringResource(R.string.privacy_need_virtual),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
+        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = usable) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = s.usable) { session.setPrivacy(!s.active) }
+            .clickable(enabled = usable) { session.setPrivacy(!s.active) }
             .padding(horizontal = 8.dp),
     )
-    if (s.usable) {
+    if (usable) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
         Text(
             stringResource(R.string.privacy_note),
@@ -1525,49 +1835,74 @@ private fun KeysBar(
     kb: KeyboardController,
     os: OsKind,
     compact: Boolean = false,
-    shortcuts: Boolean = false,
-    onShortcuts: (() -> Unit)?,
+    tab: KeyboardTab = KeyboardTab.IME,
+    actions: List<SystemAction> = emptyList(),
+    onTab: (KeyboardTab) -> Unit,
+    onSystemAction: (SystemAction) -> Unit,
     onHide: () -> Unit,
     modifier: Modifier,
 ) {
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
     Column(modifier.fillMaxWidth().background(Color(0xFF1B1F2B))) {
-        Row(Modifier.height(if (compact) 36.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Key("Esc", compact) { kb.press("Escape") }
-                Key("Tab", compact) { kb.press("Tab") }
-                ModKey("Ctrl", kb, KeyboardController.Mod.CTRL, compact)
-                ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
-                ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
-                ModKey(meta, kb, KeyboardController.Mod.META, compact)
-                for ((label, code) in NAV_BAR_KEYS) Key(label, compact) { kb.press(code) }
-                for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
-            }
-            if (onShortcuts != null) {
-                Key(stringResource(if (shortcuts) R.string.menu_keyboard else R.string.menu_shortcuts), compact, onClick = onShortcuts)
-            }
-            IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
-                Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White)
-            }
-        }
-        if (shortcuts) {
-            CompositionLocalProvider(LocalContentColor provides Color.White) {
-                Column(
+        when (tab) {
+            KeyboardTab.IME -> {
+                Row(
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 8.dp),
+                        .height(if (compact) 34.dp else 42.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Shortcuts(os, kb::chord, panel = true)
+                    Key("Esc", compact) { kb.press("Escape") }
+                    Key("Tab", compact) { kb.press("Tab") }
+                    ModKey("Ctrl", kb, KeyboardController.Mod.CTRL, compact)
+                    ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
+                    ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
+                    ModKey(meta, kb, KeyboardController.Mod.META, compact)
+                    for ((label, code) in NAV_BAR_KEYS) Key(label, compact) { kb.press(code) }
+                    for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
                 }
             }
+            KeyboardTab.PC -> {
+                VirtualPcKeyboard(
+                    kb = kb,
+                    os = os,
+                    compact = compact,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            KeyboardTab.SHORTCUTS -> {
+                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp),
+                    ) {
+                        when {
+                            ShortcutDefaults.supports(os) -> Shortcuts(os, kb::chord, panel = true)
+                            actions.isNotEmpty() -> SystemActions(actions, onSystemAction)
+                            else -> Text(
+                                stringResource(R.string.kb_shortcuts_empty),
+                                color = Color.White.copy(alpha = 0.65f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        KeyboardTabBar(
+            selected = tab,
+            compact = compact,
+            onSelect = onTab,
+            onHide = onHide,
+        )
+        if (tab != KeyboardTab.IME) {
+            Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars))
         }
     }
 }
