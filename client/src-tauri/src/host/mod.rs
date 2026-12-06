@@ -6,6 +6,7 @@ mod cursor;
 pub(crate) mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
+pub mod drivers;
 pub mod encoder;
 pub(crate) mod ending;
 pub(crate) mod gamepad;
@@ -236,6 +237,7 @@ impl HostService {
             .spawn(move || {
                 gpu::refresh(&gpu_hub);
             });
+        drivers::init(&hub);
         let lock_on_end = Some(ending::lock_on_end());
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());

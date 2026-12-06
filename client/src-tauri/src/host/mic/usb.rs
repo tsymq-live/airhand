@@ -161,14 +161,18 @@ fn unplug_later(epoch: u64, wait: Duration) {
 }
 
 fn unplug_unused(epoch: u64) {
-    let mut slot = slot();
-    if !holders().unused_since(epoch) {
-        return;
-    }
-    slot.failed = None;
-    if let Some(d) = slot.device.take() {
+    let taken = {
+        let mut slot = slot();
+        if !holders().unused_since(epoch) {
+            return;
+        }
+        slot.failed = None;
+        slot.device.take()
+    };
+    if let Some(d) = taken {
         info!("no session uses the virtual microphone any more, unplugging it");
         drop(d.plugged);
+        crate::host::drivers::schedule_refresh();
     }
 }
 
@@ -196,11 +200,15 @@ pub(super) fn open() -> Result<Result<Box<dyn Output>, Status>> {
                 info!(plugged = ?d.plugged, "plugged the virtual microphone");
                 slot.failed = None;
                 slot.device = Some(d);
+                crate::host::dock::clear_error();
             }
             Err(e) => {
                 warn!("can't plug the virtual microphone: {e}");
-                let status = (state(Some(e.kind())), Some(e.to_string()));
+                let msg = e.to_string();
+                let status = (state(Some(e.kind())), Some(msg.clone()));
                 slot.failed = Some((status.clone(), Instant::now() + RETRY));
+                drop(slot);
+                crate::host::dock::record_error(msg);
                 return Ok(Err(status));
             }
         }

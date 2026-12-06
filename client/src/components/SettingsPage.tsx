@@ -1,5 +1,5 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { api, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
 import { bindCurrentHost, fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError, unbindCurrentHost } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { getLang, useT } from "../lib/i18n";
@@ -9,7 +9,7 @@ import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
-import { IconGlobe, IconInfo, IconKeyboard, IconLink, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus } from "./Icons";
+import { IconCpu, IconGlobe, IconInfo, IconKeyboard, IconLink, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 const MOD_ONLY_CODES = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
@@ -179,6 +179,8 @@ function GeneralSettingsTab() {
 
       {api.gpuSettings && <section className="settings-card"><div className="settings-card-title">{t("gpu.title")}</div><GpuGroup hideTitle /></section>}
 
+      {api.kind !== "web" && <DriversCard />}
+
       <section className="settings-card">
         <div className="settings-card-title">{t("home.settingsDisplay")}</div>
         <div className="am-group">
@@ -198,6 +200,188 @@ function GeneralSettingsTab() {
         </div>
       </section>
     </>
+  );
+}
+
+type Translate = ReturnType<typeof useT>;
+
+const DRIVER_ERROR_KEYS = {
+  needAdmin: "settings.drivers.err.needAdmin",
+  needRestart: "settings.drivers.err.needRestart",
+  deviceMissing: "settings.drivers.err.deviceMissing",
+  noDriver: "settings.drivers.err.noDriver",
+  vddPathMissing: "settings.drivers.err.vddPathMissing",
+  foreignVdd: "settings.drivers.err.foreignVdd",
+  declined: "settings.drivers.err.declined",
+  installFailed: "settings.drivers.err.installFailed",
+  driverIncompatible: "settings.drivers.err.driverIncompatible",
+  interfaceUnavailable: "settings.drivers.err.interfaceUnavailable",
+  filterMissing: "settings.drivers.err.filterMissing",
+  permissionDenied: "settings.drivers.err.permissionDenied",
+  moduleNotLoaded: "settings.drivers.err.moduleNotLoaded",
+  unsupportedArch: "settings.drivers.err.unsupportedArch",
+  unsupportedOs: "settings.drivers.err.unsupportedOs",
+  queryStatusFailed: "settings.drivers.err.queryStatusFailed",
+  runtimeError: "settings.drivers.err.runtimeError",
+} as const;
+
+function driverInstallTone(state: DriverInstallState): string {
+  switch (state) {
+    case "installed":
+    case "builtIn":
+      return "good";
+    case "external":
+      return "soft-good";
+    case "notInstalled":
+      return "warn";
+    default:
+      return "muted";
+  }
+}
+
+function driverRunTone(state: DriverRunState, needsReboot: boolean): string {
+  switch (state) {
+    case "running":
+      return "good";
+    case "standby":
+      return needsReboot ? "warn" : "soft-good";
+    case "stopped":
+      return needsReboot ? "warn" : "muted";
+    case "error":
+      return "error";
+    default:
+      return "muted";
+  }
+}
+
+function driverRunLabel(kind: "vdd" | "usbip", status: DriverStatus, t: Translate): string {
+  if (status.runState === "running" && status.activeCount > 0) {
+    return t(kind === "vdd" ? "settings.drivers.run.runningVdd" : "settings.drivers.run.runningUsbip", {
+      n: status.activeCount,
+    });
+  }
+  return t(`settings.drivers.run.${status.runState}`);
+}
+
+function driverErrorMessage(status: DriverStatus, t: Translate): string {
+  const code = status.errorCode ?? "";
+  if (code.startsWith("CM_PROB_")) {
+    return t("settings.drivers.err.pnpProblem", { code });
+  }
+  if (Object.hasOwn(DRIVER_ERROR_KEYS, code)) {
+    return t(DRIVER_ERROR_KEYS[code as keyof typeof DRIVER_ERROR_KEYS]);
+  }
+  return status.error || code;
+}
+
+function DriverRow({ kind, status, t }: { kind: "vdd" | "usbip"; status: DriverStatus; t: Translate }) {
+  const title = t(kind === "vdd" ? "settings.drivers.vdd" : "settings.drivers.usbip");
+  const basePurpose = t(kind === "vdd" ? "settings.drivers.vddPurpose" : "settings.drivers.usbipPurpose");
+  const purpose = status.detail ? `${basePurpose} · ${status.detail}` : basePurpose;
+  const meta = status.version ? `${status.name} · ${status.version}` : status.name;
+  const hasIssue = Boolean(status.error || status.errorCode);
+  const friendly = hasIssue ? driverErrorMessage(status, t) : "";
+  const rawDetail = hasIssue
+    ? status.error && status.error !== friendly
+      ? status.errorCode && !status.error.includes(status.errorCode)
+        ? `[${status.errorCode}] ${status.error}`
+        : status.error
+      : status.errorCode && status.errorCode !== friendly
+        ? status.errorCode
+        : null
+    : null;
+  const copyText = hasIssue
+    ? [status.name, status.version, friendly, status.errorCode, status.error].filter(Boolean).join(" | ")
+    : "";
+
+  return (
+    <div className="driver-row">
+      <div className="driver-row-head">
+        <div className="driver-title-wrap">
+          <span className="driver-icon">
+            {kind === "vdd" ? <IconVirtualScreen size={16} /> : <IconCpu size={16} />}
+          </span>
+          <div>
+            <div className="driver-title">{title}</div>
+            <div className="driver-meta">{meta}</div>
+          </div>
+        </div>
+        <div className="driver-badges">
+          <span className={`driver-pill ${driverInstallTone(status.installState)}`}>
+            {t(`settings.drivers.install.${status.installState}`)}
+          </span>
+          <span className={`driver-pill ${driverRunTone(status.runState, status.needsReboot)}`}>
+            {driverRunLabel(kind, status, t)}
+          </span>
+        </div>
+      </div>
+      <div className="driver-purpose">{purpose}</div>
+      {status.needsReboot && (
+        <div className="driver-reboot-tag">
+          <IconWarn size={13} />
+          <span>{t("settings.drivers.needsReboot")}</span>
+        </div>
+      )}
+      {hasIssue && (
+        <div className={`driver-error ${status.runState === "error" ? "error" : "warn"}`}>
+          <div className="driver-error-head">
+            <span>{t("settings.drivers.errorLabel")}</span>
+            <CopyButton text={copyText} />
+          </div>
+          <div>{friendly}</div>
+          {rawDetail && <div className="driver-error-detail">{rawDetail}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DriversCard() {
+  const t = useT();
+  const host = useStore((s) => s.settings?.host ?? null);
+  const drivers = host?.drivers ?? null;
+  const [refreshing, setRefreshing] = useState(false);
+  const autoRefreshedRef = useRef(false);
+
+  useEffect(() => {
+    if (!host || drivers || autoRefreshedRef.current) return;
+    autoRefreshedRef.current = true;
+    setRefreshing(true);
+    void runHostSettingsAction("refreshDrivers").catch(() => {}).finally(() => setRefreshing(false));
+  }, [host, drivers]);
+
+  const handleRefresh = async () => {
+    if (refreshing || !host) return;
+    setRefreshing(true);
+    try {
+      await runHostSettingsAction("refreshDrivers");
+    } catch {
+      // Driver probe errors are reported inside DriverStatus; keep UI responsive on transient failures.
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  return (
+    <section className="settings-card">
+      <div className="settings-card-head">
+        <div className="settings-card-title">{t("settings.drivers.title")}</div>
+        <button type="button" className="chip-btn" disabled={refreshing || !host} onClick={() => void handleRefresh()}>
+          <IconRefresh size={13} className={refreshing ? "spin" : undefined} />
+          <span>{t("settings.drivers.refresh")}</span>
+        </button>
+      </div>
+      <div className="am-group">
+        {drivers ? (
+          <>
+            <DriverRow kind="vdd" status={drivers.virtualDisplay} t={t} />
+            <DriverRow kind="usbip" status={drivers.usbip} t={t} />
+          </>
+        ) : (
+          <div className="am-row"><span className="muted small">{t("settings.drivers.loading")}</span></div>
+        )}
+      </div>
+    </section>
   );
 }
 

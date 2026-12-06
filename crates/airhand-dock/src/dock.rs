@@ -119,6 +119,10 @@ impl Dock {
         self.shared.backend.kind()
     }
 
+    pub fn active_count(&self) -> usize {
+        self.shared.slots().devices.len()
+    }
+
     pub fn plug(&self, device: &impl Pluggable) -> Result<Plugged> {
         let device = device.as_any_device();
         let key = Arc::as_ptr(&device.0).cast::<()>() as usize;

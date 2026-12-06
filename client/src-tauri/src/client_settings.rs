@@ -717,6 +717,8 @@ pub struct HostRuntimeView {
     pub prevent_sleep: Option<bool>,
     pub pause_awdl: Option<bool>,
     pub supports_privacy_mode: bool,
+    #[serde(default)]
+    pub drivers: Option<crate::host::drivers::DriversStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

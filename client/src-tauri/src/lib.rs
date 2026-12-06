@@ -1385,6 +1385,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             prevent_sleep: st.host.prevent_sleep,
             pause_awdl,
             supports_privacy_mode: host::virtual_display::supports_privacy(),
+            drivers: st.host.drivers.clone().or_else(host::drivers::cached),
         },
     }
 }
@@ -1773,6 +1774,46 @@ async fn settings_host_action(
                 run_blocking_problem(winsvc::start).await?;
             }
         }
+        "refreshDrivers" => {
+            #[cfg(windows)]
+            if state.service_mode {
+                let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+                if connected {
+                    let mut rx = state.hub.subscribe();
+                    if send_to_service(&state, winsvc::ipc::ToAgent::RefreshDrivers).is_ok() {
+                        let _ = tokio::time::timeout(Duration::from_millis(500), rx.changed()).await;
+                    } else {
+                        run_blocking_problem(|| {
+                            host::drivers::refresh_local_cache(true);
+                            Ok(())
+                        })
+                        .await?;
+                    }
+                } else {
+                    run_blocking_problem(|| {
+                        host::drivers::refresh_local_cache(true);
+                        Ok(())
+                    })
+                    .await?;
+                }
+            } else {
+                let hub = state.hub.clone();
+                run_blocking_problem(move || {
+                    host::drivers::refresh(&hub);
+                    Ok(())
+                })
+                .await?;
+            }
+            #[cfg(not(windows))]
+            {
+                let hub = state.hub.clone();
+                run_blocking_problem(move || {
+                    host::drivers::refresh(&hub);
+                    Ok(())
+                })
+                .await?;
+            }
+        }
         other => return Err(Problem::failed(format!("unknown host action: {other}"))),
     }
     emit_settings_changed(&app, &state);
@@ -1968,6 +2009,19 @@ pub fn run() {
                 )))
             };
             app.state::<AppState>().services.lock().unwrap().host = hosting;
+            #[cfg(windows)]
+            if service_mode {
+                let app_handle = handle.clone();
+                let hub_clone = hub.clone();
+                let _ = std::thread::Builder::new()
+                    .name("airhand-driver-local-probe".into())
+                    .spawn(move || {
+                        host::drivers::refresh_local_cache(true);
+                        if hub_clone.borrow().host.drivers.is_none() {
+                            emit_settings_changed(&app_handle, &app_handle.state::<AppState>());
+                        }
+                    });
+            }
             let h = handle.clone();
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
