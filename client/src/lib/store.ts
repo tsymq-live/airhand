@@ -17,7 +17,6 @@ import {
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
-import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
@@ -32,8 +31,6 @@ export type SettingsTab = "general" | "keyboard" | "security" | "proxy" | "about
 
 export interface Draft {
   digits: string[];
-  preset: PresetId;
-  presetTouched: boolean;
   pairing: string;
   terminal: boolean;
   busy: boolean;
@@ -120,8 +117,6 @@ function saveLocal(key: string, value: string) {
 
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
-  preset: DEFAULT_PRESET,
-  presetTouched: false,
   pairing: "",
   terminal: false,
   busy: false,
