@@ -259,6 +259,7 @@ fn build_incoming(host: &Signal, router: &Arc<Router>, code: u32, msg: ServerMsg
         same_account,
         endpoint: host.endpoint.clone(),
         relays,
+        debug: Default::default(),
     }
 }
 

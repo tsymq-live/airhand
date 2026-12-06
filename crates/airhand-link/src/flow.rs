@@ -354,6 +354,52 @@ impl FlowState {
             self.acked = self.sent;
         }
     }
+
+    pub fn snapshot(&self, now: Instant) -> FlowSnapshot {
+        let loss_estimate_pct = self
+            .rate
+            .loss
+            .filter(|(_, at)| now < *at + LOSS_TTL)
+            .map(|(l, _)| l * 100.0);
+        let (last_report_frames, last_report_stalled) =
+            self.last_report.map_or((0, 0), |(_, r)| (r.frames, r.stalled));
+        FlowSnapshot {
+            target_kbps: self.rate.target,
+            applied_kbps: self.bitrate_kbps(),
+            adaptive: self.adaptive,
+            estimated_capacity_kbps: self.rate.capacity,
+            srtt_ms: self.srtt_ms,
+            min_rtt_ms: self.min_rtt.get().unwrap_or(0.0),
+            queue_delay_ms: self.queue_delay(),
+            inflight_frames: self.pending.len() as u32,
+            inflight_bytes: self.pending_bytes,
+            window_bytes: self.window_bytes(),
+            ack_stalled: self.ack_stalled(),
+            recovering: self.refs.recovering(),
+            last_report_frames,
+            last_report_stalled,
+            loss_estimate_pct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FlowSnapshot {
+    pub target_kbps: u32,
+    pub applied_kbps: u32,
+    pub adaptive: bool,
+    pub estimated_capacity_kbps: Option<f64>,
+    pub srtt_ms: f64,
+    pub min_rtt_ms: f64,
+    pub queue_delay_ms: Option<f64>,
+    pub inflight_frames: u32,
+    pub inflight_bytes: usize,
+    pub window_bytes: usize,
+    pub ack_stalled: bool,
+    pub recovering: bool,
+    pub last_report_frames: u32,
+    pub last_report_stalled: u32,
+    pub loss_estimate_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -591,6 +637,10 @@ impl Flow {
     pub fn feedback(&self, report: VideoReport) {
         self.state.lock().unwrap().feedback(report, Instant::now());
         self.cv.notify_all();
+    }
+
+    pub fn snapshot(&self) -> FlowSnapshot {
+        self.state.lock().unwrap().snapshot(Instant::now())
     }
 
     #[cfg(test)]

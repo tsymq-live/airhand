@@ -74,6 +74,11 @@ impl Paths {
         direct.map(|d| d.conn.clone())
     }
 
+    pub fn media_is_direct(&self) -> bool {
+        let st = self.0.state.lock().unwrap();
+        st.media_direct && st.direct.is_some()
+    }
+
     pub(crate) fn attach(
         &self,
         conn: Connection,

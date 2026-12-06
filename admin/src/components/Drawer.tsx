@@ -8,6 +8,7 @@ interface DrawerProps {
   subtitle?: string;
   headerActions?: ReactNode;
   footer?: ReactNode;
+  wide?: boolean;
   onClose: () => void;
   children: ReactNode;
 }
@@ -18,6 +19,7 @@ export function Drawer({
   subtitle,
   headerActions,
   footer,
+  wide,
   onClose,
   children,
 }: DrawerProps) {
@@ -47,7 +49,7 @@ export function Drawer({
       }}
     >
       <div
-        className="drawer-panel"
+        className={wide ? "drawer-panel drawer-panel-wide" : "drawer-panel"}
         role="dialog"
         aria-modal="true"
         aria-label={title}

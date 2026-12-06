@@ -45,6 +45,11 @@ pub struct HostStreams {
     started: Arc<Notify>,
     _registration: crate::lanes::Registration,
     _relay_guard: Option<crate::relay_conn::EdgeRelayGuard>,
+    pub(crate) paths: Paths,
+    pub(crate) frames: Vec<Arc<FrameStreams>>,
+    pub(crate) direct_debug: Arc<Mutex<crate::debug::HostDirectState>>,
+    pub(crate) relay_node_id: Option<String>,
+    pub(crate) local_addr: Option<std::net::SocketAddr>,
 }
 
 pub struct ControllerReceiver {
@@ -363,7 +368,7 @@ impl HostStreams {
         let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
         let pong = datagrams.clone();
         let express =
-            Express::new(move |t| pong.send(&HostDatagram::Pong { t })).with_frames(frames);
+            Express::new(move |t| pong.send(&HostDatagram::Pong { t })).with_frames(frames.clone());
         let incoming = ControllerReceiver::new(control_rx, bulk_rx, confirm_rx, express.clone());
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
@@ -376,11 +381,12 @@ impl HostStreams {
             HostPeer(Mutex::new(Some(out.clone()))),
             inbox.files,
         );
+        let direct_debug = Arc::new(Mutex::new(crate::debug::HostDirectState::default()));
         let direct = inc.direct.as_ref().map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                 link: link.clone(),
                 session_id,
-                paths,
+                paths: paths.clone(),
                 datagrams,
                 echoes,
                 feed: inbox.feed.clone(),
@@ -389,6 +395,7 @@ impl HostStreams {
                 acks: express.acks.clone(),
                 keyframe: control_tx.downgrade(),
                 started: started.clone(),
+                debug: direct_debug.clone(),
             })))
         });
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
@@ -419,6 +426,11 @@ impl HostStreams {
                 started,
                 _registration: registration,
                 _relay_guard: relay.guard,
+                paths,
+                frames,
+                direct_debug,
+                relay_node_id: relay.node_id,
+                local_addr: inc.endpoint.local_addr().ok(),
             },
             admitted,
         ))
@@ -442,6 +454,11 @@ impl HostStreams {
             started: _,
             _registration,
             _relay_guard,
+            paths: _,
+            frames: _,
+            direct_debug: _,
+            relay_node_id: _,
+            local_addr: _,
         } = self;
         if let Some(f) = files {
             f.close();

@@ -327,6 +327,25 @@ export type InputEvent =
     }
   | { type: "gamepadRemoved"; pad: number };
 
+export interface FrontendTelemetry {
+  frontendKind?: "desktop" | "web";
+  decodeMs?: number;
+  decodeMaxMs?: number;
+  decodeQueueSize?: number;
+  renderMs?: number;
+  enhanceLevel?: string;
+  wsRttMs?: number | null;
+  avSyncEnabled?: boolean;
+  avSyncVideoDelayMs?: number;
+  avSyncExtraAudioMs?: number;
+  avSyncSkewMs?: number | null;
+  audioEnabled?: boolean;
+  audioBufferedMs?: number;
+  audioTargetMs?: number;
+  audioUnderruns?: number;
+  audioSkips?: number;
+}
+
 export type Command =
   | { cmd: "input"; sid: number; events: InputEvent[] }
   | { cmd: "settings"; sid: number; settings: QualitySettings }
@@ -347,7 +366,8 @@ export type Command =
   | { cmd: "terminalInput"; sid: number; term: number; data: string }
   | { cmd: "terminalResize"; sid: number; term: number; size: TermSize }
   | { cmd: "terminalAck"; sid: number; term: number; offset: number }
-  | { cmd: "terminalClose"; sid: number; term: number };
+  | { cmd: "terminalClose"; sid: number; term: number }
+  | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
 
 export interface PopoutFrames {
   setFullscreen(label: string, on: boolean): Promise<void>;

@@ -167,6 +167,7 @@ export interface ActiveSessionSnapshot {
   hostDeviceId: string | null;
   hostUserId: string | null;
   hostName: string;
+  hostIp?: string;
   controllerUserId: string | null;
   controllerUsername: string | null;
   controllerName: string;
@@ -614,3 +615,309 @@ export interface TestSmtpResponse {
   error?: string;
   message?: string;
 }
+
+export interface NodeLatencyItem {
+  nodeId: string;
+  rttMs: number;
+}
+
+export interface QuicLinkStats {
+  localAddr: string | null;
+  remoteAddr: string | null;
+  rttMs: number;
+  minRttMs: number;
+  cwndBytes: number;
+  currentMtu: number;
+  sentPackets: number;
+  lostPackets: number;
+  lostBytes: number;
+  lossPct: number;
+  congestionEvents: number;
+  blackHolesDetected: number;
+  udpTxDatagrams: number;
+  udpTxBytes: number;
+  udpRxDatagrams: number;
+  udpRxBytes: number;
+  dataBlocked: number;
+  streamDataBlocked: number;
+  streamsBlockedUni: number;
+  resetStreams: number;
+}
+
+export interface HostStreamDebug {
+  stream: number;
+  display: number;
+  codec: string | null;
+  encoderName: string | null;
+  hardware: boolean | null;
+  width: number;
+  height: number;
+  targetFps: number;
+  encodedFps: number;
+  adaptive: boolean;
+  targetBitrateKbps: number;
+  appliedBitrateKbps: number;
+  estimatedCapacityKbps: number | null;
+  srttMs: number;
+  minRttMs: number;
+  queueDelayMs: number | null;
+  inflightFrames: number;
+  inflightBytes: number;
+  windowBytes: number;
+  ackStalled: boolean;
+  recovering: boolean;
+  activeFrameStreams: number;
+  lastReportFrames: number;
+  lastReportStalled: number;
+  lossEstimatePct: number | null;
+  captureWaitMs: number | null;
+  captureWaitMaxMs: number | null;
+  encodeMs: number | null;
+  encodeMaxMs: number | null;
+  flowWaitMs: number | null;
+  flowWaitMaxMs: number | null;
+  sendQueueMs: number | null;
+  lastFrameBytes: number;
+  avgFrameBytes: number;
+}
+
+export interface HostDirectDebug {
+  enabled: boolean;
+  state: string;
+  round: number;
+  failures: number;
+  observedAddr: string | null;
+  localCandidates: string[];
+  peerCandidates: string[];
+  mediaPath: string;
+  selectorRelayRttMs: number | null;
+  selectorDirectRttMs: number | null;
+  directPeerAddr: string | null;
+  directQuic: QuicLinkStats | null;
+}
+
+export interface HostSessionDebug {
+  hostname: string;
+  os: string;
+  version: string;
+  platform: string;
+  sessionKind: string;
+  uptimeSecs: number;
+  socks5Proxy: boolean;
+  relayNodeId: string | null;
+  relayQuic: QuicLinkStats | null;
+  direct: HostDirectDebug;
+  audioEnabled: boolean;
+  micActive: boolean;
+  awdlActive: boolean | null;
+  streams: HostStreamDebug[];
+  nodeLatencies: NodeLatencyItem[];
+}
+
+export interface ControllerStreamDebug {
+  stream: number;
+  heldFrames: number;
+  heldBytes: number;
+  reorderWaitAvgMs: number;
+  reorderWaitMaxMs: number;
+  lostReports: number;
+  keyframeRequests: number;
+  skippedFrames: number;
+  stalledFrames: number;
+  deliveredFrames: number;
+}
+
+export interface ControllerFrontendDebug {
+  frontendKind: string | null;
+  decodeMs: number | null;
+  decodeMaxMs: number | null;
+  decodeQueueSize: number | null;
+  renderMs: number | null;
+  enhanceLevel: string | null;
+  wsRttMs: number | null;
+  avSyncEnabled: boolean | null;
+  avSyncVideoDelayMs: number | null;
+  avSyncExtraAudioMs: number | null;
+  avSyncSkewMs: number | null;
+  audioEnabled: boolean | null;
+  audioBufferedMs: number | null;
+  audioTargetMs: number | null;
+  audioUnderruns: number | null;
+  audioSkips: number | null;
+  reportedAgeMs: number | null;
+}
+
+export interface ControllerSessionDebug {
+  name: string;
+  os: string;
+  version: string;
+  uptimeSecs: number;
+  socks5Proxy: boolean;
+  mediaPath: string;
+  observedAddr: string | null;
+  localCandidates: string[];
+  peerCandidates: string[];
+  relayNodeId: string | null;
+  relayQuic: QuicLinkStats | null;
+  directConnected: boolean;
+  directPeerAddr: string | null;
+  directQuic: QuicLinkStats | null;
+  fps: number;
+  kbps: number;
+  appRttMs: number | null;
+  appMinRttMs: number | null;
+  appJitterMs: number | null;
+  stallPct: number;
+  width: number;
+  height: number;
+  totalFrames: number;
+  skippedFrames: number;
+  streams: ControllerStreamDebug[];
+  frontend: ControllerFrontendDebug | null;
+  nodeLatencies: NodeLatencyItem[];
+}
+
+export interface RelaySessionDebug {
+  nodeId: string;
+  nodeName: string;
+  region: string;
+  publicAddr: string;
+  isEdge: boolean;
+  pathMode: string;
+  durationSecs: number;
+  relayBytes: number;
+  fileBytes: number;
+  currentBps: number;
+  hostAddr: string | null;
+  ctrlAddr: string | null;
+  hostQuic: QuicLinkStats | null;
+  ctrlQuic: QuicLinkStats | null;
+  hostOpenFrameStreams: number;
+  ctrlOpenFrameStreams: number;
+  hostOpenFileStreams: number;
+  ctrlOpenFileStreams: number;
+  guestThrottled: boolean;
+  throttleKbps: number | null;
+  lastVideoAgoMs: number | null;
+}
+
+export interface SessionDebugMeta {
+  sessionId: string;
+  hostCode: number;
+  hostName: string;
+  hostOs: string;
+  hostIp: string;
+  hostDeviceId: string | null;
+  hostUserId: string | null;
+  controllerName: string;
+  controllerUsername: string | null;
+  controllerUserId: string | null;
+  controllerIp: string;
+  sameAccount: boolean;
+  guestThrottled: boolean;
+  throttleKbps: number | null;
+  fileLimitBytes: number | null;
+  pathMode: string;
+  routedToEdge: boolean;
+  centerActivated: boolean;
+  relayNodeId: string | null;
+  relayNodeName: string;
+  startedAt: number;
+  durationSecs: number;
+  relayBytes: number;
+  fileBytes: number;
+  currentBps: number;
+}
+
+export interface EndpointSummary {
+  hostPublicIp: string;
+  hostSignalingRemote: string;
+  hostSignalingLocal: string | null;
+  hostObservedAddr: string | null;
+  hostLocalCandidates: string[];
+  hostDirectPeerAddr: string | null;
+  hostSocks5Proxy: boolean | null;
+  controllerPublicIp: string;
+  controllerSignalingRemote: string;
+  controllerSignalingLocal: string | null;
+  controllerObservedAddr: string | null;
+  controllerLocalCandidates: string[];
+  controllerDirectPeerAddr: string | null;
+  controllerSocks5Proxy: boolean | null;
+  relayNodeId: string | null;
+  relayNodeName: string;
+  relayRegion: string;
+  relayPublicAddr: string | null;
+  relayHostAddr: string | null;
+  relayCtrlAddr: string | null;
+  candidateNodeIds: string[];
+  effectiveMediaPath: string;
+}
+
+export interface CenterSignalingDebug {
+  hostQuic: QuicLinkStats;
+  controllerQuic: QuicLinkStats;
+  hostOpenFrameStreams: number;
+  ctrlOpenFrameStreams: number;
+  hostOpenFileStreams: number;
+  ctrlOpenFileStreams: number;
+  lastVideoAgoMs: number | null;
+}
+
+export interface RelayNodeMatrixEntry {
+  nodeId: string;
+  nodeName: string;
+  region: string;
+  publicAddr: string;
+  hostRttMs: number | null;
+  ctrlRttMs: number | null;
+  combinedRttMs: number | null;
+  selected: boolean;
+}
+
+export interface LatencyStage {
+  id: string;
+  label: string;
+  avgMs: number | null;
+  maxMs: number | null;
+  sharePct: number;
+  detail: string;
+}
+
+export interface LatencyBreakdown {
+  stages: LatencyStage[];
+  estimatedTotalMs: number | null;
+  networkOneWayMs: number | null;
+  directVsRelayDiffMs: number | null;
+  bottleneckStage: string | null;
+}
+
+export interface DiagnosticFinding {
+  severity: "critical" | "warning" | "info";
+  code: string;
+  title: string;
+  detail: string;
+  suggestion: string;
+}
+
+export interface SessionDebugResponse {
+  collectedAt: number;
+  collectedAtIso: string;
+  collectionMs: number;
+  session: SessionDebugMeta;
+  endpoints: EndpointSummary;
+  centerSignaling: CenterSignalingDebug;
+  relay: RelaySessionDebug | null;
+  relayError: string | null;
+  host: HostSessionDebug | null;
+  hostError: string | null;
+  hostProbeMs: number | null;
+  controller: ControllerSessionDebug | null;
+  controllerError: string | null;
+  controllerProbeMs: number | null;
+  latencyMatrix: RelayNodeMatrixEntry[];
+  breakdown: LatencyBreakdown;
+  findings: DiagnosticFinding[];
+  aiReport: string;
+}
+

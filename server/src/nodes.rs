@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use airhand_proto::debug::RelaySessionDebug;
 use airhand_proto::relay::RelayTicketPayload;
 use airhand_proto::signal::{RelayAssignment, RelayNodeSummary};
 use airhand_proto::{CENTER_NODE_ID, Role};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::store::{RelayNodeRecord, now_secs};
 use crate::ticket::TicketSigner;
@@ -78,6 +79,13 @@ pub enum EdgeToCenter {
         ended_at: i64,
         end_reason: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SessionDebugReply {
+        req_id: u64,
+        found: bool,
+        debug: Option<RelaySessionDebug>,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +102,8 @@ pub enum CenterToEdge {
     KickSession { session_id: String },
     #[serde(rename_all = "camelCase")]
     SetDrain { draining: bool },
+    #[serde(rename_all = "camelCase")]
+    QuerySessionDebug { req_id: u64, session_id: String },
     #[serde(rename_all = "camelCase")]
     RevokeNode,
 }
@@ -149,11 +159,15 @@ struct NodeManagerState {
     live: HashMap<String, LiveNode>,
 }
 
+type DebugReply = (bool, Option<RelaySessionDebug>, Option<String>);
+
 pub struct NodeManager {
     state: Mutex<NodeManagerState>,
     next_seq: AtomicU64,
     ticket_signer: Arc<TicketSigner>,
     nodes_watch: watch::Sender<Vec<RelayNodeSummary>>,
+    debug_waiters: Mutex<HashMap<u64, oneshot::Sender<DebugReply>>>,
+    next_debug_req: AtomicU64,
 }
 
 impl NodeManager {
@@ -164,7 +178,71 @@ impl NodeManager {
             next_seq: AtomicU64::new(1),
             ticket_signer,
             nodes_watch,
+            debug_waiters: Mutex::default(),
+            next_debug_req: AtomicU64::new(1),
         })
+    }
+
+    pub fn live_node_meta(&self, node_id: &str) -> Option<(String, String, String)> {
+        let state = self.state.lock().unwrap();
+        state.live.get(node_id).map(|n| {
+            (
+                n.record.name.clone(),
+                n.record.region.clone(),
+                n.record.public_addr.clone(),
+            )
+        })
+    }
+
+    pub fn resolve_session_debug(
+        &self,
+        req_id: u64,
+        found: bool,
+        debug: Option<RelaySessionDebug>,
+        error: Option<String>,
+    ) {
+        if let Some(tx) = self.debug_waiters.lock().unwrap().remove(&req_id) {
+            let _ = tx.send((found, debug, error));
+        }
+    }
+
+    pub async fn query_session_debug(
+        &self,
+        node_id: &str,
+        session_id: u64,
+        wait: Duration,
+    ) -> Result<Option<RelaySessionDebug>, String> {
+        let tx = {
+            let state = self.state.lock().unwrap();
+            state.live.get(node_id).map(|n| n.tx.clone())
+        };
+        let Some(tx) = tx else {
+            return Err(format!("edge node '{node_id}' is offline"));
+        };
+        let req_id = self.next_debug_req.fetch_add(1, Ordering::Relaxed);
+        let (wtx, wrx) = oneshot::channel();
+        self.debug_waiters.lock().unwrap().insert(req_id, wtx);
+        if tx
+            .send(CenterToEdge::QuerySessionDebug {
+                req_id,
+                session_id: format!("{session_id:016x}"),
+            })
+            .await
+            .is_err()
+        {
+            self.debug_waiters.lock().unwrap().remove(&req_id);
+            return Err(format!("failed to send debug query to edge node '{node_id}'"));
+        }
+        match tokio::time::timeout(wait, wrx).await {
+            Ok(Ok((true, Some(d), _))) => Ok(Some(d)),
+            Ok(Ok((_, _, Some(err)))) => Err(err),
+            Ok(Ok((false, _, None))) | Ok(Ok((true, None, None))) => Ok(None),
+            Ok(Err(_)) => Err("edge debug query canceled".into()),
+            Err(_) => {
+                self.debug_waiters.lock().unwrap().remove(&req_id);
+                Err(format!("timed out querying edge node '{node_id}'"))
+            }
+        }
     }
 
     pub fn subscribe_nodes(&self) -> watch::Receiver<Vec<RelayNodeSummary>> {

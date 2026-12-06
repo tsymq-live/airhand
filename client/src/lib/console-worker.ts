@@ -5,7 +5,7 @@ import { AvSync, type AvSyncStats } from "./avsync";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
-import { VideoPlayer } from "./video";
+import { VideoPlayer, type VideoDebugStats } from "./video";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -35,7 +35,16 @@ export type FromWorker =
   | { t: "size"; id: number; stream: number; w: number; h: number }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number; codec: Codec }
-  | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
+  | {
+      t: "stats";
+      id: number;
+      decodeMs: number;
+      decodeMaxMs: number;
+      decodeQueueSize: number;
+      renderMs: number;
+      enhanceLevel: EnhanceLevel;
+      sync: AvSyncStats;
+    }
   | { t: "fileData"; req: number; err: number; data: Uint8Array };
 
 const FILE_CHANNEL = 0xffffffff;
@@ -126,6 +135,25 @@ class View {
     let ms = 0;
     for (const s of this.screens.values()) ms = Math.max(ms, s.video.decodeAvg);
     return ms;
+  }
+
+  debugStats(): VideoDebugStats {
+    let best: VideoDebugStats = {
+      decodeAvgMs: 0,
+      decodeMaxMs: 0,
+      decodeQueueSize: 0,
+      renderMs: 0,
+      enhanceLevel: "off",
+    };
+    for (const s of this.screens.values()) {
+      const st = s.video.debugStats();
+      best.decodeAvgMs = Math.max(best.decodeAvgMs, st.decodeAvgMs);
+      best.decodeMaxMs = Math.max(best.decodeMaxMs, st.decodeMaxMs);
+      best.decodeQueueSize = Math.max(best.decodeQueueSize, st.decodeQueueSize);
+      best.renderMs = Math.max(best.renderMs, st.renderMs);
+      if (st.enhanceLevel !== "off") best.enhanceLevel = st.enhanceLevel;
+    }
+    return best;
   }
 }
 
@@ -325,6 +353,18 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
 
 setInterval(() => {
   for (const v of views.values()) {
-    if (v.chan) post({ t: "stats", id: v.id, decodeMs: v.decodeMs, sync: v.sync.stats() });
+    if (v.chan) {
+      const ds = v.debugStats();
+      post({
+        t: "stats",
+        id: v.id,
+        decodeMs: v.decodeMs,
+        decodeMaxMs: ds.decodeMaxMs,
+        decodeQueueSize: ds.decodeQueueSize,
+        renderMs: ds.renderMs,
+        enhanceLevel: ds.enhanceLevel,
+        sync: v.sync.stats(),
+      });
+    }
   }
 }, STATS_MS);

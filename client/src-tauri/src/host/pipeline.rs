@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use airhand_link::debug::HostStreamMetrics;
 use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
 use airhand_link::refs::Plan;
@@ -63,12 +64,14 @@ pub struct Pipeline {
 }
 
 struct Ctrl {
+    display: u8,
     settings: Mutex<QualitySettings>,
     settings_ver: AtomicU64,
     force_key: AtomicBool,
     last_key: AtomicU32,
     stop: AtomicBool,
     flow: Arc<Flow>,
+    metrics: Arc<HostStreamMetrics>,
     cursor: Arc<Mutex<SharedCursor>>,
 }
 
@@ -79,6 +82,7 @@ pub struct Config {
     pub video: mpsc::Sender<Bytes>,
     pub out: Outbox,
     pub flow: Arc<Flow>,
+    pub metrics: Arc<HostStreamMetrics>,
     pub cursor: Arc<Mutex<SharedCursor>>,
 }
 
@@ -91,15 +95,19 @@ impl Pipeline {
             video,
             out,
             flow,
+            metrics,
             cursor,
         } = config;
+        metrics.set_config(display, settings.fps);
         let ctrl = Arc::new(Ctrl {
+            display,
             settings: Mutex::new(settings),
             settings_ver: AtomicU64::new(0),
             force_key: AtomicBool::new(true),
             last_key: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             flow,
+            metrics,
             cursor,
         });
         let c = ctrl.clone();
@@ -114,6 +122,7 @@ impl Pipeline {
     }
 
     pub fn update_settings(&self, s: QualitySettings) {
+        self.ctrl.metrics.set_config(self.ctrl.display, s.fps);
         *self.ctrl.settings.lock().unwrap() = s;
         self.ctrl.settings_ver.fetch_add(1, Ordering::Release);
     }
@@ -343,6 +352,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
+        let wait0 = Instant::now();
         while !ctrl
             .flow
             .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
@@ -351,6 +361,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 return;
             }
         }
+        let window_wait_ms = wait0.elapsed().as_secs_f64() * 1000.0;
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
             Some((s, f)) => {
                 frame_seq = s;
@@ -362,6 +373,12 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             },
         };
         let started = Instant::now();
+        let capture_wait_ms = fresh.then(|| {
+            started
+                .saturating_duration_since(frame.captured)
+                .as_secs_f64()
+                * 1000.0
+        });
         pacer.done(if fresh { frame.captured } else { started });
 
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
@@ -387,6 +404,13 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 Ok(e) => {
                     let mut info = e.info().clone();
                     info.stream = stream;
+                    ctrl.metrics.set_encoder(
+                        format!("{:?}", info.codec).to_ascii_lowercase(),
+                        info.name.clone(),
+                        info.hardware,
+                        info.width,
+                        info.height,
+                    );
                     if !send(&HostMsg::Encoder(info)) {
                         break;
                     }
@@ -426,8 +450,10 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         } else {
             refine_left = refine_left.saturating_sub(1);
         }
+        let encode_t0 = Instant::now();
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
+                let encode_ms = encode_t0.elapsed().as_secs_f64() * 1000.0;
                 empty_outputs = 0;
                 encoded_any_for_current = true;
                 if e.info().codec != Codec::H264 {
@@ -443,6 +469,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     });
                     break;
                 }
+                let room_t0 = Instant::now();
                 while !ctrl
                     .flow
                     .wait_room(size, &ctrl.stop, Duration::from_millis(50))
@@ -451,6 +478,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                         return;
                     }
                 }
+                let flow_wait_ms = window_wait_ms + room_t0.elapsed().as_secs_f64() * 1000.0;
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);
                 if ef.key {
                     ctrl.last_key.store(seq, Ordering::Release);
@@ -471,10 +499,19 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     reference,
                 };
                 let packet = Bytes::from(media::frame(&header.encode(), &[&ef.data]));
+                let send_t0 = Instant::now();
                 if !send_cancellable(&video, &ctrl.stop, packet) {
                     ctrl.flow.discard(seq);
                     break;
                 }
+                let send_queue_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
+                ctrl.metrics.record_frame(
+                    capture_wait_ms,
+                    encode_ms,
+                    flow_wait_ms,
+                    send_queue_ms,
+                    len,
+                );
             }
             Ok(None) => {
                 empty_outputs += 1;

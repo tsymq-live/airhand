@@ -22,12 +22,20 @@ import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
 
+export interface ViewDebugStats {
+  decodeMaxMs?: number;
+  decodeQueueSize?: number;
+  renderMs?: number;
+  enhanceLevel?: string;
+  wsRttMs?: number | null;
+}
+
 export interface ViewOutput {
   size(stream: number, w: number, h: number): void;
   cursor(pkt: Uint8Array): void;
   undecodable(codec: Codec): void;
   recovered(codec: Codec): void;
-  stats(decodeMs: number, sync: AvSyncStats): void;
+  stats(decodeMs: number, sync: AvSyncStats, debug?: ViewDebugStats): void;
 }
 
 export interface MediaView {
@@ -218,7 +226,13 @@ export class ConsoleLink {
         this.views.get(m.id)?.recovered(m.codec);
         return;
       case "stats":
-        this.views.get(m.id)?.stats(m.decodeMs, m.sync);
+        this.views.get(m.id)?.stats(m.decodeMs, m.sync, {
+          decodeMaxMs: m.decodeMaxMs,
+          decodeQueueSize: m.decodeQueueSize,
+          renderMs: m.renderMs,
+          enhanceLevel: m.enhanceLevel,
+          wsRttMs: this.rtt,
+        });
         return;
       case "fileData": {
         const r = this.reads.get(m.req);
@@ -457,6 +471,7 @@ export class ConsoleLink {
       case "terminalInput":
       case "terminalAck":
       case "terminalResize":
+      case "telemetry":
         return this.notify(c);
       case "disconnect":
         for (const [ch, chan] of this.chans) if (chan.sid === c.sid) this.unbind(ch);

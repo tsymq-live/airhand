@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use airhand_link::debug::{HostPlatformDebug, HostPlatformSnapshot, HostStreamMetrics};
+use airhand_link::flow::Flow;
 use airhand_link::host::{
     Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
     resolve_view, serve,
@@ -10,6 +12,43 @@ use airhand_proto::session::{
     DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
     VirtualDisplayConfig, VirtualDisplayState, stricter_short,
 };
+
+#[derive(Default)]
+struct DesktopDebugState {
+    hostname: String,
+    os: String,
+    version: String,
+    platform: String,
+    audio_enabled: bool,
+    mic_active: bool,
+    awdl_active: Option<bool>,
+    streams: Vec<Option<(Arc<HostStreamMetrics>, Arc<Flow>)>>,
+}
+
+struct DesktopDebugSource(Arc<Mutex<DesktopDebugState>>);
+
+impl HostPlatformDebug for DesktopDebugSource {
+    fn snapshot(&self) -> HostPlatformSnapshot {
+        let st = self.0.lock().unwrap();
+        let mut streams = Vec::new();
+        for (idx, item) in st.streams.iter().enumerate() {
+            if let Some((metrics, flow)) = item {
+                streams.push(metrics.to_stream_debug(idx as u8, &flow.snapshot(), 0));
+            }
+        }
+        HostPlatformSnapshot {
+            hostname: st.hostname.clone(),
+            os: st.os.clone(),
+            version: st.version.clone(),
+            platform: st.platform.clone(),
+            session_kind: "desktop".into(),
+            audio_enabled: st.audio_enabled,
+            mic_active: st.mic_active,
+            awdl_active: st.awdl_active,
+            streams,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VirtualSent {
@@ -223,6 +262,7 @@ struct Desktop {
     gamepad_changes: watch::Receiver<gamepad::Status>,
     gamepad_sent: Option<gamepad::Status>,
     gamepad_tick: Interval,
+    debug_state: Arc<Mutex<DesktopDebugState>>,
 }
 
 struct Mic {
@@ -323,6 +363,17 @@ impl Desktop {
             }),
             awdl_told: false,
             presence,
+            debug_state: {
+                let (hostname, os) = crate::sysinfo::host_identity();
+                Arc::new(Mutex::new(DesktopDebugState {
+                    hostname,
+                    os,
+                    version: config::VERSION.to_string(),
+                    platform: format!("{PLATFORM:?}").to_ascii_lowercase(),
+                    streams: vec![None; MAX_STREAMS as usize],
+                    ..Default::default()
+                }))
+            },
         }
     }
 
@@ -395,6 +446,7 @@ impl Desktop {
     }
 
     fn send_mic(&mut self, status: mic::Status) -> Result<()> {
+        self.debug_state.lock().unwrap().mic_active = self.mic.lease.is_some();
         if self.mic.sent.as_ref() == Some(&status) {
             return Ok(());
         }
@@ -462,6 +514,7 @@ impl Desktop {
                             f.stopped();
                         }
                     }
+                    self.debug_state.lock().unwrap().streams[stream] = None;
                 }
                 (Some(w), Some(n)) if running && w.display == n.display => {
                     if w.max_short != n.max_short
@@ -474,17 +527,22 @@ impl Desktop {
                     if let Some(p) = self.pipelines[stream].take() {
                         p.stop().await;
                     }
+                    let flow = self
+                        .flows
+                        .get(stream as u8)
+                        .expect("one per stream")
+                        .clone();
+                    let metrics = Arc::new(HostStreamMetrics::default());
+                    self.debug_state.lock().unwrap().streams[stream] =
+                        Some((metrics.clone(), flow.clone()));
                     self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
                         stream: stream as u8,
                         display: n.display,
                         settings: self.stream_settings(stream),
                         video: self.video[stream].clone(),
                         out: self.out.clone(),
-                        flow: self
-                            .flows
-                            .get(stream as u8)
-                            .expect("one per stream")
-                            .clone(),
+                        flow,
+                        metrics,
                         cursor: self.cursor.clone(),
                     }));
                 }
@@ -515,6 +573,7 @@ impl Desktop {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
         self.sound = Some(s);
+        self.debug_state.lock().unwrap().audio_enabled = true;
         Ok(())
     }
 }
@@ -685,6 +744,7 @@ impl Platform for Desktop {
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
+                    self.debug_state.lock().unwrap().audio_enabled = false;
                 } else if self.sound.is_none() {
                     self.subscribe_audio()?;
                 }
@@ -859,6 +919,7 @@ impl Platform for Desktop {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)
                     .await
                     .unwrap_or(false);
+                self.debug_state.lock().unwrap().awdl_active = Some(active);
                 if active != self.awdl_told {
                     info!(session_id, active, "Wi-Fi shared with AWDL");
                     self.awdl_told = active;
@@ -889,10 +950,20 @@ impl Platform for Desktop {
             })
     }
 
+    fn debug_source(&self) -> Option<Arc<dyn HostPlatformDebug>> {
+        Some(Arc::new(DesktopDebugSource(self.debug_state.clone())))
+    }
+
     async fn stop(mut self) {
         self.injector.cancel();
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
+        }
+        {
+            let mut st = self.debug_state.lock().unwrap();
+            st.streams.fill(None);
+            st.audio_enabled = false;
+            st.mic_active = false;
         }
         self.sound = None;
         self.mic.lease = None;

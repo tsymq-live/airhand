@@ -786,3 +786,58 @@ fn unlock_layout() {
         "8210816431323334",
     );
 }
+
+#[test]
+fn session_debug_signal_layout() {
+    let req = ServerMsg::SessionDebugRequest {
+        req_id: 42,
+        session_id: 0x0123_4567_89ab_cdef,
+    };
+    let req_wire = framing::to_vec(&req);
+    let req_dec: ServerMsg = framing::decode_known(&req_wire).unwrap();
+    assert_eq!(framing::to_vec(&req_dec), req_wire);
+    assert!(matches!(
+        req_dec,
+        ServerMsg::SessionDebugRequest {
+            req_id: 42,
+            session_id: 0x0123_4567_89ab_cdef
+        }
+    ));
+
+    let env = airhand_proto::debug::PeerDebugEnvelope {
+        found: true,
+        host: Some(airhand_proto::debug::HostSessionDebug {
+            hostname: "win-box".into(),
+            os: "Windows".into(),
+            version: "0.4.2".into(),
+            platform: "windows".into(),
+            session_kind: "desktop".into(),
+            ..Default::default()
+        }),
+        controller: None,
+        error: None,
+    };
+    let json = serde_json::to_string(&env).unwrap();
+    let rep = ClientMsg::SessionDebugReport {
+        req_id: 42,
+        session_id: 0x0123_4567_89ab_cdef,
+        payload_json: json.clone(),
+    };
+    let rep_wire = framing::to_vec(&rep);
+    let rep_dec: ClientMsg = framing::decode_known(&rep_wire).unwrap();
+    assert_eq!(framing::to_vec(&rep_dec), rep_wire);
+    match rep_dec {
+        ClientMsg::SessionDebugReport {
+            req_id,
+            session_id,
+            payload_json,
+        } => {
+            assert_eq!(req_id, 42);
+            assert_eq!(session_id, 0x0123_4567_89ab_cdef);
+            let parsed: airhand_proto::debug::PeerDebugEnvelope =
+                serde_json::from_str(&payload_json).unwrap();
+            assert_eq!(parsed, env);
+        }
+        other => panic!("unexpected msg: {other:?}"),
+    }
+}

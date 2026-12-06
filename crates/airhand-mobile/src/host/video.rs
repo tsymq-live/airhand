@@ -1,11 +1,12 @@
 use airhand_link::flow::{FlowState as Flow, frame_bytes};
 use airhand_link::refs::{KeyframeGate, recover_wait};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use airhand_proto::debug::HostStreamDebug;
 use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{Codec, QualitySettings};
+use airhand_proto::session::{Codec, EncoderInfo, QualitySettings};
 use bytes::Bytes;
 use serde::Serialize;
 use serde_json::json;
@@ -31,6 +32,9 @@ struct State {
     force_key: bool,
     seq: u32,
     config: Vec<u8>,
+    last_codec: Option<Codec>,
+    last_width: u16,
+    last_height: u16,
 }
 
 struct Out {
@@ -41,6 +45,9 @@ struct Out {
     last_key: u32,
     last_key_at: Option<Instant>,
     key_gate: KeyframeGate,
+    frame_times: VecDeque<Instant>,
+    last_frame_bytes: usize,
+    avg_frame_bytes: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -67,6 +74,9 @@ impl VideoHub {
                 force_key: false,
                 seq: 0,
                 config: Vec::new(),
+                last_codec: None,
+                last_width: 0,
+                last_height: 0,
             }),
             cv: Condvar::new(),
             events,
@@ -91,6 +101,9 @@ impl VideoHub {
                 last_key: 0,
                 last_key_at: None,
                 key_gate: KeyframeGate::default(),
+                frame_times: VecDeque::new(),
+                last_frame_bytes: 0,
+                avg_frame_bytes: None,
             },
         );
         st.merge_settings();
@@ -273,6 +286,9 @@ impl VideoHub {
         if st.sessions.is_empty() {
             return;
         }
+        st.last_codec = Some(codec);
+        st.last_width = width;
+        st.last_height = height;
         let previous = st.seq;
         st.seq = st.seq.wrapping_add(1);
         let seq = st.seq;
@@ -294,6 +310,8 @@ impl VideoHub {
         };
         let bytes = Bytes::from(media::frame(&header.encode(), &[config, data]));
         let mut want_key = false;
+        let now = Instant::now();
+        let frame_len = bytes.len().saturating_sub(4);
         for (id, o) in st.sessions.iter_mut() {
             if !o.flow.can_send(bytes.len() - 4) {
                 o.flow.note_blocked();
@@ -309,9 +327,22 @@ impl VideoHub {
                     o.need_key = false;
                     if key {
                         o.last_key = seq;
-                        o.last_key_at = Some(Instant::now());
+                        o.last_key_at = Some(now);
                         o.key_gate = KeyframeGate::default();
                     }
+                    o.last_frame_bytes = frame_len;
+                    o.avg_frame_bytes = Some(match o.avg_frame_bytes {
+                        Some(prev) => prev * 0.85 + frame_len as f64 * 0.15,
+                        None => frame_len as f64,
+                    });
+                    while o
+                        .frame_times
+                        .front()
+                        .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(2))
+                    {
+                        o.frame_times.pop_front();
+                    }
+                    o.frame_times.push_back(now);
                     o.flow.on_sent(seq, bytes.len() - 4);
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
@@ -325,6 +356,73 @@ impl VideoHub {
         if want_key {
             st.force_key = true;
         }
+    }
+
+    pub fn debug_stream(&self, id: u64, encoder: Option<&EncoderInfo>) -> Option<HostStreamDebug> {
+        let mut st = self.st.lock().unwrap();
+        let (codec, width, height) = (st.last_codec, st.last_width, st.last_height);
+        let o = st.sessions.get_mut(&id)?;
+        let now = Instant::now();
+        while o
+            .frame_times
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(2))
+        {
+            o.frame_times.pop_front();
+        }
+        let encoded_fps = if o.frame_times.len() >= 2 {
+            let span = now
+                .saturating_duration_since(*o.frame_times.front().unwrap())
+                .as_secs_f64();
+            if span > 0.05 {
+                (o.frame_times.len() - 1) as f64 / span
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let flow = o.flow.snapshot(now);
+        let codec_name = encoder
+            .map(|e| e.codec)
+            .or(codec)
+            .map(|c| format!("{c:?}").to_ascii_lowercase());
+        Some(HostStreamDebug {
+            stream: 0,
+            display: 0,
+            codec: codec_name,
+            encoder_name: encoder.map(|e| e.name.clone()),
+            hardware: encoder.map(|e| e.hardware),
+            width: encoder.map_or(width as u32, |e| e.width),
+            height: encoder.map_or(height as u32, |e| e.height),
+            target_fps: o.settings.fps,
+            encoded_fps,
+            adaptive: flow.adaptive,
+            target_bitrate_kbps: flow.target_kbps,
+            applied_bitrate_kbps: flow.applied_kbps,
+            estimated_capacity_kbps: flow.estimated_capacity_kbps,
+            srtt_ms: flow.srtt_ms,
+            min_rtt_ms: flow.min_rtt_ms,
+            queue_delay_ms: flow.queue_delay_ms,
+            inflight_frames: flow.inflight_frames,
+            inflight_bytes: flow.inflight_bytes,
+            window_bytes: flow.window_bytes,
+            ack_stalled: flow.ack_stalled,
+            recovering: flow.recovering,
+            active_frame_streams: 0,
+            last_report_frames: flow.last_report_frames,
+            last_report_stalled: flow.last_report_stalled,
+            loss_estimate_pct: flow.loss_estimate_pct,
+            capture_wait_ms: None,
+            capture_wait_max_ms: None,
+            encode_ms: None,
+            encode_max_ms: None,
+            flow_wait_ms: None,
+            flow_wait_max_ms: None,
+            send_queue_ms: None,
+            last_frame_bytes: o.last_frame_bytes,
+            avg_frame_bytes: o.avg_frame_bytes.map_or(0, |v| v.round() as usize),
+        })
     }
 
     pub fn reset_config(&self) {

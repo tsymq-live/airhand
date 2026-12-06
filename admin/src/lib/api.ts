@@ -6,7 +6,7 @@ import type {
   CreateNodeResponse, DeviceGroupRecord, DevicesResponse, EmailLogsResponse, HealthInfo,
   InviteCodeView, LoginResponse, MaskedSettings, NodeDetailResponse, NodesListResponse,
   OAuthIdentityView, OAuthProviderName, OnlineHostSnapshot, OwnedDeviceView, PurgeLogsResult,
-  SavedDeviceRecord, SendEmailCodeResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
+  SavedDeviceRecord, SendEmailCodeResponse, SessionDebugResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
   TestSmtpResponse, UpdateNodePayload, UserRecord, UserSessionView,
 } from "./types.ts";
 
@@ -170,6 +170,7 @@ export const api = {
   adminKickHostSessions: (code: number | string) => request<{ ok: boolean; kicked: number }>("POST", `/api/admin/hosts/${enc(String(code))}/kick-sessions`, {}),
   adminDisconnectHost: (code: number | string) => request<{ ok: boolean }>("POST", `/api/admin/hosts/${enc(String(code))}/disconnect`, {}),
   adminListSessions: (params?: AdminSessionsQuery) => request<{ sessions: ActiveSessionSnapshot[] }>("GET", `/api/admin/sessions${q(params)}`),
+  adminSessionDebug: (sessionId: string) => request<SessionDebugResponse>("GET", `/api/admin/sessions/${enc(sessionId)}/debug`),
   adminKickSession: (sessionId: string) => request<{ ok: boolean }>("DELETE", `/api/admin/sessions/${enc(sessionId)}`),
   adminBatchKickSessions: (sessionIds: string[]) => request<{ ok: boolean; kicked: number; skipped: number }>("POST", "/api/admin/sessions/batch-kick", { sessionIds }),
   adminGetSettings: () => request<{ settings: MaskedSettings }>("GET", "/api/admin/settings"),

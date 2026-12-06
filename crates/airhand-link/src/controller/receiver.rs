@@ -76,6 +76,10 @@ impl HostReceiver {
         self.video.stats.clone()
     }
 
+    pub fn merge_debug(&self) -> Vec<crate::debug::MergeDebug> {
+        self.video.debug.clone()
+    }
+
     pub async fn recv(&mut self) -> Result<FromHost> {
         loop {
             if let Some(p) = self.audio_out.pop_front() {
@@ -148,6 +152,7 @@ struct VideoLanes {
     rx: mpsc::Receiver<VideoOut>,
     rtt: watch::Sender<f64>,
     stats: Vec<VideoStats>,
+    debug: Vec<crate::debug::MergeDebug>,
     open: usize,
     _tasks: Vec<OwnedTask<()>>,
 }
@@ -159,6 +164,7 @@ impl VideoLanes {
         let (tx, rx) = mpsc::channel(Self::QUEUE * video.len().max(1));
         let (rtt, _) = watch::channel(0.0);
         let stats = video.iter().map(Merge::stats).collect();
+        let debug = video.iter().map(Merge::debug).collect();
         let open = video.len();
         let tasks = video
             .into_iter()
@@ -176,6 +182,7 @@ impl VideoLanes {
             rx,
             rtt,
             stats,
+            debug,
             open,
             _tasks: tasks,
         }

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_link::wire::{read_msg, write_msg};
+use airhand_proto::debug::RelaySessionDebug;
 use airhand_proto::files::{self, reset};
 use airhand_proto::relay::{RelayAuth, RelayReady};
 use airhand_proto::{
@@ -28,6 +29,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 use tracing::{debug, info, warn};
 
+use crate::broker::debug::{canonical_addr, quic_link_stats};
 use crate::broker::relay::{Budget, Meter, pipe, reject, reject_with};
 use crate::broker::throttle::{BandwidthTracker, SessionThrottle};
 use crate::nodes::{CenterToEdge, EdgeSessionStats, EdgeToCenter};
@@ -210,6 +212,7 @@ struct EdgeSession {
     ctrl: (u64, quinn::Connection),
     file_limit: Option<u64>,
     throttle: Option<Arc<SessionThrottle>>,
+    throttle_kbps: Option<u64>,
     created: Instant,
     started_at_unix: i64,
     opened: [u8; 2],
@@ -259,6 +262,7 @@ impl EdgeSession {
 
 struct EdgeRuntime {
     node_id: Mutex<Option<String>>,
+    public_addr: Mutex<String>,
     draining: AtomicBool,
     verifier: TicketVerifier,
     next_conn: AtomicU64,
@@ -275,6 +279,7 @@ impl EdgeRuntime {
     fn new(event_tx: mpsc::Sender<EdgeToCenter>) -> Arc<Self> {
         Arc::new(Self {
             node_id: Mutex::new(None),
+            public_addr: Mutex::new(String::new()),
             draining: AtomicBool::new(false),
             verifier: TicketVerifier::default(),
             next_conn: AtomicU64::new(1),
@@ -285,6 +290,39 @@ impl EdgeRuntime {
             bandwidth: Arc::default(),
             event_tx,
             heartbeat_notify: Notify::new(),
+        })
+    }
+
+    fn session_debug(&self, session_id: u64) -> Option<RelaySessionDebug> {
+        let node_id = self.node_id.lock().unwrap().clone().unwrap_or_default();
+        let public_addr = self.public_addr.lock().unwrap().clone();
+        let active = self.active.lock().unwrap();
+        let s = active.get(&session_id)?;
+        let now_rel = s.created.elapsed().as_millis() as u64;
+        let last = s.last_video_ms.load(Ordering::Relaxed);
+        let last_video_ago_ms = (last != u64::MAX).then(|| now_rel.saturating_sub(last));
+        Some(RelaySessionDebug {
+            node_id,
+            node_name: String::new(),
+            region: String::new(),
+            public_addr,
+            is_edge: true,
+            path_mode: s.path_mode().to_string(),
+            duration_secs: s.created.elapsed().as_secs(),
+            relay_bytes: s.relay_bytes.load(Ordering::Relaxed),
+            file_bytes: s.file_bytes.load(Ordering::Relaxed),
+            current_bps: s.current_bps.load(Ordering::Relaxed),
+            host_addr: Some(canonical_addr(s.host.1.remote_address())),
+            ctrl_addr: Some(canonical_addr(s.ctrl.1.remote_address())),
+            host_quic: Some(quic_link_stats(&s.host.1)),
+            ctrl_quic: Some(quic_link_stats(&s.ctrl.1)),
+            host_open_frame_streams: s.frames[0],
+            ctrl_open_frame_streams: s.frames[1],
+            host_open_file_streams: s.files[0],
+            ctrl_open_file_streams: s.files[1],
+            guest_throttled: s.throttle.is_some(),
+            throttle_kbps: s.throttle_kbps,
+            last_video_ago_ms,
         })
     }
 
@@ -528,6 +566,7 @@ impl EdgeRuntime {
                 ctrl: ctrl.clone(),
                 file_limit,
                 throttle,
+                throttle_kbps: eff_kbps,
                 created: Instant::now(),
                 started_at_unix: now_secs(),
                 opened: [0; 2],
@@ -902,6 +941,7 @@ async fn ws_control_loop(
                     continue;
                 }
                 *runtime.node_id.lock().unwrap() = Some(node_id.clone());
+                *runtime.public_addr.lock().unwrap() = cfg.public_addr.clone();
                 runtime.draining.store(draining, Ordering::Relaxed);
                 info!(%node_id, draining, "edge node registered with control plane");
                 heartbeat_interval_secs.clamp(2, 60)
@@ -957,6 +997,34 @@ async fn ws_control_loop(
                                 Ok(CenterToEdge::SetDrain { draining }) => {
                                     runtime.draining.store(draining, Ordering::Relaxed);
                                     info!(draining, "edge node drain state updated");
+                                }
+                                Ok(CenterToEdge::QuerySessionDebug { req_id, session_id }) => {
+                                    let reply = match u64::from_str_radix(session_id.trim(), 16) {
+                                        Ok(sid) => match runtime.session_debug(sid) {
+                                            Some(debug) => EdgeToCenter::SessionDebugReply {
+                                                req_id,
+                                                found: true,
+                                                debug: Some(debug),
+                                                error: None,
+                                            },
+                                            None => EdgeToCenter::SessionDebugReply {
+                                                req_id,
+                                                found: false,
+                                                debug: None,
+                                                error: Some("session not active on edge node".into()),
+                                            },
+                                        },
+                                        Err(_) => EdgeToCenter::SessionDebugReply {
+                                            req_id,
+                                            found: false,
+                                            debug: None,
+                                            error: Some("invalid session id".into()),
+                                        },
+                                    };
+                                    let txt = serde_json::to_string(&reply).unwrap();
+                                    if ws_stream.send(WsMessage::Text(txt.into())).await.is_err() {
+                                        break;
+                                    }
                                 }
                                 Ok(CenterToEdge::RevokeNode) => {
                                     warn!("edge node revoked by control plane");

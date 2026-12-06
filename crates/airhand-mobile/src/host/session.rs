@@ -1,5 +1,7 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use airhand_link::debug::{HostPlatformDebug, HostPlatformSnapshot};
 use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
@@ -40,6 +42,7 @@ pub(crate) struct Phone {
     audio: mpsc::Sender<Bytes>,
     broadcasts: Option<broadcast::Receiver<Encoded>>,
     publish: Option<(std::net::IpAddr, Admitted)>,
+    audio_enabled: Arc<AtomicBool>,
 }
 
 impl Phone {
@@ -59,6 +62,7 @@ impl Phone {
             audio: senders.audio,
             broadcasts: None,
             publish: None,
+            audio_enabled: Arc::default(),
         }
     }
 }
@@ -96,6 +100,41 @@ impl Acks for VideoAcks {
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         if stream == 0 {
             self.shared.video.feedback(self.id, fb);
+        }
+    }
+}
+
+struct PhoneDebugSource {
+    shared: Arc<Shared>,
+    id: u64,
+    audio_enabled: Arc<AtomicBool>,
+}
+
+impl HostPlatformDebug for PhoneDebugSource {
+    fn snapshot(&self) -> HostPlatformSnapshot {
+        let info = self.shared.info.lock().unwrap();
+        let hostname = info.hostname.clone();
+        let os = info.os.clone();
+        let version = info.version.clone();
+        let platform = format!("{:?}", info.platform).to_ascii_lowercase();
+        let encoder = info.encoder.clone();
+        drop(info);
+        let streams = self
+            .shared
+            .video
+            .debug_stream(self.id, encoder.as_ref())
+            .into_iter()
+            .collect();
+        HostPlatformSnapshot {
+            hostname,
+            os,
+            version,
+            platform,
+            session_kind: "desktop".into(),
+            audio_enabled: self.audio_enabled.load(Ordering::Relaxed),
+            mic_active: false,
+            awdl_active: None,
+            streams,
         }
     }
 }
@@ -152,6 +191,7 @@ impl Platform for Phone {
         }
         sh.video
             .subscribe(self.id, self.video.clone(), start.settings);
+        self.audio_enabled.store(start.audio, Ordering::Relaxed);
         if start.audio {
             sh.audio
                 .subscribe(self.id, self.audio.clone(), self.out.clone());
@@ -173,10 +213,14 @@ impl Platform for Phone {
                 sh.events.push(crate::files::event(key, &offer));
             }
             Request::Audio(true) => {
+                self.audio_enabled.store(true, Ordering::Relaxed);
                 sh.audio
                     .subscribe(self.id, self.audio.clone(), self.out.clone())
             }
-            Request::Audio(false) => sh.audio.unsubscribe(self.id),
+            Request::Audio(false) => {
+                self.audio_enabled.store(false, Ordering::Relaxed);
+                sh.audio.unsubscribe(self.id);
+            }
             Request::Mic(_) => {}
             Request::Privacy(_) | Request::VirtualDisplay { .. } => {}
             Request::Terminal(_) => {}
@@ -219,6 +263,14 @@ impl Platform for Phone {
 
     fn video_stalled(&self) -> bool {
         self.shared.video.ack_stalled(self.id)
+    }
+
+    fn debug_source(&self) -> Option<Arc<dyn HostPlatformDebug>> {
+        Some(Arc::new(PhoneDebugSource {
+            shared: self.shared.clone(),
+            id: self.id,
+            audio_enabled: self.audio_enabled.clone(),
+        }))
     }
 
     async fn stop(self) {}

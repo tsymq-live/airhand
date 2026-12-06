@@ -215,6 +215,10 @@ pub trait Platform: Send {
         None
     }
 
+    fn debug_source(&self) -> Option<Arc<dyn crate::debug::HostPlatformDebug>> {
+        None
+    }
+
     fn stop(self) -> impl Future<Output = ()> + Send
     where
         Self: Sized;
@@ -292,6 +296,13 @@ impl<A: Platform, B: Platform> Platform for Either<A, B> {
         }
     }
 
+    fn debug_source(&self) -> Option<Arc<dyn crate::debug::HostPlatformDebug>> {
+        match self {
+            Either::Left(a) => a.debug_source(),
+            Either::Right(b) => b.debug_source(),
+        }
+    }
+
     async fn stop(self) {
         match self {
             Either::Left(a) => a.stop().await,
@@ -336,6 +347,17 @@ where
             files: io.files.clone(),
         },
     );
+    let collector = Arc::new(super::HostSessionCollector {
+        started_at: std::time::Instant::now(),
+        socks5_proxy: inc.debug.socks5_proxy(),
+        paths: io.paths.clone(),
+        frames: io.frames.clone(),
+        local_addr: io.local_addr,
+        relay_node_id: io.relay_node_id.clone(),
+        direct_debug: io.direct_debug.clone(),
+        platform: platform.debug_source(),
+    });
+    let _debug_guard = inc.debug.register(session_id, collector);
     let mut terms = admitted
         .terminal
         .then(|| platform.terminals())
@@ -353,6 +375,7 @@ where
         &|| started.notify_one(),
     )
     .await;
+    drop(_debug_guard);
     if let Some(t) = &mut terms {
         t.suspend();
     }

@@ -85,6 +85,10 @@ impl FrameStreams {
         }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
     #[cfg(test)]
     pub(crate) fn add_for_test(&self, seq: u32, s: SendStream) {
         self.add(seq, s);
@@ -92,7 +96,7 @@ impl FrameStreams {
 
     #[cfg(test)]
     pub(crate) fn len_for_test(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.len()
     }
 
     pub(crate) fn abandon(&self, after: u32) -> usize {

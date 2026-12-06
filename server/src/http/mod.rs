@@ -581,6 +581,7 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             post(admin::batch_kick_sessions),
         )
         .route("/api/admin/sessions/{id}", delete(admin::kick_session))
+        .route("/api/admin/sessions/{id}/debug", get(admin::session_debug))
         .route(
             "/api/admin/settings",
             get(admin::get_settings).put(admin::update_settings),

@@ -1,5 +1,6 @@
 pub mod cbor;
 pub mod datagram;
+pub mod debug;
 pub mod files;
 pub mod framing;
 pub mod handshake;
