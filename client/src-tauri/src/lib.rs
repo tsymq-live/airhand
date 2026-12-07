@@ -233,7 +233,8 @@ pub(crate) fn emit_ui<S: Serialize + Clone>(app: &AppHandle, event: &str, payloa
 }
 
 fn cleanup_window_dirs(app: &AppHandle, label: &str) {
-    let mut guard = app.state::<AppState>().webview_dirs.lock().unwrap();
+    let state = app.state::<AppState>();
+    let mut guard = state.webview_dirs.lock().unwrap();
     let mut kept = Vec::with_capacity(guard.len());
     let mut removed = Vec::new();
     for (owner, dir) in guard.drain(..) {
