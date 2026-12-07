@@ -55,8 +55,12 @@ final class VideoDecoder {
     private var decodeAvgNs: Int64 = 0
     private var feedScheduled = false
     private var failures = 0
+    private var activeCodec: Codec?
+    private var shownForCodec = 0
+    private var unshownFailures = 0
     private(set) var framesShown = 0
     var onFirstFrame: (() -> Void)?
+    var onCodecFailed: ((Codec) -> Void)?
 
     init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void) {
         self.sync = sync
@@ -200,6 +204,11 @@ final class VideoDecoder {
     }
 
     private func configure(_ p: VideoPacket, _ params: [Data]) -> Bool {
+        if activeCodec != p.codec {
+            activeCodec = p.codec
+            shownForCodec = 0
+            unshownFailures = 0
+        }
         releaseSession()
         var fmt: CMVideoFormatDescription?
         var status: OSStatus = -1
@@ -227,6 +236,7 @@ final class VideoDecoder {
         }
         guard status == noErr, let fmt else {
             Log.warn("can't describe the \(p.codec.label) stream: \(status)")
+            noteConfigureFailure(p.codec)
             requestKeyframeSoon()
             return false
         }
@@ -241,6 +251,7 @@ final class VideoDecoder {
         guard st == noErr, let s else {
             Log.warn("can't start the \(p.codec.label) decoder for \(p.width)x\(p.height): \(st)")
             if p.width * p.height > 1920 * 1080 { onTooLarge(p.codec, p.width, p.height) }
+            noteConfigureFailure(p.codec)
             requestKeyframeSoon()
             return false
         }
@@ -250,6 +261,15 @@ final class VideoDecoder {
         config = (p.codec, p.width, p.height, params)
         Log.info("decoder started: \(p.codec.label) \(p.width)x\(p.height)")
         return true
+    }
+
+    private func noteConfigureFailure(_ c: Codec) {
+        if shownForCodec == 0 {
+            unshownFailures += 1
+            if c != .h264 && unshownFailures >= 3 {
+                onCodecFailed?(c)
+            }
+        }
     }
 
     private func requestKeyframeSoon() {
@@ -284,21 +304,30 @@ final class VideoDecoder {
             guard let image, !info.contains(.frameDropped) else { return }
             let elapsed = min(max(Clock.nowNs - start, 0), 500_000_000)
             self.decodeAvgNs = self.decodeAvgNs == 0 ? elapsed : self.decodeAvgNs + (elapsed - self.decodeAvgNs) / 10
+            self.queue.async {
+                self.failures = 0
+                self.shownForCodec += 1
+                self.unshownFailures = 0
+            }
             self.show(image, pts: p.ptsUs)
         }
         if st != noErr {
             fail("decode \(st)")
-        } else {
-            failures = 0
         }
     }
 
     private func fail(_ why: String) {
         failures += 1
+        let c = activeCodec
+        let unshown = shownForCodec == 0
+        if unshown { unshownFailures += 1 }
         Log.warn("video decoder: \(why)")
         dropPending()
         releaseSession()
         needKey = true
+        if unshown, let c, c != .h264, unshownFailures >= 3 {
+            onCodecFailed?(c)
+        }
         askKeyframe(force: failures < 3)
     }
 

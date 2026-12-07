@@ -11,7 +11,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::controller::{
     ClipboardSync, Command, ConnectOptions, ControllerService, Frontend, HostOnline, SessionEvent,
@@ -22,11 +22,14 @@ use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::files::{FileEntry, FileError, FileKind};
-use std::collections::HashMap;
+use airhand_proto::media::{Kind, VideoHeader};
+use airhand_proto::session::Codec;
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_MESSAGE: usize = 4 << 20;
 const OUTBOX: usize = 1024;
 const OUTBOX_BYTES: usize = 32 << 20;
+const RAW_VIDEO_MAX_QUEUED_BYTES: usize = 24 << 20;
 const PING_EVERY: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_CONNECTING: usize = 64;
@@ -43,6 +46,51 @@ const NO_ERROR: u32 = u32::MAX;
 const FILE_CHUNK: u32 = 1 << 20;
 const FILE_WAIT: Duration = Duration::from_secs(60);
 
+pub const RAW_VIDEO: u8 = 4;
+pub const RAW_PIX_NV12: u8 = 1;
+pub const RAW_HEADER_LEN: usize = 32;
+
+#[derive(Debug, Clone)]
+pub struct DecodedFrame {
+    pub coded_width: u32,
+    pub coded_height: u32,
+    pub display_width: u32,
+    pub display_height: u32,
+    pub nv12: Vec<u8>,
+}
+
+pub trait NativeVideoDecoder: Send {
+    fn decode(&mut self, data: &[u8], keyframe: bool) -> Result<Vec<DecodedFrame>>;
+    fn reset(&mut self);
+}
+
+pub type DecoderFactory = fn(Codec) -> Result<Box<dyn NativeVideoDecoder>>;
+
+/// Builds a loopback WebSocket binary packet with `[ch(4B LE) | RAW_VIDEO(32B) | NV12]`.
+pub fn encode_raw_video_packet(
+    ch: u32,
+    stream: u8,
+    keyframe: bool,
+    seq: u32,
+    ts_us: u64,
+    frame: &DecodedFrame,
+) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(4 + RAW_HEADER_LEN + frame.nv12.len());
+    pkt.extend_from_slice(&ch.to_le_bytes());
+    pkt.push(RAW_VIDEO);
+    pkt.push(stream);
+    pkt.push(RAW_PIX_NV12);
+    pkt.push(u8::from(keyframe));
+    pkt.extend_from_slice(&seq.to_le_bytes());
+    pkt.extend_from_slice(&ts_us.to_le_bytes());
+    pkt.extend_from_slice(&frame.coded_width.to_le_bytes());
+    pkt.extend_from_slice(&frame.coded_height.to_le_bytes());
+    pkt.extend_from_slice(&frame.display_width.to_le_bytes());
+    pkt.extend_from_slice(&frame.display_height.to_le_bytes());
+    pkt.extend_from_slice(&frame.nv12);
+    pkt
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WsMessage {
     Text(String),
@@ -58,6 +106,7 @@ pub struct Setup {
     pub report: Option<Report>,
     pub clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     pub session: Option<fn() -> SessionGuard>,
+    pub video_decoder: Option<DecoderFactory>,
     pub auth: Option<tokio::sync::watch::Receiver<Option<String>>>,
     pub meta: Option<crate::controller::ServerMetaHandler>,
 }
@@ -160,6 +209,10 @@ pub enum Call {
         sid: u32,
         file: u32,
     },
+    NativeDecode {
+        sid: u32,
+        codecs: Vec<Codec>,
+    },
     #[serde(untagged)]
     Session(Command),
 }
@@ -236,6 +289,7 @@ where
         tx,
         overflow: overflow.clone(),
         budget: Arc::new(Semaphore::new(OUTBOX_BYTES)),
+        budget_total: OUTBOX_BYTES,
     };
 
     let writer = async move {
@@ -311,6 +365,8 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        video_decoder: setup.video_decoder,
+        native_sessions: Arc::default(),
         connect_tasks: JoinSet::new(),
         file_tasks: JoinSet::new(),
     };
@@ -408,6 +464,7 @@ struct Outbox {
     tx: mpsc::Sender<Queued>,
     overflow: Arc<Notify>,
     budget: Arc<Semaphore>,
+    budget_total: usize,
 }
 
 impl Outbox {
@@ -435,6 +492,28 @@ impl Outbox {
         }
     }
 
+    fn try_push_droppable(&self, message: WsMessage, max_queued_bytes: usize) -> bool {
+        let len = match &message {
+            WsMessage::Text(t) => t.len(),
+            WsMessage::Binary(b) => b.len(),
+            WsMessage::Ping | WsMessage::Close => 0,
+        };
+        let queued = self
+            .budget_total
+            .saturating_sub(self.budget.available_permits());
+        if queued.saturating_add(len) > max_queued_bytes {
+            return false;
+        }
+        let Ok(permit) = self
+            .budget
+            .clone()
+            .try_acquire_many_owned(len.clamp(1, u32::MAX as usize) as u32)
+        else {
+            return false;
+        };
+        matches!(self.tx.try_send(Queued { message, permit }), Ok(()))
+    }
+
     fn json(&self, v: &impl Serialize) -> Result<(), UiClosed> {
         let text = serde_json::to_string(v).map_err(|_| UiClosed)?;
         self.push(WsMessage::Text(text))
@@ -450,14 +529,234 @@ impl Outbox {
     }
 }
 
+struct DecodeJob {
+    hdr: VideoHeader,
+    hlen: usize,
+    packet: Vec<u8>,
+}
+
+type NativeSessionMap = Arc<Mutex<HashMap<u32, Arc<Mutex<HashSet<Codec>>>>>>;
+
 struct ConsoleUi {
     ch: u32,
     out: Outbox,
+    factory: Option<DecoderFactory>,
+    native_codecs: Arc<Mutex<HashSet<Codec>>>,
+    dropped_until_key: Mutex<HashMap<u8, bool>>,
+    worker_tx: Mutex<Option<std::sync::mpsc::SyncSender<DecodeJob>>>,
+    bound_sid: Mutex<Option<(u32, NativeSessionMap)>>,
     _guard: Option<SessionGuard>,
+}
+
+impl ConsoleUi {
+    fn new(
+        ch: u32,
+        out: Outbox,
+        guard: Option<SessionGuard>,
+        factory: Option<DecoderFactory>,
+        initial_codecs: &[Codec],
+    ) -> Self {
+        Self {
+            ch,
+            out,
+            factory,
+            native_codecs: Arc::new(Mutex::new(initial_codecs.iter().copied().collect())),
+            dropped_until_key: Mutex::default(),
+            worker_tx: Mutex::default(),
+            bound_sid: Mutex::default(),
+            _guard: guard,
+        }
+    }
+
+    fn bind_sid(&self, sid: u32, sessions: &NativeSessionMap) {
+        sessions
+            .lock()
+            .unwrap()
+            .insert(sid, Arc::clone(&self.native_codecs));
+        *self.bound_sid.lock().unwrap() = Some((sid, Arc::clone(sessions)));
+    }
+
+    fn ensure_worker(&self) -> Option<std::sync::mpsc::SyncSender<DecodeJob>> {
+        let factory = self.factory?;
+        let mut slot = self.worker_tx.lock().unwrap();
+        if let Some(ref tx) = *slot {
+            return Some(tx.clone());
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<DecodeJob>(32);
+        let ch = self.ch;
+        let out = self.out.clone();
+        let native_codecs = Arc::clone(&self.native_codecs);
+        match std::thread::Builder::new()
+            .name(format!("native-dec-ch{ch}"))
+            .spawn(move || {
+                run_decode_worker(ch, out, factory, native_codecs, rx);
+            }) {
+            Ok(_) => {
+                *slot = Some(tx.clone());
+                Some(tx)
+            }
+            Err(e) => {
+                warn!("failed to spawn native decode worker thread: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for ConsoleUi {
+    fn drop(&mut self) {
+        *self.worker_tx.lock().unwrap() = None;
+        if let Some((sid, sessions)) = self.bound_sid.lock().unwrap().take() {
+            sessions.lock().unwrap().remove(&sid);
+        }
+    }
+}
+
+fn run_decode_worker(
+    ch: u32,
+    out: Outbox,
+    factory: DecoderFactory,
+    native_codecs: Arc<Mutex<HashSet<Codec>>>,
+    rx: std::sync::mpsc::Receiver<DecodeJob>,
+) {
+    let mut decoders: HashMap<(u8, Codec), Box<dyn NativeVideoDecoder>> = HashMap::new();
+    let mut bad_codecs: HashSet<Codec> = HashSet::new();
+    // Tracks (consecutive_errors, ever_succeeded) per (stream, codec).
+    let mut health: HashMap<(u8, Codec), (u32, bool)> = HashMap::new();
+
+    while let Ok(job) = rx.recv() {
+        let codec = job.hdr.codec;
+        if bad_codecs.contains(&codec) || !native_codecs.lock().unwrap().contains(&codec) {
+            continue;
+        }
+        let key = (job.hdr.stream, codec);
+        if !decoders.contains_key(&key) {
+            match factory(codec) {
+                Ok(dec) => {
+                    decoders.insert(key, dec);
+                }
+                Err(e) => {
+                    warn!(codec = ?codec, "native decoder creation failed: {e:#}");
+                    bad_codecs.insert(codec);
+                    native_codecs.lock().unwrap().remove(&codec);
+                    let _ = out.json(&Out::Event {
+                        ch,
+                        event: &SessionEvent::NativeDecodeFailed {
+                            codec,
+                            reason: e.to_string(),
+                        },
+                    });
+                    continue;
+                }
+            }
+        }
+        let Some(dec) = decoders.get_mut(&key) else {
+            continue;
+        };
+        let payload = &job.packet[job.hlen..];
+        match dec.decode(payload, job.hdr.key) {
+            Ok(frames) => {
+                let st = health.entry(key).or_insert((0, false));
+                st.0 = 0;
+                if !frames.is_empty() {
+                    st.1 = true;
+                }
+                for frame in frames {
+                    let expected = (frame.coded_width as usize)
+                        .saturating_mul(frame.coded_height as usize)
+                        .saturating_mul(3)
+                        / 2;
+                    if frame.nv12.len() != expected {
+                        warn!(
+                            got = frame.nv12.len(),
+                            expected,
+                            "native decoder returned unexpected NV12 buffer size"
+                        );
+                        continue;
+                    }
+                    let pkt = encode_raw_video_packet(
+                        ch,
+                        job.hdr.stream,
+                        job.hdr.key,
+                        job.hdr.seq,
+                        job.hdr.capture_us,
+                        &frame,
+                    );
+                    let _ = out.try_push_droppable(
+                        WsMessage::Binary(Bytes::from(pkt)),
+                        RAW_VIDEO_MAX_QUEUED_BYTES,
+                    );
+                }
+            }
+            Err(e) => {
+                let st = health.entry(key).or_insert((0, false));
+                st.0 += 1;
+                if !st.1 || st.0 >= 3 {
+                    warn!(codec = ?codec, errors = st.0, "native decoder failed permanently: {e:#}");
+                    bad_codecs.insert(codec);
+                    decoders.retain(|(_, c), _| *c != codec);
+                    native_codecs.lock().unwrap().remove(&codec);
+                    let _ = out.json(&Out::Event {
+                        ch,
+                        event: &SessionEvent::NativeDecodeFailed {
+                            codec,
+                            reason: e.to_string(),
+                        },
+                    });
+                } else {
+                    debug!(codec = ?codec, errors = st.0, "transient native decode error: {e:#}");
+                    dec.reset();
+                }
+            }
+        }
+    }
 }
 
 impl SessionUi for ConsoleUi {
     fn packet(&self, mut packet: Vec<u8>) -> Result<(), UiClosed> {
+        if self.factory.is_some()
+            && packet.first() == Some(&(Kind::Video as u8))
+            && !self.native_codecs.lock().unwrap().is_empty()
+        {
+            if let (Some(hdr), Some(hlen)) = (
+                VideoHeader::decode(&packet),
+                airhand_proto::media::header_len(&packet),
+            ) {
+                if self.native_codecs.lock().unwrap().contains(&hdr.codec) {
+                    if !hdr.key
+                        && self
+                            .dropped_until_key
+                            .lock()
+                            .unwrap()
+                            .get(&hdr.stream)
+                            .copied()
+                            .unwrap_or(false)
+                    {
+                        return Ok(());
+                    }
+                    if let Some(tx) = self.ensure_worker() {
+                        match tx.try_send(DecodeJob { hdr, hlen, packet }) {
+                            Ok(()) => {
+                                if hdr.key {
+                                    self.dropped_until_key
+                                        .lock()
+                                        .unwrap()
+                                        .insert(hdr.stream, false);
+                                }
+                            }
+                            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                                self.dropped_until_key
+                                    .lock()
+                                    .unwrap()
+                                    .insert(hdr.stream, true);
+                            }
+                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let len = packet.len();
         packet.resize(len + 4, 0);
         packet.copy_within(..len, 4);
@@ -481,6 +780,8 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    video_decoder: Option<DecoderFactory>,
+    native_sessions: NativeSessionMap,
     connect_tasks: JoinSet<()>,
     file_tasks: JoinSet<()>,
 }
@@ -679,13 +980,21 @@ impl Console {
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
+                let factory = self.video_decoder;
+                let native_sessions = Arc::clone(&self.native_sessions);
+                let initial_codecs = opts.native_decode.clone();
                 self.connect_tasks.spawn(async move {
-                    let ui = Arc::new(ConsoleUi {
+                    let ui = Arc::new(ConsoleUi::new(
                         ch,
-                        out: out.clone(),
-                        _guard: guard,
-                    });
-                    let r = svc.connect(&code, opts, ui, frontend).await;
+                        out.clone(),
+                        guard,
+                        factory,
+                        &initial_codecs,
+                    ));
+                    let r = svc.connect(&code, opts, Arc::clone(&ui) as Arc<dyn SessionUi>, frontend).await;
+                    if let Ok(ref info) = r {
+                        ui.bind_sid(info.sid, &native_sessions);
+                    }
                     out.reply(
                         req.id,
                         r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),
@@ -829,6 +1138,12 @@ impl Console {
             }
             Call::RemoteClose { sid, file } => {
                 self.remote.lock().unwrap().remove(&(sid, file));
+                Ok(Value::Null)
+            }
+            Call::NativeDecode { sid, codecs } => {
+                if let Some(set) = self.native_sessions.lock().unwrap().get(&sid) {
+                    *set.lock().unwrap() = codecs.into_iter().collect();
+                }
                 Ok(Value::Null)
             }
             Call::Session(c) => {
@@ -977,6 +1292,7 @@ mod tests {
             tx,
             overflow: Arc::new(Notify::new()),
             budget: Arc::new(Semaphore::new(bytes)),
+            budget_total: bytes,
         };
         (out, rx)
     }
@@ -984,11 +1300,7 @@ mod tests {
     #[tokio::test]
     async fn media_envelope_reuses_the_decrypted_buffer() {
         let (out, mut rx) = outbox(1, 1024);
-        let ui = ConsoleUi {
-            ch: 7,
-            out,
-            _guard: None,
-        };
+        let ui = ConsoleUi::new(7, out, None, None, &[]);
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
         packet.extend_from_slice(&[1, 2, 3]);
         let ptr = packet.as_ptr();
@@ -1194,6 +1506,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            video_decoder: None,
             auth: None,
             meta: None,
         };
@@ -1277,6 +1590,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            video_decoder: None,
             auth: None,
             meta: None,
         };
@@ -1318,6 +1632,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            video_decoder: None,
             auth: None,
             meta: None,
         };
@@ -1421,5 +1736,144 @@ mod tests {
         assert!(worker.join().unwrap().is_none());
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(link.call(|req| Out::FileList { req, path: vec![] }).is_none());
+    }
+
+    #[test]
+    fn raw_video_packet_encoding_and_native_decode_parse() {
+        let frame = DecodedFrame {
+            coded_width: 4,
+            coded_height: 2,
+            display_width: 4,
+            display_height: 2,
+            nv12: vec![0xaa; 12],
+        };
+        let pkt = encode_raw_video_packet(9, 1, true, 42, 123_456, &frame);
+        assert_eq!(pkt.len(), 4 + RAW_HEADER_LEN + 12);
+        assert_eq!(u32::from_le_bytes(pkt[0..4].try_into().unwrap()), 9);
+        assert_eq!(pkt[4], RAW_VIDEO);
+        assert_eq!(pkt[5], 1);
+        assert_eq!(pkt[6], RAW_PIX_NV12);
+        assert_eq!(pkt[7], 1);
+        assert_eq!(u32::from_le_bytes(pkt[8..12].try_into().unwrap()), 42);
+        assert_eq!(u64::from_le_bytes(pkt[12..20].try_into().unwrap()), 123_456);
+        assert_eq!(u32::from_le_bytes(pkt[20..24].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(pkt[24..28].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(pkt[28..32].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(pkt[32..36].try_into().unwrap()), 2);
+        assert!(pkt[36..].iter().all(|&b| b == 0xaa));
+
+        let req: Request = serde_json::from_value(json!({
+            "id": 11,
+            "cmd": "nativeDecode",
+            "sid": 5,
+            "codecs": ["h265"]
+        }))
+        .unwrap();
+        assert_eq!(req.id, Some(11));
+        assert!(matches!(
+            req.call,
+            Call::NativeDecode { sid: 5, ref codecs } if codecs == &[Codec::H265]
+        ));
+    }
+
+    #[tokio::test]
+    async fn outbox_try_push_droppable_respects_budget_without_overflow() {
+        let (out, mut rx) = outbox(4, 16);
+        let msg = |len: usize| WsMessage::Binary(Bytes::from(vec![0u8; len]));
+        assert!(out.try_push_droppable(msg(8), 10));
+        // 8 queued + 4 = 12 > max_queued_bytes(10) => dropped cleanly
+        assert!(!out.try_push_droppable(msg(4), 10));
+        // Reliable push still succeeds within total budget(16) and overflow was NOT triggered
+        out.push(msg(4)).unwrap();
+        drop(rx.recv().await);
+        drop(rx.recv().await);
+        assert!(out.try_push_droppable(msg(6), 10));
+    }
+
+    #[tokio::test]
+    async fn native_decode_worker_emits_raw_and_falls_back_on_error() {
+        struct MockDec {
+            fail: bool,
+        }
+        impl NativeVideoDecoder for MockDec {
+            fn decode(&mut self, data: &[u8], _keyframe: bool) -> Result<Vec<DecodedFrame>> {
+                if self.fail || data == b"bad" {
+                    bail!("mock hw fail");
+                }
+                Ok(vec![DecodedFrame {
+                    coded_width: 2,
+                    coded_height: 2,
+                    display_width: 2,
+                    display_height: 2,
+                    nv12: vec![1, 2, 3, 4, 5, 6],
+                }])
+            }
+            fn reset(&mut self) {}
+        }
+        fn mock_factory(codec: Codec) -> Result<Box<dyn NativeVideoDecoder>> {
+            match codec {
+                Codec::H265 => Ok(Box::new(MockDec { fail: false })),
+                _ => Ok(Box::new(MockDec { fail: true })),
+            }
+        }
+
+        let make_video = |codec: Codec, seq: u32, payload: &[u8]| -> Vec<u8> {
+            let hdr = VideoHeader {
+                seq,
+                stream: 0,
+                key: true,
+                codec,
+                width: 2,
+                height: 2,
+                capture_us: 99,
+                reference: None,
+            }
+            .encode();
+            let mut pkt = Vec::from(&hdr[..]);
+            pkt.extend_from_slice(payload);
+            pkt
+        };
+
+        let (out, mut rx) = outbox(16, 4096);
+        let ui = ConsoleUi::new(3, out, None, Some(mock_factory), &[Codec::H265]);
+
+        // H.265 goes through native decoder -> emits RAW_VIDEO (kind=4)
+        ui.packet(make_video(Codec::H265, 10, b"ok")).unwrap();
+        let m1 = rx.recv().await.unwrap();
+        let WsMessage::Binary(b1) = m1.message else {
+            panic!()
+        };
+        assert_eq!(b1[0], 3);
+        assert_eq!(b1[4], RAW_VIDEO);
+        assert_eq!(&b1[4 + RAW_HEADER_LEN..], &[1, 2, 3, 4, 5, 6]);
+
+        // H.264 is NOT in native_codecs -> passes straight through untouched as VIDEO (kind=1)
+        ui.packet(make_video(Codec::H264, 11, b"pass")).unwrap();
+        let m2 = rx.recv().await.unwrap();
+        let WsMessage::Binary(b2) = m2.message else {
+            panic!()
+        };
+        assert_eq!(b2[4], 1);
+
+        // 3 consecutive H.265 decode errors trigger NativeDecodeFailed and remove H265 from native_codecs
+        for seq in 12..15 {
+            ui.packet(make_video(Codec::H265, seq, b"bad")).unwrap();
+        }
+        let m3 = loop {
+            if let WsMessage::Text(t) = rx.recv().await.unwrap().message {
+                break serde_json::from_str::<Value>(&t).unwrap();
+            }
+        };
+        assert_eq!(m3["type"], json!("event"));
+        assert_eq!(m3["event"]["type"], json!("nativeDecodeFailed"));
+        assert_eq!(m3["event"]["codec"], json!("h265"));
+        assert!(!ui.native_codecs.lock().unwrap().contains(&Codec::H265));
+
+        // Next H.265 packet now passes straight through for WebCodecs/downgrade handling
+        ui.packet(make_video(Codec::H265, 15, b"raw")).unwrap();
+        let WsMessage::Binary(b4) = rx.recv().await.unwrap().message else {
+            panic!()
+        };
+        assert_eq!(b4[4], 1);
     }
 }

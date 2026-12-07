@@ -45,6 +45,7 @@ class VideoDecoder(
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
+    private val onCodecFailed: (Codec) -> Unit = {},
 ) {
     private val thread = HandlerThread("airhand-decode").apply { start() }
     private val handler = Handler(thread.looper)
@@ -52,6 +53,11 @@ class VideoDecoder(
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var config: Triple<Codec, Int, Int>? = null
+    private var currentCodec: Codec? = null
+    private var decodedForCodec = 0
+    private var codecFailures = 0
+    private var usingLowLatency = false
+    private val skipLowLatency = HashSet<Codec>()
 
     private var active: DecoderStats? = null
     private var statsAt = 0L
@@ -213,15 +219,30 @@ class VideoDecoder(
     }
 
     private fun fail(why: String) {
+        val failed = currentCodec ?: config?.first
+        val preFirst = decodedForCodec == 0
+        val wasLowLatency = usingLowLatency
         releaseCodec()
         pending.forEach { it.ack() }
         pending.clear()
         needKey = true
+        if (preFirst && failed != null) {
+            if (wasLowLatency && skipLowLatency.add(failed)) {
+                Log.w(TAG, "${failed.label} decoder failed in low-latency mode ($why), retrying standard mode")
+            } else if (++codecFailures >= 2 && failed != Codec.H264) {
+                onCodecFailed(failed)
+            }
+        }
         onError(why)
         askKeyframe(force = true)
     }
 
     private fun configure(p: VideoPacket): Boolean {
+        if (currentCodec != p.codec) {
+            currentCodec = p.codec
+            decodedForCodec = 0
+            codecFailures = 0
+        }
         pending.forEach { it.ack() }
         pending.clear()
         releaseCodec()
@@ -241,13 +262,16 @@ class VideoDecoder(
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
             setInteger("vendor.low-latency.enable", 1)
         }
+        val candidates = if (skipLowLatency.contains(p.codec)) listOf(format) else listOf(lowLatency, format)
         val name = decoderInfo(p.codec)?.name
-        for (f in listOf(lowLatency, format)) {
+        for (f in candidates) {
             val mc = try {
                 name?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
                     ?: MediaCodec.createDecoderByType(p.codec.mime)
             } catch (e: Exception) {
                 Log.w(TAG, "no ${p.codec.mime} decoder: $e")
+                usingLowLatency = false
+                if (p.codec != Codec.H264) onCodecFailed(p.codec)
                 onError("no ${p.codec.label} decoder")
                 return false
             }
@@ -257,6 +281,7 @@ class VideoDecoder(
                 mc.start()
                 codec = mc
                 config = Triple(p.codec, p.width, p.height)
+                usingLowLatency = f === lowLatency
                 freeInputs.clear()
                 active = DecoderStats(p.codec, mc.name, runCatching { isHardware(mc.codecInfo) }.getOrDefault(false), null)
                 statsAt = 0L
@@ -267,6 +292,10 @@ class VideoDecoder(
                 Log.w(TAG, "can't start ${mc.name}: $e")
                 runCatching { mc.release() }
             }
+        }
+        usingLowLatency = false
+        if (decodedForCodec == 0 && p.codec != Codec.H264) {
+            onCodecFailed(p.codec)
         }
         onError("can't start the ${p.codec.label} decoder")
         return false
@@ -312,6 +341,10 @@ class VideoDecoder(
                     }
                 }
                 val render = info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+                if (info.size > 0) {
+                    decodedForCodec++
+                    codecFailures = 0
+                }
                 if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
                 else codec.releaseOutputBuffer(index, render)
                 feed()
@@ -350,8 +383,10 @@ class VideoDecoder(
                     if (sps != null && pps != null) listOf(nal(sps), nal(pps)) else emptyList()
                 }
                 Codec.H265 -> {
-                    val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
-                    if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
+                    val vps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 32 }
+                    val sps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 33 }
+                    val pps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 34 }
+                    if (vps != null && sps != null && pps != null) listOf(nal(vps) + nal(sps) + nal(pps)) else emptyList()
                 }
                 Codec.AV1 -> emptyList()
             }

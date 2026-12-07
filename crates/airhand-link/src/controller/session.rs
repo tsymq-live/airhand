@@ -277,6 +277,10 @@ pub enum SessionEvent {
         error: TermError,
         detail: Option<String>,
     },
+    NativeDecodeFailed {
+        codec: airhand_proto::session::Codec,
+        reason: String,
+    },
     Closed { reason: Problem, retry: bool },
 }
 

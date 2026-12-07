@@ -1,9 +1,12 @@
 import type { Codec } from "./api";
 
 export const HEADER_LEN = 24;
+export const RAW_HEADER_LEN = 32;
 export const VIDEO = 1;
 export const CURSOR = 2;
 export const AUDIO = 3;
+export const RAW_VIDEO = 4;
+export const RAW_PIX_NV12 = 1;
 
 const CODECS: Codec[] = ["h264", "h265", "av1"];
 
@@ -15,6 +18,18 @@ export interface VideoHeader {
   width: number;
   height: number;
   captureUs: number;
+}
+
+export interface RawVideoHeader {
+  stream: number;
+  pixFmt: number;
+  key: boolean;
+  seq: number;
+  tsUs: number;
+  codedWidth: number;
+  codedHeight: number;
+  displayWidth: number;
+  displayHeight: number;
 }
 
 export interface AudioHeader {
@@ -32,6 +47,7 @@ export interface CursorHeader {
 }
 
 export function headerLen(dv: DataView): number {
+  if (dv.byteLength >= RAW_HEADER_LEN && dv.getUint8(0) === RAW_VIDEO) return RAW_HEADER_LEN;
   if (dv.byteLength < HEADER_LEN) return 0;
   const n = dv.getUint8(3);
   return n >= HEADER_LEN && n <= dv.byteLength ? n : 0;
@@ -56,6 +72,21 @@ export function videoHeader(dv: DataView): VideoHeader | null {
     width: dv.getUint16(8, true),
     height: dv.getUint16(10, true),
     captureUs: Number(dv.getBigUint64(16, true)),
+  };
+}
+
+export function rawVideoHeader(dv: DataView): RawVideoHeader | null {
+  if (dv.byteLength < RAW_HEADER_LEN || dv.getUint8(0) !== RAW_VIDEO) return null;
+  return {
+    stream: dv.getUint8(1),
+    pixFmt: dv.getUint8(2),
+    key: (dv.getUint8(3) & 1) !== 0,
+    seq: dv.getUint32(4, true),
+    tsUs: Number(dv.getBigUint64(8, true)),
+    codedWidth: dv.getUint32(16, true),
+    codedHeight: dv.getUint32(20, true),
+    displayWidth: dv.getUint32(24, true),
+    displayHeight: dv.getUint32(28, true),
   };
 }
 

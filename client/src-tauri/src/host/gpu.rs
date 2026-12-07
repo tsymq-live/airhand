@@ -359,14 +359,25 @@ mod platform {
                     }
                 }
 
-                let has_encoder = enc_luids
-                    .as_ref()
-                    .is_none_or(|(luids, any_without)| luids.contains(&luid) || *any_without);
+                let (backend, has_encoder) = if desc.VendorId == 0x10de
+                    && crate::host::encoder::nvenc::dll_available()
+                {
+                    ("NVENC".into(), true)
+                } else if desc.VendorId == 0x1002 && crate::host::encoder::amf::dll_available() {
+                    ("AMF".into(), true)
+                } else {
+                    (
+                        "Media Foundation".into(),
+                        enc_luids
+                            .as_ref()
+                            .is_none_or(|(luids, any_without)| luids.contains(&luid) || *any_without),
+                    )
+                };
                 let info = GpuInfo {
                     id: id.clone(),
                     name: display_name,
                     vendor: pci_vendor_name(desc.VendorId).to_string(),
-                    backend: "Media Foundation".into(),
+                    backend,
                     detail: format_vram(desc.DedicatedVideoMemory),
                     has_display,
                     has_encoder,

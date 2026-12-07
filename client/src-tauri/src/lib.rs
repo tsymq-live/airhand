@@ -8,6 +8,7 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
+mod decoder;
 mod devices;
 #[cfg(test)]
 mod e2e;
@@ -769,6 +770,7 @@ struct AppInfo {
     hostname: String,
     lang: Lang,
     config_path: Option<String>,
+    native_decoders: Vec<airhand_proto::session::Codec>,
 }
 
 fn app_info() -> AppInfo {
@@ -779,6 +781,7 @@ fn app_info() -> AppInfo {
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
+        native_decoders: decoder::available_native_decoders(),
     }
 }
 

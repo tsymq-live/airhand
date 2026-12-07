@@ -8,6 +8,10 @@ pub mod bypass;
 mod clock;
 #[cfg(feature = "console")]
 pub mod console;
+#[cfg(all(feature = "console", not(target_arch = "wasm32")))]
+pub mod hevc;
+#[cfg(all(feature = "console", not(target_arch = "wasm32")))]
+pub mod hw_abi;
 #[cfg(feature = "client")]
 pub mod controller;
 #[cfg(feature = "client")]

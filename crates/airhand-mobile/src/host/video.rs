@@ -302,8 +302,7 @@ impl VideoHub {
             capture_us,
             reference: (!key && previous != 0).then_some(previous),
         };
-        let config: &[u8] = if key && codec != Codec::AV1 && !starts_with_parameter_set(data, codec)
-        {
+        let config: &[u8] = if key && codec != Codec::AV1 && !has_parameter_sets(data, codec) {
             &st.config
         } else {
             &[]
@@ -452,20 +451,40 @@ impl VideoHub {
     }
 }
 
-fn starts_with_parameter_set(data: &[u8], codec: Codec) -> bool {
-    let start = if data.starts_with(&[0, 0, 0, 1]) {
-        4
-    } else if data.starts_with(&[0, 0, 1]) {
-        3
-    } else {
-        return false;
-    };
-    let Some(&h) = data.get(start) else {
-        return false;
-    };
+fn has_parameter_sets(data: &[u8], codec: Codec) -> bool {
+    let mut i = 0usize;
+    let (mut has_vps, mut has_sps, mut has_pps) = (false, false, false);
+    while i + 3 < data.len() {
+        let sc = if i + 3 < data.len() && data[i..i + 4] == [0, 0, 0, 1] {
+            4
+        } else if data[i..i + 3] == [0, 0, 1] {
+            3
+        } else {
+            i += 1;
+            continue;
+        };
+        let Some(&h) = data.get(i + sc) else {
+            break;
+        };
+        i += sc;
+        match codec {
+            Codec::H264 => match h & 0x1f {
+                7 => has_sps = true,
+                8 => has_pps = true,
+                _ => {}
+            },
+            Codec::H265 => match (h >> 1) & 0x3f {
+                32 => has_vps = true,
+                33 => has_sps = true,
+                34 => has_pps = true,
+                _ => {}
+            },
+            Codec::AV1 | Codec::Unknown(_) => return true,
+        }
+    }
     match codec {
-        Codec::H264 => h & 0x1f == 7,
-        Codec::H265 => matches!((h >> 1) & 0x3f, 32 | 33),
+        Codec::H264 => has_sps && has_pps,
+        Codec::H265 => has_vps && has_sps && has_pps,
         Codec::AV1 | Codec::Unknown(_) => true,
     }
 }
@@ -557,18 +576,29 @@ mod tests {
         assert_eq!(t.codec, Codec::H264);
         assert!(hub.tick().is_none());
 
-        hub.push(&[0, 0, 0, 1, 0x67, 1, 2], false, true, 0, Codec::H264, 8, 8);
+        hub.push(
+            &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3],
+            false,
+            true,
+            0,
+            Codec::H264,
+            8,
+            8,
+        );
         hub.push(&[0, 0, 0, 1, 0x41, 9], false, false, 1, Codec::H264, 8, 8);
         assert!(rx.try_recv().is_err());
         hub.push(&[0, 0, 0, 1, 0x65, 9], true, false, 2, Codec::H264, 8, 8);
         let v = decode(&rx.try_recv().unwrap());
         assert!(v.key);
-        assert_eq!(v.data, [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65, 9]);
+        assert_eq!(
+            v.data,
+            [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9]
+        );
         hub.push(&[0, 0, 0, 1, 0x41, 9], false, false, 3, Codec::H264, 8, 8);
         let v2 = decode(&rx.try_recv().unwrap());
         assert_eq!(v2.seq, v.seq + 1);
         hub.push(
-            &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65],
+            &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65],
             true,
             false,
             4,
@@ -576,7 +606,7 @@ mod tests {
             8,
             8,
         );
-        assert_eq!(decode(&rx.try_recv().unwrap()).data.len(), 12);
+        assert_eq!(decode(&rx.try_recv().unwrap()).data.len(), 18);
 
         hub.remove(1);
         assert_eq!(
@@ -838,17 +868,25 @@ mod tests {
 
     #[test]
     fn parameter_set_detection() {
-        assert!(starts_with_parameter_set(&[0, 0, 1, 0x67], Codec::H264));
-        assert!(!starts_with_parameter_set(&[0, 0, 1, 0x65], Codec::H264));
-        assert!(starts_with_parameter_set(
-            &[0, 0, 0, 1, 0x40, 1],
+        assert!(has_parameter_sets(
+            &[0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xce],
+            Codec::H264
+        ));
+        assert!(!has_parameter_sets(&[0, 0, 1, 0x67, 0x42], Codec::H264));
+        assert!(!has_parameter_sets(&[0, 0, 1, 0x65], Codec::H264));
+        assert!(has_parameter_sets(
+            &[
+                0, 0, 0, 1, 0x46, 0x10, 0, 0, 0, 1, 0x40, 0x01, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1,
+                0x44, 0x01, 0, 0, 0, 1, 0x26, 0x01,
+            ],
             Codec::H265
         ));
-        assert!(!starts_with_parameter_set(
-            &[0, 0, 0, 1, 0x26, 1],
+        assert!(!has_parameter_sets(
+            &[0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1],
             Codec::H265
         ));
-        assert!(!starts_with_parameter_set(&[1, 2, 3], Codec::H264));
+        assert!(!has_parameter_sets(&[0, 0, 0, 1, 0x26, 1], Codec::H265));
+        assert!(!has_parameter_sets(&[1, 2, 3], Codec::H264));
     }
 
     #[test]

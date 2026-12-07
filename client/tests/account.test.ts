@@ -154,6 +154,8 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
     ENHANCE_LEVELS: ["off", "low", "medium", "high"],
     SCROLL_STYLES: ["auto", "edge"],
     OS: "linux",
+    matchedDecoderProfiles: () => ({}),
+    supportedDecoders: async () => ["h264"],
     RemoteSession: FakeRemoteSession,
     api: {
       saveDevices: async () => {},

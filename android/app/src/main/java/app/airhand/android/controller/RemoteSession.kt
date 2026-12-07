@@ -314,12 +314,14 @@ class RemoteSession(
     private val wake = Object()
     private var woken = false
 
+    private val failedDecoders = java.util.Collections.synchronizedSet(HashSet<Codec>())
     private val sync = AvSync()
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
+        onCodecFailed = { c -> onCodecFailed(c) },
     )
 
     @Volatile
@@ -804,12 +806,25 @@ class RemoteSession(
 
     fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
 
-    private fun usableCodecs(host: List<Codec>): List<Codec> = Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable }
+    private fun usableCodecs(host: List<Codec>): List<Codec> =
+        Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable && !failedDecoders.contains(it) }
 
     private fun pickCodec(host: List<Codec>): Codec {
         val usable = usableCodecs(host)
         val preferred = Codec.fromWire(_preferredCodec.value ?: "")
         return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+    }
+
+    private fun onCodecFailed(c: Codec) {
+        if (c == Codec.H264 || !failedDecoders.add(c)) return
+        Log.w(TAG, "${c.label} decoder failed repeatedly before first frame, falling back")
+        scope.launch {
+            val host = hello.value?.codecs ?: return@launch
+            val next = pickCodec(host)
+            if (quality.value.codec != next) {
+                setQuality(quality.value.copy(codec = next), fromUser = false)
+            }
+        }
     }
 
     fun setCodec(c: Codec?) {

@@ -12,6 +12,7 @@ import {
   allowClose,
   applyFullscreen,
   applySyncedDevices,
+  ensureDecodersReady,
   handleConsoleShortcut,
   initAccount,
   initSettings,
@@ -25,7 +26,7 @@ import {
   syncKeyboardLock,
 } from "./lib/actions";
 import { api } from "./lib/api";
-import { matchedDecoderProfiles, supportedDecoders } from "./lib/codec";
+import { registerNativeDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { IS_REMOTE_WINDOW, markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
@@ -56,6 +57,12 @@ function Console() {
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
+      if (info.nativeDecoders?.length) {
+        registerNativeDecoders(info.nativeDecoders);
+        void ensureDecodersReady().then(() => {
+          store.setDecoders(registerNativeDecoders(info.nativeDecoders ?? []));
+        });
+      }
     }).catch(() => {});
     void api.serverStatus().then(store.setServer).catch(() => {});
     const unUpdate = api.updates?.onChanged(store.setUpdate);
@@ -65,10 +72,7 @@ function Console() {
     void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
-    const decodersReady = supportedDecoders().then((decoders) => {
-      store.setDecoders(decoders);
-      api.setDecoderProfiles?.(matchedDecoderProfiles());
-    }).catch(() => {});
+    const decodersReady = ensureDecodersReady();
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);

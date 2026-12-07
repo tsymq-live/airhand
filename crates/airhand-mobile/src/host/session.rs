@@ -147,6 +147,7 @@ impl HostPlatformDebug for PhoneDebugSource {
             mic_active: false,
             awdl_active: None,
             streams,
+            codec_diagnostics: Vec::new(),
         }
     }
 }

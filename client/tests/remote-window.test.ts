@@ -267,6 +267,8 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
       codec,
     }),
     bestCodec: () => "h264",
+    matchedDecoderProfiles: () => ({}),
+    supportedDecoders: async () => ["h264"],
     defaultKeyboardSettings: () => ({}),
     keyboardLockCodes: () => [],
     sessionHotkeys: {},
