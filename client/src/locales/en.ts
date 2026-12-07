@@ -27,6 +27,8 @@ const en: Record<MsgKey, Msg> = {
   "tabs.virtualIndexBadge": "Virtual {n}",
   "tabs.sessionIndexBadge": "#{n}",
   "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore down",
   "window.close": "Close console",
   "server.title": "Relay server",
   "server.connected": "Server connected",

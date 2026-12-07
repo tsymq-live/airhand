@@ -133,6 +133,7 @@ h1, h2, h3 {
   height: 100%;
   background: var(--md-bg);
 }
+.app.remote-window { background: var(--stage-bg); }
 .app.immersive { background: #000; padding-top: var(--fullscreen-top, 0px); }
 .main {
   flex: 1;
@@ -141,7 +142,7 @@ h1, h2, h3 {
   flex-direction: column;
   position: relative;
 }
-html.os-linux .app:not(.immersive)::after {
+html.os-linux:not(.maximized) .app:not(.immersive)::after {
   content: "";
   position: fixed;
   inset: 0;

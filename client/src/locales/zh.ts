@@ -25,6 +25,8 @@ export default {
   "tabs.virtualIndexBadge": "虚拟屏 {n}",
   "tabs.sessionIndexBadge": "#{n}",
   "window.minimize": "最小化",
+  "window.maximize": "最大化",
+  "window.restore": "向下还原",
   "window.close": "关闭控制台",
   "server.title": "中转服务器",
   "server.connected": "服务器已连接",
