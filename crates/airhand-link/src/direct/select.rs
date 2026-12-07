@@ -4,14 +4,24 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::Via;
+use crate::paths::PathKind;
 
 pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 const MIN_SAMPLES: usize = 3;
 pub const PREFER_DIRECT_MS: f64 = 2.0;
+const PREFER_BYPASS_MS: f64 = 15.0;
+const QUEUE_TOLERANCE_MS: f64 = 40.0;
+const QUEUE_WEIGHT: f64 = 1.25;
+const EWMA_ALPHA: f64 = 0.25;
+const LOSS_FREE_THRESHOLD: f64 = 0.05;
+const LOSS_PENALTY_SCALE: f64 = 1500.0;
+const PROBE_WINDOW: usize = 20;
+const MIN_LOSS_SAMPLES: usize = 6;
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
+const HOLD_AFTER_CONGESTION: Duration = Duration::from_secs(8);
 
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let secs = rtt_ms
@@ -37,19 +47,80 @@ pub struct Switch {
 #[derive(Default)]
 struct Path {
     rtts: VecDeque<f64>,
+    ewma_rtt: Option<f64>,
     last: Option<Instant>,
+    kind: PathKind,
+    present: bool,
+    hold_until: Option<Instant>,
+    pending_probes: VecDeque<(u64, Instant)>,
+    probe_outcomes: VecDeque<bool>,
 }
 
 impl Path {
+    fn for_relay() -> Self {
+        Self {
+            present: true,
+            ..Default::default()
+        }
+    }
+
+    fn push_outcome(&mut self, ok: bool) {
+        if self.probe_outcomes.len() == PROBE_WINDOW {
+            self.probe_outcomes.pop_front();
+        }
+        self.probe_outcomes.push_back(ok);
+    }
+
     fn sample(&mut self, rtt_ms: f64, now: Instant) {
         if !rtt_ms.is_finite() || rtt_ms < 0.0 {
             return;
         }
+        self.present = true;
         if self.rtts.len() == SAMPLES {
             self.rtts.pop_front();
         }
         self.rtts.push_back(rtt_ms);
+        self.ewma_rtt = Some(match self.ewma_rtt {
+            Some(prev) => prev * (1.0 - EWMA_ALPHA) + rtt_ms * EWMA_ALPHA,
+            None => rtt_ms,
+        });
         self.last = Some(now);
+    }
+
+    fn on_probe_sent(&mut self, probe_t: u64, now: Instant) {
+        self.expire_probes(now);
+        if self.pending_probes.len() >= PROBE_WINDOW {
+            self.pending_probes.pop_front();
+        }
+        self.pending_probes.push_back((probe_t, now));
+    }
+
+    fn on_probe_echo(&mut self, probe_t: u64, rtt_ms: f64, now: Instant) {
+        if let Some(pos) = self.pending_probes.iter().position(|&(t, _)| t == probe_t) {
+            self.pending_probes.remove(pos);
+            self.push_outcome(true);
+        }
+        self.sample(rtt_ms, now);
+    }
+
+    fn expire_probes(&mut self, now: Instant) {
+        let base_ms = self.rtt().unwrap_or(200.0);
+        let max_wait = Duration::from_secs_f64((base_ms * 2.5 / 1000.0).clamp(0.5, 2.0));
+        while let Some(&(_, sent_at)) = self.pending_probes.front() {
+            if now.saturating_duration_since(sent_at) <= max_wait {
+                break;
+            }
+            self.pending_probes.pop_front();
+            self.push_outcome(false);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.rtts.clear();
+        self.ewma_rtt = None;
+        self.last = None;
+        self.pending_probes.clear();
+        self.probe_outcomes.clear();
     }
 
     fn rtt(&self) -> Option<f64> {
@@ -59,29 +130,57 @@ impl Path {
         self.rtts.iter().copied().reduce(f64::min)
     }
 
+    fn loss_rate(&self) -> f64 {
+        if self.probe_outcomes.len() < MIN_LOSS_SAMPLES {
+            return 0.0;
+        }
+        let lost = self.probe_outcomes.iter().filter(|&&ok| !ok).count();
+        lost as f64 / self.probe_outcomes.len() as f64
+    }
+
+    fn raw_score(&self) -> Option<f64> {
+        let min_r = self.rtt()?;
+        let cur_r = self.ewma_rtt.unwrap_or(min_r);
+        let queue_r = (cur_r - min_r).max(0.0);
+        let excess_queue = (queue_r - QUEUE_TOLERANCE_MS).max(0.0);
+        let loss = self.loss_rate();
+        let loss_penalty = if loss > LOSS_FREE_THRESHOLD {
+            (loss - LOSS_FREE_THRESHOLD) * LOSS_PENALTY_SCALE
+        } else {
+            0.0
+        };
+        Some(min_r + excess_queue * QUEUE_WEIGHT + loss_penalty)
+    }
+
     fn alive(&self, now: Instant) -> bool {
-        self.last
-            .is_some_and(|t| now.saturating_duration_since(t) < dead_after(self.rtt()))
+        self.present
+            && self
+                .last
+                .is_some_and(|t| now.saturating_duration_since(t) < dead_after(self.rtt()))
+    }
+
+    fn held(&self, now: Instant) -> bool {
+        self.hold_until.is_some_and(|t| now < t)
     }
 }
 
 pub struct Selector {
     relay: Path,
     direct: Path,
+    alt: Path,
     media: Via,
-    better_since: Option<Instant>,
-    hold_until: Option<Instant>,
+    better_since: Option<(Via, Instant)>,
     used_direct: bool,
 }
 
 impl Default for Selector {
     fn default() -> Self {
         Self {
-            relay: Path::default(),
+            relay: Path::for_relay(),
             direct: Path::default(),
+            alt: Path::default(),
             media: Via::Relay,
             better_since: None,
-            hold_until: None,
             used_direct: false,
         }
     }
@@ -96,78 +195,249 @@ impl Selector {
         self.path(via).rtt()
     }
 
+    pub fn ewma_rtt(&self, via: Via) -> Option<f64> {
+        self.path(via).ewma_rtt
+    }
+
+    pub fn score_ms(&self, via: Via, now: Instant) -> Option<f64> {
+        let p = self.path(via);
+        if !p.alive(now) {
+            return None;
+        }
+        p.raw_score()
+    }
+
+    pub fn set_path_kind(&mut self, via: Via, kind: PathKind) {
+        self.path_mut(via).kind = kind;
+    }
+
+    pub fn set_present(&mut self, via: Via, present: bool) {
+        let p = self.path_mut(via);
+        p.present = present || via == Via::Relay;
+        if !p.present {
+            p.reset();
+        }
+    }
+
     fn path(&self, via: Via) -> &Path {
         match via {
             Via::Relay => &self.relay,
             Via::Direct => &self.direct,
+            Via::DirectAlt => &self.alt,
         }
+    }
+
+    fn path_mut(&mut self, via: Via) -> &mut Path {
+        match via {
+            Via::Relay => &mut self.relay,
+            Via::Direct => &mut self.direct,
+            Via::DirectAlt => &mut self.alt,
+        }
+    }
+
+    fn adjusted_score(&self, via: Via, now: Instant) -> Option<(f64, f64)> {
+        let p = self.path(via);
+        if !p.alive(now) {
+            return None;
+        }
+        let raw = p.raw_score()?;
+        let bonus = match (via, p.kind) {
+            (Via::Relay, _) => 0.0,
+            (Via::Direct | Via::DirectAlt, PathKind::System) => PREFER_DIRECT_MS,
+            (Via::Direct | Via::DirectAlt, PathKind::PhysicalBypass) => PREFER_BYPASS_MS,
+        };
+        Some((raw - bonus, raw))
     }
 
     pub fn sample(&mut self, via: Via, rtt_ms: f64, now: Instant) {
-        match via {
-            Via::Relay => self.relay.sample(rtt_ms, now),
-            Via::Direct => self.direct.sample(rtt_ms, now),
-        }
+        self.path_mut(via).sample(rtt_ms, now);
+    }
+
+    pub fn on_probe_sent(&mut self, via: Via, probe_t: u64, now: Instant) {
+        self.path_mut(via).on_probe_sent(probe_t, now);
+    }
+
+    pub fn on_probe_echo(&mut self, via: Via, probe_t: u64, rtt_ms: f64, now: Instant) {
+        self.path_mut(via).on_probe_echo(probe_t, rtt_ms, now);
+    }
+
+    fn best_fallback(&self, exclude: Via, now: Instant) -> Via {
+        let candidates = [Via::Direct, Via::DirectAlt, Via::Relay];
+        candidates
+            .into_iter()
+            .filter(|&v| v != exclude)
+            .filter_map(|v| {
+                if v != Via::Relay && self.path(v).held(now) {
+                    return None;
+                }
+                self.adjusted_score(v, now).map(|(adj, _)| (v, adj))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(v, _)| v)
+            .unwrap_or(Via::Relay)
     }
 
     pub fn broken(&mut self, now: Instant) -> Switch {
-        self.direct.last = None;
-        self.media = Via::Relay;
-        self.better_since = None;
-        self.hold_until = Some(now + HOLD_AFTER_LOSS);
-        Switch {
-            to: Via::Relay,
-            lost: true,
+        let old = self.media;
+        if old.is_direct() {
+            let p = self.path_mut(old);
+            p.last = None;
+            p.hold_until = Some(now + HOLD_AFTER_LOSS);
+            let next = self.best_fallback(old, now);
+            self.media = next;
+            self.better_since = None;
+            Switch {
+                to: next,
+                lost: true,
+            }
+        } else {
+            self.direct.last = None;
+            self.direct.hold_until = Some(now + HOLD_AFTER_LOSS);
+            self.media = Via::Relay;
+            self.better_since = None;
+            Switch {
+                to: Via::Relay,
+                lost: true,
+            }
         }
     }
 
-    pub fn decide(&mut self, now: Instant) -> Option<Switch> {
-        let direct_alive = self.direct.alive(now);
-        let (to, lost) = match self.media {
-            Via::Direct if !direct_alive => (Via::Relay, true),
-            Via::Direct => {
-                let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
-                    self.better_since = None;
-                    return None;
-                };
-                if !(self.relay.alive(now) && r + back_margin(r) < d) {
-                    self.better_since = None;
-                    return None;
-                }
-                let since = *self.better_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < SWITCH_BACK_AFTER {
-                    return None;
-                }
-                (Via::Relay, false)
+    pub fn broken_via(&mut self, via: Via, now: Instant) -> Option<Switch> {
+        if via == Via::Relay {
+            return None;
+        }
+        let p = self.path_mut(via);
+        p.reset();
+        p.present = false;
+        p.hold_until = Some(now + HOLD_AFTER_LOSS);
+        if self.media != via {
+            if self.better_since.is_some_and(|(v, _)| v == via) {
+                self.better_since = None;
             }
-            Via::Relay => {
-                let held = self.hold_until.is_some_and(|t| now < t);
-                let Some(d) = self.direct.rtt().filter(|_| direct_alive && !held) else {
-                    self.better_since = None;
-                    return None;
-                };
-                let better = match self.relay.rtt() {
-                    Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
-                    _ => true,
-                };
-                if !better {
-                    self.better_since = None;
-                    return None;
-                }
-                let since = *self.better_since.get_or_insert(now);
-                if self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER {
-                    return None;
-                }
+            return None;
+        }
+        let next = self.best_fallback(via, now);
+        self.media = next;
+        self.better_since = None;
+        Some(Switch {
+            to: next,
+            lost: true,
+        })
+    }
+
+    pub fn decide(&mut self, now: Instant) -> Option<Switch> {
+        self.relay.expire_probes(now);
+        self.direct.expire_probes(now);
+        self.alt.expire_probes(now);
+
+        if self.media.is_direct() && !self.path(self.media).alive(now) {
+            let old = self.media;
+            self.path_mut(old).hold_until = Some(now + HOLD_AFTER_LOSS);
+            let next = self.best_fallback(old, now);
+            self.media = next;
+            self.better_since = None;
+            return Some(Switch {
+                to: next,
+                lost: true,
+            });
+        }
+
+        // Fast initial promotion from Relay -> first qualifying Direct path when relay is silent or
+        // slower (preserving immediate initial upgrade semantics before used_direct is set).
+        if self.media == Via::Relay && !self.used_direct {
+            let relay_alive = self.relay.alive(now);
+            let relay_score = relay_alive.then(|| self.adjusted_score(Via::Relay, now)).flatten();
+            let best_direct = [Via::Direct, Via::DirectAlt]
+                .into_iter()
+                .filter(|&v| !self.path(v).held(now))
+                .filter_map(|v| {
+                    let (adj, raw) = self.adjusted_score(v, now)?;
+                    let ok = match relay_score {
+                        Some((r_adj, _)) => adj <= r_adj,
+                        None => true,
+                    };
+                    ok.then_some((v, adj, raw))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((to, _, _)) = best_direct {
                 self.used_direct = true;
-                (Via::Direct, false)
+                self.media = to;
+                self.better_since = None;
+                return Some(Switch { to, lost: false });
+            }
+        }
+
+        let cur_adj = self.adjusted_score(self.media, now).map(|(adj, _)| adj);
+        let best = [Via::Direct, Via::DirectAlt, Via::Relay]
+            .into_iter()
+            .filter(|&v| v == Via::Relay || !self.path(v).held(now))
+            .filter_map(|v| self.adjusted_score(v, now).map(|(adj, raw)| (v, adj, raw)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+
+        let Some((best_via, best_adj, best_raw)) = best else {
+            self.better_since = None;
+            return None;
+        };
+
+        if best_via == self.media {
+            self.better_since = None;
+            return None;
+        }
+
+        if let Some(cur_adj) = cur_adj {
+            let margin = if self.media == Via::Relay && best_via.is_direct() {
+                0.0
+            } else {
+                back_margin(best_raw)
+            };
+            if best_adj + margin >= cur_adj {
+                self.better_since = None;
+                return None;
+            }
+        }
+
+        let required_wait = if self.media == Via::Relay && best_via.is_direct() {
+            if self.used_direct {
+                SWITCH_AFTER
+            } else {
+                Duration::ZERO
+            }
+        } else {
+            SWITCH_BACK_AFTER
+        };
+
+        let since = match self.better_since {
+            Some((v, t)) if v == best_via => t,
+            _ => {
+                self.better_since = Some((best_via, now));
+                now
             }
         };
-        self.media = to;
-        self.better_since = None;
-        if lost {
-            self.hold_until = Some(now + HOLD_AFTER_LOSS);
+        if now.saturating_duration_since(since) < required_wait {
+            return None;
         }
-        Some(Switch { to, lost })
+
+        let old = self.media;
+        let old_bloated_or_lossy = old.is_direct() && {
+            let p = self.path(old);
+            let q = p
+                .rtt()
+                .zip(p.ewma_rtt)
+                .is_some_and(|(m, e)| e - m > QUEUE_TOLERANCE_MS);
+            q || p.loss_rate() > LOSS_FREE_THRESHOLD
+        };
+        if old_bloated_or_lossy {
+            self.path_mut(old).hold_until = Some(now + HOLD_AFTER_CONGESTION);
+        }
+        if best_via.is_direct() {
+            self.used_direct = true;
+        }
+        self.media = best_via;
+        self.better_since = None;
+        Some(Switch {
+            to: best_via,
+            lost: false,
+        })
     }
 }
 
@@ -303,5 +573,88 @@ mod tests {
         s.sample(Via::Direct, -5.0, now);
         s.sample(Via::Direct, f64::INFINITY, now);
         assert_eq!(s.rtt(Via::Direct), None);
+    }
+
+    #[test]
+    fn three_way_switches_from_bloated_tun_to_physical_bypass_even_while_min_rtt_is_cached() {
+        let mut s = Selector::default();
+        s.set_path_kind(Via::Direct, PathKind::System);
+        s.set_path_kind(Via::DirectAlt, PathKind::PhysicalBypass);
+        let mut now = Instant::now();
+
+        // Initially idle TUN is slightly lower RTT than physical, or starts on Direct (TUN)
+        for _ in 0..3 {
+            now += PROBE_EVERY;
+            s.sample(Via::Relay, 250.0, now);
+            s.sample(Via::Direct, 195.0, now);
+            s.decide(now);
+        }
+        assert_eq!(s.media(), Via::Direct);
+
+        // Now PhysicalBypass attaches and TUN experiences heavy bufferbloat (540ms vs cached min 195ms)
+        let mut switched_to_alt = false;
+        for _ in 0..28 {
+            now += PROBE_EVERY;
+            s.sample(Via::Relay, 250.0, now);
+            s.sample(Via::Direct, 540.0, now);
+            s.sample(Via::DirectAlt, 205.0, now);
+            if let Some(sw) = s.decide(now)
+                && sw.to == Via::DirectAlt
+            {
+                switched_to_alt = true;
+            }
+        }
+        assert!(switched_to_alt, "expected switch from bloated Direct (TUN) to DirectAlt (Physical)");
+        assert_eq!(s.media(), Via::DirectAlt);
+    }
+
+    #[test]
+    fn three_way_switches_away_from_lossy_physical_to_healthy_tun_and_fails_over_cleanly() {
+        let mut s = Selector::default();
+        s.set_path_kind(Via::Direct, PathKind::PhysicalBypass);
+        s.set_path_kind(Via::DirectAlt, PathKind::System);
+        let mut now = Instant::now();
+
+        // Establish healthy PhysicalBypass (Via::Direct) + System (Via::DirectAlt)
+        for t in 1..=4u64 {
+            now += PROBE_EVERY;
+            s.on_probe_sent(Via::Relay, t, now);
+            s.on_probe_echo(Via::Relay, t, 240.0, now);
+            s.on_probe_sent(Via::Direct, t, now);
+            s.on_probe_echo(Via::Direct, t, 190.0, now);
+            s.on_probe_sent(Via::DirectAlt, t, now);
+            s.on_probe_echo(Via::DirectAlt, t, 210.0, now);
+            s.decide(now);
+        }
+        assert_eq!(s.media(), Via::Direct);
+
+        // Now PhysicalBypass begins dropping ~30% of probes while System stays healthy at 210ms.
+        let mut switched = false;
+        for t in 5..=40u64 {
+            now += PROBE_EVERY;
+            s.on_probe_sent(Via::Relay, t, now);
+            s.on_probe_echo(Via::Relay, t, 240.0, now);
+
+            s.on_probe_sent(Via::Direct, t, now);
+            if !t.is_multiple_of(3) {
+                s.on_probe_echo(Via::Direct, t, 190.0, now);
+            }
+
+            s.on_probe_sent(Via::DirectAlt, t, now);
+            s.on_probe_echo(Via::DirectAlt, t, 210.0, now);
+
+            if let Some(sw) = s.decide(now)
+                && sw.to == Via::DirectAlt
+            {
+                switched = true;
+            }
+        }
+        assert!(switched, "expected switch from lossy PhysicalBypass to healthy System direct");
+        assert_eq!(s.media(), Via::DirectAlt);
+
+        // Now DirectAlt dies -> immediate failover to Relay (since Direct has loss/cooldown or Relay is ready)
+        let sw = s.broken_via(Via::DirectAlt, now);
+        assert!(sw.is_some());
+        assert!(sw.unwrap().lost);
     }
 }

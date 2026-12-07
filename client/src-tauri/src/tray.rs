@@ -1,6 +1,8 @@
 use std::sync::OnceLock;
 
 use tauri::image::Image;
+#[cfg(target_os = "macos")]
+use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder, WINDOW_SUBMENU_ID};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Wry};
@@ -118,6 +120,15 @@ fn server_line(server: &ServerState) -> String {
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        menu.append(&item(
+            app,
+            "console",
+            tr!("显示主界面", "Show main window"),
+        )?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&label(
         app,
         format!("Airhand Plus  v{}", crate::config::VERSION),
@@ -140,7 +151,12 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         None => {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
-            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+            #[cfg(not(target_os = "macos"))]
+            menu.append(&item(
+                app,
+                "console",
+                tr!("显示主界面", "Show main window"),
+            )?)?;
             #[cfg(windows)]
             if let Some(on) = st.user_autostart {
                 menu.append(&CheckMenuItem::with_id(
@@ -250,7 +266,11 @@ fn service_items(
         )?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+    menu.append(&item(
+        app,
+        "console",
+        tr!("显示主界面", "Show main window"),
+    )?)?;
     menu.append(&CheckMenuItem::with_id(
         app,
         "autostart",
@@ -851,4 +871,121 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
         _ => tip,
     };
     let _ = tray.set_tooltip(Some(tip));
+}
+
+#[cfg(target_os = "macos")]
+fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let about = AboutMetadata {
+        name: Some("Airhand Plus".into()),
+        version: Some(crate::config::VERSION.into()),
+        ..Default::default()
+    };
+    let app_menu = SubmenuBuilder::new(app, "Airhand Plus")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some(tr!("关于 Airhand Plus", "About Airhand Plus").as_str()),
+            Some(about),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::services(
+            app,
+            Some(tr!("服务", "Services").as_str()),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(
+            app,
+            Some(tr!("隐藏 Airhand Plus", "Hide Airhand Plus").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::hide_others(
+            app,
+            Some(tr!("隐藏其他", "Hide Others").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::show_all(
+            app,
+            Some(tr!("全部显示", "Show All").as_str()),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(
+            app,
+            Some(tr!("退出 Airhand Plus", "Quit Airhand Plus").as_str()),
+        )?)
+        .build()?;
+
+    let file_menu = SubmenuBuilder::new(app, tr!("文件", "File"))
+        .item(&PredefinedMenuItem::close_window(
+            app,
+            Some(tr!("关闭窗口", "Close Window").as_str()),
+        )?)
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, tr!("编辑", "Edit"))
+        .item(&PredefinedMenuItem::undo(
+            app,
+            Some(tr!("撤销", "Undo").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::redo(
+            app,
+            Some(tr!("重做", "Redo").as_str()),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(
+            app,
+            Some(tr!("剪切", "Cut").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::copy(
+            app,
+            Some(tr!("复制", "Copy").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::paste(
+            app,
+            Some(tr!("粘贴", "Paste").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::select_all(
+            app,
+            Some(tr!("全选", "Select All").as_str()),
+        )?)
+        .build()?;
+
+    let view_menu = SubmenuBuilder::new(app, tr!("显示", "View"))
+        .item(&PredefinedMenuItem::fullscreen(
+            app,
+            Some(tr!("进入全屏幕", "Enter Full Screen").as_str()),
+        )?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, tr!("窗口", "Window"))
+        .item(&PredefinedMenuItem::minimize(
+            app,
+            Some(tr!("最小化", "Minimize").as_str()),
+        )?)
+        .item(&PredefinedMenuItem::maximize(
+            app,
+            Some(tr!("缩放", "Zoom").as_str()),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(
+            app,
+            Some(tr!("关闭窗口", "Close Window").as_str()),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::bring_all_to_front(
+            app,
+            Some(tr!("前置全部窗口", "Bring All to Front").as_str()),
+        )?)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&file_menu)
+        .item(&edit_menu)
+        .item(&view_menu)
+        .item(&window_menu)
+        .build()
+}
+
+#[cfg(target_os = "macos")]
+pub fn refresh_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_app_menu(app)?;
+    let _ = app.set_menu(menu)?;
+    Ok(())
 }

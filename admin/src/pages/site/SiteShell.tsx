@@ -1,13 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { IconDownload, IconEye, IconMoon, IconSun } from "../../components/Icons";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { IconCopy, IconDownload, IconEye, IconMoon, IconSun } from "../../components/Icons";
 import type { ThemeMode } from "../../components/Layout";
 import { formatBytes } from "../../lib/format";
-import { resolveWebConsoleUrl, type DownloadLink } from "../../lib/home";
+import { MACOS_SETUP_COMMAND, resolveWebConsoleUrl, type DownloadLink } from "../../lib/home";
 import { useI18n } from "../../lib/i18n";
-import type { HealthInfo, UserRecord } from "../../lib/types";
 import "../../home.css";
 
-export const GITHUB_REPO_URL = "https://github.com/tsymq-live/airhand";
 export const GITHUB_RELEASES_URL = "https://github.com/tsymq-live/airhand/releases";
 
 export function IconWindows() {
@@ -77,6 +75,81 @@ export function DownloadAction({
       </span>
       {link.size ? <span className="dl-size">{formatBytes(link.size)}</span> : null}
     </a>
+  );
+}
+
+export function MacInstallGuide({ id, compact = false }: { id?: string; compact?: boolean }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    let ok = false;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(MACOS_SETUP_COMMAND);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok && typeof document !== "undefined") {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = MACOS_SETUP_COMMAND;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 2000);
+  };
+
+  return (
+    <div id={id} className={compact ? "mac-guide mac-guide-compact glass-surface" : "mac-guide glass-surface"}>
+      <div className="mac-guide-head">
+        <span className="mac-guide-title">
+          <IconApple />
+          <span>{t.home.macGuideTitle}</span>
+        </span>
+        <span className="dl-tag-pill">{t.home.macGuideBadge}</span>
+      </div>
+      <p className="mac-guide-desc">{t.home.macGuideDesc}</p>
+      <div className="mac-cmd-row">
+        <code className="mac-cmd-code">{MACOS_SETUP_COMMAND}</code>
+        <button
+          type="button"
+          className={
+            copied
+              ? "site-btn site-btn-primary site-btn-sm mac-cmd-copy"
+              : "site-btn site-btn-glass site-btn-sm mac-cmd-copy"
+          }
+          onClick={() => void handleCopy()}
+        >
+          <IconCopy width={14} height={14} />
+          <span>{copied ? t.home.macGuideCopied : t.home.macGuideCopy}</span>
+        </button>
+      </div>
+      <p className="mac-guide-tip">{t.home.macGuideTip}</p>
+    </div>
   );
 }
 
@@ -162,8 +235,6 @@ export function ShotFrame({
 
 export interface SiteShellProps {
   currentPath: string;
-  health: HealthInfo | null;
-  user: UserRecord | null;
   theme: ThemeMode;
   onToggleTheme: () => void;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
@@ -172,8 +243,6 @@ export interface SiteShellProps {
 
 export function SiteShell({
   currentPath,
-  health,
-  user,
   theme,
   onToggleTheme,
   navigate,
@@ -186,17 +255,6 @@ export function SiteShell({
       ? window.location
       : { protocol: "https:", hostname: "localhost" },
   );
-
-  const manageCtaLabel = health?.needsSetup
-    ? t.home.ctaSetupServer
-    : user
-      ? t.home.ctaEnterConsole
-      : t.home.ctaManage;
-
-  const docsUrl =
-    lang === "zh"
-      ? `${GITHUB_REPO_URL}/blob/main/docs/deploy.zh-CN.md`
-      : `${GITHUB_REPO_URL}/blob/main/docs/deploy.md`;
 
   const goInternal = (path: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -251,7 +309,7 @@ export function SiteShell({
               rel="noreferrer noopener"
               className="site-btn site-btn-ghost site-btn-sm hide-mobile"
             >
-              {t.home.navWebConsole}
+              {t.home.navWebClient}
             </a>
             <button
               type="button"
@@ -272,11 +330,12 @@ export function SiteShell({
               {theme === "dark" ? <IconSun /> : <IconMoon />}
             </button>
             <a
-              href="/manage"
+              href="/download"
               className="site-btn site-btn-primary site-btn-sm"
-              onClick={goInternal("/manage")}
+              onClick={goInternal("/download")}
             >
-              {manageCtaLabel}
+              <IconDownload />
+              <span>{t.home.ctaDownload}</span>
             </a>
           </div>
         </div>
@@ -297,17 +356,13 @@ export function SiteShell({
             <a href="/download" className="site-footer-link" onClick={goInternal("/download")}>
               {t.home.navDownload}
             </a>
-            <a href="/manage" className="site-footer-link" onClick={goInternal("/manage")}>
-              {manageCtaLabel}
-            </a>
-            <a href={docsUrl} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerDocs}
-            </a>
-            <a href={GITHUB_RELEASES_URL} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerReleases}
-            </a>
-            <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerGithub}
+            <a
+              href={webConsoleUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="site-footer-link"
+            >
+              {t.home.navWebClient}
             </a>
           </div>
         </div>

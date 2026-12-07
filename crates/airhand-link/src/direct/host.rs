@@ -23,20 +23,23 @@ use super::punch::{
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
 use super::{
-    Punch, Via, candidates, canonical, is_local_or_private, is_same_lan, order_peer_candidates,
-    usable,
+    Punch, Via, candidates, canonical, is_local_or_private, is_same_lan, merge_candidates,
+    order_peer_candidates, usable,
 };
+use crate::bypass;
 use crate::clock::now_us;
 use crate::debug::{HostDirectState, canonical_addr};
 use crate::host::{Acks, Outbox, Request};
-use crate::lanes::{Feed, accept_direct, open_lane};
-use crate::paths::{DatagramSender, Paths};
+use crate::lanes::{Feed, accept_direct_via, open_lane};
+use crate::net::DirectTransport;
+use crate::paths::{DatagramSender, PathKind, Paths};
 use crate::tasks::OwnedTask;
 
 const MAX_ARRIVING: usize = 24;
 const EXPECT_QUEUE: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(9);
+const DUAL_ATTACH_WINDOW: Duration = Duration::from_secs(5);
 const FAST_PUNCH_EVERY: Duration = Duration::from_millis(80);
 const FAST_PUNCHES: usize = 8;
 const SLOW_PUNCH_EVERY: Duration = Duration::from_millis(250);
@@ -49,17 +52,20 @@ const TOPOLOGY_RETRY_AFTER: Duration = Duration::from_secs(120);
 #[derive(Default)]
 struct HubState {
     offering: usize,
-    expecting: HashMap<[u8; 32], mpsc::Sender<Connection>>,
+    expecting: HashMap<[u8; 32], mpsc::Sender<(Connection, PathKind)>>,
 }
 
 pub struct DirectHub {
     endpoint: Endpoint,
     punch: Punch,
+    primary_kind: PathKind,
+    alt: Option<DirectTransport>,
     relay: Connection,
     cert: Cert,
     state: Mutex<HubState>,
     expected: Notify,
     reflectors: Mutex<Vec<SocketAddr>>,
+    bypass_reflectors: Mutex<Vec<SocketAddr>>,
     portmap: Arc<PortMapper>,
 }
 
@@ -77,7 +83,7 @@ impl Drop for Offering {
     }
 }
 
-struct Expecting(Arc<DirectHub>, [u8; 32], mpsc::Sender<Connection>);
+struct Expecting(Arc<DirectHub>, [u8; 32], mpsc::Sender<(Connection, PathKind)>);
 
 impl Drop for Expecting {
     fn drop(&mut self) {
@@ -98,21 +104,73 @@ impl DirectHub {
         punch: &Punch,
         relay: &Connection,
     ) -> Result<(Arc<Self>, OwnedTask<()>)> {
+        Self::start_with_alt(endpoint, punch, relay, PathKind::System, None, Vec::new())
+    }
+
+    pub fn start_with_alt(
+        endpoint: &Endpoint,
+        punch: &Punch,
+        relay: &Connection,
+        primary_kind: PathKind,
+        alt: Option<DirectTransport>,
+        bypass_server_addrs: Vec<SocketAddr>,
+    ) -> Result<(Arc<Self>, OwnedTask<()>)> {
         let cert = Cert::generate()?;
-        endpoint.set_server_config(Some(tls::server_config(&cert)?));
-        let portmap = Self::init_portmap(endpoint, punch);
-        let initial_reflectors = vec![canonical(relay.remote_address())];
+        let srv_cfg = tls::server_config(&cert)?;
+        endpoint.set_server_config(Some(srv_cfg.clone()));
+        if let Some(ref a) = alt {
+            a.endpoint.set_server_config(Some(srv_cfg));
+        }
+
+        let portmap = match (&alt, primary_kind) {
+            (Some(a), _) if a.kind == PathKind::PhysicalBypass => {
+                Self::init_portmap(&a.endpoint, &a.punch)
+            }
+            _ => Self::init_portmap(endpoint, punch),
+        };
+
+        let relay_peer = canonical(relay.remote_address());
+        let initial_reflectors = vec![relay_peer];
+        let mut initial_bypass_reflectors = Vec::new();
+        for addr in bypass_server_addrs {
+            let c = canonical(addr);
+            if c.port() != 0
+                && !bypass::is_fake_or_tun_ip(c.ip())
+                && !initial_bypass_reflectors.contains(&c)
+            {
+                initial_bypass_reflectors.push(c);
+            }
+        }
+        if initial_bypass_reflectors.is_empty() && !bypass::is_fake_or_tun_ip(relay_peer.ip()) {
+            initial_bypass_reflectors.push(relay_peer);
+        }
+
         let hub = Arc::new(Self {
             endpoint: endpoint.clone(),
             punch: punch.clone(),
+            primary_kind,
+            alt: alt.clone(),
             relay: relay.clone(),
             cert,
             state: Mutex::default(),
             expected: Notify::new(),
             reflectors: Mutex::new(initial_reflectors),
+            bypass_reflectors: Mutex::new(initial_bypass_reflectors),
             portmap,
         });
-        let task = OwnedTask(tokio::spawn(hub.clone().accept()));
+        let hub_primary = hub.clone();
+        let hub_alt = hub.clone();
+        let task = OwnedTask(tokio::spawn(async move {
+            let primary_ep = hub_primary.endpoint.clone();
+            let primary_kind = hub_primary.primary_kind;
+            let primary_fut = hub_primary.accept_on(primary_ep, primary_kind);
+            if let Some(ref a) = alt {
+                let alt_fut = hub_alt.accept_on(a.endpoint.clone(), a.kind);
+                tokio::join!(primary_fut, alt_fut);
+            } else {
+                primary_fut.await;
+            }
+        }));
         Ok((hub, task))
     }
 
@@ -125,7 +183,9 @@ impl DirectHub {
             return PortMapper::disabled();
         }
         match endpoint.local_addr() {
-            Ok(local) if local.port() != 0 => PortMapper::start(local.port()),
+            Ok(local) if local.port() != 0 => {
+                PortMapper::start_with_uplink(local.port(), punch.uplink().cloned())
+            }
             _ => PortMapper::disabled(),
         }
     }
@@ -142,8 +202,46 @@ impl DirectHub {
         *guard = next;
     }
 
-    fn reflectors(&self) -> Vec<SocketAddr> {
-        self.reflectors.lock().unwrap().clone()
+    pub(crate) fn update_bypass_reflectors(&self, addrs: Vec<SocketAddr>) {
+        let mut guard = self.bypass_reflectors.lock().unwrap();
+        let mut next = Vec::new();
+        let relay_peer = canonical(self.relay.remote_address());
+        if !bypass::is_fake_or_tun_ip(relay_peer.ip()) {
+            next.push(relay_peer);
+        }
+        for raw in addrs {
+            let addr = canonical(raw);
+            if addr.port() != 0
+                && !bypass::is_fake_or_tun_ip(addr.ip())
+                && !next.contains(&addr)
+            {
+                next.push(addr);
+            }
+        }
+        *guard = next;
+    }
+
+    fn reflectors_for(&self, kind: PathKind) -> Vec<SocketAddr> {
+        match kind {
+            PathKind::System => self.reflectors.lock().unwrap().clone(),
+            PathKind::PhysicalBypass => {
+                let by = self.bypass_reflectors.lock().unwrap().clone();
+                if !by.is_empty() {
+                    return by;
+                }
+                self.reflectors
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|a| !bypass::is_fake_or_tun_ip(a.ip()))
+                    .collect()
+            }
+        }
+    }
+
+    pub(crate) fn alt_endpoint(&self) -> Option<&DirectTransport> {
+        self.alt.as_ref()
     }
 
     fn offering(self: &Arc<Self>) -> Offering {
@@ -151,17 +249,20 @@ impl DirectHub {
         Offering(self.clone())
     }
 
-    fn expect(self: &Arc<Self>, controller: [u8; 32]) -> (mpsc::Receiver<Connection>, Expecting) {
+    fn expect(
+        self: &Arc<Self>,
+        controller: [u8; 32],
+    ) -> (mpsc::Receiver<(Connection, PathKind)>, Expecting) {
         let (tx, rx) = mpsc::channel(EXPECT_QUEUE);
         self.state.lock().unwrap().expecting.insert(controller, tx.clone());
         self.expected.notify_waiters();
         (rx, Expecting(self.clone(), controller, tx))
     }
 
-    async fn accept(self: Arc<Self>) {
+    async fn accept_on(self: Arc<Self>, endpoint: Endpoint, kind: PathKind) {
         let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
         let mut tasks = JoinSet::new();
-        while let Some(incoming) = self.endpoint.accept().await {
+        while let Some(incoming) = endpoint.accept().await {
             while tasks.try_join_next().is_some() {}
             let wanted = self.state.lock().unwrap().offering > 0;
             let permit = arriving.clone().try_acquire_owned();
@@ -173,7 +274,7 @@ impl DirectHub {
             tasks.spawn(async move {
                 let _permit = permit;
                 let from = incoming.remote_address();
-                match tokio::time::timeout(CONNECT_TIMEOUT, hub.arrive(incoming)).await {
+                match tokio::time::timeout(CONNECT_TIMEOUT, hub.arrive(incoming, kind)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => debug!(%from, "refused a direct connection: {e:#}"),
                     Err(_) => debug!(%from, "a direct connection isn't expected by any session"),
@@ -182,7 +283,7 @@ impl DirectHub {
         }
     }
 
-    async fn arrive(&self, incoming: quinn::Incoming) -> Result<()> {
+    async fn arrive(&self, incoming: quinn::Incoming, kind: PathKind) -> Result<()> {
         let conn = incoming.accept()?.await?;
         let fp = tls::peer_fingerprint(&conn).context("no client certificate")?;
         loop {
@@ -191,7 +292,11 @@ impl DirectHub {
             expected.as_mut().enable();
             let to = self.state.lock().unwrap().expecting.get(&fp).cloned();
             if let Some(to) = to {
-                return to.send(conn).await.ok().context("the session ended");
+                return to
+                    .send((conn, kind))
+                    .await
+                    .ok()
+                    .context("the session ended");
             }
             expected.await;
         }
@@ -253,6 +358,45 @@ fn select_host_birthday_role(
     }
 }
 
+async fn gather_host_nat_and_candidates(
+    hub: &DirectHub,
+    observed: SocketAddr,
+    round: u32,
+) -> (NatProfile, Option<NatProfile>, Vec<SocketAddr>) {
+    let port_mapped = hub.portmap.external_global();
+    let primary_pm = (hub.alt.is_none() || hub.primary_kind == PathKind::PhysicalBypass)
+        .then_some(port_mapped)
+        .flatten();
+    let alt_pm = hub
+        .alt
+        .as_ref()
+        .filter(|a| a.kind == PathKind::PhysicalBypass)
+        .and(port_mapped);
+
+    let refl_primary = hub.reflectors_for(hub.primary_kind);
+    let primary_fut = async {
+        let nat = probe_nat(&hub.punch, observed, &refl_primary, primary_pm).await;
+        let cands = candidates(&hub.endpoint, &hub.relay, &nat, round, hub.punch.uplink()).await;
+        (nat, cands)
+    };
+
+    if let Some(alt) = hub.alt_endpoint() {
+        let refl_alt = hub.reflectors_for(alt.kind);
+        let alt_fut = async {
+            let nat = probe_nat(&alt.punch, observed, &refl_alt, alt_pm).await;
+            let cands =
+                candidates(&alt.endpoint, &hub.relay, &nat, round, alt.punch.uplink()).await;
+            (nat, cands)
+        };
+        let ((p_nat, p_cands), (a_nat, a_cands)) = tokio::join!(primary_fut, alt_fut);
+        let merged = merge_candidates(p_cands, a_cands);
+        (p_nat, Some(a_nat), merged)
+    } else {
+        let (p_nat, p_cands) = primary_fut.await;
+        (p_nat, None, p_cands)
+    }
+}
+
 pub(crate) async fn run(mut s: Session) {
     {
         let mut d = s.debug.lock().unwrap();
@@ -267,29 +411,55 @@ pub(crate) async fn run(mut s: Session) {
     loop {
         round += 1;
         let hub = s.link.hub.clone();
-        let reflectors = hub.reflectors();
-        let port_mapped = hub.portmap.external_global();
-        let nat = probe_nat(&hub.punch, s.link.observed, &reflectors, port_mapped).await;
-        let last_nat_signature = Some((nat.kind, nat.observed_v4, nat.observed_v6));
-        let ours = candidates(&hub.endpoint, &hub.relay, &nat, round).await;
+        let (primary_nat, alt_nat, ours) =
+            gather_host_nat_and_candidates(&hub, s.link.observed, round).await;
+        let effective_nat = if primary_nat.kind != NatKind::Unknown {
+            &primary_nat
+        } else if let Some(ref an) = alt_nat {
+            an
+        } else {
+            &primary_nat
+        };
+        let last_nat_signature = Some((
+            primary_nat.kind,
+            primary_nat.observed_v4,
+            primary_nat.observed_v6,
+        ));
+        let display_observed = if !bypass::is_fake_or_tun_ip(primary_nat.primary_observed.ip()) {
+            primary_nat.primary_observed
+        } else if let Some(ref an) = alt_nat {
+            an.primary_observed
+        } else {
+            primary_nat.primary_observed
+        };
         {
             let mut d = s.debug.lock().unwrap();
             d.state = "probing".into();
             d.round = round;
             d.failures = failures as u32;
-            d.observed_addr = Some(canonical_addr(nat.primary_observed));
-            d.nat_type = Some(nat.kind.label().to_string());
-            d.port_mapped_addr = nat.port_mapped.map(canonical_addr);
+            d.observed_addr = Some(canonical_addr(display_observed));
+            d.nat_type = Some(effective_nat.kind.label().to_string());
+            d.port_mapped_addr = primary_nat
+                .port_mapped
+                .or_else(|| alt_nat.as_ref().and_then(|a| a.port_mapped))
+                .map(canonical_addr);
             d.direct_method = None;
             d.prflx_discovered = 0;
             d.local_candidates = ours.iter().copied().map(canonical_addr).collect();
             d.direct_peer_addr = None;
+            d.active_direct_kind = None;
+            d.alt_direct_peer_addr = None;
+            d.alt_direct_kind = None;
+            d.selector_alt_direct_rtt_ms = None;
+            d.selector_relay_score_ms = None;
+            d.selector_direct_score_ms = None;
+            d.selector_alt_direct_score_ms = None;
             d.media_path = "relay".into();
         }
         debug!(
             session_id = s.session_id,
             round,
-            nat = ?nat.kind,
+            nat = ?effective_nat.kind,
             ?ours,
             "offering a direct path"
         );
@@ -298,7 +468,7 @@ pub(crate) async fn run(mut s: Session) {
             round,
             addrs: ours.clone(),
             cert: hub.cert.fingerprint,
-            nat: Some(nat.to_wire(true)),
+            nat: Some(effective_nat.to_wire(true)),
         };
         match s.out.send(&HostMsg::Direct(offer)) {
             Ok(()) => {}
@@ -309,24 +479,25 @@ pub(crate) async fn run(mut s: Session) {
             }
             Err(_) => return,
         }
-        let established = establish(&mut s, round, &nat, &ours).await;
-        drop(offering);
+        let established = establish(&mut s, round, effective_nat, &ours, offering).await;
         let used = match established {
-            Some((conn, first, method, _aux_endpoint)) => {
-                let peer_str = canonical_addr(conn.remote_address());
+            Some(est) => {
+                let peer_str = canonical_addr(est.conn.remote_address());
                 info!(
                     session_id = s.session_id,
-                    peer = %conn.remote_address(),
-                    method,
+                    peer = %est.conn.remote_address(),
+                    kind = est.kind.label(),
+                    method = est.method,
                     "direct path established"
                 );
                 {
                     let mut d = s.debug.lock().unwrap();
                     d.state = "established".into();
                     d.direct_peer_addr = Some(peer_str);
-                    d.direct_method = Some(method.to_string());
+                    d.active_direct_kind = Some(est.kind.label().to_string());
+                    d.direct_method = Some(est.method.to_string());
                 }
-                serve(&mut s, conn, first).await
+                serve(&mut s, est).await
             }
             None => false,
         };
@@ -336,6 +507,9 @@ pub(crate) async fn run(mut s: Session) {
                 let mut d = s.debug.lock().unwrap();
                 d.failures = 0;
                 d.direct_peer_addr = None;
+                d.active_direct_kind = None;
+                d.alt_direct_peer_addr = None;
+                d.alt_direct_kind = None;
                 d.media_path = "relay".into();
                 d.state = "retrying_after_loss".into();
             }
@@ -363,10 +537,13 @@ pub(crate) async fn run(mut s: Session) {
             d.state = "failed_relay_only".into();
             d.failures = failures as u32;
             d.direct_peer_addr = None;
+            d.active_direct_kind = None;
+            d.alt_direct_peer_addr = None;
+            d.alt_direct_kind = None;
             d.media_path = "relay".into();
         }
 
-        let baseline_ips = snapshot_candidate_ips(&hub, &nat, round).await;
+        let baseline_ips = snapshot_candidate_ips(&hub, &primary_nat, round).await;
         let monitor_start = Instant::now();
         loop {
             tokio::select! {
@@ -381,8 +558,9 @@ pub(crate) async fn run(mut s: Session) {
                 return;
             }
             let current_pm = hub.portmap.external_global();
+            let refl_primary = hub.reflectors_for(hub.primary_kind);
             let current_nat =
-                probe_nat(&hub.punch, s.link.observed, &hub.reflectors(), current_pm).await;
+                probe_nat(&hub.punch, s.link.observed, &refl_primary, current_pm).await;
             let current_sig = (
                 current_nat.kind,
                 current_nat.observed_v4,
@@ -403,11 +581,32 @@ pub(crate) async fn run(mut s: Session) {
     }
 }
 
-async fn snapshot_candidate_ips(hub: &DirectHub, nat: &NatProfile, round: u32) -> HashSet<SocketAddr> {
-    candidates(&hub.endpoint, &hub.relay, nat, round)
-        .await
-        .into_iter()
-        .collect()
+async fn snapshot_candidate_ips(
+    hub: &DirectHub,
+    nat: &NatProfile,
+    round: u32,
+) -> HashSet<SocketAddr> {
+    let mut set: HashSet<SocketAddr> =
+        candidates(&hub.endpoint, &hub.relay, nat, round, hub.punch.uplink())
+            .await
+            .into_iter()
+            .collect();
+    if let Some(alt) = hub.alt_endpoint() {
+        set.extend(candidates(&alt.endpoint, &hub.relay, nat, round, alt.punch.uplink()).await);
+    }
+    set
+}
+
+struct EstablishedDirect {
+    conn: Connection,
+    kind: PathKind,
+    first: RecvStream,
+    method: &'static str,
+    _aux_ep: Option<Endpoint>,
+    leftovers: Vec<(Connection, PathKind, Option<RecvStream>)>,
+    arrived: Option<mpsc::Receiver<(Connection, PathKind)>>,
+    _offering: Option<Offering>,
+    _expecting: Option<Expecting>,
 }
 
 async fn establish(
@@ -415,7 +614,8 @@ async fn establish(
     round: u32,
     host_nat: &NatProfile,
     ours: &[SocketAddr],
-) -> Option<(Connection, RecvStream, &'static str, Option<Endpoint>)> {
+    offering: Offering,
+) -> Option<EstablishedDirect> {
     const MAX_PRFLX_TARGETS: usize = 32;
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
@@ -430,7 +630,14 @@ async fn establish(
     .flatten()?;
 
     let hub = s.link.hub.clone();
-    let usable_addrs = usable(&answer.addrs, &hub.endpoint);
+    let mut usable_addrs = usable(&answer.addrs, &hub.endpoint);
+    if let Some(alt) = hub.alt_endpoint() {
+        for addr in usable(&answer.addrs, &alt.endpoint) {
+            if !usable_addrs.contains(&addr) {
+                usable_addrs.push(addr);
+            }
+        }
+    }
     let ordered = order_peer_candidates(&usable_addrs, ours);
     {
         let mut d = s.debug.lock().unwrap();
@@ -444,9 +651,16 @@ async fn establish(
         && ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIRTHDAY) != 0);
     let role = select_host_birthday_role(host_nat.kind, ctrl_kind, round, both_birthday);
 
-    let (mut arrived, _expecting) = hub.expect(answer.cert);
+    let (mut arrived, expecting) = hub.expect(answer.cert);
     let token = derive_token(&hub.cert.fingerprint, &answer.cert, round);
     let (mut punch_rx, _punch_guard) = hub.punch.register(token);
+    let (mut alt_punch_rx, _alt_punch_guard) = match hub.alt_endpoint() {
+        Some(alt) => {
+            let (rx, guard) = alt.punch.register(token);
+            (Some(rx), Some(guard))
+        }
+        None => (None, None),
+    };
 
     let mut punch_targets = ordered.clone();
     let mut seq_predicted: HashSet<SocketAddr> = HashSet::new();
@@ -487,6 +701,12 @@ async fn establish(
         "punching"
     );
 
+    let birthday_punch = hub
+        .alt_endpoint()
+        .filter(|a| a.kind == PathKind::PhysicalBypass)
+        .map(|a| &a.punch)
+        .unwrap_or(&hub.punch);
+
     let spray_task = async {
         if role == BirthdayRole::SprayAsCone
             && let Some(ctrl_pub) = ctrl_pub_v4
@@ -496,7 +716,20 @@ async fn establish(
                 .filter(|a| a.ip() == ctrl_pub.ip())
                 .map(|a| a.port())
                 .collect();
-            spray_ports(&hub.punch, ctrl_pub.ip(), token, &avoid).await;
+            let mut peer_hint_ports = vec![ctrl_pub.port()];
+            for a in ordered.iter().filter(|a| a.ip() == ctrl_pub.ip()) {
+                if !peer_hint_ports.contains(&a.port()) {
+                    peer_hint_ports.push(a.port());
+                }
+            }
+            spray_ports(
+                birthday_punch,
+                ctrl_pub.ip(),
+                token,
+                &avoid,
+                &peer_hint_ports,
+            )
+            .await;
         }
         std::future::pending::<()>().await;
     };
@@ -506,7 +739,7 @@ async fn establish(
             && let Some(ctrl_pub) = ctrl_pub_v4
         {
             return host_probe(
-                &hub.punch,
+                birthday_punch,
                 ctrl_pub,
                 token,
                 &hub.cert,
@@ -518,6 +751,16 @@ async fn establish(
         std::future::pending::<Option<(Connection, RecvStream, Endpoint)>>().await
     };
 
+    let send_punch_to = |punch: &Punch, kind: PathKind, addr: SocketAddr, pkt: &PunchPacket| {
+        if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
+            return;
+        }
+        punch.send_punch(addr, pkt);
+        if !ctrl_disco {
+            punch.send_raw(addr, &LEGACY_PUNCH);
+        }
+    };
+
     let punch_driver = async {
         let mut iter = 0usize;
         let next_tick = tokio::time::sleep(Duration::ZERO);
@@ -527,9 +770,9 @@ async fn establish(
                 () = &mut next_tick => {
                     for &addr in &punch_targets {
                         let pkt = PunchPacket::ping(token, rand::random());
-                        hub.punch.send_punch(addr, &pkt);
-                        if !ctrl_disco {
-                            hub.punch.send_raw(addr, &LEGACY_PUNCH);
+                        send_punch_to(&hub.punch, hub.primary_kind, addr, &pkt);
+                        if let Some(alt) = hub.alt_endpoint() {
+                            send_punch_to(&alt.punch, alt.kind, addr, &pkt);
                         }
                     }
                     iter += 1;
@@ -567,6 +810,40 @@ async fn establish(
                         PunchKind::Pong | PunchKind::Ready => {}
                     }
                 }
+                ev = async {
+                    match alt_punch_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(ev) = ev else {
+                        alt_punch_rx = None;
+                        continue;
+                    };
+                    if ev.pkt.token != token {
+                        continue;
+                    }
+                    let from = canonical(ev.from);
+                    if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
+                        && known_targets.insert(from)
+                    {
+                        prflx_targets.lock().unwrap().insert(from);
+                        punch_targets.insert(0, from);
+                        let mut d = s.debug.lock().unwrap();
+                        d.prflx_discovered = d.prflx_discovered.saturating_add(1);
+                    }
+                    if let Some(alt) = hub.alt_endpoint() {
+                        match ev.pkt.kind {
+                            PunchKind::Ping | PunchKind::AuxPing => {
+                                let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
+                                alt.punch.send_punch(from, &pong);
+                                let ping = PunchPacket::ping(token, rand::random());
+                                alt.punch.send_punch(from, &ping);
+                            }
+                            PunchKind::Pong | PunchKind::Ready => {}
+                        }
+                    }
+                }
             }
         }
     };
@@ -583,12 +860,27 @@ async fn establish(
                 () = &mut punch_driver => {}
                 aux = &mut aux_probe_task, if !aux_done => {
                     if let Some((conn, first, aux_ep)) = aux {
-                        return Some((conn, first, "birthday_host", Some(aux_ep)));
+                        let kind = if hub.alt_endpoint().is_some_and(|a| a.kind == PathKind::PhysicalBypass) {
+                            PathKind::PhysicalBypass
+                        } else {
+                            hub.primary_kind
+                        };
+                        return Some(EstablishedDirect {
+                            conn,
+                            kind,
+                            first,
+                            method: "birthday_host",
+                            _aux_ep: Some(aux_ep),
+                            leftovers: Vec::new(),
+                            arrived: None,
+                            _offering: None,
+                            _expecting: None,
+                        });
                     }
                     aux_done = true;
                 }
-                c = chosen(&mut arrived) => {
-                    let (conn, first) = c?;
+                c = chosen_with_leftovers(&mut arrived) => {
+                    let (conn, kind, first, leftovers) = c?;
                     let peer_addr = canonical(conn.remote_address());
                     let is_prflx = prflx_targets.lock().unwrap().contains(&peer_addr);
                     let method = if role == BirthdayRole::SprayAsCone && !ordered.contains(&peer_addr)
@@ -610,7 +902,17 @@ async fn establish(
                     } else {
                         "quic_direct"
                     };
-                    return Some((conn, first, method, None));
+                    return Some(EstablishedDirect {
+                        conn,
+                        kind,
+                        first,
+                        method,
+                        _aux_ep: None,
+                        leftovers,
+                        arrived: Some(arrived),
+                        _offering: Some(offering),
+                        _expecting: Some(expecting),
+                    });
                 }
             }
         }
@@ -620,6 +922,7 @@ async fn establish(
     .flatten()
 }
 
+#[cfg(test)]
 async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection, RecvStream)> {
     let mut opened = JoinSet::new();
     let mut candidates = Vec::new();
@@ -654,83 +957,295 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
     res
 }
 
-async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
-    let mut tasks = JoinSet::new();
-    tasks.spawn(accept_direct(
-        conn.clone(),
+async fn chosen_with_leftovers(
+    arrived: &mut mpsc::Receiver<(Connection, PathKind)>,
+) -> Option<(
+    Connection,
+    PathKind,
+    RecvStream,
+    Vec<(Connection, PathKind, Option<RecvStream>)>,
+)> {
+    let mut opened = JoinSet::new();
+    let mut candidates: Vec<(Connection, PathKind)> = Vec::new();
+    let winner = loop {
+        tokio::select! {
+            Some((conn, kind)) = arrived.recv() => {
+                candidates.push((conn.clone(), kind));
+                opened.spawn(async move {
+                    let first = conn.accept_uni().await;
+                    (conn, kind, first)
+                });
+            }
+            Some(r) = opened.join_next(), if !opened.is_empty() => {
+                if let Ok((conn, kind, Ok(first))) = r {
+                    break Some((conn, kind, first));
+                }
+            }
+            else => break None,
+        }
+    };
+    let (win_conn, win_kind, win_first) = winner?;
+    let win_id = win_conn.stable_id();
+
+    let mut pre_accepted: HashMap<usize, RecvStream> = HashMap::new();
+    while let Some(r) = opened.try_join_next() {
+        if let Ok((c, _k, Ok(s))) = r
+            && c.stable_id() != win_id
+        {
+            pre_accepted.insert(c.stable_id(), s);
+        }
+    }
+    drop(opened);
+
+    let mut leftovers = Vec::new();
+    for (c, k) in candidates {
+        if c.stable_id() != win_id {
+            let stream = pre_accepted.remove(&c.stable_id());
+            leftovers.push((c, k, stream));
+        }
+    }
+    while let Ok((c, k)) = arrived.try_recv() {
+        if c.stable_id() != win_id {
+            leftovers.push((c, k, None));
+        }
+    }
+
+    Some((win_conn, win_kind, win_first, leftovers))
+}
+
+async fn accept_secondary_control(
+    conn: Connection,
+    kind: PathKind,
+    pre: Option<RecvStream>,
+) -> Option<(Connection, PathKind, RecvStream)> {
+    if let Some(s) = pre {
+        return Some((conn, kind, s));
+    }
+    match conn.accept_uni().await {
+        Ok(s) => Some((conn, kind, s)),
+        Err(_) => None,
+    }
+}
+
+async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
+    let primary_conn = est.conn.clone();
+    let primary_kind = est.kind;
+
+    let mut primary_tasks: Vec<OwnedTask<()>> = Vec::new();
+    primary_tasks.push(OwnedTask(tokio::spawn(accept_direct_via(
+        primary_conn.clone(),
         s.session_id,
         s.feed.clone(),
-        Some(first),
-    ));
-    match open_lane(&conn, s.session_id, SessionLane::Control).await {
+        Some(est.first),
+        Via::Direct,
+    ))));
+    match open_lane(&primary_conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            tasks.spawn(s.paths.attach(conn.clone(), send));
+            primary_tasks.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
+                Via::Direct,
+                primary_conn.clone(),
+                send,
+                primary_kind,
+            ))));
         }
         Err(e) => {
             warn!(
                 session_id = s.session_id,
                 "can't open the direct lanes: {e:#}"
             );
-            conn.close(0u32.into(), b"lanes");
+            primary_conn.close(0u32.into(), b"lanes");
+            for (c, _, _) in est.leftovers.drain(..) {
+                c.close(0u32.into(), b"closed");
+            }
             return false;
         }
     }
+
     let mut sel = Selector::default();
+    sel.set_path_kind(Via::Direct, primary_kind);
+    sel.set_present(Via::Direct, true);
+
+    let mut primary_open = true;
+    let mut alt_conn: Option<(Connection, PathKind)> = None;
+    let mut alt_tasks: Vec<OwnedTask<()>> = Vec::new();
+
+    // Monitor leftovers + arriving connections during the dual-attach grace window
+    let mut secondary_waiters: JoinSet<Option<(Connection, PathKind, RecvStream)>> = JoinSet::new();
+    let mut pending_conns: Vec<Connection> = Vec::new();
+    for (c, k, pre) in est.leftovers.drain(..) {
+        pending_conns.push(c.clone());
+        secondary_waiters.spawn(accept_secondary_control(c, k, pre));
+    }
+    let dual_deadline = tokio::time::sleep(DUAL_ATTACH_WINDOW);
+    tokio::pin!(dual_deadline);
+    let mut dual_window_open = est.arrived.is_some() || !pending_conns.is_empty();
+
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sent_probes = std::collections::VecDeque::with_capacity(16);
     loop {
+        if !primary_open && alt_conn.is_none() {
+            break;
+        }
+        let alt_closed_conn = alt_conn.as_ref().map(|(c, _)| c.clone());
+
         let switch = tokio::select! {
+            () = &mut dual_deadline, if dual_window_open => {
+                dual_window_open = false;
+                est.arrived = None;
+                est._offering = None;
+                est._expecting = None;
+                secondary_waiters.abort_all();
+                for c in pending_conns.drain(..) {
+                    c.close(0u32.into(), b"lost");
+                }
+                None
+            }
+            Some((c, k)) = async {
+                match est.arrived.as_mut() {
+                    Some(rx) if dual_window_open => rx.recv().await,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                if alt_conn.is_none() {
+                    pending_conns.push(c.clone());
+                    secondary_waiters.spawn(accept_secondary_control(c, k, None));
+                } else {
+                    c.close(0u32.into(), b"lost");
+                }
+                None
+            }
+            Some(res) = secondary_waiters.join_next(), if dual_window_open && !secondary_waiters.is_empty() => {
+                if let Ok(Some((conn2, kind2, first2))) = res {
+                    let conn2_id = conn2.stable_id();
+                    if alt_conn.is_none() {
+                        match open_lane(&conn2, s.session_id, SessionLane::Control).await {
+                            Ok(send2) => {
+                                info!(
+                                    session_id = s.session_id,
+                                    peer = %conn2.remote_address(),
+                                    kind = kind2.label(),
+                                    "secondary direct path attached (hot standby)"
+                                );
+                                alt_tasks.push(OwnedTask(tokio::spawn(accept_direct_via(
+                                    conn2.clone(),
+                                    s.session_id,
+                                    s.feed.clone(),
+                                    Some(first2),
+                                    Via::DirectAlt,
+                                ))));
+                                alt_tasks.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
+                                    Via::DirectAlt,
+                                    conn2.clone(),
+                                    send2,
+                                    kind2,
+                                ))));
+                                alt_conn = Some((conn2.clone(), kind2));
+                                sel.set_path_kind(Via::DirectAlt, kind2);
+                                sel.set_present(Via::DirectAlt, true);
+
+                                {
+                                    let mut d = s.debug.lock().unwrap();
+                                    d.alt_direct_peer_addr = Some(canonical_addr(conn2.remote_address()));
+                                    d.alt_direct_kind = Some(kind2.label().to_string());
+                                }
+
+                                dual_window_open = false;
+                                est.arrived = None;
+                                est._offering = None;
+                                est._expecting = None;
+                                secondary_waiters.abort_all();
+                                for c in pending_conns.drain(..) {
+                                    if c.stable_id() != conn2_id {
+                                        c.close(0u32.into(), b"lost");
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                conn2.close(0u32.into(), b"lanes");
+                            }
+                        }
+                    } else {
+                        conn2.close(0u32.into(), b"lost");
+                    }
+                }
+                None
+            }
             _ = tick.tick() => {
-                let now = now_us();
+                let now = Instant::now();
+                let t = now_us();
                 if sent_probes.len() == 16 {
                     sent_probes.pop_front();
                 }
-                sent_probes.push_back(now);
-                let probe = HostDatagram::Probe { t: now };
+                sent_probes.push_back(t);
+                let probe = HostDatagram::Probe { t };
                 s.datagrams.send_on(Via::Relay, &probe);
-                s.datagrams.send_on(Via::Direct, &probe);
-                let sw = sel.decide(Instant::now());
-                let mut d = s.debug.lock().unwrap();
-                d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
-                d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
-                d.media_path = match sel.media() {
-                    Via::Direct => "direct".into(),
-                    Via::Relay => "relay".into(),
-                };
+                sel.on_probe_sent(Via::Relay, t, now);
+                if primary_open {
+                    s.datagrams.send_on(Via::Direct, &probe);
+                    sel.on_probe_sent(Via::Direct, t, now);
+                }
+                if alt_conn.is_some() {
+                    s.datagrams.send_on(Via::DirectAlt, &probe);
+                    sel.on_probe_sent(Via::DirectAlt, t, now);
+                }
+                let sw = sel.decide(now);
+                update_host_debug(&s.debug, &s.paths, &sel, now);
                 sw
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
-                let now = now_us();
-                let Some(rtt_us) = now.checked_sub(t).filter(|&d| d <= 30_000_000) else {
+                let now_probe = now_us();
+                let Some(rtt_us) = now_probe.checked_sub(t).filter(|&d| d <= 30_000_000) else {
                     continue;
                 };
                 if !sent_probes.contains(&t) {
                     continue;
                 }
                 let rtt = rtt_us as f64 / 1000.0;
-                sel.sample(via, rtt, Instant::now());
-                let mut d = s.debug.lock().unwrap();
-                d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
-                d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
+                let now = Instant::now();
+                sel.on_probe_echo(via, t, rtt, now);
+                update_host_debug(&s.debug, &s.paths, &sel, now);
                 None
             }
             r = broken.changed() => {
                 if r.is_err() {
                     break;
                 }
-                Some(sel.broken(Instant::now()))
+                let broken_via = broken.borrow_and_update().1;
+                match broken_via {
+                    Some(v) if v.is_direct() => sel.broken_via(v, Instant::now()),
+                    _ => Some(sel.broken(Instant::now())),
+                }
             }
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {
-                break;
+            e = primary_conn.closed(), if primary_open => {
+                info!(session_id = s.session_id, "primary direct path closed: {e}");
+                primary_open = false;
+                primary_tasks.clear();
+                s.paths.detach_slot(Via::Direct);
+                let now = Instant::now();
+                let sw = sel.broken_via(Via::Direct, now);
+                update_host_debug(&s.debug, &s.paths, &sel, now);
+                sw
             }
-            e = conn.closed() => {
-                info!(session_id = s.session_id, "direct path closed: {e}");
-                break;
+            e = async {
+                match alt_closed_conn {
+                    Some(ref c) => c.closed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                info!(session_id = s.session_id, "secondary direct path closed: {e}");
+                alt_conn = None;
+                alt_tasks.clear();
+                s.paths.detach_slot(Via::DirectAlt);
+                let now = Instant::now();
+                let sw = sel.broken_via(Via::DirectAlt, now);
+                update_host_debug(&s.debug, &s.paths, &sel, now);
+                sw
             }
         };
+
         if let Some(sw) = switch {
             info!(
                 session_id = s.session_id,
@@ -738,12 +1253,19 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 lost = sw.lost,
                 relay_ms = ?sel.rtt(Via::Relay),
                 direct_ms = ?sel.rtt(Via::Direct),
+                alt_ms = ?sel.rtt(Via::DirectAlt),
                 "video and audio switch paths"
             );
             apply(s, sw);
+            update_host_debug(&s.debug, &s.paths, &sel, Instant::now());
         }
     }
-    if sel.media() == Via::Direct {
+
+    secondary_waiters.abort_all();
+    for c in pending_conns.drain(..) {
+        c.close(0u32.into(), b"closed");
+    }
+    if sel.media().is_direct() {
         apply(
             s,
             Switch {
@@ -753,8 +1275,44 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
         );
     }
     s.paths.detach();
-    conn.close(0u32.into(), b"closed");
+    primary_tasks.clear();
+    alt_tasks.clear();
+    primary_conn.close(0u32.into(), b"closed");
+    if let Some((c, _)) = alt_conn {
+        c.close(0u32.into(), b"closed");
+    }
     true
+}
+
+fn update_host_debug(
+    debug: &Mutex<HostDirectState>,
+    paths: &Paths,
+    sel: &Selector,
+    now: Instant,
+) {
+    let mut d = debug.lock().unwrap();
+    d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
+    d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
+    d.selector_alt_direct_rtt_ms = sel.rtt(Via::DirectAlt);
+    d.selector_relay_score_ms = sel.score_ms(Via::Relay, now);
+    d.selector_direct_score_ms = sel.score_ms(Via::Direct, now);
+    d.selector_alt_direct_score_ms = sel.score_ms(Via::DirectAlt, now);
+    d.media_path = if sel.media().is_direct() {
+        "direct".into()
+    } else {
+        "relay".into()
+    };
+    if let Some(conn) = paths.direct() {
+        d.direct_peer_addr = Some(canonical_addr(conn.remote_address()));
+    }
+    d.active_direct_kind = paths.active_direct_kind().map(|k| k.label().to_string());
+    if let Some((alt_conn, alt_kind)) = paths.alt_direct() {
+        d.alt_direct_peer_addr = Some(canonical_addr(alt_conn.remote_address()));
+        d.alt_direct_kind = Some(alt_kind.label().to_string());
+    } else {
+        d.alt_direct_peer_addr = None;
+        d.alt_direct_kind = None;
+    }
 }
 
 fn apply(s: &Session, sw: Switch) {

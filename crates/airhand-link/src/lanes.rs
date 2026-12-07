@@ -11,11 +11,18 @@ use tokio::task::JoinSet;
 
 use crate::tasks::OwnedTask;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Via {
     Relay = 0,
     Direct = 1,
+    DirectAlt = 2,
+}
+
+impl Via {
+    pub const fn is_direct(self) -> bool {
+        matches!(self, Self::Direct | Self::DirectAlt)
+    }
 }
 
 pub struct LaneStream {
@@ -286,6 +293,16 @@ pub async fn accept_direct(
     feed: Feed,
     first: Option<RecvStream>,
 ) {
+    accept_direct_via(conn, session_id, feed, first, Via::Direct).await
+}
+
+pub async fn accept_direct_via(
+    conn: Connection,
+    session_id: u64,
+    feed: Feed,
+    first: Option<RecvStream>,
+    via: Via,
+) {
     let mut headers = JoinSet::new();
     if let Some(recv) = first {
         headers.spawn(header(recv));
@@ -299,13 +316,13 @@ pub async fn accept_direct(
                 Err(_) => break,
             },
             d = conn.read_datagram() => match d {
-                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, Via::Direct),
+                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, via),
                 Ok(_) => {}
                 Err(_) => break,
             },
             Some(r) = headers.join_next() => match r {
                 Ok(Some((h, recv))) if h.session_id == session_id => {
-                    feed.stream(h.lane, recv, Via::Direct);
+                    feed.stream(h.lane, recv, via);
                 }
                 Ok(Some((_, recv))) => stop(recv),
                 _ => {}

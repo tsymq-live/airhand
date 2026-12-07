@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { applyDecoderProfiles, resetDecoderProbeForTest } from "../src/lib/codec.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
 
 test("decoder configure errors recover; late output is closed without drawing", () => {
@@ -316,6 +317,41 @@ test("非有限 onVideo 返回值回退为当前时间；溢出遇到关键帧�
     assert.equal(frameClosed, 1);
   } finally {
     player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("同步的解码器探测 profile 会直接用于 VideoPlayer.configure，且省略不支持的 optimizeForLatency", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const configs: any[] = [];
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; }
+    configure(cfg: any) { configs.push(cfg); this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {}, unsupported() {}, recovered() {}, resized() {},
+  });
+  try {
+    resetDecoderProbeForTest();
+    applyDecoderProfiles({ h265: { codec: "hev1.1.6.L120.B0", optimizeForLatency: false } });
+    player.push({ seq: 1, key: true, codec: "h265", width: 1920, height: 1080, captureUs: 0 }, new Uint8Array(4));
+    assert.equal(configs.length, 1);
+    assert.equal(configs[0].codec, "hev1.1.6.L120.B0");
+    assert.equal("optimizeForLatency" in configs[0], false);
+  } finally {
+    player.dispose();
+    resetDecoderProbeForTest();
     (globalThis as any).VideoDecoder = previous;
     (globalThis as any).EncodedVideoChunk = chunks;
   }

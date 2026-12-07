@@ -287,12 +287,17 @@ impl HostStreams {
         gate: &dyn Gate,
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
-        let relay = crate::relay_conn::select_relay(
+        let tun_env = inc.debug.tun_env();
+        let uplink = (inc.debug.signaling_path_kind() == crate::paths::PathKind::PhysicalBypass)
+            .then_some(tun_env.physical.as_ref())
+            .flatten();
+        let relay = crate::relay_conn::select_relay_with_uplink(
             &inc.endpoint,
             &inc.conn,
             &inc.router,
             session_id,
             &inc.relays,
+            uplink,
         )
         .await?;
         let conn = &relay.conn;

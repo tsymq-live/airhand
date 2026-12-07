@@ -39,7 +39,15 @@ impl PortMapper {
         })
     }
 
+    #[allow(dead_code)]
     pub fn start(local_port: u16) -> Arc<Self> {
+        Self::start_with_uplink(local_port, None)
+    }
+
+    pub fn start_with_uplink(
+        local_port: u16,
+        uplink: Option<crate::bypass::PhysicalUplink>,
+    ) -> Arc<Self> {
         if local_port == 0 || env_disabled() {
             return Self::disabled();
         }
@@ -48,7 +56,7 @@ impl PortMapper {
         let task = OwnedTask(tokio::spawn(async move {
             let mut prev_port = None;
             loop {
-                let mapped = discover_and_map(local_port, prev_port).await;
+                let mapped = discover_and_map(local_port, prev_port, uplink.as_ref()).await;
                 let Some(strong) = slot.upgrade() else {
                     return;
                 };
@@ -145,11 +153,44 @@ fn default_gateway_v4(local_ip: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     None
 }
 
-async fn discover_and_map(local_port: u16, suggested_ext: Option<u16>) -> Option<PortMapping> {
-    let local_v4 = match super::route_ip(super::PUBLIC_V4) {
+pub(crate) fn pick_local_v4(uplink: Option<&crate::bypass::PhysicalUplink>) -> Option<Ipv4Addr> {
+    if let Some(v4) = uplink.and_then(|u| u.v4_ip) {
+        return Some(v4);
+    }
+    match super::route_ip(super::PUBLIC_V4) {
         Some(IpAddr::V4(ip)) => Some(ip),
         _ => None,
+    }
+}
+
+async fn bind_udp_v4(
+    target: SocketAddr,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
+    multicast: bool,
+) -> Option<UdpSocket> {
+    let sock = if let Some(up) = uplink
+        && let Ok(std_sock) = crate::udp::bind_on_uplink_single(target, up)
+        && std_sock.set_nonblocking(true).is_ok()
+        && let Ok(s) = UdpSocket::from_std(std_sock)
+    {
+        s
+    } else {
+        UdpSocket::bind("0.0.0.0:0").await.ok()?
     };
+    if multicast
+        && let Some(v4_ip) = uplink.and_then(|u| u.v4_ip)
+    {
+        let _ = socket2::SockRef::from(&sock).set_multicast_if_v4(&v4_ip);
+    }
+    Some(sock)
+}
+
+async fn discover_and_map(
+    local_port: u16,
+    suggested_ext: Option<u16>,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
+) -> Option<PortMapping> {
+    let local_v4 = pick_local_v4(uplink);
     if let (Some(gw), Some(local_ip)) = (default_gateway_v4(local_v4), local_v4) {
         let gw_addr = SocketAddr::new(IpAddr::V4(gw), GATEWAY_PORT);
         if let Some(m) = pcp_map(
@@ -158,6 +199,7 @@ async fn discover_and_map(local_port: u16, suggested_ext: Option<u16>) -> Option
             local_port,
             suggested_ext.unwrap_or(local_port),
             MAP_LIFETIME_SECS,
+            uplink,
         )
         .await
         {
@@ -168,6 +210,7 @@ async fn discover_and_map(local_port: u16, suggested_ext: Option<u16>) -> Option
             local_port,
             suggested_ext.unwrap_or(local_port),
             MAP_LIFETIME_SECS,
+            uplink,
         )
         .await
         {
@@ -180,6 +223,7 @@ async fn discover_and_map(local_port: u16, suggested_ext: Option<u16>) -> Option
         suggested_ext,
         MAP_LIFETIME_SECS,
         false,
+        uplink,
     )
     .await
 }
@@ -190,8 +234,9 @@ async fn pcp_map(
     local_port: u16,
     suggested_ext_port: u16,
     lifetime_secs: u32,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
 ) -> Option<PortMapping> {
-    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let sock = bind_udp_v4(gateway, uplink, false).await?;
     sock.connect(gateway).await.ok()?;
 
     let mut nonce = [0u8; 12];
@@ -251,8 +296,9 @@ async fn nat_pmp_map(
     local_port: u16,
     suggested_ext_port: u16,
     lifetime_secs: u32,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
 ) -> Option<PortMapping> {
-    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let sock = bind_udp_v4(gateway, uplink, false).await?;
     sock.connect(gateway).await.ok()?;
 
     let mut ext_ip = None;
@@ -395,8 +441,14 @@ async fn upnp_map_with_ssdp(
     suggested_ext_port: Option<u16>,
     lease_secs: u32,
     allow_loopback: bool,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
 ) -> Option<PortMapping> {
-    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let sock = bind_udp_v4(
+        ssdp_target,
+        (!allow_loopback).then_some(uplink).flatten(),
+        true,
+    )
+    .await?;
     let _ = sock.set_broadcast(true);
 
     for st in [
@@ -794,7 +846,7 @@ mod tests {
             }
         });
 
-        let mapped = nat_pmp_map(gw_addr, 50000, 50000, 600).await.unwrap();
+        let mapped = nat_pmp_map(gw_addr, 50000, 50000, 600, None).await.unwrap();
         task.await.unwrap();
         assert_eq!(mapped.protocol, "NAT-PMP");
         assert_eq!(mapped.external, "1.2.3.4:45678".parse().unwrap());
@@ -824,7 +876,7 @@ mod tests {
             gw.send_to(&resp, from).await.unwrap();
         });
 
-        let mapped = pcp_map(gw_addr, Ipv4Addr::new(192, 168, 1, 50), 50000, 50000, 600)
+        let mapped = pcp_map(gw_addr, Ipv4Addr::new(192, 168, 1, 50), 50000, 50000, 600, None)
             .await
             .unwrap();
         task.await.unwrap();
@@ -881,7 +933,7 @@ mod tests {
             }
         });
 
-        let mapped = upnp_map_with_ssdp(ssdp_addr, 54321, None, 600, true)
+        let mapped = upnp_map_with_ssdp(ssdp_addr, 54321, None, 600, true, None)
             .await
             .unwrap();
         ssdp_task.await.unwrap();
@@ -889,5 +941,21 @@ mod tests {
         assert_eq!(mapped.protocol, "UPnP");
         assert_eq!(mapped.external, "9.9.9.9:54321".parse().unwrap());
         assert!(mapped.is_global);
+    }
+
+    #[test]
+    fn pick_local_v4_prefers_uplink_ip() {
+        let uplink = crate::bypass::PhysicalUplink {
+            iface_name: "en0".into(),
+            v4_if_index: Some(11),
+            v4_ip: Some(Ipv4Addr::new(192, 168, 68, 28)),
+            v6_if_index: Some(11),
+            v6_ip: None,
+            dns_servers: vec![],
+        };
+        assert_eq!(
+            pick_local_v4(Some(&uplink)),
+            Some(Ipv4Addr::new(192, 168, 68, 28))
+        );
     }
 }

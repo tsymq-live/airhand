@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use super::Punch;
-use super::punch::{PUNCH_MAGIC, PunchKind, PunchPacket, birthday_ports};
+use super::punch::{PUNCH_MAGIC, PunchKind, PunchPacket, birthday_ports_for_peer};
 use super::tls::{self, Cert};
 
 pub(crate) const BIRTHDAY_SPRAY_PORTS: usize = 256;
@@ -35,6 +35,7 @@ pub(crate) async fn spray_ports(
     peer_ip: IpAddr,
     token: [u8; 16],
     avoid: &HashSet<u16>,
+    peer_hint_ports: &[u16],
 ) {
     if !punch.is_active() {
         return;
@@ -44,7 +45,7 @@ pub(crate) async fn spray_ports(
     #[cfg(not(test))]
     let range = None;
 
-    let ports = birthday_ports(BIRTHDAY_SPRAY_PORTS, avoid, range);
+    let ports = birthday_ports_for_peer(BIRTHDAY_SPRAY_PORTS, avoid, range, peer_hint_ports);
     if ports.is_empty() {
         return;
     }
@@ -344,8 +345,18 @@ async fn wait_for_hit(
     .await
 }
 
+fn bind_plain_aux(peer: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    crate::udp::bind_normal((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
+        let any: SocketAddr = if peer.is_ipv6() {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        };
+        crate::udp::bind_normal(any, false)
+    })
+}
+
 fn bind_aux_sockets(punch: &Punch, peer: SocketAddr, count: usize) -> Vec<Arc<dyn AsyncUdpSocket>> {
-    let _ = punch;
     let mut socks = Vec::with_capacity(count);
 
     #[cfg(test)]
@@ -366,15 +377,28 @@ fn bind_aux_sockets(punch: &Punch, peer: SocketAddr, count: usize) -> Vec<Arc<dy
         return socks;
     };
 
+    let mut use_uplink = punch.uplink();
+
     for _ in 0..count {
-        let std_sock = crate::udp::bind_normal((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
-            let any: SocketAddr = if peer.is_ipv6() {
-                (Ipv6Addr::UNSPECIFIED, 0).into()
-            } else {
-                (Ipv4Addr::UNSPECIFIED, 0).into()
-            };
-            crate::udp::bind_normal(any, false)
-        });
+        let std_sock = if let Some(uplink) = use_uplink {
+            match crate::udp::bind_on_uplink_single(peer, uplink)
+                .or_else(|_| crate::udp::bind_on_uplink(peer, uplink))
+            {
+                Ok(s) => Ok(s),
+                Err(e) if socks.is_empty() => {
+                    debug!(
+                        %e,
+                        iface = %uplink.iface_name,
+                        "aux uplink socket bind unavailable, falling back to default bind"
+                    );
+                    use_uplink = None;
+                    bind_plain_aux(peer)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            bind_plain_aux(peer)
+        };
         match std_sock {
             Ok(s) => match runtime.wrap_udp_socket(s) {
                 Ok(wrapped) => socks.push(wrapped),

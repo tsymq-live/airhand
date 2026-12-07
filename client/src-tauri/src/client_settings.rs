@@ -525,6 +525,8 @@ pub struct ProxyConfig {
     pub username: String,
     pub password: String,
     pub no_proxy: String,
+    #[serde(default = "default_true")]
+    pub smart_tun_routing: bool,
 }
 
 impl std::fmt::Debug for ProxyConfig {
@@ -536,6 +538,7 @@ impl std::fmt::Debug for ProxyConfig {
             .field("username", &self.username)
             .field("has_password", &(!self.password.is_empty()))
             .field("no_proxy", &self.no_proxy)
+            .field("smart_tun_routing", &self.smart_tun_routing)
             .finish()
     }
 }
@@ -549,6 +552,7 @@ impl Default for ProxyConfig {
             username: String::new(),
             password: String::new(),
             no_proxy: "localhost,127.0.0.1,::1".into(),
+            smart_tun_routing: true,
         }
     }
 }
@@ -562,6 +566,7 @@ impl ProxyConfig {
             username: self.username.clone(),
             has_password: !self.password.is_empty(),
             no_proxy: self.no_proxy.clone(),
+            smart_tun_routing: self.smart_tun_routing,
         }
     }
 
@@ -586,6 +591,7 @@ impl ProxyConfig {
             username: input.username.trim().to_string(),
             password,
             no_proxy: input.no_proxy.trim().to_string(),
+            smart_tun_routing: input.smart_tun_routing,
         })
     }
 
@@ -671,6 +677,8 @@ pub struct ProxySettingsView {
     pub username: String,
     pub has_password: bool,
     pub no_proxy: String,
+    #[serde(default = "default_true")]
+    pub smart_tun_routing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -683,6 +691,8 @@ pub struct ProxySettingsInput {
     #[serde(default)]
     pub password: Option<String>,
     pub no_proxy: String,
+    #[serde(default = "default_true")]
+    pub smart_tun_routing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1220,6 +1230,7 @@ mod tests {
             username: "u:1".into(),
             password: "p@s".into(),
             no_proxy: "localhost,127.0.0.1".into(),
+            smart_tun_routing: true,
         };
         assert!(cfg.to_socks5_for_link("127.0.0.1:4433").is_none());
         let relay = cfg.to_socks5_for_link("relay.example.com:4433").unwrap();
@@ -1250,6 +1261,7 @@ mod tests {
         assert_eq!(ProxyMode::default(), ProxyMode::None);
         let def = ProxyConfig::default();
         assert_eq!(def.mode, ProxyMode::None);
+        assert!(def.smart_tun_routing);
         assert!(def.to_ureq_proxy("https://api.github.com").unwrap().is_none());
         assert!(def.to_socks5_for_link("relay.example.com:4433").is_none());
     }

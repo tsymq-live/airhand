@@ -13,12 +13,12 @@ import type {
   SessionInfo,
 } from "./api";
 import { FILE_ERRORS, type LocalFiles } from "./files";
-import type { DecoderProfiles } from "./codec";
 
 function fileError(e: unknown): FileError {
   return typeof e === "string" && (FILE_ERRORS as string[]).includes(e) ? (e as FileError) : "io";
 }
 import type { AvSyncStats } from "./avsync";
+import type { DecoderProfiles } from "./codec";
 import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
@@ -445,8 +445,8 @@ export class ConsoleLink {
     return () => void this.serverMetaListeners.delete(cb);
   }
 
-  setDecoderProfiles(profiles: DecoderProfiles) {
-    this.post({ t: "profiles", profiles });
+  setDecoderProfiles(profiles: DecoderProfiles): void {
+    this.post({ t: "decoderProfiles", profiles });
   }
 
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {

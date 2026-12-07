@@ -36,7 +36,8 @@ async fn main() -> Result<()> {
     let name = env_or("AIRHAND_NAME", "Airhand Plus Web");
     let os = format!("{} (web console)", std::env::consts::OS);
     let mut link = LinkConfig::new(server.trim(), &fingerprint, name, os)
-        .context("invalid AIRHAND_SERVER_FP")?;
+        .context("invalid AIRHAND_SERVER_FP")?
+        .with_app_version(env!("CARGO_PKG_VERSION"));
     if !link.pinned() {
         let trust_file = env("AIRHAND_SERVER_TRUST").map(PathBuf::from).or_else(|| {
             env("AIRHAND_WEB_CERT")

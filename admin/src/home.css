@@ -27,7 +27,6 @@
     0 20px 46px -12px rgba(10, 56, 38, 0.18),
     0 4px 16px -4px rgba(16, 138, 95, 0.14);
   --site-shot-stroke: rgba(11, 34, 25, 0.08);
-  --site-code-bg: rgba(10, 48, 34, 0.055);
 
   position: relative;
   min-height: 100vh;
@@ -66,7 +65,6 @@
     0 24px 54px -12px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(52, 211, 153, 0.26);
   --site-shot-stroke: rgba(255, 255, 255, 0.14);
-  --site-code-bg: rgba(4, 12, 9, 0.42);
 }
 
 [data-theme="dark"] .site-wrap {
@@ -804,6 +802,12 @@
   flex-shrink: 0;
 }
 
+.step-num-badge {
+  font-size: 14px;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+}
+
 .card-heading {
   margin: 0;
   font-size: 16.5px;
@@ -1081,64 +1085,98 @@
   flex-shrink: 0;
 }
 
-/* ---------- Server Binaries & Docker Deploy ---------- */
-.server-bin-card {
-  border-radius: 24px;
-  padding: 26px 28px;
+/* ---------- macOS Setup Command Guide ---------- */
+.mac-guide {
+  width: 100%;
+  border-radius: 22px;
+  padding: 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 10px;
+  text-align: left;
+  scroll-margin-top: 96px;
 }
 
-.server-bin-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+.mac-guide-compact {
+  max-width: 720px;
+  margin-top: 8px;
+  padding: 18px 20px;
 }
 
-.deploy-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 18px;
-}
-
-.deploy-code-card {
-  border-radius: 20px;
-  padding: 20px;
-  min-width: 0;
+.mac-guide-head {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.deploy-code-head {
+.mac-guide-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--site-ink);
+}
+
+.mac-guide-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--site-ink-2);
+}
+
+.mac-cmd-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-.deploy-code-label {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--site-ink);
-}
-
-.deploy-pre {
-  margin: 0;
-  padding: 14px 16px;
+  padding: 9px 10px 9px 14px;
   border-radius: 14px;
-  background: var(--site-code-bg);
-  border: 1px solid var(--site-glass-stroke);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: var(--site-ink);
+  border: 1px solid var(--site-glass-border);
+  background: var(--site-glass-control);
+  box-shadow: inset 0 1px 0 var(--site-glass-specular);
+  min-width: 0;
+}
+
+.mac-cmd-code {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: var(--mono);
-  font-size: 12.2px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--site-ink);
+  white-space: nowrap;
   overflow-x: auto;
-  max-width: 100%;
+  scrollbar-width: thin;
+}
+
+.mac-cmd-copy {
+  flex-shrink: 0;
+}
+
+.mac-guide-tip {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--site-ink-3);
+}
+
+.mac-card-note {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--site-emerald);
+  text-decoration: none;
+  margin-top: -2px;
+}
+
+.mac-card-note:hover {
+  text-decoration: underline;
 }
 
 /* ---------- Footer ---------- */
@@ -1188,10 +1226,6 @@
 /* ---------- Responsive ---------- */
 @media (max-width: 960px) {
   .cards-grid-3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .server-bin-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1284,16 +1318,28 @@
   }
 
   .cards-grid-3,
-  .cards-grid-2,
-  .deploy-grid,
-  .server-bin-grid {
+  .cards-grid-2 {
     grid-template-columns: 1fr;
   }
 
   .cta-band,
-  .dl-hero-banner,
-  .server-bin-card {
+  .dl-hero-banner {
     padding: 22px 18px;
+  }
+
+  .mac-guide,
+  .mac-guide-compact {
+    padding: 16px;
+  }
+
+  .mac-cmd-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 10px 12px;
+  }
+
+  .mac-cmd-copy {
+    width: 100%;
   }
 }
 

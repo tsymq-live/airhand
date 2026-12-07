@@ -2,7 +2,7 @@ import { AckCoalescer, ackMessage } from "./ack";
 import type { Codec } from "./api";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
-import { setMatchedProfiles, supportedDecoders, type DecoderProfiles } from "./codec";
+import { applyDecoderProfiles, supportedDecoders, type DecoderProfiles } from "./codec";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
@@ -19,7 +19,6 @@ export type ToWorker =
   | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas }
   | { t: "dropCanvas"; id: number; stream: number }
   | { t: "drop"; id: number }
-  | { t: "profiles"; profiles: DecoderProfiles }
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
   | { t: "bind"; ch: number; id: number }
   | { t: "sid"; ch: number; sid: number }
@@ -28,7 +27,8 @@ export type ToWorker =
   | { t: "audio"; id: number; port: MessagePort | null }
   | { t: "mic"; id: number; port: MessagePort | null }
   | { t: "clock"; id: number; hostUs: number; at: number; appliedMs: number }
-  | { t: "keyframe"; id: number };
+  | { t: "keyframe"; id: number }
+  | { t: "decoderProfiles"; profiles: DecoderProfiles };
 
 export type FromWorker =
   | { t: "open" }
@@ -335,9 +335,6 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "unbind":
       unbind(m.ch);
       return;
-    case "profiles":
-      if (typeof setMatchedProfiles === "function") setMatchedProfiles(m.profiles);
-      return;
     case "sid": {
       const chan = chans.get(m.ch);
       if (!chan) return;
@@ -346,6 +343,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       chan.unacked.clear();
       return;
     }
+    case "decoderProfiles":
+      applyDecoderProfiles(m.profiles);
+      return;
   }
   const view = views.get(m.id);
   if (!view) {

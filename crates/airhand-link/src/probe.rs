@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,8 @@ use airhand_proto::signal::{NodeLatency, RelayNodeSummary};
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
+
+use crate::bypass::{self, PhysicalUplink};
 
 pub const MAX_REPORTED_LATENCIES: usize = 8;
 
@@ -48,16 +50,49 @@ async fn bind_and_connect(addrs: impl IntoIterator<Item = SocketAddr>) -> Option
     None
 }
 
-async fn probe_single(node: RelayNodeSummary) -> Option<NodeLatency> {
+async fn probe_single(
+    node: RelayNodeSummary,
+    uplink: Option<PhysicalUplink>,
+) -> Option<NodeLatency> {
     let addr_str = node.addr.trim();
     if addr_str.is_empty() {
         return None;
     }
-    let resolved = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr_str))
-        .await
-        .ok()?
-        .ok()?;
-    let sock = bind_and_connect(resolved).await?;
+    let sock = if let Some(ref up) = uplink {
+        let resolved = bypass::resolve_via_uplink(addr_str, up).await.ok()?;
+        let mut connected = None;
+        for raw in resolved {
+            let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+            if !usable_probe_addr(target) {
+                continue;
+            }
+            if !((target.is_ipv4() && up.v4_if_index.is_some())
+                || (target.is_ipv6() && up.v6_if_index.is_some()))
+            {
+                continue;
+            }
+            let Ok(std_sock) = crate::udp::bind_on_uplink_single(target, up) else {
+                continue;
+            };
+            if std_sock.set_nonblocking(true).is_err() {
+                continue;
+            }
+            let Ok(sock) = UdpSocket::from_std(std_sock) else {
+                continue;
+            };
+            if sock.connect(target).await.is_ok() {
+                connected = Some(sock);
+                break;
+            }
+        }
+        connected?
+    } else {
+        let resolved = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr_str))
+            .await
+            .ok()?
+            .ok()?;
+        bind_and_connect(resolved).await?
+    };
 
     let mut samples: Vec<u32> = Vec::with_capacity(PROBE_SAMPLES);
     let mut buf = [0u8; 64];
@@ -106,22 +141,36 @@ async fn probe_single(node: RelayNodeSummary) -> Option<NodeLatency> {
 }
 
 pub async fn probe_nodes(nodes: &[RelayNodeSummary]) -> Vec<NodeLatency> {
+    probe_nodes_with_uplink(nodes, None).await
+}
+
+pub async fn probe_nodes_with_uplink(
+    nodes: &[RelayNodeSummary],
+    uplink: Option<&PhysicalUplink>,
+) -> Vec<NodeLatency> {
     if nodes.is_empty() {
         return Vec::new();
     }
     let mut set = JoinSet::new();
     for node in nodes.iter().take(MAX_PROBE_NODES).cloned() {
-        set.spawn(probe_single(node));
+        if let Some(up) = uplink {
+            let n2 = node.clone();
+            let u2 = up.clone();
+            set.spawn(probe_single(n2, Some(u2)));
+        }
+        set.spawn(probe_single(node, None));
     }
-    let mut out = Vec::new();
+    let mut best: HashMap<String, u32> = HashMap::new();
     while let Some(res) = set.join_next().await {
         if let Ok(Some(lat)) = res {
-            out.push(lat);
+            best.entry(lat.node_id)
+                .and_modify(|cur| *cur = (*cur).min(lat.rtt_ms))
+                .or_insert(lat.rtt_ms);
         }
     }
-    let mut heap = BinaryHeap::with_capacity(out.len());
-    for item in out {
-        heap.push((Reverse(item.rtt_ms), Reverse(item.node_id), item.rtt_ms));
+    let mut heap = BinaryHeap::with_capacity(best.len());
+    for (node_id, rtt_ms) in best {
+        heap.push((Reverse(rtt_ms), Reverse(node_id), rtt_ms));
     }
     let mut sorted = Vec::with_capacity(heap.len().min(MAX_REPORTED_LATENCIES));
     while let Some((_, Reverse(node_id), rtt_ms)) = heap.pop() {
@@ -137,10 +186,21 @@ pub(crate) async fn resolve_reflectors(
     base: &[SocketAddr],
     nodes: &[RelayNodeSummary],
 ) -> Vec<SocketAddr> {
+    resolve_reflectors_with_uplink(base, nodes, None).await
+}
+
+pub(crate) async fn resolve_reflectors_with_uplink(
+    base: &[SocketAddr],
+    nodes: &[RelayNodeSummary],
+    uplink: Option<&PhysicalUplink>,
+) -> Vec<SocketAddr> {
     let mut out = Vec::new();
     for &raw in base {
         let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
-        if usable_probe_addr(addr) && !out.contains(&addr) {
+        if usable_probe_addr(addr)
+            && (uplink.is_none() || !bypass::is_fake_or_tun_ip(addr.ip()))
+            && !out.contains(&addr)
+        {
             out.push(addr);
         }
     }
@@ -150,16 +210,26 @@ pub(crate) async fn resolve_reflectors(
         if addr_str.is_empty() {
             continue;
         }
+        let up = uplink.cloned();
         set.spawn(async move {
-            let iter = timeout(
-                Duration::from_millis(1500),
-                tokio::net::lookup_host(addr_str),
-            )
-            .await
-            .ok()?
-            .ok()?;
-            iter.map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
-                .find(|&addr| usable_probe_addr(addr))
+            if let Some(ref u) = up {
+                bypass::resolve_via_uplink(&addr_str, u)
+                    .await
+                    .ok()?
+                    .into_iter()
+                    .map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
+                    .find(|&addr| usable_probe_addr(addr) && !bypass::is_fake_or_tun_ip(addr.ip()))
+            } else {
+                let iter = timeout(
+                    Duration::from_millis(1500),
+                    tokio::net::lookup_host(addr_str),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                iter.map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
+                    .find(|&addr| usable_probe_addr(addr))
+            }
         });
     }
     while let Some(res) = set.join_next().await {

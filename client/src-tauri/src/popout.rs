@@ -94,7 +94,8 @@ pub fn close_all(app: &AppHandle) {
 fn place(app: &AppHandle, window: &WebviewWindow) {
     let monitors = window.available_monitors().unwrap_or_default();
     let console = app
-        .get_webview_window(crate::CONSOLE)
+        .get_webview_window(crate::REMOTE)
+        .or_else(|| app.get_webview_window(crate::CONSOLE))
         .and_then(|c| c.current_monitor().ok().flatten());
     let taken: Vec<Monitor> = app
         .webview_windows()

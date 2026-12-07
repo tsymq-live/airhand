@@ -18,6 +18,7 @@ const PAIRING_REFRESH_OPTIONS: PairingRefresh[] = ["never", "afterSession", "hou
 const PROXY_MODES: ProxyMode[] = ["none", "system", "http", "https", "socks5"];
 const MODIFIER_TARGETS: ModifierTarget[] = ["ctrl", "alt", "meta", "capsLock"];
 const MAC_REMOTE_PRESETS: MacRemotePreset[] = ["default", "swapCtrlCmd", "swapAltCmd", "custom"];
+const DEFAULT_KEYBOARD_SETTINGS = defaultKeyboardSettings();
 
 function SwitchRow({ label, hint, checked, disabled, extra, id, onChange }: {
   label: ReactNode; hint?: ReactNode; checked: boolean; disabled?: boolean; extra?: ReactNode; id?: string; onChange: (v: boolean) => void;
@@ -417,12 +418,10 @@ function DriversCard() {
   );
 }
 
-const DEFAULT_KEYBOARD_SETTINGS = defaultKeyboardSettings();
-
 function KeyboardSettingsTab() {
   const t = useT();
   const web = api.kind === "web";
-  const kb = useStore((s) => s.settings?.keyboard ?? DEFAULT_KEYBOARD_SETTINGS);
+  const kb = useStore((s) => s.settings?.keyboard) ?? DEFAULT_KEYBOARD_SETTINGS;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -986,6 +985,7 @@ function ProxySettingsTab() {
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const [noProxy, setNoProxy] = useState(remoteProxy?.noProxy ?? "localhost,127.0.0.1,::1");
+  const [smartTunRouting, setSmartTunRouting] = useState(remoteProxy?.smartTunRouting ?? true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProxyTestResult | null>(null);
@@ -1000,7 +1000,7 @@ function ProxySettingsTab() {
     if (syncedProxyKeyRef.current === nextKey) return;
     syncedProxyKeyRef.current = nextKey;
     setMode(remoteProxy.mode); setHost(remoteProxy.host); setPort(remoteProxy.port ? String(remoteProxy.port) : "");
-    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setPassword(""); setClearPassword(false);
+    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setSmartTunRouting(remoteProxy.smartTunRouting ?? true); setPassword(""); setClearPassword(false);
   }, [remoteProxy]);
 
   if (api.kind === "web") {
@@ -1019,6 +1019,7 @@ function ProxySettingsTab() {
       mode, host: host.trim(),
       port: Number.isInteger(portNum) && portNum > 0 && portNum <= 65535 ? portNum : 0,
       username: username.trim(), password: clearPassword ? "" : password.length > 0 ? password : undefined, noProxy: noProxy.trim(),
+      smartTunRouting,
     };
   };
 
@@ -1053,6 +1054,16 @@ function ProxySettingsTab() {
           </div>
           <div className="am-hint">{t(mode === "socks5" ? "settings.proxy.socks5Hint" : "settings.proxy.modeHint")}</div>
         </div>
+
+        {mode !== "socks5" && (
+          <SwitchRow
+            label={t("settings.proxy.smartTun")}
+            hint={t("settings.proxy.smartTunHint")}
+            checked={smartTunRouting}
+            disabled={busy}
+            onChange={(v) => { setSmartTunRouting(v); setSavedNotice(false); }}
+          />
+        )}
 
         {manual && (
           <>

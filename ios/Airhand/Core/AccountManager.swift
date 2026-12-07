@@ -885,8 +885,9 @@ final class AccountManager {
         }
         bindSeq &+= 1
         let seq = bindSeq
-        let task = Task { @MainActor [weak self] in
-            await self?.performAutoBind(force: force)
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performAutoBind(force: force)
         }
         activeBindTask = task
         await task.value

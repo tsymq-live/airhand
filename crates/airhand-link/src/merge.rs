@@ -512,7 +512,7 @@ impl Merge {
     }
 
     fn add_stream(&mut self, mut s: LaneStream) -> Result<()> {
-        let direct = s.via == Via::Direct;
+        let direct = s.via.is_direct();
         if matches!(self.core, Cores::Video(_)) {
             if self.frames >= MAX_FRAME_READERS {
                 debug!(

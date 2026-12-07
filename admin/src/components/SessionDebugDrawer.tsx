@@ -189,12 +189,16 @@ export function SessionDebugDrawer({
       { label: d.legCenterHost, stats: data.centerSignaling.hostQuic },
       { label: d.legCenterCtrl, stats: data.centerSignaling.controllerQuic },
     ];
-    if (data.relay?.hostQuic) rows.push({ label: d.legRelayHost, stats: data.relay.hostQuic });
-    if (data.relay?.ctrlQuic) rows.push({ label: d.legRelayCtrl, stats: data.relay.ctrlQuic });
+    if (data.relay?.isEdge) {
+      if (data.relay.hostQuic) rows.push({ label: d.legRelayHost, stats: data.relay.hostQuic });
+      if (data.relay.ctrlQuic) rows.push({ label: d.legRelayCtrl, stats: data.relay.ctrlQuic });
+    }
     if (data.host?.relayQuic) rows.push({ label: d.legHostRelay, stats: data.host.relayQuic });
     if (data.host?.direct.directQuic) rows.push({ label: d.legHostDirect, stats: data.host.direct.directQuic });
+    if (data.host?.direct.altDirectQuic) rows.push({ label: `${d.legHostDirect} (Alt)`, stats: data.host.direct.altDirectQuic });
     if (data.controller?.relayQuic) rows.push({ label: d.legCtrlRelay, stats: data.controller.relayQuic });
     if (data.controller?.directQuic) rows.push({ label: d.legCtrlDirect, stats: data.controller.directQuic });
+    if (data.controller?.altDirectQuic) rows.push({ label: `${d.legCtrlDirect} (Alt)`, stats: data.controller.altDirectQuic });
     return rows;
   }, [data, d]);
 
@@ -538,6 +542,10 @@ export function SessionDebugDrawer({
                           ? d.proxyYes
                           : d.proxyNo}
                       {data.host?.awdlActive != null ? ` · AWDL=${data.host.awdlActive ? "ON" : "off"}` : ""}
+                      {data.host?.signalingPathKind ? ` · sig=${data.host.signalingPathKind}` : ""}
+                      {data.host?.tunDetected
+                        ? ` · TUN=${data.host.tunIface || "yes"} (${data.host.tunBypassStatus || "active"}${data.host.physicalUplink ? ` -> ${data.host.physicalUplink}` : ""})`
+                        : ""}
                     </dd>
                   </div>
                 </dl>
@@ -581,10 +589,19 @@ export function SessionDebugDrawer({
                   <div className="diag-lane-addrs mono small muted">
                     <div>
                       {d.hostSide} → {data.endpoints.hostDirectPeerAddr || "—"}
+                      {data.host?.direct.activeDirectKind ? ` [${data.host.direct.activeDirectKind}]` : ""}
                     </div>
                     <div>
                       {d.ctrlSide} → {data.endpoints.controllerDirectPeerAddr || "—"}
+                      {data.controller?.activeDirectKind ? ` [${data.controller.activeDirectKind}]` : ""}
                     </div>
+                    {(data.host?.direct.altDirectPeerAddr || data.controller?.altDirectPeerAddr) ? (
+                      <div>
+                        Alt Standby: {data.host?.direct.altDirectPeerAddr || data.controller?.altDirectPeerAddr}
+                        {` [${data.host?.direct.altDirectKind || data.controller?.altDirectKind || "standby"}]`}
+                        {data.host?.direct.altDirectQuic ? ` · ${fmtMs(data.host.direct.altDirectQuic.rttMs)}` : ""}
+                      </div>
+                    ) : null}
                     {data.host ? (
                       <div>
                         round={data.host.direct.round}, fail={data.host.direct.failures}, selDirect=
@@ -704,6 +721,10 @@ export function SessionDebugDrawer({
                           : d.proxyNo}
                       {data.controller
                         ? ` · ${fmtNum(data.controller.fps, 1)} fps / ${Math.round(data.controller.kbps)} kbps`
+                        : ""}
+                      {data.controller?.signalingPathKind ? ` · sig=${data.controller.signalingPathKind}` : ""}
+                      {data.controller?.tunDetected
+                        ? ` · TUN=${data.controller.tunIface || "yes"} (${data.controller.tunBypassStatus || "active"}${data.controller.physicalUplink ? ` -> ${data.controller.physicalUplink}` : ""})`
                         : ""}
                     </dd>
                   </div>

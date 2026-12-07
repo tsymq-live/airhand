@@ -133,6 +133,7 @@ impl LinkSettings {
             self.name.clone(),
             self.os.clone(),
         )?
+        .with_app_version(env!("CARGO_PKG_VERSION"))
         .with_auth_token(token)
         .with_store(Arc::new(EventTrust {
             map: Mutex::new(map),

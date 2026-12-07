@@ -45,16 +45,43 @@ use i18n::Lang;
 use status::StatusHub;
 
 const CONSOLE: &str = "main";
+pub(crate) const REMOTE: &str = "remote";
 /// 自动启动时带上，表示只在托盘里运行，不打开主窗口（见 [`run`]、[`single_instance::acquire`]）
 pub(crate) const BACKGROUND_ARG: &str = "--background";
 
 static EXITING: AtomicBool = AtomicBool::new(false);
 
+#[derive(Default)]
+struct RemoteQueue {
+    ready: bool,
+    pending: Vec<serde_json::Value>,
+}
+
+impl RemoteQueue {
+    fn enqueue(&mut self, request: serde_json::Value) {
+        self.ready = false;
+        self.pending.push(request);
+    }
+
+    fn mark_ready(&mut self) -> Vec<serde_json::Value> {
+        self.ready = true;
+        std::mem::take(&mut self.pending)
+    }
+
+    fn reset(&mut self) {
+        self.ready = false;
+        self.pending.clear();
+    }
+}
+
 pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
     console_opening: AtomicBool,
-    webview_dirs: Mutex<Vec<PathBuf>>,
+    remote_opening: AtomicBool,
+    remote_queue: Mutex<RemoteQueue>,
+    pending_main_tab: Mutex<Option<String>>,
+    webview_dirs: Mutex<Vec<(String, PathBuf)>>,
     #[cfg_attr(not(windows), allow(dead_code))]
     service_mode: bool,
     console: tokio::sync::OnceCell<String>,
@@ -242,6 +269,38 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
+fn has_ui_window(app: &AppHandle) -> bool {
+    app.get_webview_window(CONSOLE).is_some() || app.get_webview_window(REMOTE).is_some()
+}
+
+pub(crate) fn emit_ui<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    if app.get_webview_window(CONSOLE).is_some() {
+        let _ = app.emit_to(CONSOLE, event, payload.clone());
+    }
+    if app.get_webview_window(REMOTE).is_some() {
+        let _ = app.emit_to(REMOTE, event, payload);
+    }
+}
+
+fn cleanup_window_dirs(app: &AppHandle, label: &str) {
+    let state = app.state::<AppState>();
+    let mut guard = state.webview_dirs.lock().unwrap();
+    let mut kept = Vec::with_capacity(guard.len());
+    let mut removed = Vec::new();
+    for (owner, dir) in guard.drain(..) {
+        if owner == label {
+            removed.push(dir);
+        } else {
+            kept.push((owner, dir));
+        }
+    }
+    *guard = kept;
+    drop(guard);
+    for d in removed {
+        ephemeral::remove_in_background(d);
+    }
+}
+
 fn show_console_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
@@ -272,14 +331,15 @@ fn show_console_window(app: &AppHandle) {
                 .webview_dirs
                 .lock()
                 .unwrap()
-                .push(dir.clone());
+                .push((CONSOLE.into(), dir.clone()));
             builder.data_directory(dir)
         };
         let builder = builder
             .title(console_title())
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?};",
-                i18n::current().code()
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = {:?};",
+                i18n::current().code(),
+                CONSOLE
             ))
             .inner_size(960.0, 620.0)
             .min_inner_size(760.0, 520.0)
@@ -309,8 +369,85 @@ fn show_console_window(app: &AppHandle) {
     });
 }
 
+fn show_remote_window(app: &AppHandle) {
+    set_console_service(app, true);
+    #[cfg(target_os = "macos")]
+    show_in_dock(app, true);
+    if let Some(w) = app.get_webview_window(REMOTE) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if app
+        .state::<AppState>()
+        .remote_opening
+        .swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let builder =
+            WebviewWindowBuilder::new(&app, REMOTE, WebviewUrl::App("index.html".into()))
+                .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
+        #[cfg(not(target_os = "macos"))]
+        let builder = {
+            let dir = ephemeral::new_dir();
+            app.state::<AppState>()
+                .webview_dirs
+                .lock()
+                .unwrap()
+                .push((REMOTE.into(), dir.clone()));
+            builder.data_directory(dir)
+        };
+        let builder = builder
+            .title(remote_title())
+            .initialization_script(format!(
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = {:?};",
+                i18n::current().code(),
+                REMOTE
+            ))
+            .inner_size(1360.0, 860.0)
+            .min_inner_size(820.0, 560.0)
+            .maximizable(true)
+            .resizable(true)
+            .center()
+            .incognito(true)
+            .disable_drag_drop_handler()
+            .background_color(tauri::window::Color(17, 20, 23, 255))
+            .theme(Some(tauri::Theme::Light));
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.decorations(false);
+        let built = builder.build();
+        match built {
+            Ok(w) => {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            Err(e) => {
+                warn!("can't open the remote window: {e}");
+                app.state::<AppState>().remote_queue.lock().unwrap().reset();
+            }
+        }
+        app.state::<AppState>()
+            .remote_opening
+            .store(false, Ordering::Release);
+    });
+}
+
 fn console_title() -> String {
     tr!("Airhand Plus 控制台", "Airhand Plus Console")
+}
+
+fn remote_title() -> String {
+    tr!("Airhand Plus 远程控制", "Airhand Plus Remote")
 }
 
 fn set_lang(app: &AppHandle, lang: Lang) {
@@ -409,17 +546,24 @@ fn trigger_gpu_refresh(app: &AppHandle) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
-    set_console_service(app, false);
-    popout::close_all(app);
-    #[cfg(target_os = "macos")]
-    {
-        fullscreen::reset(app);
+    cleanup_window_dirs(app, CONSOLE);
+    if !has_ui_window(app) {
+        set_console_service(app, false);
+        #[cfg(target_os = "macos")]
         show_in_dock(app, false);
     }
-    let dirs: Vec<PathBuf> =
-        std::mem::take(&mut *app.state::<AppState>().webview_dirs.lock().unwrap());
-    for d in dirs {
-        ephemeral::remove_in_background(d);
+}
+
+fn on_remote_destroyed(app: &AppHandle) {
+    app.state::<AppState>().remote_queue.lock().unwrap().reset();
+    popout::close_all(app);
+    #[cfg(target_os = "macos")]
+    fullscreen::reset(app);
+    cleanup_window_dirs(app, REMOTE);
+    if !has_ui_window(app) {
+        set_console_service(app, false);
+        #[cfg(target_os = "macos")]
+        show_in_dock(app, false);
     }
 }
 
@@ -650,19 +794,27 @@ async fn devices_load(state: tauri::State<'_, AppState>) -> Result<Vec<devices::
 
 #[tauri::command]
 async fn devices_save(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     devices: Vec<devices::Device>,
 ) -> Result<(), Problem> {
     state.ensure_unlocked()?;
+    let sync = devices.clone();
     let list = tauri::async_runtime::spawn_blocking(move || devices::for_file(devices))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    let other = if window.label() == CONSOLE {
+        REMOTE
+    } else {
+        CONSOLE
+    };
     #[cfg(windows)]
     if state.service_mode {
         let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
         let sv = state.services.lock().unwrap();
-        return match &sv.host {
+        let res = match &sv.host {
             Some(Hosting::Service(link)) if connected => {
                 link.send(winsvc::ipc::ToAgent::SaveDevices { devices: list });
                 Ok(())
@@ -671,11 +823,20 @@ async fn devices_save(
                 "the Airhand Plus service isn't reachable from this session",
             )),
         };
+        drop(sv);
+        if res.is_ok() && app.get_webview_window(other).is_some() {
+            let _ = app.emit_to(other, "devices-changed", &sync);
+        }
+        return res;
     }
     tauri::async_runtime::spawn_blocking(move || config::save_devices(&list))
         .await
         .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    if app.get_webview_window(other).is_some() {
+        let _ = app.emit_to(other, "devices-changed", &sync);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -746,6 +907,68 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
         .await
         .cloned()
         .map_err(Problem::failed)
+}
+
+#[tauri::command]
+fn open_remote_session(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: serde_json::Value,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
+    set_console_service(&app, true);
+    let emit_now = {
+        let mut q = state.remote_queue.lock().unwrap();
+        if q.ready && app.get_webview_window(REMOTE).is_some() {
+            true
+        } else {
+            q.enqueue(request.clone());
+            false
+        }
+    };
+    if emit_now {
+        if let Some(w) = app.get_webview_window(REMOTE) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        app.emit_to(REMOTE, "remote-open-session", &request)
+            .map_err(Problem::failed)?;
+    } else {
+        show_remote_window(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_window_ready(state: tauri::State<'_, AppState>) -> Vec<serde_json::Value> {
+    state.remote_queue.lock().unwrap().mark_ready()
+}
+
+#[tauri::command]
+fn focus_main_window(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    tab: Option<String>,
+) {
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if let Some(t) = tab {
+            let _ = app.emit_to(CONSOLE, "main-navigate", &t);
+        }
+        return;
+    }
+    if tab.is_some() {
+        *state.pending_main_tab.lock().unwrap() = tab;
+    }
+    open_console(&app);
+}
+
+#[tauri::command]
+fn main_window_take_tab(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.pending_main_tab.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -1630,7 +1853,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
 
 fn emit_settings_changed(app: &AppHandle, state: &AppState) {
     let snap = snapshot_settings(state);
-    let _ = app.emit_to(CONSOLE, "settings-changed", &snap);
+    emit_ui(app, "settings-changed", &snap);
 }
 
 #[cfg(windows)]
@@ -2202,6 +2425,9 @@ pub fn run() {
             hub: hub.clone(),
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
+            remote_opening: AtomicBool::new(false),
+            remote_queue: Mutex::default(),
+            pending_main_tab: Mutex::default(),
             webview_dirs: Mutex::default(),
             service_mode,
             console: Default::default(),
@@ -2216,6 +2442,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
+            open_remote_session,
+            remote_window_ready,
+            focus_main_window,
+            main_window_take_tab,
             set_language,
             clipboard_text,
             set_fullscreen,
@@ -2278,6 +2508,10 @@ pub fn run() {
             account_setup.attach_app(handle.clone());
             if tray::available() {
                 tray::create(&handle)?;
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(e) = tray::refresh_app_menu(&handle) {
+                warn!("can't set macOS app menu: {e}");
             }
             #[cfg(target_os = "linux")]
             exit_on_signals(handle.clone());
@@ -2373,20 +2607,33 @@ pub fn run() {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
                     let cur = i18n::current();
-                    if lang.replace(cur) != Some(cur) {
+                    let prev_lang = lang.replace(cur);
+                    if prev_lang != Some(cur) {
+                        #[cfg(target_os = "macos")]
+                        if prev_lang.is_some() {
+                            let h = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Err(e) = tray::refresh_app_menu(&h) {
+                                    warn!("can't refresh macOS app menu: {e}");
+                                }
+                            });
+                        }
                         if let Some(w) = handle.get_webview_window(CONSOLE) {
                             let _ = w.set_title(&console_title());
                         }
-                        let _ = handle.emit_to(CONSOLE, "lang-changed", cur);
+                        if let Some(w) = handle.get_webview_window(REMOTE) {
+                            let _ = w.set_title(&remote_title());
+                        }
+                        emit_ui(&handle, "lang-changed", cur);
                     }
                     if update.as_ref() != Some(&st.update) {
-                        let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
+                        emit_ui(&handle, "update-changed", &st.update);
                         update = Some(st.update);
                     }
                     if gpu != st.host.gpu {
                         gpu = st.host.gpu.clone();
                         if let Some(ref g) = gpu {
-                            let _ = handle.emit_to(CONSOLE, "gpu-changed", g);
+                            emit_ui(&handle, "gpu-changed", g);
                         }
                     }
                     if let Some(url) = st.host.api_url.clone()
@@ -2410,7 +2657,7 @@ pub fn run() {
                     let cur_settings = snapshot_settings(&handle.state::<AppState>());
                     if settings_snap.as_ref() != Some(&cur_settings) {
                         if settings_snap.is_some() {
-                            let _ = handle.emit_to(CONSOLE, "settings-changed", &cur_settings);
+                            emit_ui(&handle, "settings-changed", &cur_settings);
                         }
                         settings_snap = Some(cur_settings);
                     }
@@ -2422,8 +2669,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
-                on_console_destroyed(window.app_handle());
+            if matches!(event, WindowEvent::Destroyed) {
+                match window.label() {
+                    CONSOLE => on_console_destroyed(window.app_handle()),
+                    REMOTE => on_remote_destroyed(window.app_handle()),
+                    _ => {}
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -2467,11 +2718,14 @@ pub fn run() {
             host::ending::shutdown();
             host::virtual_display::shutdown();
             popout::close_all(app);
+            if let Some(w) = app.get_webview_window(REMOTE) {
+                let _ = w.destroy();
+            }
             if let Some(w) = app.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
             }
-            let dirs: Vec<PathBuf> = std::mem::take(&mut *state.webview_dirs.lock().unwrap());
-            for d in dirs {
+            let dirs = std::mem::take(&mut *state.webview_dirs.lock().unwrap());
+            for (_, d) in dirs {
                 ephemeral::remove_with_retry(&d, Duration::from_secs(3));
             }
             #[cfg(target_os = "macos")]
@@ -2535,6 +2789,9 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             popout::close_all(&handle);
+            if let Some(w) = handle.get_webview_window(REMOTE) {
+                let _ = w.destroy();
+            }
             if let Some(w) = handle.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
             }
@@ -2623,6 +2880,10 @@ fn uninstall_app(app: &AppHandle) {
         let mut sv = state.services.lock().unwrap();
         sv.host = None;
         sv.controller = None;
+    }
+    popout::close_all(app);
+    if let Some(w) = app.get_webview_window(REMOTE) {
+        let _ = w.destroy();
     }
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.destroy();
@@ -2794,6 +3055,9 @@ mod tests {
             hub: status::new_hub(),
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
+            remote_opening: AtomicBool::new(false),
+            remote_queue: Mutex::default(),
+            pending_main_tab: Mutex::default(),
             webview_dirs: Mutex::default(),
             service_mode: false,
             console: Default::default(),
@@ -2877,6 +3141,29 @@ mod tests {
         assert!(initial_app_locked(&sec));
         sec.app_lock_on_open = false;
         assert!(!initial_app_locked(&sec));
+    }
+
+    #[test]
+    fn remote_queue_buffers_until_ready_and_resets() {
+        let mut q = RemoteQueue::default();
+        assert!(!q.ready);
+        q.enqueue(serde_json::json!({ "kind": "desktop", "code": "123456" }));
+        q.enqueue(serde_json::json!({ "kind": "terminal", "code": "654321" }));
+        assert!(!q.ready);
+        assert_eq!(q.pending.len(), 2);
+
+        let drained = q.mark_ready();
+        assert!(q.ready);
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0]["code"], "123456");
+        assert_eq!(drained[1]["kind"], "terminal");
+        assert!(q.pending.is_empty());
+
+        q.enqueue(serde_json::json!({ "kind": "desktop", "code": "111222" }));
+        assert!(!q.ready);
+        q.reset();
+        assert!(!q.ready);
+        assert!(q.pending.is_empty());
     }
 }
 

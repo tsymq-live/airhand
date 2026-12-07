@@ -200,7 +200,7 @@ export class VideoPlayer {
         description = avcC(conv.sps, conv.pps);
         data = conv.data;
       }
-      const key = `${codec}/${v.width}x${v.height}/${description?.join(",") ?? "annexb"}`;
+      const key = `${codec}/${v.width}x${v.height}/${decoderOptimizeForLatency(v.codec) ? "ll" : "std"}/${description?.join(",") ?? "annexb"}`;
       if (!this.decoder || this.decoder.state === "closed" || key !== this.configKey) {
         if (!this.configure(v.codec, codec, v.width, v.height, key, description)) return;
       }

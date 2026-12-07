@@ -18,10 +18,13 @@ import type {
   GpuStatus,
   LockVerifyResult,
   LoginOutcome,
+  MainNavTab,
   OwnedDevice,
   PopoutFrames,
   ProxySettingsView,
   ProxyTestResult,
+  RemoteOpenRequest,
+  RemoteWindowBridge,
   SavedDevice,
   SecuritySettingsView,
   SendEmailCodeInput,
@@ -48,6 +51,9 @@ function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
     minimize: () => w.minimize(),
+    toggleMaximize: () => w.toggleMaximize(),
+    isMaximized: () => w.isMaximized(),
+    onResized: (cb) => unlistenLater(w.onResized(() => cb())),
     close: () => w.close(),
     destroy: () => w.destroy(),
     onCloseRequested: (cb) =>
@@ -161,9 +167,20 @@ const account: AccountBackend = {
   deleteGroup: (id) => invoke<void>("cloud_delete_group", { id }),
 };
 
+const remoteWindow: RemoteWindowBridge = {
+  open: (request) => invoke<void>("open_remote_session", { request }),
+  ready: () => invoke<RemoteOpenRequest[]>("remote_window_ready"),
+  onOpen: (cb) => unlistenLater(listen<RemoteOpenRequest>("remote-open-session", (e) => cb(e.payload))),
+  focusMain: (tab) => invoke<void>("focus_main_window", tab !== undefined ? { tab } : {}),
+  takeMainTab: () => invoke<MainNavTab | null>("main_window_take_tab"),
+  onMainNavigate: (cb) => unlistenLater(listen<MainNavTab>("main-navigate", (e) => cb(e.payload))),
+  onDevicesChanged: (cb) => unlistenLater(listen<SavedDevice[]>("devices-changed", (e) => cb(e.payload))),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
+  readonly remoteWindow = remoteWindow;
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;

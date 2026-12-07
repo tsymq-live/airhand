@@ -209,20 +209,17 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
     return (
       <SiteShell
         currentPath={route.path === "/features" || route.path === "/download" ? route.path : "/"}
-        health={health}
-        user={user}
         theme={theme}
         onToggleTheme={onToggleTheme}
         navigate={navigate}
       >
         {route.path === "/features" ? (
-          <FeaturesPage health={health} user={user} navigate={navigate} />
+          <FeaturesPage navigate={navigate} />
         ) : route.path === "/download" ? (
           <DownloadPage health={health} releaseInfo={releaseInfo} />
         ) : (
           <HomePage
             health={health}
-            user={user}
             releaseInfo={releaseInfo}
             navigate={navigate}
           />

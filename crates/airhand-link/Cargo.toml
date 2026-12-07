@@ -29,6 +29,7 @@ client = [
     "dep:sha2",
     "dep:snow",
     "dep:spake2",
+    "dep:windows-sys",
     "tokio/rt",
     "tokio/macros",
     "tokio/sync",
@@ -72,6 +73,14 @@ spake2 = { version = "0.4", optional = true }
 # 剪贴板里的文件：打开文件时不跟随链接（O_NOFOLLOW，见 src/files/local.rs）
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
 
 [dev-dependencies]
 # rt、macros：#[tokio::test]（只有 wire 的时候也要能跑它的测试）；test-util：测试里让时间跳着走

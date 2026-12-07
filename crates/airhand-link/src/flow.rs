@@ -461,6 +461,15 @@ impl Rate {
         self.apply();
     }
 
+    fn path_changed(&mut self) {
+        self.capacity = None;
+        self.episode = None;
+        self.hold = None;
+        self.loss = None;
+        self.loss_cut = None;
+        self.raised = None;
+    }
+
     fn lossy(&self, now: Instant) -> bool {
         self.loss
             .is_some_and(|(l, at)| l > LOSS_LOW && now < at + LOSS_TTL)
@@ -468,15 +477,6 @@ impl Rate {
 
     fn floor(&self) -> f64 {
         (self.target / 6).max(300).min(self.target) as f64
-    }
-
-    fn path_changed(&mut self) {
-        self.raised = None;
-        self.hold = None;
-        self.episode = None;
-        self.capacity = None;
-        self.loss = None;
-        self.loss_cut = None;
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
@@ -1193,5 +1193,25 @@ mod tests {
         s.on_ack_at(3, Some(130_000), t0 + Duration::from_millis(150));
         let used = s.used_kbps().unwrap();
         assert!(used.is_finite() && used > 0.0 && used < 10_000.0, "{used}");
+    }
+
+    #[test]
+    fn path_changed_clears_stale_capacity_loss_and_episode_state() {
+        let mut f = FlowState::default();
+        let t0 = Instant::now();
+        f.rate.capacity = Some(650.0);
+        f.rate.episode = Some((2, 120.0));
+        f.rate.hold = Some(t0 + Duration::from_secs(5));
+        f.rate.loss = Some((0.25, t0));
+        f.rate.loss_cut = Some(t0);
+        f.rate.raised = Some(t0);
+
+        f.path_changed(false);
+        assert!(f.rate.capacity.is_none());
+        assert!(f.rate.episode.is_none());
+        assert!(f.rate.hold.is_none());
+        assert!(f.rate.loss.is_none());
+        assert!(f.rate.loss_cut.is_none());
+        assert!(f.rate.raised.is_none());
     }
 }

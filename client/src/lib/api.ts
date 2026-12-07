@@ -416,6 +416,7 @@ export interface Backend {
   ): Promise<Uint8Array>;
   remoteClose(sid: number, file: number): void;
   readonly frame: WindowFrame | null;
+  readonly remoteWindow?: RemoteWindowBridge;
   readonly updates?: Updates;
   readonly serverSettings?: ServerSettings;
   readonly gpuSettings?: GpuSettings;
@@ -480,6 +481,7 @@ export interface ProxySettingsView {
   username: string;
   hasPassword: boolean;
   noProxy: string;
+  smartTunRouting: boolean;
 }
 
 export interface ProxySettingsInput {
@@ -489,6 +491,7 @@ export interface ProxySettingsInput {
   username: string;
   password?: string | null;
   noProxy: string;
+  smartTunRouting: boolean;
 }
 
 export interface ProxyTestResult {
@@ -831,8 +834,37 @@ export interface AccountBackend {
   deleteGroup(id: string): Promise<void>;
 }
 
+export type MainNavTab = "devices" | "assist" | "settings";
+
+export interface RemoteOpenRequest {
+  kind: "desktop" | "terminal";
+  code: string;
+  settings?: QualitySettings;
+  opts?: {
+    pairing?: string | null;
+    hostKey?: string | null;
+    resume?: ResumeToken | null;
+    name?: string;
+    os?: string;
+    overrideQuality?: boolean;
+  };
+}
+
+export interface RemoteWindowBridge {
+  open(req: RemoteOpenRequest): Promise<void>;
+  ready(): Promise<RemoteOpenRequest[]>;
+  onOpen(cb: (req: RemoteOpenRequest) => void): () => void;
+  focusMain(tab?: MainNavTab): Promise<void>;
+  takeMainTab(): Promise<MainNavTab | null>;
+  onMainNavigate(cb: (tab: MainNavTab) => void): () => void;
+  onDevicesChanged(cb: (devices: SavedDevice[]) => void): () => void;
+}
+
 export interface WindowFrame {
   minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  onResized(cb: () => void): () => void;
   close(): Promise<void>;
   destroy(): Promise<void>;
   onCloseRequested(cb: () => boolean): () => void;

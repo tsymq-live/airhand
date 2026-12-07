@@ -1,7 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { IconCopy, IconDownload, IconGlobe } from "../../components/Icons";
-import { useToast } from "../../components/Toast";
-import { copyText, formatBytes } from "../../lib/format";
+import { useMemo, type ReactNode } from "react";
+import { IconDownload, IconGlobe } from "../../components/Icons";
+import { formatBytes } from "../../lib/format";
 import {
   detectVisitorPlatform,
   formatPublishedDate,
@@ -20,6 +19,7 @@ import {
   IconLinux,
   IconMobile,
   IconWindows,
+  MacInstallGuide,
 } from "./SiteShell";
 
 export interface DownloadPageProps {
@@ -27,37 +27,8 @@ export interface DownloadPageProps {
   releaseInfo: LatestReleaseInfo | null;
 }
 
-const SERVER_COMPOSE = `services:
-  airhand-plus-server:
-    image: ghcr.io/tsymq-live/airhand-plus-server:latest
-    restart: unless-stopped
-    ports:
-      - "4433:4433/udp"
-      - "8091:8091"
-    volumes:
-      - ./data:/data`;
-
-const SERVER_DOCKER_RUN = `docker run -d --name airhand-plus-server --restart unless-stopped \\
-  -p 4433:4433/udp \\
-  -p 8091:8091 \\
-  -v airhand-plus-data:/data \\
-  ghcr.io/tsymq-live/airhand-plus-server:latest`;
-
-const WEB_COMPOSE = `services:
-  airhand-plus-web:
-    image: ghcr.io/tsymq-live/airhand-plus-web:latest
-    restart: unless-stopped
-    ports:
-      - "8090:8090"`;
-
-const WEB_DOCKER_RUN = `docker run -d --name airhand-plus-web --restart unless-stopped \\
-  -p 8090:8090 \\
-  ghcr.io/tsymq-live/airhand-plus-web:latest`;
-
 export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
   const { lang, t } = useI18n();
-  const { toast } = useToast();
-  const [deployTab, setDeployTab] = useState<"server" | "web">("server");
 
   const visitorOs = useMemo<PlatformId>(() => {
     if (typeof navigator === "undefined") return "windows";
@@ -111,26 +82,19 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     }
   }, [visitorOs, matched, t.home.webCardTitle]);
 
-  const handleCopy = async (text: string) => {
-    const ok = await copyText(text);
-    toast(ok ? t.home.deployCopied : t.common.copyFailed, ok ? "good" : "danger");
-  };
-
-  const composeText = deployTab === "server" ? SERVER_COMPOSE : WEB_COMPOSE;
-  const runText = deployTab === "server" ? SERVER_DOCKER_RUN : WEB_DOCKER_RUN;
-
   const platformCards: Array<{
     id: PlatformId;
     title: string;
     role: string;
     desc: string;
     icon: ReactNode;
+    note?: ReactNode;
     actions: ReactNode;
   }> = [
     {
       id: "windows",
       title: t.home.winCardTitle,
-      role: t.home.hostAndController,
+      role: t.home.roleDesktop,
       desc: t.home.winCardDesc,
       icon: <IconWindows />,
       actions: <DownloadAction label={t.home.winSetupBtn} link={matched.windowsSetup} primary />,
@@ -138,9 +102,21 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     {
       id: "macos",
       title: t.home.macCardTitle,
-      role: t.home.hostAndController,
+      role: t.home.roleDesktop,
       desc: t.home.macCardDesc,
       icon: <IconApple />,
+      note: (
+        <a
+          href="#macos-install-guide"
+          className="mac-card-note"
+          onClick={(e) => {
+            e.preventDefault();
+            document.getElementById("macos-install-guide")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        >
+          {t.home.macCardGuideLink}
+        </a>
+      ),
       actions: (
         <>
           <DownloadAction label={t.home.macArmBtn} link={matched.macArm} primary />
@@ -151,7 +127,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     {
       id: "linux",
       title: t.home.linuxCardTitle,
-      role: t.home.hostAndController,
+      role: t.home.roleDesktop,
       desc: t.home.linuxCardDesc,
       icon: <IconLinux />,
       actions: (
@@ -164,7 +140,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     {
       id: "android",
       title: t.home.androidCardTitle,
-      role: t.home.controllerOnly,
+      role: t.home.roleMobileFull,
       desc: t.home.androidCardDesc,
       icon: <IconAndroid />,
       actions: <DownloadAction label={t.home.androidApkBtn} link={matched.androidApk} primary />,
@@ -172,7 +148,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     {
       id: "ios",
       title: t.home.iosCardTitle,
-      role: t.home.hostBroadcastController,
+      role: t.home.roleIos,
       desc: t.home.iosCardDesc,
       icon: <IconMobile />,
       actions: <DownloadAction label={t.home.iosIpaBtn} link={matched.iosIpa} primary />,
@@ -180,7 +156,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     {
       id: "web",
       title: t.home.webCardTitle,
-      role: t.home.controllerOnly,
+      role: t.home.roleWeb,
       desc: t.home.webCardDesc,
       icon: <IconGlobe />,
       actions: (
@@ -197,6 +173,12 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
         </a>
       ),
     },
+  ];
+
+  const quickSteps = [
+    { num: "01", title: t.home.step1Title, desc: t.home.step1Desc },
+    { num: "02", title: t.home.step2Title, desc: t.home.step2Desc },
+    { num: "03", title: t.home.step3Title, desc: t.home.step3Desc },
   ];
 
   return (
@@ -260,16 +242,14 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
                   <span>{t.home.webOpenBtn}</span>
                 </a>
               )}
-              <a
-                href={fallbackReleases}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="site-btn site-btn-glass"
-              >
-                {t.home.allReleasesBtn}
-              </a>
             </div>
           </div>
+
+          {visitorOs === "macos" ? (
+            <div style={{ marginBottom: "24px" }}>
+              <MacInstallGuide id="macos-install-guide" />
+            </div>
+          ) : null}
 
           <div className="cards-grid-3">
             {platformCards.map((card) => {
@@ -296,100 +276,38 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
                     {recommended ? <span className="dl-rec-tag">{t.home.recommendedBadge}</span> : null}
                   </div>
                   <p className="card-copy">{card.desc}</p>
+                  {card.note}
                   <div className="dl-links">{card.actions}</div>
                 </article>
               );
             })}
           </div>
+
+          {visitorOs !== "macos" ? (
+            <div style={{ marginTop: "24px" }}>
+              <MacInstallGuide id="macos-install-guide" />
+            </div>
+          ) : null}
         </div>
       </section>
 
       <section className="site-section">
         <div className="site-container">
-          <div className="server-bin-card glass-surface">
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="section-title" style={{ fontSize: "clamp(1.25rem, 2.2vw, 1.6rem)" }}>
-                  {t.home.serverBinariesTitle}
-                </h2>
-                <p className="card-copy" style={{ marginTop: "6px" }}>
-                  {t.home.serverBinariesSubtitle}
-                </p>
-              </div>
-              <span className="dl-tag-pill mono">{versionBadge}</span>
-            </div>
-
-            <div className="server-bin-grid">
-              <DownloadAction label={t.home.serverLinuxX64Btn} link={matched.serverLinuxX64} primary />
-              <DownloadAction label={t.home.serverLinuxArm64Btn} link={matched.serverLinuxArm64} />
-              <DownloadAction label={t.home.serverWinX64Btn} link={matched.serverWinX64} />
-              <DownloadAction label={t.home.checksumsBtn} link={matched.checksums} />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="site-section">
-        <div className="site-container">
-          <div className="section-head">
-            <div>
-              <h2 className="section-title">{t.home.deployTitle}</h2>
-              <p className="section-subtitle" style={{ marginTop: "8px" }}>
-                {t.home.deploySubtitle}
-              </p>
-            </div>
-            <div className="glass-segmented" role="tablist" aria-label={t.home.deployTitle}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deployTab === "server"}
-                className={deployTab === "server" ? "glass-seg-btn active" : "glass-seg-btn"}
-                onClick={() => setDeployTab("server")}
-              >
-                {t.home.deployTabServer}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deployTab === "web"}
-                className={deployTab === "web" ? "glass-seg-btn active" : "glass-seg-btn"}
-                onClick={() => setDeployTab("web")}
-              >
-                {t.home.deployTabWeb}
-              </button>
-            </div>
+          <div className="section-head-centered">
+            <h2 className="section-title">{t.home.quickStartTitle}</h2>
+            <p className="section-subtitle">{t.home.quickStartSubtitle}</p>
           </div>
 
-          <div className="deploy-grid">
-            <div className="deploy-code-card glass-surface">
-              <div className="deploy-code-head">
-                <span className="deploy-code-label">{t.home.deployComposeLabel}</span>
-                <button
-                  type="button"
-                  className="site-btn site-btn-glass site-btn-sm"
-                  onClick={() => void handleCopy(composeText)}
-                >
-                  <IconCopy />
-                  <span>{t.common.copy}</span>
-                </button>
-              </div>
-              <pre className="deploy-pre">{composeText}</pre>
-            </div>
-
-            <div className="deploy-code-card glass-surface">
-              <div className="deploy-code-head">
-                <span className="deploy-code-label">{t.home.deployRunLabel}</span>
-                <button
-                  type="button"
-                  className="site-btn site-btn-glass site-btn-sm"
-                  onClick={() => void handleCopy(runText)}
-                >
-                  <IconCopy />
-                  <span>{t.common.copy}</span>
-                </button>
-              </div>
-              <pre className="deploy-pre">{runText}</pre>
-            </div>
+          <div className="cards-grid-3">
+            {quickSteps.map((step) => (
+              <article key={step.num} className="glass-card glass-surface">
+                <div className="glass-icon-box step-num-badge" aria-hidden="true">
+                  {step.num}
+                </div>
+                <h3 className="card-heading">{step.title}</h3>
+                <p className="card-copy">{step.desc}</p>
+              </article>
+            ))}
           </div>
         </div>
       </section>

@@ -20,6 +20,7 @@
 - [Virtual display](usage.md#virtual-display) (MttVDD) requires all-users install on x64 (SignPath Foundation cert; blocked on Windows 11 ARM64, coexists with another `Root\MttVDD` like Sunshine via an isolated device instance and temporary `VDDPATH` lease, no HDR). Toggling VDD briefly pauses video and may rearrange windows.
 - Privacy mode cannot block local `Ctrl+Alt+Del`, lid/power sleep, or local speakers; Modern Standby on battery ends display/sleep power requests 5 min after sleep timeout.
 - **Airhand Plus Microphone** stays attached until session end (muted when forwarding is off), takes ~6 s on first Windows setup, and isn't auto-selected as default input.
+- **Controller H.265 (HEVC) hardware decode**: the Windows desktop app runs on Edge WebView2 (likewise Edge and Firefox in web mode), whose HEVC decode path goes through Windows Media Foundation and requires the **HEVC Video Extension** (`Microsoft.HEVCVideoExtension`) to be installed before restarting; without it, H.265 is unavailable and the controller falls back to AV1 or H.264 (Chrome in web mode uses D3D11VA directly and does not need the extension).
 
 ## macOS
 

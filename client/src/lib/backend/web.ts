@@ -205,6 +205,7 @@ function buildWebSnapshot(): AllSettingsSnapshot {
       username: "",
       hasPassword: false,
       noProxy: "",
+      smartTunRouting: true,
     },
     host: {
       code: null,

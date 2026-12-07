@@ -4,13 +4,13 @@ import { api } from "../lib/api";
 import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, lockApp, openVirtualScreen } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
+import { IS_REMOTE_WINDOW, NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitle, useStore, type Session } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
-  IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMinimize,
+  IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import { Logo } from "./Logo";
 
@@ -32,7 +32,7 @@ export function BeingControlledBadge() {
       className="controlled-ind"
       title={t("host.beingControlledTip", { n: activeControllers })}
       onMouseDown={keepFocus}
-      onClick={store.openAssist}
+      onClick={() => (IS_REMOTE_WINDOW && api.remoteWindow ? void api.remoteWindow.focusMain("assist") : store.openAssist())}
     >
       <span className="dot" />
       <span>
@@ -44,7 +44,7 @@ export function BeingControlledBadge() {
   );
 }
 
-export function TitleBar() {
+export function TitleBar({ maximizable = false }: { maximizable?: boolean }) {
   const t = useT();
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   return (
@@ -62,7 +62,7 @@ export function TitleBar() {
         )}
         <SettingsButton />
       </div>
-      {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
+      {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons maximizable={maximizable} />}
     </header>
   );
 }
@@ -151,7 +151,14 @@ function TabStrip() {
           {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
         </div>
       )}
-      <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}><IconPlus size={16} /></button>
+      <button
+        className="tab-add"
+        title={t("tabs.newTip")}
+        onMouseDown={keepFocus}
+        onClick={() => (IS_REMOTE_WINDOW && api.remoteWindow ? void api.remoteWindow.focusMain() : store.newTab())}
+      >
+        <IconPlus size={16} />
+      </button>
       {ctxMenu && ctxSession && (
         <TabContextMenu
           x={ctxMenu.x} y={ctxMenu.y} session={ctxSession}
@@ -261,12 +268,28 @@ function CloseButton({ view, title }: { view: string; title: string }) {
   );
 }
 
-export function WindowButtons() {
+export function WindowButtons({ maximizable = false }: { maximizable?: boolean }) {
   const t = useT();
   const frame = api.frame!;
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!maximizable) return;
+    const update = () =>
+      void frame.isMaximized().then((m) => {
+        setMaximized(m);
+        document.documentElement.classList.toggle("maximized", m);
+      });
+    update();
+    return frame.onResized(update);
+  }, [frame, maximizable]);
   return (
     <div className="win-buttons">
       <button type="button" className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}><IconWinMinimize /></button>
+      {maximizable && (
+        <button type="button" className="win-btn" title={t(maximized ? "window.restore" : "window.maximize")} onMouseDown={keepFocus} onClick={() => void frame.toggleMaximize()}>
+          {maximized ? <IconWinRestore /> : <IconWinMaximize />}
+        </button>
+      )}
       <button type="button" className="win-btn close" title={t("window.close")} onClick={() => void frame.close()}><IconWinClose /></button>
     </div>
   );

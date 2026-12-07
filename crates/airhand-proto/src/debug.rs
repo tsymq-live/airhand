@@ -85,6 +85,14 @@ pub struct HostDirectDebug {
     pub port_mapped_addr: Option<String>,
     pub direct_method: Option<String>,
     pub prflx_discovered: u32,
+    pub active_direct_kind: Option<String>,
+    pub alt_direct_peer_addr: Option<String>,
+    pub alt_direct_kind: Option<String>,
+    pub alt_direct_quic: Option<QuicLinkStats>,
+    pub selector_alt_direct_rtt_ms: Option<f64>,
+    pub selector_relay_score_ms: Option<f64>,
+    pub selector_direct_score_ms: Option<f64>,
+    pub selector_alt_direct_score_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -105,6 +113,11 @@ pub struct HostSessionDebug {
     pub awdl_active: Option<bool>,
     pub streams: Vec<HostStreamDebug>,
     pub node_latencies: Vec<NodeLatency>,
+    pub tun_detected: Option<bool>,
+    pub tun_iface: Option<String>,
+    pub physical_uplink: Option<String>,
+    pub tun_bypass_status: Option<String>,
+    pub signaling_path_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -178,6 +191,15 @@ pub struct ControllerSessionDebug {
     pub streams: Vec<ControllerStreamDebug>,
     pub frontend: Option<ControllerFrontendDebug>,
     pub node_latencies: Vec<NodeLatency>,
+    pub tun_detected: Option<bool>,
+    pub tun_iface: Option<String>,
+    pub physical_uplink: Option<String>,
+    pub tun_bypass_status: Option<String>,
+    pub signaling_path_kind: Option<String>,
+    pub active_direct_kind: Option<String>,
+    pub alt_direct_peer_addr: Option<String>,
+    pub alt_direct_kind: Option<String>,
+    pub alt_direct_quic: Option<QuicLinkStats>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

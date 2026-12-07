@@ -136,7 +136,7 @@ function workerHarness() {
   const sockets: any[] = [];
   const players: any[] = [];
   const mics: any[] = [];
-  const profiles: any[] = [];
+  const appliedProfiles: any[] = [];
   const audioExtraDelays: number[] = [];
   const self: any = { postMessage: (m: any, o: { transfer: unknown[] }) => posted.push({ m, transfer: o.transfer }) };
   class FakeSocket {
@@ -159,7 +159,7 @@ function workerHarness() {
     setInterval: () => 0,
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
-    setMatchedProfiles: (p: any) => profiles.push(p),
+    applyDecoderProfiles: (p: any) => appliedProfiles.push(p),
     supportedDecoders: async () => [],
     AudioStream: class {
       push() {}
@@ -190,7 +190,7 @@ function workerHarness() {
   };
   load("console-worker.ts", sandbox, []);
   const toWorker = (m: unknown) => self.onmessage({ data: m });
-  return { posted, sockets, players, mics, profiles, audioExtraDelays, toWorker };
+  return { posted, sockets, players, mics, appliedProfiles, audioExtraDelays, toWorker };
 }
 
 function packet(ch: number, kind: number, seq: number, payload = [7]) {
@@ -443,12 +443,12 @@ test("deviceStatus 与 serverMeta 消息会推给对应监听者并支持取消�
   ]);
 });
 
-test("Worker：profiles 消息同步到 codec，dropCanvas 只销毁对应流，unbind 重置音频额外延迟，open 替换旧连接并屏蔽过期回调", () => {
+test("Worker：decoderProfiles 消息同步到 codec，dropCanvas 只销毁对应流，unbind 重置音频额外延迟，open 替换旧连接并屏蔽过期回调", () => {
   const w = workerHarness();
   const canvas = () => ({ width: 16, height: 9, getContext: () => ({}) });
 
-  w.toWorker({ t: "profiles", profiles: { h264: "avc1.640028" } });
-  assert.deepEqual(plain(w.profiles), [{ h264: "avc1.640028" }]);
+  w.toWorker({ t: "decoderProfiles", profiles: { h264: { codec: "avc1.640028", optimizeForLatency: true } } });
+  assert.deepEqual(plain(w.appliedProfiles), [{ h264: { codec: "avc1.640028", optimizeForLatency: true } }]);
 
   w.toWorker({ t: "open", url: "ws://one" });
   const ws1 = w.sockets[0];
@@ -570,4 +570,16 @@ test("ConsoleLink：普通 RPC 超时与 MAX_PENDING 仅拒绝调用不关连接
   await tick();
   assert.equal(h.sent().find((m) => m.cmd === "fileListed" && m.req === 12).error, "expired");
   assert.equal(h.sent().find((m) => m.cmd === "fileListed" && m.req === 13).error, undefined);
+});
+
+test("ConsoleLink.setDecoderProfiles 在无视图时也能向 Worker 同步探测到的解码器配置", async () => {
+  const h = linkHarness();
+  const w = workerHarness();
+  const profiles = { h265: { codec: "hev1.1.6.L120.B0", optimizeForLatency: false } };
+
+  h.link.setDecoderProfiles(profiles);
+  assert.deepEqual(plain(h.posted.at(-1)), { t: "decoderProfiles", profiles });
+
+  w.toWorker({ t: "decoderProfiles", profiles });
+  assert.deepEqual(plain(w.appliedProfiles), [profiles]);
 });
