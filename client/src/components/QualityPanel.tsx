@@ -49,8 +49,13 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const preset = matchPreset(cur);
 
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
-  const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
+  const apply = (patch: Partial<QualitySettings>) => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    s.updateSettings({ ...s.settings, ...patch });
+  };
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
   const activeCodec = s.encoder?.codec ?? cur.codec;
   const encoderLine =
@@ -72,7 +77,11 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               key={p.id}
               className={preset === p.id ? "active" : ""}
               title={presetDesc(p.id)}
-              onClick={() => s.updateSettings(presetSettings(p.id, cur.codec))}
+              onClick={() => {
+                clearTimeout(timer.current);
+                timer.current = undefined;
+                s.updateSettings(presetSettings(p.id, cur.codec));
+              }}
             >
               {presetName(p.id)}
             </button>

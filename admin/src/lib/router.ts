@@ -67,7 +67,9 @@ export function defaultLandingPath(role: string): string {
 }
 
 export function safeRedirectTarget(raw: string | null): string | null {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\x00-\x1f\x7f]/.test(raw)) {
+    return null;
+  }
   const qIdx = raw.indexOf("?");
   const rawPath = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
   const query = qIdx >= 0 ? raw.slice(qIdx) : "";

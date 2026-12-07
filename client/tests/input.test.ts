@@ -530,3 +530,69 @@ test("resolveKeyMap 与 classifyHotkey 正确拦截本机热键并映射组合�
   void fire;
   void stopped;
 });
+
+test("locate 返回 null 时丢弃悬空 mouseMove 但保留按键抬起边沿", async () => {
+  const batches: any[][] = [];
+  const { canvas, fire } = fakeCanvas();
+  let loc: { x: number; y: number; stream: number } | null = null;
+  const input = new RemoteInput(canvas, () => true, (events) => batches.push(events), () => loc);
+  input.interactive = true;
+
+  fire("pointermove", ptr(0, 0, 50, 50));
+  await Promise.resolve();
+  assert.deepEqual(batches, [], "无命中画布时不落回 (0, 0)");
+
+  loc = { x: 0.5, y: 0.5, stream: 0 };
+  fire("pointerdown", ptr(0, 1, 50, 50));
+  await Promise.resolve();
+  assert.deepEqual(batches.splice(0), [[
+    { type: "mouseMove", x: 0.5, y: 0.5 },
+    { type: "mouseButton", button: "left", down: true },
+  ]]);
+
+  loc = null;
+  fire("pointerup", ptr(0, 0, 200, 200));
+  await Promise.resolve();
+  assert.deepEqual(batches, [[{ type: "mouseButton", button: "left", down: false }]]);
+  input.dispose();
+});
+
+test("本地热键先 releaseAll 再标记 swallowed，热键本身的 keyup 仍被吞掉不发给远端", async () => {
+  const { batches, fire, input } = mkInput({ interactive: true });
+  input.classifyHotkey = (e) => (e.code === "KeyT" && e.ctrlKey ? "local-console" : "passthrough");
+  let consoleCalls = 0;
+  input.onLocalConsoleShortcut = () => { consoleCalls++; };
+
+  fire("keydown", { code: "KeyA", repeat: false });
+  fire("keydown", { code: "KeyT", ctrlKey: true, repeat: false });
+  fire("keyup", { code: "KeyT", ctrlKey: true });
+  await Promise.resolve();
+
+  const flat = batches.flat();
+  assert.equal(consoleCalls, 1);
+  assert.ok(flat.some((e) => e.type === "releaseAll"));
+  assert.equal(flat.some((e) => e.type === "key" && e.code === "KeyT"), false);
+  input.dispose();
+});
+
+test("keyup、releaseAll 与 reset 都会取消未触发的粘贴按键定时器", async () => {
+  const { batches, fire, input } = mkInput({ interactive: true });
+  input.onPaste = () => {};
+
+  fire("keydown", { code: "KeyV", ctrlKey: true, repeat: false });
+  fire("keyup", { code: "KeyV", ctrlKey: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(batches, []);
+
+  fire("keydown", { code: "KeyV", ctrlKey: true, repeat: false });
+  input.releaseAll();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(batches.splice(0), [[{ type: "releaseAll" }]]);
+
+  fire("keydown", { code: "KeyV", ctrlKey: true, repeat: false });
+  input.reset();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(batches, []);
+
+  input.dispose();
+});

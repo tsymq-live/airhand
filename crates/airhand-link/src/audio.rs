@@ -14,7 +14,10 @@ pub(crate) struct Bundler {
 
 impl Bundler {
     pub fn bundle(&mut self, framed: Bytes) -> Option<Vec<u8>> {
-        self.bundle_packet(framed.slice(framing::PREFIX.min(framed.len())..))
+        if framed.len() < framing::PREFIX {
+            return None;
+        }
+        self.bundle_packet(framed.slice(framing::PREFIX..))
     }
 
     pub fn bundle_packet(&mut self, packet: Bytes) -> Option<Vec<u8>> {
@@ -56,6 +59,8 @@ impl Unbundler {
     }
 }
 
+const CLOCK_RESET_GAP_US: u64 = 5_000_000;
+
 #[derive(Default)]
 struct AudioOrder {
     last: Option<AudioHeader>,
@@ -66,11 +71,15 @@ impl AudioOrder {
         let Some(h) = AudioHeader::decode(packet) else {
             return false;
         };
-        if let Some(last) = self.last
-            && (h.capture_us < last.capture_us
-                || (h.capture_us == last.capture_us && h.seq.wrapping_sub(last.seq) as i32 <= 0))
-        {
-            return false;
+        if let Some(last) = self.last {
+            let clock_reset = h.start && last.capture_us.saturating_sub(h.capture_us) >= CLOCK_RESET_GAP_US;
+            if !clock_reset
+                && (h.capture_us < last.capture_us
+                    || (h.capture_us == last.capture_us
+                        && h.seq.wrapping_sub(last.seq) as i32 <= 0))
+            {
+                return false;
+            }
         }
         self.last = Some(h);
         true

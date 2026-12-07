@@ -81,6 +81,7 @@ class ControllerClient(private val settings: SettingsStore) {
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
             .put("trust", s.trustJson())
+            .put("trusts", s.trustsJson())
             .put("name", settings.deviceName())
             .put("os", osName())
             .put("identity", settings.identity())

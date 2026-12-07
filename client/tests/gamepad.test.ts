@@ -87,7 +87,8 @@ test("交给正在操作的会话：编号按接上的先后，变了才发，�
   assert.deepEqual(b.got[1], [[{ type: "gamepad", pad: 0 }, { type: "gamepad", pad: 1, buttons: BUTTONS.b }], true]);
   pads[0].press(0);
   hub.poll();
-  assert.equal(a.got.length, 6);
+  assert.equal(a.got.length, 7);
+  assert.deepEqual(a.got[6], [[{ type: "gamepad", pad: 1 }], true]);
   hub.resync(b);
   hub.poll();
   assert.deepEqual(b.got.at(-1), [[{ type: "gamepad", pad: 0 }, { type: "gamepad", pad: 1, buttons: BUTTONS.a | BUTTONS.b }], true]);
@@ -117,4 +118,42 @@ test("震动：只认正在操作的会话的；震着时定时重新放；换�
   hub.claim(b);
   assert.deepEqual(pad.effects.at(-1), { large: 0, small: 0 }, "换了会话：停下");
   hub.release(b);
+});
+
+test("标签页隐藏（visibilitychange -> hidden）：归零输入并停止震动，但保持目标会话认领状态", () => {
+  const prevDoc = (globalThis as any).document;
+  const listeners = new Map<string, () => void>();
+  const doc: any = {
+    visibilityState: "visible",
+    addEventListener(name: string, fn: () => void) { listeners.set(name, fn); },
+  };
+  (globalThis as any).document = doc;
+  const pad = fakePad(0);
+  const hub = new GamepadHub({ getGamepads: () => [pad] });
+  const a = target();
+  try {
+    hub.claim(a);
+    pad.press(0, true);
+    hub.poll();
+    assert.deepEqual(a.got.at(-1), [[{ type: "gamepad", pad: 0, buttons: BUTTONS.a }], true]);
+    hub.rumble(a, 0, 255, 51);
+    assert.deepEqual(pad.effects.at(-1), { large: 1, small: 0.2 });
+
+    const beforeHidden = a.got.length;
+    doc.visibilityState = "hidden";
+    listeners.get("visibilitychange")?.();
+    assert.equal(a.got.length, beforeHidden + 1);
+    assert.deepEqual(a.got.at(-1), [[{ type: "gamepad", pad: 0 }], true]);
+    assert.equal(pad.effects.at(-1)?.large, 0);
+    assert.equal(pad.effects.at(-1)?.small, 0);
+
+    doc.visibilityState = "visible";
+    pad.press(1, true);
+    hub.poll();
+    assert.deepEqual(a.got.at(-1), [[{ type: "gamepad", pad: 0, buttons: BUTTONS.a | BUTTONS.b }], true]);
+  } finally {
+    hub.release(a);
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+  }
 });

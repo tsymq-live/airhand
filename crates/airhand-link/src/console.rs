@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use crate::files::{Provider, RemoteFile};
 use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
-use airhand_proto::files::{FileEntry, FileError};
+use airhand_proto::files::{FileEntry, FileError, FileKind};
 use std::collections::HashMap;
 
 pub const MAX_MESSAGE: usize = 4 << 20;
@@ -29,6 +30,10 @@ const OUTBOX_BYTES: usize = 32 << 20;
 const PING_EVERY: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_CONNECTING: usize = 64;
+const MAX_FILE_TASKS: usize = 32;
+const MAX_REMOTE_FILES: usize = 64;
+const MAX_LOCAL_PENDING: usize = 128;
+const MAX_KNOWN_FILES: usize = airhand_proto::files::MAX_TREE;
 
 const BINARY_ACK: u8 = 1;
 const BINARY_MIC: u8 = 2;
@@ -299,13 +304,15 @@ where
             out: out.clone(),
             next: std::sync::atomic::AtomicU32::new(1),
             pending: Mutex::default(),
+            closed: AtomicBool::new(false),
         }),
         remote: Arc::default(),
         out,
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
-        tasks: JoinSet::new(),
+        connect_tasks: JoinSet::new(),
+        file_tasks: JoinSet::new(),
     };
     console.svc.set_device_status_handler({
         let out = console.out.clone();
@@ -347,29 +354,38 @@ where
     };
 
     let reader = async {
+        let idle = tokio::time::sleep(IDLE_TIMEOUT);
+        tokio::pin!(idle);
         loop {
-            let msg = match tokio::time::timeout(IDLE_TIMEOUT, stream.next()).await {
-                Err(_) => bail!("the console stopped responding"),
-                Ok(None) => return Ok(()),
-                Ok(Some(Ok(m))) => m,
-                Ok(Some(Err(e))) => {
-                    debug!("receiving from the console failed: {e}");
-                    return Ok(());
-                }
-            };
-            match msg {
-                WsMessage::Text(text) => console.handle(&text),
-                WsMessage::Binary(b) => {
-                    if let Some((sid, stream, seq)) = parse_ack(&b) {
-                        let _ = console.svc.ack(sid, stream, seq);
-                    } else if let Some((sid, packet)) = parse_mic(&b) {
-                        let _ = console.svc.mic(sid, packet);
-                    } else if let Some((req, data)) = parse_file(&b) {
-                        console.local.reply(req, Reply::Data(data));
+            tokio::select! {
+                _ = &mut idle => bail!("the console stopped responding"),
+                Some(_) = console.connect_tasks.join_next(), if !console.connect_tasks.is_empty() => {}
+                Some(_) = console.file_tasks.join_next(), if !console.file_tasks.is_empty() => {}
+                next = stream.next() => {
+                    idle.as_mut().reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                    let msg = match next {
+                        None => return Ok(()),
+                        Some(Ok(m)) => m,
+                        Some(Err(e)) => {
+                            debug!("receiving from the console failed: {e}");
+                            return Ok(());
+                        }
+                    };
+                    match msg {
+                        WsMessage::Text(text) => console.handle(&text),
+                        WsMessage::Binary(b) => {
+                            if let Some((sid, stream, seq)) = parse_ack(&b) {
+                                let _ = console.svc.ack(sid, stream, seq);
+                            } else if let Some((sid, packet)) = parse_mic(&b) {
+                                let _ = console.svc.mic(sid, packet);
+                            } else if let Some((req, data)) = parse_file(&b) {
+                                console.local.reply(req, Reply::Data(data));
+                            }
+                        }
+                        WsMessage::Close => return Ok(()),
+                        WsMessage::Ping => {}
                     }
                 }
-                WsMessage::Close => return Ok(()),
-                WsMessage::Ping => {}
             }
         }
     };
@@ -465,7 +481,14 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
-    tasks: JoinSet<()>,
+    connect_tasks: JoinSet<()>,
+    file_tasks: JoinSet<()>,
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.local.close();
+    }
 }
 
 enum Reply {
@@ -477,13 +500,23 @@ struct LocalLink {
     out: Outbox,
     next: std::sync::atomic::AtomicU32,
     pending: Mutex<HashMap<u32, std::sync::mpsc::Sender<Reply>>>,
+    closed: AtomicBool,
 }
 
 impl LocalLink {
     fn call(&self, msg: impl FnOnce(u32) -> Out<'static>) -> Option<Reply> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         let req = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
-        self.pending.lock().unwrap().insert(req, tx);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if self.closed.load(Ordering::Acquire) || pending.len() >= MAX_LOCAL_PENDING {
+                return None;
+            }
+            pending.insert(req, tx);
+        }
         let sent = self.out.json(&msg(req)).is_ok();
         let got = sent.then(|| rx.recv_timeout(FILE_WAIT).ok()).flatten();
         self.pending.lock().unwrap().remove(&req);
@@ -494,6 +527,11 @@ impl LocalLink {
         if let Some(tx) = self.pending.lock().unwrap().remove(&req) {
             let _ = tx.send(r);
         }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.pending.lock().unwrap().clear();
     }
 }
 
@@ -517,8 +555,14 @@ impl Provider for ConsoleFiles {
         };
         let mut known = self.known.lock().unwrap();
         for e in &entries {
+            if e.path.is_empty() || !e.path.iter().all(|s| airhand_proto::files::valid_name(s)) {
+                return Err(FileError::Invalid);
+            }
             let mut full = path.to_vec();
             full.extend(e.path.iter().cloned());
+            if !known.contains_key(&full) && known.len() >= MAX_KNOWN_FILES {
+                return Err(FileError::TooMany);
+            }
             known.insert(full, e.clone());
         }
         Ok(entries)
@@ -534,6 +578,9 @@ impl Provider for ConsoleFiles {
             _ => self.known.lock().unwrap().get(path).cloned(),
         }
         .ok_or(FileError::NotFound)?;
+        if entry.kind != FileKind::File {
+            return Err(FileError::Invalid);
+        }
         let reader = ConsoleReader {
             link: self.link.clone(),
             path: path.to_vec(),
@@ -589,6 +636,8 @@ impl std::io::Read for ConsoleReader {
 
 impl Console {
     fn handle(&mut self, text: &str) {
+        while self.connect_tasks.try_join_next().is_some() {}
+        while self.file_tasks.try_join_next().is_some() {}
         let req: Request = match serde_json::from_str(text) {
             Ok(r) => r,
             Err(e) => {
@@ -611,8 +660,12 @@ impl Console {
                 clipboard,
                 opts,
             } => {
-                while self.tasks.try_join_next().is_some() {}
-                if self.tasks.len() >= MAX_CONNECTING {
+                if ch == FILE_CHANNEL {
+                    self.out
+                        .reply(req.id, Err(Problem::failed("reserved channel id")));
+                    return;
+                }
+                if self.connect_tasks.len() >= MAX_CONNECTING {
                     self.out
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
@@ -626,7 +679,7 @@ impl Console {
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
-                self.tasks.spawn(async move {
+                self.connect_tasks.spawn(async move {
                     let ui = Arc::new(ConsoleUi {
                         ch,
                         out: out.clone(),
@@ -642,6 +695,11 @@ impl Console {
             }
             Call::Ping => Ok(Value::Null),
             Call::OfferFiles { sid, items } => {
+                if items.len() > airhand_proto::files::MAX_OFFER {
+                    self.out
+                        .reply(req.id, Err(Problem::failed("too many clipboard files")));
+                    return;
+                }
                 let files = ConsoleFiles {
                     link: self.local.clone(),
                     items,
@@ -671,12 +729,19 @@ impl Console {
                 path,
                 recursive,
             } => {
+                if self.file_tasks.len() >= MAX_FILE_TASKS {
+                    self.out.reply(
+                        req.id,
+                        Err(Problem::failed("too many concurrent file operations")),
+                    );
+                    return;
+                }
                 let offer = match self.svc.remote_files(sid, clip) {
                     Ok(o) => o,
                     Err(e) => return self.out.reply(req.id, Err(e)),
                 };
                 let out = self.out.clone();
-                self.tasks.spawn(async move {
+                self.file_tasks.spawn(async move {
                     let (entries, error) = match offer.list(&path, recursive).await {
                         Ok(e) => (e, None),
                         Err(e) => (Vec::new(), Some(e)),
@@ -699,23 +764,45 @@ impl Console {
                 offset,
                 len,
             } => {
+                if self.file_tasks.len() >= MAX_FILE_TASKS {
+                    let _ = self
+                        .out
+                        .push(WsMessage::Binary(file_message(r, Err(FileError::Busy))));
+                    return;
+                }
                 let opened = {
                     let mut remote = self.remote.lock().unwrap();
                     match remote.get(&(sid, file)) {
                         Some(f) => Ok(f.clone()),
-                        None => self.svc.remote_files(sid, clip).map(|o| {
-                            let f = Arc::new(tokio::sync::Mutex::new(o.open(path, size, mtime)));
-                            remote.insert((sid, file), f.clone());
-                            f
-                        }),
+                        None => {
+                            if remote.len() >= MAX_REMOTE_FILES {
+                                remote.retain(|&(s, _), _| self.svc.has_session(s));
+                            }
+                            if remote.len() >= MAX_REMOTE_FILES {
+                                Err(FileError::TooMany)
+                            } else {
+                                self.svc
+                                    .remote_files(sid, clip)
+                                    .map(|o| {
+                                        let f = Arc::new(tokio::sync::Mutex::new(
+                                            o.open(path, size, mtime),
+                                        ));
+                                        remote.insert((sid, file), f.clone());
+                                        f
+                                    })
+                                    .map_err(|_| FileError::Expired)
+                            }
+                        }
                     }
                 };
                 let out = self.out.clone();
-                self.tasks.spawn(async move {
-                    let Ok(f) = opened else {
-                        let _ =
-                            out.push(WsMessage::Binary(file_message(r, Err(FileError::Expired))));
-                        return;
+                self.file_tasks.spawn(async move {
+                    let f = match opened {
+                        Ok(f) => f,
+                        Err(err) => {
+                            let _ = out.push(WsMessage::Binary(file_message(r, Err(err))));
+                            return;
+                        }
                     };
                     let mut f = f.lock().await;
                     f.seek(offset);
@@ -744,7 +831,12 @@ impl Console {
                 self.remote.lock().unwrap().remove(&(sid, file));
                 Ok(Value::Null)
             }
-            Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
+            Call::Session(c) => {
+                if let Command::Disconnect { sid } = &c {
+                    self.remote.lock().unwrap().retain(|&(s, _), _| s != *sid);
+                }
+                self.svc.command(c).map(|()| Value::Null)
+            }
         };
         self.out.reply(req.id, result);
     }
@@ -821,6 +913,7 @@ mod tests {
             out,
             next: std::sync::atomic::AtomicU32::new(1),
             pending: Mutex::default(),
+            closed: AtomicBool::new(false),
         });
         let item = |path: &[&str], kind, size| FileEntry {
             path: path.iter().map(|s| s.to_string()).collect(),
@@ -1207,5 +1300,126 @@ mod tests {
         assert_eq!(HELD.load(Ordering::SeqCst), 0);
         to_service.send(WsMessage::Close).unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn reserved_file_channel_is_rejected_on_connect() {
+        let (to_console, mut from_service) = mpsc::unbounded_channel();
+        let (to_service, from_console) = mpsc::unbounded_channel();
+        let pipe = Pipe {
+            rx: from_console,
+            tx: to_console,
+        };
+        let link = Arc::new(LinkConfig::new("127.0.0.1:9", "", "test", "test").unwrap());
+        let setup = Setup {
+            link,
+            identity: Identity::generate(),
+            info: json!({}),
+            report: None,
+            clipboard: None,
+            session: None,
+            auth: None,
+            meta: None,
+        };
+        let served = tokio::spawn(serve(pipe, setup));
+        to_service
+            .send(WsMessage::Text(format!(
+                r#"{{"id":1,"cmd":"connect","code":"123456","ch":{FILE_CHANNEL}}}"#
+            )))
+            .unwrap();
+        let reply = loop {
+            let WsMessage::Text(t) = from_service.recv().await.unwrap() else {
+                continue;
+            };
+            let m: Value = serde_json::from_str(&t).unwrap();
+            if m["type"] == "reply" {
+                break m;
+            }
+        };
+        assert_eq!(reply["err"]["kind"], json!("failed"));
+        to_service.send(WsMessage::Close).unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn console_files_reject_non_file_open_and_known_overflow() {
+        let (out, mut rx) = outbox(16, 1 << 20);
+        let link = Arc::new(LocalLink {
+            out,
+            next: std::sync::atomic::AtomicU32::new(1),
+            pending: Mutex::default(),
+            closed: AtomicBool::new(false),
+        });
+        let dir_entry = FileEntry {
+            path: vec!["folder".into()],
+            kind: FileKind::Dir,
+            size: 0,
+            mtime: None,
+            target: None,
+        };
+        let files = Arc::new(ConsoleFiles {
+            link: link.clone(),
+            items: vec![dir_entry],
+            known: Mutex::default(),
+        });
+        assert!(matches!(
+            files.open(&["folder".into()], 0),
+            Err(FileError::Invalid)
+        ));
+
+        {
+            let mut known = files.known.lock().unwrap();
+            for i in 0..MAX_KNOWN_FILES {
+                known.insert(
+                    vec![format!("f{i}")],
+                    FileEntry {
+                        path: vec![format!("f{i}")],
+                        kind: FileKind::File,
+                        size: 1,
+                        mtime: None,
+                        target: None,
+                    },
+                );
+            }
+        }
+        let f = files.clone();
+        let worker = std::thread::spawn(move || f.read_dir(&["d".into()]));
+        let q = rx.blocking_recv().unwrap();
+        let WsMessage::Text(t) = q.message else {
+            panic!()
+        };
+        let m: Value = serde_json::from_str(&t).unwrap();
+        link.reply(
+            m["req"].as_u64().unwrap() as u32,
+            Reply::Listed(Ok(vec![FileEntry {
+                path: vec!["overflow.txt".into()],
+                kind: FileKind::File,
+                size: 1,
+                mtime: None,
+                target: None,
+            }])),
+        );
+        assert!(matches!(worker.join().unwrap(), Err(FileError::TooMany)));
+        link.close();
+        assert!(matches!(files.read_dir(&["d".into()]), Err(FileError::Closed)));
+    }
+
+    #[test]
+    fn local_link_close_wakes_blocked_caller_immediately() {
+        let (out, mut rx) = outbox(16, 1 << 20);
+        let link = Arc::new(LocalLink {
+            out,
+            next: std::sync::atomic::AtomicU32::new(1),
+            pending: Mutex::default(),
+            closed: AtomicBool::new(false),
+        });
+        let link2 = link.clone();
+        let worker = std::thread::spawn(move || link2.call(|req| Out::FileList { req, path: vec![] }));
+        assert!(rx.blocking_recv().is_some());
+        let start = std::time::Instant::now();
+        link.close();
+        assert!(worker.join().unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(link.call(|req| Out::FileList { req, path: vec![] }).is_none());
     }
 }

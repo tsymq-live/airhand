@@ -78,6 +78,7 @@ impl State {
         }
     }
 
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn local_input(&mut self, now: Instant) -> Action {
         if self.stopping {
             return Action::Nothing;
@@ -169,6 +170,7 @@ fn leave(session_id: u64, clean: bool) {
     run(action);
 }
 
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn local_input() {
     let action = state().local_input(Instant::now());
     if action != Action::Nothing {
@@ -198,7 +200,15 @@ fn run(action: Action) {
         Action::End => spawn(|| {
             info!("the remote control ended");
             let _ = ENDED_TX.send(());
-            lock();
+            let mut locked = lock();
+            if !locked && lock_on_end() {
+                tracing::warn!("screen lock did not confirm; retrying before releasing privacy");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                locked = lock();
+                if !locked {
+                    tracing::warn!("screen lock retry failed; releasing privacy display");
+                }
+            }
             virtual_display::release_privacy();
         }),
     }
@@ -224,21 +234,21 @@ pub fn set_lock_on_end(on: bool) {
     LOCK_ON_END.store(on, Ordering::Relaxed);
 }
 
-fn lock() {
+fn lock() -> bool {
     if !lock_on_end() {
-        return;
+        return true;
     }
     if cfg!(test) {
-        return;
+        return true;
     }
     info!("locking the screen");
-    imp::lock();
+    imp::lock()
 }
 
 pub fn shutdown() {
     if state().stop() {
         info!("stopping with a remote control going on");
-        lock();
+        let _ = lock();
     }
 }
 
@@ -246,57 +256,110 @@ pub fn shutdown() {
 mod imp {
     use std::time::{Duration, Instant};
 
-    use tracing::info;
+    use tracing::{info, warn};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+    use windows::Win32::System::RemoteDesktop::{
+        WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+    };
     use windows::Win32::System::Shutdown::LockWorkStation;
 
-    const SHOWN: Duration = Duration::from_secs(2);
+    const SHOWN: Duration = Duration::from_secs(4);
 
-    pub fn lock() {
-        if let Err(e) = unsafe { LockWorkStation() } {
+    struct TokenGuard(HANDLE);
+
+    impl Drop for TokenGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct ImpersonationGuard;
+
+    impl Drop for ImpersonationGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if let Err(e) = RevertToSelf() {
+                    warn!("RevertToSelf failed after LockWorkStation: {e}");
+                }
+            }
+        }
+    }
+
+    pub fn lock() -> bool {
+        if crate::host::desktop::input_is_secure() {
+            return true;
+        }
+        if let Err(e) = lock_console_session() {
             info!("can't lock the screen: {e}");
-            return;
+            return false;
         }
         let deadline = Instant::now() + SHOWN;
         while !crate::host::desktop::input_is_secure() {
             if Instant::now() >= deadline {
                 info!("the lock screen didn't show up in time");
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    fn lock_console_session() -> windows::core::Result<()> {
+        unsafe {
+            let session_id = WTSGetActiveConsoleSessionId();
+            if session_id != u32::MAX {
+                let mut token = HANDLE::default();
+                if WTSQueryUserToken(session_id, &mut token).is_ok() {
+                    let _token = TokenGuard(token);
+                    if ImpersonateLoggedOnUser(token).is_ok() {
+                        let _impersonation = ImpersonationGuard;
+                        return LockWorkStation();
+                    }
+                }
+            }
+            LockWorkStation()
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use tracing::{info, warn};
 
     use crate::host::macos;
 
-    const SHOWN: Duration = Duration::from_secs(2);
+    const SHOWN: Duration = Duration::from_secs(4);
     const DRAWN: Duration = Duration::from_millis(500);
 
-    pub fn lock() {
+    type LockScreenFn = extern "C" fn() -> i32;
+    static SAC_LOCK_SCREEN: OnceLock<Option<LockScreenFn>> = OnceLock::new();
+
+    pub fn lock() -> bool {
         if macos::screen_locked() == Some(true) {
-            return;
+            return true;
         }
         if !request() {
-            return;
+            return false;
         }
         let deadline = Instant::now() + SHOWN;
         while macos::screen_locked() != Some(true) {
             if Instant::now() >= deadline {
                 info!("the lock screen didn't show up in time");
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(DRAWN);
+        true
     }
 
-    fn request() -> bool {
+    fn load_lock_fn() -> Option<LockScreenFn> {
         unsafe {
             let lib = libc::dlopen(
                 c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
@@ -305,20 +368,26 @@ mod imp {
             );
             if lib.is_null() {
                 warn!("can't lock the screen: login.framework isn't there");
-                return false;
+                return None;
             }
             let f = libc::dlsym(lib, c"SACLockScreenImmediate".as_ptr());
             if f.is_null() {
                 warn!("can't lock the screen: SACLockScreenImmediate isn't there");
-                return false;
+                return None;
             }
-            let f = std::mem::transmute::<*mut libc::c_void, extern "C" fn() -> i32>(f);
-            let r = f();
-            if r != 0 {
-                warn!("can't lock the screen: SACLockScreenImmediate returned {r}");
-            }
-            r == 0
+            Some(std::mem::transmute::<*mut libc::c_void, LockScreenFn>(f))
         }
+    }
+
+    fn request() -> bool {
+        let Some(f) = *SAC_LOCK_SCREEN.get_or_init(load_lock_fn) else {
+            return false;
+        };
+        let r = f();
+        if r != 0 {
+            warn!("can't lock the screen: SACLockScreenImmediate returned {r}");
+        }
+        r == 0
     }
 }
 
@@ -328,7 +397,7 @@ mod imp {
 
     use tracing::warn;
 
-    pub fn lock() {
+    pub fn lock() -> bool {
         let ok = |program: &str, args: &[&str]| {
             Command::new(program)
                 .args(args)
@@ -338,11 +407,13 @@ mod imp {
                 .status()
                 .is_ok_and(|s| s.success())
         };
-        if !ok("loginctl", &["lock-session"]) && !ok("xdg-screensaver", &["lock"]) {
+        let locked = ok("loginctl", &["lock-session"]) || ok("xdg-screensaver", &["lock"]);
+        if !locked {
             warn!(
                 "can't lock the screen: neither loginctl lock-session nor xdg-screensaver lock worked"
             );
         }
+        locked
     }
 }
 

@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
+import type { DecoderProfiles } from "./codec";
 import type { MediaView, ViewOutput } from "./console";
 import type { DevicePrefs } from "./device-prefs";
 import type { EnhanceLevel } from "./enhance";
@@ -381,6 +382,7 @@ export interface Backend {
   appInfo(): Promise<AppInfo>;
   serverStatus(): Promise<ServerState>;
   onServerStatus(cb: (s: ServerState) => void): () => void;
+  setDecoderProfiles?(profiles: DecoderProfiles): void;
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView;
   connect(
     code: string,
@@ -596,6 +598,7 @@ export interface ClientSettingsBackend {
   setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
   setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
   verifyLockPassword(password: string): Promise<LockVerifyResult>;
+  lockApp?(): Promise<boolean>;
   setProxy?(input: ProxySettingsInput): Promise<ProxySettingsView>;
   testProxy?(input: ProxySettingsInput): Promise<ProxyTestResult>;
   hostAction?(action: HostSettingsAction, value?: boolean): Promise<AllSettingsSnapshot>;

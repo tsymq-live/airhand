@@ -197,6 +197,9 @@ mod mac {
     }
 
     fn leave(w: &WebviewWindow, window: &NSWindow, mtm: MainThreadMarker) {
+        if !SAVED.with_borrow(|s| s.as_ref().is_some_and(|s| std::ptr::eq(s.window, window))) {
+            return;
+        }
         let Some(saved) = SAVED.take() else {
             return;
         };

@@ -74,8 +74,11 @@ function TabStrip() {
   const draft = useStore((s) => s.draft);
   const grid = useStore(showGrid);
   const strip = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; sessionId: string } | null>(null);
   const ctxSession = ctxMenu ? sessions.find((x) => x.id === ctxMenu.sessionId) ?? null : null;
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   useEffect(() => {
     const el = strip.current!;
@@ -93,6 +96,7 @@ function TabStrip() {
 
   const press = (e: ReactPointerEvent<HTMLElement>, id: string) => {
     if (e.button !== 0) return;
+    dragCleanupRef.current?.();
     store.setView(id);
     const el = e.currentTarget;
     let startX = e.clientX, dragging = false;
@@ -117,13 +121,16 @@ function TabStrip() {
       const max = tabs[tabs.length - 1].offsetLeft + tabs[tabs.length - 1].offsetWidth - (el.offsetLeft + el.offsetWidth);
       el.style.transform = `translateX(${Math.max(min, Math.min(max, dx))}px)`;
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       el.style.transform = "";
       el.classList.remove("dragging");
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
+    const up = () => cleanup();
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);

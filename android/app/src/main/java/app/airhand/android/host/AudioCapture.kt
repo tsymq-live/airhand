@@ -24,12 +24,16 @@ class AudioCapture(
 ) {
     @Volatile
     private var running = true
+
+    @Volatile
+    private var activeRecord: AudioRecord? = null
     private val thread = Thread({ run() }, "airhand-audio-capture").apply { start() }
 
     fun release() {
         running = false
+        runCatching { activeRecord?.stop() }
         thread.interrupt()
-        thread.join(1000)
+        thread.join(500)
     }
 
     private fun run() {
@@ -65,17 +69,31 @@ class AudioCapture(
             .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
             .build()
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        if (min <= 0) {
+            onFailure("AudioRecord.getMinBufferSize: $min")
+            return
+        }
         val rec = AudioRecord.Builder()
             .setAudioFormat(format)
             .setBufferSizeInBytes(maxOf(min, FRAME_BYTES * 8))
             .setAudioPlaybackCaptureConfig(config)
             .build()
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            onFailure("AudioRecord initialization failed")
+            return
+        }
         val enc = try {
-            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
-                val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 2)
-                f.setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
-                configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                start()
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).also { codec ->
+                try {
+                    val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 2)
+                    f.setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                    codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    codec.start()
+                } catch (t: Throwable) {
+                    runCatching { codec.release() }
+                    throw t
+                }
             }
         } catch (e: Exception) {
             rec.release()
@@ -83,25 +101,42 @@ class AudioCapture(
             return
         }
         try {
+            activeRecord = rec
             rec.startRecording()
             onFailure(null)
             Log.i(TAG, "audio capture started")
             val pcm = ByteArray(FRAME_BYTES)
             val info = MediaCodec.BufferInfo()
+            var silenceHangover = 0
             while (running) {
                 var got = 0
                 while (got < pcm.size && running) {
                     val n = rec.read(pcm, got, pcm.size - got)
-                    if (n < 0) throw IllegalStateException("AudioRecord.read: $n")
+                    if (n < 0) {
+                        if (!running) break
+                        throw IllegalStateException("AudioRecord.read: $n")
+                    }
                     got += n
                 }
                 if (!running) break
                 val captureUs = System.nanoTime() / 1000 - FRAME_US
-                if (!silent(pcm)) {
+                val isSilent = silent(pcm)
+                if (!isSilent) {
+                    silenceHangover = SILENCE_HANGOVER_FRAMES
+                } else if (silenceHangover > 0) {
+                    silenceHangover--
+                }
+                if (!isSilent || silenceHangover > 0) {
                     val i = enc.dequeueInputBuffer(10_000)
                     if (i >= 0) {
-                        enc.getInputBuffer(i)!!.apply { clear(); put(pcm) }
-                        enc.queueInputBuffer(i, 0, pcm.size, captureUs, 0)
+                        val inBuf = enc.getInputBuffer(i)
+                        if (inBuf != null && inBuf.capacity() >= pcm.size) {
+                            inBuf.clear()
+                            inBuf.put(pcm)
+                            enc.queueInputBuffer(i, 0, pcm.size, captureUs, 0)
+                        } else {
+                            enc.queueInputBuffer(i, 0, 0, captureUs, 0)
+                        }
                     }
                 }
                 while (true) {
@@ -116,6 +151,7 @@ class AudioCapture(
                 }
             }
         } finally {
+            activeRecord = null
             runCatching { rec.stop() }
             rec.release()
             runCatching { enc.stop() }
@@ -138,6 +174,7 @@ class AudioCapture(
         private const val TAG = "airhand"
         private const val RATE = 48_000
         private const val FRAME_US = 20_000L
+        private const val SILENCE_HANGOVER_FRAMES = 10
 
         private const val FRAME_BYTES = RATE / 50 * 4
     }

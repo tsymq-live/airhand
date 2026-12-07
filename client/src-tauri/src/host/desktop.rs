@@ -1,15 +1,42 @@
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use tracing::debug;
-use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop,
-    GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_CREATEWINDOW,
+    DESKTOP_HOOKCONTROL, DESKTOP_READOBJECTS, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS,
+    GetThreadDesktop, GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop,
+    UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
+struct AttachedDesktop {
+    original: Option<HDESK>,
+    current: Option<HDESK>,
+}
+
+impl Drop for AttachedDesktop {
+    fn drop(&mut self) {
+        if let Some(orig) = self.original {
+            unsafe {
+                let _ = SetThreadDesktop(orig);
+            }
+        }
+        if let Some(cur) = self.current.take() {
+            unsafe {
+                let _ = CloseDesktop(cur);
+            }
+        }
+    }
+}
+
 thread_local! {
-    static ATTACHED: Cell<Option<HDESK>> = const { Cell::new(None) };
+    static ATTACHED: RefCell<AttachedDesktop> = const {
+        RefCell::new(AttachedDesktop {
+            original: None,
+            current: None,
+        })
+    };
 }
 
 fn name(desk: HDESK) -> Option<String> {
@@ -31,11 +58,8 @@ fn name(desk: HDESK) -> Option<String> {
 
 pub fn on_input_desktop() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
             return true;
         };
         let target = name(input);
@@ -47,11 +71,8 @@ pub fn on_input_desktop() -> bool {
 
 pub fn input_is_secure() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
             return true;
         };
         let target = name(input);
@@ -62,11 +83,14 @@ pub fn input_is_secure() -> bool {
 
 pub fn follow() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let access = DESKTOP_ACCESS_FLAGS(
+            DESKTOP_READOBJECTS.0
+                | DESKTOP_WRITEOBJECTS.0
+                | DESKTOP_HOOKCONTROL.0
+                | DESKTOP_CREATEWINDOW.0
+                | DESKTOP_SWITCHDESKTOP.0,
+        );
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) else {
             return false;
         };
         let current = GetThreadDesktop(GetCurrentThreadId()).ok();
@@ -81,9 +105,14 @@ pub fn follow() -> bool {
             return false;
         }
         debug!("switched to the input desktop {target:?}");
-        if let Some(old) = ATTACHED.replace(Some(input)) {
-            let _ = CloseDesktop(old);
-        }
+        ATTACHED.with_borrow_mut(|state| {
+            if state.original.is_none() {
+                state.original = current;
+            }
+            if let Some(old) = state.current.replace(input) {
+                let _ = CloseDesktop(old);
+            }
+        });
         true
     }
 }

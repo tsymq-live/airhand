@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { IconRefresh } from "../../components/Icons";
 import { PageHeader } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatBytes, formatControlCode, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { ConnectionLogEntry } from "../../lib/types";
@@ -10,20 +10,47 @@ const PAGE_LIMIT = 50;
 
 export function MyConnectionsPage() {
   const { lang, t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const [logs, setLogs] = useState<ConnectionLogEntry[]>([]);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async (nextOffset: number) => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
-    try { setLogs((await api.listUserConnections(PAGE_LIMIT, nextOffset)).logs); setError(null); }
-    catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [t]);
+    try {
+      const res = await api.listUserConnections(PAGE_LIMIT, nextOffset, ac.signal);
+      if (reqSeqRef.current !== seq) return;
+      if (res.logs.length === 0 && nextOffset > 0) {
+        setOffset(Math.max(0, nextOffset - PAGE_LIMIT));
+        return;
+      }
+      setLogs(res.logs);
+      setError(null);
+    } catch (err) {
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (reqSeqRef.current === seq) setLoading(false);
+    }
+  }, []);
 
-  useEffect(() => { void load(offset); }, [offset, load]);
+  useEffect(() => {
+    void load(offset);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [offset, load]);
 
   return (
     <div>

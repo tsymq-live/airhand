@@ -18,6 +18,8 @@ export interface DecoderProfile {
   optimizeForLatency: boolean;
 }
 
+export type DecoderProfiles = Partial<Record<Codec, DecoderProfile>>;
+
 const PROBE_CANDIDATES: Record<Codec, { codec: string; hw: HardwareAcceleration; latency: boolean }[]> = {
   h264: [{ codec: "avc1.640033", hw: "no-preference", latency: true }],
   h265: [
@@ -37,7 +39,15 @@ const PROBE_CANDIDATES: Record<Codec, { codec: string; hw: HardwareAcceleration;
   ],
 };
 
-let matchedProfile: Partial<Record<Codec, DecoderProfile>> = {};
+let matchedProfile: DecoderProfiles = {};
+
+export function getMatchedProfiles(): DecoderProfiles {
+  return { ...matchedProfile };
+}
+
+export function setMatchedProfiles(profiles: DecoderProfiles) {
+  matchedProfile = { ...matchedProfile, ...profiles };
+}
 
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
   switch (codec) {
@@ -152,7 +162,7 @@ export function supportedDecoders(): Promise<Codec[]> {
             ...(cand.latency ? { optimizeForLatency: true } : {}),
           });
           if (r.supported) {
-            matchedProfile[c] = { codec: cand.codec, optimizeForLatency: cand.latency };
+            matchedProfile[c] ??= { codec: cand.codec, optimizeForLatency: cand.latency };
             out.push(c);
             break;
           }

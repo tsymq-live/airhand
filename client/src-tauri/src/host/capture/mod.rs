@@ -433,12 +433,17 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        let mut hub = HUB.lock().unwrap();
-        let mut subs = self.shared.subs.lock().unwrap();
+        let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
+        let mut subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner());
         subs.remove(&self.id);
         if subs.is_empty() {
             self.shared.stop.store(true, Ordering::Release);
-            hub.remove(&self.shared.key);
+            if hub
+                .get(&self.shared.key)
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.shared)))
+            {
+                hub.remove(&self.shared.key);
+            }
         }
     }
 }
@@ -454,12 +459,16 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
         (index, 0, false)
     };
     let want = Want { fps, draw };
-    let mut hub = HUB.lock().unwrap();
+    let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
     let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
     if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
         && !shared.stop.load(Ordering::Acquire)
     {
-        shared.subs.lock().unwrap().insert(id, want);
+        shared
+            .subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, want);
         return Subscription { shared, id };
     }
     let shared = Arc::new(CaptureShared {
@@ -470,16 +479,35 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
     });
     hub.insert(key, Arc::downgrade(&shared));
     let thread_shared = shared.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name(format!("airhand-capture-{index}"))
         .spawn(move || capture_loop(thread_shared))
-        .expect("spawn capture thread");
+    {
+        warn!(screen = index, "can't spawn capture thread: {e}");
+        shared.stop.store(true, Ordering::Release);
+        shared
+            .slot
+            .set_error(Some(format!("can't spawn capture thread: {e}")));
+        if hub
+            .get(&key)
+            .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&shared)))
+        {
+            hub.remove(&key);
+        }
+    }
     Subscription { shared, id }
 }
 
 const REPORT_AFTER: u32 = 4;
 
 fn capture_loop(shared: Arc<CaptureShared>) {
+    struct StopOnExit<'a>(&'a AtomicBool);
+    impl Drop for StopOnExit<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let _stop = StopOnExit(&shared.stop);
     let (index, max_short, system_cursor) = shared.key;
     info!(screen = index, max_short, system_cursor, "capture started");
     raise_priority();
@@ -516,7 +544,12 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                             .slot
                             .set_error((!permission).then(|| wire_detail(&e)));
                     }
-                    std::thread::sleep(Duration::from_millis(250));
+                    for _ in 0..5 {
+                        if shared.stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     continue;
                 }
             },

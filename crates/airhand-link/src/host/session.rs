@@ -363,6 +363,7 @@ where
         .then(|| platform.terminals())
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
+    let mut confirmed = false;
     let result = drive(
         session_id,
         &admitted,
@@ -373,6 +374,7 @@ where
         &mut io.writer,
         &mut terms,
         &|| started.notify_one(),
+        &mut confirmed,
     )
     .await;
     drop(_debug_guard);
@@ -383,7 +385,7 @@ where
     drop(out);
     let result = io.close(session_id, result).await;
     if let Some(t) = terms {
-        t.end(result.is_ok());
+        t.end(confirmed && result.is_ok());
     }
     result
 }
@@ -399,6 +401,7 @@ async fn drive<P: Platform>(
     writer: &mut Writer,
     terms: &mut Option<SessionTerms>,
     started: &(dyn Fn() + Sync),
+    confirmed: &mut bool,
 ) -> Result<()> {
     if kick.has_changed().unwrap_or(false) {
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
@@ -418,9 +421,7 @@ async fn drive<P: Platform>(
         })
         .await?;
     info!(session_id, "session started");
-    started();
     let mut confirm = incoming.confirmation();
-    let mut confirmed = false;
     let confirm_by = Instant::now() + CONFIRM_TIMEOUT;
     let mut watchdog = tokio::time::interval(WATCHDOG);
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -432,18 +433,19 @@ async fn drive<P: Platform>(
             return Ok(());
         }
         tokio::select! {
-            c = &mut confirm, if !confirmed => {
+            c = &mut confirm, if !*confirmed => {
                 if c.is_err() {
                     return Ok(());
                 }
-                confirmed = true;
+                *confirmed = true;
                 info!(session_id, "the controller confirmed the handshake");
                 platform.confirmed();
+                started();
             }
-            () = tokio::time::sleep_until(confirm_by), if !confirmed => {
+            () = tokio::time::sleep_until(confirm_by), if !*confirmed => {
                 bail!("the controller didn't confirm the handshake");
             }
-            req = incoming.recv() => {
+            req = incoming.recv(), if *confirmed => {
                 match req {
                     None => return Ok(()),
                     Some(Request::Terminal(r)) => match terms {
@@ -605,6 +607,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let _bulk = _bulk;
             let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
+            let mut confirmed = false;
             drive(
                 7,
                 &admitted(admission),
@@ -615,6 +618,7 @@ mod tests {
                 &mut writer,
                 &mut None,
                 &|| {},
+                &mut confirmed,
             )
             .await
         });

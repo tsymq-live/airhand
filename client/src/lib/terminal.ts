@@ -61,10 +61,12 @@ async function copyText(text: string): Promise<boolean> {
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
+    try {
+      ta.select();
+      return document.execCommand("copy");
+    } finally {
+      ta.remove();
+    }
   }
 }
 
@@ -139,6 +141,20 @@ export class TerminalSession {
   private acked = 0;
   private ackTimer: number | undefined;
   private openTimer: number | undefined;
+  private appLocked = false;
+
+  setAppLocked(locked: boolean) {
+    if (this.appLocked === locked) return;
+    this.appLocked = locked;
+    if (locked) this.term.blur();
+  }
+
+  private clearSessionTimers() {
+    clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
+    clearTimeout(this.openTimer);
+    this.openTimer = undefined;
+  }
 
   constructor(code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
     this.code = code;
@@ -265,7 +281,8 @@ export class TerminalSession {
     this.sid = null;
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
-    clearTimeout(this.ackTimer);
+    this.retryTimer = undefined;
+    this.clearSessionTimers();
     const kind = reason?.kind;
     let delay: number;
     if (kind === "hostOffline") {
@@ -329,9 +346,10 @@ export class TerminalSession {
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
-    clearTimeout(this.ackTimer);
+    this.retryTimer = undefined;
     clearTimeout(this.resizeTimer);
-    clearTimeout(this.openTimer);
+    this.resizeTimer = undefined;
+    this.clearSessionTimers();
     if (this.sid !== null) {
       this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
       this.command({ cmd: "disconnect", sid: this.sid });
@@ -361,7 +379,12 @@ export class TerminalSession {
   }
 
   restart() {
+    if (this.disposed) return;
+    this.clearSessionTimers();
     this.token = null;
+    this.received = 0;
+    this.processed = 0;
+    this.acked = 0;
     this.termState = "opening";
     this.exitCode = null;
     this.termError = null;
@@ -402,10 +425,12 @@ export class TerminalSession {
         break;
       }
       case "terminalOutput": {
-        if (ev.term !== this.termId) return;
+        const termId = this.termId;
+        if (ev.term !== termId) return;
         this.received += ev.bytes;
         const end = this.received;
         this.term.write(ev.data, () => {
+          if (this.disposed || this.termId !== termId) return;
           this.processed = Math.max(this.processed, end);
           this.scheduleAck();
         });
@@ -413,6 +438,10 @@ export class TerminalSession {
       }
       case "terminalExited":
         if (ev.term !== this.termId) return;
+        this.clearSessionTimers();
+        this.received = 0;
+        this.processed = 0;
+        this.acked = 0;
         this.termState = "exited";
         this.exitCode = ev.code;
         this.token = null;
@@ -433,6 +462,11 @@ export class TerminalSession {
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.clearSessionTimers();
+        this.received = 0;
+        this.processed = 0;
+        this.acked = 0;
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
         } else {
@@ -469,7 +503,7 @@ export class TerminalSession {
   }
 
   private input(data: string) {
-    if (this.sid === null || this.termState !== "open" || !data) return;
+    if (this.appLocked || this.disposed || this.sid === null || this.termState !== "open" || !data) return;
     if (data.length > MAX_PASTE) data = data.slice(0, cut(data, MAX_PASTE));
     for (const part of chunks(data, INPUT_CHUNK)) {
       this.command({ cmd: "terminalInput", sid: this.sid, term: this.termId, data: part });
@@ -488,6 +522,7 @@ export class TerminalSession {
   }
 
   private onKey(e: KeyboardEvent): boolean {
+    if (this.appLocked) return false;
     if (e.type !== "keydown") return true;
     const mod = OS === "mac" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (!mod || e.altKey) return true;
@@ -509,15 +544,17 @@ export class TerminalSession {
   }
 
   private async pasteClipboard() {
+    if (this.appLocked || this.disposed) return;
     try {
       const text = await api.localClipboardText();
-      if (text) this.paste(text);
+      if (!this.appLocked && !this.disposed && text) this.paste(text);
     } catch {
     }
     this.focus();
   }
 
   paste(text: string) {
+    if (this.appLocked || this.disposed) return;
     this.term.paste(text.slice(0, cut(text, MAX_PASTE)));
   }
 
@@ -550,6 +587,7 @@ export class TerminalSession {
   }
 
   focus() {
+    if (this.appLocked || this.disposed) return;
     this.term.focus();
   }
 

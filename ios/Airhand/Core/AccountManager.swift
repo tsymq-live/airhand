@@ -359,13 +359,36 @@ final class AccountManager {
         req["server"] = s.server
         req["fingerprint"] = s.fingerprint
         req["trust"] = s.trustJson
+        req["trusts"] = s.trustsJson
         req["apiUrl"] = apiOverride ?? apiUrl ?? session?.apiUrl ?? serverInfo?.publicApiUrl ?? NSNull()
         req["token"] = (explicitToken ? tokenOverride : currentToken) ?? NSNull()
         req["op"] = op
         let raw = Json.string(req)
-        let respStr = await Task.detached(priority: .userInitiated) {
-            Native.accountCall(raw)
-        }.value
+        let respStr: String = try await withCheckedThrowingContinuation { cont in
+            let doneLock = UnfairLock()
+            var finished = false
+            let timeoutWork = DispatchWorkItem {
+                doneLock.lock()
+                let win = !finished
+                if win { finished = true }
+                doneLock.unlock()
+                if win {
+                    cont.resume(throwing: AccountError(code: "timeout", message: "Account request timed out"))
+                }
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 35, execute: timeoutWork)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = Native.accountCall(raw)
+                doneLock.lock()
+                let win = !finished
+                if win { finished = true }
+                doneLock.unlock()
+                timeoutWork.cancel()
+                if win {
+                    cont.resume(returning: res)
+                }
+            }
+        }
         guard let parsed = Json.parse(respStr) else {
             throw AccountError(code: "invalid_response", message: "Invalid native account response")
         }
@@ -750,15 +773,21 @@ final class AccountManager {
         }
     }
 
+    static func buildOauthUrl(base: String, provider: String, ticketId: String) -> String {
+        var trimmed = base
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let p = provider.addingPercentEncoding(withAllowedCharacters: allowed) ?? provider
+        let t = ticketId.addingPercentEncoding(withAllowedCharacters: allowed) ?? ticketId
+        return "\(trimmed)/api/auth/oauth/\(p)/start?ticketId=\(t)"
+    }
+
     func oauthUrl(_ provider: String, start: BrowserLoginStart) -> String {
         let fallbackBase = start.loginUrl.contains("/manage/login")
             ? start.loginUrl.components(separatedBy: "/manage/login").first
             : start.loginUrl.components(separatedBy: "/login").first
         let baseRaw = start.resolvedApiUrl ?? apiUrl ?? fallbackBase ?? ""
-        let base = baseRaw.hasSuffix("/") ? String(baseRaw.dropLast()) : baseRaw
-        let t = start.ticketId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.ticketId
-        let s = start.pollSecret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.pollSecret
-        return "\(base)/api/auth/oauth/\(provider)/start?ticket=\(t)&poll_secret=\(s)"
+        return Self.buildOauthUrl(base: baseRaw, provider: provider, ticketId: start.ticketId)
     }
 
     private func startPollLoop(_ start: BrowserLoginStart) {
@@ -777,7 +806,7 @@ final class AccountManager {
                         apiOverride: start.resolvedApiUrl,
                     )
                     switch res.str("status") {
-                    case "completed":
+                    case "approved":
                         if let tok = res.str("token"), !tok.isEmpty, let uObj = res.obj("user") {
                             self.applySession(token: tok, user: parseUser(uObj), resolvedApi: start.resolvedApiUrl)
                             self.browserLoginPending = false

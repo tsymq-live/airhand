@@ -132,6 +132,11 @@ export class GamepadHub {
       window.addEventListener("gamepadconnected", onChange);
       window.addEventListener("gamepaddisconnected", onChange);
     }
+    if (typeof document !== "undefined" && source) {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") this.onHidden();
+      });
+    }
   }
 
   get pads(): LocalPad[] {
@@ -152,6 +157,7 @@ export class GamepadHub {
 
   claim(t: GamepadTarget) {
     if (this.target === t) return;
+    if (this.target) this.release(this.target);
     this.stopRumble();
     this.target = t;
     this.sent.fill(null);
@@ -201,9 +207,23 @@ export class GamepadHub {
     this.applyRumble(pad, performance.now());
   }
 
+  private onHidden() {
+    if (!this.target) return;
+    const rest: InputEvent[] = [];
+    this.sent.forEach((s, pad) => {
+      if (s && !atRest(s)) rest.push(padEvent(pad, REST));
+      this.sent[pad] = null;
+    });
+    if (rest.length) this.target.gamepadInput(rest, true);
+    this.stopRumble();
+  }
+
   poll() {
     if (!this.target) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      this.onHidden();
+      return;
+    }
     const all = this.gamepads();
     const events: InputEvent[] = [];
     let urgent = false;

@@ -137,6 +137,11 @@ fn compile(entry: PCSTR, profile: PCSTR) -> Result<Vec<u8>> {
 
 impl HdrToSdr {
     fn new(device: &ID3D11Device, sdr_white: f32) -> Result<Self> {
+        let sdr_white = if sdr_white.is_finite() {
+            sdr_white.clamp(0.1, 100.0)
+        } else {
+            1.0
+        };
         let (mut commands, mut vertex, mut pixel, mut white) = (None, None, None, None);
         let constants = [1.0 / sdr_white, 0.0, 0.0, 0.0];
         let desc = D3D11_BUFFER_DESC {
@@ -376,7 +381,7 @@ mod tests {
                     }
                     let mut map = D3D11_MAPPED_SUBRESOURCE::default();
                     ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-                    copy_mapped(&map, w, h, Rotation::None, &mut result);
+                    copy_mapped(&map, w, h, Rotation::None, &mut result)?;
                     ctx.Unmap(&staging, 0);
                 }
                 let expected: [u8; 24] = [

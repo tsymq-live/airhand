@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { Drawer } from "../../components/Drawer";
 import { FilterBar } from "../../components/FilterBar";
@@ -7,7 +7,7 @@ import { ConfirmModal, Modal } from "../../components/Modal";
 import { Pagination } from "../../components/Pagination";
 import { useToast } from "../../components/Toast";
 import { KvGrid, OnlineBadge, PageHeader, SwitchRow, useSelection } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatControlCode, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { AdminUserDetail, AdminUserView, BatchUsersAction, UserRecord } from "../../lib/types";
@@ -45,7 +45,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [limit, setLimit] = useState(25);
   const [offset, setOffset] = useState(0);
-  const [batchConfirm, setBatchConfirm] = useState<BatchUsersAction | null>(null);
+  const [batchConfirm, setBatchConfirm] = useState<{ action: BatchUsersAction; ids: string[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,7 +60,23 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+
+  useEffect(() => () => {
+    listAbortRef.current?.abort();
+    detailAbortRef.current?.abort();
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++listSeqRef.current;
+    listAbortRef.current?.abort();
+    const ac = new AbortController();
+    listAbortRef.current = ac;
     setLoading(true);
     try {
       const res = await api.adminListUsers({
@@ -68,25 +84,46 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
         role: roleFilter === "all" ? undefined : roleFilter,
         status: statusFilter === "all" ? undefined : statusFilter,
         limit, offset,
-      });
+      }, ac.signal);
+      if (seq !== listSeqRef.current) return;
+      if (res.users.length === 0 && offset > 0) {
+        const maxOffset = res.total > 0 ? Math.floor((res.total - 1) / limit) * limit : 0;
+        const nextOffset = maxOffset < offset ? maxOffset : Math.max(0, offset - limit);
+        setOffset(nextOffset);
+        return;
+      }
       setUsers(res.users);
       setTotal(res.total);
       clearSel();
       setError(null);
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [appliedSearch, roleFilter, statusFilter, limit, offset, t]);
+    } catch (err) {
+      if (isAbortError(err) || seq !== listSeqRef.current) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (seq === listSeqRef.current) setLoading(false);
+    }
+  }, [appliedSearch, roleFilter, statusFilter, limit, offset]);
 
   useEffect(() => { void load(); }, [load]);
 
   const loadDetail = useCallback(async (userId: string) => {
+    const seq = ++detailSeqRef.current;
+    detailAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
     setDetailLoading(true);
     try {
-      setDetailData(await api.adminUserDetail(userId));
+      const data = await api.adminUserDetail(userId, ac.signal);
+      if (seq !== detailSeqRef.current) return;
+      setDetailData(data);
       setDetailError(null);
-    } catch (err) { setDetailError(apiErrorMessage(err, t)); }
-    finally { setDetailLoading(false); }
-  }, [t]);
+    } catch (err) {
+      if (isAbortError(err) || seq !== detailSeqRef.current) return;
+      setDetailError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (seq === detailSeqRef.current) setDetailLoading(false);
+    }
+  }, []);
 
   const openDetail = (userId: string) => {
     setDetailUserId(userId);
@@ -100,17 +137,18 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
     setSaving(true);
     try { await fn(); }
     catch (err) {
-      const msg = apiErrorMessage(err, t);
+      const msg = apiErrorMessage(err, tRef.current);
       if (onModal) setModalError(msg); else toast(msg, "danger");
     } finally { setSaving(false); }
   };
 
-  const handleBatchConfirm = () => { if (batchConfirm && selectedIds.length > 0) void runBusy(async () => {
-    const res = await api.adminBatchUsers(selectedIds, batchConfirm);
+  const handleBatchConfirm = () => { if (batchConfirm && batchConfirm.ids.length > 0) void runBusy(async () => {
+    const target = batchConfirm;
+    const res = await api.adminBatchUsers(target.ids, target.action);
     setBatchConfirm(null);
-    toast(t.users.batchResultToast.replace("{affected}", String(res.affected)).replace("{skipped}", String(res.skipped)), "good");
+    toast(tRef.current.users.batchResultToast.replace("{affected}", String(res.affected)).replace("{skipped}", String(res.skipped)), "good");
     await load();
-    if (detailUserId && selectedIds.includes(detailUserId)) void loadDetail(detailUserId);
+    if (detailUserId && target.ids.includes(detailUserId)) void loadDetail(detailUserId);
   }); };
 
   const handleRevokeAll = () => { if (detailData) void runBusy(async () => {
@@ -182,8 +220,8 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
   }); };
 
   const allSelected = users.length > 0 && users.every((u) => selectedIds.includes(u.id));
-  const batchConfirmBody = (batchConfirm === "disable" ? t.users.batchDisableBody
-    : batchConfirm === "enable" ? t.users.batchEnableBody : t.users.batchRevokeBody).replace("{n}", String(selectedIds.length));
+  const batchConfirmBody = (batchConfirm?.action === "disable" ? t.users.batchDisableBody
+    : batchConfirm?.action === "enable" ? t.users.batchEnableBody : t.users.batchRevokeBody).replace("{n}", String(batchConfirm?.ids.length ?? 0));
 
   const emailBadge = (verified: boolean) => (
     <span className={`badge ${verified ? "badge-good" : "badge-warn"}`}>
@@ -219,9 +257,9 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
         </FilterBar>
 
         <BatchActionBar count={selectedIds.length} onClear={clearSel}>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm("enable")}>{t.users.batchEnable}</button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm("revoke_sessions")}><IconPower /><span>{t.users.batchRevoke}</span></button>
-          <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchConfirm("disable")}>{t.users.batchDisable}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm({ action: "enable", ids: [...selectedIds] })}>{t.users.batchEnable}</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm({ action: "revoke_sessions", ids: [...selectedIds] })}><IconPower /><span>{t.users.batchRevoke}</span></button>
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchConfirm({ action: "disable", ids: [...selectedIds] })}>{t.users.batchDisable}</button>
         </BatchActionBar>
 
         {error ? <div className="alert alert-danger" style={{ marginBottom: "14px" }}>{error}</div> : null}
@@ -282,7 +320,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
         open={detailUserId !== null}
         title={detailData ? `${t.users.detailTitle}: ${detailData.user.displayName || detailData.user.username}` : t.users.detailTitle}
         subtitle={detailData ? `@${detailData.user.username} · ${detailData.user.id}` : detailUserId ?? undefined}
-        onClose={() => setDetailUserId(null)}
+        onClose={() => { detailSeqRef.current += 1; detailAbortRef.current?.abort(); setDetailUserId(null); setDetailData(null); setDetailError(null); setDetailLoading(false); }}
         headerActions={detailUserId ? (
           <>
             {detailData ? <button type="button" className="btn btn-danger btn-sm" onClick={() => setRevokeAllOpen(true)}><IconPower /><span>{t.users.revokeAllSessions}</span></button> : null}
@@ -383,7 +421,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
 
       <ConfirmModal
         open={batchConfirm !== null} title={t.users.batchConfirmTitle} body={batchConfirmBody}
-        confirmLabel={t.common.confirm} danger={batchConfirm === "disable"} busy={saving}
+        confirmLabel={t.common.confirm} danger={batchConfirm?.action === "disable"} busy={saving}
         onConfirm={handleBatchConfirm} onClose={() => setBatchConfirm(null)}
       />
 

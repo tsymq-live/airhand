@@ -63,7 +63,7 @@ impl Loopback {
                     receive(sb, &rx);
                 }
             },
-            move |e| stop.lock().unwrap().stopped = Some(e),
+            move |e| stop.lock().unwrap_or_else(|e| e.into_inner()).stopped = Some(e),
         )?;
         tracing::info!("audio capture opened (ScreenCaptureKit)");
         Ok(Self {
@@ -73,7 +73,7 @@ impl Loopback {
     }
 
     pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
-        let mut inbox = self.inbox.lock().unwrap();
+        let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = inbox.stopped.take() {
             bail!("the system stopped the audio capture ({e})");
         }
@@ -88,7 +88,7 @@ impl Loopback {
 
 fn receive(sb: &CMSampleBuffer, inbox: &Mutex<Inbox>) {
     let captured = macos::instant_from_host_time(unsafe { sb.presentation_time_stamp() });
-    let mut inbox = inbox.lock().unwrap();
+    let mut inbox = inbox.lock().unwrap_or_else(|e| e.into_inner());
     let before = inbox.pcm.len();
     match append_stereo(sb, &mut inbox.pcm) {
         Ok(()) => {
@@ -129,7 +129,7 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     let planar = asbd.mFormatFlags & FLAG_NON_INTERLEAVED != 0;
 
     let mut size = 0usize;
-    unsafe {
+    let probe_status = unsafe {
         sb.audio_buffer_list_with_retained_block_buffer(
             &mut size,
             std::ptr::null_mut(),
@@ -140,6 +140,11 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
             std::ptr::null_mut(),
         )
     };
+    if probe_status != 0 || size == 0 {
+        bail!(
+            "CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer size failed: {probe_status}"
+        );
+    }
     let words = size.max(size_of::<AudioBufferList>()).div_ceil(8);
     let mut storage = vec![0u64; words];
     let list = storage.as_mut_ptr().cast::<AudioBufferList>();
@@ -160,10 +165,22 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
     }
     let _block = std::ptr::NonNull::new(block).map(|b| unsafe { CFRetained::from_raw(b) });
     let n = unsafe { (*list).mNumberBuffers } as usize;
+    let needed = std::mem::offset_of!(AudioBufferList, mBuffers)
+        .checked_add(
+            n.checked_mul(size_of::<AudioBuffer>())
+                .ok_or_else(|| anyhow!("AudioBufferList count overflow"))?,
+        )
+        .ok_or_else(|| anyhow!("AudioBufferList size overflow"))?;
+    if needed > words * 8 {
+        bail!(
+            "AudioBufferList exceeds allocation: {needed} > {}",
+            words * 8
+        );
+    }
     let buffers: &[AudioBuffer] =
         unsafe { std::slice::from_raw_parts((&raw const (*list).mBuffers).cast(), n) };
     let plane = |b: &AudioBuffer| -> &[f32] {
-        if b.mData.is_null() {
+        if b.mData.is_null() || b.mDataByteSize < 4 {
             &[]
         } else {
             unsafe { std::slice::from_raw_parts(b.mData.cast(), b.mDataByteSize as usize / 4) }

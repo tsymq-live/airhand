@@ -12,6 +12,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -34,9 +35,51 @@ object ClipFiles {
     const val ACTION_SAVE = "app.airhandplus.android.SAVE_CLIP_FILES"
     const val EXTRA_KEY = "key"
     private const val CHUNK = 1 shl 20
+    internal const val MAX_PATH_DEPTH = 64
+
+    internal fun isValidSegment(seg: String): Boolean {
+        if (seg.isEmpty() || seg == "." || seg == "..") return false
+        for (ch in seg) {
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '\u0000' || Character.isISOControl(ch)) return false
+        }
+        return true
+    }
+
+    internal fun isValidPath(path: List<String>): Boolean =
+        path.isNotEmpty() && path.size <= MAX_PATH_DEPTH && path.all(::isValidSegment)
+
+    internal fun sanitizeOfferName(raw: String?, used: MutableSet<String>): String {
+        val sb = StringBuilder()
+        for (ch in raw.orEmpty()) {
+            sb.append(
+                if (ch == '/' || ch == '\\' || ch == ':' || ch == '\u0000' || Character.isISOControl(ch)) '_' else ch,
+            )
+        }
+        var clean = sb.toString().trim()
+        if (clean.length > 200) clean = clean.take(200).trim()
+        if (clean.isEmpty() || clean == "." || clean == "..") clean = "file"
+        if (used.add(clean)) return clean
+        val dot = clean.lastIndexOf('.')
+        val stem = if (dot > 0) clean.substring(0, dot) else clean
+        val ext = if (dot > 0) clean.substring(dot) else ""
+        var n = 2
+        while (true) {
+            val cand = "$stem ($n)$ext"
+            if (used.add(cand)) return cand
+            n++
+        }
+    }
+
+    class OfferedFiles(val metaJson: String, val fds: IntArray) {
+        fun closeAll() {
+            for (fd in fds) {
+                if (fd > 2) runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            }
+        }
+    }
 
     data class Entry(val path: List<String>, val kind: String, val size: Long, val mtime: Long) {
-        val name get() = path.last()
+        val name get() = path.lastOrNull() ?: ""
 
         companion object {
             fun parse(o: JSONObject): Entry {
@@ -51,6 +94,8 @@ object ClipFiles {
         }
     }
 
+    private class Dest(val out: OutputStream, val commit: () -> Unit, val abort: () -> Unit)
+
     private val offers = ConcurrentHashMap<Long, List<Entry>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -63,7 +108,14 @@ object ClipFiles {
             .apply { for (p in e.path) appendPath(p) }.build()
 
     fun apply(context: Context, key: Long, items: JSONArray) {
-        val entries = (0 until items.length()).map { Entry.parse(items.getJSONObject(it)) }
+        val entries = (0 until items.length())
+            .mapNotNull { i -> items.optJSONObject(i)?.let { runCatching { Entry.parse(it) }.getOrNull() } }
+            .filter { isValidPath(it.path) && it.size >= 0L }
+        if (entries.isEmpty()) {
+            offers.remove(key)
+            Native.filesReady(key)
+            return
+        }
         offers[key] = entries
         while (offers.size > 8) offers.keys.minOrNull()?.let { offers.remove(it) }
         val files = entries.filter { it.kind == "file" }
@@ -111,8 +163,12 @@ object ClipFiles {
             var failed: String? = null
             for (item in entries) {
                 when (item.kind) {
-                    "file" -> if (!saveFile(app, key, item, item.path)) failed = item.name
+                    "file" -> if (!isValidPath(item.path) || !saveFile(app, key, item, item.path)) failed = item.name
                     "dir" -> {
+                        if (!isValidPath(item.path)) {
+                            failed = item.name
+                            continue
+                        }
                         val r = JSONObject(Native.filesList(key, JSONArray(item.path).toString(), true))
                         val list = r.optJSONArray("entries")
                         if (list == null) {
@@ -120,10 +176,15 @@ object ClipFiles {
                             continue
                         }
                         for (i in 0 until list.length()) {
-                            val e = Entry.parse(list.getJSONObject(i))
+                            val obj = list.optJSONObject(i) ?: continue
+                            val e = runCatching { Entry.parse(obj) }.getOrNull() ?: continue
                             if (e.kind != "file") continue
                             val full = item.path + e.path
-                            if (!saveFile(app, key, e.copy(path = full), full)) failed = e.name
+                            if (!isValidPath(e.path) || !isValidPath(full) || e.size < 0L ||
+                                !saveFile(app, key, e.copy(path = full), full)
+                            ) {
+                                failed = e.path.lastOrNull() ?: item.name
+                            }
                         }
                     }
                 }
@@ -145,19 +206,25 @@ object ClipFiles {
     }
 
     private fun saveFile(context: Context, key: Long, e: Entry, path: List<String>): Boolean {
+        if (!isValidPath(path)) return false
         val dirs = path.dropLast(1)
+        var dest: Dest? = null
         return runCatching {
-            val (out, done) = open(context, dirs, e.name)
-            out.use { copy(key, path, e, it) }
-            done()
+            dest = open(context, dirs, e.name)
+            dest!!.out.use { copy(key, path, e, it) }
+            dest!!.commit()
             true
         }.getOrElse {
+            dest?.abort()
             Log.w(TAG, "saving ${e.name} failed", it)
             false
         }
     }
 
-    private fun open(context: Context, dirs: List<String>, name: String): Pair<OutputStream, () -> Unit> {
+    private fun open(context: Context, dirs: List<String>, name: String): Dest {
+        if (!isValidSegment(name) || !dirs.all(::isValidSegment) || dirs.size + 1 > MAX_PATH_DEPTH) {
+            error("invalid path")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rel = (listOf(Environment.DIRECTORY_DOWNLOADS, "Airhand Plus") + dirs).joinToString("/")
             val values = ContentValues().apply {
@@ -167,15 +234,38 @@ object ClipFiles {
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("can't create $name")
-            val out = resolver.openOutputStream(uri) ?: error("can't write $name")
-            return Pair(out) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+            val out = try {
+                resolver.openOutputStream(uri) ?: error("can't write $name")
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
+            return Dest(
+                out = out,
+                commit = {
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                },
+                abort = {
+                    runCatching { resolver.delete(uri, null, null) }
+                },
+            )
         }
-        val dir = File(legacyDir(context), dirs.joinToString(File.separator)).apply { mkdirs() }
-        return Pair(File(dir, name).outputStream()) {}
+        val root = legacyDir(context).apply { mkdirs() }.canonicalFile
+        val dir = File(root, dirs.joinToString(File.separator)).apply { mkdirs() }.canonicalFile
+        if (dir != root && !dir.path.startsWith(root.path + File.separator)) {
+            error("path outside download directory")
+        }
+        val target = File(dir, name).canonicalFile
+        if (!target.path.startsWith(root.path + File.separator)) {
+            error("path outside download directory")
+        }
+        return Dest(
+            out = target.outputStream(),
+            commit = {},
+            abort = { runCatching { target.delete() } },
+        )
     }
 
     private fun legacyDir(context: Context) =
@@ -200,35 +290,38 @@ object ClipFiles {
         }
     }
 
-    fun offer(context: Context, uris: List<Uri>, send: (JSONArray) -> Boolean): Boolean {
-        val files = JSONArray()
+    fun offer(context: Context, uris: List<Uri>, send: (OfferedFiles) -> Boolean): Boolean {
+        val metas = JSONArray()
+        val fds = ArrayList<Int>()
+        val usedNames = HashSet<String>()
         for (uri in uris) {
             runCatching {
-                var name = uri.lastPathSegment ?: "file"
+                var rawName = uri.lastPathSegment ?: "file"
                 var size = -1L
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
                     if (c.moveToFirst()) {
-                        c.getString(0)?.let { name = it }
+                        c.getString(0)?.let { rawName = it }
                         if (!c.isNull(1)) size = c.getLong(1)
                     }
                 }
                 val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
-                if (size < 0) size = pfd.statSize
-                if (size < 0) {
-                    pfd.close()
-                    return@runCatching
+                var detached = false
+                try {
+                    if (size < 0) size = pfd.statSize
+                    if (size < 0) return@runCatching
+                    val safeName = sanitizeOfferName(rawName, usedNames)
+                    val meta = JSONObject().put("name", safeName).put("size", size)
+                    val fd = pfd.detachFd()
+                    detached = true
+                    metas.put(meta)
+                    fds.add(fd)
+                } finally {
+                    if (!detached) runCatching { pfd.close() }
                 }
-                files.put(JSONObject().put("name", name.replace('/', '_')).put("size", size).put("fd", pfd.detachFd()))
             }.onFailure { Log.w(TAG, "can't open a shared file", it) }
         }
-        if (files.length() == 0) return false
-        return send(files)
-    }
-
-    fun closeFds(files: JSONArray) {
-        for (i in 0 until files.length()) {
-            runCatching { android.os.ParcelFileDescriptor.adoptFd(files.getJSONObject(i).getInt("fd")).close() }
-        }
+        if (fds.isEmpty()) return false
+        return send(OfferedFiles(metas.toString(), fds.toIntArray()))
     }
 
     class SaveReceiver : BroadcastReceiver() {

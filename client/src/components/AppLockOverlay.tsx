@@ -8,13 +8,15 @@ import { Logo } from "./Logo";
 export function AppLockOverlay() {
   const t = useT();
   const locked = useStore((s) => s.appLocked);
-  const hasPassword = useStore((s) => Boolean(s.settings?.security.hasLockPassword));
+  const settings = useStore((s) => s.settings);
+  const hasPassword = Boolean(settings?.security.hasLockPassword);
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cooldownSecs, setCooldownSecs] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!locked) {
@@ -24,8 +26,35 @@ export function AppLockOverlay() {
       setCooldownSecs(0);
       return;
     }
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [locked]);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !overlayRef.current?.contains(active)) {
+      active.blur();
+    }
+    const raf = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [locked, hasPassword]);
+
+  useEffect(() => {
+    if (!locked || (!hasPassword && settings !== null)) return;
+    const trap = (e: KeyboardEvent) => {
+      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
+        e.preventDefault();
+      }
+      if (settings === null) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const target = e.target as Node | null;
+      if (!target || !overlayRef.current?.contains(target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", trap, true);
+    return () => window.removeEventListener("keydown", trap, true);
+  }, [locked, hasPassword, settings]);
 
   useEffect(() => {
     if (cooldownSecs <= 0) return;
@@ -35,7 +64,30 @@ export function AppLockOverlay() {
     return () => clearInterval(id);
   }, [cooldownSecs > 0]);
 
-  if (!locked || !hasPassword) return null;
+  if (!locked) return null;
+  if (settings === null) {
+    return (
+      <div
+        ref={overlayRef}
+        className="app-lock-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("appLock.title")}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="app-lock-card">
+          <div className="app-lock-brand">
+            <Logo size={48} />
+            <span className="app-lock-badge">
+              <IconLock size={16} />
+            </span>
+          </div>
+          <span className="spinner" />
+        </div>
+      </div>
+    );
+  }
+  if (!hasPassword) return null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,6 +105,8 @@ export function AppLockOverlay() {
         setError(t("appLock.wrongPassword"));
         inputRef.current?.select();
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -60,6 +114,7 @@ export function AppLockOverlay() {
 
   return (
     <div
+      ref={overlayRef}
       className="app-lock-overlay"
       role="dialog"
       aria-modal="true"

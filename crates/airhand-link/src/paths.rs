@@ -122,15 +122,14 @@ impl Paths {
     }
 
     pub(crate) fn report_broken(&self, conn: &Connection) {
-        let current = self
-            .0
-            .state
-            .lock()
-            .unwrap()
+        let mut st = self.0.state.lock().unwrap();
+        let current = st
             .direct
             .as_ref()
             .is_some_and(|d| d.conn.stable_id() == conn.stable_id());
         if current {
+            st.media_direct = false;
+            drop(st);
             self.0.broken.send_modify(|n| *n += 1);
         }
     }

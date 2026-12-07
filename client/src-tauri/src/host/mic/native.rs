@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::ptr::NonNull;
 
 use airhand_proto::session::MicState;
@@ -76,9 +76,10 @@ pub(super) fn identifiers() -> (CString, CString) {
 }
 
 fn message(buf: &[c_char]) -> String {
-    unsafe { CStr::from_ptr(buf.as_ptr()) }
-        .to_string_lossy()
-        .into_owned()
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len()) };
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..len]).into_owned()
 }
 
 #[cfg(target_os = "macos")]
@@ -147,9 +148,13 @@ impl Output for Device {
     }
 
     fn write(&mut self, frames: usize, fill: &mut dyn FnMut(&mut [u8])) -> Result<()> {
-        self.scratch.resize(frames * self.format().block_align, 0);
+        let count = u32::try_from(frames).map_err(|_| anyhow!("frame count overflow: {frames}"))?;
+        let bytes = frames
+            .checked_mul(self.format().block_align)
+            .ok_or_else(|| anyhow!("buffer size overflow"))?;
+        self.scratch.resize(bytes, 0);
         fill(&mut self.scratch);
-        unsafe { ah_mic_write(self.handle.as_ptr(), self.scratch.as_ptr(), frames as u32) };
+        unsafe { ah_mic_write(self.handle.as_ptr(), self.scratch.as_ptr(), count) };
         Ok(())
     }
 }

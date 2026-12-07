@@ -52,6 +52,7 @@ pub struct Bindings {
     entries: HashMap<u32, Binding>,
     retired: HashMap<u32, i64>,
     store: Option<Arc<Store>>,
+    worker: Option<std::thread::JoinHandle<()>>,
     key: [u8; 32],
 }
 
@@ -144,7 +145,7 @@ fn writer(mut db: Connection, store: Arc<Store>) {
             (std::mem::take(&mut s.dirty), s.queued)
         };
         let result = (|| -> rusqlite::Result<()> {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for (code, row) in &batch {
                 if !matches!(row, Some(Row::Bound(_))) {
                     tx.execute("DELETE FROM fixed_codes WHERE code = ?1", [code])?;
@@ -207,6 +208,7 @@ impl Bindings {
                 entries: HashMap::new(),
                 retired: HashMap::new(),
                 store: None,
+                worker: None,
                 key: rand::random(),
             });
         };
@@ -227,7 +229,7 @@ impl Bindings {
             committed: watch::Sender::new(0),
         });
         let worker = store.clone();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("airhand-codes".into())
             .spawn(move || writer(db, worker))
             .context("can't start the code persistence worker")?;
@@ -235,6 +237,7 @@ impl Bindings {
             entries,
             retired,
             store: Some(store),
+            worker: Some(handle),
             key,
         })
     }
@@ -255,7 +258,6 @@ impl Bindings {
         self.entries.contains_key(&code)
     }
 
-    #[cfg(test)]
     pub fn is_retired(&self, code: u32) -> bool {
         self.retired.contains_key(&code)
     }
@@ -370,7 +372,10 @@ impl Drop for Bindings {
     fn drop(&mut self) {
         if let Some(store) = &self.store {
             store.state.lock().unwrap().stop = true;
-            store.cv.notify_one();
+            store.cv.notify_all();
+        }
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
         }
     }
 }

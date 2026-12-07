@@ -32,6 +32,7 @@ struct Sub {
     ctl: Outbox,
     seq: u32,
     last: Option<Instant>,
+    need_start: bool,
 }
 
 impl AudioHub {
@@ -49,7 +50,10 @@ impl AudioHub {
     }
 
     pub fn subscribe(&self, id: u64, tx: mpsc::Sender<Bytes>, ctl: Outbox) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if st.subs.contains_key(&id) {
+            return;
+        }
         if let Some(detail) = &st.failure {
             let _ = ctl.send(&HostMsg::Notice(Some(Notice::AudioFailed {
                 detail: detail.clone(),
@@ -63,6 +67,7 @@ impl AudioHub {
                 ctl,
                 seq: 0,
                 last: None,
+                need_start: true,
             },
         );
         drop(st);
@@ -72,7 +77,7 @@ impl AudioHub {
     }
 
     pub fn unsubscribe(&self, id: u64) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let removed = st.subs.remove(&id).is_some();
         let empty = st.subs.is_empty();
         drop(st);
@@ -82,11 +87,11 @@ impl AudioHub {
     }
 
     pub fn push(&self, data: &[u8], capture_us: u64) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        let mut closed = Vec::new();
         for (id, s) in st.subs.iter_mut() {
-            let start = s.last.is_none_or(|t| now.duration_since(t) > GAP);
-            s.last = Some(now);
+            let start = s.need_start || s.last.is_none_or(|t| now.duration_since(t) > GAP);
             s.seq = s.seq.wrapping_add(1);
             let header = AudioHeader {
                 seq: s.seq,
@@ -94,14 +99,37 @@ impl AudioHub {
                 capture_us,
             };
             let packet = Bytes::from(media::frame(&header.encode(), &[data]));
-            if s.tx.try_send(packet).is_err() {
-                debug!(session = id, "audio queue full, dropping a packet");
+            match s.tx.try_send(packet) {
+                Ok(()) => {
+                    s.last = Some(now);
+                    s.need_start = false;
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    s.need_start = true;
+                    debug!(session = id, "audio queue full, dropping a packet");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    closed.push(*id);
+                }
             }
+        }
+        let became_empty = if closed.is_empty() {
+            false
+        } else {
+            let had_subs = !st.subs.is_empty();
+            for id in closed {
+                st.subs.remove(&id);
+            }
+            had_subs && st.subs.is_empty()
+        };
+        drop(st);
+        if became_empty {
+            self.report_active(false);
         }
     }
 
     pub fn set_failure(&self, failure: Option<String>) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         if st.failure == failure {
             return;
         }
@@ -165,6 +193,36 @@ mod tests {
         hub.unsubscribe(1);
         assert!(events.pop(Duration::ZERO).is_none());
         hub.unsubscribe(2);
+        assert_eq!(
+            events.pop(Duration::ZERO).unwrap(),
+            r#"{"active":false,"type":"audio"}"#
+        );
+    }
+
+    #[test]
+    fn full_sets_start_and_closed_prunes_subscriber() {
+        let events = Arc::new(Queue::new(16));
+        let hub = AudioHub::new(events.clone());
+        let (tx, mut rx) = mpsc::channel(1);
+        let (ctl_tx, _ctl_rx, _bulk) = queue::channel();
+        hub.subscribe(1, tx, ctl_tx);
+        assert_eq!(
+            events.pop(Duration::ZERO).unwrap(),
+            r#"{"active":true,"type":"audio"}"#
+        );
+
+        hub.push(&[1], 10);
+        hub.push(&[2], 20); // dropped because capacity = 1
+        let first = AudioHeader::decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert!(first.start);
+
+        hub.push(&[3], 30);
+        let after_drop = AudioHeader::decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert!(after_drop.start);
+        assert_eq!(after_drop.seq, 3);
+
+        drop(rx);
+        hub.push(&[4], 40);
         assert_eq!(
             events.pop(Duration::ZERO).unwrap(),
             r#"{"active":false,"type":"audio"}"#

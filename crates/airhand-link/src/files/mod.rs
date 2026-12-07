@@ -45,6 +45,8 @@ pub struct FileNotice {
 #[derive(Clone)]
 pub struct Files(Arc<Inner>);
 
+const MAX_OUTBOUND_QUEUE: usize = 256;
+
 pub(crate) struct Inner {
     id: u64,
     session_id: u64,
@@ -58,6 +60,9 @@ pub(crate) struct Inner {
     pending: watch::Sender<Option<u32>>,
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
     closed: watch::Sender<bool>,
+    outbound: Mutex<std::collections::VecDeque<FileMsg>>,
+    outbound_wake: Arc<tokio::sync::Notify>,
+    sender_task: Mutex<Option<OwnedTask<()>>>,
 }
 
 impl Files {
@@ -70,6 +75,7 @@ impl Files {
         files: LaneStreams,
     ) -> (Self, OwnedTask<()>) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let wake = Arc::new(tokio::sync::Notify::new());
         let inner = Arc::new(Inner {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             session_id,
@@ -83,7 +89,12 @@ impl Files {
             pending: watch::Sender::new(None),
             notices: Mutex::default(),
             closed: watch::Sender::new(false),
+            outbound: Mutex::default(),
+            outbound_wake: wake.clone(),
+            sender_task: Mutex::default(),
         });
+        let sender = OwnedTask(tokio::spawn(send_loop(Arc::downgrade(&inner), wake)));
+        *inner.sender_task.lock().unwrap() = Some(sender);
         let task = OwnedTask(tokio::spawn(fetch::accept(inner.clone(), files)));
         (Self(inner), task)
     }
@@ -174,6 +185,9 @@ impl Files {
 
     pub fn close(&self) {
         self.0.closed.send_replace(true);
+        self.0.outbound.lock().unwrap().clear();
+        self.0.outbound_wake.notify_one();
+        self.0.sender_task.lock().unwrap().take();
         serve::close(&self.0);
         fetch::close(&self.0);
         self.0.pending.send_replace(None);
@@ -181,25 +195,68 @@ impl Files {
     }
 }
 
+async fn send_loop(weak: std::sync::Weak<Inner>, wake: Arc<tokio::sync::Notify>) {
+    let mut attempts = 0usize;
+    loop {
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let sent_or_empty = {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.is_closed() {
+                return;
+            }
+            let mut q = inner.outbound.lock().unwrap();
+            let mut empty = false;
+            loop {
+                let Some(front) = q.front() else {
+                    attempts = 0;
+                    empty = true;
+                    break;
+                };
+                if inner.peer.send(front.clone()) {
+                    q.pop_front();
+                    attempts = 0;
+                    continue;
+                }
+                attempts += 1;
+                if attempts >= 200 {
+                    debug!("dropping file message after repeated send backpressure");
+                    q.pop_front();
+                    attempts = 0;
+                    continue;
+                }
+                break;
+            }
+            empty
+        };
+        if sent_or_empty {
+            notified.await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 impl Inner {
     fn send(self: &Arc<Self>, msg: FileMsg) {
-        if self.peer.send(msg.clone()) {
+        if self.is_closed() {
             return;
         }
-        let inner = Arc::downgrade(self);
-        self.rt.spawn(async move {
-            for _ in 0..200 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let Some(inner) = inner.upgrade() else { return };
-                if *inner.closed.borrow() {
-                    return;
-                }
-                if inner.peer.send(msg.clone()) {
-                    return;
-                }
-            }
-            debug!("couldn't send a file message: the session's queue stayed full");
-        });
+        let mut q = self.outbound.lock().unwrap();
+        if q.is_empty() && self.peer.send(msg.clone()) {
+            return;
+        }
+        if q.len() < MAX_OUTBOUND_QUEUE {
+            q.push_back(msg);
+            drop(q);
+            self.outbound_wake.notify_one();
+        } else {
+            debug!("couldn't enqueue a file message: outbound queue is full");
+        }
     }
 
     fn notice(&self, name: &str, error: FileError) {

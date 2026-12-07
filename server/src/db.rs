@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -33,7 +33,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 1 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             CREATE TABLE fixed_codes (code INTEGER PRIMARY KEY, secret_hash BLOB NOT NULL, last_seen INTEGER NOT NULL);
             CREATE INDEX fixed_codes_last_seen ON fixed_codes (last_seen);
             PRAGMA user_version = 1; COMMIT;",
@@ -41,7 +41,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 2 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             ALTER TABLE fixed_codes ADD COLUMN prev_hash BLOB;
             CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
             PRAGMA user_version = 2; COMMIT;",
@@ -49,7 +49,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 3 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             CREATE TABLE retired_codes (code INTEGER PRIMARY KEY, retired_at INTEGER NOT NULL);
             CREATE INDEX retired_codes_retired_at ON retired_codes (retired_at);
             PRAGMA user_version = 3; COMMIT;",
@@ -57,7 +57,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 4 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             CREATE TABLE users (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -197,7 +197,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 5 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             CREATE INDEX IF NOT EXISTS audit_logs_action_created ON audit_logs (action, created_at DESC);
             CREATE INDEX IF NOT EXISTS audit_logs_actor_created ON audit_logs (actor_username, created_at DESC);
             CREATE INDEX IF NOT EXISTS audit_logs_ip_created ON audit_logs (ip, created_at DESC);
@@ -211,7 +211,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 6 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             CREATE TABLE relay_nodes (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
@@ -240,7 +240,7 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 7 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
             CREATE INDEX IF NOT EXISTS users_email ON users (email COLLATE NOCASE);
 
@@ -285,11 +285,19 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
     }
     if version < 8 {
         db.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
             ALTER TABLE account_devices ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';
             CREATE INDEX IF NOT EXISTS account_devices_user_machine ON account_devices (user_id, machine_id);
             CREATE INDEX IF NOT EXISTS account_devices_user_host_key ON account_devices (user_id, host_key COLLATE NOCASE);
             PRAGMA user_version = 8;
+            COMMIT;",
+        )?;
+    }
+    if version < 9 {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+            CREATE INDEX IF NOT EXISTS connection_logs_session_id ON connection_logs (session_id);
+            PRAGMA user_version = 9;
             COMMIT;",
         )?;
     }

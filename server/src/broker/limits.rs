@@ -47,6 +47,9 @@ impl Drop for ConnSlot<'_> {
     }
 }
 
+const MAX_LIMITER_KEYS: usize = 50_000;
+const MAX_EVENTS_PER_KEY: usize = 4096;
+
 pub(super) struct Limiter<K = IpAddr> {
     window: Duration,
     hits: Ranked<HashMap<K, VecDeque<Instant>>>,
@@ -66,24 +69,52 @@ impl<K: Hash + Eq> Limiter<K> {
         let Some(v) = hits.get_mut(&key) else {
             return 0;
         };
-        while v.front().is_some_and(|t| now - *t >= self.window) {
+        while v
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+        {
             v.pop_front();
         }
         v.len()
     }
 
     pub(super) fn hit(&self, key: K) {
-        self.hits
-            .lock()
-            .entry(key)
-            .or_default()
-            .push_back(Instant::now());
+        let now = Instant::now();
+        let mut hits = self.hits.lock();
+        if !hits.contains_key(&key) && hits.len() >= MAX_LIMITER_KEYS {
+            hits.retain(|_, v| {
+                while v
+                    .front()
+                    .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+                {
+                    v.pop_front();
+                }
+                !v.is_empty()
+            });
+            if hits.len() >= MAX_LIMITER_KEYS {
+                return;
+            }
+        }
+        let v = hits.entry(key).or_default();
+        while v
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+        {
+            v.pop_front();
+        }
+        while v.len() >= MAX_EVENTS_PER_KEY {
+            v.pop_front();
+        }
+        v.push_back(now);
     }
 
     pub(super) fn cleanup(&self) {
         let now = Instant::now();
         self.hits.lock().retain(|_, v| {
-            while v.front().is_some_and(|t| now - *t >= self.window) {
+            while v
+                .front()
+                .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+            {
                 v.pop_front();
             }
             !v.is_empty()
@@ -118,12 +149,13 @@ pub(super) fn limiter_key(ip: IpAddr) -> IpAddr {
 
 impl Broker {
     pub(super) fn admit(&self, key: IpAddr) -> Option<ConnSlot<'_>> {
+        let limit = self.cfg.max_conns_per_ip.max(1);
         let mut conns = self.conns.lock();
-        let n = conns.entry(key).or_default();
-        if *n >= self.cfg.max_conns_per_ip {
+        let cur = conns.get(&key).copied().unwrap_or(0);
+        if cur >= limit {
             return None;
         }
-        *n += 1;
+        conns.insert(key, cur + 1);
         Some(ConnSlot {
             conns: &self.conns,
             key,

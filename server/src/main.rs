@@ -485,6 +485,7 @@ async fn main() -> Result<()> {
         let broker = broker.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(300));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             tick.tick().await;
             loop {
                 tick.tick().await;
@@ -516,13 +517,16 @@ async fn main() -> Result<()> {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let http_tls = match (http_cert_env, http_key_env) {
-            (Some(c), Some(k)) => http::tls_dual::load_tls_acceptor(
+        let (http_tls, http_cert_fp) = match (http_cert_env, http_key_env) {
+            (Some(c), Some(k)) => http::tls_dual::load_tls_acceptor_with_fp(
                 PathBuf::from(c).as_path(),
                 PathBuf::from(k).as_path(),
                 &names,
             )?,
-            (None, None) => http::tls_dual::tls_acceptor_from_cert(&cert)?,
+            (None, None) => (
+                http::tls_dual::tls_acceptor_from_cert(&cert)?,
+                cert.fingerprint.clone(),
+            ),
             _ => anyhow::bail!(
                 "AIRHAND_HTTP_CERT and AIRHAND_HTTP_KEY must both be set when overriding the HTTP TLS certificate"
             ),
@@ -530,10 +534,11 @@ async fn main() -> Result<()> {
         let tcp_listener = tokio::net::TcpListener::bind(http_addr)
             .await
             .with_context(|| format!("can't listen on HTTP control plane {http_addr}"))?;
-        let http_state = http::HttpState::new(broker.clone())?;
+        let http_state = http::HttpState::new(broker.clone())?.with_http_cert_fp(http_cert_fp);
         let cleanup_state = http_state.clone();
         http_cleanup_task = Some(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             tick.tick().await;
             loop {
                 tick.tick().await;

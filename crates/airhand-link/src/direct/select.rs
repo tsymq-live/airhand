@@ -14,11 +14,17 @@ pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
 
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
-    let rtt = Duration::from_secs_f64(rtt_ms.unwrap_or(0.0) / 1000.0);
+    let secs = rtt_ms
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .map_or(0.0, |r| (r / 1000.0).clamp(0.0, 60.0));
+    let rtt = Duration::from_secs_f64(secs);
     (rtt * 4).max(Duration::from_secs(1))
 }
 
 pub fn back_margin(relay_ms: f64) -> f64 {
+    if !relay_ms.is_finite() || relay_ms < 0.0 {
+        return 5.0;
+    }
     (relay_ms * 0.1).max(5.0)
 }
 
@@ -36,6 +42,9 @@ struct Path {
 
 impl Path {
     fn sample(&mut self, rtt_ms: f64, now: Instant) {
+        if !rtt_ms.is_finite() || rtt_ms < 0.0 {
+            return;
+        }
         if self.rtts.len() == SAMPLES {
             self.rtts.pop_front();
         }
@@ -279,5 +288,20 @@ mod tests {
         assert_eq!(dead_after(Some(500.0)), Duration::from_secs(2));
         assert_eq!(back_margin(20.0), 5.0);
         assert_eq!(back_margin(300.0), 30.0);
+    }
+
+    #[test]
+    fn non_finite_and_negative_rtts_do_not_panic_or_poison() {
+        assert_eq!(dead_after(Some(f64::NAN)), Duration::from_secs(1));
+        assert_eq!(dead_after(Some(-10.0)), Duration::from_secs(1));
+        assert_eq!(dead_after(Some(f64::INFINITY)), Duration::from_secs(1));
+        assert_eq!(back_margin(f64::NAN), 5.0);
+        assert_eq!(back_margin(-5.0), 5.0);
+        let mut s = Selector::default();
+        let now = Instant::now();
+        s.sample(Via::Direct, f64::NAN, now);
+        s.sample(Via::Direct, -5.0, now);
+        s.sample(Via::Direct, f64::INFINITY, now);
+        assert_eq!(s.rtt(Via::Direct), None);
     }
 }

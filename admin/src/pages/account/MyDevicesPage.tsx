@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DeviceOsIcon, IconCopy, IconEdit, IconFolder, IconPlus, IconRefresh, IconTrash, IconUnlink } from "../../components/Icons";
 import { ConfirmModal, Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { OnlineBadge, PageHeader, useCopyToast } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatControlCode, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { DeviceGroupRecord, OwnedDeviceView, SavedDeviceRecord } from "../../lib/types";
@@ -24,8 +24,10 @@ function ModalFooter({ saving, cancelLabel, saveLabel, savingLabel, formId, onCl
 export function MyDevicesPage() {
   const { lang, t } = useI18n();
   const { toast } = useToast();
-  const copy = useCopyToast();
+  const tRef = useRef(t);
+  tRef.current = t;
   const locale = lang === "zh" ? "zh-CN" : "en-US";
+  const copy = useCopyToast();
 
   const [owned, setOwned] = useState<OwnedDeviceView[]>([]);
   const [saved, setSaved] = useState<SavedDeviceRecord[]>([]);
@@ -45,20 +47,38 @@ export function MyDevicesPage() {
   const [deletingSaved, setDeletingSaved] = useState<SavedDeviceRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.listDevices();
+      const res = await api.listDevices(ac.signal);
+      if (reqSeqRef.current !== seq) return;
       setOwned(res.ownedDevices);
       setSaved(res.savedDevices);
       setGroups(res.groups);
       setError(null);
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [t]);
+    } catch (err) {
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (reqSeqRef.current === seq) setLoading(false);
+    }
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [load]);
 
   const groupNameMap = new Map(groups.map((g) => [g.id, g.name]));
   const matchesGroup = (groupId: string | null) =>

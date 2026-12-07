@@ -27,6 +27,7 @@ pub const INTERFACE_RECORD_LEN: usize = 4;
 
 pub const MAX_ISO_PACKETS: u32 = 1024;
 pub const MAX_TRANSFER: u32 = 16 << 20;
+pub const MAX_CONTROL_TRANSFER: u32 = u16::MAX as u32;
 
 pub mod errno {
     pub const EPIPE: i32 = 32;
@@ -132,6 +133,9 @@ pub fn parse_command(h: &[u8; HEADER_LEN]) -> Result<Command, ProtocolError> {
             };
             if s.transfer_buffer_length > MAX_TRANSFER {
                 return Err(ProtocolError(format!("transfer of {} bytes", s.transfer_buffer_length)));
+            }
+            if s.ep == 0 && s.transfer_buffer_length > MAX_CONTROL_TRANSFER {
+                return Err(ProtocolError(format!("control transfer of {} bytes", s.transfer_buffer_length)));
             }
             if s.number_of_packets > MAX_ISO_PACKETS as i32 || s.number_of_packets < -1 {
                 return Err(ProtocolError(format!("{} isochronous packets", s.number_of_packets)));
@@ -304,6 +308,13 @@ mod tests {
         let mut h = [0u8; HEADER_LEN];
         put32(&mut h, 0, RET_SUBMIT);
         assert!(parse_command(&h).is_err());
+    }
+
+    #[test]
+    fn control_transfer_limit() {
+        assert!(parse_command(&submit_header(1, 0, 70_000, 0, [0; 8])).is_err());
+        assert!(parse_command(&submit_header(1, 0, MAX_CONTROL_TRANSFER, 0, [0; 8])).is_ok());
+        assert!(parse_command(&submit_header(1, 1, 70_000, 0, [0; 8])).is_ok());
     }
 
     #[test]

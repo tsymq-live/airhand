@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
 import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
@@ -417,10 +417,12 @@ function DriversCard() {
   );
 }
 
+const DEFAULT_KEYBOARD_SETTINGS = defaultKeyboardSettings();
+
 function KeyboardSettingsTab() {
   const t = useT();
   const web = api.kind === "web";
-  const kb = useStore((s) => s.settings?.keyboard ?? defaultKeyboardSettings());
+  const kb = useStore((s) => s.settings?.keyboard ?? DEFAULT_KEYBOARD_SETTINGS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -601,6 +603,7 @@ function SecuritySettingsTab() {
   const sec = settings?.security;
   const host = settings?.host;
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showPairing, setShowPairing] = useState(false);
   const [pwFormOpen, setPwFormOpen] = useState(false);
@@ -629,8 +632,10 @@ function SecuritySettingsTab() {
   if (!sec) return <section className="settings-card"><div className="am-group"><div className="am-row"><span className="muted small">{t("common.loading")}</span></div></div></section>;
 
   const runBusy = async (fn: () => Promise<unknown>, onErr: (msg: string) => void = setError) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setError(null);
-    try { await fn(); } catch (err) { onErr(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+    try { await fn(); } catch (err) { onErr(err instanceof Error ? err.message : String(err)); } finally { busyRef.current = false; setBusy(false); }
   };
   const updateSec = (partial: Partial<SecuritySettingsPatch>) => void runBusy(() => saveSecuritySettings(secPatchOf(sec, partial)));
   const triggerHost = (action: HostSettingsAction) => void runBusy(() => runHostSettingsAction(action));
@@ -987,8 +992,13 @@ function ProxySettingsTab() {
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const syncedProxyKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!remoteProxy) return;
+    const nextKey = `${remoteProxy.mode}|${remoteProxy.host}|${remoteProxy.port}|${remoteProxy.username}|${remoteProxy.hasPassword}|${remoteProxy.noProxy}`;
+    if (syncedProxyKeyRef.current === nextKey) return;
+    syncedProxyKeyRef.current = nextKey;
     setMode(remoteProxy.mode); setHost(remoteProxy.host); setPort(remoteProxy.port ? String(remoteProxy.port) : "");
     setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setPassword(""); setClearPassword(false);
   }, [remoteProxy]);
@@ -1125,7 +1135,7 @@ function AboutSettingsTab() {
                 <button
                   type="button"
                   className="chip-btn danger"
-                  onClick={() => void runHostSettingsAction("uninstall").catch(() => {})}
+                  onClick={() => store.setConfirm({ kind: "uninstall" })}
                 >
                   <IconTrash size={13} />
                   <span>{t("settings.about.uninstall")}</span>
@@ -1161,7 +1171,7 @@ function AboutSettingsTab() {
               [["Ctrl", "1~9"], t("shortcut.nthTab")],
               [["Ctrl", "Shift", "T"], t("shortcut.reopen")],
             ] as const).map(([keys, label]) => (
-              <><span key={keys.join("+")} className="keys">{keys.map((k) => <kbd key={k}>{k}</kbd>)}</span><span>{label}</span></>
+              <Fragment key={keys.join("+")}><span className="keys">{keys.map((k) => <kbd key={k}>{k}</kbd>)}</span><span>{label}</span></Fragment>
             ))}
           </div>
         </section>

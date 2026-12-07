@@ -782,7 +782,8 @@ struct AuthSheet: View {
                         .font(.footnote.weight(.medium))
                 }
             }
-            if let portalUrl, let url = URL(string: portalUrl) {
+            if let portalUrl, let url = URL(string: portalUrl),
+               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 Button {
                     UIApplication.shared.open(url)
                 } label: {
@@ -1127,7 +1128,8 @@ struct AuthSheet: View {
         runBusy {
             let start = try await acct.startBrowserLogin()
             let urlStr = provider.map { acct.oauthUrl($0, start: start) } ?? start.loginUrl
-            if let url = URL(string: urlStr) {
+            if let url = URL(string: urlStr),
+               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 _ = await UIApplication.shared.open(url)
             }
         }
@@ -1161,6 +1163,7 @@ struct AuthSheet: View {
         "network_error": "account_err_network",
         "tls_error": "account_err_network",
         "invalid_server": "account_err_network",
+        "timeout": "account_err_network",
     ]
 
     private func mapError(_ err: Error) -> String {

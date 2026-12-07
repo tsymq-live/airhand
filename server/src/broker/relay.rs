@@ -59,6 +59,7 @@ pub(super) struct Session {
     pub(super) throttle_kbps: Option<u64>,
     pub(super) file_limit: Option<u64>,
     pub(super) throttle: Option<Arc<SessionThrottle>>,
+    pub(super) control_throttle: Option<Arc<SessionThrottle>>,
     pub(super) routed_to_edge: bool,
     pub(super) candidate_node_ids: Vec<String>,
     pub(super) relay_node_id: Mutex<Option<String>>,
@@ -100,7 +101,7 @@ impl Session {
     }
 
     pub(super) fn path_mode(&self) -> &'static str {
-        if self.routed_to_edge && !self.center_activated.load(Ordering::Relaxed) {
+        if self.routed_to_edge && !self.center_activated.load(Ordering::Acquire) {
             if let Some(edge) = self.edge_live.lock().unwrap().as_ref() {
                 return edge.path_mode;
             }
@@ -156,8 +157,9 @@ pub(crate) async fn pipe(
     mut ended: watch::Receiver<bool>,
     mut budget: Option<Budget>,
     meter: Meter,
+    watch_stopped: bool,
 ) {
-    let stopped = budget.is_some().then(|| tx.stopped());
+    let stopped = watch_stopped.then(|| tx.stopped());
     let mut ended_wait = ended.clone();
     let copy = async {
         let mut chunks = [const { Bytes::new() }; 16];
@@ -258,7 +260,7 @@ impl Broker {
         };
         s.ended.send_replace(true);
         let edge_live = s.edge_live.lock().unwrap().clone();
-        let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Relaxed);
+        let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Acquire);
         let (file_bytes, relay_bytes, node_id, node_name) = if !center_active {
             if let Some(edge) = &edge_live {
                 (
@@ -283,9 +285,22 @@ impl Broker {
                 s.relay_node_name.lock().unwrap().clone(),
             )
         };
-        if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) && reason == "admin_kick"
-        {
-            self.nodes.kick_session(id, &s.candidate_node_ids);
+        if s.routed_to_edge && !center_active {
+            {
+                let mut kicked = self.recently_kicked_edge.lock().unwrap();
+                let now = Instant::now();
+                if kicked.len() >= super::MAX_RECENTLY_KICKED_EDGE {
+                    kicked.retain(|_, (_, ts)| {
+                        now.saturating_duration_since(*ts) < Duration::from_secs(60)
+                    });
+                }
+                if kicked.len() < super::MAX_RECENTLY_KICKED_EDGE {
+                    kicked.insert(id, (s.candidate_node_ids.clone(), now));
+                }
+            }
+            if matches!(reason, "admin_kick" | "device_unbound" | "guest_disabled") {
+                self.nodes.kick_session(id, &s.candidate_node_ids);
+            }
         }
         if file_bytes > 0 {
             info!(
@@ -345,6 +360,59 @@ impl Broker {
         kicked
     }
 
+    pub fn kick_guest_sessions(&self) -> usize {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| s.guest_throttled)
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        let mut kicked = 0;
+        for id in ids {
+            if self.end_session_with_reason(id, "guest_disabled") {
+                kicked += 1;
+            }
+        }
+        kicked
+    }
+
+    pub(super) fn end_conn_sessions(&self, conn_id: u64, reason: &str) {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| {
+                    (s.host.0 == conn_id || s.ctrl.0 == conn_id)
+                        && (!s.routed_to_edge || s.center_activated.load(Ordering::Acquire))
+                })
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        for id in ids {
+            self.end_session_with_reason(id, reason);
+        }
+    }
+
+    pub(super) fn kick_same_account_sessions_for_host(&self, host_code: u32) -> usize {
+        let ids: Vec<u64> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .iter()
+                .filter(|(_, s)| s.host_code == host_code && s.same_account)
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        let mut kicked = 0;
+        for id in ids {
+            if self.end_session_with_reason(id, "device_unbound") {
+                kicked += 1;
+            }
+        }
+        kicked
+    }
+
     pub fn kick_user_sessions(&self, user_id: &str) -> usize {
         let ids: Vec<u64> = {
             let sessions = self.sessions.lock();
@@ -378,7 +446,10 @@ impl Broker {
                 let Some(s) = sessions.get(&sid) else {
                     continue;
                 };
-                if s.center_activated.load(Ordering::Relaxed) {
+                if !s.routed_to_edge
+                    || s.center_activated.load(Ordering::Acquire)
+                    || !s.candidate_node_ids.iter().any(|c| c == node_id)
+                {
                     continue;
                 }
                 let path_mode = match st.path_mode.as_str() {
@@ -428,7 +499,8 @@ impl Broker {
         let removed = {
             let mut sessions = self.sessions.lock();
             let matches_edge = sessions.get(&session_id).is_some_and(|s| {
-                !s.center_activated.load(Ordering::Relaxed)
+                s.routed_to_edge
+                    && !s.center_activated.load(Ordering::Acquire)
                     && (s
                         .edge_live
                         .lock()
@@ -443,7 +515,7 @@ impl Broker {
                 None
             }
         };
-        if let Some(s) = removed {
+        let authorized = if let Some(s) = removed {
             s.ended.send_replace(true);
             info!(
                 session_id,
@@ -454,6 +526,21 @@ impl Broker {
                 "{}: edge session ended",
                 s.label
             );
+            true
+        } else {
+            let mut kicked = self.recently_kicked_edge.lock().unwrap();
+            if kicked
+                .get(&session_id)
+                .is_some_and(|(candidates, _)| candidates.iter().any(|c| c == node_id))
+            {
+                kicked.remove(&session_id);
+                true
+            } else {
+                false
+            }
+        };
+        if !authorized {
+            return;
         }
         if tokio::runtime::Handle::try_current().is_ok() {
             let store = self.store.clone();
@@ -482,7 +569,7 @@ impl Broker {
             sessions
                 .iter()
                 .filter(|(_, s)| {
-                    !s.center_activated.load(Ordering::Relaxed)
+                    !s.center_activated.load(Ordering::Acquire)
                         && s.edge_live
                             .lock()
                             .unwrap()
@@ -500,7 +587,7 @@ impl Broker {
     pub fn tick_session_rates(&self) {
         let sessions = self.sessions.lock();
         for s in sessions.values() {
-            if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+            if s.routed_to_edge && !s.center_activated.load(Ordering::Acquire) {
                 continue;
             }
             let total = s.relay_bytes.load(Ordering::Relaxed);
@@ -515,7 +602,7 @@ impl Broker {
         let mut out: Vec<_> = sessions
             .iter()
             .map(|(&id, s)| {
-                let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Relaxed);
+                let center_active = !s.routed_to_edge || s.center_activated.load(Ordering::Acquire);
                 let edge = if !center_active {
                     s.edge_live.lock().unwrap().clone()
                 } else {
@@ -572,7 +659,7 @@ impl Broker {
         let starting = sessions
             .values()
             .filter(|s| {
-                if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+                if s.routed_to_edge && !s.center_activated.load(Ordering::Acquire) {
                     s.edge_live.lock().unwrap().is_none()
                 } else {
                     !s.started()
@@ -588,7 +675,7 @@ impl Broker {
             .lock()
             .iter()
             .filter_map(|(&id, s)| {
-                if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+                if s.routed_to_edge && !s.center_activated.load(Ordering::Acquire) {
                     let live = s.edge_live.lock().unwrap();
                     match live.as_ref() {
                         None if now.saturating_duration_since(s.created) > EDGE_PENDING_TTL => {
@@ -602,7 +689,7 @@ impl Broker {
                         }
                         _ => None,
                     }
-                } else if !s.started() && now - s.created > PENDING_TTL {
+                } else if !s.started() && now.saturating_duration_since(s.created) > PENDING_TTL {
                     Some((id, "timeout"))
                 } else {
                     None
@@ -620,6 +707,7 @@ impl Broker {
             quinn::Connection,
             watch::Receiver<bool>,
             Option<Arc<SessionThrottle>>,
+            Option<Arc<SessionThrottle>>,
             Arc<AtomicU64>,
         );
         let mut peers: HashMap<u64, PeerEntry> = HashMap::new();
@@ -631,16 +719,23 @@ impl Broker {
             let Some(session_id) = datagram::session(&d) else {
                 continue;
             };
+            let Some(kind) = datagram::kind(&d) else {
+                continue;
+            };
+            if !matches!(kind, datagram::AUDIO | datagram::CONTROL) {
+                continue;
+            }
             let entry = if let Some(entry) = peers.get(&session_id).filter(|e| live(&e.1)) {
                 entry
             } else {
-                peers.retain(|_, (_, ended, _, _)| live(ended));
+                peers.retain(|_, (_, ended, _, _, _)| live(ended));
                 let found = self.sessions.lock().get(&session_id).and_then(|s| {
                     let to = s.peer_of(conn_id)?.clone();
                     Some((
                         to,
                         s.ended.subscribe(),
                         s.throttle.clone(),
+                        s.control_throttle.clone(),
                         s.relay_bytes.clone(),
                     ))
                 });
@@ -649,12 +744,23 @@ impl Broker {
                 };
                 peers.entry(session_id).or_insert(entry)
             };
-            let (to, _ended, throttle, sess_bytes) = entry;
-            if datagram::kind(&d) == Some(datagram::AUDIO)
-                && let Some(t) = throttle
-                && !t.try_consume_datagram(d.len())
-            {
-                continue;
+            let (to, _ended, throttle, control_throttle, sess_bytes) = entry;
+            match kind {
+                datagram::AUDIO => {
+                    if let Some(t) = throttle
+                        && !t.try_consume_datagram(d.len())
+                    {
+                        continue;
+                    }
+                }
+                datagram::CONTROL => {
+                    if let Some(t) = control_throttle
+                        && !t.try_consume_datagram(d.len())
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
             }
             let len = d.len();
             if to.send_datagram(d).is_ok() {
@@ -766,7 +872,7 @@ impl Broker {
                     }
                     s.opened[side] |= bit;
                 }
-                if s.routed_to_edge && !s.center_activated.swap(true, Ordering::Relaxed) {
+                if s.routed_to_edge && !s.center_activated.swap(true, Ordering::AcqRel) {
                     *s.relay_node_id.lock().unwrap() = Some(CENTER_NODE_ID.to_string());
                     *s.relay_node_name.lock().unwrap() = "Center".to_string();
                     switched_to_center = true;
@@ -776,9 +882,11 @@ impl Broker {
                     left: s.file_limit.map(files::wire_size),
                     counted: [s.file_bytes.clone(), self.file_bytes.clone()],
                 });
-                let throttle = (lane != SessionLane::Control)
-                    .then(|| s.throttle.clone())
-                    .flatten();
+                let throttle = if lane == SessionLane::Control {
+                    s.control_throttle.clone()
+                } else {
+                    s.throttle.clone()
+                };
                 let meter = Meter {
                     session_bytes: s.relay_bytes.clone(),
                     global_bytes: self.relay_bytes.clone(),
@@ -825,7 +933,7 @@ impl Broker {
         };
         let piped = match timeout(HANDSHAKE_TIMEOUT, open).await {
             Ok(Ok(send)) => {
-                pipe(recv, send, ended, budget, meter).await;
+                pipe(recv, send, ended, budget, meter, lane != SessionLane::Control).await;
                 Ok(())
             }
             r => {

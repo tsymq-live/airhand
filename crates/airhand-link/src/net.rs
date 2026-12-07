@@ -379,54 +379,52 @@ pub async fn connect_signal(
     role: Role,
     first: Option<&ClientMsg>,
 ) -> std::result::Result<Signal, Problem> {
-    let mismatch = Arc::new(AtomicBool::new(false));
-    handshake(cfg, role, first, mismatch.clone())
+    handshake(cfg, role, first)
         .await
-        .map_err(|e| {
-            if mismatch.load(Ordering::Relaxed) {
-                Problem::CertMismatch
-            } else {
-                Problem::from_error(e, |detail| Problem::ServerUnreachable { detail })
-            }
-        })
+        .map_err(|e| Problem::from_error(e, |detail| Problem::ServerUnreachable { detail }))
 }
 
-async fn handshake(
-    cfg: &LinkConfig,
-    role: Role,
-    first: Option<&ClientMsg>,
-    mismatch: Arc<AtomicBool>,
-) -> Result<Signal> {
+async fn handshake(cfg: &LinkConfig, role: Role, first: Option<&ClientMsg>) -> Result<Signal> {
     let (addrs, sni) = resolve(&cfg.server).await?;
     let server_addrs = addrs.clone();
     let expected = cfg.expected();
-    let (endpoint, punch, conn, fp) = connect_any(
+    let mismatch = Arc::new(AtomicBool::new(false));
+    let (endpoint, punch, conn, fp) = match connect_any(
         &cfg.server,
         addrs,
         sni,
         expected,
-        mismatch,
+        mismatch.clone(),
         cfg.socks5_proxy.clone(),
     )
-    .await?;
-    let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
-        .with_auth_token(cfg.auth_token.clone());
-    let mut out = framing::encode(&hello);
-    if let Some(m) = first {
-        framing::append_msg(&mut out, m);
-    }
-    send.write_all(&out).await?;
-    let mut buf = Vec::new();
-    let got = tokio::time::timeout(
-        Duration::from_secs(8),
-        read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf),
-    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            if mismatch.load(Ordering::Relaxed) {
+                return Err(Problem::CertMismatch.into());
+            }
+            return Err(e);
+        }
+    };
+    let (send, recv, buf) = tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
+            .with_auth_token(cfg.auth_token.clone());
+        let mut out = framing::encode(&hello);
+        if let Some(m) = first {
+            framing::append_msg(&mut out, m);
+        }
+        send.write_all(&out).await?;
+        let mut buf = Vec::new();
+        let got = read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf).await?;
+        if !got {
+            bail!("the server closed the connection during the handshake");
+        }
+        Ok::<_, anyhow::Error>((send, recv, buf))
+    })
     .await
     .map_err(|_| anyhow!("server handshake timed out"))??;
-    if !got {
-        bail!("the server closed the connection during the handshake");
-    }
     let resp: ServerHello =
         framing::decode_known(&buf).context("unexpected answer from the server")?;
     if let (Trust::FirstUse(store), None) = (&cfg.trust, expected) {

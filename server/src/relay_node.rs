@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ use crate::ticket::TicketVerifier;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PAIR_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_EDGE_CONNS_PER_IP: usize = 128;
+const MAX_EDGE_CONNS_TOTAL: usize = 8192;
+const MAX_EDGE_ACTIVE_SESSIONS: usize = 4096;
+const MAX_EDGE_PENDING_PEERS: usize = 2048;
+const MAX_SPENT_TICKETS: usize = 50_000;
 
 pub struct RelayNodeConfig {
     pub listen: SocketAddr,
@@ -198,6 +203,41 @@ fn control_ws_url(control_url: &str) -> String {
     format!("{ws_base}/api/internal/nodes/connect")
 }
 
+fn edge_limiter_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let masked = u128::from_be_bytes(v6.octets()) & (!0u128 << 64);
+            IpAddr::V6(Ipv6Addr::from(masked))
+        }
+    }
+}
+
+#[derive(Default)]
+struct EdgeConnCounts {
+    total: usize,
+    by_ip: HashMap<IpAddr, usize>,
+}
+
+struct EdgeConnSlot {
+    key: IpAddr,
+    counts: Arc<Mutex<EdgeConnCounts>>,
+}
+
+impl Drop for EdgeConnSlot {
+    fn drop(&mut self) {
+        let mut g = self.counts.lock().unwrap();
+        g.total = g.total.saturating_sub(1);
+        if let Some(c) = g.by_ip.get_mut(&self.key) {
+            if *c <= 1 {
+                g.by_ip.remove(&self.key);
+            } else {
+                *c -= 1;
+            }
+        }
+    }
+}
+
 struct PendingPeer {
     role: Role,
     conn_id: u64,
@@ -212,6 +252,7 @@ struct EdgeSession {
     ctrl: (u64, quinn::Connection),
     file_limit: Option<u64>,
     throttle: Option<Arc<SessionThrottle>>,
+    control_throttle: Option<Arc<SessionThrottle>>,
     throttle_kbps: Option<u64>,
     created: Instant,
     started_at_unix: i64,
@@ -224,6 +265,14 @@ struct EdgeSession {
     current_bps: AtomicU64,
     last_video_ms: Arc<AtomicU64>,
     ended: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct EdgeSessionTables {
+    pending: HashMap<u64, PendingPeer>,
+    active: HashMap<u64, EdgeSession>,
+    spent_tickets: HashMap<[u8; 32], i64>,
+    spent_roles: HashMap<(u64, u8), i64>,
 }
 
 const CONTROL_BIT: u8 = 1 << SessionLane::Control.number();
@@ -263,11 +312,12 @@ impl EdgeSession {
 struct EdgeRuntime {
     node_id: Mutex<Option<String>>,
     public_addr: Mutex<String>,
+    admitting: AtomicBool,
     draining: AtomicBool,
     verifier: TicketVerifier,
     next_conn: AtomicU64,
-    pending: Mutex<HashMap<u64, PendingPeer>>,
-    active: Mutex<HashMap<u64, EdgeSession>>,
+    conns: Arc<Mutex<EdgeConnCounts>>,
+    tables: Mutex<EdgeSessionTables>,
     relay_bytes: Arc<AtomicU64>,
     file_bytes: Arc<AtomicU64>,
     bandwidth: Arc<BandwidthTracker>,
@@ -280,11 +330,12 @@ impl EdgeRuntime {
         Arc::new(Self {
             node_id: Mutex::new(None),
             public_addr: Mutex::new(String::new()),
+            admitting: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             verifier: TicketVerifier::default(),
             next_conn: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-            active: Mutex::new(HashMap::new()),
+            conns: Arc::default(),
+            tables: Mutex::default(),
             relay_bytes: Arc::default(),
             file_bytes: Arc::default(),
             bandwidth: Arc::default(),
@@ -293,11 +344,26 @@ impl EdgeRuntime {
         })
     }
 
+    fn admit_conn(&self, peer_ip: IpAddr) -> Option<EdgeConnSlot> {
+        let key = edge_limiter_key(peer_ip);
+        let mut g = self.conns.lock().unwrap();
+        let per_ip = g.by_ip.get(&key).copied().unwrap_or(0);
+        if g.total >= MAX_EDGE_CONNS_TOTAL || per_ip >= MAX_EDGE_CONNS_PER_IP {
+            return None;
+        }
+        g.total += 1;
+        g.by_ip.insert(key, per_ip + 1);
+        Some(EdgeConnSlot {
+            key,
+            counts: self.conns.clone(),
+        })
+    }
+
     fn session_debug(&self, session_id: u64) -> Option<RelaySessionDebug> {
         let node_id = self.node_id.lock().unwrap().clone().unwrap_or_default();
         let public_addr = self.public_addr.lock().unwrap().clone();
-        let active = self.active.lock().unwrap();
-        let s = active.get(&session_id)?;
+        let tables = self.tables.lock().unwrap();
+        let s = tables.active.get(&session_id)?;
         let now_rel = s.created.elapsed().as_millis() as u64;
         let last = s.last_video_ms.load(Ordering::Relaxed);
         let last_video_ago_ms = (last != u64::MAX).then(|| now_rel.saturating_sub(last));
@@ -328,8 +394,11 @@ impl EdgeRuntime {
 
     fn tick_1s(&self) {
         self.bandwidth.tick_1s();
-        let active = self.active.lock().unwrap();
-        for s in active.values() {
+        let now = now_secs();
+        let mut tables = self.tables.lock().unwrap();
+        tables.spent_tickets.retain(|_, exp| *exp >= now);
+        tables.spent_roles.retain(|_, exp| *exp >= now);
+        for s in tables.active.values() {
             let total = s.relay_bytes.load(Ordering::Relaxed);
             let prev = s.prev_relay_bytes.swap(total, Ordering::Relaxed);
             s.current_bps
@@ -338,8 +407,9 @@ impl EdgeRuntime {
     }
 
     fn heartbeat_msg(&self) -> EdgeToCenter {
-        let active = self.active.lock().unwrap();
-        let sessions: Vec<EdgeSessionStats> = active
+        let tables = self.tables.lock().unwrap();
+        let sessions: Vec<EdgeSessionStats> = tables
+            .active
             .iter()
             .map(|(&id, s)| EdgeSessionStats {
                 session_id: format!("{id:016x}"),
@@ -360,7 +430,7 @@ impl EdgeRuntime {
     }
 
     fn end_session(&self, session_id: u64, reason: &str) {
-        let removed = self.active.lock().unwrap().remove(&session_id);
+        let removed = self.tables.lock().unwrap().active.remove(&session_id);
         let Some(s) = removed else { return };
         s.ended.send_replace(true);
         let close_reason = reason.as_bytes();
@@ -381,17 +451,15 @@ impl EdgeRuntime {
     }
 
     fn end_all_sessions(&self, reason: &str) {
-        let ids: Vec<u64> = self.active.lock().unwrap().keys().copied().collect();
+        let (ids, pendings) = {
+            let mut tables = self.tables.lock().unwrap();
+            let ids: Vec<u64> = tables.active.keys().copied().collect();
+            let pendings: Vec<PendingPeer> = tables.pending.drain().map(|(_, p)| p).collect();
+            (ids, pendings)
+        };
         for id in ids {
             self.end_session(id, reason);
         }
-        let pendings: Vec<PendingPeer> = self
-            .pending
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, p)| p)
-            .collect();
         for p in pendings {
             let _ = p.ready_tx.send(RelayReady {
                 ok: false,
@@ -403,6 +471,11 @@ impl EdgeRuntime {
 
     async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
         let peer = incoming.remote_address();
+        let Some(_slot) = self.admit_conn(peer.ip()) else {
+            debug!(%peer, "edge connection rejected: limit reached");
+            incoming.refuse();
+            return;
+        };
         let conn = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -435,21 +508,27 @@ impl EdgeRuntime {
             }
         };
 
-        let expected_node_id = self.node_id.lock().unwrap().clone();
+        let expected_node_id = if self.admitting.load(Ordering::Acquire) {
+            self.node_id.lock().unwrap().clone()
+        } else {
+            None
+        };
         let Some(node_id) = expected_node_id else {
             let _ = write_msg(
                 &mut send,
                 &RelayReady {
                     ok: false,
-                    reason: Some("edge node is not registered with center yet".into()),
+                    reason: Some("edge node is not accepting sessions".into()),
                 },
             )
             .await;
             let _ = send.finish();
+            conn.close(VarInt::from_u32(2), b"not admitting");
             return;
         };
 
-        let payload = match self.verifier.verify(&auth.ticket, &node_id, now_secs()) {
+        let now = now_secs();
+        let payload = match self.verifier.verify(&auth.ticket, &node_id, now) {
             Ok(p) => p,
             Err(e) => {
                 let _ = write_msg(
@@ -466,7 +545,7 @@ impl EdgeRuntime {
             }
         };
 
-        if self.draining.load(Ordering::Relaxed) {
+        if self.draining.load(Ordering::Acquire) {
             let _ = write_msg(
                 &mut send,
                 &RelayReady {
@@ -480,27 +559,143 @@ impl EdgeRuntime {
             return;
         }
 
+        if payload.max_relay_kbps == Some(0) {
+            let _ = write_msg(
+                &mut send,
+                &RelayReady {
+                    ok: false,
+                    reason: Some("guest relay disabled".into()),
+                },
+            )
+            .await;
+            let _ = send.finish();
+            conn.close(VarInt::from_u32(2), b"guest disabled");
+            return;
+        }
+
         enum PairAction {
+            NotAdmitting,
+            TicketReplayed,
             AlreadyActive,
             DuplicateRole,
-            Paired(PendingPeer),
+            Overloaded,
+            Paired {
+                ended_rx: watch::Receiver<bool>,
+                tasks: [JoinHandle<()>; 4],
+            },
             Queued,
         }
 
+        let ticket_hash: [u8; 32] = Sha256::digest(&auth.ticket).into();
+        let role_num = match payload.role {
+            Role::Host => 0u8,
+            Role::Controller => 1u8,
+            Role::Unknown(_) => 2u8,
+        };
+        let role_key = (payload.session_id, role_num);
         let session_id = payload.session_id;
         let (tx_ready, rx_ready) = oneshot::channel();
         let action = {
-            let mut pending = self.pending.lock().unwrap();
-            if self.active.lock().unwrap().contains_key(&session_id) {
+            let mut tables = self.tables.lock().unwrap();
+            tables.spent_tickets.retain(|_, exp| *exp >= now);
+            tables.spent_roles.retain(|_, exp| *exp >= now);
+            if !self.admitting.load(Ordering::Acquire) {
+                PairAction::NotAdmitting
+            } else if tables.spent_tickets.contains_key(&ticket_hash)
+                || tables.spent_roles.contains_key(&role_key)
+            {
+                PairAction::TicketReplayed
+            } else if tables.active.contains_key(&session_id) {
                 PairAction::AlreadyActive
-            } else if let Some(existing) = pending.get(&session_id) {
+            } else if let Some(existing) = tables.pending.get(&session_id) {
                 if existing.role == payload.role {
                     PairAction::DuplicateRole
+                } else if tables.active.len() >= MAX_EDGE_ACTIVE_SESSIONS {
+                    PairAction::Overloaded
                 } else {
-                    PairAction::Paired(pending.remove(&session_id).expect("checked"))
+                    if tables.spent_tickets.len() >= MAX_SPENT_TICKETS {
+                        tables.spent_tickets.clear();
+                    }
+                    if tables.spent_roles.len() >= MAX_SPENT_TICKETS {
+                        tables.spent_roles.clear();
+                    }
+                    tables.spent_tickets.insert(ticket_hash, payload.exp_unix);
+                    tables.spent_roles.insert(role_key, payload.exp_unix);
+                    let other = tables.pending.remove(&session_id).expect("checked");
+                    let (host, ctrl) = match (other.role, payload.role) {
+                        (Role::Host, Role::Controller) => {
+                            ((other.conn_id, other.conn.clone()), (conn_id, conn.clone()))
+                        }
+                        (Role::Controller, Role::Host) => {
+                            ((conn_id, conn.clone()), (other.conn_id, other.conn.clone()))
+                        }
+                        _ => unreachable!(),
+                    };
+                    let eff_kbps = other.max_relay_kbps.or(payload.max_relay_kbps);
+                    let throttle = eff_kbps.map(|kbps| {
+                        Arc::new(SessionThrottle::new(Arc::new(AtomicU64::new(kbps))))
+                    });
+                    let control_throttle = eff_kbps.map(|kbps| {
+                        Arc::new(SessionThrottle::new_control(Arc::new(AtomicU64::new(kbps))))
+                    });
+                    let file_limit = match (other.file_limit, payload.file_limit) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    let session = EdgeSession {
+                        host: host.clone(),
+                        ctrl: ctrl.clone(),
+                        file_limit,
+                        throttle,
+                        control_throttle,
+                        throttle_kbps: eff_kbps,
+                        created: Instant::now(),
+                        started_at_unix: now_secs(),
+                        opened: [0; 2],
+                        frames: [0; 2],
+                        files: [0; 2],
+                        file_bytes: Arc::default(),
+                        relay_bytes: Arc::default(),
+                        prev_relay_bytes: AtomicU64::default(),
+                        current_bps: AtomicU64::default(),
+                        last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
+                        ended: watch::Sender::new(false),
+                    };
+                    let ended_rx = session.ended.subscribe();
+                    tables.active.insert(session_id, session);
+                    drop(tables);
+
+                    info!(session_id, %node_id, "edge session paired");
+                    let tasks = [
+                        tokio::spawn(self.clone().accept_lanes(host.1.clone(), host.0, Role::Host)),
+                        tokio::spawn(self.clone().relay_datagrams(host.1.clone(), host.0)),
+                        tokio::spawn(
+                            self.clone()
+                                .accept_lanes(ctrl.1.clone(), ctrl.0, Role::Controller),
+                        ),
+                        tokio::spawn(self.clone().relay_datagrams(ctrl.1.clone(), ctrl.0)),
+                    ];
+
+                    let _ = other.ready_tx.send(RelayReady {
+                        ok: true,
+                        reason: None,
+                    });
+                    PairAction::Paired { ended_rx, tasks }
                 }
+            } else if tables.pending.len() >= MAX_EDGE_PENDING_PEERS
+                || tables.active.len() >= MAX_EDGE_ACTIVE_SESSIONS
+            {
+                PairAction::Overloaded
             } else {
-                pending.insert(
+                if tables.spent_tickets.len() >= MAX_SPENT_TICKETS {
+                    tables.spent_tickets.clear();
+                }
+                if tables.spent_roles.len() >= MAX_SPENT_TICKETS {
+                    tables.spent_roles.clear();
+                }
+                tables.spent_tickets.insert(ticket_hash, payload.exp_unix);
+                tables.spent_roles.insert(role_key, payload.exp_unix);
+                tables.pending.insert(
                     session_id,
                     PendingPeer {
                         role: payload.role,
@@ -515,7 +710,33 @@ impl EdgeRuntime {
             }
         };
 
-        let paired_other = match action {
+        let paired = match action {
+            PairAction::NotAdmitting => {
+                let _ = write_msg(
+                    &mut send,
+                    &RelayReady {
+                        ok: false,
+                        reason: Some("edge node is not accepting sessions".into()),
+                    },
+                )
+                .await;
+                let _ = send.finish();
+                conn.close(VarInt::from_u32(2), b"not admitting");
+                return;
+            }
+            PairAction::TicketReplayed => {
+                let _ = write_msg(
+                    &mut send,
+                    &RelayReady {
+                        ok: false,
+                        reason: Some("relay ticket already used".into()),
+                    },
+                )
+                .await;
+                let _ = send.finish();
+                conn.close(VarInt::from_u32(2), b"replayed ticket");
+                return;
+            }
             PairAction::AlreadyActive => {
                 let _ = write_msg(
                     &mut send,
@@ -526,6 +747,7 @@ impl EdgeRuntime {
                 )
                 .await;
                 let _ = send.finish();
+                conn.close(VarInt::from_u32(2), b"already active");
                 return;
             }
             PairAction::DuplicateRole => {
@@ -538,66 +760,27 @@ impl EdgeRuntime {
                 )
                 .await;
                 let _ = send.finish();
+                conn.close(VarInt::from_u32(2), b"duplicate role");
                 return;
             }
-            PairAction::Paired(other) => Some(other),
+            PairAction::Overloaded => {
+                let _ = write_msg(
+                    &mut send,
+                    &RelayReady {
+                        ok: false,
+                        reason: Some("edge node session capacity reached".into()),
+                    },
+                )
+                .await;
+                let _ = send.finish();
+                conn.close(VarInt::from_u32(2), b"overloaded");
+                return;
+            }
+            PairAction::Paired { ended_rx, tasks } => Some((ended_rx, tasks)),
             PairAction::Queued => None,
         };
 
-        if let Some(other) = paired_other {
-            let (host, ctrl) = match (other.role, payload.role) {
-                (Role::Host, Role::Controller) => {
-                    ((other.conn_id, other.conn.clone()), (conn_id, conn.clone()))
-                }
-                (Role::Controller, Role::Host) => {
-                    ((conn_id, conn.clone()), (other.conn_id, other.conn.clone()))
-                }
-                _ => unreachable!(),
-            };
-            let eff_kbps = other.max_relay_kbps.or(payload.max_relay_kbps);
-            let throttle =
-                eff_kbps.map(|kbps| Arc::new(SessionThrottle::new(Arc::new(AtomicU64::new(kbps)))));
-            let file_limit = match (other.file_limit, payload.file_limit) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let session = EdgeSession {
-                host: host.clone(),
-                ctrl: ctrl.clone(),
-                file_limit,
-                throttle,
-                throttle_kbps: eff_kbps,
-                created: Instant::now(),
-                started_at_unix: now_secs(),
-                opened: [0; 2],
-                frames: [0; 2],
-                files: [0; 2],
-                file_bytes: Arc::default(),
-                relay_bytes: Arc::default(),
-                prev_relay_bytes: AtomicU64::default(),
-                current_bps: AtomicU64::default(),
-                last_video_ms: Arc::new(AtomicU64::new(u64::MAX)),
-                ended: watch::Sender::new(false),
-            };
-            let mut ended_rx = session.ended.subscribe();
-            self.active.lock().unwrap().insert(session_id, session);
-            info!(session_id, %node_id, "edge session paired");
-
-            tokio::spawn(
-                self.clone()
-                    .accept_lanes(host.1.clone(), host.0, Role::Host),
-            );
-            tokio::spawn(self.clone().relay_datagrams(host.1.clone(), host.0));
-            tokio::spawn(
-                self.clone()
-                    .accept_lanes(ctrl.1.clone(), ctrl.0, Role::Controller),
-            );
-            tokio::spawn(self.clone().relay_datagrams(ctrl.1.clone(), ctrl.0));
-
-            let _ = other.ready_tx.send(RelayReady {
-                ok: true,
-                reason: None,
-            });
+        if let Some((mut ended_rx, tasks)) = paired {
             let _ = write_msg(
                 &mut send,
                 &RelayReady {
@@ -609,10 +792,25 @@ impl EdgeRuntime {
             let _ = send.finish();
             self.heartbeat_notify.notify_one();
 
+            let (host_conn, ctrl_conn) = {
+                let tables = self.tables.lock().unwrap();
+                match tables.active.get(&session_id) {
+                    Some(s) => (s.host.1.clone(), s.ctrl.1.clone()),
+                    None => {
+                        for t in &tasks {
+                            t.abort();
+                        }
+                        return;
+                    }
+                }
+            };
             tokio::select! {
                 _ = ended_rx.wait_for(|v| *v) => {}
-                _ = host.1.closed() => self.end_session(session_id, "closed"),
-                _ = ctrl.1.closed() => self.end_session(session_id, "closed"),
+                _ = host_conn.closed() => self.end_session(session_id, "closed"),
+                _ = ctrl_conn.closed() => self.end_session(session_id, "closed"),
+            }
+            for t in &tasks {
+                t.abort();
             }
             return;
         }
@@ -630,9 +828,9 @@ impl EdgeRuntime {
                     }
                     _ => {
                         let removed = {
-                            let mut pending = self.pending.lock().unwrap();
-                            if pending.get(&session_id).is_some_and(|p| p.conn_id == conn_id) {
-                                pending.remove(&session_id)
+                            let mut tables = self.tables.lock().unwrap();
+                            if tables.pending.get(&session_id).is_some_and(|p| p.conn_id == conn_id) {
+                                tables.pending.remove(&session_id)
                             } else {
                                 None
                             }
@@ -653,9 +851,9 @@ impl EdgeRuntime {
                 }
             }
             _ = conn.closed() => {
-                let mut pending = self.pending.lock().unwrap();
-                if pending.get(&session_id).is_some_and(|p| p.conn_id == conn_id) {
-                    pending.remove(&session_id);
+                let mut tables = self.tables.lock().unwrap();
+                if tables.pending.get(&session_id).is_some_and(|p| p.conn_id == conn_id) {
+                    tables.pending.remove(&session_id);
                 }
             }
         }
@@ -666,6 +864,7 @@ impl EdgeRuntime {
             quinn::Connection,
             watch::Receiver<bool>,
             Option<Arc<SessionThrottle>>,
+            Option<Arc<SessionThrottle>>,
             Arc<AtomicU64>,
         );
         let mut peers: HashMap<u64, PeerEntry> = HashMap::new();
@@ -674,16 +873,23 @@ impl EdgeRuntime {
             let Some(session_id) = datagram::session(&d) else {
                 continue;
             };
+            let Some(kind) = datagram::kind(&d) else {
+                continue;
+            };
+            if !matches!(kind, datagram::AUDIO | datagram::CONTROL) {
+                continue;
+            }
             let entry = if let Some(entry) = peers.get(&session_id).filter(|e| live(&e.1)) {
                 entry
             } else {
-                peers.retain(|_, (_, ended, _, _)| live(ended));
-                let found = self.active.lock().unwrap().get(&session_id).and_then(|s| {
+                peers.retain(|_, (_, ended, _, _, _)| live(ended));
+                let found = self.tables.lock().unwrap().active.get(&session_id).and_then(|s| {
                     let to = s.peer_of(conn_id)?.clone();
                     Some((
                         to,
                         s.ended.subscribe(),
                         s.throttle.clone(),
+                        s.control_throttle.clone(),
                         s.relay_bytes.clone(),
                     ))
                 });
@@ -692,12 +898,23 @@ impl EdgeRuntime {
                 };
                 peers.entry(session_id).or_insert(entry)
             };
-            let (to, _ended, throttle, sess_bytes) = entry;
-            if datagram::kind(&d) == Some(datagram::AUDIO)
-                && let Some(t) = throttle
-                && !t.try_consume_datagram(d.len())
-            {
-                continue;
+            let (to, _ended, throttle, control_throttle, sess_bytes) = entry;
+            match kind {
+                datagram::AUDIO => {
+                    if let Some(t) = throttle
+                        && !t.try_consume_datagram(d.len())
+                    {
+                        continue;
+                    }
+                }
+                datagram::CONTROL => {
+                    if let Some(t) = control_throttle
+                        && !t.try_consume_datagram(d.len())
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
             }
             let len = d.len();
             if to.send_datagram(d).is_ok() {
@@ -745,8 +962,8 @@ impl EdgeRuntime {
         let file = lane == SessionLane::File;
         let is_video = matches!(lane, SessionLane::Video(_));
         let found = {
-            let mut active = self.active.lock().unwrap();
-            active.get_mut(&session_id).and_then(|s| {
+            let mut tables = self.tables.lock().unwrap();
+            tables.active.get_mut(&session_id).and_then(|s| {
                 let side = match role {
                     Role::Host if s.host.0 == conn_id => 0,
                     Role::Controller if s.ctrl.0 == conn_id => 1,
@@ -777,9 +994,11 @@ impl EdgeRuntime {
                     left: s.file_limit.map(files::wire_size),
                     counted: [s.file_bytes.clone(), self.file_bytes.clone()],
                 });
-                let throttle = (lane != SessionLane::Control)
-                    .then(|| s.throttle.clone())
-                    .flatten();
+                let throttle = if lane == SessionLane::Control {
+                    s.control_throttle.clone()
+                } else {
+                    s.throttle.clone()
+                };
                 let meter = Meter {
                     session_bytes: s.relay_bytes.clone(),
                     global_bytes: self.relay_bytes.clone(),
@@ -813,7 +1032,7 @@ impl EdgeRuntime {
         };
         let piped = match timeout(HANDSHAKE_TIMEOUT, open).await {
             Ok(Ok(send)) => {
-                pipe(recv, send, ended, budget, meter).await;
+                pipe(recv, send, ended, budget, meter, lane != SessionLane::Control).await;
                 Ok(())
             }
             r => {
@@ -823,7 +1042,7 @@ impl EdgeRuntime {
         };
         match lane {
             SessionLane::Video(_) | SessionLane::File => {
-                if let Some(s) = self.active.lock().unwrap().get_mut(&session_id) {
+                if let Some(s) = self.tables.lock().unwrap().active.get_mut(&session_id) {
                     let n = if file {
                         &mut s.files[side]
                     } else {
@@ -942,7 +1161,8 @@ async fn ws_control_loop(
                 }
                 *runtime.node_id.lock().unwrap() = Some(node_id.clone());
                 *runtime.public_addr.lock().unwrap() = cfg.public_addr.clone();
-                runtime.draining.store(draining, Ordering::Relaxed);
+                runtime.draining.store(draining, Ordering::Release);
+                runtime.admitting.store(true, Ordering::Release);
                 info!(%node_id, draining, "edge node registered with control plane");
                 heartbeat_interval_secs.clamp(2, 60)
             }
@@ -956,6 +1176,8 @@ async fn ws_control_loop(
         tick_1s.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut hb_tick = tokio::time::interval(Duration::from_secs(hb_secs));
         hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let idle_limit = Duration::from_secs((hb_secs * 3).max(30));
+        let mut last_rx = Instant::now();
 
         let mut revoked = false;
         loop {
@@ -968,8 +1190,16 @@ async fn ws_control_loop(
                     runtime.tick_1s();
                 }
                 _ = hb_tick.tick() => {
+                    if last_rx.elapsed() > idle_limit {
+                        warn!("edge WSS control link timed out waiting for center activity");
+                        let _ = ws_stream.close(None).await;
+                        break;
+                    }
                     let hb = serde_json::to_string(&runtime.heartbeat_msg()).unwrap();
                     if ws_stream.send(WsMessage::Text(hb.into())).await.is_err() {
+                        break;
+                    }
+                    if ws_stream.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
                         break;
                     }
                 }
@@ -988,6 +1218,7 @@ async fn ws_control_loop(
                 msg = ws_stream.next() => {
                     match msg {
                         Some(Ok(WsMessage::Text(txt))) => {
+                            last_rx = Instant::now();
                             match serde_json::from_str::<CenterToEdge>(&txt) {
                                 Ok(CenterToEdge::KickSession { session_id }) => {
                                     if let Ok(sid) = u64::from_str_radix(session_id.trim(), 16) {
@@ -995,7 +1226,7 @@ async fn ws_control_loop(
                                     }
                                 }
                                 Ok(CenterToEdge::SetDrain { draining }) => {
-                                    runtime.draining.store(draining, Ordering::Relaxed);
+                                    runtime.draining.store(draining, Ordering::Release);
                                     info!(draining, "edge node drain state updated");
                                 }
                                 Ok(CenterToEdge::QuerySessionDebug { req_id, session_id }) => {
@@ -1004,7 +1235,7 @@ async fn ws_control_loop(
                                             Some(debug) => EdgeToCenter::SessionDebugReply {
                                                 req_id,
                                                 found: true,
-                                                debug: Some(debug),
+                                                debug: Some(Box::new(debug)),
                                                 error: None,
                                             },
                                             None => EdgeToCenter::SessionDebugReply {
@@ -1028,8 +1259,16 @@ async fn ws_control_loop(
                                 }
                                 Ok(CenterToEdge::RevokeNode) => {
                                     warn!("edge node revoked by control plane");
+                                    runtime.admitting.store(false, Ordering::Release);
+                                    *runtime.node_id.lock().unwrap() = None;
+                                    runtime.verifier.clear();
                                     runtime.end_all_sessions("revoked");
                                     revoked = true;
+                                    break;
+                                }
+                                Ok(CenterToEdge::Superseded) => {
+                                    warn!("edge control WSS superseded by newer connection; reconnecting without interrupting active sessions");
+                                    let _ = ws_stream.close(None).await;
                                     break;
                                 }
                                 Ok(CenterToEdge::NodeWelcome { .. }) => {}
@@ -1037,7 +1276,11 @@ async fn ws_control_loop(
                             }
                         }
                         Some(Ok(WsMessage::Ping(p))) => {
+                            last_rx = Instant::now();
                             let _ = ws_stream.send(WsMessage::Pong(p)).await;
+                        }
+                        Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => {
+                            last_rx = Instant::now();
                         }
                         Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
                         _ => {}

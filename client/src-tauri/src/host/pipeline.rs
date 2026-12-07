@@ -342,10 +342,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             if !((force || refine || recover) && last_frame.is_some()) {
                 continue;
             }
-        } else if reported_error.take().is_some() {
-            if !notice(Notice::CaptureRecovered) {
-                break;
-            }
+        } else if reported_error.take().is_some() && !notice(Notice::CaptureRecovered) {
+            break;
         }
 
         let wait = pacer.wait(Instant::now());

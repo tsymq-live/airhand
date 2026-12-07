@@ -26,6 +26,7 @@ const DATA: u8 = 1;
 const RESIZE: u8 = 2;
 const CLOSE: u8 = 3;
 const MAX_MESSAGE: usize = 1 << 20;
+const MAX_WRITE_CHUNK: usize = 64 * 1024;
 const KILL_WAIT: Duration = Duration::from_secs(3);
 
 fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -48,7 +49,12 @@ struct HelperWriter(Input);
 
 impl Write for HelperWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        send(&self.0, DATA, buf)?;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        for chunk in buf.chunks(MAX_WRITE_CHUNK) {
+            send(&self.0, DATA, chunk)?;
+        }
         Ok(buf.len())
     }
 
@@ -182,7 +188,11 @@ fn launch(token: &Owned, size: TermSize, configured: Option<&str>) -> anyhow::Re
         size.cols,
         size.rows
     );
-    if let Some(shell) = configured {
+    if let Some(shell) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        anyhow::ensure!(
+            !shell.contains(['\0', '\r', '\n']),
+            "configured shell contains invalid control characters"
+        );
         cmdline.push_str(" -- ");
         cmdline.push_str(shell);
     }
@@ -307,12 +317,54 @@ pub fn helper_main(args: &[String]) -> i32 {
     code.unwrap_or(1)
 }
 
+fn extract_shell_after_double_dash(cmdline: &str) -> String {
+    let bytes = cmdline.as_bytes();
+    let mut i = 0;
+    let n = bytes.len();
+    while i < n {
+        while i < n && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let tok_start = i;
+        let mut has_quote = false;
+        let mut in_quotes = false;
+        let mut backslashes = 0usize;
+        while i < n {
+            let b = bytes[i];
+            if !in_quotes && matches!(b, b' ' | b'\t') {
+                break;
+            }
+            if b == b'\\' {
+                backslashes += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                has_quote = true;
+                if backslashes.is_multiple_of(2) {
+                    in_quotes = !in_quotes;
+                }
+                backslashes = 0;
+                i += 1;
+                continue;
+            }
+            backslashes = 0;
+            i += 1;
+        }
+        if !has_quote && &cmdline[tok_start..i] == "--" {
+            return cmdline[i..].trim().to_string();
+        }
+    }
+    String::new()
+}
+
 fn shell_from_command_line() -> String {
     let raw = unsafe { windows::Win32::System::Environment::GetCommandLineW() };
     let line = unsafe { raw.to_string() }.unwrap_or_default();
-    line.split_once(" -- ")
-        .map(|(_, s)| s.trim().to_string())
-        .unwrap_or_default()
+    extract_shell_after_double_dash(&line)
 }
 
 #[cfg(test)]
@@ -323,5 +375,35 @@ mod tests {
     fn messages_are_framed() {
         assert_eq!(message(DATA, b"ab"), [1, 2, 0, 0, 0, b'a', b'b']);
         assert_eq!(message(CLOSE, &[]), [3, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn extract_shell_after_double_dash_respects_quotes() {
+        assert_eq!(
+            extract_shell_after_double_dash(
+                r#""C:\Program Files\Airhand -- Dev\airhand.exe" --terminal 80 25 -- "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -- extra"#
+            ),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -- extra"#
+        );
+        assert_eq!(
+            extract_shell_after_double_dash(
+                r#""C:\foo\" -- bar\airhand.exe" --terminal 80 25 -- cmd.exe"#
+            ),
+            "cmd.exe"
+        );
+        assert_eq!(
+            extract_shell_after_double_dash(
+                r#""C:\foo\\" -- "pwsh.exe""#
+            ),
+            r#""pwsh.exe""#
+        );
+        assert_eq!(
+            extract_shell_after_double_dash(r#""C:\airhand.exe" --terminal 80 25"#),
+            ""
+        );
+        assert_eq!(
+            extract_shell_after_double_dash(r#""C:\airhand.exe" --terminal 80 25 --"#),
+            ""
+        );
     }
 }

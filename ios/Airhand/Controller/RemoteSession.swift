@@ -486,7 +486,11 @@ final class RemoteSession {
             switch Media.kind(raw) {
             case Media.video:
                 guard let v = Media.video(raw) else {
-                    Native.ctlAck(h, s, Media.seq(raw))
+                    Native.ctlAckStream(h, s, Media.stream(raw), Media.seq(raw))
+                    return
+                }
+                if v.stream != 0 {
+                    Native.ctlAckStream(h, s, v.stream, v.seq)
                     return
                 }
                 let size = CGSize(width: v.width, height: v.height)
@@ -496,7 +500,7 @@ final class RemoteSession {
                 }
                 decoder.submit(VideoPacket(seq: v.seq, key: v.key, codec: v.codec, width: v.width, height: v.height,
                                            ptsUs: v.captureUs, data: b, offset: Media.headerLen(raw)) {
-                    Native.ctlAck(h, s, v.seq)
+                    Native.ctlAckStream(h, s, v.stream, v.seq)
                 })
             case Media.cursor:
                 let c = Media.cursor(raw)
@@ -801,25 +805,38 @@ final class RemoteSession {
     private func startAudio(tell: Bool = true) {
         guard !closed, !background, audioOn else { return }
         audioLock.lock()
-        if audio == nil {
-            let token = sync.reset()
-            audioToken = token
-            sync.setEnabled(avSyncOn)
-            audio = AudioPlayer(sync: sync, token: token) { [weak self] error in
-                guard let self else { return }
-                self.audioLock.lock()
-                if self.audioToken == token {
-                    self.audio = nil
-                    self.audioToken = self.sync.reset()
-                    self.sync.setEnabled(false)
-                }
-                self.audioLock.unlock()
-                self.decoder.refreshTiming()
-                self.main { self.audioError = error }
-            }
-            main { self.audioError = nil }
+        if audio != nil {
+            audioLock.unlock()
+            if tell { command { Commands.audio($0, true) } }
+            return
         }
+        let token = sync.reset()
+        audioToken = token
+        sync.setEnabled(avSyncOn)
         audioLock.unlock()
+
+        let player = AudioPlayer(sync: sync, token: token) { [weak self] error in
+            guard let self else { return }
+            self.audioLock.lock()
+            if self.audioToken == token {
+                self.audio = nil
+                self.audioToken = self.sync.reset()
+                self.sync.setEnabled(false)
+            }
+            self.audioLock.unlock()
+            self.decoder.refreshTiming()
+            self.main { self.audioError = error }
+        }
+
+        audioLock.lock()
+        if !closed && !background && audioOn && audio == nil && audioToken == token {
+            audio = player
+            audioLock.unlock()
+            main { self.audioError = nil }
+        } else {
+            audioLock.unlock()
+            player.release()
+        }
         if tell { command { Commands.audio($0, true) } }
     }
 
@@ -988,14 +1005,14 @@ final class RemoteSession {
         }
     }
 
-    func offerFiles(_ files: [JSON]) -> Bool {
+    func offerFiles(_ files: ClipFiles.OfferedFiles) -> Bool {
         let h = handle
         let s = sid
         guard h != 0, s >= 0, !closed else {
-            for f in files { if let fd = f.int("fd") { Darwin.close(Int32(fd)) } }
+            files.closeAll()
             return false
         }
-        let r = Native.ctlCall(h, Json.string(["cmd": "offerFiles", "sid": s, "files": files]))
+        let r = Native.ctlOfferFiles(h, UInt32(s), files.metaJson, files.fds)
         return !r.contains("\"err\"")
     }
 
@@ -1047,8 +1064,10 @@ final class RemoteSession {
 
     static func cursorImage(_ b: UnsafeRawBufferPointer, _ w: Int, _ h: Int) -> CGImage? {
         let o = Media.headerLen(b)
-        guard w > 0, h > 0, w <= 256, h <= 256, b.count >= o + w * h * 4 else { return nil }
-        let data = Data(bytes: b.baseAddress!.advanced(by: o), count: w * h * 4)
+        guard o > 0, w > 0, h > 0, w <= 512, h <= 512,
+              Int64(b.count) - Int64(o) >= Int64(w) * Int64(h) * 4,
+              let base = b.baseAddress else { return nil }
+        let data = Data(bytes: base.advanced(by: o), count: w * h * 4)
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),

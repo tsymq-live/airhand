@@ -61,6 +61,56 @@ pub struct AppState {
     updater: std::sync::OnceLock<update::Updater>,
     account: Arc<account::AccountManager>,
     bind_lock: tokio::sync::Mutex<()>,
+    app_locked: AtomicBool,
+}
+
+impl AppState {
+    pub(crate) fn is_app_locked(&self) -> bool {
+        self.app_locked.load(Ordering::Acquire)
+    }
+
+    fn set_app_locked(&self, locked: bool) {
+        self.app_locked.store(locked, Ordering::Release);
+    }
+
+    fn ensure_unlocked(&self) -> Result<(), Problem> {
+        if self.is_app_locked() {
+            Err(Problem::failed("application is locked"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn ensure_unlocked_account(&self) -> Result<(), account::AccountError> {
+        if self.is_app_locked() {
+            Err(account::AccountError::new(
+                "app_locked",
+                "application is locked",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn initial_app_locked(sec: &client_settings::StoredSecurityConfig) -> bool {
+    sec.app_lock_enabled && sec.app_lock_on_open && sec.app_lock_password_hash.is_some()
+}
+
+fn redact_host_view(host: &mut client_settings::HostRuntimeView) {
+    host.code = None;
+    host.host_key = None;
+    host.pairing = None;
+    host.active_controllers = 0;
+    host.controllers.clear();
+}
+
+fn redact_account_state(mut st: account::AccountState) -> account::AccountState {
+    st.signed_in = false;
+    st.user = None;
+    st.host_bound = None;
+    st.pending_ticket = false;
+    st
 }
 
 #[derive(Default)]
@@ -516,7 +566,10 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         #[cfg(target_os = "macos")]
         "perm_input" => host::macos::open_privacy_settings(host::macos::PrivacyPane::Accessibility),
         "copy_code" => {
-            if let Some(code) = app.state::<AppState>().hub.borrow().host.code {
+            let state = app.state::<AppState>();
+            if !state.is_app_locked()
+                && let Some(code) = state.hub.borrow().host.code
+            {
                 match clipboard::set_text(&format!("{code:06}")) {
                     Ok(()) => info!("control code copied"),
                     Err(e) => warn!("copying failed: {e}"),
@@ -524,8 +577,10 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "copy_pairing" => {
-            let pairing = app.state::<AppState>().hub.borrow().host.pairing.clone();
-            if let Some(p) = pairing {
+            let state = app.state::<AppState>();
+            if !state.is_app_locked()
+                && let Some(p) = state.hub.borrow().host.pairing.clone()
+            {
                 match clipboard::set_text(&p) {
                     Ok(()) => info!("pairing code copied"),
                     Err(e) => warn!("copying failed: {e}"),
@@ -584,18 +639,21 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-async fn devices_load() -> Vec<devices::Device> {
-    tauri::async_runtime::spawn_blocking(devices::load)
+async fn devices_load(state: tauri::State<'_, AppState>) -> Result<Vec<devices::Device>, Problem> {
+    if state.is_app_locked() {
+        return Ok(Vec::new());
+    }
+    Ok(tauri::async_runtime::spawn_blocking(devices::load)
         .await
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 #[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn devices_save(
     state: tauri::State<'_, AppState>,
     devices: Vec<devices::Device>,
 ) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
     let list = tauri::async_runtime::spawn_blocking(move || devices::for_file(devices))
         .await
         .map_err(Problem::failed)?
@@ -628,12 +686,12 @@ async fn server_config() -> Result<config::ServerConfig, Problem> {
 }
 
 #[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn set_server_config(
     state: tauri::State<'_, AppState>,
     server: String,
     fingerprint: String,
 ) -> Result<config::ServerConfig, Problem> {
+    state.ensure_unlocked()?;
     let choice = config::ServerChoice::new(&server, &fingerprint)
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
     #[cfg(windows)]
@@ -681,6 +739,7 @@ fn set_language(app: AppHandle, lang: Lang) {
 
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
+    state.ensure_unlocked()?;
     state
         .console
         .get_or_try_init(|| console::listen(app.clone()))
@@ -690,7 +749,8 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-fn clipboard_text() -> Result<String, Problem> {
+fn clipboard_text(state: tauri::State<'_, AppState>) -> Result<String, Problem> {
+    state.ensure_unlocked()?;
     clipboard::get_text().map_err(|_| Problem::NoClipboardText)
 }
 
@@ -755,10 +815,12 @@ fn update_check(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn update_install(state: tauri::State<'_, AppState>) {
+fn update_install(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
     if let Some(u) = state.updater.get() {
         u.install();
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -769,13 +831,25 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn update_set_channel(app: AppHandle, channel: update::Channel) {
+fn update_set_channel(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    channel: update::Channel,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
     set_update_prefs(&app, Some(channel), None);
+    Ok(())
 }
 
 #[tauri::command]
-fn update_set_auto_check(app: AppHandle, on: bool) {
+fn update_set_auto_check(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    on: bool,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
     set_update_prefs(&app, None, Some(on));
+    Ok(())
 }
 
 #[tauri::command]
@@ -798,6 +872,7 @@ async fn set_gpu_preference(
     state: tauri::State<'_, AppState>,
     preference: host::gpu::GpuPreference,
 ) -> Result<host::gpu::GpuStatus, Problem> {
+    state.ensure_unlocked()?;
     let pref = preference
         .normalized()
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
@@ -849,6 +924,7 @@ async fn set_gpu_preference(
 
 #[tauri::command]
 async fn refresh_gpus(state: tauri::State<'_, AppState>) -> Result<host::gpu::GpuStatus, Problem> {
+    state.ensure_unlocked()?;
     #[cfg(windows)]
     if state.service_mode {
         {
@@ -1106,6 +1182,9 @@ async fn account_state(
     state: tauri::State<'_, AppState>,
     refresh: Option<bool>,
 ) -> Result<account::AccountState, account::AccountError> {
+    if state.is_app_locked() {
+        return Ok(redact_account_state(state.account.state()));
+    }
     if refresh.unwrap_or(false) && state.account.state().signed_in {
         let acct = Arc::clone(&state.account);
         if let Ok(Ok((st, updated))) =
@@ -1150,6 +1229,7 @@ async fn run_account_persist(
 async fn account_server_info(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::ServerAuthInfo, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, |acct| acct.server_info()).await
 }
 
@@ -1160,6 +1240,7 @@ async fn account_login_password(
     password: String,
     lang: Option<String>,
 ) -> Result<account::LoginOutcome, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let (outcome, session_update) =
         run_account(&state, move |acct| acct.login_password(username, password, lang)).await?;
     if let Some((_server, entries)) = session_update {
@@ -1177,6 +1258,7 @@ async fn account_send_email_code(
     challenge_token: Option<String>,
     lang: Option<String>,
 ) -> Result<account::SendEmailCodeResult, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| {
         acct.send_email_code(purpose, email, challenge_token, lang)
     })
@@ -1190,6 +1272,7 @@ async fn account_verify_login_email(
     code: String,
     email: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.verify_login_email(challenge_token, code, email)
     })
@@ -1204,6 +1287,7 @@ async fn account_confirm_password_reset(
     code: String,
     new_password: String,
 ) -> Result<(), account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| {
         acct.confirm_password_reset(email, code, new_password)
     })
@@ -1220,6 +1304,7 @@ async fn account_register_password(
     email: Option<String>,
     email_code: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.register_password(username, password, display_name, invite_code, email, email_code)
     })
@@ -1234,6 +1319,7 @@ async fn account_complete_setup(
     password: String,
     display_name: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.complete_setup(username, password, display_name)
     })
@@ -1245,6 +1331,7 @@ async fn account_complete_setup(
 async fn account_start_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginStart, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, |acct| acct.start_browser_login()).await
 }
 
@@ -1252,6 +1339,7 @@ async fn account_start_browser_login(
 async fn account_poll_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginPoll, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let (mut poll, persisted) = run_account(&state, |acct| acct.poll_browser_login()).await?;
     if let Some((_server, entries)) = persisted {
         let st = finish_account_sign_in(&state, entries).await?;
@@ -1262,6 +1350,9 @@ async fn account_poll_browser_login(
 
 #[tauri::command]
 fn account_cancel_browser_login(state: tauri::State<'_, AppState>) {
+    if state.is_app_locked() {
+        return;
+    }
     state.account.cancel_browser_login();
 }
 
@@ -1269,6 +1360,7 @@ fn account_cancel_browser_login(state: tauri::State<'_, AppState>) {
 async fn account_logout(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::AccountState, account::AccountError> {
+    state.ensure_unlocked_account()?;
     let _guard = state.bind_lock.lock().await;
     unbind_current_host_best_effort(&state).await;
     run_account_persist(&state, |acct| acct.logout()).await
@@ -1276,6 +1368,7 @@ async fn account_logout(
 
 #[tauri::command]
 fn account_open_portal(state: tauri::State<'_, AppState>) -> Result<(), account::AccountError> {
+    state.ensure_unlocked_account()?;
     state.account.open_portal()
 }
 
@@ -1283,6 +1376,7 @@ fn account_open_portal(state: tauri::State<'_, AppState>) -> Result<(), account:
 async fn cloud_list_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::CloudDevicesSnapshot, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, |acct| acct.list_devices()).await
 }
 
@@ -1292,6 +1386,7 @@ async fn cloud_update_owned(
     id: String,
     patch: account::UpdateDevicePatch,
 ) -> Result<account::OwnedDevice, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.update_owned(&id, patch)).await
 }
 
@@ -1300,6 +1395,7 @@ async fn cloud_unbind_owned(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
+    state.ensure_unlocked_account()?;
     let id_req = id.clone();
     let server = run_account(&state, move |acct| acct.unbind_owned(&id_req)).await?;
     let matches_local = state.account.current_host_device_id().as_deref() == Some(id.as_str())
@@ -1321,6 +1417,7 @@ async fn cloud_upsert_saved(
     state: tauri::State<'_, AppState>,
     input: account::UpsertSavedDeviceInput,
 ) -> Result<account::SavedDevice, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.upsert_saved(input)).await
 }
 
@@ -1330,6 +1427,7 @@ async fn cloud_update_saved(
     id: String,
     patch: account::UpdateDevicePatch,
 ) -> Result<account::SavedDevice, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.update_saved(&id, patch)).await
 }
 
@@ -1338,6 +1436,7 @@ async fn cloud_delete_saved(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.delete_saved(&id)).await
 }
 
@@ -1347,6 +1446,7 @@ async fn cloud_create_group(
     name: String,
     sort_order: Option<i64>,
 ) -> Result<account::DeviceGroup, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.create_group(name, sort_order)).await
 }
 
@@ -1357,6 +1457,7 @@ async fn cloud_update_group(
     name: Option<String>,
     sort_order: Option<i64>,
 ) -> Result<account::DeviceGroup, account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.update_group(&id, name, sort_order)).await
 }
 
@@ -1365,6 +1466,7 @@ async fn cloud_delete_group(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), account::AccountError> {
+    state.ensure_unlocked_account()?;
     run_account(&state, move |acct| acct.delete_group(&id)).await
 }
 
@@ -1494,28 +1596,34 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             pairing_updated_at,
         },
         proxy,
-        host: client_settings::HostRuntimeView {
-            code: st.host.code,
-            host_key: st.host.host_key,
-            pairing: st.host.pairing,
-            pairing_locked: st.host.pairing_locked,
-            paired: st.host.paired,
-            active_controllers: st.host.controllers.len(),
-            controllers,
-            service_mode: state.service_mode,
-            service_connected: st.service.map(|s| s.connected),
-            service_running: st.service.map(|s| s.running),
-            service_elsewhere: st.service.map(|s| s.elsewhere),
-            server: Some(st.host.server),
-            autostart,
-            prevent_sleep: st.host.prevent_sleep,
-            pause_awdl,
-            supports_privacy_mode: host::virtual_display::supports_privacy(),
-            permissions,
-            windows_to_go,
-            user_install,
-            can_uninstall,
-            drivers: st.host.drivers.clone().or_else(host::drivers::cached),
+        host: {
+            let mut host = client_settings::HostRuntimeView {
+                code: st.host.code,
+                host_key: st.host.host_key,
+                pairing: st.host.pairing,
+                pairing_locked: st.host.pairing_locked,
+                paired: st.host.paired,
+                active_controllers: st.host.controllers.len(),
+                controllers,
+                service_mode: state.service_mode,
+                service_connected: st.service.map(|s| s.connected),
+                service_running: st.service.map(|s| s.running),
+                service_elsewhere: st.service.map(|s| s.elsewhere),
+                server: Some(st.host.server),
+                autostart,
+                prevent_sleep: st.host.prevent_sleep,
+                pause_awdl,
+                supports_privacy_mode: host::virtual_display::supports_privacy(),
+                permissions,
+                windows_to_go,
+                user_install,
+                can_uninstall,
+                drivers: st.host.drivers.clone().or_else(host::drivers::cached),
+            };
+            if state.is_app_locked() {
+                redact_host_view(&mut host);
+            }
+            host
         },
     }
 }
@@ -1560,6 +1668,7 @@ async fn settings_set_display(
     state: tauri::State<'_, AppState>,
     display: client_settings::DisplaySettings,
 ) -> Result<client_settings::DisplaySettings, Problem> {
+    state.ensure_unlocked()?;
     let clean = display.sanitized();
     #[cfg(windows)]
     if state.service_mode {
@@ -1585,6 +1694,7 @@ async fn settings_set_keyboard(
     state: tauri::State<'_, AppState>,
     keyboard: client_settings::KeyboardSettings,
 ) -> Result<client_settings::KeyboardSettings, Problem> {
+    state.ensure_unlocked()?;
     let clean = keyboard.sanitized();
     #[cfg(windows)]
     if state.service_mode {
@@ -1610,6 +1720,7 @@ async fn settings_set_security(
     state: tauri::State<'_, AppState>,
     patch: client_settings::SecuritySettingsPatch,
 ) -> Result<client_settings::SecuritySettingsView, Problem> {
+    state.ensure_unlocked()?;
     let mut next = config::security_config();
     next.allow_remote_control = patch.allow_remote_control;
     next.pairing_refresh = patch.pairing_refresh;
@@ -1706,6 +1817,7 @@ async fn settings_set_lock_password(
     current_password: Option<String>,
     new_password: Option<String>,
 ) -> Result<client_settings::SecuritySettingsView, Problem> {
+    state.ensure_unlocked()?;
     let existing_hash = config::security_config().app_lock_password_hash;
     if let Some(ref existing) = existing_hash {
         let cur = current_password.unwrap_or_default();
@@ -1764,17 +1876,24 @@ async fn settings_set_lock_password(
 
 #[tauri::command]
 async fn settings_verify_lock_password(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
     password: String,
-) -> client_settings::LockVerifyResult {
+) -> Result<client_settings::LockVerifyResult, Problem> {
     let hash = config::security_config().app_lock_password_hash;
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         client_settings::verify_lock_attempt(&password, hash.as_deref())
     })
     .await
     .unwrap_or(client_settings::LockVerifyResult {
         ok: false,
         retry_after_secs: 0,
-    })
+    });
+    if res.ok {
+        state.set_app_locked(false);
+        emit_settings_changed(&app, &state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1783,6 +1902,7 @@ async fn settings_set_proxy(
     state: tauri::State<'_, AppState>,
     input: client_settings::ProxySettingsInput,
 ) -> Result<client_settings::ProxySettingsView, Problem> {
+    state.ensure_unlocked()?;
     let current = config::proxy_config();
     let next = client_settings::ProxyConfig::from_input(&input, &current.password)
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
@@ -1808,18 +1928,22 @@ async fn settings_set_proxy(
 
 #[tauri::command]
 async fn settings_test_proxy(
+    state: tauri::State<'_, AppState>,
     input: client_settings::ProxySettingsInput,
-) -> client_settings::ProxyTestResult {
+) -> Result<client_settings::ProxyTestResult, Problem> {
+    state.ensure_unlocked()?;
     let current = config::proxy_config();
-    match client_settings::ProxyConfig::from_input(&input, &current.password) {
-        Ok(cfg) => client_settings::test_proxy_async(&cfg).await,
-        Err(e) => client_settings::ProxyTestResult {
-            ok: false,
-            rtt_ms: None,
-            udp_supported: None,
-            message: format!("{e:#}"),
+    Ok(
+        match client_settings::ProxyConfig::from_input(&input, &current.password) {
+            Ok(cfg) => client_settings::test_proxy_async(&cfg).await,
+            Err(e) => client_settings::ProxyTestResult {
+                ok: false,
+                rtt_ms: None,
+                udp_supported: None,
+                message: format!("{e:#}"),
+            },
         },
-    }
+    )
 }
 
 #[tauri::command]
@@ -1829,6 +1953,7 @@ async fn settings_host_action(
     action: String,
     value: Option<bool>,
 ) -> Result<client_settings::AllSettingsSnapshot, Problem> {
+    state.ensure_unlocked()?;
     match action.as_str() {
         "kickAll" => {
             if let Some(h) = &state.services.lock().unwrap().host {
@@ -1968,6 +2093,17 @@ async fn settings_host_action(
     Ok(snapshot_settings(&state))
 }
 
+#[tauri::command]
+fn settings_lock_app(app: AppHandle, state: tauri::State<'_, AppState>) -> bool {
+    let sec = config::security_config();
+    if !(sec.app_lock_enabled && sec.app_lock_password_hash.is_some()) {
+        return false;
+    }
+    state.set_app_locked(true);
+    emit_settings_changed(&app, &state);
+    true
+}
+
 pub fn run() {
     #[cfg(windows)]
     winsvc::forget_installer_env();
@@ -2036,7 +2172,9 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
-    client_settings::init_runtime_security(&config::security_config());
+    let initial_security = config::security_config();
+    client_settings::init_runtime_security(&initial_security);
+    let initial_locked = initial_app_locked(&initial_security);
     let hub = status::new_hub();
     let initial_link = config::link();
     let initial_session = config::account_session(&initial_link.server);
@@ -2070,6 +2208,7 @@ pub fn run() {
             updater: Default::default(),
             account,
             bind_lock: tokio::sync::Mutex::new(()),
+            app_locked: AtomicBool::new(initial_locked),
         })
         .on_permission_request(|_, kind| match kind {
             PermissionKind::Microphone => PermissionResponse::Allow,
@@ -2130,6 +2269,7 @@ pub fn run() {
             settings_set_proxy,
             settings_test_proxy,
             settings_host_action,
+            settings_lock_app,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2646,6 +2786,97 @@ mod tests {
             }),
         );
         assert!(should_auto_bind_host(&bound_empty_id, false));
+    }
+
+    #[test]
+    fn app_lock_enforcement_and_redaction() {
+        let state = AppState {
+            hub: status::new_hub(),
+            services: Mutex::default(),
+            console_opening: AtomicBool::new(false),
+            webview_dirs: Mutex::default(),
+            service_mode: false,
+            console: Default::default(),
+            updater: Default::default(),
+            account: Arc::new(account::AccountManager::new(
+                "relay.example.com:4433".into(),
+                None,
+                None,
+            )),
+            bind_lock: tokio::sync::Mutex::new(()),
+            app_locked: AtomicBool::new(true),
+        };
+        assert!(state.is_app_locked());
+        assert!(state.ensure_unlocked().is_err());
+        assert_eq!(
+            state.ensure_unlocked_account().unwrap_err().code,
+            "app_locked"
+        );
+
+        state.set_app_locked(false);
+        assert!(!state.is_app_locked());
+        assert!(state.ensure_unlocked().is_ok());
+        assert!(state.ensure_unlocked_account().is_ok());
+
+        let redacted_acct = redact_account_state(test_state(
+            true,
+            Some("u1"),
+            Some(status::BoundAccount {
+                device_id: "d1".into(),
+                user_id: "u1".into(),
+                username: "alice".into(),
+            }),
+        ));
+        assert!(!redacted_acct.signed_in);
+        assert!(redacted_acct.user.is_none());
+        assert!(redacted_acct.host_bound.is_none());
+        assert!(!redacted_acct.pending_ticket);
+
+        let mut host = client_settings::HostRuntimeView {
+            code: Some(123_456),
+            host_key: Some("secret-host-key".into()),
+            pairing: Some("pair-secret".into()),
+            pairing_locked: false,
+            paired: 1,
+            active_controllers: 2,
+            controllers: vec![client_settings::HostControllerView {
+                id: 1,
+                name: "Peer".into(),
+                ip: "192.168.1.50".into(),
+                safety: Some("abc".into()),
+                terminal: false,
+            }],
+            service_mode: false,
+            service_connected: None,
+            service_running: None,
+            service_elsewhere: None,
+            server: Some(airhand_link::ServerState::Connected),
+            autostart: None,
+            prevent_sleep: Some(false),
+            pause_awdl: None,
+            supports_privacy_mode: false,
+            permissions: None,
+            windows_to_go: false,
+            user_install: false,
+            can_uninstall: false,
+            drivers: None,
+        };
+        redact_host_view(&mut host);
+        assert!(host.code.is_none());
+        assert!(host.host_key.is_none());
+        assert!(host.pairing.is_none());
+        assert_eq!(host.active_controllers, 0);
+        assert!(host.controllers.is_empty());
+
+        let mut sec = client_settings::StoredSecurityConfig::default();
+        assert!(!initial_app_locked(&sec));
+        sec.app_lock_enabled = true;
+        sec.app_lock_on_open = true;
+        assert!(!initial_app_locked(&sec));
+        sec.app_lock_password_hash = Some("hash".into());
+        assert!(initial_app_locked(&sec));
+        sec.app_lock_on_open = false;
+        assert!(!initial_app_locked(&sec));
     }
 }
 

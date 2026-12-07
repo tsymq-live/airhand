@@ -8,6 +8,15 @@ use tracing::{debug, warn};
 pub const BUFFER: usize = 8 << 20;
 const MIN_BUFFER: usize = 256 << 10;
 
+pub fn bind_normal(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
+    let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if dual {
+        s.set_only_v6(false)?;
+    }
+    s.bind(&addr.into())?;
+    Ok(s.into())
+}
+
 pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if dual {

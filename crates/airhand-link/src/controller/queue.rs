@@ -10,6 +10,7 @@ use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use tracing::warn;
 
 const LIMIT: Limit = Limit {
@@ -101,7 +102,9 @@ const SLOTS: usize = 1;
 struct Shared {
     mail: Mailbox<Meta>,
     failed: AtomicBool,
+    disconnected: AtomicBool,
     pads: Mutex<Pads>,
+    space: Notify,
 }
 
 #[derive(Clone)]
@@ -112,7 +115,9 @@ pub(super) fn channel() -> (Sender, Receiver) {
     let shared = Arc::new(Shared {
         mail: Mailbox::new(SLOTS),
         failed: AtomicBool::new(false),
+        disconnected: AtomicBool::new(false),
         pads: Mutex::default(),
+        space: Notify::new(),
     });
     (Sender(shared.clone()), Receiver(shared))
 }
@@ -244,6 +249,49 @@ impl Sender {
         self.0.failed.load(Ordering::Relaxed)
     }
 
+    pub fn disconnected(&self) -> bool {
+        self.0.disconnected.load(Ordering::Acquire)
+    }
+
+    pub fn disconnect_with_release_all(&self) {
+        self.0.disconnected.store(true, Ordering::Release);
+        let mail = &self.0.mail;
+        let mut m = mail.lock();
+        if !m.closed {
+            m.retain(|i| !i.meta.kind.is_input());
+            if let Ok(bytes) = encode(&input(vec![InputEvent::ReleaseAll])) {
+                m.set_tail(bytes);
+            }
+            m.finished = true;
+        }
+        drop(m);
+        mail.wake();
+        self.0.space.notify_waiters();
+    }
+
+    pub async fn send_paced(&self, msg: ControllerMsg) -> Result<(), Problem> {
+        let bytes = encode(&msg)?;
+        let mail = &self.0.mail;
+        loop {
+            let notified = self.0.space.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut m = mail.lock();
+                if m.closed || m.finished {
+                    return Err(Problem::SessionEnded);
+                }
+                if !m.full(LIMIT, bytes.len()) {
+                    let res = self.queue(&mut m, &msg, bytes);
+                    drop(m);
+                    mail.wake();
+                    return res;
+                }
+            }
+            notified.await;
+        }
+    }
+
     pub fn refresh_pads(&self) -> Result<(), Problem> {
         let mail = &self.0.mail;
         let mut m = mail.lock();
@@ -277,7 +325,7 @@ impl Sender {
         msg: &ControllerMsg,
         mut bytes: Bytes,
     ) -> Result<(), Problem> {
-        if m.closed {
+        if m.closed || m.finished {
             return Err(Problem::SessionEnded);
         }
         if matches!(msg, ControllerMsg::Settings(_)) {
@@ -327,6 +375,7 @@ impl Sender {
             if m.full(LIMIT, bytes.len()) {
                 self.0.failed.store(true, Ordering::Relaxed);
                 m.close();
+                self.0.space.notify_waiters();
                 return Err(Problem::failed("controller command queue overflow"));
             }
         }
@@ -344,7 +393,8 @@ impl Sender {
 
 impl Receiver {
     pub async fn recv(&mut self) -> Option<Bytes> {
-        self.0
+        let got = self
+            .0
             .mail
             .recv(|m| {
                 if m.items()
@@ -358,7 +408,11 @@ impl Receiver {
                     );
                 }
             })
-            .await
+            .await;
+        if got.is_some() {
+            self.0.space.notify_waiters();
+        }
+        got
     }
 }
 
@@ -371,6 +425,7 @@ impl Frames for Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.0.mail.close();
+        self.0.space.notify_waiters();
     }
 }
 
@@ -791,5 +846,45 @@ mod tests {
         assert!(tx.failed());
         assert!(rx.recv().await.is_none());
         assert!(tx.send(settings(1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn send_paced_waits_for_space_without_overflowing() {
+        let (tx, mut rx) = channel();
+        for _ in 0..LIMIT.messages {
+            tx.send(KEYFRAME).unwrap();
+        }
+        let tx_bg = tx.clone();
+        let waiter = tokio::spawn(async move {
+            tx_bg
+                .send_paced(ControllerMsg::SelectDisplay { index: 2 })
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        let first = rx.recv().await.unwrap();
+        assert!(matches!(decode(&first), ControllerMsg::RequestKeyframe { .. }));
+        waiter.await.unwrap().unwrap();
+        assert!(!tx.failed());
+    }
+
+    #[tokio::test]
+    async fn disconnect_with_release_all_drains_commands_then_releases_and_ends() {
+        let (tx, mut rx) = channel();
+        tx.send(input(vec![InputEvent::Key {
+            code: "KeyA".into(),
+            down: true,
+        }]))
+        .unwrap();
+        tx.send(ControllerMsg::SelectDisplay { index: 3 }).unwrap();
+        tx.disconnect_with_release_all();
+        assert!(tx.disconnected());
+        assert!(tx.send(ControllerMsg::SelectDisplay { index: 4 }).is_err());
+
+        let m1 = decode(&rx.recv().await.unwrap());
+        assert!(matches!(m1, ControllerMsg::SelectDisplay { index: 3 }));
+        let m2 = decode(&rx.recv().await.unwrap());
+        assert!(is_release(&m2));
+        assert!(rx.recv().await.is_none());
     }
 }

@@ -28,8 +28,8 @@ export interface DownloadPageProps {
 }
 
 const SERVER_COMPOSE = `services:
-  airhand-server:
-    image: ghcr.io/tsymq-live/airhand-server:latest
+  airhand-plus-server:
+    image: ghcr.io/tsymq-live/airhand-plus-server:latest
     restart: unless-stopped
     ports:
       - "4433:4433/udp"
@@ -37,22 +37,22 @@ const SERVER_COMPOSE = `services:
     volumes:
       - ./data:/data`;
 
-const SERVER_DOCKER_RUN = `docker run -d --name airhand-server --restart unless-stopped \\
+const SERVER_DOCKER_RUN = `docker run -d --name airhand-plus-server --restart unless-stopped \\
   -p 4433:4433/udp \\
   -p 8091:8091 \\
-  -v airhand-data:/data \\
-  ghcr.io/tsymq-live/airhand-server:latest`;
+  -v airhand-plus-data:/data \\
+  ghcr.io/tsymq-live/airhand-plus-server:latest`;
 
 const WEB_COMPOSE = `services:
-  airhand-web:
-    image: ghcr.io/tsymq-live/airhand-web:latest
+  airhand-plus-web:
+    image: ghcr.io/tsymq-live/airhand-plus-web:latest
     restart: unless-stopped
     ports:
       - "8090:8090"`;
 
-const WEB_DOCKER_RUN = `docker run -d --name airhand-web --restart unless-stopped \\
+const WEB_DOCKER_RUN = `docker run -d --name airhand-plus-web --restart unless-stopped \\
   -p 8090:8090 \\
-  ghcr.io/tsymq-live/airhand-web:latest`;
+  ghcr.io/tsymq-live/airhand-plus-web:latest`;
 
 export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
   const { lang, t } = useI18n();
@@ -84,7 +84,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     [releaseInfo, fallbackReleases],
   );
 
-  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "v0.4.7");
+  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "latest");
   const publishedDate = useMemo(
     () => formatPublishedDate(releaseInfo?.publishedAt, lang),
     [releaseInfo?.publishedAt, lang],
@@ -99,9 +99,9 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
       case "windows":
         return { label: "Windows", icon: <IconWindows />, link: matched.windowsSetup };
       case "macos":
-        return { label: "macOS", icon: <IconApple />, link: matched.macArm };
+        return { label: "macOS", icon: <IconApple />, link: matched.macArm.direct ? matched.macArm : matched.macX64 };
       case "linux":
-        return { label: "Linux", icon: <IconLinux />, link: matched.linuxX64 };
+        return { label: "Linux", icon: <IconLinux />, link: matched.linuxX64.direct ? matched.linuxX64 : matched.linuxArm64 };
       case "android":
         return { label: "Android", icon: <IconAndroid />, link: matched.androidApk };
       case "ios":

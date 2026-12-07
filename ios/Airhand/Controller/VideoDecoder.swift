@@ -439,22 +439,27 @@ enum AV1 {
             let ext = h & 0x04 != 0
             let hasSize = h & 0x02 != 0
             var j = i + 1 + (ext ? 1 : 0)
+            guard j <= b.count else { break }
             var size = b.count - j
             if hasSize {
-                var v = 0
-                var shift = 0
+                var v: UInt64 = 0
+                var shift: UInt64 = 0
+                var terminated = false
                 while j < b.count {
+                    if shift >= 56 { return out }
                     let byte = b[j]
-                    v |= Int(byte & 0x7f) << shift
+                    v |= UInt64(byte & 0x7f) << shift
                     j += 1
-                    if byte & 0x80 == 0 { break }
+                    if byte & 0x80 == 0 {
+                        terminated = true
+                        break
+                    }
                     shift += 7
-                    if shift > 56 { return out }
                 }
-                size = v
+                guard terminated, v <= UInt64(b.count - j) else { return out }
+                size = Int(v)
             }
             let end = j + size
-            guard end <= b.count, j <= end else { break }
             out.append((type, i..<end))
             i = end
         }

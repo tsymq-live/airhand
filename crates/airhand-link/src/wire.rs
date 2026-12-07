@@ -52,8 +52,15 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
         return Ok(false);
     };
     buf.clear();
-    buf.resize(len, 0);
-    r.read_exact(buf).await?;
+    while buf.len() < len {
+        if buf.len() == buf.capacity() {
+            reserve_for(buf, len);
+        }
+        let left = (len - buf.len()) as u64;
+        if (&mut *r).take(left).read_buf(buf).await? == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+    }
     Ok(true)
 }
 
@@ -133,7 +140,7 @@ where
         }
         progress(buf.len() == len);
     }
-    debug_assert_eq!(buf.capacity(), len);
+    debug_assert!(buf.capacity() >= len);
     Ok(Some((buf, at)))
 }
 

@@ -14,6 +14,7 @@ struct source {
     struct pw_core *core;
     struct spa_hook core_listener, stream_listener;
     struct pw_stream *stream;
+    int stream_listening;
     int connection_error;
 };
 
@@ -31,21 +32,30 @@ static void process(void *data) {
     struct source *s = data;
     struct pw_buffer *buffer = pw_stream_dequeue_buffer(s->stream);
     if (!buffer) return;
-    struct spa_data *d = &buffer->buffer->datas[0];
-    if (d->data && d->chunk) {
-        const uint32_t capacity = d->maxsize / sizeof(float);
-        uint32_t frames = buffer->requested ? SPA_MIN(buffer->requested, capacity) : capacity;
-        ah_read(&s->pcm, d->data, frames);
-        d->chunk->offset = 0;
-        d->chunk->stride = sizeof(float);
-        d->chunk->size = frames * sizeof(float);
-        buffer->size = frames;
+    if (buffer->buffer && buffer->buffer->n_datas > 0) {
+        struct spa_data *d = &buffer->buffer->datas[0];
+        if (d->data && d->chunk) {
+            const uint32_t capacity = d->maxsize / (uint32_t)sizeof(float);
+            uint32_t frames = buffer->requested
+                ? (uint32_t)SPA_MIN(buffer->requested, (uint64_t)capacity)
+                : capacity;
+            ah_read(&s->pcm, d->data, frames);
+            d->chunk->offset = 0;
+            d->chunk->stride = sizeof(float);
+            d->chunk->size = frames * (uint32_t)sizeof(float);
+            buffer->size = frames;
+        }
     }
     pw_stream_queue_buffer(s->stream, buffer);
 }
 static const struct pw_stream_events stream_events = {.version = PW_VERSION_STREAM_EVENTS, .process = process};
 
 static void close_source(struct source *s) {
+    if (!s) return;
+    if (s->stream_listening) {
+        spa_hook_remove(&s->stream_listener);
+        s->stream_listening = 0;
+    }
     if (s->stream) pw_stream_destroy(s->stream);
     if (s->core) { spa_hook_remove(&s->core_listener); pw_core_disconnect(s->core); }
     if (s->context) pw_context_destroy(s->context);
@@ -68,7 +78,9 @@ static struct source *connect_source(char *error, size_t size) {
             return s;
         }
     }
-    snprintf(error, size, "connect to the user's PipeWire server: %s", strerror(errno));
+    if (error && size > 0) {
+        snprintf(error, size, "connect to the user's PipeWire server: %s", strerror(errno));
+    }
     if (s) close_source(s);
     return NULL;
 }
@@ -84,13 +96,15 @@ static int poll_source(struct source *s, int timeout, char *error, size_t size) 
     int res = pw_loop_iterate(pw_main_loop_get_loop(s->main), timeout);
     if (s->connection_error) res = s->connection_error;
     if (res < 0 && res != -EINTR) {
-        snprintf(error, size, "PipeWire connection: %s", spa_strerror(res));
+        if (error && size > 0) snprintf(error, size, "PipeWire connection: %s", spa_strerror(res));
         return -1;
     }
     const char *reason = NULL;
     enum pw_stream_state state = pw_stream_get_state(s->stream, &reason);
     if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
-        snprintf(error, size, "PipeWire source: %s", reason ? reason : "disconnected");
+        if (error && size > 0) {
+            snprintf(error, size, "PipeWire source: %s", reason ? reason : "disconnected");
+        }
         return -1;
     }
     return state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING;
@@ -114,6 +128,7 @@ void *ah_mic_open(const char *uid, const char *unused, const char *name, char *e
     if (props) s->stream = pw_stream_new(s->core, name, props);
     if (s->stream) {
         pw_stream_add_listener(s->stream, &s->stream_listener, &stream_events, s);
+        s->stream_listening = 1;
         uint8_t storage[512];
         struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         const struct spa_pod *format = spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat,
@@ -130,21 +145,26 @@ void *ah_mic_open(const char *uid, const char *unused, const char *name, char *e
             }
             res = -ETIMEDOUT;
         }
-        snprintf(error, size, "publish Airhand Microphone: %s", spa_strerror(res));
+        if (error && size > 0) snprintf(error, size, "publish Airhand Microphone: %s", spa_strerror(res));
     } else {
-        snprintf(error, size, "create PipeWire source: %s", strerror(errno));
+        if (error && size > 0) snprintf(error, size, "create PipeWire source: %s", strerror(errno));
     }
     close_source(s);
     return NULL;
 }
 
 int ah_mic_queued(void *handle, char *error, size_t size) {
+    if (!handle) {
+        if (error && size > 0) snprintf(error, size, "invalid microphone handle");
+        return -1;
+    }
     struct source *s = handle;
     if (poll_source(s, 0, error, size) < 0) return -1;
     return (int)ah_queued(&s->pcm);
 }
 
 void ah_mic_write(void *handle, const uint8_t *bytes, uint32_t frames) {
+    if (!handle || !bytes || frames == 0) return;
     struct source *s = handle;
     ah_write(&s->pcm, bytes, frames);
 }

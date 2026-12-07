@@ -22,6 +22,7 @@ class AudioPlayer(
 ) {
     private val queue = LinkedBlockingQueue<AudioPacket>(32)
     @Volatile private var running = true
+    @Volatile private var activeTrack: AudioTrack? = null
     private val thread = Thread({ loop() }, "airhand-audio").apply { start() }
 
     fun submit(p: AudioPacket) {
@@ -31,6 +32,12 @@ class AudioPlayer(
 
     fun release() {
         running = false
+        runCatching {
+            activeTrack?.let {
+                it.pause()
+                it.flush()
+            }
+        }
         thread.interrupt()
     }
 
@@ -41,6 +48,7 @@ class AudioPlayer(
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             dec = createDecoder()
             track = createTrack()
+            activeTrack = track
             track.play()
             val jitter = AudioBuffer(RATE)
             val inflight = ArrayDeque<AudioPacket>()
@@ -66,7 +74,7 @@ class AudioPlayer(
                     if (index < 0) return
                     try {
                         if (info.size == 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) continue
-                        val p = inflight.removeFirstOrNull() ?: error("Opus output without an input packet")
+                        val p = inflight.removeFirstOrNull() ?: continue
                         val out = dec.getOutputBuffer(index) ?: error("no Opus output buffer")
                         check(info.size % FRAME_BYTES == 0) { "unaligned Opus PCM: ${info.size}" }
                         val count = info.size / 2
@@ -90,8 +98,19 @@ class AudioPlayer(
                     val index = dec.dequeueInputBuffer(0)
                     if (index < 0) return@repeat
                     val packet = queue.poll() ?: p
-                    dec.getInputBuffer(index)!!.apply { clear(); put(packet.data, packet.offset, packet.length) }
+                    if (packet.length <= 0 || packet.offset < 0 || packet.offset > packet.data.size - packet.length) {
+                        dec.queueInputBuffer(index, 0, 0, packet.ptsUs, 0)
+                        return@repeat
+                    }
+                    val inBuf = dec.getInputBuffer(index)
+                    if (inBuf == null || inBuf.capacity() < packet.length) {
+                        dec.queueInputBuffer(index, 0, 0, packet.ptsUs, 0)
+                        return@repeat
+                    }
+                    inBuf.clear()
+                    inBuf.put(packet.data, packet.offset, packet.length)
                     dec.queueInputBuffer(index, 0, packet.length, packet.ptsUs, 0)
+                    while (inflight.size >= 64) inflight.removeFirst()
                     inflight.addLast(packet)
                     drain()
                 }
@@ -119,6 +138,7 @@ class AudioPlayer(
             }
         } finally {
             running = false
+            activeTrack = null
             queue.clear()
             runCatching { track?.pause() }
             runCatching { track?.flush() }

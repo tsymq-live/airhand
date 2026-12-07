@@ -123,7 +123,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
               {submitting ? t.common.loading : t.auth.registerSubmit}
             </button>
           </form>
-          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={needsInvite ? inviteCode.trim() || undefined : undefined} redirect={ticketId ? "/manage/login?approved=1" : undefined} />
+          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={needsInvite ? inviteCode.trim() || undefined : undefined} redirect={ticketId ? `/manage/login?ticketId=${encodeURIComponent(ticketId)}` : undefined} />
           <div style={{ marginTop: "18px", textAlign: "center" }}>
             <a href={loginHref} className="small" onClick={(e) => { e.preventDefault(); navigate(loginHref); }}>{t.auth.goToLogin}</a>
           </div>

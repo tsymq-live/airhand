@@ -101,10 +101,13 @@ impl Client {
     fn default_sink(&mut self) -> Result<String> {
         let out = Rc::new(RefCell::new(None));
         let o = out.clone();
-        let op = self.context.introspect().get_server_info(move |i| {
+        let mut op = self.context.introspect().get_server_info(move |i| {
             *o.borrow_mut() = i.default_sink_name.as_ref().map(|s| s.to_string());
         });
-        self.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(())))?;
+        if let Err(e) = self.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(()))) {
+            op.cancel();
+            return Err(e);
+        }
         out.take()
             .ok_or_else(|| anyhow!("no default audio output device"))
     }
@@ -112,7 +115,7 @@ impl Client {
     fn monitor_of(&mut self, sink: &str) -> Result<String> {
         let out = Rc::new(RefCell::new(None));
         let o = out.clone();
-        let op = self
+        let mut op = self
             .context
             .introspect()
             .get_sink_info_by_name(sink, move |r| {
@@ -120,7 +123,10 @@ impl Client {
                     *o.borrow_mut() = i.monitor_source_name.as_ref().map(|s| s.to_string());
                 }
             });
-        self.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(())))?;
+        if let Err(e) = self.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(()))) {
+            op.cancel();
+            return Err(e);
+        }
         out.take()
             .ok_or_else(|| anyhow!("audio output device {sink} has no monitor source"))
     }
@@ -203,9 +209,16 @@ impl Loopback {
                 .context("reading audio failed")?
             {
                 PeekResult::Empty => break,
-                PeekResult::Hole(n) => out.resize(out.len() + n / 4, 0.0),
+                PeekResult::Hole(n) => {
+                    let capped = n.min(AUDIO_SAMPLE_RATE as usize * FRAME_BYTES);
+                    out.resize(out.len() + (capped / FRAME_BYTES) * 2, 0.0);
+                }
                 PeekResult::Data(d) => {
-                    out.extend(d.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s)))
+                    for frame in d.as_chunks::<8>().0 {
+                        let l = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+                        let r = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+                        out.extend_from_slice(&[l, r]);
+                    }
                 }
             }
             self.stream

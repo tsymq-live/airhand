@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::receiver::{FromHost, HostReceiver};
@@ -15,7 +15,7 @@ use airhand_proto::session::{
     HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
     VideoReport,
 };
-use airhand_proto::terminal::{TermError, TermEvent};
+use airhand_proto::terminal::{MAX_INPUT, TermError, TermEvent, TermRequest};
 use airhand_proto::{MAX_STREAMS, datagram};
 use anyhow::Result;
 use bytes::Bytes;
@@ -34,6 +34,7 @@ use airhand_proto::files::{FileEntry, FileError};
 const HOST_TIMEOUT: Duration = Duration::from_secs(20);
 const ACK_REPEAT: Duration = Duration::from_millis(30);
 const ACK_REPEATS: u8 = 3;
+const MAX_PARTIAL_TERMS: usize = 64;
 
 pub(super) struct Feedback {
     out: DatagramSender,
@@ -69,9 +70,12 @@ impl Feedback {
 
     async fn run_repeats(&self) {
         loop {
+            let notified = self.acked.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let idle = !self.acks.lock().unwrap().iter().any(AckState::repeating);
             if idle {
-                self.acked.notified().await;
+                notified.await;
             }
             tokio::time::sleep(ACK_REPEAT).await;
             self.repeat();
@@ -468,6 +472,7 @@ pub(super) struct SessionIo {
     pub files: (Files, OwnedTask<()>),
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
     pub stats: Arc<std::sync::Mutex<Stats>>,
+    pub term_in: (mpsc::Receiver<(u32, Bytes)>, Arc<AtomicUsize>),
 }
 
 pub(super) struct Direct {
@@ -481,6 +486,19 @@ pub(super) enum Mode {
         enabled: Arc<AtomicBool>,
     },
     Browser,
+}
+
+enum ClipApply {
+    Text(String),
+    Files(RemoteOffer),
+}
+
+struct FilesCloseGuard(Files);
+
+impl Drop for FilesCloseGuard {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 pub(super) async fn run(
@@ -507,17 +525,21 @@ pub(super) async fn run(
         files: (files, _files_task),
         remote,
         stats,
+        term_in: (mut term_rx, term_bytes),
     } = io;
+    let _files_guard = FilesCloseGuard(files.clone());
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
     let notices = async move {
         while let Some(n) = file_notices.recv().await {
-            let _ = notices_ui.event(SessionEvent::FileError {
-                name: n.name,
-                error: n.error,
-            });
+            notices_ui
+                .event(SessionEvent::FileError {
+                    name: n.name,
+                    error: n.error,
+                })
+                .map_err(|_| ui_closed())?;
         }
-        std::future::pending::<()>().await
+        std::future::pending::<Result<()>>().await
     };
     let files_in = files.clone();
     let files_out = files.clone();
@@ -528,7 +550,47 @@ pub(super) async fn run(
         Mode::Desktop { clip, enabled } => Some((clip, enabled)),
         Mode::Browser => None,
     };
+    type ClipApplyState = (
+        Arc<std::sync::Mutex<Box<dyn ClipboardSync>>>,
+        Arc<std::sync::Mutex<Option<ClipApply>>>,
+        Arc<tokio::sync::Notify>,
+    );
+    let apply_state: Option<ClipApplyState> = local_clip.as_ref().map(|(clip, _)| {
+        (
+            clip.clone(),
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(tokio::sync::Notify::new()),
+        )
+    });
+    let apply_slot = match (&local_clip, &apply_state) {
+        (Some((_, enabled)), Some((_, queue, notify))) => {
+            Some((enabled.clone(), queue.clone(), notify.clone()))
+        }
+        _ => None,
+    };
     let overflow = tx.clone();
+    let disconnect_check = tx.clone();
+    let term_tx = tx.clone();
+    let term_writer = async move {
+        while let Some((id, data)) = term_rx.recv().await {
+            let _ = term_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(data.len()))
+            });
+            for chunk in data.chunks(MAX_INPUT) {
+                if term_tx
+                    .send_paced(ControllerMsg::Terminal(Some(TermRequest::Input {
+                        id,
+                        data: chunk.to_vec(),
+                    })))
+                    .await
+                    .is_err()
+                {
+                    return std::future::pending::<()>().await;
+                }
+            }
+        }
+        std::future::pending::<()>().await
+    };
     let writer = async move {
         write_lane(send, rx, sealer, Some(paths)).await?;
         anyhow::ensure!(!overflow.failed(), "controller command queue overflow");
@@ -543,7 +605,6 @@ pub(super) async fn run(
     let out = ui.clone();
     let st = stats.clone();
     let reporter_stats = stats.clone();
-    let clip_in = local_clip.clone();
     let keyframe_tx = tx.clone();
     let pads_tx = tx.clone();
     let pads = async move {
@@ -654,7 +715,7 @@ pub(super) async fn run(
                 HostMsg::Hello(h) => {
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
-                    let _ = out.event(SessionEvent::Hello {
+                    out.event(SessionEvent::Hello {
                         hostname: h.hostname,
                         os: h.os,
                         version: h.version,
@@ -666,7 +727,8 @@ pub(super) async fn run(
                         platform: h.platform.or_linux(),
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
-                    });
+                    })
+                    .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Displays {
                     displays,
@@ -674,45 +736,58 @@ pub(super) async fn run(
                     shown,
                 } => {
                     let shown = shown_or_current(shown, current);
-                    let _ = out.event(SessionEvent::Displays {
+                    out.event(SessionEvent::Displays {
                         displays,
                         current,
                         shown,
-                    });
+                    })
+                    .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Notice(Some(n)) => {
-                    let _ = out.event(SessionEvent::Notice { notice: n.into() });
+                    out.event(SessionEvent::Notice { notice: n.into() })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Notice(None) => debug!(sid, "skipping a notice from a newer host"),
                 HostMsg::Clipboard { text } => {
                     files_in.remote_cleared();
-                    match &clip_in {
-                        Some((clip, enabled)) => {
+                    match &apply_slot {
+                        Some((enabled, queue, notify)) => {
                             if enabled.load(Ordering::Relaxed) {
-                                clip.lock().unwrap().apply(text);
+                                let prev = queue.lock().unwrap().replace(ClipApply::Text(text));
+                                if let Some(ClipApply::Files(old)) = prev {
+                                    old.ready();
+                                }
+                                notify.notify_one();
                             }
                         }
                         None => {
-                            let _ = out.event(SessionEvent::Clipboard { text });
+                            out.event(SessionEvent::Clipboard { text })
+                                .map_err(|_| ui_closed())?;
                         }
                     }
                 }
                 HostMsg::Files(Some(m)) => {
                     if let Some(offer) = files_in.handle(m) {
                         *remote.lock().unwrap() = Some(offer.clone());
-                        match &clip_in {
-                            Some((clip, enabled)) => {
+                        match &apply_slot {
+                            Some((enabled, queue, notify)) => {
                                 if enabled.load(Ordering::Relaxed) {
-                                    clip.lock().unwrap().apply_files(offer);
+                                    let prev =
+                                        queue.lock().unwrap().replace(ClipApply::Files(offer));
+                                    if let Some(ClipApply::Files(old)) = prev {
+                                        old.ready();
+                                    }
+                                    notify.notify_one();
                                 } else {
                                     offer.ready();
                                 }
                             }
                             None => {
-                                let _ = out.event(SessionEvent::ClipboardFiles {
+                                out.event(SessionEvent::ClipboardFiles {
                                     clip: offer.clip(),
                                     items: offer.items().to_vec(),
-                                });
+                                })
+                                .map_err(|_| ui_closed())?;
                                 offer.ready();
                             }
                         }
@@ -741,14 +816,15 @@ pub(super) async fn run(
                     }
                 }
                 HostMsg::Encoder(e) => {
-                    let _ = out.event(SessionEvent::Encoder {
+                    out.event(SessionEvent::Encoder {
                         stream: e.stream,
                         codec: e.codec,
                         name: e.name,
                         hardware: e.hardware,
                         width: e.width,
                         height: e.height,
-                    });
+                    })
+                    .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Direct(offer) => {
                     let _ = offers.try_send(offer);
@@ -759,7 +835,8 @@ pub(super) async fn run(
                     } else {
                         MicState::Unsupported
                     };
-                    let _ = out.event(SessionEvent::Mic { state, detail });
+                    out.event(SessionEvent::Mic { state, detail })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Privacy { state, detail } => {
                     let state = if state.is_known() {
@@ -767,7 +844,8 @@ pub(super) async fn run(
                     } else {
                         PrivacyState::Unavailable
                     };
-                    let _ = out.event(SessionEvent::Privacy { state, detail });
+                    out.event(SessionEvent::Privacy { state, detail })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::VirtualDisplay {
                     state,
@@ -781,13 +859,14 @@ pub(super) async fn run(
                     } else {
                         airhand_proto::session::VirtualDisplayState::Unavailable
                     };
-                    let _ = out.event(SessionEvent::VirtualDisplay {
+                    out.event(SessionEvent::VirtualDisplay {
                         state,
                         display,
                         width,
                         height,
                         detail,
-                    });
+                    })
+                    .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Unlock { state, detail } => {
                     let state = if state.is_known() {
@@ -795,7 +874,8 @@ pub(super) async fn run(
                     } else {
                         airhand_proto::session::UnlockState::Unsupported
                     };
-                    let _ = out.event(SessionEvent::Unlock { state, detail });
+                    out.event(SessionEvent::Unlock { state, detail })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Gamepad { state, detail } => {
                     let state = if state.is_known() {
@@ -803,10 +883,12 @@ pub(super) async fn run(
                     } else {
                         GamepadSupport::Unsupported
                     };
-                    let _ = out.event(SessionEvent::Gamepad { state, detail });
+                    out.event(SessionEvent::Gamepad { state, detail })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Rumble { pad, large, small } if pad < MAX_GAMEPADS => {
-                    let _ = out.event(SessionEvent::Rumble { pad, large, small });
+                    out.event(SessionEvent::Rumble { pad, large, small })
+                        .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Rumble { pad, .. } => {
                     debug!(sid, pad, "ignoring rumble for an unknown pad")
@@ -828,7 +910,20 @@ pub(super) async fn run(
                             }
                         }
                         TermEvent::Output { id, data } => {
-                            let (data, bytes) = utf8_chunk(partial.entry(id).or_default(), &data);
+                            let (data, bytes) = if let Some(mut buf) = partial.remove(&id) {
+                                let res = utf8_chunk(&mut buf, &data);
+                                if !buf.is_empty() {
+                                    partial.insert(id, buf);
+                                }
+                                res
+                            } else {
+                                let mut buf = Vec::new();
+                                let res = utf8_chunk(&mut buf, &data);
+                                if !buf.is_empty() && partial.len() < MAX_PARTIAL_TERMS {
+                                    partial.insert(id, buf);
+                                }
+                                res
+                            };
                             if bytes == 0 {
                                 continue;
                             }
@@ -849,15 +944,18 @@ pub(super) async fn run(
                             }
                             SessionEvent::TerminalExited { term: id, code }
                         }
-                        TermEvent::Failed { id, error, detail } => SessionEvent::TerminalFailed {
-                            term: id,
-                            error: if error.is_known() {
-                                error
-                            } else {
-                                TermError::Unavailable
-                            },
-                            detail,
-                        },
+                        TermEvent::Failed { id, error, detail } => {
+                            partial.remove(&id);
+                            SessionEvent::TerminalFailed {
+                                term: id,
+                                error: if error.is_known() {
+                                    error
+                                } else {
+                                    TermError::Unavailable
+                                },
+                                detail,
+                            }
+                        }
                     };
                     out.event(event).map_err(|_| ui_closed())?;
                 }
@@ -932,13 +1030,43 @@ pub(super) async fn run(
     };
     let repeater = async move { feedback.run_repeats().await };
 
+    let clip_applier = async move {
+        let Some((clip, queue, notify)) = apply_state else {
+            return std::future::pending::<()>().await;
+        };
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let job = queue.lock().unwrap().take();
+            if let Some(job) = job {
+                let clip = clip.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let c = clip.lock().unwrap();
+                    match job {
+                        ClipApply::Text(text) => c.apply(text),
+                        ClipApply::Files(offer) => c.apply_files(offer),
+                    }
+                })
+                .await;
+                continue;
+            }
+            notified.await;
+        }
+    };
+
     let clipper = async move {
         let Some((clip, enabled)) = local_clip else {
             return std::future::pending().await;
         };
         let mut tick = tokio::time::interval(CLIPBOARD_POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut clip_changes = clip.lock().unwrap().changes();
+        let clip_for_changes = clip.clone();
+        let mut clip_changes = tokio::task::spawn_blocking(move || {
+            clip_for_changes.lock().unwrap().changes()
+        })
+        .await
+        .unwrap_or(None);
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -949,7 +1077,10 @@ pub(super) async fn run(
                     }
                 }
             }
-            let got = clip.lock().unwrap().poll();
+            let clip_for_poll = clip.clone();
+            let got = tokio::task::spawn_blocking(move || clip_for_poll.lock().unwrap().poll())
+                .await
+                .unwrap_or(None);
             let Some(got) = got else { continue };
             if !enabled.load(Ordering::Relaxed) {
                 continue;
@@ -992,8 +1123,20 @@ pub(super) async fn run(
                 .load(Ordering::Relaxed)
                 .then(|| mic_paths.direct())
                 .flatten();
-            let conn = direct.as_ref().unwrap_or(mic_paths.relay());
-            if let Err(e) = conn.send_datagram(d) {
+            if let Some(conn) = direct {
+                match conn.send_datagram(d.clone()) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        debug!(sid, "direct mic datagram failed, falling back to relay: {e}");
+                        if matches!(e, quinn::SendDatagramError::ConnectionLost(_)) {
+                            mic_paths.report_broken(&conn);
+                        }
+                        if let Err(e) = mic_paths.relay().send_datagram(d) {
+                            debug!(sid, "dropped a microphone packet: {e}");
+                        }
+                    }
+                }
+            } else if let Err(e) = mic_paths.relay().send_datagram(d) {
                 debug!(sid, "dropped a microphone packet: {e}");
             }
         }
@@ -1005,14 +1148,19 @@ pub(super) async fn run(
         _ = repeater => Ok(()),
         () = reporter => Ok(()),
         () = clipper => Ok(()),
+        () = clip_applier => Ok(()),
+        () = term_writer => Ok(()),
         () = direct => Ok(()),
         () = mic => Ok(()),
-        () = notices => Ok(()),
+        r = notices => r,
         () = pads => Ok(()),
         r = writer => r.and(Err(Problem::SessionEnded.into())),
         r = bulk_writer => r.and(Err(Problem::SessionEnded.into())),
     };
     files.close();
+    if disconnect_check.disconnected() {
+        return;
+    }
     let reason = match result {
         Ok(()) => Problem::SessionEnded,
         Err(e) => Problem::from_error(e, Problem::failed),

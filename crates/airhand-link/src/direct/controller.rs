@@ -55,6 +55,10 @@ enum BirthdayRole {
     ProbeAsSymmetric,
 }
 
+const OFFER_COOLDOWN: Duration = Duration::from_secs(1);
+const MAX_PRFLX_TARGETS: usize = 32;
+const MAX_DIALS: usize = 64;
+
 fn select_ctrl_birthday_role(
     ctrl_kind: NatKind,
     host_kind: NatKind,
@@ -64,7 +68,9 @@ fn select_ctrl_birthday_role(
     if !both_birthday || round < 2 {
         return BirthdayRole::None;
     }
-    if host_kind.is_symmetric() && ctrl_kind.is_symmetric() {
+    if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
+        || (host_kind.is_cone_like() && ctrl_kind.is_cone_like())
+    {
         return BirthdayRole::None;
     }
     if host_kind.is_cone_like() && ctrl_kind.is_symmetric() {
@@ -111,6 +117,8 @@ pub(crate) async fn run(s: Session) {
         }
     };
     let mut next: Option<DirectOffer> = None;
+    let mut last_round = 0u32;
+    let mut last_offer_at: Option<Instant> = None;
     loop {
         let offer = match next.take() {
             Some(o) => o,
@@ -119,6 +127,17 @@ pub(crate) async fn run(s: Session) {
                 None => return,
             },
         };
+        if offer.round <= last_round {
+            continue;
+        }
+        if let Some(prev) = last_offer_at {
+            let elapsed = prev.elapsed();
+            if elapsed < OFFER_COOLDOWN {
+                tokio::time::sleep(OFFER_COOLDOWN - elapsed).await;
+            }
+        }
+        last_round = offer.round;
+        last_offer_at = Some(Instant::now());
 
         let refl_snapshot = reflectors.lock().unwrap().clone();
         let port_mapped = portmap.external_global();
@@ -167,7 +186,7 @@ pub(crate) async fn run(s: Session) {
                 punch_rx,
                 &debug,
             ) => c,
-            o = offers.recv() => {
+            o = recv_newer_offer(&mut offers, last_round) => {
                 next = o;
                 if next.is_none() { return; }
                 continue;
@@ -201,7 +220,10 @@ pub(crate) async fn run(s: Session) {
         tasks.spawn(paths.attach(conn.clone(), send));
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
-            o = offers.recv() => next = o,
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {
+                info!(session_id, "direct path task exited");
+            }
+            o = recv_newer_offer(&mut offers, last_round) => next = o,
         }
         paths.detach();
         {
@@ -214,6 +236,15 @@ pub(crate) async fn run(s: Session) {
         drop(_aux_ep);
         if next.is_none() && offers.is_closed() {
             return;
+        }
+    }
+}
+
+async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u32) -> Option<DirectOffer> {
+    loop {
+        let o = offers.recv().await?;
+        if o.round > min_round {
+            return Some(o);
         }
     }
 }
@@ -362,7 +393,7 @@ async fn connect_round(
                         continue;
                     }
                     let from = canonical(ev.from);
-                    if known_targets.insert(from) {
+                    if prflx_targets.len() < MAX_PRFLX_TARGETS && known_targets.insert(from) {
                         prflx_targets.insert(from);
                         punch_targets.insert(0, from);
                         let mut d = debug.lock().unwrap();
@@ -380,7 +411,10 @@ async fn connect_round(
                         PunchKind::AuxPing => {
                             let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                             punch.send_punch(from, &pong);
-                            if !dialed.contains(&from) && aux_scheduled.insert(from) {
+                            if !dialed.contains(&from)
+                                && aux_scheduled.len() < MAX_DIALS
+                                && aux_scheduled.insert(from)
+                            {
                                 aux_fallbacks.spawn(async move {
                                     tokio::time::sleep(AUX_PING_FALLBACK_DELAY).await;
                                     from
@@ -445,7 +479,7 @@ fn spawn_dial(
     dialed: &mut HashSet<SocketAddr>,
 ) {
     let addr = canonical(addr);
-    if !dialed.insert(addr) {
+    if dialed.len() >= MAX_DIALS || !dialed.insert(addr) {
         return;
     }
     match endpoint.connect_with(config.clone(), addr, SERVER_NAME) {

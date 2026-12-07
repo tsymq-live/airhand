@@ -15,6 +15,7 @@ final class HostRunner {
     private var heartbeat: DispatchSourceTimer?
     private var lastCommand: String?
     private var announced: Set<String> = []
+    private var ipcToken: UUID?
     private var stopping = false
 
     func start() {
@@ -27,7 +28,7 @@ final class HostRunner {
         let screen = ScreenEncoder.screenPixels()
         let binding = HostBinding.load()
         var cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
+            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson, "trusts": s.trustsJson,
             "name": deviceName(s), "os": osName, "identity": IdentityStore.load() ?? NSNull(),
             "version": (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0",
             "displays": [DisplayInfo(index: 0, name: UIDevice.current.model, width: screen.width, height: screen.height, primary: true).json],
@@ -52,7 +53,7 @@ final class HostRunner {
         t.name = "airhand-host-events"
         t.start()
         lastCommand = (SharedStore.read(SharedStore.hostCommandFile, as: HostCommand.self))?.id
-        IPC.observe(IPC.hostCommand) { [weak self] in self?.command() }
+        ipcToken = IPC.observe(IPC.hostCommand) { [weak self] in self?.command() }
         let timer = DispatchSource.makeTimerSource(queue: stateQueue)
         timer.schedule(deadline: .now() + 2, repeating: 2)
         timer.setEventHandler { [weak self] in self?.publish() }
@@ -74,9 +75,14 @@ final class HostRunner {
     func stop() {
         guard !stopping else { return }
         stopping = true
+        if let token = ipcToken {
+            IPC.remove(token)
+            ipcToken = nil
+        }
         heartbeat?.cancel()
+        heartbeat = nil
         video?.stop()
-        audio?.active = false
+        audio?.stop()
         let h = host
         host = 0
         if h != 0 { Native.hostStop(h) }
@@ -183,8 +189,7 @@ final class HostRunner {
             case "serverTrust":
                 if let server = e.str("server"), let fp = e.str("fp") {
                     var s = AppSettings.load()
-                    s.trustServer = server
-                    s.trustFp = fp
+                    s.learnTrust(server: server, fp: fp)
                     s.save()
                 }
             default: break
@@ -222,6 +227,7 @@ final class HostRunner {
 final class ScreenEncoder {
     private let host: Int64
     private let queue = DispatchQueue(label: "airhand.broadcast.video", qos: .userInteractive)
+    private let stateLock = UnfairLock()
     private var session: VTCompressionSession?
     private var rotation: VTPixelRotationSession?
     private var transfer: VTPixelTransferSession?
@@ -242,14 +248,48 @@ final class ScreenEncoder {
     private var displaySize: (Int, Int) = (0, 0)
     private var refine: DispatchSourceTimer?
     private var lastCreateFailure: Double = 0
-    var active = false {
-        didSet { if active && !oldValue { queue.async { self.forceKey = true } } }
+    private var _active = false
+    private var _paused = false
+    private var inFlight = false
+
+    var active: Bool {
+        get {
+            stateLock.lock()
+            let v = _active
+            stateLock.unlock()
+            return v
+        }
+        set {
+            stateLock.lock()
+            let was = _active
+            _active = newValue
+            stateLock.unlock()
+            if newValue && !was { queue.async { self.forceKey = true } }
+        }
     }
-    var paused = false
+
+    var paused: Bool {
+        get {
+            stateLock.lock()
+            let v = _paused
+            stateLock.unlock()
+            return v
+        }
+        set {
+            stateLock.lock()
+            _paused = newValue
+            stateLock.unlock()
+        }
+    }
 
     static let codecs: [Codec] = {
         var c: [Codec] = [.h264]
-        if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { c.append(.h265) }
+        var list: CFArray?
+        if VTCopyVideoEncoderList(nil, &list) == noErr,
+           let entries = list as? [[String: Any]],
+           entries.contains(where: { ($0[kVTVideoEncoderList_CodecType as String] as? NSNumber)?.uint32Value == kCMVideoCodecType_HEVC }) {
+            c.append(.h265)
+        }
         return c
     }()
 
@@ -267,26 +307,67 @@ final class ScreenEncoder {
         refine = t
     }
 
+    deinit {
+        refine?.cancel()
+        if let s = session { VTCompressionSessionInvalidate(s) }
+        if let r = rotation { VTPixelRotationSessionInvalidate(r) }
+        if let t = transfer { VTPixelTransferSessionInvalidate(t) }
+    }
+
     func stop() {
         refine?.cancel()
+        refine = nil
+        stateLock.lock()
+        _active = false
+        inFlight = false
+        stateLock.unlock()
         queue.sync {
             if let s = session { VTCompressionSessionInvalidate(s) }
+            if let r = rotation { VTPixelRotationSessionInvalidate(r) }
+            if let t = transfer { VTPixelTransferSessionInvalidate(t) }
             session = nil
+            rotation = nil
+            transfer = nil
+            pool = nil
+            rotatedPool = nil
             last = nil
         }
     }
 
     func push(_ sb: CMSampleBuffer) {
-        guard active, !paused, let image = CMSampleBufferGetImageBuffer(sb) else { return }
+        guard let image = CMSampleBufferGetImageBuffer(sb) else { return }
+        stateLock.lock()
+        let ok = _active && !_paused && !inFlight
+        if ok { inFlight = true }
+        stateLock.unlock()
+        guard ok else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         let orientation = (CMGetAttachment(sb, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber)
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
-        queue.async { self.frame(image, pts, orientation) }
+        queue.async {
+            defer {
+                self.stateLock.lock()
+                self.inFlight = false
+                self.stateLock.unlock()
+            }
+            self.frame(image, pts, orientation)
+        }
     }
 
     func push(_ image: CVPixelBuffer, pts: CMTime, orientation: CGImagePropertyOrientation) {
-        guard active, !paused else { return }
-        queue.async { self.frame(image, pts, orientation) }
+        stateLock.lock()
+        let ok = _active && !_paused && !inFlight
+        if ok { inFlight = true }
+        stateLock.unlock()
+        guard ok else { return }
+        queue.async {
+            defer {
+                self.stateLock.lock()
+                self.inFlight = false
+                self.stateLock.unlock()
+            }
+            self.frame(image, pts, orientation)
+        }
     }
 
     private func applyTick() {
@@ -319,6 +400,7 @@ final class ScreenEncoder {
     }
 
     private func frame(_ image: CVPixelBuffer, _ pts: CMTime, _ orientation: CGImagePropertyOrientation) {
+        guard active, !paused else { return }
         applyTick()
         let now = CACurrentMediaTime()
         if now - lastFrameAt < 1 / Double(fps) - 0.004 { return }
@@ -437,6 +519,9 @@ final class ScreenEncoder {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
                              value: codec == .h265 ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         let k1 = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 0))
         let k2 = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 0))
         if k1 != noErr || k2 != noErr { Log.debug("key frame interval: \(k1) \(k2)") }
@@ -467,8 +552,10 @@ final class ScreenEncoder {
         let codec = self.codec
         let host = self.host
         let (w, h) = encodeSize
-        let captureUs = Int64(pts.seconds * 1_000_000)
-        VTCompressionSessionEncodeFrame(s, imageBuffer: buf, presentationTimeStamp: pts, duration: .invalid,
+        let validPts = pts.isValid && pts.isNumeric && pts.seconds.isFinite
+        let captureUs = validPts ? Int64(pts.seconds * 1_000_000) : (Clock.nowNs / 1000)
+        let encodePts = validPts ? pts : CMClockGetTime(CMClockGetHostTimeClock())
+        VTCompressionSessionEncodeFrame(s, imageBuffer: buf, presentationTimeStamp: encodePts, duration: .invalid,
                                         frameProperties: props as CFDictionary, infoFlagsOut: nil) { status, _, sample in
             guard status == noErr, let sample, CMSampleBufferDataIsReady(sample) else { return }
             ScreenEncoder.deliver(sample, codec: codec, host: host, captureUs: captureUs, w: w, h: h)
@@ -478,20 +565,39 @@ final class ScreenEncoder {
     private static func deliver(_ sample: CMSampleBuffer, codec: Codec, host: Int64, captureUs: Int64, w: Int, h: Int) {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return }
         var total = 0
+        var lenAtOffset = 0
         var ptr: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr) == noErr,
-              let ptr else { return }
-        let key: Bool = ptr.withMemoryRebound(to: UInt8.self, capacity: total) { b in
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &lenAtOffset, totalLengthOut: &total, dataPointerOut: &ptr) == noErr,
+              total > 0 else { return }
+        if lenAtOffset == total, let ptr {
+            ptr.withMemoryRebound(to: UInt8.self, capacity: total) { b in
+                deliverBytes(UnsafeBufferPointer(start: b, count: total), sample: sample, codec: codec, host: host, captureUs: captureUs, w: w, h: h)
+            }
+        } else {
+            var copy = [UInt8](repeating: 0, count: total)
+            let st = copy.withUnsafeMutableBytes { dst in
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: total, destination: dst.baseAddress!)
+            }
+            guard st == noErr else { return }
+            copy.withUnsafeBufferPointer { b in
+                deliverBytes(b, sample: sample, codec: codec, host: host, captureUs: captureUs, w: w, h: h)
+            }
+        }
+    }
+
+    private static func deliverBytes(_ b: UnsafeBufferPointer<UInt8>, sample: CMSampleBuffer, codec: Codec, host: Int64, captureUs: Int64, w: Int, h: Int) {
+        let total = b.count
+        let key: Bool = {
             var i = 0
-            while i + 5 <= total {
+            while i <= total - 5 {
                 let len = Int(UInt32(b[i]) << 24 | UInt32(b[i + 1]) << 16 | UInt32(b[i + 2]) << 8 | UInt32(b[i + 3]))
                 let h = b[i + 4]
                 if codec == .h265 ? (16...21).contains((h >> 1) & 0x3f) : (h & 0x1f) == 5 { return true }
-                guard len > 0 else { break }
+                guard len > 0, len <= total - (i + 4) else { break }
                 i += 4 + len
             }
             return false
-        }
+        }()
         var out = Data(capacity: total + 256)
         let start: [UInt8] = [0, 0, 0, 1]
         if key, let fmt = CMSampleBufferGetFormatDescription(sample) {
@@ -513,53 +619,64 @@ final class ScreenEncoder {
                     CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &n,
                                                                        parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
                 }
-                if let p {
+                if let p, n > 0 {
                     out.append(contentsOf: start)
                     out.append(p, count: n)
                 }
             }
         }
-        ptr.withMemoryRebound(to: UInt8.self, capacity: total) { b in
-            var i = 0
-            while i + 4 <= total {
-                let len = Int(UInt32(b[i]) << 24 | UInt32(b[i + 1]) << 16 | UInt32(b[i + 2]) << 8 | UInt32(b[i + 3]))
-                i += 4
-                guard len > 0, i + len <= total else { break }
-                out.append(contentsOf: start)
-                out.append(b + i, count: len)
-                i += len
-            }
+        var i = 0
+        while i <= total - 4 {
+            let len = Int(UInt32(b[i]) << 24 | UInt32(b[i + 1]) << 16 | UInt32(b[i + 2]) << 8 | UInt32(b[i + 3]))
+            i += 4
+            guard len > 0, len <= total - i else { break }
+            out.append(contentsOf: start)
+            out.append(b.baseAddress! + i, count: len)
+            i += len
         }
         out.withUnsafeBytes { Native.hostVideo(host, $0, key: key, config: false, captureUs: captureUs, codec: Int32(codec.rawValue), width: w, height: h) }
     }
 }
 
 private final class PcmInput {
-    var data: UnsafeRawPointer?
-    var bytes: UInt32 = 0
+    struct Segment {
+        var ptr: UnsafeRawPointer
+        var bytes: UInt32
+        var channels: UInt32
+    }
+
+    var segments: [Segment] = []
     var frames: UInt32 = 0
-    var channels: UInt32 = 2
     var consumed = false
 }
 
 private let pcmInputProc: AudioConverterComplexInputDataProc = { _, ioPackets, ioData, _, user in
     let st = Unmanaged<PcmInput>.fromOpaque(user!).takeUnretainedValue()
-    if st.consumed || st.data == nil {
+    if st.consumed || st.segments.isEmpty {
         ioPackets.pointee = 0
         return 0x6e6f6d6f
     }
     st.consumed = true
+    let abl = UnsafeMutableAudioBufferListPointer(ioData)
+    let count = min(abl.count, st.segments.count)
+    guard count > 0 else {
+        ioPackets.pointee = 0
+        return 0x6e6f6d6f
+    }
     ioPackets.pointee = st.frames
-    ioData.pointee.mNumberBuffers = 1
-    ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: st.data)
-    ioData.pointee.mBuffers.mDataByteSize = st.bytes
-    ioData.pointee.mBuffers.mNumberChannels = st.channels
+    for i in 0..<count {
+        let seg = st.segments[i]
+        abl[i].mNumberChannels = seg.channels
+        abl[i].mDataByteSize = seg.bytes
+        abl[i].mData = UnsafeMutableRawPointer(mutating: seg.ptr)
+    }
     return noErr
 }
 
 final class AppAudioEncoder {
     private let host: Int64
     private let queue = DispatchQueue(label: "airhand.broadcast.audio", qos: .userInitiated)
+    private let stateLock = UnfairLock()
     private var converter: AudioConverterRef?
     private var sourceFormat: AudioStreamBasicDescription?
     private var encoder: OpusEncoder?
@@ -570,8 +687,21 @@ final class AppAudioEncoder {
     private var scratch = [Int16](repeating: 0, count: 48000)
     private var converted = 0
     private var lastLogged = 0
-    var active = false {
-        didSet { if !active { queue.async { self.pending.removeAll() } } }
+    private var _active = false
+
+    var active: Bool {
+        get {
+            stateLock.lock()
+            let v = _active
+            stateLock.unlock()
+            return v
+        }
+        set {
+            stateLock.lock()
+            _active = newValue
+            stateLock.unlock()
+            if !newValue { queue.async { self.pending.removeAll() } }
+        }
     }
 
     init(host: Int64) {
@@ -579,33 +709,88 @@ final class AppAudioEncoder {
         encoder = try? OpusEncoder(channels: 2, bitrate: 96000)
     }
 
+    deinit {
+        if let c = converter { AudioConverterDispose(c) }
+        converter = nil
+    }
+
+    func stop() {
+        stateLock.lock()
+        _active = false
+        stateLock.unlock()
+        queue.sync {
+            if let c = converter { AudioConverterDispose(c) }
+            converter = nil
+            sourceFormat = nil
+            pending.removeAll()
+        }
+    }
+
     func push(_ sb: CMSampleBuffer) {
         guard active, let fmt = CMSampleBufferGetFormatDescription(sb),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmt) else { return }
         let asbd = asbdPtr.pointee
+        guard asbd.mSampleRate > 0, asbd.mSampleRate.isFinite, asbd.mChannelsPerFrame > 0 else { return }
+        let framesInt = CMSampleBufferGetNumSamples(sb)
+        guard framesInt > 0 else { return }
+        let frames = UInt32(framesInt)
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
-        var list = AudioBufferList()
+        let ptsUs = (pts.isValid && pts.isNumeric && pts.seconds.isFinite) ? Int64(pts.seconds * 1_000_000) : (Clock.nowNs / 1000)
+        var needed = 0
+        let sizeStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sb, bufferListSizeNeededOut: &needed, bufferListOut: nil, bufferListSize: 0,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: nil
+        )
+        guard sizeStatus == noErr, needed >= MemoryLayout<AudioBufferList>.size else { return }
+        let rawAbl = UnsafeMutableRawPointer.allocate(byteCount: needed, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawAbl.deallocate() }
+        let ablPtr = rawAbl.assumingMemoryBound(to: AudioBufferList.self)
         var block: CMBlockBuffer?
-        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sb, bufferListSizeNeededOut: nil, bufferListOut: &list,
-                                                                      bufferListSize: MemoryLayout<AudioBufferList>.size, blockBufferAllocator: nil,
-                                                                      blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: &block) == noErr,
-              let data = list.mBuffers.mData else { return }
-        let bytes = Data(bytes: data, count: Int(list.mBuffers.mDataByteSize))
-        let frames = UInt32(CMSampleBufferGetNumSamples(sb))
-        queue.async { self.convert(bytes, frames: frames, asbd: asbd, ptsUs: Int64(pts.seconds * 1_000_000)) }
+        let getStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sb, bufferListSizeNeededOut: nil, bufferListOut: ablPtr, bufferListSize: needed,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: &block
+        )
+        guard getStatus == noErr else { return }
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        var chunks: [(data: Data, channels: UInt32)] = []
+        chunks.reserveCapacity(buffers.count)
+        for buf in buffers {
+            guard let ptr = buf.mData, buf.mDataByteSize > 0 else { return }
+            chunks.append((Data(bytes: ptr, count: Int(buf.mDataByteSize)), max(1, buf.mNumberChannels)))
+        }
+        guard !chunks.isEmpty else { return }
+        queue.async { self.convert(chunks, frames: frames, asbd: asbd, ptsUs: ptsUs) }
     }
 
     func push(_ pcm: [Int16], rate: Double, ptsUs: Int64) {
-        guard active else { return }
+        guard active, rate > 0, rate.isFinite, !pcm.isEmpty else { return }
         let asbd = AudioStreamBasicDescription(mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
                                                mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
                                                mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2,
                                                mBitsPerChannel: 16, mReserved: 0)
         let bytes = pcm.withUnsafeBytes { Data($0) }
-        queue.async { self.convert(bytes, frames: UInt32(pcm.count / 2), asbd: asbd, ptsUs: ptsUs) }
+        queue.async { self.convert([(bytes, 2)], frames: UInt32(pcm.count / 2), asbd: asbd, ptsUs: ptsUs) }
     }
 
-    private func convert(_ bytes: Data, frames: UInt32, asbd: AudioStreamBasicDescription, ptsUs: Int64) {
+    private func withPinnedChunks(
+        _ chunks: ArraySlice<(data: Data, channels: UInt32)>,
+        _ acc: inout [PcmInput.Segment],
+        _ body: ([PcmInput.Segment]) -> Void
+    ) {
+        guard let first = chunks.first else {
+            body(acc)
+            return
+        }
+        first.data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            acc.append(PcmInput.Segment(ptr: base, bytes: UInt32(raw.count), channels: first.channels))
+            withPinnedChunks(chunks.dropFirst(), &acc, body)
+            acc.removeLast()
+        }
+    }
+
+    private func convert(_ chunks: [(data: Data, channels: UInt32)], frames: UInt32, asbd: AudioStreamBasicDescription, ptsUs: Int64) {
+        guard active, asbd.mSampleRate > 0, asbd.mSampleRate.isFinite, frames > 0, !chunks.isEmpty else { return }
         if sourceFormat.map({ !same($0, asbd) }) ?? true {
             if let c = converter { AudioConverterDispose(c) }
             var src = asbd
@@ -614,26 +799,36 @@ final class AppAudioEncoder {
                                                   mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2,
                                                   mBitsPerChannel: 16, mReserved: 0)
             converter = nil
-            AudioConverterNew(&src, &dst, &converter)
+            let st = AudioConverterNew(&src, &dst, &converter)
+            guard st == noErr, converter != nil else {
+                sourceFormat = nil
+                return
+            }
             sourceFormat = asbd
-            input.channels = asbd.mChannelsPerFrame
         }
         guard let converter, let encoder else { return }
         let outFrames = Int(Double(frames) * 48000 / asbd.mSampleRate) + 64
+        guard outFrames > 0 else { return }
         if scratch.count < outFrames * 2 { scratch = [Int16](repeating: 0, count: outFrames * 2) }
         var produced = UInt32(outFrames)
-        bytes.withUnsafeBytes { raw in
-            input.data = raw.baseAddress
-            input.bytes = UInt32(raw.count)
+        var status: OSStatus = -1
+        var acc: [PcmInput.Segment] = []
+        acc.reserveCapacity(chunks.count)
+        withPinnedChunks(chunks[...], &acc) { segments in
+            input.segments = segments
             input.frames = frames
             input.consumed = false
             scratch.withUnsafeMutableBytes { o in
                 var out = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(o.count), mData: o.baseAddress))
-                AudioConverterFillComplexBuffer(converter, pcmInputProc, Unmanaged.passUnretained(input).toOpaque(), &produced, &out, nil)
+                status = AudioConverterFillComplexBuffer(converter, pcmInputProc, Unmanaged.passUnretained(input).toOpaque(), &produced, &out, nil)
             }
-            input.data = nil
+            input.segments.removeAll(keepingCapacity: true)
         }
-        if pending.isEmpty { pendingStartUs = ptsUs }
+        guard (status == noErr || status == 0x6e6f6d6f), produced > 0, Int(produced) * 2 <= scratch.count else { return }
+        let bufferedUs = Int64(pending.count / 2) * 1_000_000 / 48000
+        if pending.isEmpty || abs(ptsUs - (pendingStartUs + bufferedUs)) > 100_000 {
+            pendingStartUs = ptsUs - bufferedUs
+        }
         #if DEBUG
         converted += Int(produced)
         if converted - lastLogged > 48000 * 2 {
@@ -661,5 +856,6 @@ final class AppAudioEncoder {
     private func same(_ a: AudioStreamBasicDescription, _ b: AudioStreamBasicDescription) -> Bool {
         a.mSampleRate == b.mSampleRate && a.mFormatFlags == b.mFormatFlags && a.mChannelsPerFrame == b.mChannelsPerFrame
             && a.mBitsPerChannel == b.mBitsPerChannel && a.mBytesPerFrame == b.mBytesPerFrame
+            && a.mBytesPerPacket == b.mBytesPerPacket && a.mFramesPerPacket == b.mFramesPerPacket
     }
 }

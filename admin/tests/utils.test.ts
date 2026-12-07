@@ -330,3 +330,87 @@ test("home helpers resolve web console URLs, visitor platforms, and release down
   assert.equal(formatPublishedDate("not-a-date", "zh"), null);
 });
 
+
+import { test as wave5aTest } from "node:test";
+import wave5aAssert from "node:assert/strict";
+import { api as wave5aApi, ApiRequestError as Wave5aApiRequestError, isAbortError as wave5aIsAbortError, onUnauthorized as wave5aOnUnauthorized } from "../src/lib/api.ts";
+import { buildRelayDockerCompose as wave5aBuildRelayDockerCompose, buildRelayDockerRun as wave5aBuildRelayDockerRun } from "../src/lib/format.ts";
+import { safeRedirectTarget as wave5aSafeRedirectTarget } from "../src/lib/router.ts";
+
+wave5aTest("safeRedirectTarget rejects backslash and ASCII control characters", () => {
+  wave5aAssert.equal(wave5aSafeRedirectTarget("/\\evil"), null);
+  wave5aAssert.equal(wave5aSafeRedirectTarget("/\n/manage/admin"), null);
+  wave5aAssert.equal(wave5aSafeRedirectTarget("/manage/admin?tab=1"), "/manage/admin?tab=1");
+});
+
+wave5aTest("buildRelayDockerRun and buildRelayDockerCompose sanitize env newlines and unsafe image values", () => {
+  const dirty = {
+    name: "relay\n#injected",
+    controlUrl: "https://ctrl.example.com\nEVIL=1",
+    nodeToken: "tok\r\nBAD=2",
+    controlCertFp: "sha256:abc\0\nZ=3",
+    publicAddr: "1.2.3.4:4433\nPWN=1",
+    region: "us-west\nX=9",
+    image: "ghcr.io/evil/img:latest\ncommand: id; echo pwn",
+  };
+  const runCmd = wave5aBuildRelayDockerRun(dirty);
+  const compose = wave5aBuildRelayDockerCompose(dirty);
+  wave5aAssert.equal(runCmd.includes("\r") || runCmd.includes("\0"), false);
+  wave5aAssert.equal(compose.includes("\r") || compose.includes("\0"), false);
+  wave5aAssert.equal(runCmd.includes("-e AIRHAND_CONTROL_URL='https://ctrl.example.com EVIL=1'"), true);
+  wave5aAssert.equal(runCmd.includes("-e AIRHAND_RELAY_TOKEN='tok BAD=2'"), true);
+  wave5aAssert.equal(runCmd.includes("  'ghcr.io/evil/img:latestcommand: id; echo pwn'"), true);
+  wave5aAssert.equal(runCmd.split("\n").length, 13);
+  wave5aAssert.equal(compose.includes('    image: "ghcr.io/evil/img:latestcommand: id; echo pwn"'), true);
+  wave5aAssert.equal(compose.includes('      AIRHAND_CONTROL_URL: "https://ctrl.example.com EVIL=1"'), true);
+  wave5aAssert.equal(compose.includes('      AIRHAND_RELAY_TOKEN: "tok BAD=2"'), true);
+  wave5aAssert.equal(compose.split("\n").some((line) => /^\s*command:/.test(line)), false);
+});
+
+wave5aTest("isAbortError identifies DOMException AbortError and plain AbortError objects", () => {
+  wave5aAssert.equal(wave5aIsAbortError(new DOMException("aborted", "AbortError")), true);
+  wave5aAssert.equal(wave5aIsAbortError({ name: "AbortError" }), true);
+  wave5aAssert.equal(wave5aIsAbortError(new Error("boom")), false);
+  wave5aAssert.equal(wave5aIsAbortError(null), false);
+});
+
+wave5aTest("api onUnauthorized and strict JSON parsing handle 401 exemptions and HTML responses", async () => {
+  const origFetch = globalThis.fetch;
+  let unauthorizedCalls = 0;
+  const unsub = wave5aOnUnauthorized(() => {
+    unauthorizedCalls += 1;
+  });
+  try {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "unauthorized" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+
+    await wave5aAssert.rejects(() => wave5aApi.adminOverview());
+    wave5aAssert.equal(unauthorizedCalls, 1);
+
+    await wave5aAssert.rejects(() => wave5aApi.me());
+    wave5aAssert.equal(unauthorizedCalls, 1);
+
+    await wave5aAssert.rejects(() => wave5aApi.login({ account: "alice", password: "secret" }));
+    wave5aAssert.equal(unauthorizedCalls, 1);
+
+    globalThis.fetch = async () =>
+      new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+
+    await wave5aAssert.rejects(
+      () => wave5aApi.adminOverview(),
+      (err: unknown) =>
+        err instanceof Wave5aApiRequestError &&
+        err.status === 200 &&
+        err.code === "invalid_json",
+    );
+  } finally {
+    unsub();
+    globalThis.fetch = origFetch;
+  }
+});

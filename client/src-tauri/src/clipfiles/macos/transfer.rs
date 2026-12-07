@@ -76,6 +76,7 @@ async fn save(
 ) -> Result<(usize, usize)> {
     let mut saved = 0;
     let mut skipped = 0;
+    let mut total_entries = 0usize;
     for root in items {
         tokio::task::yield_now().await;
         ensure!(
@@ -83,16 +84,29 @@ async fn save(
             "invalid offered filename"
         );
         match root.kind {
-            FileKind::File => fill(root.path.clone(), root, new_file(&stage.item)?)
-                .await
-                .with_context(|| root.name().to_owned())?,
+            FileKind::File => {
+                total_entries += 1;
+                ensure!(total_entries <= MAX_TREE, "directory listing too large");
+                fill(root.path.clone(), root, new_file(&stage.item)?)
+                    .await
+                    .with_context(|| root.name().to_owned())?;
+            }
             FileKind::Dir => {
+                total_entries += 1;
+                ensure!(total_entries <= MAX_TREE, "directory listing too large");
                 private_dir(&stage.item)?;
                 let entries = list(&root.path).await?;
-                ensure!(entries.len() <= MAX_TREE, "directory listing too large");
+                ensure!(
+                    total_entries
+                        .checked_add(entries.len())
+                        .is_some_and(|n| n <= MAX_TREE),
+                    "directory listing too large"
+                );
                 let mut dirs = HashMap::from([(Vec::new(), stage.item.clone())]);
                 for entry in entries {
                     tokio::task::yield_now().await;
+                    total_entries += 1;
+                    ensure!(total_entries <= MAX_TREE, "directory listing too large");
                     ensure!(valid_path(&entry.path), "invalid path in directory listing");
                     let (name, parents) = entry.path.split_last().expect("validated path");
                     let parent = dirs

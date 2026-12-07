@@ -19,10 +19,17 @@ import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import java.io.FileNotFoundException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ClipFilesProvider : ContentProvider() {
     private val thread by lazy { HandlerThread("airhand-clipfiles").apply { start() } }
     private val handler by lazy { Handler(thread.looper) }
+    private val pipeExecutor by lazy {
+        Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "airhand-clipfiles-pipe").apply { isDaemon = true }
+        }
+    }
 
     override fun onCreate() = true
 
@@ -58,36 +65,55 @@ class ClipFilesProvider : ContentProvider() {
         val file = Native.filesOpen(key, JSONArray(e.path).toString(), e.size, e.mtime)
         if (file == 0L) throw FileNotFoundException("the files on the remote clipboard are gone")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val sm = context!!.getSystemService(StorageManager::class.java)
-            return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, Proxy(file, e.size), handler)
+            return try {
+                val sm = context!!.getSystemService(StorageManager::class.java)
+                sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, Proxy(file, e.size), handler)
+            } catch (t: Throwable) {
+                Native.filesClose(file)
+                throw t
+            }
         }
-        val (read, write) = ParcelFileDescriptor.createReliablePipe()
-        Thread {
-            ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
-                val buf = ByteArray(1 shl 20)
-                var offset = 0L
-                try {
-                    while (offset < e.size) {
-                        val n = Native.filesRead(file, offset, buf, buf.size)
-                        if (n <= 0) {
-                            write.closeWithError("reading from the remote computer failed")
-                            return@use
+        val (read, write) = try {
+            ParcelFileDescriptor.createReliablePipe()
+        } catch (t: Throwable) {
+            Native.filesClose(file)
+            throw t
+        }
+        try {
+            pipeExecutor.execute {
+                ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
+                    val buf = ByteArray(1 shl 20)
+                    var offset = 0L
+                    try {
+                        while (offset < e.size) {
+                            val n = Native.filesRead(file, offset, buf, buf.size)
+                            if (n <= 0) {
+                                write.closeWithError("reading from the remote computer failed")
+                                return@use
+                            }
+                            out.write(buf, 0, n)
+                            offset += n
                         }
-                        out.write(buf, 0, n)
-                        offset += n
+                    } catch (t: Throwable) {
+                        Log.w("ClipFilesProvider", "pipe failed", t)
+                    } finally {
+                        Native.filesClose(file)
                     }
-                } catch (t: Throwable) {
-                    Log.w("ClipFilesProvider", "pipe failed", t)
-                } finally {
-                    Native.filesClose(file)
                 }
             }
-        }.start()
+        } catch (t: Throwable) {
+            runCatching { read.close() }
+            runCatching { write.close() }
+            Native.filesClose(file)
+            throw t
+        }
         return read
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
     private class Proxy(private val file: Long, private val size: Long) : ProxyFileDescriptorCallback() {
+        private val closed = AtomicBoolean(false)
+
         override fun onGetSize() = size
 
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
@@ -96,7 +122,9 @@ class ClipFilesProvider : ContentProvider() {
             return n
         }
 
-        override fun onRelease() = Native.filesClose(file)
+        override fun onRelease() {
+            if (closed.compareAndSet(false, true)) Native.filesClose(file)
+        }
     }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

@@ -7,22 +7,33 @@ use std::time::Duration;
 
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
-use jni::objects::{JByteBuffer, JClass, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jstring};
 
 use ctl::Ctl;
 use host::Host;
+
+const MAX_FILE_READ: usize = 4 * 1024 * 1024;
+const MAX_OFFER_FDS: usize = 65_536;
+const MAX_MIC_PACKET: usize = 65_536;
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static CTLS: LazyLock<Mutex<HashMap<i64, Arc<Ctl>>>> = LazyLock::new(Mutex::default);
 static HOSTS: LazyLock<Mutex<HashMap<i64, Arc<Host>>>> = LazyLock::new(Mutex::default);
 
 fn ctl(h: jlong) -> Option<Arc<Ctl>> {
-    CTLS.lock().unwrap().get(&h).cloned()
+    CTLS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&h)
+        .cloned()
 }
 
 fn host(h: jlong) -> Option<Arc<Host>> {
-    HOSTS.lock().unwrap().get(&h).cloned()
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&h)
+        .cloned()
 }
 
 fn get_string(env: &mut JNIEnv, s: &JString) -> Option<String> {
@@ -54,19 +65,41 @@ fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
 }
 
+fn read_fds(env: &JNIEnv, fds: &JIntArray) -> Vec<i32> {
+    if fds.is_null() {
+        return Vec::new();
+    }
+    let Ok(len) = env.get_array_length(fds) else {
+        return Vec::new();
+    };
+    let Ok(len) = usize::try_from(len) else {
+        return Vec::new();
+    };
+    if len == 0 || len > MAX_OFFER_FDS {
+        return Vec::new();
+    }
+    let mut out = vec![0i32; len];
+    if env.get_int_array_region(fds, 0, &mut out).is_err() {
+        return Vec::new();
+    }
+    out
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_init(
     mut env: JNIEnv,
     _: JClass,
     filter: JString,
 ) {
-    let filter = get_string(&mut env, &filter).unwrap_or_else(|| "info".into());
-    rt::init_logging(&filter);
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        protocol = airhand_proto::SIGNAL_VERSION,
-        "airhand native library loaded"
-    );
+    guard((), || {
+        let filter = get_string(&mut env, &filter).unwrap_or_else(|| "info".into());
+        rt::init_logging(&filter);
+        tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            protocol = airhand_proto::SIGNAL_VERSION,
+            "airhand native library loaded"
+        );
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -74,7 +107,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_protocolVersion(
     _: JNIEnv,
     _: JClass,
 ) -> jint {
-    airhand_proto::SIGNAL_VERSION as jint
+    guard(0, || airhand_proto::SIGNAL_VERSION as jint)
 }
 
 #[unsafe(no_mangle)]
@@ -83,11 +116,13 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
     _: JClass,
     fp: JString,
 ) -> jstring {
-    let fp = get_string(&mut env, &fp).unwrap_or_default();
-    let r = airhand_link::net::parse_fingerprint(&fp)
-        .err()
-        .map(|e| e.to_string());
-    new_string(&mut env, r)
+    guard(std::ptr::null_mut(), || {
+        let fp = get_string(&mut env, &fp).unwrap_or_default();
+        let r = airhand_link::net::parse_fingerprint(&fp)
+            .err()
+            .map(|e| e.to_string());
+        new_string(&mut env, r)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -96,12 +131,14 @@ pub extern "system" fn Java_app_airhand_android_core_Native_accountCall(
     _: JClass,
     req: JString,
 ) -> jstring {
-    let json = get_string(&mut env, &req).unwrap_or_default();
-    let resp = guard(
-        r#"{"err":{"code":"panic","message":"native panic"}}"#.into(),
-        || account::call(&json),
-    );
-    new_string(&mut env, Some(resp))
+    guard(std::ptr::null_mut(), || {
+        let json = get_string(&mut env, &req).unwrap_or_default();
+        let resp = guard(
+            r#"{"err":{"code":"panic","message":"native panic"}}"#.into(),
+            || account::call(&json),
+        );
+        new_string(&mut env, Some(resp))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -110,28 +147,30 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStart(
     _: JClass,
     cfg: JString,
 ) -> jlong {
-    let Some(cfg) = get_string(&mut env, &cfg) else {
-        throw(&mut env, "null config");
-        return 0;
-    };
-    let cfg: ctl::LinkSettings = match serde_json::from_str(&cfg) {
-        Ok(c) => c,
-        Err(e) => {
-            throw(&mut env, format!("bad config: {e}"));
+    guard(0, || {
+        let Some(cfg) = get_string(&mut env, &cfg) else {
+            throw(&mut env, "null config");
             return 0;
+        };
+        let cfg: ctl::LinkSettings = match serde_json::from_str(&cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                throw(&mut env, format!("bad config: {e}"));
+                return 0;
+            }
+        };
+        match Ctl::start(&cfg) {
+            Ok(c) => {
+                let h = NEXT.fetch_add(1, Ordering::Relaxed);
+                CTLS.lock().unwrap_or_else(|e| e.into_inner()).insert(h, c);
+                h
+            }
+            Err(e) => {
+                throw(&mut env, format!("{e:#}"));
+                0
+            }
         }
-    };
-    match guard(Err(anyhow::anyhow!("panic")), || Ctl::start(&cfg)) {
-        Ok(c) => {
-            let h = NEXT.fetch_add(1, Ordering::Relaxed);
-            CTLS.lock().unwrap().insert(h, c);
-            h
-        }
-        Err(e) => {
-            throw(&mut env, format!("{e:#}"));
-            0
-        }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -140,8 +179,10 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStop(
     _: JClass,
     h: jlong,
 ) {
-    let c = CTLS.lock().unwrap().remove(&h);
-    drop(c);
+    guard((), || {
+        let c = CTLS.lock().unwrap_or_else(|e| e.into_inner()).remove(&h);
+        drop(c);
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -151,11 +192,13 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollEvent(
     h: jlong,
     timeout_ms: jint,
 ) -> jstring {
-    let Some(c) = ctl(h) else {
-        return std::ptr::null_mut();
-    };
-    let e = guard(None, || c.poll_event(timeout(timeout_ms)));
-    new_string(&mut env, e)
+    guard(std::ptr::null_mut(), || {
+        let Some(c) = ctl(h) else {
+            return std::ptr::null_mut();
+        };
+        let e = c.poll_event(timeout(timeout_ms));
+        new_string(&mut env, e)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -165,15 +208,17 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlCall(
     h: jlong,
     json: JString,
 ) -> jstring {
-    let json = get_string(&mut env, &json).unwrap_or_default();
-    let r = match ctl(h) {
-        Some(c) => guard(
-            r#"{"err":{"kind":"failed","detail":"panic"}}"#.to_string(),
-            || c.call(&json),
-        ),
-        None => r#"{"err":{"kind":"notConnected"}}"#.to_string(),
-    };
-    new_string(&mut env, Some(r))
+    guard(std::ptr::null_mut(), || {
+        let json = get_string(&mut env, &json).unwrap_or_default();
+        let r = match ctl(h) {
+            Some(c) => guard(
+                r#"{"err":{"kind":"failed","detail":"panic"}}"#.to_string(),
+                || c.call(&json),
+            ),
+            None => r#"{"err":{"kind":"notConnected"}}"#.to_string(),
+        };
+        new_string(&mut env, Some(r))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -184,16 +229,22 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
     sid: jint,
     timeout_ms: jint,
 ) -> jbyteArray {
-    let Some(c) = ctl(h) else {
-        return std::ptr::null_mut();
-    };
-    match guard(None, || c.poll_session(sid as u32, timeout(timeout_ms))) {
-        Some(b) => env
-            .byte_array_from_slice(&b)
-            .map(|a| a.into_raw())
-            .unwrap_or(std::ptr::null_mut()),
-        None => std::ptr::null_mut(),
-    }
+    guard(std::ptr::null_mut(), || {
+        let Some(c) = ctl(h) else {
+            return std::ptr::null_mut();
+        };
+        match c.poll_session(sid as u32, timeout(timeout_ms)) {
+            ctl::Pop::Item(b) => env
+                .byte_array_from_slice(&b)
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            ctl::Pop::Timeout => env
+                .new_byte_array(0)
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            ctl::Pop::Closed => std::ptr::null_mut(),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -204,9 +255,104 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
     sid: jint,
     seq: jint,
 ) {
-    if let Some(c) = ctl(h) {
-        c.ack(sid as u32, seq as u32);
-    }
+    guard((), || {
+        if let Some(c) = ctl(h) {
+            c.ack(sid as u32, seq as u32);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlAckStream(
+    _: JNIEnv,
+    _: JClass,
+    h: jlong,
+    sid: jint,
+    stream: jint,
+    seq: jint,
+) {
+    guard((), || {
+        let Ok(stream) = u8::try_from(stream) else {
+            return;
+        };
+        if let Some(c) = ctl(h) {
+            c.ack_stream(sid as u32, stream, seq as u32);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlMic(
+    env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    sid: jint,
+    packet: JByteArray,
+) {
+    guard((), || {
+        if packet.is_null() {
+            return;
+        }
+        let Ok(len) = env.get_array_length(&packet) else {
+            return;
+        };
+        if len <= 0 || len as usize > MAX_MIC_PACKET {
+            return;
+        }
+        let Ok(bytes) = env.convert_byte_array(&packet) else {
+            return;
+        };
+        if let Some(c) = ctl(h) {
+            c.mic(sid as u32, &bytes);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlOfferFiles(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    sid: jint,
+    meta_json: JString,
+    fds: JIntArray,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let fds_vec = read_fds(&env, &fds);
+        let Some(json) = get_string(&mut env, &meta_json) else {
+            let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+            return new_string(
+                &mut env,
+                Some(r#"{"err":{"kind":"failed","detail":"null metadata"}}"#.to_string()),
+            );
+        };
+        let metas: Vec<files::FileMeta> = match serde_json::from_str(&json) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+                return new_string(
+                    &mut env,
+                    Some(
+                        serde_json::json!({
+                            "err": { "kind": "failed", "detail": format!("bad metadata: {e}") }
+                        })
+                        .to_string(),
+                    ),
+                );
+            }
+        };
+        let resp = match ctl(h) {
+            Some(c) => match c.offer_files(sid as u32, metas, &fds_vec) {
+                Ok(()) => serde_json::json!({ "ok": null }).to_string(),
+                Err(p) => serde_json::json!({ "err": p }).to_string(),
+            },
+            None => {
+                let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+                r#"{"err":{"kind":"notConnected"}}"#.to_string()
+            }
+        };
+        new_string(&mut env, Some(resp))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -217,11 +363,13 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesList(
     path: JString,
     recursive: jboolean,
 ) -> jstring {
-    let path = get_string(&mut env, &path).unwrap_or_default();
-    let r = guard(r#"{"error":"io"}"#.to_string(), || {
-        files::list(key, &path, recursive == JNI_TRUE)
-    });
-    new_string(&mut env, Some(r))
+    guard(std::ptr::null_mut(), || {
+        let path = get_string(&mut env, &path).unwrap_or_default();
+        let r = guard(r#"{"error":"io"}"#.to_string(), || {
+            files::list(key, &path, recursive == JNI_TRUE)
+        });
+        new_string(&mut env, Some(r))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -233,8 +381,10 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesOpen(
     size: jlong,
     mtime: jlong,
 ) -> jlong {
-    let path = get_string(&mut env, &path).unwrap_or_default();
-    guard(0, || files::open(key, &path, size, mtime))
+    guard(0, || {
+        let path = get_string(&mut env, &path).unwrap_or_default();
+        files::open(key, &path, size, mtime)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -243,19 +393,40 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesRead(
     _: JClass,
     file: jlong,
     offset: jlong,
-    buf: jni::objects::JByteArray,
+    buf: JByteArray,
     len: jint,
 ) -> jint {
-    let mut tmp = vec![0u8; len.max(0) as usize];
-    let n = guard(-1, || files::read(file, offset.max(0) as u64, &mut tmp));
-    if n > 0 {
-        // SAFETY: u8 和 i8 一样大
-        let signed = unsafe { std::slice::from_raw_parts(tmp.as_ptr().cast::<i8>(), n as usize) };
-        if env.set_byte_array_region(&buf, 0, signed).is_err() {
+    guard(-1, || {
+        if buf.is_null() || offset < 0 || len < 0 {
             return -1;
         }
-    }
-    n.clamp(i32::MIN as i64, i32::MAX as i64) as jint
+        let Ok(arr_len) = env.get_array_length(&buf) else {
+            return -1;
+        };
+        if arr_len < 0 {
+            return -1;
+        }
+        let want = (len as usize).min(arr_len as usize).min(MAX_FILE_READ);
+        if want == 0 {
+            return 0;
+        }
+        let mut tmp = vec![0u8; want];
+        let n = files::read(file, offset as u64, &mut tmp);
+        if n > 0 {
+            let Ok(n_usize) = usize::try_from(n) else {
+                return -1;
+            };
+            if n_usize > want {
+                return -1;
+            }
+            // SAFETY: u8 and i8 have identical size and alignment, and n_usize <= tmp.len().
+            let signed = unsafe { std::slice::from_raw_parts(tmp.as_ptr().cast::<i8>(), n_usize) };
+            if env.set_byte_array_region(&buf, 0, signed).is_err() {
+                return -1;
+            }
+        }
+        n.clamp(i32::MIN as i64, i32::MAX as i64) as jint
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -264,7 +435,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesClose(
     _: JClass,
     file: jlong,
 ) {
-    files::close(file);
+    guard((), || files::close(file));
 }
 
 #[unsafe(no_mangle)]
@@ -282,28 +453,33 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostStart(
     _: JClass,
     cfg: JString,
 ) -> jlong {
-    let Some(cfg) = get_string(&mut env, &cfg) else {
-        throw(&mut env, "null config");
-        return 0;
-    };
-    let cfg: host::HostConfig = match serde_json::from_str(&cfg) {
-        Ok(c) => c,
-        Err(e) => {
-            throw(&mut env, format!("bad config: {e}"));
+    guard(0, || {
+        let Some(cfg) = get_string(&mut env, &cfg) else {
+            throw(&mut env, "null config");
             return 0;
+        };
+        let cfg: host::HostConfig = match serde_json::from_str(&cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                throw(&mut env, format!("bad config: {e}"));
+                return 0;
+            }
+        };
+        match Host::start(cfg) {
+            Ok(host) => {
+                let h = NEXT.fetch_add(1, Ordering::Relaxed);
+                HOSTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(h, host);
+                h
+            }
+            Err(e) => {
+                throw(&mut env, format!("{e:#}"));
+                0
+            }
         }
-    };
-    match guard(Err(anyhow::anyhow!("panic")), || Host::start(cfg)) {
-        Ok(host) => {
-            let h = NEXT.fetch_add(1, Ordering::Relaxed);
-            HOSTS.lock().unwrap().insert(h, host);
-            h
-        }
-        Err(e) => {
-            throw(&mut env, format!("{e:#}"));
-            0
-        }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -312,8 +488,10 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostStop(
     _: JClass,
     h: jlong,
 ) {
-    let host = HOSTS.lock().unwrap().remove(&h);
-    drop(host);
+    guard((), || {
+        let host = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&h);
+        drop(host);
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -323,11 +501,13 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostPollEvent(
     h: jlong,
     timeout_ms: jint,
 ) -> jstring {
-    let Some(host) = host(h) else {
-        return std::ptr::null_mut();
-    };
-    let e = guard(None, || host.poll_event(timeout(timeout_ms)));
-    new_string(&mut env, e)
+    guard(std::ptr::null_mut(), || {
+        let Some(host) = host(h) else {
+            return std::ptr::null_mut();
+        };
+        let e = host.poll_event(timeout(timeout_ms));
+        new_string(&mut env, e)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -337,12 +517,46 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
     h: jlong,
     json: JString,
 ) {
-    let json = get_string(&mut env, &json).unwrap_or_default();
-    if let Some(host) = host(h)
-        && let Err(e) = guard(Ok(()), || host.call(&json))
-    {
-        throw(&mut env, format!("{e:#}"));
-    }
+    guard((), || {
+        let json = get_string(&mut env, &json).unwrap_or_default();
+        if let Some(host) = host(h)
+            && let Err(e) = host.call(&json)
+        {
+            throw(&mut env, format!("{e:#}"));
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_hostOfferFiles(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    meta_json: JString,
+    fds: JIntArray,
+) {
+    guard((), || {
+        let fds_vec = read_fds(&env, &fds);
+        let Some(json) = get_string(&mut env, &meta_json) else {
+            let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+            throw(&mut env, "null metadata");
+            return;
+        };
+        let metas: Vec<files::FileMeta> = match serde_json::from_str(&json) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+                throw(&mut env, format!("bad metadata: {e}"));
+                return;
+            }
+        };
+        match host(h) {
+            Some(host) => host.offer_files(metas, &fds_vec),
+            None => {
+                let _ = files::FdFiles::from_fds(Vec::new(), &fds_vec);
+            }
+        }
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -351,11 +565,13 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostTick(
     _: JClass,
     h: jlong,
 ) -> jstring {
-    let Some(host) = host(h) else {
-        return std::ptr::null_mut();
-    };
-    let t = guard(None, || host.video_hub().tick());
-    new_string(&mut env, t.and_then(|t| serde_json::to_string(&t).ok()))
+    guard(std::ptr::null_mut(), || {
+        let Some(host) = host(h) else {
+            return std::ptr::null_mut();
+        };
+        let t = host.video_hub().tick();
+        new_string(&mut env, t.and_then(|t| serde_json::to_string(&t).ok()))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -365,24 +581,40 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostWaitWindow(
     h: jlong,
     timeout_ms: jint,
 ) -> jboolean {
-    let Some(host) = host(h) else {
-        return JNI_TRUE;
-    };
-    if guard(true, || host.video_hub().wait_window(timeout(timeout_ms))) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    guard(JNI_TRUE, || {
+        let Some(host) = host(h) else {
+            return JNI_TRUE;
+        };
+        if host.video_hub().wait_window(timeout(timeout_ms)) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
 }
 
-fn direct_slice<'a>(env: &JNIEnv, buf: &JByteBuffer, offset: jint, len: jint) -> Option<&'a [u8]> {
+fn direct_slice<'a>(
+    env: &'a JNIEnv,
+    buf: &'a JByteBuffer,
+    offset: jint,
+    len: jint,
+) -> Option<&'a [u8]> {
+    if buf.is_null() {
+        return None;
+    }
     let ptr = env.get_direct_buffer_address(buf).ok()?;
+    if ptr.is_null() {
+        return None;
+    }
     let cap = env.get_direct_buffer_capacity(buf).ok()?;
     let (offset, len) = (usize::try_from(offset).ok()?, usize::try_from(len).ok()?);
     if offset.checked_add(len)? > cap {
         return None;
     }
-    // SAFETY: 直接缓冲区在这次 JNI 调用期间有效，范围已经检查过
+    if len == 0 {
+        return Some(&[]);
+    }
+    // SAFETY: 直接缓冲区在这次 JNI 调用期间有效，非空指针和范围已经检查过
     Some(unsafe { std::slice::from_raw_parts(ptr.add(offset), len) })
 }
 
@@ -401,17 +633,17 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostVideo(
     width: jint,
     height: jint,
 ) {
-    let Some(host) = host(h) else { return };
-    let Some(data) = direct_slice(&env, &buf, offset, len) else {
-        tracing::warn!("hostVideo: bad buffer");
-        return;
-    };
-    let codec = match codec {
-        1 => Codec::H265,
-        2 => Codec::AV1,
-        _ => Codec::H264,
-    };
     guard((), || {
+        let Some(host) = host(h) else { return };
+        let Some(data) = direct_slice(&env, &buf, offset, len) else {
+            tracing::warn!("hostVideo: bad buffer");
+            return;
+        };
+        let codec = match codec {
+            1 => Codec::H265,
+            2 => Codec::AV1,
+            _ => Codec::H264,
+        };
         host.video_hub().push(
             data,
             flags & 1 != 0,
@@ -420,7 +652,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostVideo(
             codec,
             width.clamp(0, u16::MAX as i32) as u16,
             height.clamp(0, u16::MAX as i32) as u16,
-        )
+        );
     });
 }
 
@@ -434,9 +666,11 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostAudio(
     len: jint,
     capture_us: jlong,
 ) {
-    let Some(host) = host(h) else { return };
-    let Some(data) = direct_slice(&env, &buf, offset, len) else {
-        return;
-    };
-    guard((), || host.audio_hub().push(data, capture_us.max(0) as u64));
+    guard((), || {
+        let Some(host) = host(h) else { return };
+        let Some(data) = direct_slice(&env, &buf, offset, len) else {
+            return;
+        };
+        host.audio_hub().push(data, capture_us.max(0) as u64);
+    });
 }

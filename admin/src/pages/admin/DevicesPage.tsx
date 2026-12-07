@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { Drawer } from "../../components/Drawer";
 import { FilterBar } from "../../components/FilterBar";
@@ -7,7 +7,7 @@ import { ConfirmModal } from "../../components/Modal";
 import { Pagination } from "../../components/Pagination";
 import { useToast } from "../../components/Toast";
 import { KvGrid, OnlineBadge, PageHeader, useSelection } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatBitrateBps, formatBytes, formatControlCode, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { AdminBoundDeviceView, AdminHostDetail, OnlineHostSnapshot } from "../../lib/types";
@@ -45,7 +45,7 @@ export function DevicesPage() {
   const [ownerTypeFilter, setOwnerTypeFilter] = useState("all");
   const [limit, setLimit] = useState(25);
   const [offset, setOffset] = useState(0);
-  const [batchUnbindOpen, setBatchUnbindOpen] = useState(false);
+  const [batchUnbindIds, setBatchUnbindIds] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [unbinding, setUnbinding] = useState<AdminBoundDeviceView | null>(null);
@@ -58,7 +58,23 @@ export function DevicesPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+
+  useEffect(() => () => {
+    listAbortRef.current?.abort();
+    detailAbortRef.current?.abort();
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++listSeqRef.current;
+    listAbortRef.current?.abort();
+    const ac = new AbortController();
+    listAbortRef.current = ac;
     setLoading(true);
     try {
       const res = await api.adminListDevices({
@@ -67,27 +83,50 @@ export function DevicesPage() {
         status: statusFilter === "all" ? undefined : statusFilter,
         ownerType: tab === "online" && ownerTypeFilter !== "all" ? ownerTypeFilter : undefined,
         limit, offset,
-      });
+      }, ac.signal);
+      if (seq !== listSeqRef.current) return;
+      const activeLen = tab === "bound" ? res.boundDevices.length : res.onlineHosts.length;
+      const activeTotal = tab === "bound" ? res.boundTotal : res.onlineTotal;
+      if (activeLen === 0 && offset > 0) {
+        const maxOffset = activeTotal > 0 ? Math.floor((activeTotal - 1) / limit) * limit : 0;
+        const nextOffset = maxOffset < offset ? maxOffset : Math.max(0, offset - limit);
+        setOffset(nextOffset);
+        return;
+      }
       setBoundDevices(res.boundDevices);
       setBoundTotal(res.boundTotal);
       setOnlineHosts(res.onlineHosts);
       setOnlineTotal(res.onlineTotal);
       clearSel();
       setError(null);
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [tab, appliedSearch, osFilter, statusFilter, ownerTypeFilter, limit, offset, t]);
+    } catch (err) {
+      if (isAbortError(err) || seq !== listSeqRef.current) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (seq === listSeqRef.current) setLoading(false);
+    }
+  }, [tab, appliedSearch, osFilter, statusFilter, ownerTypeFilter, limit, offset]);
 
   useEffect(() => { void load(); }, [load]);
 
   const loadDetail = useCallback(async (code: number) => {
+    const seq = ++detailSeqRef.current;
+    detailAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
     setDetailLoading(true);
     try {
-      setDetailData(await api.adminHostDetail(code));
+      const data = await api.adminHostDetail(code, ac.signal);
+      if (seq !== detailSeqRef.current) return;
+      setDetailData(data);
       setDetailError(null);
-    } catch (err) { setDetailError(apiErrorMessage(err, t)); }
-    finally { setDetailLoading(false); }
-  }, [t]);
+    } catch (err) {
+      if (isAbortError(err) || seq !== detailSeqRef.current) return;
+      setDetailError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (seq === detailSeqRef.current) setDetailLoading(false);
+    }
+  }, []);
 
   const openDetail = (code: number) => {
     setDetailCode(code);
@@ -182,7 +221,7 @@ export function DevicesPage() {
 
         {tab === "bound" ? (
           <BatchActionBar count={selectedIds.length} onClear={clearSel}>
-            <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchUnbindOpen(true)}><IconUnlink /><span>{t.adminDevices.batchUnbind}</span></button>
+            <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchUnbindIds([...selectedIds])}><IconUnlink /><span>{t.adminDevices.batchUnbind}</span></button>
           </BatchActionBar>
         ) : null}
 
@@ -281,7 +320,7 @@ export function DevicesPage() {
         open={detailCode !== null}
         title={detailCode !== null ? `${t.adminDevices.detailTitle} (${formatControlCode(detailCode)})` : t.adminDevices.detailTitle}
         subtitle={detailData?.onlineHost?.name ?? detailData?.boundDevice?.hostname ?? undefined}
-        onClose={() => setDetailCode(null)}
+        onClose={() => { detailSeqRef.current += 1; detailAbortRef.current?.abort(); setDetailCode(null); setDetailData(null); setDetailError(null); setDetailLoading(false); }}
         headerActions={detailCode !== null ? (
           <>
             {detailData?.onlineHost ? (
@@ -379,21 +418,22 @@ export function DevicesPage() {
       />
 
       <ConfirmModal
-        open={batchUnbindOpen} title={t.adminDevices.batchUnbindTitle}
-        body={t.adminDevices.batchUnbindBody.replace("{n}", String(selectedIds.length))}
+        open={batchUnbindIds !== null} title={t.adminDevices.batchUnbindTitle}
+        body={t.adminDevices.batchUnbindBody.replace("{n}", String(batchUnbindIds?.length ?? 0))}
         confirmLabel={t.adminDevices.batchUnbind} busy={busy}
         onConfirm={async () => {
-          if (selectedIds.length === 0) return;
+          const ids = batchUnbindIds;
+          if (!ids || ids.length === 0) return;
           setBusy(true);
           try {
-            const res = await api.adminBatchUnbindDevices(selectedIds);
-            setBatchUnbindOpen(false);
-            toast(t.adminDevices.batchUnbindToast.replace("{unbound}", String(res.unbound)).replace("{skipped}", String(res.skipped)), "good");
+            const res = await api.adminBatchUnbindDevices(ids);
+            setBatchUnbindIds(null);
+            toast(tRef.current.adminDevices.batchUnbindToast.replace("{unbound}", String(res.unbound)).replace("{skipped}", String(res.skipped)), "good");
             await load();
-          } catch (err) { toast(apiErrorMessage(err, t), "danger"); }
+          } catch (err) { toast(apiErrorMessage(err, tRef.current), "danger"); }
           finally { setBusy(false); }
         }}
-        onClose={() => setBatchUnbindOpen(false)}
+        onClose={() => setBatchUnbindIds(null)}
       />
 
       <ConfirmModal

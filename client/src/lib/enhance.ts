@@ -97,6 +97,7 @@ class Enhancer {
   private readonly src: WebGLTexture;
   private readonly mid: WebGLTexture;
   private readonly fbo: WebGLFramebuffer;
+  private readonly vao: WebGLVertexArrayObject | null;
   private readonly maxSize: number;
   private midW = 0;
   private midH = 0;
@@ -135,11 +136,27 @@ class Enhancer {
     this.maxSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.bindVertexArray(gl.createVertexArray());
+    this.vao = gl.createVertexArray();
+    if (this.vao) gl.bindVertexArray(this.vao);
   }
 
   get lost(): boolean {
     return this.gl.isContextLost();
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (!gl.isContextLost()) {
+      gl.deleteProgram(this.upscale);
+      gl.deleteProgram(this.sharpen);
+      gl.deleteTexture(this.src);
+      gl.deleteTexture(this.mid);
+      gl.deleteFramebuffer(this.fbo);
+      if (this.vao) gl.deleteVertexArray(this.vao);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    this.canvas.width = 1;
+    this.canvas.height = 1;
   }
 
   render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
@@ -190,20 +207,32 @@ class Enhancer {
 
 function program(gl: WebGL2RenderingContext, fragment: string): WebGLProgram {
   const p = gl.createProgram()!;
-  for (const [type, src] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]] as const) {
-    const s = gl.createShader(type)!;
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) {
-      throw new Error(`shader: ${gl.getShaderInfoLog(s)}`);
+  const shaders: WebGLShader[] = [];
+  try {
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]] as const) {
+      const s = gl.createShader(type)!;
+      shaders.push(s);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+        throw new Error(`shader: ${gl.getShaderInfoLog(s)}`);
+      }
+      gl.attachShader(p, s);
     }
-    gl.attachShader(p, s);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) {
+      throw new Error(`program: ${gl.getProgramInfoLog(p)}`);
+    }
+    return p;
+  } catch (e) {
+    gl.deleteProgram(p);
+    throw e;
+  } finally {
+    for (const s of shaders) {
+      gl.detachShader(p, s);
+      gl.deleteShader(s);
+    }
   }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) {
-    throw new Error(`program: ${gl.getProgramInfoLog(p)}`);
-  }
-  return p;
 }
 
 function texture(gl: WebGL2RenderingContext, filter: number): WebGLTexture {
@@ -216,19 +245,36 @@ function texture(gl: WebGL2RenderingContext, filter: number): WebGLTexture {
   return t;
 }
 
-let shared: Enhancer | null = null;
-let failures = 0;
+export class StreamEnhancer {
+  private enhancer: Enhancer | null = null;
+  private failures = 0;
+
+  render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+    if (this.failures >= MAX_FAILURES || typeof OffscreenCanvas === "undefined") return null;
+    try {
+      if (!this.enhancer || this.enhancer.lost) {
+        this.enhancer?.dispose();
+        this.enhancer = new Enhancer();
+      }
+      const out = this.enhancer.render(frame, w, h, level);
+      this.failures = 0;
+      return out;
+    } catch (e) {
+      this.enhancer?.dispose();
+      this.enhancer = null;
+      if (++this.failures >= MAX_FAILURES) console.warn("picture enhancement unavailable, using the browser's scaling", e);
+      return null;
+    }
+  }
+
+  dispose() {
+    this.enhancer?.dispose();
+    this.enhancer = null;
+  }
+}
+
+const shared = new StreamEnhancer();
 
 export function enhance(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
-  if (failures >= MAX_FAILURES || typeof OffscreenCanvas === "undefined") return null;
-  try {
-    if (!shared || shared.lost) shared = new Enhancer();
-    const out = shared.render(frame, w, h, level);
-    failures = 0;
-    return out;
-  } catch (e) {
-    shared = null;
-    if (++failures >= MAX_FAILURES) console.warn("picture enhancement unavailable, using the browser's scaling", e);
-    return null;
-  }
+  return shared.render(frame, w, h, level);
 }

@@ -46,12 +46,14 @@ impl PortMapper {
         let current = Arc::new(Mutex::new(None));
         let slot = Arc::downgrade(&current);
         let task = OwnedTask(tokio::spawn(async move {
+            let mut prev_port = None;
             loop {
-                let mapped = discover_and_map(local_port).await;
+                let mapped = discover_and_map(local_port, prev_port).await;
                 let Some(strong) = slot.upgrade() else {
                     return;
                 };
                 if let Some(ref m) = mapped {
+                    prev_port = Some(m.external.port());
                     debug!(external = %m.external, protocol = m.protocol, global = m.is_global, "port mapping active");
                 }
                 *strong.lock().unwrap() = mapped;
@@ -115,10 +117,11 @@ fn default_gateway_v4(local_ip: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     if let Ok(text) = std::fs::read_to_string("/proc/net/route") {
         for line in text.lines().skip(1) {
             let mut cols = line.split_whitespace();
-            let _iface = cols.next()?;
-            let dest = cols.next()?;
-            let gw = cols.next()?;
-            let flags_str = cols.next()?;
+            let (Some(_iface), Some(dest), Some(gw), Some(flags_str)) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
+            else {
+                continue;
+            };
             let Ok(flags) = u32::from_str_radix(flags_str, 16) else {
                 continue;
             };
@@ -127,7 +130,7 @@ fn default_gateway_v4(local_ip: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
                 && let Ok(raw) = u32::from_str_radix(gw, 16)
             {
                 let ip = Ipv4Addr::from(raw.to_ne_bytes());
-                if !ip.is_unspecified() {
+                if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() {
                     return Some(ip);
                 }
             }
@@ -142,27 +145,50 @@ fn default_gateway_v4(local_ip: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     None
 }
 
-async fn discover_and_map(local_port: u16) -> Option<PortMapping> {
+async fn discover_and_map(local_port: u16, suggested_ext: Option<u16>) -> Option<PortMapping> {
     let local_v4 = match super::route_ip(super::PUBLIC_V4) {
         Some(IpAddr::V4(ip)) => Some(ip),
         _ => None,
     };
     if let (Some(gw), Some(local_ip)) = (default_gateway_v4(local_v4), local_v4) {
         let gw_addr = SocketAddr::new(IpAddr::V4(gw), GATEWAY_PORT);
-        if let Some(m) = pcp_map(gw_addr, local_ip, local_port, MAP_LIFETIME_SECS).await {
+        if let Some(m) = pcp_map(
+            gw_addr,
+            local_ip,
+            local_port,
+            suggested_ext.unwrap_or(local_port),
+            MAP_LIFETIME_SECS,
+        )
+        .await
+        {
             return Some(m);
         }
-        if let Some(m) = nat_pmp_map(gw_addr, local_port, MAP_LIFETIME_SECS).await {
+        if let Some(m) = nat_pmp_map(
+            gw_addr,
+            local_port,
+            suggested_ext.unwrap_or(local_port),
+            MAP_LIFETIME_SECS,
+        )
+        .await
+        {
             return Some(m);
         }
     }
-    upnp_map_with_ssdp(SSDP_ADDR, local_port, MAP_LIFETIME_SECS, false).await
+    upnp_map_with_ssdp(
+        SSDP_ADDR,
+        local_port,
+        suggested_ext,
+        MAP_LIFETIME_SECS,
+        false,
+    )
+    .await
 }
 
 async fn pcp_map(
     gateway: SocketAddr,
     local_ip: Ipv4Addr,
     local_port: u16,
+    suggested_ext_port: u16,
     lifetime_secs: u32,
 ) -> Option<PortMapping> {
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
@@ -181,7 +207,7 @@ async fn pcp_map(
     req[24..36].copy_from_slice(&nonce);
     req[36] = 17; // UDP
     req[40..42].copy_from_slice(&local_port.to_be_bytes());
-    req[42..44].copy_from_slice(&local_port.to_be_bytes());
+    req[42..44].copy_from_slice(&suggested_ext_port.to_be_bytes());
     req[44..60].copy_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
 
     let mut buf = [0u8; 128];
@@ -189,29 +215,33 @@ async fn pcp_map(
         if sock.send(&req).await.is_err() {
             return None;
         }
-        let Ok(Ok(n)) = timeout(PROTOCOL_TIMEOUT / 2, sock.recv(&mut buf)).await else {
-            continue;
-        };
-        if n < 60
-            || buf[0] != 2
-            || buf[1] != 0x81
-            || buf[3] != 0
-            || buf[24..36] != nonce
-            || buf[36] != 17
+        let until = tokio::time::Instant::now() + PROTOCOL_TIMEOUT / 2;
+        while let Some(rem) = until
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
         {
-            return None;
+            let Ok(Ok(n)) = timeout(rem, sock.recv(&mut buf)).await else {
+                break;
+            };
+            if n < 60 || buf[0] != 2 || buf[1] != 0x81 || buf[24..36] != nonce {
+                continue;
+            }
+            if buf[3] != 0 || buf[36] != 17 || u16::from_be_bytes([buf[40], buf[41]]) != local_port
+            {
+                return None;
+            }
+            let ext_port = u16::from_be_bytes([buf[42], buf[43]]);
+            if ext_port == 0 {
+                return None;
+            }
+            let ext_ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&buf[44..60]).ok()?))
+                .to_canonical();
+            return Some(PortMapping {
+                external: SocketAddr::new(ext_ip, ext_port),
+                protocol: "PCP",
+                is_global: is_global_ip(ext_ip),
+            });
         }
-        let ext_port = u16::from_be_bytes([buf[42], buf[43]]);
-        if ext_port == 0 {
-            return None;
-        }
-        let ext_ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&buf[44..60]).ok()?))
-            .to_canonical();
-        return Some(PortMapping {
-            external: SocketAddr::new(ext_ip, ext_port),
-            protocol: "PCP",
-            is_global: is_global_ip(ext_ip),
-        });
     }
     None
 }
@@ -219,6 +249,7 @@ async fn pcp_map(
 async fn nat_pmp_map(
     gateway: SocketAddr,
     local_port: u16,
+    suggested_ext_port: u16,
     lifetime_secs: u32,
 ) -> Option<PortMapping> {
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
@@ -230,12 +261,25 @@ async fn nat_pmp_map(
         if sock.send(&[0u8, 0u8]).await.is_err() {
             return None;
         }
-        if let Ok(Ok(n)) = timeout(PROTOCOL_TIMEOUT / 2, sock.recv(&mut buf)).await {
-            if n >= 12 && buf[0] == 0 && buf[1] == 128 && buf[2] == 0 && buf[3] == 0 {
-                ext_ip = Some(Ipv4Addr::from(<[u8; 4]>::try_from(&buf[8..12]).ok()?));
+        let until = tokio::time::Instant::now() + PROTOCOL_TIMEOUT / 2;
+        while let Some(rem) = until
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+        {
+            let Ok(Ok(n)) = timeout(rem, sock.recv(&mut buf)).await else {
                 break;
+            };
+            if n < 12 || buf[0] != 0 || buf[1] != 128 {
+                continue;
             }
-            return None;
+            if buf[2] != 0 || buf[3] != 0 {
+                return None;
+            }
+            ext_ip = Some(Ipv4Addr::from(<[u8; 4]>::try_from(&buf[8..12]).ok()?));
+            break;
+        }
+        if ext_ip.is_some() {
+            break;
         }
     }
     let ext_ip = ext_ip?;
@@ -244,26 +288,36 @@ async fn nat_pmp_map(
     req[0] = 0; // version 0
     req[1] = 1; // opcode UDP map
     req[4..6].copy_from_slice(&local_port.to_be_bytes());
-    req[6..8].copy_from_slice(&local_port.to_be_bytes());
+    req[6..8].copy_from_slice(&suggested_ext_port.to_be_bytes());
     req[8..12].copy_from_slice(&lifetime_secs.to_be_bytes());
 
     for _ in 0..2 {
         if sock.send(&req).await.is_err() {
             return None;
         }
-        if let Ok(Ok(n)) = timeout(PROTOCOL_TIMEOUT / 2, sock.recv(&mut buf)).await {
-            if n >= 16 && buf[0] == 0 && buf[1] == 129 && buf[2] == 0 && buf[3] == 0 {
-                let ext_port = u16::from_be_bytes([buf[10], buf[11]]);
-                if ext_port == 0 {
-                    return None;
-                }
-                return Some(PortMapping {
-                    external: SocketAddr::new(IpAddr::V4(ext_ip), ext_port),
-                    protocol: "NAT-PMP",
-                    is_global: is_global_ipv4(ext_ip),
-                });
+        let until = tokio::time::Instant::now() + PROTOCOL_TIMEOUT / 2;
+        while let Some(rem) = until
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+        {
+            let Ok(Ok(n)) = timeout(rem, sock.recv(&mut buf)).await else {
+                break;
+            };
+            if n < 16 || buf[0] != 0 || buf[1] != 129 {
+                continue;
             }
-            return None;
+            if buf[2] != 0 || buf[3] != 0 || u16::from_be_bytes([buf[8], buf[9]]) != local_port {
+                return None;
+            }
+            let ext_port = u16::from_be_bytes([buf[10], buf[11]]);
+            if ext_port == 0 {
+                return None;
+            }
+            return Some(PortMapping {
+                external: SocketAddr::new(IpAddr::V4(ext_ip), ext_port),
+                protocol: "NAT-PMP",
+                is_global: is_global_ipv4(ext_ip),
+            });
         }
     }
     None
@@ -290,8 +344,15 @@ impl ParsedUrl {
     }
 }
 
+fn is_safe_http_token(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
+}
+
 fn parse_location_url(raw: &str, allow_loopback: bool) -> Option<ParsedUrl> {
     let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control() || c.is_whitespace()) {
+        return None;
+    }
     let rest = trimmed
         .strip_prefix("http://")
         .or_else(|| {
@@ -304,12 +365,20 @@ fn parse_location_url(raw: &str, allow_loopback: bool) -> Option<ParsedUrl> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
+    if authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+        || !path.starts_with('/')
+        || path.contains(['?', '#'])
+    {
+        return None;
+    }
     let (host_str, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().ok()?),
         None => (authority, 80),
     };
     let ip: Ipv4Addr = host_str.parse().ok()?;
-    let safe = ip.is_private() || ip.is_link_local() || (allow_loopback && ip.is_loopback());
+    let safe = ip.is_private() || (allow_loopback && ip.is_loopback());
     if !safe || port == 0 {
         return None;
     }
@@ -323,6 +392,7 @@ fn parse_location_url(raw: &str, allow_loopback: bool) -> Option<ParsedUrl> {
 async fn upnp_map_with_ssdp(
     ssdp_target: SocketAddr,
     local_port: u16,
+    suggested_ext_port: Option<u16>,
     lease_secs: u32,
     allow_loopback: bool,
 ) -> Option<PortMapping> {
@@ -340,7 +410,7 @@ async fn upnp_map_with_ssdp(
     }
 
     let mut locations = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<(Ipv4Addr, u16)> = HashSet::new();
     let deadline = tokio::time::Instant::now() + SSDP_TIMEOUT;
     let mut buf = [0u8; 2048];
     loop {
@@ -349,11 +419,12 @@ async fn upnp_map_with_ssdp(
             break;
         }
         match timeout(rem, sock.recv_from(&mut buf)).await {
-            Ok(Ok((n, _))) => {
+            Ok(Ok((n, from))) => {
                 if let Ok(text) = std::str::from_utf8(&buf[..n])
                     && let Some(loc) = extract_header(text, "location")
                     && let Some(parsed) = parse_location_url(&loc, allow_loopback)
-                    && seen.insert(loc)
+                    && from.ip().to_canonical() == IpAddr::V4(parsed.host)
+                    && seen.insert((parsed.host, parsed.port))
                 {
                     locations.push(parsed);
                     if locations.len() >= 4 {
@@ -366,7 +437,7 @@ async fn upnp_map_with_ssdp(
     }
 
     for loc in locations {
-        if let Some(m) = upnp_try_device(&loc, local_port, lease_secs).await {
+        if let Some(m) = upnp_try_device(&loc, local_port, suggested_ext_port, lease_secs).await {
             return Some(m);
         }
     }
@@ -376,24 +447,25 @@ async fn upnp_map_with_ssdp(
 async fn upnp_try_device(
     loc: &ParsedUrl,
     local_port: u16,
+    suggested_ext_port: Option<u16>,
     lease_secs: u32,
 ) -> Option<PortMapping> {
     let (xml, detected_local) =
         http_request(loc.socket_addr(), "GET", &loc.path, &loc.host_header(), None, None)
             .await?;
     let (service_type, control_url) = find_igd_control(&xml)?;
-    let control_path = resolve_control_path(&loc.path, &control_url);
+    let control = resolve_control_target(loc, &control_url)?;
 
     let local_ip = match detected_local?.to_canonical() {
         IpAddr::V4(v4) => v4,
         IpAddr::V6(_) => return None,
     };
 
-    let mut ext_port = local_port;
+    let mut ext_port = suggested_ext_port.unwrap_or(local_port);
     if !upnp_add_mapping(
-        loc.socket_addr(),
-        &loc.host_header(),
-        &control_path,
+        control.socket_addr(),
+        &control.host_header(),
+        &control.path,
         &service_type,
         local_ip,
         local_port,
@@ -404,9 +476,9 @@ async fn upnp_try_device(
     {
         ext_port = rand::random_range(40000..=60000);
         if !upnp_add_mapping(
-            loc.socket_addr(),
-            &loc.host_header(),
-            &control_path,
+            control.socket_addr(),
+            &control.host_header(),
+            &control.path,
             &service_type,
             local_ip,
             local_port,
@@ -420,9 +492,9 @@ async fn upnp_try_device(
     }
 
     let ext_ip = upnp_external_ip(
-        loc.socket_addr(),
-        &loc.host_header(),
-        &control_path,
+        control.socket_addr(),
+        &control.host_header(),
+        &control.path,
         &service_type,
     )
     .await?;
@@ -445,6 +517,9 @@ async fn upnp_add_mapping(
     external_port: u16,
     lease_secs: u32,
 ) -> bool {
+    if !is_safe_http_token(service_type) || !is_safe_http_token(control_path) {
+        return false;
+    }
     let body = format!(
         "<?xml version=\"1.0\"?>\
 <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -481,6 +556,9 @@ async fn upnp_external_ip(
     control_path: &str,
     service_type: &str,
 ) -> Option<Ipv4Addr> {
+    if !is_safe_http_token(service_type) || !is_safe_http_token(control_path) {
+        return None;
+    }
     let body = format!(
         "<?xml version=\"1.0\"?>\
 <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -507,6 +585,13 @@ async fn http_request(
     soap_action: Option<&str>,
     body: Option<&[u8]>,
 ) -> Option<(String, Option<IpAddr>)> {
+    if !is_safe_http_token(method)
+        || !is_safe_http_token(path)
+        || !is_safe_http_token(host_header)
+        || soap_action.is_some_and(|a| !is_safe_http_token(a))
+    {
+        return None;
+    }
     let mut stream = timeout(HTTP_TIMEOUT, TcpStream::connect(addr))
         .await
         .ok()?
@@ -581,7 +666,11 @@ fn find_igd_control(xml: &str) -> Option<(String, String)> {
             extract_xml_tag(block, "controlURL"),
         ) && (stype.contains("WANIPConnection:") || stype.contains("WANPPPConnection:"))
         {
-            return Some((stype.trim().to_string(), curl.trim().to_string()));
+            let stype = stype.trim();
+            let curl = curl.trim();
+            if is_safe_http_token(stype) && is_safe_http_token(curl) {
+                return Some((stype.to_string(), curl.to_string()));
+            }
         }
         pos = start + end_rel + "</service>".len();
     }
@@ -598,23 +687,41 @@ fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[after_open..end])
 }
 
-fn resolve_control_path(doc_path: &str, control_url: &str) -> String {
-    if control_url.starts_with("http://") || control_url.starts_with("https://") {
-        if let Some(idx) = control_url.find("://")
-            && let Some(slash) = control_url[idx + 3..].find('/')
-        {
-            return control_url[idx + 3 + slash..].to_string();
+fn resolve_control_target(loc: &ParsedUrl, control_url: &str) -> Option<ParsedUrl> {
+    let control_url = control_url.trim();
+    if !is_safe_http_token(control_url) {
+        return None;
+    }
+    let has_scheme = control_url
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || control_url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if has_scheme {
+        let parsed = parse_location_url(control_url, loc.host.is_loopback())?;
+        if parsed.host != loc.host {
+            return None;
         }
-        return "/".to_string();
+        return Some(parsed);
     }
-    if control_url.starts_with('/') {
-        return control_url.to_string();
-    }
-    let dir = match doc_path.rfind('/') {
-        Some(idx) => &doc_path[..=idx],
-        None => "/",
+    let path = if control_url.starts_with('/') {
+        control_url.to_string()
+    } else {
+        let dir = match loc.path.rfind('/') {
+            Some(idx) => &loc.path[..=idx],
+            None => "/",
+        };
+        format!("{dir}{control_url}")
     };
-    format!("{dir}{control_url}")
+    if !path.starts_with('/') || path.contains(['?', '#']) || !is_safe_http_token(&path) {
+        return None;
+    }
+    Some(ParsedUrl {
+        host: loc.host,
+        port: loc.port,
+        path,
+    })
 }
 
 #[cfg(test)]
@@ -634,10 +741,11 @@ mod tests {
         assert!(!is_global_ipv4("198.18.0.1".parse().unwrap()));
         assert!(!is_global_ipv4("127.0.0.1".parse().unwrap()));
 
-        // SSRF guard: reject public IPs, hostnames, and loopback when allow_loopback = false
+        // SSRF guard: reject public IPs, hostnames, link-local, and loopback when allow_loopback = false
         assert!(parse_location_url("http://8.8.8.8:1900/rootDesc.xml", false).is_none());
         assert!(parse_location_url("http://evil.example/rootDesc.xml", false).is_none());
         assert!(parse_location_url("http://127.0.0.1:1900/rootDesc.xml", false).is_none());
+        assert!(parse_location_url("http://169.254.169.254:80/latest/meta-data", false).is_none());
         assert!(parse_location_url("https://192.168.1.1:1900/rootDesc.xml", false).is_none());
         assert_eq!(
             parse_location_url("http://192.168.1.1:49152/rootDesc.xml", false),
@@ -647,6 +755,17 @@ mod tests {
                 path: "/rootDesc.xml".into(),
             })
         );
+        let loc = parse_location_url("http://192.168.1.1:49152/rootDesc.xml", false).unwrap();
+        assert_eq!(
+            resolve_control_target(&loc, "http://192.168.1.1:54321/ctl/IPConn"),
+            Some(ParsedUrl {
+                host: Ipv4Addr::new(192, 168, 1, 1),
+                port: 54321,
+                path: "/ctl/IPConn".into(),
+            })
+        );
+        assert!(resolve_control_target(&loc, "http://192.168.1.2:54321/ctl").is_none());
+        assert!(resolve_control_target(&loc, "/ctl\r\nX-Inject: 1").is_none());
     }
 
     #[tokio::test]
@@ -658,6 +777,7 @@ mod tests {
             for _ in 0..2 {
                 let (n, from) = gw.recv_from(&mut buf).await.unwrap();
                 if n == 2 && buf[0] == 0 && buf[1] == 0 {
+                    gw.send_to(b"stray", from).await.unwrap();
                     let mut resp = [0u8; 12];
                     resp[1] = 128;
                     resp[8..12].copy_from_slice(&[198, 51, 100, 77]); // not global TEST-NET or wait: let's use 1.2.3.4
@@ -674,7 +794,7 @@ mod tests {
             }
         });
 
-        let mapped = nat_pmp_map(gw_addr, 50000, 600).await.unwrap();
+        let mapped = nat_pmp_map(gw_addr, 50000, 50000, 600).await.unwrap();
         task.await.unwrap();
         assert_eq!(mapped.protocol, "NAT-PMP");
         assert_eq!(mapped.external, "1.2.3.4:45678".parse().unwrap());
@@ -691,6 +811,7 @@ mod tests {
             assert_eq!(n, 60);
             assert_eq!(buf[0], 2);
             assert_eq!(buf[1], 1);
+            gw.send_to(b"junk", from).await.unwrap();
             let mut resp = [0u8; 60];
             resp.copy_from_slice(&buf[..60]);
             resp[1] = 0x81;
@@ -703,7 +824,7 @@ mod tests {
             gw.send_to(&resp, from).await.unwrap();
         });
 
-        let mapped = pcp_map(gw_addr, Ipv4Addr::new(192, 168, 1, 50), 50000, 600)
+        let mapped = pcp_map(gw_addr, Ipv4Addr::new(192, 168, 1, 50), 50000, 50000, 600)
             .await
             .unwrap();
         task.await.unwrap();
@@ -760,7 +881,7 @@ mod tests {
             }
         });
 
-        let mapped = upnp_map_with_ssdp(ssdp_addr, 54321, 600, true)
+        let mapped = upnp_map_with_ssdp(ssdp_addr, 54321, None, 600, true)
             .await
             .unwrap();
         ssdp_task.await.unwrap();

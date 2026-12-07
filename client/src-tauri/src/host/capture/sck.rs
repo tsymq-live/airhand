@@ -63,23 +63,28 @@ impl GpuFrame {
         if unsafe { CVPixelBufferLockBaseAddress(pb, ro) } != 0 {
             bail!("can't lock the frame");
         }
+        struct UnlockGuard<'a>(&'a CVPixelBuffer, CVPixelBufferLockFlags);
+        impl Drop for UnlockGuard<'_> {
+            fn drop(&mut self) {
+                unsafe { CVPixelBufferUnlockBaseAddress(self.0, self.1) };
+            }
+        }
+        let _unlock = UnlockGuard(pb, ro);
         let plane = |i: usize| {
             let p = CVPixelBufferGetBaseAddressOfPlane(pb, i) as *const u8;
             let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
             let rows = CVPixelBufferGetHeightOfPlane(pb, i);
-            (!p.is_null()).then(|| {
+            (!p.is_null() && stride > 0 && rows > 0).then(|| {
                 (
                     unsafe { std::slice::from_raw_parts(p, stride * rows) },
                     stride,
                 )
             })
         };
-        let r = match (plane(0), plane(1)) {
+        match (plane(0), plane(1)) {
             (Some(y), Some(uv)) => super::nv12_to_bgra(self.size(), y, uv, &mut Vec::new(), out),
             _ => Err(anyhow!("the frame has no pixel data")),
-        };
-        unsafe { CVPixelBufferUnlockBaseAddress(pb, ro) };
-        r
+        }
     }
 }
 
@@ -165,12 +170,12 @@ impl SckCapturer {
                 {
                     return;
                 }
-                let mut st = rx.st.lock().unwrap();
+                let mut st = rx.st.lock().unwrap_or_else(|e| e.into_inner());
                 st.sample = Some(Sample::retain(sb));
                 rx.cv.notify_all();
             },
             move |e| {
-                let mut st = stop.st.lock().unwrap();
+                let mut st = stop.st.lock().unwrap_or_else(|e| e.into_inner());
                 st.stopped = Some(e);
                 stop.cv.notify_all();
             },
@@ -272,14 +277,14 @@ impl Capturer for SckCapturer {
             update.cursor_visibility = Some(super::CursorVisibility::Shown);
         }
         let sample = {
-            let st = self.inbox.st.lock().unwrap();
+            let st = self.inbox.st.lock().unwrap_or_else(|e| e.into_inner());
             let (mut st, _) = self
                 .inbox
                 .cv
                 .wait_timeout_while(st, timeout.min(CURSOR_POLL * 2), |s| {
                     s.sample.is_none() && s.stopped.is_none()
                 })
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(e) = st.stopped.take() {
                 bail!("the system stopped the capture ({e})");
             }
@@ -305,44 +310,140 @@ impl Capturer for SckCapturer {
     }
 }
 
+#[cfg(not(test))]
+unsafe extern "C" {
+    fn ah_run_on_main_async(
+        f: unsafe extern "C" fn(*mut std::ffi::c_void),
+        ctx: *mut std::ffi::c_void,
+    );
+}
+
+#[cfg(not(test))]
+#[derive(Default)]
+struct CursorReaderState {
+    in_flight: std::sync::atomic::AtomicBool,
+    shape: Mutex<Option<CursorShape>>,
+}
+
+#[cfg(not(test))]
+unsafe extern "C" fn poll_cursor_on_main(ctx: *mut std::ffi::c_void) {
+    struct ResetInFlight(Arc<CursorReaderState>);
+    impl Drop for ResetInFlight {
+        fn drop(&mut self) {
+            self.0
+                .in_flight
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return;
+        }
+        let (state, scale) = *unsafe { Box::from_raw(ctx.cast::<(Arc<CursorReaderState>, f64)>()) };
+        let reset = ResetInFlight(state);
+        if let Some(shape) = autoreleasepool(|_| current_cursor(scale)) {
+            *reset.0.shape.lock().unwrap_or_else(|e| e.into_inner()) = Some(shape);
+        }
+    }));
+}
+
 #[derive(Default)]
 struct CursorReader {
     checked: Option<Instant>,
     last: u64,
+    #[cfg(not(test))]
+    state: Arc<CursorReaderState>,
 }
 
 impl CursorReader {
     fn poll(&mut self, scale: f64) -> Option<CursorShape> {
-        if self.checked.is_some_and(|t| t.elapsed() < CURSOR_POLL) {
-            return None;
+        #[cfg(not(test))]
+        {
+            if self.checked.is_none_or(|t| t.elapsed() >= CURSOR_POLL)
+                && self
+                    .state
+                    .in_flight
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                self.checked = Some(Instant::now());
+                let ctx = Box::into_raw(Box::new((self.state.clone(), scale)));
+                unsafe { ah_run_on_main_async(poll_cursor_on_main, ctx.cast()) };
+            }
+            let shape = self
+                .state
+                .shape
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()?;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                shape.width,
+                shape.height,
+                shape.hot_x,
+                shape.hot_y,
+                &shape.rgba,
+            )
+                .hash(&mut h);
+            let h = h.finish();
+            (h != self.last).then(|| {
+                self.last = h;
+                shape
+            })
         }
-        self.checked = Some(Instant::now());
-        let shape = autoreleasepool(|_| current_cursor(scale))?;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (
-            shape.width,
-            shape.height,
-            shape.hot_x,
-            shape.hot_y,
-            &shape.rgba,
-        )
-            .hash(&mut h);
-        let h = h.finish();
-        (h != self.last).then(|| {
-            self.last = h;
-            shape
-        })
+        #[cfg(test)]
+        {
+            if self.checked.is_some_and(|t| t.elapsed() < CURSOR_POLL) {
+                return None;
+            }
+            self.checked = Some(Instant::now());
+            let shape = autoreleasepool(|_| current_cursor(scale))?;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                shape.width,
+                shape.height,
+                shape.hot_x,
+                shape.hot_y,
+                &shape.rgba,
+            )
+                .hash(&mut h);
+            let h = h.finish();
+            (h != self.last).then(|| {
+                self.last = h;
+                shape
+            })
+        }
     }
 }
 
 fn current_cursor(scale: f64) -> Option<CursorShape> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
     #[allow(deprecated)]
     let cursor = objc2_app_kit::NSCursor::currentSystemCursor()?;
     let image = cursor.image();
     let hot = cursor.hotSpot();
     let size = image.size();
-    let w = (size.width * scale).round() as usize;
-    let h = (size.height * scale).round() as usize;
+    if !size.width.is_finite()
+        || !size.height.is_finite()
+        || size.width <= 0.0
+        || size.height <= 0.0
+    {
+        return None;
+    }
+    let wf = size.width * scale;
+    let hf = size.height * scale;
+    if !wf.is_finite() || !hf.is_finite() || wf <= 0.0 || hf <= 0.0 || wf > 256.0 || hf > 256.0 {
+        return None;
+    }
+    let w = wf.round() as usize;
+    let h = hf.round() as usize;
     if w == 0 || h == 0 || w > 256 || h > 256 {
         return None;
     }
@@ -369,8 +470,16 @@ fn current_cursor(scale: f64) -> Option<CursorShape> {
     Some(CursorShape {
         width: w as u16,
         height: h as u16,
-        hot_x: ((hot.x * scale).round().max(0.0) as usize).min(w - 1) as u16,
-        hot_y: ((hot.y * scale).round().max(0.0) as usize).min(h - 1) as u16,
+        hot_x: if hot.x.is_finite() {
+            ((hot.x * scale).round().max(0.0) as usize).min(w - 1) as u16
+        } else {
+            0
+        },
+        hot_y: if hot.y.is_finite() {
+            ((hot.y * scale).round().max(0.0) as usize).min(h - 1) as u16
+        } else {
+            0
+        },
         rgba,
     })
 }

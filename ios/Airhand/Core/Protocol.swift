@@ -13,6 +13,7 @@ enum Media {
         var width: Int
         var height: Int
         var captureUs: Int64
+        var stream: UInt8 = 0
     }
 
     struct Cursor {
@@ -35,11 +36,20 @@ enum Media {
     static func u32(_ b: UnsafeRawBufferPointer, _ i: Int) -> UInt32 { b.loadUnaligned(fromByteOffset: i, as: UInt32.self).littleEndian }
     static func u64(_ b: UnsafeRawBufferPointer, _ i: Int) -> UInt64 { b.loadUnaligned(fromByteOffset: i, as: UInt64.self).littleEndian }
 
-    static func seq(_ b: UnsafeRawBufferPointer) -> UInt32 { u32(b, 4) }
+    static func seq(_ b: UnsafeRawBufferPointer) -> UInt32 {
+        guard b.count >= header else { return 0 }
+        return u32(b, 4)
+    }
+
+    static func stream(_ b: UnsafeRawBufferPointer) -> UInt8 {
+        guard b.count >= header else { return 0 }
+        return b[12]
+    }
 
     static func video(_ b: UnsafeRawBufferPointer) -> Video? {
-        guard let c = Codec(rawValue: Int(b[2])) else { return nil }
-        return Video(seq: u32(b, 4), key: b[1] & 1 != 0, codec: c, width: u16(b, 8), height: u16(b, 10), captureUs: Int64(bitPattern: u64(b, 16)))
+        guard headerLen(b) > 0, let c = Codec(rawValue: Int(b[2])) else { return nil }
+        return Video(seq: u32(b, 4), key: b[1] & 1 != 0, codec: c, width: u16(b, 8), height: u16(b, 10),
+                     captureUs: Int64(bitPattern: u64(b, 16)), stream: b[12])
     }
 
     static func cursor(_ b: UnsafeRawBufferPointer) -> Cursor {

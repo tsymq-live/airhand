@@ -147,6 +147,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshTimerRef = useRef<number | undefined>(undefined);
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
@@ -167,6 +168,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     return map;
   }, [sessions]);
 
+  useEffect(() => () => clearTimeout(refreshTimerRef.current), []);
   useEffect(() => { if (removedLocal) { const id = window.setTimeout(() => setRemovedLocal(null), 6000); return () => clearTimeout(id); } }, [removedLocal]);
   useEffect(() => { if (noticeText) { const id = window.setTimeout(() => setNoticeText(null), 4000); return () => clearTimeout(id); } }, [noticeText]);
   useEffect(() => {
@@ -267,7 +269,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     if (refreshing) return;
     setRefreshing(true);
     try { await Promise.all([loadDevices(), signedIn ? loadCloudDevices() : Promise.resolve()]); }
-    finally { window.setTimeout(() => setRefreshing(false), 320); }
+    finally {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = window.setTimeout(() => setRefreshing(false), 320);
+    }
   };
 
   const commitGroupRename = (g: DeviceGroup, raw: string) => {
@@ -465,8 +470,9 @@ function DeviceTableRow({
 }) {
   const t = useT();
   useSession(session);
-  const canConnect = session ? true : !disabled && row.code.length === 6 && row.online !== false;
-  const canTerminal = !disabled && row.code.length === 6 && row.online !== false;
+  const validCode = /^[1-9]\d{5}$/.test(row.code);
+  const canConnect = session ? true : !disabled && validCode && row.online !== false;
+  const canTerminal = !disabled && validCode && row.online !== false;
 
   const statusKind = session
     ? (session.state === "live" ? "online" : session.state === "closed" ? "offline" : "busy")

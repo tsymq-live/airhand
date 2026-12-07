@@ -59,6 +59,7 @@ struct AppSettings: Codable, Equatable {
     var fingerprint: String = BuildDefaults.fingerprint
     var trustServer: String? = nil
     var trustFp: String? = nil
+    var trustedHosts: [String: String] = [:]
     var deviceName: String = ""
     var preset: String = Preset.default.rawValue
     var codec: String = ""
@@ -86,6 +87,22 @@ struct AppSettings: Codable, Equatable {
         fingerprint = (try? c.decode(String.self, forKey: .fingerprint)) ?? d.fingerprint
         trustServer = try? c.decode(String.self, forKey: .trustServer)
         trustFp = try? c.decode(String.self, forKey: .trustFp)
+        if c.contains(.trustedHosts) {
+            var norm: [String: String] = [:]
+            if let raw = try? c.decode([String: String].self, forKey: .trustedHosts) {
+                for (k, v) in raw {
+                    let nk = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let nv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !nk.isEmpty && !nv.isEmpty { norm[nk] = nv }
+                }
+            }
+            trustedHosts = norm
+        } else if let s = trustServer?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
+                  let f = trustFp?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty {
+            trustedHosts = [s.lowercased(): f]
+        } else {
+            trustedHosts = [:]
+        }
         deviceName = (try? c.decode(String.self, forKey: .deviceName)) ?? d.deviceName
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
@@ -108,11 +125,48 @@ struct AppSettings: Codable, Equatable {
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
+    var learnedFp: String? {
+        let cur = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cur.isEmpty else { return nil }
+        if let fp = trustedHosts[cur.lowercased()]?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
+            return fp
+        }
+        if let s = trustServer?.trimmingCharacters(in: .whitespacesAndNewlines),
+           s.caseInsensitiveCompare(cur) == .orderedSame,
+           let f = trustFp?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty {
+            return f
+        }
+        return nil
+    }
+
     var trustJson: Any {
         if let s = trustServer, let f = trustFp, fingerprint.trimmingCharacters(in: .whitespaces).isEmpty {
             return ["server": s, "fp": f]
         }
         return NSNull()
+    }
+
+    var trustsJson: [String: String] {
+        var out: [String: String] = [:]
+        if let s = trustServer?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
+           let f = trustFp?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty {
+            out[s.lowercased()] = f
+        }
+        for (k, v) in trustedHosts {
+            let nk = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let nv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !nk.isEmpty && !nv.isEmpty { out[nk] = nv }
+        }
+        return out
+    }
+
+    mutating func learnTrust(server: String, fp: String) {
+        let srv = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        let f = fp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !srv.isEmpty, !f.isEmpty else { return }
+        trustServer = srv
+        trustFp = f
+        trustedHosts[srv.lowercased()] = f
     }
 }
 
@@ -201,9 +255,73 @@ struct AccountSession: Codable, Equatable {
     var server: String
     var user: AccountUser
 
-    static func load() -> AccountSession? { SharedStore.read(SharedStore.accountSessionFile, as: AccountSession.self) }
-    func save() { SharedStore.write(SharedStore.accountSessionFile, self) }
-    static func clear() { SharedStore.remove(SharedStore.accountSessionFile) }
+    private static let keychainService = "app.airhandplus.account-session"
+    private static let keychainAccount = "session"
+
+    static func load() -> AccountSession? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess,
+           let data = item as? Data,
+           let decoded = try? JSONDecoder().decode(AccountSession.self, from: data) {
+            SharedStore.remove(SharedStore.accountSessionFile)
+            return decoded
+        }
+        if let legacy = SharedStore.read(SharedStore.accountSessionFile, as: AccountSession.self) {
+            if saveKeychain(legacy) {
+                SharedStore.remove(SharedStore.accountSessionFile)
+            }
+            return legacy
+        }
+        return nil
+    }
+
+    @discardableResult
+    private static func saveKeychain(_ v: AccountSession) -> Bool {
+        guard let data = try? JSONEncoder().encode(v) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
+    func save() {
+        if Self.saveKeychain(self) {
+            SharedStore.remove(SharedStore.accountSessionFile)
+        } else {
+            SharedStore.write(SharedStore.accountSessionFile, self)
+        }
+    }
+
+    static func clear() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+        SharedStore.remove(SharedStore.accountSessionFile)
+    }
 }
 
 struct HostBinding: Codable, Equatable {
@@ -287,27 +405,36 @@ enum IPC {
     static let hostCommand = "app.airhandplus.ios.host.command"
 
     private final class Box { let f: () -> Void; init(_ f: @escaping () -> Void) { self.f = f } }
-    private static var boxes: [String: Box] = [:]
+    private static var boxes: [UUID: (name: String, box: Box)] = [:]
     private static let lock = NSLock()
 
     static func post(_ name: String) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true)
     }
 
-    static func observe(_ name: String, _ f: @escaping () -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
+    @discardableResult
+    static func observe(_ name: String, _ f: @escaping () -> Void) -> UUID {
+        let id = UUID()
         let box = Box(f)
-        if let old = boxes[name] {
-            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(old).toOpaque(),
-                                               CFNotificationName(name as CFString), nil)
-        }
-        boxes[name] = box
+        lock.lock()
+        boxes[id] = (name, box)
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(box).toOpaque(), { _, observer, _, _, _ in
             guard let observer else { return }
             let box = Unmanaged<Box>.fromOpaque(observer).takeUnretainedValue()
             DispatchQueue.main.async { box.f() }
         }, name as CFString, nil, .deliverImmediately)
+        lock.unlock()
+        return id
+    }
+
+    static func remove(_ id: UUID) {
+        lock.lock()
+        let entry = boxes.removeValue(forKey: id)
+        if let entry {
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(entry.box).toOpaque(),
+                                               CFNotificationName(entry.name as CFString), nil)
+        }
+        lock.unlock()
     }
 }
 

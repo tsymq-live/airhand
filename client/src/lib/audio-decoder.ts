@@ -9,7 +9,7 @@ export class AudioStream {
   private port: MessagePort | null = null;
   private decoder: AudioDecoder | null = null;
   private extraMs = 0;
-  private inflight: { hostUs: number; start: boolean }[] = [];
+  private inflight: { ts: number; hostUs: number; start: boolean }[] = [];
 
   setPort(port: MessagePort | null) {
     this.closeDecoder();
@@ -36,9 +36,11 @@ export class AudioStream {
       this.closeDecoder();
       return;
     }
-    this.inflight.push({ hostUs, start });
+    const ts = hostUs;
+    this.inflight.push({ ts, hostUs, start });
+    while (this.inflight.length > 64) this.inflight.shift();
     try {
-      dec.decode(new EncodedAudioChunk({ type: "key", timestamp: hostUs, data }));
+      dec.decode(new EncodedAudioChunk({ type: "key", timestamp: ts, data }));
     } catch {
       this.closeDecoder();
     }
@@ -60,6 +62,7 @@ export class AudioStream {
       decoder.configure(OPUS);
       this.decoder = decoder;
     } catch (e) {
+      if (decoder.state !== "closed") decoder.close();
       console.warn("can't configure the audio decoder", e);
     }
   }
@@ -71,20 +74,21 @@ export class AudioStream {
   }
 
   private output(decoder: AudioDecoder, d: AudioData) {
-    const info = this.decoder === decoder ? this.inflight.shift() : undefined;
-    if (!this.port || !info) {
+    try {
+      if (this.decoder !== decoder || !this.port) return;
+      const idx = this.inflight.findIndex((x) => x.ts === d.timestamp);
+      const info = idx >= 0 ? this.inflight.splice(0, idx + 1)[idx] : { hostUs: d.timestamp, start: false };
+      const n = d.numberOfFrames;
+      const planes: Float32Array[] = [];
+      for (let c = 0; c < Math.min(d.numberOfChannels, CHANNELS); c++) {
+        const p = new Float32Array(n);
+        d.copyTo(p, { planeIndex: c, format: "f32-planar" });
+        planes.push(p);
+      }
+      const hostUs = info.hostUs + (Math.max(0, FRAME_SAMPLES - n) / SAMPLE_RATE) * 1e6;
+      this.post({ type: "pcm", planes, start: info.start, hostUs }, planes.map((p) => p.buffer));
+    } finally {
       d.close();
-      return;
     }
-    const n = d.numberOfFrames;
-    const planes: Float32Array[] = [];
-    for (let c = 0; c < Math.min(d.numberOfChannels, CHANNELS); c++) {
-      const p = new Float32Array(n);
-      d.copyTo(p, { planeIndex: c, format: "f32-planar" });
-      planes.push(p);
-    }
-    d.close();
-    const hostUs = info.hostUs + (Math.max(0, FRAME_SAMPLES - n) / SAMPLE_RATE) * 1e6;
-    this.post({ type: "pcm", planes, start: info.start, hostUs }, planes.map((p) => p.buffer));
   }
 }

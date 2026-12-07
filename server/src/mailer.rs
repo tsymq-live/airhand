@@ -1,3 +1,4 @@
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -7,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
@@ -251,18 +252,32 @@ fn html_escape(s: &str) -> String {
     out
 }
 
+pub struct EmailDispatch<'a> {
+    pub purpose: EmailPurpose,
+    pub to_email: &'a str,
+    pub subject: &'a str,
+    pub text_body: &'a str,
+    pub html_body: &'a str,
+    pub user_id: Option<String>,
+    pub username: String,
+    pub ip: String,
+}
+
 pub async fn send_and_log(
     store: &Store,
     cfg: &SmtpConfig,
-    purpose: EmailPurpose,
-    to_email: &str,
-    subject: &str,
-    text_body: &str,
-    html_body: &str,
-    user_id: Option<String>,
-    username: String,
-    ip: String,
-) -> std::result::Result<EmailLogEntry, (EmailLogEntry, anyhow::Error)> {
+    req: EmailDispatch<'_>,
+) -> std::result::Result<EmailLogEntry, Box<(EmailLogEntry, anyhow::Error)>> {
+    let EmailDispatch {
+        purpose,
+        to_email,
+        subject,
+        text_body,
+        html_body,
+        user_id,
+        username,
+        ip,
+    } = req;
     let start = Instant::now();
     let res = send_smtp_email(cfg, to_email, subject, text_body, html_body).await;
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -309,7 +324,7 @@ pub async fn send_and_log(
 
     match res {
         Ok(()) => Ok(log_entry),
-        Err(e) => Err((log_entry, e)),
+        Err(e) => Err(Box::new((log_entry, e))),
     }
 }
 
@@ -404,6 +419,52 @@ fn build_tls_connector() -> Result<TlsConnector> {
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+pub(crate) fn is_allowed_smtp_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => !(v4.is_broadcast() || v4.is_link_local()),
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            (segs[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+async fn resolve_allowed_smtp_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse::<IpAddr>()
+    {
+        anyhow::ensure!(
+            is_allowed_smtp_ip(ip),
+            "SMTP host address is not allowed"
+        );
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("failed to resolve SMTP host {host}:{port}"))?
+        .collect();
+    anyhow::ensure!(
+        !resolved.is_empty(),
+        "SMTP host {host}:{port} resolved to no addresses"
+    );
+    let allowed: Vec<SocketAddr> = resolved
+        .into_iter()
+        .filter(|addr| is_allowed_smtp_ip(addr.ip()))
+        .collect();
+    anyhow::ensure!(
+        !allowed.is_empty(),
+        "SMTP host resolved only to disallowed addresses"
+    );
+    Ok(allowed)
+}
+
 async fn send_smtp_inner(
     cfg: &SmtpConfig,
     host: &str,
@@ -413,10 +474,39 @@ async fn send_smtp_inner(
     text_body: &str,
     html_body: &str,
 ) -> Result<()> {
-    let tcp = TcpStream::connect((host, cfg.port))
-        .await
-        .with_context(|| format!("failed to connect to SMTP server {host}:{}", cfg.port))?;
+    let addrs = resolve_allowed_smtp_addrs(host, cfg.port).await?;
+    let mut last_err = None;
+    let mut connected = None;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(s) => {
+                connected = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = match connected {
+        Some(s) => s,
+        None => {
+            let err = last_err
+                .map(anyhow::Error::new)
+                .unwrap_or_else(|| anyhow::anyhow!("no reachable SMTP address"));
+            return Err(err).with_context(|| {
+                format!("failed to connect to SMTP server {host}:{}", cfg.port)
+            });
+        }
+    };
     let _ = tcp.set_nodelay(true);
+    let peer_ip = tcp.peer_addr().ok().map(|a| a.ip().to_canonical());
+
+    let has_creds = !cfg.username.trim().is_empty() || !cfg.password.is_empty();
+    if has_creds
+        && cfg.security == SmtpSecurity::None
+        && !peer_ip.is_some_and(|ip| ip.is_loopback())
+    {
+        bail!("refusing to send SMTP credentials without TLS/STARTTLS to non-loopback host");
+    }
 
     let ehlo_domain = from_email
         .split_once('@')
@@ -451,6 +541,10 @@ async fn send_smtp_inner(
 
         write_cmd(&mut reader, "STARTTLS").await?;
         expect_code(&mut reader, 220, "STARTTLS").await?;
+        anyhow::ensure!(
+            reader.buffer().is_empty(),
+            "SMTP server sent unexpected pipelined data before STARTTLS"
+        );
 
         let plain_stream = match reader.into_inner() {
             SmtpStream::Plain(s) => s,
@@ -467,7 +561,7 @@ async fn send_smtp_inner(
         ehlo_lines = send_ehlo(&mut reader, ehlo_domain).await?;
     }
 
-    if !cfg.username.trim().is_empty() || !cfg.password.is_empty() {
+    if has_creds {
         let user = cfg.username.trim();
         let pass = &cfg.password;
         let auth_mechs = parse_auth_mechanisms(&ehlo_lines);
@@ -548,21 +642,48 @@ async fn write_cmd(reader: &mut BufReader<SmtpStream>, cmd: &str) -> Result<()> 
     Ok(())
 }
 
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>> {
+    let mut out = Vec::with_capacity(256);
+    loop {
+        let buf = reader
+            .fill_buf()
+            .await
+            .context("failed reading SMTP response")?;
+        if buf.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + take > max_bytes {
+                bail!("SMTP response line exceeded max length");
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            break;
+        }
+        let avail = buf.len();
+        if out.len() + avail > max_bytes {
+            bail!("SMTP response line exceeded max length");
+        }
+        out.extend_from_slice(buf);
+        reader.consume(avail);
+    }
+    Ok(Some(String::from_utf8_lossy(&out).into_owned()))
+}
+
 async fn read_smtp_response(reader: &mut BufReader<SmtpStream>) -> Result<(u16, Vec<String>)> {
     let mut lines = Vec::new();
     let mut code: Option<u16> = None;
     for _ in 0..MAX_SMTP_RESPONSE_LINES {
-        let mut raw = String::new();
-        let n = reader
-            .read_line(&mut raw)
-            .await
-            .context("failed reading SMTP response")?;
-        if n == 0 {
+        let Some(raw) = read_bounded_line(reader, MAX_SMTP_LINE_BYTES).await? else {
             bail!("unexpected EOF from SMTP server");
-        }
-        if raw.len() > MAX_SMTP_LINE_BYTES {
-            bail!("SMTP response line exceeded max length");
-        }
+        };
         let line = raw.trim_end_matches(['\r', '\n']);
         if line.len() < 3 || !line.as_bytes()[..3].iter().all(|b| b.is_ascii_digit()) {
             bail!("malformed SMTP response line: {line}");
@@ -633,10 +754,28 @@ fn parse_auth_mechanisms(ehlo_lines: &[String]) -> Vec<String> {
 
 fn format_rfc2047_utf8(s: &str) -> String {
     if s.is_ascii() {
-        s.to_string()
-    } else {
-        format!("=?UTF-8?B?{}?=", BASE64.encode(s.as_bytes()))
+        return s.to_string();
     }
+    let mut words = Vec::new();
+    let mut start = 0;
+    while start < s.len() {
+        let mut end = (start + 39).min(s.len());
+        while end > start && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            end = s[start..]
+                .char_indices()
+                .nth(1)
+                .map_or(s.len(), |(idx, _)| start + idx);
+        }
+        words.push(format!(
+            "=?UTF-8?B?{}?=",
+            BASE64.encode(&s.as_bytes()[start..end])
+        ));
+        start = end;
+    }
+    words.join("\r\n ")
 }
 
 fn format_from_header(from_email: &str, from_name: &str) -> String {
@@ -937,18 +1076,41 @@ mod tests {
         let err_res = send_and_log(
             &store,
             &cfg_reject,
-            EmailPurpose::Test,
-            "bad@example.com",
-            "Test",
-            "hello",
-            "<p>hello</p>",
-            None,
-            "admin".into(),
-            "127.0.0.1".into(),
+            EmailDispatch {
+                purpose: EmailPurpose::Test,
+                to_email: "bad@example.com",
+                subject: "Test",
+                text_body: "hello",
+                html_body: "<p>hello</p>",
+                user_id: None,
+                username: "admin".into(),
+                ip: "127.0.0.1".into(),
+            },
         )
         .await;
-        let (log_entry, _) = err_res.unwrap_err();
+        let (log_entry, _) = *err_res.unwrap_err();
         assert_eq!(log_entry.status, "failed");
         assert!(log_entry.error_message.contains("550"));
+    }
+
+    #[tokio::test]
+    async fn rfc2047_chunks_and_ssrf_and_bounded_line_guards() {
+        let subj = "测试中文邮件主题非常长用于验证编码词长度分割是否符合标准".repeat(3);
+        let encoded = format_rfc2047_utf8(&subj);
+        for word in encoded.split("\r\n ") {
+            assert!(word.len() <= 75, "RFC2047 word too long: {}", word.len());
+            assert!(word.starts_with("=?UTF-8?B?") && word.ends_with("?="));
+        }
+
+        assert!(!is_allowed_smtp_ip("169.254.169.254".parse().unwrap()));
+        assert!(!is_allowed_smtp_ip("fe80::1".parse().unwrap()));
+        assert!(!is_allowed_smtp_ip("0.0.0.0".parse().unwrap()));
+        assert!(!is_allowed_smtp_ip("224.0.0.1".parse().unwrap()));
+        assert!(is_allowed_smtp_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_allowed_smtp_ip("1.1.1.1".parse().unwrap()));
+
+        let oversized = vec![b'A'; MAX_SMTP_LINE_BYTES + 128];
+        let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(oversized));
+        assert!(read_bounded_line(&mut reader, MAX_SMTP_LINE_BYTES).await.is_err());
     }
 }

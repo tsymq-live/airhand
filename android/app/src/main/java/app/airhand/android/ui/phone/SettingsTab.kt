@@ -721,8 +721,11 @@ private fun AccountSettingsPanel(
     val scope = rememberCoroutineScope()
 
     fun openExternal(url: String) {
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        if (uri == null || (scheme != "http" && scheme != "https")) return
         runCatching {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 
@@ -800,7 +803,7 @@ private fun AccountSettingsPanel(
                 if (acct.loading) "…" else stringResource(R.string.account_synced),
                 enabled = !acct.loading,
             ) { launchWithDoneMsg(R.string.account_synced) { app.account.refreshDevices() } }
-            val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
+            val webUrl = (acct.apiUrl ?: acct.serverInfo?.publicApiUrl)?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let { "$it/manage" }
             if (webUrl != null) {
                 SettingsDivider()
                 Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }

@@ -45,7 +45,7 @@ class AirhandAudio extends AudioWorkletProcessor {
       this.player = m.port;
       m.port.onmessage = (e: MessageEvent<PlayerMessage>) => {
         const m = e.data;
-        if (m.type === "pcm") this.jb.push(m.planes, m.start, m.hostUs, Date.now());
+        if (m.type === "pcm") this.jb.push(m.planes, m.start, m.hostUs, currentTime * 1000);
         else if (m.type === "extra") this.jb.setExtraMs(m.ms);
         else this.jb.reset();
       };

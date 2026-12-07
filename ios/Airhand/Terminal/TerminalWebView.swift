@@ -8,6 +8,7 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
     static let background = UIColor(red: 17 / 255, green: 24 / 255, blue: 21 / 255, alpha: 1)
 
     private let web: WKWebView
+    private var allowedURL: URL?
     private var ready = false
     private var released = false
     private var pending: [String] = []
@@ -48,7 +49,24 @@ final class TerminalWebView: UIView, WKNavigationDelegate {
         }
         var c = URLComponents(url: index, resolvingAgainstBaseURL: false)
         c?.queryItems = [URLQueryItem(name: "font", value: String(fontSize))]
-        web.loadFileURL(c?.url ?? index, allowingReadAccessTo: index.deletingLastPathComponent())
+        let target = c?.url ?? index
+        allowedURL = target
+        web.loadFileURL(target, allowingReadAccessTo: index.deletingLastPathComponent())
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url,
+              let allowed = allowedURL,
+              url.isFileURL,
+              url.standardizedFileURL.path == allowed.standardizedFileURL.path else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     fileprivate func received(_ body: Any) {

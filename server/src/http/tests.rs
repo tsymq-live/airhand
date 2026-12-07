@@ -268,7 +268,11 @@ async fn desktop_login_ticket_lifecycle() {
     let secret = tkt["pollSecret"].as_str().unwrap();
 
     assert_eq!(jget(&app, &format!("/api/auth/ticket/{tid}"), None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(jget(&app, &format!("/api/auth/ticket/{tid}?pollSecret=wrong"), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(jget(&app, &format!("/api/auth/ticket/{tid}?pollSecret={secret}"), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call_json(&app, Method::GET, &format!("/api/auth/ticket/{tid}"), None, &[("x-poll-secret", "wrong")]).await.0,
+        StatusCode::UNAUTHORIZED
+    );
 
     let (st, _, poll) = call_json(&app, Method::GET, &format!("/api/auth/ticket/{tid}"), None, &[("x-poll-secret", secret)]).await;
     assert_eq!(st, StatusCode::OK);
@@ -276,14 +280,17 @@ async fn desktop_login_ticket_lifecycle() {
 
     assert_eq!(jpost(&app, "/api/auth/login", json!({ "username": "alice", "password": "password123", "ticketId": tid }), None).await.0, StatusCode::OK);
 
-    let (st, approved) = jget(&app, &format!("/api/auth/ticket/{tid}?pollSecret={secret}"), None).await;
+    let (st, _, approved) = call_json(&app, Method::GET, &format!("/api/auth/ticket/{tid}"), None, &[("x-poll-secret", secret)]).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(approved["status"], "approved");
     let desktop_tok = approved["token"].as_str().unwrap();
     assert!(desktop_tok.starts_with("ahs_"));
     assert_eq!(approved["user"]["username"], "alice");
 
-    assert_eq!(jget(&app, &format!("/api/auth/ticket/{tid}?pollSecret={secret}"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        call_json(&app, Method::GET, &format!("/api/auth/ticket/{tid}"), None, &[("x-poll-secret", secret)]).await.0,
+        StatusCode::NOT_FOUND
+    );
 
     let desktop_auth = format!("Bearer {desktop_tok}");
     let (st, me) = jget(&app, "/api/auth/me", Some(&desktop_auth)).await;
@@ -295,7 +302,7 @@ async fn desktop_login_ticket_lifecycle() {
     let tid2 = tkt2["ticketId"].as_str().unwrap();
     let sec2 = tkt2["pollSecret"].as_str().unwrap();
     assert_eq!(jreq(&app, Method::POST, &format!("/api/auth/ticket/{tid2}/approve"), None, Some(&desktop_auth)).await.0, StatusCode::OK);
-    let (st, app2) = jget(&app, &format!("/api/auth/ticket/{tid2}?pollSecret={sec2}"), None).await;
+    let (st, _, app2) = call_json(&app, Method::GET, &format!("/api/auth/ticket/{tid2}"), None, &[("x-poll-secret", sec2)]).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(app2["status"], "approved");
 }
@@ -358,6 +365,7 @@ async fn oauth_start_urls_and_account_linking_invariants() {
                 provider_uid: "gh-user-99".into(),
                 username: "ghuser".into(),
                 email: "shared@example.com".into(),
+                email_verified: true,
                 avatar_url: String::new(),
             },
             None,
@@ -529,7 +537,7 @@ async fn admin_rbac_users_settings_secret_masking_and_logs() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(upd1["settings"]["oauthGoogle"]["hasClientSecret"], true);
-    assert_eq!(upd1["settings"]["oauthGoogle"]["clientSecretHint"], "****9876");
+    assert_eq!(upd1["settings"]["oauthGoogle"]["clientSecretHint"], "********");
     assert!(!upd1.to_string().contains("super-secret-9876"));
     assert_eq!(broker.settings().guest_relay_kbps(), 2500);
     assert_eq!(broker.settings().guest_file_limit(), None);
@@ -537,7 +545,7 @@ async fn admin_rbac_users_settings_secret_masking_and_logs() {
     let (st, upd2) = jput(&app, "/api/admin/settings", json!({ "oauthGoogle": { "enabled": true, "clientId": "google-cid-2", "clientSecret": "********" } }), Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(upd2["settings"]["oauthGoogle"]["clientId"], "google-cid-2");
-    assert_eq!(upd2["settings"]["oauthGoogle"]["clientSecretHint"], "****9876");
+    assert_eq!(upd2["settings"]["oauthGoogle"]["clientSecretHint"], "********");
     assert_eq!(broker.settings().snapshot().oauth_google.client_secret, "super-secret-9876");
 
     let (st, audit) = jget(&app, "/api/admin/audit-logs", Some(&admin_auth)).await;
@@ -592,6 +600,10 @@ async fn static_spa_serving_fallback_and_api_404() {
         assert_eq!(hdrs.get("cache-control").unwrap(), "no-cache");
         assert!(String::from_utf8_lossy(&raw).contains("SPA"));
     }
+
+    let (st, hdrs, _) = raw_get(&app, "/assets/missing.js", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(hdrs.get("cache-control").unwrap(), "no-store");
 
     let (st, hdrs, body) = call_json(&app, Method::GET, "/api/unknown", None, &[]).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
@@ -683,6 +695,17 @@ async fn admin_phase1_users_filter_detail_sessions_and_batch() {
             preferred_node_id: None,
             online_device_ids: Default::default(),
         })
+        .await
+        .unwrap();
+    state
+        .store
+        .record_device_registered(
+            &bound.1.id,
+            654321,
+            "Alice-Win11".into(),
+            "Windows".into(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -839,7 +862,7 @@ async fn admin_nodes_crud_lifecycle_and_filters() {
 
     let rec = state.store.get_relay_node(&node_id).await.unwrap().unwrap();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
-    let seq = broker.nodes().connect_node(rec.clone(), tx);
+    let (seq, _close_rx) = broker.nodes().connect_node(rec.clone(), tx);
     broker.nodes().on_hello(&node_id, seq, rec);
 
     let (st, ov) = jget(&app, "/api/admin/overview", Some(&admin_auth)).await;
@@ -1088,13 +1111,13 @@ async fn email_verification_smtp_settings_and_logs_e2e() {
     assert_eq!(st, StatusCode::OK, "save smtp failed: {saved}");
     assert_eq!(saved["settings"]["smtp"]["enabled"], true);
     assert_eq!(saved["settings"]["smtp"]["hasPassword"], true);
-    assert_eq!(saved["settings"]["smtp"]["passwordHint"], "****1234");
+    assert_eq!(saved["settings"]["smtp"]["passwordHint"], "********");
     assert!(saved["settings"]["smtp"]["password"].is_null());
 
     let (st, kept) = jput(&app, "/api/admin/settings", json!({ "smtp": smtp_cfg("********") }), Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(kept["settings"]["smtp"]["hasPassword"], true);
-    assert_eq!(kept["settings"]["smtp"]["passwordHint"], "****1234");
+    assert_eq!(kept["settings"]["smtp"]["passwordHint"], "********");
 
     let (st, cleared) = jput(&app, "/api/admin/settings", json!({ "smtp": smtp_cfg("") }), Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::OK);
@@ -1380,17 +1403,24 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(b2["device"]["alias"], "Renamed Rig");
     assert_eq!(b2["device"]["groupId"], gid);
     assert_eq!(b2["device"]["prefs"]["privacy"], true);
-    assert_eq!(b2["device"]["code"], 333444);
+    assert_eq!(b2["device"]["code"], 0, "bind_device must ignore client-supplied code");
     assert!(state.store.verify_device_token(&tok1).await.unwrap().is_none());
     assert_eq!(
         state.store.verify_device_token(&tok2).await.unwrap().unwrap().device_id,
         id1
     );
 
+    state
+        .store
+        .record_device_registered(&id1, 333444, "Workstation-1".into(), "Windows 11 24H2".into(), None)
+        .await
+        .unwrap();
+
     let (_, list) = jget(&app, "/api/devices", Some(&admin_auth)).await;
     assert_eq!(list["ownedDevices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["ownedDevices"][0]["code"], 333444);
 
-    // 2. Re-bind by same hostKey (case-insensitive) and by same valid code even if machineId is omitted
+    // 2. Re-bind by same hostKey (case-insensitive) preserves QUIC-registered code and ignores spoofed client code
     let (st, b3) = jpost(
         &app,
         "/api/devices/bind",
@@ -1405,23 +1435,10 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     .await;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(b3["device"]["id"].as_str().unwrap(), id1);
+    assert_eq!(b3["device"]["code"], 333444);
 
-    let (st, b4) = jpost(
-        &app,
-        "/api/devices/bind",
-        json!({
-            "hostname": "Other-Name-2",
-            "os": "Windows 11",
-            "hostKey": "cc".repeat(32),
-            "code": 555666
-        }),
-        Some(&admin_auth),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-    assert_eq!(b4["device"]["id"].as_str().unwrap(), id1);
-
-    // 3. Two distinct machines with identical hostname & OS but different non-empty machineIds stay separate
+    // 3. Two distinct machines with identical hostname & OS but different non-empty machineIds stay separate,
+    //    and QUIC-registering a reused code clears stale bindings on the previous device
     let (_, d_other) = jpost(
         &app,
         "/api/devices/bind",
@@ -1435,7 +1452,17 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
         Some(&admin_auth),
     )
     .await;
-    assert_ne!(d_other["device"]["id"].as_str().unwrap(), id1);
+    let id_other = d_other["device"]["id"].as_str().unwrap().to_string();
+    assert_ne!(id_other, id1);
+    state
+        .store
+        .record_device_registered(&id_other, 333444, "Workstation-1".into(), "Windows 11 24H2".into(), None)
+        .await
+        .unwrap();
+    let (_, list_after_move) = jget(&app, "/api/devices", Some(&admin_auth)).await;
+    let devs = list_after_move["ownedDevices"].as_array().unwrap();
+    assert_eq!(devs.iter().find(|d| d["id"] == id1).unwrap()["code"], 0);
+    assert_eq!(devs.iter().find(|d| d["id"] == id_other).unwrap()["code"], 333444);
 
     // 4. Legacy row without machineId is reused & backfilled when offline with matching (hostname, os_family)
     let (_, legacy) = jpost(
@@ -1631,5 +1658,378 @@ fn releases_parser_filters_non_https_assets_and_builds_fallback() {
     assert_eq!(parsed.assets[0].name, "AirhandPlus_0.4.7_windows-x64-setup.exe");
     assert_eq!(parsed.assets[0].size, 5797275);
 }
+
+#[tokio::test]
+async fn oauth_pkce_state_cookie_and_link_csrf_are_enforced() {
+    let (app, _, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+
+    assert_eq!(
+        jput(
+            &app,
+            "/api/admin/settings",
+            json!({
+                "publicApiUrl": "https://relay.example.com:8443",
+                "oauthGoogle": { "enabled": true, "clientId": "g-cid", "clientSecret": "g-sec" }
+            }),
+            Some(&admin_auth),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    let (st, setup_hdrs, body) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "username": "admin", "password": "adminpassword123" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body["sessionToken"].is_string());
+    let sess_cookie = extract_cookie_pair(&setup_hdrs);
+
+    // Bad redirects including backslash or control chars must be rejected
+    for bad_redir in ["/\\evil.com", "/ok\r\nLocation: https://evil.com"] {
+        let (st, _, err) = call_json(
+            &app,
+            Method::GET,
+            &format!("/api/auth/oauth/google/start?format=json&redirect={}", url::form_urlencoded::byte_serialize(bad_redir.as_bytes()).collect::<String>()),
+            None,
+            &[(HOST.as_str(), "localhost:8443")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "bad redirect {bad_redir:?}");
+        assert_eq!(err["error"], "invalid_redirect");
+    }
+
+    // OAuth start sets PKCE challenge & HttpOnly airhand_oauth_state cookie
+    let (st, hdrs, start_body) = call_json(
+        &app,
+        Method::GET,
+        "/api/auth/oauth/google/start?format=json",
+        None,
+        &[(HOST.as_str(), "localhost:8443")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let auth_url = url::Url::parse(start_body["authorizeUrl"].as_str().unwrap()).unwrap();
+    let qp: std::collections::HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(qp.get("code_challenge_method").map(String::as_str), Some("S256"));
+    assert!(qp.get("code_challenge").is_some_and(|v| !v.is_empty()));
+    let state_param = start_body["state"].as_str().unwrap().to_string();
+    let set_cookie = hdrs.get(SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(set_cookie.contains("airhand_oauth_state="));
+
+    // Cookie-authenticated GET mode=link must be blocked (CSRF)
+    let (st, _, err) = call_json(
+        &app,
+        Method::GET,
+        "/api/auth/oauth/google/start?mode=link&format=json",
+        None,
+        &[(COOKIE.as_str(), &sess_cookie), (HOST.as_str(), "localhost:8443")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["error"], "csrf_failed");
+
+    // Cookie-authenticated POST mode=link with Origin succeeds
+    let (st, _, link_res) = call_json(
+        &app,
+        Method::POST,
+        "/api/auth/oauth/google/start?mode=link&format=json",
+        None,
+        &[
+            (COOKIE.as_str(), &sess_cookie),
+            (HOST.as_str(), "localhost:8443"),
+            (ORIGIN.as_str(), "http://localhost:8443"),
+        ],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(link_res["authorizeUrl"].is_string());
+
+    // OAuth callback without matching airhand_oauth_state cookie must be rejected
+    let (st, _, err) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/auth/oauth/google/callback?state={state_param}&code=fake"),
+        None,
+        &[(HOST.as_str(), "localhost:8443")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "invalid_oauth_state");
+}
+
+#[tokio::test]
+async fn bind_device_cannot_spoof_other_users_code() {
+    let (app, state, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    assert_eq!(
+        create_user(&app, &admin_auth, json!({ "username": "alice", "password": "password123" })).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        create_user(&app, &admin_auth, json!({ "username": "bob", "password": "password123" })).await.0,
+        StatusCode::CREATED
+    );
+    let alice_auth = login_bearer(&app, "alice", "password123").await;
+    let bob_auth = login_bearer(&app, "bob", "password123").await;
+    let bob_me = jget(&app, "/api/auth/me", Some(&bob_auth)).await.1;
+    let bob_uid = bob_me["user"]["id"].as_str().unwrap().to_string();
+
+    let (st, alice_dev) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({ "hostname": "AlicePC", "os": "Linux" }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let alice_did = alice_dev["device"]["id"].as_str().unwrap();
+    state
+        .store
+        .record_device_registered(alice_did, 424242, "AlicePC".into(), "Linux".into(), None)
+        .await
+        .unwrap();
+
+    // Attacker Bob attempts to spoof Alice's live host code in /api/devices/bind
+    let (st, bob_dev) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({ "hostname": "AttackerPC", "os": "Linux", "code": 424242 }),
+        Some(&bob_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(bob_dev["device"]["code"], 0);
+    assert!(!state.store.is_code_owned_by(&bob_uid, 424242).await.unwrap());
+}
+
+#[tokio::test]
+async fn ticket_approval_and_change_password_session_isolation() {
+    let (app, state, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    assert_eq!(
+        create_user(&app, &admin_auth, json!({ "username": "carol", "password": "password123" })).await.0,
+        StatusCode::CREATED
+    );
+
+    // Ticket login issues distinct web session vs desktop session
+    let (st, tkt) = jpost(&app, "/api/auth/ticket", json!({ "clientName": "Carol Desk" }), None).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let tid = tkt["ticketId"].as_str().unwrap();
+    let secret = tkt["pollSecret"].as_str().unwrap();
+    assert!(tkt["expiresInSecs"].as_u64().unwrap() >= 600);
+
+    let (st, login_res) = jpost(
+        &app,
+        "/api/auth/login",
+        json!({ "username": "carol", "password": "password123", "ticketId": tid }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let web_tok = login_res["sessionToken"].as_str().unwrap().to_string();
+    let web_auth = format!("Bearer {web_tok}");
+
+    let (st, _, polled) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/auth/ticket/{tid}"),
+        None,
+        &[("x-poll-secret", secret)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let desktop_tok = polled["token"].as_str().unwrap().to_string();
+    assert_ne!(desktop_tok, web_tok);
+    let desktop_auth = format!("Bearer {desktop_tok}");
+
+    // Logging out of web session leaves desktop session alive
+    assert_eq!(jpost(&app, "/api/auth/logout", json!({}), Some(&web_auth)).await.0, StatusCode::OK);
+    assert_eq!(jget(&app, "/api/auth/me", Some(&web_auth)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(jget(&app, "/api/auth/me", Some(&desktop_auth)).await.0, StatusCode::OK);
+
+    // Changing password keeps current session alive and revokes other sessions
+    let other_tok = login_bearer(&app, "carol", "password123").await;
+    assert_eq!(
+        jpost(
+            &app,
+            "/api/account/password",
+            json!({ "currentPassword": "password123", "newPassword": "newpassword789" }),
+            Some(&desktop_auth),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(jget(&app, "/api/auth/me", Some(&desktop_auth)).await.0, StatusCode::OK);
+    assert_eq!(jget(&app, "/api/auth/me", Some(&other_tok)).await.0, StatusCode::UNAUTHORIZED);
+
+    // Unverified email cannot use reset_password
+    let carol_id = jget(&app, "/api/auth/me", Some(&desktop_auth)).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    state
+        .store
+        .update_profile(&carol_id, None, Some("carol@example.com".into()))
+        .await
+        .unwrap();
+    state
+        .store
+        .create_email_code(
+            "reset_password",
+            "carol@example.com",
+            Some(carol_id.clone()),
+            "111222",
+            "127.0.0.1",
+            600,
+        )
+        .await
+        .unwrap();
+    let (st, err) = jpost(
+        &app,
+        "/api/auth/password-reset/confirm",
+        json!({ "email": "carol@example.com", "code": "111222", "newPassword": "anotherpassword" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "email_not_verified");
+
+    // Admin password reset revokes all user sessions immediately
+    assert_eq!(
+        jpatch(
+            &app,
+            &format!("/api/admin/users/{carol_id}"),
+            json!({ "password": "adminsetpassword" }),
+            Some(&admin_auth),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(jget(&app, "/api/auth/me", Some(&desktop_auth)).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn smtp_endpoint_change_clears_password_and_saved_device_preserves_group() {
+    use crate::settings::{SmtpConfig, SmtpConfigUpdate, SmtpSecurity, merge_smtp};
+    use crate::store::SavedDeviceUpsert;
+
+    let cur = SmtpConfig {
+        enabled: true,
+        host: "smtp.example.com".into(),
+        port: 465,
+        security: SmtpSecurity::Tls,
+        username: "bot".into(),
+        password: "secret-smtp-password".into(),
+        from_email: "noreply@example.com".into(),
+        from_name: "Test".into(),
+    };
+    let same_endpoint = merge_smtp(
+        &cur,
+        SmtpConfigUpdate {
+            enabled: true,
+            host: "smtp.example.com".into(),
+            port: 465,
+            security: SmtpSecurity::Tls,
+            username: "bot".into(),
+            password: Some("********".into()),
+            from_email: "noreply@example.com".into(),
+            from_name: "Test".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(same_endpoint.password, "secret-smtp-password");
+
+    let changed_host = merge_smtp(
+        &cur,
+        SmtpConfigUpdate {
+            enabled: true,
+            host: "attacker.example.com".into(),
+            port: 465,
+            security: SmtpSecurity::Tls,
+            username: "bot".into(),
+            password: Some("********".into()),
+            from_email: "noreply@example.com".into(),
+            from_name: "Test".into(),
+        },
+    )
+    .unwrap();
+    assert!(changed_host.password.is_empty());
+
+    let (app, state, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    let admin_uid = jget(&app, "/api/auth/me", Some(&admin_auth)).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let grp = state
+        .store
+        .create_device_group(&admin_uid, "Work".into(), Some(1))
+        .await
+        .unwrap();
+
+    state
+        .store
+        .upsert_saved_device(SavedDeviceUpsert {
+            user_id: admin_uid.clone(),
+            code: 654321,
+            group_id: Some(grp.id.clone()),
+            alias: "Box".into(),
+            host_name: "BOX".into(),
+            host_os: "Linux".into(),
+            host_key: String::new(),
+            resume_token: None,
+            prefs: None,
+            preferred_node_id: None,
+        })
+        .await
+        .unwrap();
+
+    // Omitting group_id on subsequent upsert for same code must preserve existing group_id
+    let updated = state
+        .store
+        .upsert_saved_device(SavedDeviceUpsert {
+            user_id: admin_uid.clone(),
+            code: 654321,
+            group_id: None,
+            alias: "Box2".into(),
+            host_name: "BOX".into(),
+            host_os: "Linux".into(),
+            host_key: String::new(),
+            resume_token: Some(vec![1, 2, 3]),
+            prefs: None,
+            preferred_node_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated.group_id.as_deref(), Some(grp.id.as_str()));
+
+    let too_long_resume = state
+        .store
+        .upsert_saved_device(SavedDeviceUpsert {
+            user_id: admin_uid,
+            code: 654321,
+            group_id: None,
+            alias: String::new(),
+            host_name: String::new(),
+            host_os: String::new(),
+            host_key: String::new(),
+            resume_token: Some(vec![0u8; 300]),
+            prefs: None,
+            preferred_node_id: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(too_long_resume, StoreError::BadRequest("invalid_resume_token", _)));
+}
+
 
 

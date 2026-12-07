@@ -20,11 +20,15 @@ object Native {
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
     @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
+    @JvmStatic external fun ctlAckStream(handle: Long, sid: Int, stream: Int, seq: Int)
+    @JvmStatic external fun ctlMic(handle: Long, sid: Int, packet: ByteArray)
+    @JvmStatic external fun ctlOfferFiles(handle: Long, sid: Int, metaJson: String, fds: IntArray): String
 
     @JvmStatic external fun hostStart(configJson: String): Long
     @JvmStatic external fun hostStop(handle: Long)
     @JvmStatic external fun hostPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun hostCall(handle: Long, json: String)
+    @JvmStatic external fun hostOfferFiles(handle: Long, metaJson: String, fds: IntArray)
     @JvmStatic external fun hostTick(handle: Long): String?
     @JvmStatic external fun hostWaitWindow(handle: Long, timeoutMs: Int): Boolean
 

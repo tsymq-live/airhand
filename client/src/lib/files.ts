@@ -20,8 +20,19 @@ type Node =
   | { kind: "file"; name: string; file: File | null; entry: FileSystemFileEntry | null; size: number; mtime: number | null }
   | { kind: "dir"; name: string; entry: FileSystemDirectoryEntry; children: Map<string, Node> | null };
 
-function validName(n: string): boolean {
-  return n !== "" && n !== "." && n !== ".." && !/[/\\\0]/.test(n);
+const MAX_PATH_DEPTH = 64;
+const MAX_DOWNLOAD_ENTRIES = 10_000;
+
+export function validName(n: string): boolean {
+  return n !== "" && n !== "." && n !== ".." && !/[/\\\0:\u0000-\u001f\u007f]/.test(n);
+}
+
+function sanitizePath(parts: string[]): string[] {
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PATH_DEPTH) throw "invalid";
+  for (const seg of parts) {
+    if (typeof seg !== "string" || !validName(seg)) throw "invalid";
+  }
+  return parts;
 }
 
 function fileOf(entry: FileSystemFileEntry): Promise<File> {
@@ -113,10 +124,13 @@ export class LocalFiles {
   async read(path: string[], offset: number, len: number): Promise<Uint8Array> {
     const n = await this.node(path);
     if (!n || n.kind !== "file") throw "notFound";
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(len) || len < 0) throw "invalid";
     const file = n.file ?? (n.entry ? await fileOf(n.entry) : null);
     if (!file) throw "notFound";
     if (file.size !== n.size) throw "changed";
-    return new Uint8Array(await file.slice(offset, offset + len).arrayBuffer());
+    if (offset >= file.size || len === 0) return new Uint8Array(0);
+    const clamped = Math.min(len, CHUNK);
+    return new Uint8Array(await file.slice(offset, offset + clamped).arrayBuffer());
   }
 }
 
@@ -135,13 +149,33 @@ let nextFile = 1;
 
 async function plan(api: Backend, sid: number, clip: number, items: FileEntry[]): Promise<Wanted[]> {
   const out: Wanted[] = [];
+  const seen = new Set<string>();
+  const push = (w: Wanted) => {
+    if (out.length >= MAX_DOWNLOAD_ENTRIES) throw "tooMany";
+    const key = w.path.join("\0");
+    if (seen.has(key)) throw "invalid";
+    seen.add(key);
+    out.push(w);
+  };
   for (const item of items) {
-    if (item.kind === "file") out.push({ path: item.path, kind: "file", size: item.size, mtime: item.mtime });
-    if (item.kind !== "dir") continue;
-    out.push({ path: item.path, kind: "dir", size: 0, mtime: null });
-    for (const e of await api.remoteList(sid, clip, item.path, true)) {
+    if (item.kind !== "file" && item.kind !== "dir") continue;
+    const rootPath = sanitizePath(item.path);
+    if (!Number.isSafeInteger(item.size) || item.size < 0) throw "invalid";
+    if (item.kind === "file") {
+      push({ path: rootPath, kind: "file", size: item.size, mtime: item.mtime });
+      continue;
+    }
+    push({ path: rootPath, kind: "dir", size: 0, mtime: null });
+    for (const e of await api.remoteList(sid, clip, rootPath, true)) {
       if (e.kind !== "file" && e.kind !== "dir") continue;
-      out.push({ path: [...item.path, ...e.path], kind: e.kind, size: e.size, mtime: e.mtime });
+      const rel = sanitizePath(e.path);
+      if (!Number.isSafeInteger(e.size) || e.size < 0) throw "invalid";
+      push({
+        path: sanitizePath([...rootPath, ...rel]),
+        kind: e.kind,
+        size: e.kind === "dir" ? 0 : e.size,
+        mtime: e.mtime,
+      });
     }
   }
   return out;
@@ -159,8 +193,10 @@ async function fetchFile(
   try {
     let offset = 0;
     while (offset < w.size) {
-      const chunk = await api.remoteRead(sid, clip, file, w.path, w.size, w.mtime, offset, Math.min(CHUNK, w.size - offset));
+      const need = Math.min(CHUNK, w.size - offset);
+      const chunk = await api.remoteRead(sid, clip, file, w.path, w.size, w.mtime, offset, need);
       if (chunk.length === 0) throw "io";
+      if (chunk.length > need) throw "changed";
       await sink(chunk);
       offset += chunk.length;
       progress(chunk.length);
@@ -195,29 +231,48 @@ export async function download(
       await fetchFile(api, sid, clip, want, (c) => w.write(c as unknown as BufferSource), step);
       await w.close();
     } catch (e) {
-      await w.abort();
+      await w.abort().catch(() => {});
       throw e;
     }
   };
-  try {
-    if (single && picker.showSaveFilePicker) {
-      await writeHandle(await picker.showSaveFilePicker({ suggestedName: single.path[single.path.length - 1] }), single);
-      return true;
-    }
-    if (!single && picker.showDirectoryPicker) {
-      const root = await picker.showDirectoryPicker({ mode: "readwrite" });
-      for (const want of wanted) {
-        let dir = root;
-        for (const part of want.path.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
-        const name = want.path[want.path.length - 1];
-        if (want.kind === "dir") await dir.getDirectoryHandle(name, { create: true });
-        else await writeHandle(await dir.getFileHandle(name, { create: true }), want);
+  let pickedFile: FileSystemFileHandle | null = null;
+  let pickedDir: FileSystemDirectoryHandle | null = null;
+  if (single && picker.showSaveFilePicker) {
+    try {
+      pickedFile = await picker.showSaveFilePicker({ suggestedName: single.path[single.path.length - 1] });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return false;
+      if (e instanceof DOMException && (e.name === "SecurityError" || e.name === "NotAllowedError")) {
+        pickedFile = null;
+      } else {
+        throw e;
       }
-      return true;
     }
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") return false;
-    throw e;
+  } else if (!single && picker.showDirectoryPicker) {
+    try {
+      pickedDir = await picker.showDirectoryPicker({ mode: "readwrite" });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return false;
+      if (e instanceof DOMException && (e.name === "SecurityError" || e.name === "NotAllowedError")) {
+        pickedDir = null;
+      } else {
+        throw e;
+      }
+    }
+  }
+  if (pickedFile && single) {
+    await writeHandle(pickedFile, single);
+    return true;
+  }
+  if (pickedDir) {
+    for (const want of wanted) {
+      let dir = pickedDir;
+      for (const part of want.path.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+      const name = want.path[want.path.length - 1];
+      if (want.kind === "dir") await dir.getDirectoryHandle(name, { create: true });
+      else await writeHandle(await dir.getFileHandle(name, { create: true }), want);
+    }
+    return true;
   }
   if (total > MAX_IN_MEMORY) throw "tooLarge";
   if (single) {
@@ -237,8 +292,9 @@ export async function download(
     await fetchFile(api, sid, clip, want, async (c) => void parts.push(c), step);
     zip.file(name, parts, want.mtime);
   }
-  const first = items[0]?.path[0] ?? "files";
-  save(zip.finish(), `${items.length === 1 ? first : "airhand-plus-files"}.zip`);
+  const rawFirst = items[0]?.path[0] ?? "";
+  const first = validName(rawFirst) ? rawFirst : "airhand-plus-files";
+  save(zip.finish(), `${items.length === 1 && validName(rawFirst) ? first : "airhand-plus-files"}.zip`);
   return true;
 }
 
@@ -270,9 +326,11 @@ export function crc32(parts: Uint8Array[]): number {
 }
 
 function dosTime(ms: number | null): [number, number] {
-  const d = new Date(ms ?? Date.now());
+  const raw = ms !== null && Number.isFinite(ms) ? new Date(ms) : new Date();
+  const d = Number.isNaN(raw.getTime()) ? new Date() : raw;
+  const year = Math.min(2107, Math.max(1980, d.getFullYear()));
   const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
-  const date = ((Math.max(d.getFullYear(), 1980) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const date = ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   return [time, date];
 }
 
@@ -291,8 +349,11 @@ export class ZipWriter {
   }
 
   private entry(name: string, data: Uint8Array[], mtime: number | null, attrs: number) {
+    if (this.count >= 0xffff) throw "tooMany";
     const nameBytes = new TextEncoder().encode(name);
+    if (nameBytes.length > 0xffff) throw "invalid";
     const size = data.reduce((n, p) => n + p.length, 0);
+    if (size > 0xffffffff || this.offset + 30 + nameBytes.length + size > 0xffffffff) throw "tooLarge";
     const crc = crc32(data);
     const [time, date] = dosTime(mtime);
     const local = new DataView(new ArrayBuffer(30));
@@ -320,6 +381,7 @@ export class ZipWriter {
 
   finish(): Blob {
     const cdSize = this.central.reduce((n, p) => n + p.length, 0);
+    if (cdSize > 0xffffffff || this.offset > 0xffffffff) throw "tooLarge";
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true);
     end.setUint16(8, this.count, true);

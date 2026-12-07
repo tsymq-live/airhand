@@ -35,6 +35,7 @@ export class MicEncoder {
   }
 
   private push(pcm: Float32Array<ArrayBuffer>) {
+    if (pcm.length === 0) return;
     if (!this.encoder || this.encoder.state === "closed") this.openEncoder();
     const enc = this.encoder;
     if (!enc) return;
@@ -72,6 +73,7 @@ export class MicEncoder {
     try {
       encoder.configure(MIC_CONFIG);
     } catch (e) {
+      if (encoder.state !== "closed") encoder.close();
       console.warn("can't configure the microphone encoder", e);
       return;
     }

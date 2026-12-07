@@ -16,12 +16,25 @@ pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
     _ => None,
 };
 
+pub const RELEASE_PUBKEY: Option<&str> = match option_env!("AIRHAND_UPDATE_PUBKEY") {
+    Some(k) if !k.is_empty() => Some(k),
+    _ => None,
+};
+
 const _: () = assert!(
     match REPO {
         Some(r) => repo_is_valid(r),
         None => true,
     },
     "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand"
+);
+
+const _: () = assert!(
+    match RELEASE_PUBKEY {
+        Some(k) => pubkey_is_valid(k),
+        None => true,
+    },
+    "AIRHAND_UPDATE_PUBKEY must be a 64-character hex Ed25519 public key"
 );
 
 const fn repo_is_valid(s: &str) -> bool {
@@ -43,6 +56,25 @@ const fn repo_is_valid(s: &str) -> bool {
         i += 1;
     }
     slashes == 1 && part > 0
+}
+
+const fn pubkey_is_valid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_hexdigit() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn release_pubkey_bytes() -> Option<[u8; 32]> {
+    RELEASE_PUBKEY.and_then(|s| airhand_link::secure::unhex32(&s.to_ascii_lowercase()))
 }
 
 pub const ASSET_SUFFIX: &str = if cfg!(windows) {
@@ -102,6 +134,7 @@ pub struct Asset {
     pub size: u64,
     pub sha256: Option<[u8; 32]>,
     pub sums: Option<String>,
+    pub sums_sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -238,6 +271,14 @@ pub fn pick(
                     a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with(&download)
                 })
                 .map(|a| a.browser_download_url.clone());
+            let sums_sig = r
+                .assets
+                .iter()
+                .find(|a| {
+                    a.name == "SHA256SUMS.txt.sig"
+                        && a.browser_download_url.starts_with(&download)
+                })
+                .map(|a| a.browser_download_url.clone());
             let release = Release {
                 version: v.to_string(),
                 prerelease: pre,
@@ -252,6 +293,7 @@ pub fn pick(
                     size: a.size,
                     sha256: a.digest.as_deref().and_then(parse_digest),
                     sums,
+                    sums_sig,
                 },
             };
             Some((v, release))
@@ -267,6 +309,43 @@ pub fn sum_of(sums: &str, name: &str) -> Option<[u8; 32]> {
             .then(|| airhand_link::secure::unhex32(&hash.to_ascii_lowercase()))
             .flatten()
     })
+}
+
+pub fn verify_sums_signature(pubkey: &[u8; 32], sums: &[u8], sig_raw: &[u8]) -> bool {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use ring::signature::{ED25519, UnparsedPublicKey};
+
+    let mut decoded = [0u8; 64];
+    let sig_bytes: &[u8] = if sig_raw.len() == 64 {
+        sig_raw
+    } else if let Ok(text) = std::str::from_utf8(sig_raw) {
+        let trimmed = text.trim();
+        if trimmed.len() == 128 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            for (i, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+                let Ok(s) = std::str::from_utf8(chunk) else {
+                    return false;
+                };
+                let Ok(b) = u8::from_str_radix(s, 16) else {
+                    return false;
+                };
+                decoded[i] = b;
+            }
+            &decoded
+        } else if let Ok(v) = STANDARD.decode(trimmed)
+            && v.len() == 64
+        {
+            decoded.copy_from_slice(&v);
+            &decoded
+        } else {
+            return false;
+        }
+    } else {
+        return false;
+    };
+    UnparsedPublicKey::new(&ED25519, pubkey)
+        .verify(sums, sig_bytes)
+        .is_ok()
 }
 
 enum Cmd {
@@ -523,16 +602,26 @@ impl Worker {
                 release: Some(release.clone()),
             });
         };
+        struct CleanupDir(Option<std::path::PathBuf>);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+
         let agent = install::agent();
-        let file = match install::download(&agent, &release.asset, progress) {
-            Ok(f) => f,
+        let (file, expected) = match install::download(&agent, &release.asset, progress) {
+            Ok(res) => res,
             Err(p) => return failed(p),
         };
+        let _cleanup = CleanupDir(file.parent().map(std::path::PathBuf::from));
         info!(version = release.version, "installing the update");
         self.set(UpdateState::Installing {
             release: release.clone(),
         });
-        match install::install(&self.target, &file) {
+        match install::install(&self.target, &file, &expected) {
             Ok(install::Done::Restart) => {
                 info!("the new version is in place, restarting");
                 (self.restart)();
@@ -753,7 +842,7 @@ mod tests {
         let list = install::releases(&agent, REPO, Channel::Prerelease).unwrap();
         let r = pick(list, Channel::Prerelease, &old, REPO, ASSET_SUFFIX).unwrap();
         let mut last = 0;
-        let file = install::download(&agent, &r.asset, |got, total| {
+        let (file, _) = install::download(&agent, &r.asset, |got, total| {
             assert!(got >= last && got <= total);
             last = got;
         })
@@ -761,7 +850,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&file).unwrap().len(), r.asset.size);
         let mut by_sums = r.asset.clone();
         by_sums.sha256 = None;
-        let again = install::download(&agent, &by_sums, |_, _| {}).unwrap();
+        let (again, _) = install::download(&agent, &by_sums, |_, _| {}).unwrap();
         let mut wrong = r.asset.clone();
         wrong.sha256 = Some([0; 32]);
         assert_eq!(
@@ -794,5 +883,82 @@ mod tests {
         assert_eq!(v["autoCheck"], true);
         assert_eq!(v["problem"]["kind"], "network");
         assert_eq!(v["problem"]["detail"], "timeout");
+    }
+
+    #[test]
+    fn verify_sums_signature_accepts_valid_and_rejects_tampered() {
+        use base64::Engine;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let kp = Ed25519KeyPair::from_seed_unchecked(&[0x42; 32]).unwrap();
+        let pubkey: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+        let sums = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  app.deb\n";
+        let sig = kp.sign(sums);
+
+        assert!(verify_sums_signature(&pubkey, sums, sig.as_ref()));
+
+        let hex_sig: String = sig.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(verify_sums_signature(
+            &pubkey,
+            sums,
+            format!("  {} \n", hex_sig.to_ascii_uppercase()).as_bytes()
+        ));
+
+        let b64_sig = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        assert!(verify_sums_signature(&pubkey, sums, b64_sig.as_bytes()));
+
+        assert!(!verify_sums_signature(&pubkey, b"tampered", sig.as_ref()));
+        let mut wrong_key = pubkey;
+        wrong_key[0] ^= 0xff;
+        assert!(!verify_sums_signature(&wrong_key, sums, sig.as_ref()));
+        let mut bad_sig = sig.as_ref().to_vec();
+        bad_sig[0] ^= 0xff;
+        assert!(!verify_sums_signature(&pubkey, sums, &bad_sig));
+        assert!(!verify_sums_signature(&pubkey, sums, b"not-a-signature"));
+    }
+
+    #[test]
+    fn pick_populates_sums_sig_only_from_repo() {
+        let mut good = release("v0.5.0", false, true);
+        good.assets.push(GhAsset {
+            name: "SHA256SUMS.txt.sig".into(),
+            browser_download_url: format!(
+                "https://github.com/{REPO}/releases/download/v0.5.0/SHA256SUMS.txt.sig"
+            ),
+            size: 64,
+            digest: None,
+        });
+        let picked = pick(
+            vec![good],
+            Channel::Stable,
+            &Version::parse("0.4.0").unwrap(),
+            REPO,
+            SUFFIX,
+        )
+        .unwrap();
+        assert!(
+            picked
+                .asset
+                .sums_sig
+                .as_deref()
+                .is_some_and(|u| u.ends_with("/v0.5.0/SHA256SUMS.txt.sig"))
+        );
+
+        let mut evil = release("v0.5.0", false, true);
+        evil.assets.push(GhAsset {
+            name: "SHA256SUMS.txt.sig".into(),
+            browser_download_url: "https://evil.example.com/SHA256SUMS.txt.sig".into(),
+            size: 64,
+            digest: None,
+        });
+        let picked_evil = pick(
+            vec![evil],
+            Channel::Stable,
+            &Version::parse("0.4.0").unwrap(),
+            REPO,
+            SUFFIX,
+        )
+        .unwrap();
+        assert!(picked_evil.asset.sums_sig.is_none());
     }
 }

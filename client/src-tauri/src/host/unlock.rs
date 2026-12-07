@@ -103,7 +103,7 @@ impl Breaker {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub fn digit_scancode(b: u8) -> Option<u16> {
     match b {
         b'1'..=b'9' => Some(u16::from(b - b'1') + 0x02),
@@ -121,6 +121,20 @@ pub fn is_exe_name(path_or_name: &str, target: &str) -> bool {
     base.eq_ignore_ascii_case(target)
 }
 
+#[cfg(any(windows, test))]
+pub fn is_system32_exe(path: &str, system32_dir: &str, exe_name: &str) -> bool {
+    let expected_dir = system32_dir.trim_end_matches(['\\', '/']);
+    if expected_dir.is_empty() || exe_name.is_empty() {
+        return false;
+    }
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let expected_dir = expected_dir.strip_prefix(r"\\?\").unwrap_or(expected_dir);
+    let Some((parent, file)) = path.rsplit_once(['\\', '/']) else {
+        return false;
+    };
+    parent.eq_ignore_ascii_case(expected_dir) && file.eq_ignore_ascii_case(exe_name)
+}
+
 fn zeroize_string(s: &mut String) {
     unsafe {
         for b in s.as_bytes_mut() {
@@ -131,9 +145,13 @@ fn zeroize_string(s: &mut String) {
     s.clear();
 }
 
-struct PinBuf(String);
+pub(crate) struct PinBuf(String);
 
 impl PinBuf {
+    pub(crate) fn new(pin: String) -> Self {
+        Self(pin)
+    }
+
     fn as_str(&self) -> &str {
         &self.0
     }
@@ -179,8 +197,7 @@ pub fn observe_session_state() {
     }
 }
 
-pub async fn trigger(pin: String, dark: bool) -> UnlockOutcome {
-    let pin = PinBuf(pin);
+pub(crate) async fn trigger(pin: PinBuf, dark: bool) -> UnlockOutcome {
     if !valid_unlock_pin(pin.as_str()) {
         return UnlockOutcome {
             state: UnlockState::Failed,
@@ -247,6 +264,9 @@ mod imp {
     use std::time::Instant;
 
     use windows::Win32::Foundation::{CloseHandle, ERROR_NO_TOKEN, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
+    };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -256,13 +276,14 @@ mod imp {
         WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
         WTSQuerySessionInformationW, WTSQueryUserToken, WTSSessionInfoEx,
     };
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-        SendInput, VIRTUAL_KEY,
+        KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     use windows::core::PWSTR;
@@ -276,6 +297,18 @@ mod imp {
     const DIGIT_GAP: Duration = Duration::from_millis(30);
     const UNLOCK_WAIT: Duration = Duration::from_millis(4000);
     const UNLOCK_POLL: Duration = Duration::from_millis(100);
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
 
     pub(super) fn probe_lock_state() -> LockProbe {
         let session_id = unsafe { WTSGetActiveConsoleSessionId() };
@@ -332,17 +365,93 @@ mod imp {
         let mut token = HANDLE::default();
         match unsafe { WTSQueryUserToken(session_id, &mut token) } {
             Ok(()) => {
-                unsafe {
-                    let _ = CloseHandle(token);
-                }
+                let _token = HandleGuard(token);
                 false
             }
             Err(e) => e.code() == ERROR_NO_TOKEN.to_hresult(),
         }
     }
 
+    fn system32_dir() -> Option<String> {
+        let mut buf = [0u16; 512];
+        let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buf.len() {
+            return Some(String::from_utf16_lossy(&buf[..len]));
+        }
+        let mut dyn_buf = vec![0u16; len];
+        let n = unsafe { GetSystemDirectoryW(Some(&mut dyn_buf)) } as usize;
+        if n == 0 || n >= dyn_buf.len() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&dyn_buf[..n]))
+    }
+
+    fn process_image_path(proc_handle: HANDLE) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                proc_handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+
+    fn process_is_local_system(proc_handle: HANDLE) -> bool {
+        let mut token = HANDLE::default();
+        if unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) }.is_err() {
+            return false;
+        }
+        let _token = HandleGuard(token);
+        let mut needed = 0u32;
+        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
+        if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+            return false;
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr().cast()),
+                needed,
+                &mut needed,
+            )
+        };
+        if ok.is_err() {
+            return false;
+        }
+        let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+        unsafe { IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool() }
+    }
+
+    fn verify_system32_system_process(pid: u32, exe_name: &str) -> bool {
+        let Some(sys32) = system32_dir() else {
+            return false;
+        };
+        let Some(proc_handle) =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()
+        else {
+            return false;
+        };
+        let _proc = HandleGuard(proc_handle);
+        let Some(path) = process_image_path(proc_handle) else {
+            return false;
+        };
+        is_system32_exe(&path, &sys32, exe_name) && process_is_local_system(proc_handle)
+    }
+
     fn find_process_in_session(session_id: u32, target_exe: &str) -> Option<u32> {
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+        let _snap = HandleGuard(snap);
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
@@ -356,6 +465,7 @@ mod imp {
                 let mut proc_sid = 0u32;
                 if unsafe { ProcessIdToSessionId(entry.th32ProcessID, &mut proc_sid) }.is_ok()
                     && proc_sid == session_id
+                    && verify_system32_system_process(entry.th32ProcessID, target_exe)
                 {
                     found = Some(entry.th32ProcessID);
                     break;
@@ -363,33 +473,24 @@ mod imp {
             }
             ok = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
         }
-        unsafe {
-            let _ = CloseHandle(snap);
-        }
         found
     }
 
-    fn foreground_exe_name() -> Option<String> {
+    fn foreground_pid() -> Option<u32> {
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_invalid() {
             return None;
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == 0 {
-            return None;
-        }
+        (pid != 0).then_some(pid)
+    }
+
+    fn foreground_exe_name() -> Option<String> {
+        let pid = foreground_pid()?;
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let res = unsafe {
-            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
-        };
-        unsafe {
-            let _ = CloseHandle(h);
-        }
-        res.ok()?;
-        Some(String::from_utf16_lossy(&buf[..len as usize]))
+        let _proc = HandleGuard(h);
+        process_image_path(h)
     }
 
     fn send_scancode(scan: u16, up: bool) {
@@ -421,16 +522,48 @@ mod imp {
         send_scancode(scan, true);
     }
 
+    fn send_unicode_char(ch: u16, up: bool) {
+        let mut flags = KEYEVENTF_UNICODE;
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let inp = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: ch,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: crate::host::input::INJECTED,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(&[inp], std::mem::size_of::<INPUT>() as i32) };
+        if sent == 0 {
+            warn!("SendInput injected 0 events during Windows auto-unlock");
+        }
+    }
+
+    fn tap_unicode_digit(b: u8) {
+        if !b.is_ascii_digit() {
+            return;
+        }
+        let ch = u16::from(b);
+        send_unicode_char(ch, false);
+        std::thread::sleep(KEY_HOLD);
+        send_unicode_char(ch, true);
+    }
+
     fn is_uac_foreground() -> bool {
-        foreground_exe_name()
-            .as_deref()
-            .is_some_and(|p| is_exe_name(p, "consent.exe"))
+        foreground_pid().is_some_and(|pid| verify_system32_system_process(pid, "consent.exe"))
+            || foreground_exe_name()
+                .as_deref()
+                .is_some_and(|p| is_exe_name(p, "consent.exe"))
     }
 
     fn is_logon_ui_foreground() -> bool {
-        foreground_exe_name()
-            .as_deref()
-            .is_some_and(|p| is_exe_name(p, "LogonUI.exe"))
+        foreground_pid().is_some_and(|pid| verify_system32_system_process(pid, "LogonUI.exe"))
     }
 
     pub(super) fn run_windows_unlock(pin: PinBuf, dark: bool) -> UnlockOutcome {
@@ -552,15 +685,18 @@ mod imp {
                 detail: Some("UAC prompt is active".into()),
             };
         }
+        if !is_logon_ui_foreground() {
+            return UnlockOutcome {
+                state: UnlockState::Blocked,
+                detail: Some("LogonUI is not active in the foreground".into()),
+            };
+        }
 
         for &b in pin.as_bytes() {
-            if !crate::host::desktop::input_is_secure() {
+            if !crate::host::desktop::input_is_secure() || !is_logon_ui_foreground() {
                 break;
             }
-            let Some(sc) = digit_scancode(b) else {
-                continue;
-            };
-            tap_scancode(sc);
+            tap_unicode_digit(b);
             std::thread::sleep(DIGIT_GAP);
         }
         drop(pin);
@@ -684,7 +820,7 @@ mod tests {
             assert_eq!(digit_scancode(digit), Some(sc));
             assert_ne!(sc, 0x1C, "must never map to Enter");
         }
-        for bad in [b'\r', b'\n', b'a', b' ', b'-'] {
+        for &bad in b"\r\na -" {
             assert_eq!(digit_scancode(bad), None);
         }
     }
@@ -707,5 +843,56 @@ mod tests {
         let mut s = "246810".to_string();
         zeroize_string(&mut s);
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn system32_exe_matching_rejects_spoofed_paths() {
+        let sys32 = r"C:\Windows\System32";
+        assert!(is_system32_exe(
+            r"C:\Windows\System32\LogonUI.exe",
+            sys32,
+            "LogonUI.exe"
+        ));
+        assert!(is_system32_exe(
+            r"c:\windows\system32\logonui.exe",
+            r"C:\Windows\System32\",
+            "LogonUI.exe"
+        ));
+        assert!(is_system32_exe(
+            r"\\?\C:\Windows\System32\consent.exe",
+            sys32,
+            "consent.exe"
+        ));
+        assert!(!is_system32_exe(
+            r"C:\Temp\LogonUI.exe",
+            sys32,
+            "LogonUI.exe"
+        ));
+        assert!(!is_system32_exe(
+            r"C:\Windows\System32_evil\LogonUI.exe",
+            sys32,
+            "LogonUI.exe"
+        ));
+        assert!(!is_system32_exe(
+            r"C:\Windows\System32\sub\LogonUI.exe",
+            sys32,
+            "LogonUI.exe"
+        ));
+        assert!(!is_system32_exe(
+            r"C:\Windows\System32\fakeLogonUI.exe",
+            sys32,
+            "LogonUI.exe"
+        ));
+        assert!(!is_system32_exe(r"LogonUI.exe", sys32, "LogonUI.exe"));
+        assert!(!is_system32_exe(
+            r"C:\Windows\System32\LogonUI.exe",
+            "",
+            "LogonUI.exe"
+        ));
+        assert!(!is_system32_exe(
+            r"C:\Windows\System32\LogonUI.exe",
+            sys32,
+            ""
+        ));
     }
 }

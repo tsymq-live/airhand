@@ -52,7 +52,7 @@ pub struct AccountInfo {
     pub username: String,
 }
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(Encode, Decode, Clone, PartialEq, Eq)]
 pub struct ClientHello {
     #[n(0)]
     pub version: u16,
@@ -64,6 +64,21 @@ pub struct ClientHello {
     pub os: String,
     #[n(4)]
     pub auth_token: Option<String>,
+}
+
+impl std::fmt::Debug for ClientHello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHello")
+            .field("version", &self.version)
+            .field("role", &self.role)
+            .field("name", &self.name)
+            .field("os", &self.os)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl ClientHello {
@@ -124,7 +139,7 @@ impl ServerHello {
     }
 }
 
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(Encode, Decode, Clone)]
 pub enum ClientMsg {
     #[n(1)]
     Register {
@@ -178,9 +193,65 @@ pub enum ClientMsg {
     },
 }
 
+impl std::fmt::Debug for ClientMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Register {
+                reclaim,
+                keep,
+                rekey,
+                host_key,
+            } => f
+                .debug_struct("Register")
+                .field("reclaim", reclaim)
+                .field("keep", keep)
+                .field("rekey", rekey)
+                .field("has_host_key", &host_key.is_some())
+                .finish(),
+            Self::Connect {
+                req_id,
+                code,
+                resume,
+                init,
+                preferred_node,
+            } => f
+                .debug_struct("Connect")
+                .field("req_id", req_id)
+                .field("code", code)
+                .field("resume", &resume.as_ref().map(|_| "[REDACTED]"))
+                .field("init_len", &init.len())
+                .field("preferred_node", preferred_node)
+                .finish(),
+            Self::Release => f.write_str("Release"),
+            Self::Rekey { .. } => f
+                .debug_struct("Rekey")
+                .field("secret", &"[REDACTED]")
+                .finish(),
+            Self::Authenticate { token } => f
+                .debug_struct("Authenticate")
+                .field("token", &token.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::ReportLatency { latencies } => f
+                .debug_struct("ReportLatency")
+                .field("latencies", latencies)
+                .finish(),
+            Self::SessionDebugReport {
+                req_id,
+                session_id,
+                payload_json,
+            } => f
+                .debug_struct("SessionDebugReport")
+                .field("req_id", req_id)
+                .field("session_id", session_id)
+                .field("payload_len", &payload_json.len())
+                .finish(),
+        }
+    }
+}
+
 pub type ResumeToken = [u8; 16];
 
-#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Encode, Decode, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct Reclaim {
     #[n(0)]
     pub code: u32,
@@ -188,7 +259,16 @@ pub struct Reclaim {
     pub secret: [u8; 16],
 }
 
-#[derive(Encode, Decode, Debug, Clone)]
+impl std::fmt::Debug for Reclaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reclaim")
+            .field("code", &self.code)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Encode, Decode, Clone)]
 pub enum ServerMsg {
     #[n(1)]
     Registered {
@@ -270,6 +350,82 @@ pub enum ServerMsg {
     },
 }
 
+impl std::fmt::Debug for ServerMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Registered { code, .. } => f
+                .debug_struct("Registered")
+                .field("code", code)
+                .field("secret", &"[REDACTED]")
+                .finish(),
+            Self::ConnectResult {
+                req_id,
+                grant,
+                error,
+            } => f
+                .debug_struct("ConnectResult")
+                .field("req_id", req_id)
+                .field("grant", grant)
+                .field("error", error)
+                .finish(),
+            Self::Incoming {
+                session_id,
+                peer,
+                observed,
+                init,
+                file_limit,
+                same_account,
+                relays,
+            } => f
+                .debug_struct("Incoming")
+                .field("session_id", session_id)
+                .field("peer", peer)
+                .field("observed", observed)
+                .field("init_len", &init.len())
+                .field("file_limit", file_limit)
+                .field("same_account", same_account)
+                .field("relays", relays)
+                .finish(),
+            Self::HostOnline { code } => f.debug_struct("HostOnline").field("code", code).finish(),
+            Self::Rekeyed { .. } => f
+                .debug_struct("Rekeyed")
+                .field("secret", &"[REDACTED]")
+                .finish(),
+            Self::AuthResult { account } => f
+                .debug_struct("AuthResult")
+                .field("account", account)
+                .finish(),
+            Self::DeviceStatus {
+                device_id,
+                code,
+                online,
+                name,
+                os,
+            } => f
+                .debug_struct("DeviceStatus")
+                .field("device_id", device_id)
+                .field("code", code)
+                .field("online", online)
+                .field("name", name)
+                .field("os", os)
+                .finish(),
+            Self::DeviceUnbound { device_id } => f
+                .debug_struct("DeviceUnbound")
+                .field("device_id", device_id)
+                .finish(),
+            Self::RelayNodes { nodes } => f
+                .debug_struct("RelayNodes")
+                .field("nodes", nodes)
+                .finish(),
+            Self::SessionDebugRequest { req_id, session_id } => f
+                .debug_struct("SessionDebugRequest")
+                .field("req_id", req_id)
+                .field("session_id", session_id)
+                .finish(),
+        }
+    }
+}
+
 impl ServerMsg {
     pub fn connect_result(req_id: u32, result: Result<SessionGrant, ConnectError>) -> Self {
         let (grant, error) = match result {
@@ -302,7 +458,7 @@ pub struct Peer {
     pub ip: IpAddr,
 }
 
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(Encode, Decode, Clone)]
 pub struct SessionGrant {
     #[n(0)]
     pub session_id: u64,
@@ -320,6 +476,21 @@ pub struct SessionGrant {
     pub guest_throttled: bool,
     #[cbor(n(7), skip_if = "Vec::is_empty")]
     pub relays: Vec<RelayAssignment>,
+}
+
+impl std::fmt::Debug for SessionGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionGrant")
+            .field("session_id", &self.session_id)
+            .field("host_name", &self.host_name)
+            .field("host_os", &self.host_os)
+            .field("resume", &"[REDACTED]")
+            .field("observed", &self.observed)
+            .field("file_limit", &self.file_limit)
+            .field("guest_throttled", &self.guest_throttled)
+            .field("relays", &self.relays)
+            .finish()
+    }
 }
 
 open_enum! {

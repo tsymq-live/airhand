@@ -60,14 +60,18 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            (self.ivars().on_sample)(sample, kind);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (self.ivars().on_sample)(sample, kind);
+            }));
         }
     }
 
     unsafe impl SCStreamDelegate for StreamOutput {
         #[unsafe(method(stream:didStopWithError:))]
         fn stream_did_stop(&self, _stream: &SCStream, error: &NSError) {
-            (self.ivars().on_stop)(error_code(error));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (self.ivars().on_stop)(error_code(error));
+            }));
         }
     }
 );

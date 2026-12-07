@@ -125,7 +125,8 @@ fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
 }
 
 fn read_clip() -> Result<Option<Clip>, arboard::Error> {
-    for attempt in 0..=READ_BACKOFF.len() {
+    let mut backoffs = READ_BACKOFF.iter().copied();
+    loop {
         if crate::clipfiles::is_ours() {
             return Ok(None);
         }
@@ -142,11 +143,12 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
         });
         match read {
             Ok(c) => return Ok(c),
-            Err(e) if attempt == READ_BACKOFF.len() => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(READ_BACKOFF[attempt])),
+            Err(e) => match backoffs.next() {
+                Some(ms) => std::thread::sleep(Duration::from_millis(ms)),
+                None => return Err(e),
+            },
         }
     }
-    unreachable!()
 }
 
 fn read_snapshot(

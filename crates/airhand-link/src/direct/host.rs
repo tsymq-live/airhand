@@ -77,11 +77,18 @@ impl Drop for Offering {
     }
 }
 
-struct Expecting(Arc<DirectHub>, [u8; 32]);
+struct Expecting(Arc<DirectHub>, [u8; 32], mpsc::Sender<Connection>);
 
 impl Drop for Expecting {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().expecting.remove(&self.1);
+        let mut st = self.0.state.lock().unwrap();
+        if st
+            .expecting
+            .get(&self.1)
+            .is_some_and(|cur| cur.same_channel(&self.2))
+        {
+            st.expecting.remove(&self.1);
+        }
     }
 }
 
@@ -146,14 +153,16 @@ impl DirectHub {
 
     fn expect(self: &Arc<Self>, controller: [u8; 32]) -> (mpsc::Receiver<Connection>, Expecting) {
         let (tx, rx) = mpsc::channel(EXPECT_QUEUE);
-        self.state.lock().unwrap().expecting.insert(controller, tx);
+        self.state.lock().unwrap().expecting.insert(controller, tx.clone());
         self.expected.notify_waiters();
-        (rx, Expecting(self.clone(), controller))
+        (rx, Expecting(self.clone(), controller, tx))
     }
 
     async fn accept(self: Arc<Self>) {
         let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
+        let mut tasks = JoinSet::new();
         while let Some(incoming) = self.endpoint.accept().await {
+            while tasks.try_join_next().is_some() {}
             let wanted = self.state.lock().unwrap().offering > 0;
             let permit = arriving.clone().try_acquire_owned();
             let (true, Ok(permit)) = (wanted, permit) else {
@@ -161,7 +170,7 @@ impl DirectHub {
                 continue;
             };
             let hub = self.clone();
-            tokio::spawn(async move {
+            tasks.spawn(async move {
                 let _permit = permit;
                 let from = incoming.remote_address();
                 match tokio::time::timeout(CONNECT_TIMEOUT, hub.arrive(incoming)).await {
@@ -178,6 +187,8 @@ impl DirectHub {
         let fp = tls::peer_fingerprint(&conn).context("no client certificate")?;
         loop {
             let expected = self.expected.notified();
+            tokio::pin!(expected);
+            expected.as_mut().enable();
             let to = self.state.lock().unwrap().expecting.get(&fp).cloned();
             if let Some(to) = to {
                 return to.send(conn).await.ok().context("the session ended");
@@ -218,7 +229,9 @@ fn select_host_birthday_role(
     if !both_birthday || round < 2 {
         return BirthdayRole::None;
     }
-    if host_kind.is_symmetric() && ctrl_kind.is_symmetric() {
+    if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
+        || (host_kind.is_cone_like() && ctrl_kind.is_cone_like())
+    {
         return BirthdayRole::None;
     }
     if host_kind.is_cone_like() && ctrl_kind.is_symmetric() {
@@ -287,8 +300,14 @@ pub(crate) async fn run(mut s: Session) {
             cert: hub.cert.fingerprint,
             nat: Some(nat.to_wire(true)),
         };
-        if s.out.send(&HostMsg::Direct(offer)).is_err() {
-            return;
+        match s.out.send(&HostMsg::Direct(offer)) {
+            Ok(()) => {}
+            Err(crate::host::SendError::Full) => {
+                drop(offering);
+                tokio::time::sleep(RETRY_AFTER_FAILURE[0]).await;
+                continue;
+            }
+            Err(_) => return,
         }
         let established = establish(&mut s, round, &nat, &ours).await;
         drop(offering);
@@ -397,6 +416,7 @@ async fn establish(
     host_nat: &NatProfile,
     ours: &[SocketAddr],
 ) -> Option<(Connection, RecvStream, &'static str, Option<Endpoint>)> {
+    const MAX_PRFLX_TARGETS: usize = 32;
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
             let a = s.answers.recv().await?;
@@ -529,7 +549,9 @@ async fn establish(
                         continue;
                     }
                     let from = canonical(ev.from);
-                    if known_targets.insert(from) {
+                    if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
+                        && known_targets.insert(from)
+                    {
                         prflx_targets.lock().unwrap().insert(from);
                         punch_targets.insert(0, from);
                         let mut d = s.debug.lock().unwrap();
@@ -657,10 +679,16 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sent_probes = std::collections::VecDeque::with_capacity(16);
     loop {
         let switch = tokio::select! {
             _ = tick.tick() => {
-                let probe = HostDatagram::Probe { t: now_us() };
+                let now = now_us();
+                if sent_probes.len() == 16 {
+                    sent_probes.pop_front();
+                }
+                sent_probes.push_back(now);
+                let probe = HostDatagram::Probe { t: now };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
                 let sw = sel.decide(Instant::now());
@@ -675,7 +703,14 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
-                let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
+                let now = now_us();
+                let Some(rtt_us) = now.checked_sub(t).filter(|&d| d <= 30_000_000) else {
+                    continue;
+                };
+                if !sent_probes.contains(&t) {
+                    continue;
+                }
+                let rtt = rtt_us as f64 / 1000.0;
                 sel.sample(via, rtt, Instant::now());
                 let mut d = s.debug.lock().unwrap();
                 d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
@@ -687,6 +722,9 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                     break;
                 }
                 Some(sel.broken(Instant::now()))
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {
+                break;
             }
             e = conn.closed() => {
                 info!(session_id = s.session_id, "direct path closed: {e}");

@@ -33,6 +33,7 @@ const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Latest(usize),
+    Tail,
     Queued { lane: usize, before: Option<usize> },
 }
 
@@ -49,11 +50,11 @@ impl Place {
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
             HostMsg::Rumble { pad, .. } if *pad < MAX_GAMEPADS => Place::Latest(RUMBLE + *pad as usize),
             HostMsg::Rumble { .. } => queued(None),
+            HostMsg::Bye(_) => Place::Tail,
             HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::CursorImage { .. }
             | HostMsg::Clipboard { .. }
-            | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
@@ -67,7 +68,7 @@ impl Place {
 
     fn lane(self) -> usize {
         match self {
-            Place::Latest(_) => CONTROL,
+            Place::Latest(_) | Place::Tail => CONTROL,
             Place::Queued { lane, .. } => lane,
         }
     }
@@ -170,6 +171,7 @@ impl Outbox {
             }
             match msg.place {
                 Place::Latest(slot) => m.set(slot, msg.bytes),
+                Place::Tail => m.set_tail(msg.bytes),
                 Place::Queued { before, .. } => {
                     if m.full(LIMITS[index], msg.bytes.len()) {
                         return Err(SendError::Full);
@@ -368,11 +370,14 @@ mod tests {
             tx.send(&notice()).unwrap();
         }
         assert_eq!(tx.send(&notice()), Err(SendError::Full));
+        tx.send(&HostMsg::Bye(ByeReason::Kicked)).unwrap();
         for t in 0..1000 {
             tx.send(&cursor(t % 2 == 0, 1)).unwrap();
             tx.send(&displays("x")).unwrap();
         }
-        assert_eq!(drain(&mut control).len(), CONTROL_MESSAGES + 2);
+        let drained = drain(&mut control);
+        assert_eq!(drained.len(), CONTROL_MESSAGES + 3);
+        assert!(matches!(drained.last(), Some(HostMsg::Bye(ByeReason::Kicked))));
     }
 
     #[test]

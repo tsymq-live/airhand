@@ -286,7 +286,11 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(acct.loading)
-                if let webUrl = acct.apiUrl ?? acct.serverInfo?.publicApiUrl, let url = URL(string: webUrl) {
+                if let rawWebUrl = acct.apiUrl ?? acct.serverInfo?.publicApiUrl,
+                   let base = Optional(rawWebUrl.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)),
+                   !base.isEmpty,
+                   let url = URL(string: "\(base)/manage"),
+                   let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     Button { UIApplication.shared.open(url) } label: {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemName: "safari", tint: Theme.accent, size: 28)
@@ -367,7 +371,10 @@ struct SettingsView: View {
                         Task {
                             do {
                                 let start = try await acct.startBrowserLogin()
-                                if let url = URL(string: start.loginUrl) { _ = await UIApplication.shared.open(url) }
+                                if let url = URL(string: start.loginUrl),
+                                   let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                                    _ = await UIApplication.shared.open(url)
+                                }
                             } catch {
                                 app.show(error.localizedDescription)
                             }
@@ -412,7 +419,8 @@ struct SettingsView: View {
             Task {
                 do {
                     let start = try await app.account.startBrowserLogin()
-                    if let url = URL(string: app.account.oauthUrl(provider, start: start)) {
+                    if let url = URL(string: app.account.oauthUrl(provider, start: start)),
+                       let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                         _ = await UIApplication.shared.open(url)
                     }
                 } catch {

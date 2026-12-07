@@ -6,8 +6,9 @@ use std::sync::{Mutex, OnceLock};
 use airhand_proto::files::{FileError, FileKind};
 use std::sync::Arc;
 use windows::Win32::Foundation::{
-    DV_E_FORMATETC, DV_E_LINDEX, E_FAIL, E_INVALIDARG, E_NOTIMPL, FILETIME, HGLOBAL, LPARAM,
-    OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_INVALIDFUNCTION, WPARAM,
+    DV_E_FORMATETC, DV_E_LINDEX, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, FILETIME,
+    GlobalFree, HGLOBAL, LPARAM, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_INVALIDFUNCTION,
+    WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
@@ -32,8 +33,9 @@ use windows::Win32::UI::Shell::{
     SHCreateStdEnumFmtEtc,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, WM_APP, WM_USER,
+    DispatchMessageW, GetMessageW, MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, PostThreadMessageW, QS_ALLINPUT, TranslateMessage, WM_APP,
+    WM_QUIT, WM_USER,
 };
 use windows::core::{BOOL, HRESULT, PWSTR, Ref, Result, implement, w};
 
@@ -94,6 +96,12 @@ fn sta() -> &'static Sta {
 
 fn send(cmd: Cmd) {
     let s = sta();
+    if s.thread == 0 {
+        if let Cmd::Apply(source) = cmd {
+            source.ready();
+        }
+        return;
+    }
     let sent = s.tx.lock().unwrap().send(cmd);
     if let Err(mpsc::SendError(Cmd::Apply(source))) = sent {
         source.ready();
@@ -119,6 +127,54 @@ pub fn is_ours() -> bool {
 struct Current {
     key: u64,
     sequence: u32,
+}
+
+fn pump_sta_wait(wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    let mut saw_app = false;
+    let mut quit_code: Option<i32> = None;
+    loop {
+        let mut msg = MSG::default();
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                quit_code = Some(msg.wParam.0 as i32);
+                break;
+            }
+            if msg.message == WM_APP && msg.hwnd.is_invalid() {
+                saw_app = true;
+                continue;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if let Some(code) = quit_code {
+            unsafe { PostQuitMessage(code) };
+            if saw_app {
+                unsafe {
+                    let _ = PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0));
+                }
+            }
+            return false;
+        }
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        let ms = rem.as_millis().min(u32::MAX as u128) as u32;
+        if ms == 0 {
+            break;
+        }
+        unsafe {
+            let _ = MsgWaitForMultipleObjects(None, false, ms, QS_ALLINPUT);
+        }
+    }
+    if saw_app {
+        unsafe {
+            let _ = PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0));
+        }
+    }
+    true
 }
 
 fn run(rx: mpsc::Receiver<Cmd>, id: mpsc::Sender<u32>) {
@@ -154,7 +210,9 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
                     placed = true;
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                if !pump_sta_wait(std::time::Duration::from_millis(50)) {
+                    break;
+                }
             }
             source.ready();
             if placed {
@@ -230,8 +288,18 @@ impl DataObject {
             tracing::debug!(?e, "can't list the peer's files");
             windows::core::Error::from(E_FAIL)
         })?;
+        if tree.len() > u32::MAX as usize {
+            return Err(windows::core::Error::from(E_FAIL));
+        }
         let header = std::mem::offset_of!(FILEGROUPDESCRIPTORW, fgd);
-        let size = header + tree.len().max(1) * size_of::<FILEDESCRIPTORW>();
+        let desc_bytes = tree
+            .len()
+            .max(1)
+            .checked_mul(size_of::<FILEDESCRIPTORW>())
+            .ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
+        let size = header
+            .checked_add(desc_bytes)
+            .ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
         let flags = (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0 | FD_PROGRESSUI.0) as u32
             | FD_UNICODE.0 as u32;
         let descriptors = tree.iter().map(|l| {
@@ -253,7 +321,11 @@ impl DataObject {
                 ..Default::default()
             }
         });
-        let mut bytes = vec![0u8; size];
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| windows::core::Error::from(E_OUTOFMEMORY))?;
+        bytes.resize(size, 0);
         bytes[..4].copy_from_slice(&(tree.len() as u32).to_le_bytes());
         for (i, d) in descriptors.enumerate() {
             let at = header + i * size_of::<FILEDESCRIPTORW>();
@@ -308,6 +380,7 @@ fn hglobal(bytes: &[u8]) -> Result<STGMEDIUM> {
         let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1))?;
         let p = GlobalLock(h);
         if p.is_null() {
+            let _ = GlobalFree(Some(h));
             return Err(E_FAIL.into());
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast::<u8>(), bytes.len());
@@ -321,7 +394,9 @@ fn hglobal(bytes: &[u8]) -> Result<STGMEDIUM> {
 }
 
 fn filetime(mtime: Option<u64>) -> FILETIME {
-    let t = mtime.map_or(0, |ms| (ms + 11_644_473_600_000) * 10_000);
+    let t = mtime
+        .and_then(|ms| ms.checked_add(11_644_473_600_000)?.checked_mul(10_000))
+        .unwrap_or(0);
     FILETIME {
         dwLowDateTime: t as u32,
         dwHighDateTime: (t >> 32) as u32,
@@ -450,17 +525,17 @@ impl ISequentialStream_Impl for RemoteStream_Impl {
 impl IStream_Impl for RemoteStream_Impl {
     fn Seek(&self, distance: i64, origin: STREAM_SEEK, new: *mut u64) -> Result<()> {
         let mut file = self.file.lock().unwrap();
-        let base = match origin {
+        let base: i128 = match origin {
             STREAM_SEEK_SET => 0,
-            STREAM_SEEK_CUR => file.position() as i64,
-            STREAM_SEEK_END => file.size() as i64,
+            STREAM_SEEK_CUR => i128::from(file.position()),
+            STREAM_SEEK_END => i128::from(file.size()),
             _ => return Err(STG_E_INVALIDFUNCTION.into()),
         };
         let pos = base
-            .checked_add(distance)
-            .filter(|p| *p >= 0)
-            .ok_or(windows::core::Error::from(STG_E_INVALIDFUNCTION))?;
-        file.seek(pos as u64);
+            .checked_add(i128::from(distance))
+            .and_then(|p| u64::try_from(p).ok())
+            .ok_or_else(|| windows::core::Error::from(STG_E_INVALIDFUNCTION))?;
+        file.seek(pos);
         if let Some(new) = unsafe { new.as_mut() } {
             *new = file.position();
         }
@@ -498,13 +573,14 @@ impl IStream_Impl for RemoteStream_Impl {
             PWSTR::null()
         } else {
             let wide: Vec<u16> = file.name().encode_utf16().chain([0]).collect();
-            unsafe {
-                let p = CoTaskMemAlloc(wide.len() * 2).cast::<u16>();
-                if !p.is_null() {
-                    std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-                }
-                PWSTR(p)
+            let p = unsafe { CoTaskMemAlloc(wide.len() * 2) }.cast::<u16>();
+            if p.is_null() {
+                return Err(E_OUTOFMEMORY.into());
             }
+            unsafe {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+            }
+            PWSTR(p)
         };
         *out = STATSTG {
             pwcsName: name,

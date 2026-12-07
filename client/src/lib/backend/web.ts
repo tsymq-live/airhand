@@ -258,11 +258,13 @@ async function accountFetch<T>(path: string, init: RequestInit = {}): Promise<T>
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   let parsed: unknown = null;
+  let jsonError = false;
   if (text) {
     try {
       parsed = JSON.parse(text);
     } catch {
       parsed = null;
+      jsonError = true;
     }
   }
   if (!res.ok) {
@@ -272,6 +274,12 @@ async function accountFetch<T>(path: string, init: RequestInit = {}): Promise<T>
     throw {
       code: res.status === 401 ? "unauthorized" : "http_error",
       message: `HTTP ${res.status}`,
+    } satisfies AccountError;
+  }
+  if (jsonError) {
+    throw {
+      code: "http_error",
+      message: "invalid JSON response",
     } satisfies AccountError;
   }
   return (parsed ?? {}) as T;
@@ -432,7 +440,7 @@ class WebConsole extends ConsoleLink implements Backend {
     completeSetup: (input) => this.authAction("setup", input),
     startBrowserLogin: async () => {
       const res = await this.accountJson<BrowserLoginStart>("browser-login/start", "POST");
-      if (res.loginUrl) window.open(res.loginUrl, "_blank", "noopener,noreferrer");
+      if (res.loginUrl && /^https?:\/\//i.test(res.loginUrl)) window.open(res.loginUrl, "_blank", "noopener,noreferrer");
       if (this.lastAccountState) this.notifyAccount({ ...this.lastAccountState, pendingTicket: true }, false);
       return res;
     },
@@ -449,7 +457,9 @@ class WebConsole extends ConsoleLink implements Backend {
     openPortal: async () => {
       const st = this.lastAccountState?.resolvedApiUrl ? this.lastAccountState : await this.account.state(false);
       const url = st.resolvedApiUrl;
-      if (!url) throw { code: "invalid_server", message: "control-plane API URL unavailable" } satisfies AccountError;
+      if (!url || !/^https?:\/\//i.test(url)) {
+        throw { code: "invalid_server", message: "control-plane API URL unavailable" } satisfies AccountError;
+      }
       window.open(`${url.replace(/\/+$/, "")}/manage`, "_blank", "noopener,noreferrer");
     },
     listDevices: () => accountFetch<CloudDevicesSnapshot>("devices"),
@@ -499,6 +509,7 @@ class WebConsole extends ConsoleLink implements Backend {
     this.clips.add(clip);
     const events = (ev: SessionEvent) => {
       if (ev.type === "clipboard") return this.remoteClipboard(clip, ev.text);
+      if (ev.type === "clipboardFiles" && !clip.enabled) return;
       if (ev.type === "closed") this.clips.delete(clip);
       onEvent(ev);
     };
@@ -513,7 +524,9 @@ class WebConsole extends ConsoleLink implements Backend {
   }
 
   override command(c: Command): Promise<void> {
-    if (c.cmd === "clipboardSync") return this.clipboardSync(c.sid, c.enabled);
+    if (c.cmd === "clipboardSync") {
+      return this.clipboardSync(c.sid, c.enabled).then(() => super.command(c));
+    }
     if (c.cmd === "disconnect") for (const clip of this.clips) if (clip.sid === c.sid) this.clips.delete(clip);
     return super.command(c);
   }

@@ -254,6 +254,38 @@ mod imp {
 
     const WRITE_WAIT: Duration = Duration::from_secs(2);
 
+    fn write_all_nonblocking(
+        mut writer: impl Write,
+        raw_fd: libc::c_int,
+        mut bytes: &[u8],
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        while !bytes.is_empty() {
+            match writer.write(bytes) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    let mut fd = libc::pollfd { fd: raw_fd, events: libc::POLLOUT, revents: 0 };
+                    // SAFETY: one valid pollfd.
+                    if unsafe { libc::poll(&mut fd, 1, left.as_millis().clamp(1, 1000) as i32) } < 0 {
+                        let err = io::Error::last_os_error();
+                        if err.kind() != io::ErrorKind::Interrupted {
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     fn find() -> Option<&'static str> {
         PATHS.into_iter().find(|p| std::path::Path::new(p).exists())
     }
@@ -286,10 +318,15 @@ mod imp {
         }
     }
 
+    struct HostThreads {
+        host: JoinHandle<()>,
+        link: JoinHandle<()>,
+    }
+
     pub(crate) struct Uinput {
         path: &'static str,
         attach_timeout: Duration,
-        hosts: Mutex<HashMap<DeviceId, JoinHandle<()>>>,
+        hosts: Mutex<HashMap<DeviceId, HostThreads>>,
     }
 
     impl Uinput {
@@ -324,10 +361,13 @@ mod imp {
                         log::debug!("uinput device connection ended: {e}");
                     }
                 });
-            if let Err(e) = served {
-                device.0.link.release(generation);
-                return Err(Error::io("cannot start the device thread", e));
-            }
+            let served = match served {
+                Ok(served) => served,
+                Err(e) => {
+                    device.0.link.release(generation);
+                    return Err(Error::io("cannot start the device thread", e));
+                }
+            };
             let devid = id.devid();
             let (ready_tx, ready) = mpsc::channel();
             let host =
@@ -341,23 +381,32 @@ mod imp {
                 Ok(host) => host,
                 Err(e) => {
                     device.0.link.kick();
+                    let _ = served.join();
                     return Err(Error::io("cannot start the uinput host thread", e));
                 }
             };
             if ready.recv_timeout(self.attach_timeout).is_err() {
                 device.0.link.kick();
                 let _ = host.join();
+                let _ = served.join();
                 return Err(Error::new(ErrorKind::AttachFailed, "the device did not accept its configuration"));
             }
-            self.hosts.lock().unwrap_or_else(PoisonError::into_inner).insert(id, host);
+            self.hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, HostThreads { host, link: served });
             Ok(Attached::default())
         }
 
         fn detach(&self, id: DeviceId, device: &AnyDevice, _attached: &Attached) {
             device.0.link.kick();
-            let host = self.hosts.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-            if host.is_some_and(|h| h.join().is_err()) {
-                log::warn!("the uinput host thread of {id} panicked");
+            if let Some(threads) = self.hosts.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
+                if threads.host.join().is_err() {
+                    log::warn!("the uinput host thread of {id} panicked");
+                }
+                if threads.link.join().is_err() {
+                    log::warn!("the uinput link thread of {id} panicked");
+                }
             }
         }
     }
@@ -443,7 +492,7 @@ mod imp {
                 // SAFETY: `ev` is `size` initialized bytes of plain data.
                 buf.extend_from_slice(unsafe { std::slice::from_raw_parts((&raw const ev).cast::<u8>(), size) });
             }
-            (&self.file).write_all(&buf)
+            write_all_nonblocking(&self.file, self.file.as_raw_fd(), &buf, WRITE_WAIT)
         }
 
         fn next_event(&self) -> io::Result<Option<libc::input_event>> {
@@ -563,26 +612,8 @@ mod imp {
             Ok(self.seq)
         }
 
-        fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
-            let deadline = Instant::now() + WRITE_WAIT;
-            while !bytes.is_empty() {
-                match (&self.sock).write(bytes) {
-                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                    Ok(n) => bytes = &bytes[n..],
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        if left.is_zero() {
-                            return Err(io::ErrorKind::TimedOut.into());
-                        }
-                        let mut fd = libc::pollfd { fd: self.sock.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-                        // SAFETY: one valid pollfd.
-                        unsafe { libc::poll(&mut fd, 1, left.as_millis().clamp(1, 1000) as i32) };
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(())
+        fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+            write_all_nonblocking(&self.sock, self.sock.as_raw_fd(), bytes, WRITE_WAIT)
         }
 
         fn read_link(&mut self) -> io::Result<bool> {

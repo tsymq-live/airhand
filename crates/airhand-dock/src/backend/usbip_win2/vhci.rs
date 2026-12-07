@@ -105,6 +105,7 @@ pub(crate) fn interface_path() -> Option<Vec<u16>> {
 pub(crate) struct Vhci {
     handle: HANDLE,
     family: Family,
+    layout_known: AtomicBool,
     plugin: AtomicUsize,
     stop: AtomicUsize,
     once: AtomicBool,
@@ -151,6 +152,7 @@ impl Vhci {
         let mut vhci = Self {
             handle,
             family: FAMILIES[0],
+            layout_known: AtomicBool::new(false),
             plugin: AtomicUsize::new(0),
             stop: AtomicUsize::new(0),
             once: AtomicBool::new(true),
@@ -159,6 +161,8 @@ impl Vhci {
         for family in FAMILIES {
             vhci.family = family;
             if vhci.list().is_ok() {
+                vhci.layout_known.store(family.layouts.len() == 1, Ordering::Relaxed);
+                vhci.probe_layout();
                 log::debug!("usbip-win2 speaks the {} request layout", vhci.layout_name());
                 return Ok(vhci);
             }
@@ -169,16 +173,48 @@ impl Vhci {
         ))
     }
 
+    fn probe_layout(&self) {
+        let layouts = self.family.layouts;
+        if layouts.len() <= 1
+            || (0..layouts.len()).any(|i| layouts[i + 1..].iter().any(|l| l.stop_size == layouts[i].stop_size))
+        {
+            return;
+        }
+        let sentinel = Location { host: "127.0.0.1".into(), service: "0".into(), busid: "0-0".into() };
+        for (index, layout) in layouts.iter().enumerate() {
+            let mut buf = layout::stop_request(layout, &sentinel);
+            let len = buf.len();
+            match self.ioctl(STOP_ATTACH_ATTEMPTS, &mut buf, len, QUICK_TIMEOUT) {
+                Ok(_) => {
+                    self.plugin.store(index, Ordering::Relaxed);
+                    self.stop.store(index, Ordering::Relaxed);
+                    self.layout_known.store(true, Ordering::Relaxed);
+                    return;
+                }
+                Err(IoctlError::Os(ERROR_INVALID_FUNCTION)) => {
+                    self.can_stop.store(false, Ordering::Relaxed);
+                    return;
+                }
+                Err(e) if e.code().is_some_and(is_size_mismatch) => continue,
+                Err(e) => {
+                    log::debug!("STOP_ATTACH_ATTEMPTS probe failed: {e:?}");
+                    return;
+                }
+            }
+        }
+    }
+
     pub(crate) fn layout_name(&self) -> String {
         let layouts = self.family.layouts;
-        if layouts.len() == 1 || self.plugin.load(Ordering::Relaxed) != 0 {
+        if self.layout_known.load(Ordering::Relaxed) {
             return layouts[self.plugin.load(Ordering::Relaxed)].name.to_owned();
         }
         layouts.iter().map(|l| l.name).collect::<Vec<_>>().join(" or ")
     }
 
     pub(crate) fn bus_time_is_interrupt_time(&self) -> bool {
-        self.family.layouts[self.plugin.load(Ordering::Relaxed)] == layout::V0_9_8_1
+        self.layout_known.load(Ordering::Relaxed)
+            && self.family.layouts[self.plugin.load(Ordering::Relaxed)] == layout::V0_9_8_1
     }
 
     pub(crate) fn imported(&self) -> Result<Vec<(i32, Location)>> {
@@ -206,6 +242,7 @@ impl Vhci {
             match self.ioctl(code, &mut buf, len, timeout) {
                 Ok(n) if n >= PLUGIN_PORT_AT + 4 => {
                     self.plugin.store(index, Ordering::Relaxed);
+                    self.layout_known.store(true, Ordering::Relaxed);
                     let port = i32::from_le_bytes(buf[PLUGIN_PORT_AT..PLUGIN_PORT_AT + 4].try_into().unwrap());
                     if port <= 0 {
                         return Err(Error::new(ErrorKind::AttachFailed, format!("usbip-win2 returned port {port}")));

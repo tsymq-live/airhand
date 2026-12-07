@@ -10,6 +10,7 @@ export type MicControl = { port: MessagePort | null };
 
 class AirhandMic extends AudioWorkletProcessor {
   private out: MessagePort | null = null;
+  private alive = true;
   private readonly step = sampleRate / MIC_RATE;
   private pos = 1;
   private prev = 0;
@@ -22,12 +23,13 @@ class AirhandMic extends AudioWorkletProcessor {
       this.out?.close();
       this.out = e.data.port;
       this.n = 0;
+      if (e.data.port === null) this.alive = false;
     };
   }
 
   process(inputs: Float32Array[][]): boolean {
     const chans = inputs[0];
-    if (!this.out || !chans || chans.length === 0) return true;
+    if (!this.alive || !this.out || !chans || chans.length === 0) return this.alive;
     const len = chans[0].length;
     for (let i = 0; i < len; i++) {
       let x = 0;
@@ -40,7 +42,7 @@ class AirhandMic extends AudioWorkletProcessor {
       this.pos -= 1;
       this.prev = x;
     }
-    return true;
+    return this.alive;
   }
 
   private emit(v: number) {

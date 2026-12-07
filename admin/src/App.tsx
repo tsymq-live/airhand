@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Layout, type ThemeMode } from "./components/Layout";
 import { ToastProvider, useToast } from "./components/Toast";
-import { api, ApiRequestError } from "./lib/api";
+import { api, ApiRequestError, isAbortError, onUnauthorized } from "./lib/api";
 import { apiErrorMessage, detectInitialLang, dictionaries, I18nContext, useI18n, type Lang } from "./lib/i18n";
 import {
   defaultLandingPath,
@@ -51,6 +51,10 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const { lang, t } = useI18n();
   const { toast } = useToast();
   const { route, navigate } = useRouter();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const bootAbortRef = useRef<AbortController | null>(null);
+  const bootSeqRef = useRef(0);
 
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -59,23 +63,44 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const [releaseInfo, setReleaseInfo] = useState<LatestReleaseInfo | null>(null);
 
   const bootstrap = useCallback(async () => {
+    bootAbortRef.current?.abort();
+    const ac = new AbortController();
+    bootAbortRef.current = ac;
+    const seq = ++bootSeqRef.current;
     setBooting(true);
     setBootError(null);
     try {
       const [h, meRes] = await Promise.all([
-        api.health(),
-        api.me().catch((err: unknown) => (err instanceof ApiRequestError && err.status === 401 ? null : Promise.reject(err))),
+        api.health(ac.signal),
+        api.me(ac.signal).catch((err: unknown) => (err instanceof ApiRequestError && err.status === 401 ? null : Promise.reject(err))),
       ]);
+      if (bootSeqRef.current !== seq) return;
       setHealth(h);
       setUser(meRes ? meRes.user : null);
-    } catch (err) { setBootError(apiErrorMessage(err, t)); }
-    finally { setBooting(false); }
-  }, [t]);
-
-  useEffect(() => { void bootstrap(); }, [bootstrap]);
-  useEffect(() => {
-    void api.latestRelease().then(setReleaseInfo).catch(() => {});
+    } catch (err) {
+      if (isAbortError(err) || bootSeqRef.current !== seq) return;
+      setBootError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (bootSeqRef.current === seq) setBooting(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void bootstrap();
+    return () => {
+      bootAbortRef.current?.abort();
+    };
+  }, [bootstrap]);
+  useEffect(() => {
+    const ac = new AbortController();
+    void api.latestRelease(ac.signal).then(setReleaseInfo).catch(() => {});
+    return () => {
+      ac.abort();
+    };
+  }, []);
+  useEffect(() => onUnauthorized(() => {
+    setUser(null);
+  }), []);
 
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.health()); } catch {   }

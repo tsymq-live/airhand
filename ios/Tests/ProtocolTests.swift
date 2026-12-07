@@ -39,6 +39,7 @@ final class ProtocolTests: XCTestCase {
                 case Media.video:
                     let v = Media.video(b)!
                     XCTAssertEqual(Int(v.seq), s.int("seq"), name)
+                    XCTAssertEqual(Int(v.stream), s.int("stream") ?? 0, name)
                     XCTAssertEqual(v.key, s.bool("key"), name)
                     XCTAssertEqual(v.codec.wire, s.str("codec"), name)
                     XCTAssertEqual(v.width, s.int("width"), name)
@@ -245,6 +246,23 @@ final class CodecTests: XCTestCase {
         }
     }
 
+    func testAV1ObusRejectsOverflowAndUnterminatedLeb128() {
+        let shiftOverflow: [UInt8] = [0x0a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0]
+        shiftOverflow.withUnsafeBytes { XCTAssertTrue(AV1.obus($0).isEmpty) }
+
+        let unterminated: [UInt8] = [0x0a, 0x81, 0x81]
+        unterminated.withUnsafeBytes { XCTAssertTrue(AV1.obus($0).isEmpty) }
+
+        let truncatedExt: [UInt8] = [0x0e]
+        truncatedExt.withUnsafeBytes { XCTAssertTrue(AV1.obus($0).isEmpty) }
+
+        let oversizedPayload: [UInt8] = [0x0a, 0x05, 1, 2]
+        oversizedPayload.withUnsafeBytes { XCTAssertTrue(AV1.obus($0).isEmpty) }
+
+        let validThenMalformed: [UInt8] = [0x12, 0, 0x0a, 0x81]
+        validThenMalformed.withUnsafeBytes { XCTAssertEqual(AV1.obus($0).map(\.type), [2]) }
+    }
+
     func testAV1ConfigRecord() {
         var bits: [Int] = []
         func put(_ v: Int, _ n: Int) { for i in (0..<n).reversed() { bits.append((v >> i) & 1) } }
@@ -372,3 +390,76 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(o.events, ["touch-down", "touch-move", "touch-up"])
     }
 }
+
+final class SecurityAndTrustTests: XCTestCase {
+    func testClipFilesPathAndSegmentValidation() {
+        XCTAssertFalse(ClipFiles.isValidSegment(""))
+        XCTAssertFalse(ClipFiles.isValidSegment("."))
+        XCTAssertFalse(ClipFiles.isValidSegment(".."))
+        XCTAssertFalse(ClipFiles.isValidSegment("a/b"))
+        XCTAssertFalse(ClipFiles.isValidSegment("a\\b"))
+        XCTAssertFalse(ClipFiles.isValidSegment("a:b"))
+        XCTAssertFalse(ClipFiles.isValidSegment("a\0b"))
+        XCTAssertFalse(ClipFiles.isValidSegment("a\nb"))
+        XCTAssertFalse(ClipFiles.isValidSegment("a\u{7f}b"))
+        XCTAssertTrue(ClipFiles.isValidSegment("report-2026.pdf"))
+        XCTAssertTrue(ClipFiles.isValidSegment("报告.txt"))
+
+        XCTAssertFalse(ClipFiles.isValidPath([]))
+        XCTAssertFalse(ClipFiles.isValidPath(["dir", "..", "secret"]))
+        XCTAssertFalse(ClipFiles.isValidPath(Array(repeating: "a", count: ClipFiles.maxPathDepth + 1)))
+        XCTAssertTrue(ClipFiles.isValidPath(Array(repeating: "a", count: ClipFiles.maxPathDepth)))
+        XCTAssertTrue(ClipFiles.isValidPath(["docs", "sub", "file.txt"]))
+    }
+
+    func testClipFilesSanitizeOfferName() {
+        var used = Set<String>()
+        XCTAssertEqual(ClipFiles.sanitizeOfferName("..", used: &used), "file")
+        XCTAssertEqual(ClipFiles.sanitizeOfferName("   ", used: &used), "file (2)")
+        XCTAssertEqual(ClipFiles.sanitizeOfferName("doc.txt", used: &used), "doc.txt")
+        XCTAssertEqual(ClipFiles.sanitizeOfferName("doc.txt", used: &used), "doc (2).txt")
+        let dirty = ClipFiles.sanitizeOfferName("dir/sub:name\0.bin", used: &used)
+        XCTAssertTrue(ClipFiles.isValidSegment(dirty))
+        XCTAssertFalse(dirty.contains("/"))
+        XCTAssertFalse(dirty.contains(":"))
+        XCTAssertFalse(dirty.contains("\0"))
+    }
+
+    func testAppSettingsTrustedHostsRoundtripAndLegacyMigration() throws {
+        var s = AppSettings()
+        s.server = "https://A.Example.com:8443"
+        s.learnTrust(server: "https://a.example.com:8443", fp: "fp-a")
+        s.learnTrust(server: "https://B.Example.com", fp: "fp-b")
+        XCTAssertEqual(s.learnedFp, "fp-a")
+
+        s.server = "https://b.example.com"
+        XCTAssertEqual(s.learnedFp, "fp-b")
+
+        let data = try JSONEncoder().encode(s)
+        var decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(decoded.trustedHosts["https://a.example.com:8443"], "fp-a")
+        XCTAssertEqual(decoded.trustedHosts["https://b.example.com"], "fp-b")
+        decoded.server = "https://A.EXAMPLE.COM:8443"
+        XCTAssertEqual(decoded.learnedFp, "fp-a")
+
+        let legacyJson = """
+        {"server":"https://Legacy.Example.com","trustServer":"https://Legacy.Example.com","trustFp":"fp-legacy"}
+        """.data(using: .utf8)!
+        let migrated = try JSONDecoder().decode(AppSettings.self, from: legacyJson)
+        XCTAssertEqual(migrated.trustedHosts, ["https://legacy.example.com": "fp-legacy"])
+        XCTAssertEqual(migrated.learnedFp, "fp-legacy")
+        XCTAssertEqual(migrated.trustsJson["https://legacy.example.com"], "fp-legacy")
+    }
+
+    func testBuildOauthUrlOmitsPollSecretAndEncodesParams() {
+        let url = AccountManager.buildOauthUrl(
+            base: "https://api.example.com///",
+            provider: "custom/oidc",
+            ticketId: "t+1/a=b&c"
+        )
+        XCTAssertEqual(url, "https://api.example.com/api/auth/oauth/custom%2Foidc/start?ticketId=t%2B1%2Fa%3Db%26c")
+        XCTAssertFalse(url.contains("poll_secret"))
+        XCTAssertFalse(url.contains("pollSecret"))
+    }
+}
+

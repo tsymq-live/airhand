@@ -2950,3 +2950,203 @@ async fn session_debug_collects_host_controller_and_center_stats() {
     assert!(report.ai_report.contains("host-debug-test"));
     assert!(report.ai_report.contains("ctrl-debug-test"));
 }
+
+#[tokio::test]
+async fn unknown_datagram_kinds_are_dropped_and_guest_control_burst_is_bounded_and_killable() {
+    use crate::settings::SettingsDefaults;
+    use airhand_proto::{SessionHeader, datagram};
+
+    let defaults = SettingsDefaults {
+        guest_relay_kbps: 160,
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let (_, alice_tok) = mk_user(&broker, "alice").await;
+
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut guest_ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let guest_grant = ask(&mut guest_ctrl, 1, host_id.code, None).await.unwrap();
+    assert!(guest_grant.guest_throttled);
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    let guest_sid = guest_grant.session_id;
+
+    let mut auth_host_cfg = cfg.clone();
+    auth_host_cfg.auth_token = Some(alice_tok.clone());
+    let (mut auth_host, auth_id) = register(&auth_host_cfg, None).await;
+    let mut auth_ctrl = connect_signal(&auth_host_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    let auth_grant = ask(&mut auth_ctrl, 1, auth_id.code, None).await.unwrap();
+    assert!(!auth_grant.guest_throttled);
+    assert!(matches!(
+        next(&mut auth_host).await,
+        ServerMsg::Incoming { .. }
+    ));
+    let auth_sid = auth_grant.session_id;
+
+    // Unknown datagram kind (2) must be dropped before valid AUDIO datagram.
+    let mut bad_dg = Vec::with_capacity(datagram::HEADER + 3);
+    bad_dg.extend_from_slice(&datagram::header(guest_sid, 2));
+    bad_dg.extend_from_slice(b"bad");
+    host.conn.send_datagram(bad_dg.into()).unwrap();
+
+    let mut ok_dg = Vec::with_capacity(datagram::HEADER + 4);
+    ok_dg.extend_from_slice(&datagram::header(guest_sid, datagram::AUDIO));
+    ok_dg.extend_from_slice(b"good");
+    host.conn.send_datagram(ok_dg.into()).unwrap();
+
+    let got_dg = timeout(Duration::from_secs(2), guest_ctrl.conn.read_datagram())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(datagram::kind(&got_dg), Some(datagram::AUDIO));
+    assert_eq!(&got_dg[datagram::HEADER..], b"good");
+
+    // Sustained guest Control stream (> 64 KiB min_burst at 160 kbps) must be throttled.
+    let ctrl_tx = open_lane(&host.conn, guest_sid, SessionLane::Control)
+        .await
+        .unwrap();
+    let mut ctrl_rx = timeout(Duration::from_secs(2), guest_ctrl.conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut hdr = [0u8; SessionHeader::LEN];
+    ctrl_rx.read_exact(&mut hdr).await.unwrap();
+
+    let started = Instant::now();
+    let payload = vec![0xabu8; 90 * 1024];
+    let send_task = tokio::spawn(async move {
+        let mut s = ctrl_tx;
+        s.write_all(&payload).await.unwrap();
+        s.finish().unwrap();
+    });
+    let got = timeout(Duration::from_secs(10), ctrl_rx.read_to_end(256 * 1024))
+        .await
+        .unwrap()
+        .unwrap();
+    send_task.await.unwrap();
+    assert_eq!(got.len(), 90 * 1024);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(400),
+        "sustained guest control transfer past burst should be throttled, took {elapsed:?}"
+    );
+
+    wait_until("guest session cleared after control FIN", || {
+        !broker.sessions.lock().contains_key(&guest_sid)
+    })
+    .await;
+
+    // Spin a live pure-guest session and verify kick_guest_sessions() kills it while sparing auth_sid.
+    let mut guest_ctrl2 = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let guest_grant2 = ask(&mut guest_ctrl2, 1, host_id.code, None).await.unwrap();
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    let guest_sid2 = guest_grant2.session_id;
+    assert_eq!(broker.kick_guest_sessions(), 1);
+    assert!(!broker.sessions.lock().contains_key(&guest_sid2));
+    assert!(broker.sessions.lock().contains_key(&auth_sid));
+}
+
+#[tokio::test]
+async fn debug_report_requires_matching_conn_and_session_and_cleans_waiter_on_cancel() {
+    let (broker, cfg) = start().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let sid = ask(&mut ctrl, 1, id.code, None).await.unwrap().session_id;
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+
+    {
+        let probe = broker.collect_session_debug(sid);
+        tokio::pin!(probe);
+        let h_req = tokio::select! {
+            _ = &mut probe => panic!("collect_session_debug resolved unexpectedly"),
+            msg = next(&mut host) => match msg {
+                ServerMsg::SessionDebugRequest { req_id, session_id } => {
+                    assert_eq!(session_id, sid);
+                    req_id
+                }
+                other => panic!("expected host SessionDebugRequest, got {other:?}"),
+            }
+        };
+        let _c_req = tokio::select! {
+            _ = &mut probe => panic!("collect_session_debug resolved unexpectedly"),
+            msg = next(&mut ctrl) => match msg {
+                ServerMsg::SessionDebugRequest { req_id, session_id } => {
+                    assert_eq!(session_id, sid);
+                    req_id
+                }
+                other => panic!("expected ctrl SessionDebugRequest, got {other:?}"),
+            }
+        };
+
+        assert_eq!(broker.debug_waiters.lock().unwrap().len(), 2);
+
+        // Wrong session_id from host connection and right req_id from wrong connection (ctrl)
+        // must both be ignored.
+        write_msg(
+            &mut host.send,
+            &ClientMsg::SessionDebugReport {
+                req_id: h_req,
+                session_id: sid ^ 1,
+                payload_json: "{}".into(),
+            },
+        )
+        .await
+        .unwrap();
+        write_msg(
+            &mut ctrl.send,
+            &ClientMsg::SessionDebugReport {
+                req_id: h_req,
+                session_id: sid,
+                payload_json: "{}".into(),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(broker.debug_waiters.lock().unwrap().len(), 2);
+    }
+
+    // Dropping the canceled probe future must immediately remove both waiters via Drop guard.
+    assert!(broker.debug_waiters.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn released_host_rejects_connect_and_resume_immediately() {
+    let (broker, cfg) = start().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let resume = ask(&mut ctrl, 1, id.code, None).await.unwrap().resume;
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+
+    write_msg(&mut host.send, &ClientMsg::Release)
+        .await
+        .unwrap();
+    wait_until("server marked host released", || {
+        broker
+            .hosts
+            .lock()
+            .get(&id.code)
+            .is_some_and(|h| h.released)
+    })
+    .await;
+
+    assert_eq!(
+        ask(&mut ctrl, 2, id.code, None).await.unwrap_err(),
+        ConnectError::NotFound
+    );
+    assert_eq!(
+        ask(&mut ctrl, 3, id.code, Some(resume)).await.unwrap_err(),
+        ConnectError::Revoked
+    );
+    assert_eq!(waiter_count(&broker), 0);
+
+    host.conn.close(VarInt::from_u32(0), b"");
+    wait_until("host gone", || broker.stats().hosts == 0).await;
+
+    assert_eq!(
+        ask(&mut ctrl, 4, id.code, Some(resume)).await.unwrap_err(),
+        ConnectError::Revoked
+    );
+    assert_eq!(waiter_count(&broker), 0);
+}

@@ -164,23 +164,27 @@ pub struct Router {
 
 #[derive(Default)]
 struct RouterState {
-    sessions: HashMap<u64, Feed>,
+    next_token: u64,
+    sessions: HashMap<u64, (u64, Feed)>,
     early: VecDeque<(Instant, SessionHeader, RecvStream)>,
 }
 
 pub struct Registration {
     router: Arc<Router>,
     session_id: u64,
+    token: u64,
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.router
-            .state
-            .lock()
-            .unwrap()
+        let mut st = self.router.state.lock().unwrap();
+        if st
             .sessions
-            .remove(&self.session_id);
+            .get(&self.session_id)
+            .is_some_and(|(t, _)| *t == self.token)
+        {
+            st.sessions.remove(&self.session_id);
+        }
     }
 }
 
@@ -195,11 +199,16 @@ impl Router {
 
     pub fn register(self: &Arc<Self>, session_id: u64) -> (Inbox, Registration) {
         let inbox = Inbox::new();
+        let now = Instant::now();
         let mut st = self.state.lock().unwrap();
-        st.sessions.insert(session_id, inbox.feed.clone());
+        st.next_token = st.next_token.wrapping_add(1);
+        let token = st.next_token;
+        st.sessions.insert(session_id, (token, inbox.feed.clone()));
         let early = std::mem::take(&mut st.early);
         for (at, h, recv) in early {
-            if h.session_id == session_id {
+            if now.saturating_duration_since(at) > EARLY_TTL {
+                stop(recv);
+            } else if h.session_id == session_id {
                 inbox.feed.stream(h.lane, recv, Via::Relay);
             } else {
                 st.early.push_back((at, h, recv));
@@ -209,20 +218,21 @@ impl Router {
         let reg = Registration {
             router: self.clone(),
             session_id,
+            token,
         };
         (inbox, reg)
     }
 
     fn stream(&self, h: SessionHeader, recv: RecvStream) {
         let mut st = self.state.lock().unwrap();
-        if let Some(feed) = st.sessions.get(&h.session_id) {
+        if let Some((_, feed)) = st.sessions.get(&h.session_id) {
             return feed.stream(h.lane, recv, Via::Relay);
         }
         let now = Instant::now();
         while st
             .early
             .front()
-            .is_some_and(|(at, ..)| now.duration_since(*at) > EARLY_TTL)
+            .is_some_and(|(at, ..)| now.saturating_duration_since(*at) > EARLY_TTL)
             || st.early.len() >= EARLY_STREAMS
         {
             if let Some((_, _, old)) = st.early.pop_front() {
@@ -236,7 +246,7 @@ impl Router {
         let Some(session_id) = datagram::session(&d) else {
             return;
         };
-        if let Some(feed) = self.state.lock().unwrap().sessions.get(&session_id) {
+        if let Some((_, feed)) = self.state.lock().unwrap().sessions.get(&session_id) {
             feed.datagram(d, Via::Relay);
         }
     }
@@ -261,6 +271,11 @@ impl Router {
                     }
                 }
             }
+        }
+        let mut st = self.state.lock().unwrap();
+        st.sessions.clear();
+        while let Some((_, _, old)) = st.early.pop_front() {
+            stop(old);
         }
     }
 }

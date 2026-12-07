@@ -198,11 +198,19 @@ async fn write_audio(
             continue;
         };
         let direct = paths.media();
-        let conn = direct.as_ref().unwrap_or(paths.relay());
-        let d = sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?;
-        match send_datagram(conn, Bytes::from(d), AUDIO_WAIT).await {
+        let d = Bytes::from(sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?);
+        if let Some(conn) = direct {
+            match send_datagram(&conn, d.clone(), AUDIO_WAIT).await {
+                Ok(()) => continue,
+                Err(e) => {
+                    debug!("dropped an audio packet on the direct path: {e}");
+                    paths.report_broken(&conn);
+                }
+            }
+        }
+        match send_datagram(paths.relay(), d, AUDIO_WAIT).await {
             Ok(()) => {}
-            Err(SendDatagramError::ConnectionLost(e)) if direct.is_none() => return Err(e.into()),
+            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
             Err(e) => debug!("dropped an audio packet: {e}"),
         }
     }

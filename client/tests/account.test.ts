@@ -299,6 +299,8 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
     "rememberSession",
     "rememberPrefs",
     "flushCloudPrefsSync",
+    "forgetDevice",
+    "quit",
     "isOwnedCode",
     "unbindOwnedDevice",
     "logoutAccount",
@@ -705,5 +707,102 @@ test("登录/注册/验证/初始化自动返回 hostBound，退出登录清空 
   assert.equal(h.sandbox.store.get().account.hostBound.deviceId, "dev-auto-0");
 
   stop();
+});
+
+test("退出登录或切换账号时丢弃过期的 loadCloudDevices 结果，不覆盖 store.cloud", async () => {
+  const h = accountHarness({ signedIn: true });
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  let resolveOld!: (v: any) => void;
+  let callIdx = 0;
+  h.sandbox.api.account.listDevices = () => {
+    callIdx++;
+    if (callIdx === 1) {
+      return new Promise((res) => { resolveOld = res; });
+    }
+    return Promise.resolve({
+      ownedDevices: [{
+        id: "own-u2", userId: "u2", ownerUsername: "bob", groupId: null,
+        code: 999888, hostname: "Bob-Box", os: "Linux", alias: "Bob",
+        hostKey: "dd".repeat(32), prefs: {}, createdAt: 1, lastSeenAt: 1,
+        online: true, activeSessions: 0, liveName: null, liveOs: null,
+      }],
+      savedDevices: [],
+      groups: [],
+    });
+  };
+
+  const stalePromise = h.sandbox.loadCloudDevices();
+  await h.sandbox.logoutAccount();
+  assert.equal(h.sandbox.store.get().cloud, null);
+
+  resolveOld({ ownedDevices: [], savedDevices: [], groups: [{ id: "stale", name: "Stale", sortOrder: 0, createdAt: 1 }] });
+  assert.equal(await stalePromise, null);
+  assert.equal(h.sandbox.store.get().cloud, null);
+
+  let resolveU1!: (v: any) => void;
+  callIdx = 0;
+  h.emitChanged(mkAccountState({ user: mkUser("u1", "alice") }));
+  resolveU1 = resolveOld;
+  h.emitChanged(mkAccountState({ user: mkUser("u2", "bob") }));
+  await tick();
+  assert.equal(h.sandbox.store.get().cloud.ownedDevices[0].id, "own-u2");
+
+  resolveU1({ ownedDevices: [], savedDevices: [], groups: [{ id: "u1-stale", name: "U1", sortOrder: 0, createdAt: 1 }] });
+  await tick();
+  assert.equal(h.sandbox.store.get().cloud.ownedDevices[0].id, "own-u2");
+
+  stop();
+});
+
+test("logoutAccount 与 forgetDevice 会取消尚未触发的云端偏好防抖同步", async () => {
+  const h = accountHarness({ signedIn: true });
+  const stop = h.sandbox.initAccount();
+  await tick();
+  h.calls.length = 0;
+
+  const s1 = new h.sandbox.RemoteSession("555666", { codec: "h264", fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true }, null, null);
+  h.sandbox.rememberPrefs(s1);
+  await h.sandbox.logoutAccount();
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(
+    h.calls.some((c) => c.method === "upsertSaved" || c.method === "updateOwned" || c.method === "updateSaved"),
+    false,
+  );
+
+  h.emitChanged(mkAccountState({ user: mkUser("u1", "alice") }));
+  await tick();
+  h.calls.length = 0;
+  h.sandbox.rememberPrefs(s1);
+  h.sandbox.forgetDevice("555666");
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(
+    h.calls.some((c) => c.method === "upsertSaved" || c.method === "updateOwned" || c.method === "updateSaved"),
+    false,
+  );
+
+  stop();
+});
+
+test("quit 在关闭窗口前销毁所有活动会话", async () => {
+  const h = accountHarness({ signedIn: false });
+  const order: string[] = [];
+  h.sandbox.api.frame = {
+    destroy: async () => { order.push("destroy"); },
+  };
+  h.sandbox.store.add({
+    id: "sess-1", code: "111111", kind: "desktop",
+    setVisible() {}, setForeground() {},
+    dispose() { order.push("dispose:1"); },
+  });
+  h.sandbox.store.add({
+    id: "sess-2", code: "222222", kind: "terminal",
+    setVisible() {}, setForeground() {},
+    dispose() { order.push("dispose:2"); },
+  });
+
+  await h.sandbox.quit();
+  assert.deepEqual(order, ["dispose:1", "dispose:2", "destroy"]);
 });
 

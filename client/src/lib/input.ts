@@ -29,7 +29,7 @@ export function isLockShortcut(e: KeyboardEvent): boolean {
 
 type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void };
 
-export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number };
+export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number } | null;
 
 export class RemoteInput {
   private canvas: HTMLElement;
@@ -81,6 +81,8 @@ export class RemoteInput {
   private frac = { x: 0, y: 0 };
   private escHeld = false;
   private escTimer: ReturnType<typeof setTimeout> | undefined;
+  private pasteTimer: ReturnType<typeof setTimeout> | undefined;
+  private pasteCode: string | null = null;
 
   onModeChange: (() => void) | null = null;
   onMouseMode: ((mode: MouseMode) => void) | null = null;
@@ -154,6 +156,7 @@ export class RemoteInput {
     this.timer = undefined;
     this.scheduled = false;
     this.queue = [];
+    this.cancelPaste();
     this.pressed.clear();
     this.chordMap = null;
     this.swallowed.clear();
@@ -171,7 +174,10 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.cancelPaste();
     this.pressed.clear();
+    this.swallowed.clear();
+    this.swallowing = false;
     this.chordMap = null;
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
@@ -182,7 +188,8 @@ export class RemoteInput {
   repoint(at?: Point) {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
     if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
-    this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
+    const p = this.pos(this.lastPointer);
+    if (p) this.enqueue([{ type: "mouseMove", ...p }], false);
   }
 
   enqueue(events: InputEvent[], urgent: boolean) {
@@ -268,6 +275,11 @@ export class RemoteInput {
     clearTimeout(this.escTimer);
     this.escTimer = undefined;
   }
+  private cancelPaste() {
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = undefined;
+    this.pasteCode = null;
+  }
 
   private lock() {
     const c = this.canvas as unknown as Lockable;
@@ -316,10 +328,11 @@ export class RemoteInput {
     this.enqueue([{ type: "mouseDelta", dx, dy }], false);
   }
 
-  private pos(e: Point): { x: number; y: number; stream?: number } {
+  private pos(e: Point): { x: number; y: number; stream?: number } | null {
     if (this.locate) {
-      const { x, y, stream } = this.locate(e.clientX, e.clientY);
-      return stream ? { x, y, stream } : { x, y };
+      const res = this.locate(e.clientX, e.clientY);
+      if (!res) return null;
+      return res.stream ? { x: res.x, y: res.y, stream: res.stream } : { x: res.x, y: res.y };
     }
     const r = this.canvas.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width))),
@@ -365,7 +378,9 @@ export class RemoteInput {
       if (buttons.length) this.enqueue(buttons, true);
     } else {
       this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
-      this.enqueue([{ type: "mouseMove", ...this.pos(e) }, ...buttons], urgent || buttons.length > 0);
+      const p = this.pos(e);
+      if (p) this.enqueue([{ type: "mouseMove", ...p }, ...buttons], urgent || buttons.length > 0);
+      else if (buttons.length) this.enqueue(buttons, true);
     }
     if (buttons.length) this.settleRemoteCursor();
   }
@@ -383,12 +398,22 @@ export class RemoteInput {
         this.lockRetryAt = performance.now() + LOCK_RETRY_MS;
         this.onModeChange?.();
       }, { signal });
+      const win = doc.defaultView;
+      if (win) {
+        win.addEventListener("pointerup", (e) => {
+          if (this.swallowing && e.buttons === 0) this.swallowing = false;
+        }, { signal });
+        win.addEventListener("pointercancel", () => {
+          this.swallowing = false;
+        }, { signal });
+      }
     }
     on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
       e.preventDefault(); this.focus();
       if (this.gamePaused) {
+        try { c.setPointerCapture(e.pointerId); } catch {}
         this.swallowing = true;
         this.lock();
         return;
@@ -430,10 +455,18 @@ export class RemoteInput {
         e.stopPropagation();
         const code = physicalCode(e);
         if (!code) return;
+        this.cancelPaste();
         this.snapshotChordMap();
         this.pressed.add(code);
         const mapped = this.outgoingCode(code);
-        setTimeout(() => this.enqueue([{ type: "key", code: mapped, down: true }], true), 0);
+        const gen = this.generation;
+        this.pasteCode = code;
+        this.pasteTimer = setTimeout(() => {
+          this.pasteTimer = undefined;
+          this.pasteCode = null;
+          if (gen !== this.generation || !this._interactive || !this.pressed.has(code)) return;
+          this.enqueue([{ type: "key", code: mapped, down: true }], true);
+        }, 0);
         return;
       }
       const code = physicalCode(e);
@@ -450,8 +483,8 @@ export class RemoteInput {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) {
-          this.swallowed.add(code);
           this.releaseAll();
+          this.swallowed.add(code);
           this.onLocalConsoleShortcut?.(e);
         }
         return;
@@ -460,15 +493,15 @@ export class RemoteInput {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) {
-          this.swallowed.add(code);
           this.releaseAll();
+          this.swallowed.add(code);
           this.onLocalFullscreen?.();
         }
         return;
       }
       if (action === "local-system") {
-        this.swallowed.add(code);
         if (!e.repeat) this.releaseAll();
+        this.swallowed.add(code);
         return;
       }
       e.preventDefault();
@@ -489,6 +522,14 @@ export class RemoteInput {
       const code = physicalCode(e);
       if (!code) return;
       if (this.swallowed.delete(code)) return;
+      if (code === this.pasteCode) {
+        this.cancelPaste();
+        e.preventDefault();
+        e.stopPropagation();
+        this.pressed.delete(code);
+        if (!this.pressed.size) this.chordMap = null;
+        return;
+      }
       e.preventDefault(); e.stopPropagation();
       if (code === "Escape") this.cancelEscHold();
       const out = this.outgoingCode(code);

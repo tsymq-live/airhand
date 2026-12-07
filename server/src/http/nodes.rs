@@ -63,7 +63,7 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CenterToEdge>(64);
     let nodes = state.broker.nodes().clone();
-    let conn_seq = nodes.connect_node(node.clone(), cmd_tx);
+    let (conn_seq, mut close_rx) = nodes.connect_node(node.clone(), cmd_tx);
 
     let hello = match timeout(Duration::from_secs(10), ws_rx.next()).await {
         Ok(Some(Ok(WsMessage::Text(txt)))) => serde_json::from_str::<EdgeToCenter>(&txt).ok(),
@@ -84,19 +84,22 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
         return;
     };
 
-    if let Ok(updated) = state
+    node = match state
         .store
         .mark_relay_node_hello(&node_id, &public_addr, &cert_fp, &version, &region_hint)
         .await
     {
-        node = updated;
-    } else {
-        if !public_addr.trim().is_empty() {
-            node.public_addr = public_addr;
+        Ok(updated) => updated,
+        Err(e) => {
+            warn!(%node_id, err = ?e, "failed to record edge node hello; closing WSS connection");
+            if nodes.disconnect_node(&node_id, conn_seq) {
+                state.broker.handle_edge_node_offline(&node_id);
+                let _ = state.store.mark_relay_node_offline(&node_id).await;
+            }
+            let _ = ws_tx.close().await;
+            return;
         }
-        node.cert_fp = cert_fp;
-        node.version = version;
-    }
+    };
     let node_name = node.name.clone();
     nodes.on_hello(&node_id, conn_seq, node.clone());
     info!(%node_id, %node_name, addr = %node.public_addr, "edge relay node WSS connected");
@@ -120,17 +123,43 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
         return;
     }
 
-    let mut last_db_touch = Instant::now() - Duration::from_secs(60);
+    let mut last_db_touch: Option<Instant> = None;
+    let mut last_activity = Instant::now();
+    let mut ping_tick = tokio::time::interval(Duration::from_secs(15));
+    ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ping_tick.tick().await;
+    let wait_close = async {
+        while !*close_rx.borrow_and_update() {
+            if close_rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::pin!(wait_close);
     loop {
         tokio::select! {
+            _ = &mut wait_close => {
+                let _ = ws_tx.close().await;
+                break;
+            }
+            _ = ping_tick.tick() => {
+                if last_activity.elapsed() > Duration::from_secs(30) {
+                    warn!(%node_id, "edge node WSS heartbeat/pong timed out");
+                    let _ = ws_tx.close().await;
+                    break;
+                }
+                if ws_tx.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             cmd = cmd_rx.recv() => {
                 let Some(cmd) = cmd else { break };
-                let revoke = matches!(cmd, CenterToEdge::RevokeNode);
+                let close_after = matches!(cmd, CenterToEdge::RevokeNode | CenterToEdge::Superseded);
                 let txt = serde_json::to_string(&cmd).unwrap();
                 if ws_tx.send(WsMessage::Text(txt.into())).await.is_err() {
                     break;
                 }
-                if revoke {
+                if close_after {
                     let _ = ws_tx.close().await;
                     break;
                 }
@@ -138,6 +167,7 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
             msg = ws_rx.next() => {
                 match msg {
                     Some(Ok(WsMessage::Text(txt))) => {
+                        last_activity = Instant::now();
                         match serde_json::from_str::<EdgeToCenter>(&txt) {
                             Ok(EdgeToCenter::NodeHeartbeat {
                                 active_sessions,
@@ -149,15 +179,17 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
                                 nodes.on_heartbeat(
                                     &node_id,
                                     conn_seq,
-                                    active_sessions,
-                                    current_bps,
-                                    relay_total_bytes,
-                                    file_total_bytes,
-                                    sessions.clone(),
+                                    crate::nodes::EdgeHeartbeat {
+                                        active_sessions,
+                                        current_bps,
+                                        relay_total_bytes,
+                                        file_total_bytes,
+                                        sessions: sessions.clone(),
+                                    },
                                 );
                                 state.broker.sync_edge_heartbeat(&node_id, &node_name, &sessions);
-                                if last_db_touch.elapsed() >= Duration::from_secs(15) {
-                                    last_db_touch = Instant::now();
+                                if last_db_touch.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                                    last_db_touch = Some(Instant::now());
                                     let store = state.store.clone();
                                     let nid = node_id.clone();
                                     tokio::spawn(async move {
@@ -189,19 +221,28 @@ async fn handle_node_ws(socket: WebSocket, state: HttpState, mut node: RelayNode
                                 debug,
                                 error,
                             }) => {
-                                nodes.resolve_session_debug(req_id, found, debug, error);
+                                nodes.resolve_session_debug(
+                                    &node_id,
+                                    req_id,
+                                    found,
+                                    debug.map(|b| *b),
+                                    error,
+                                );
                             }
                             Ok(EdgeToCenter::NodeHello { .. }) => {}
                             Err(e) => debug!(%node_id, "ignoring malformed edge WSS message: {e}"),
                         }
                     }
                     Some(Ok(WsMessage::Ping(p))) => {
+                        last_activity = Instant::now();
                         if ws_tx.send(WsMessage::Pong(p)).await.is_err() {
                             break;
                         }
                     }
+                    Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => {
+                        last_activity = Instant::now();
+                    }
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
-                    _ => {}
                 }
             }
         }
@@ -221,7 +262,7 @@ fn control_plane_meta(state: &HttpState, ctx: &ClientCtx) -> (Option<String>, St
             format!("{scheme}://{h}")
         })
     });
-    (url, state.broker.cert_fingerprint().to_string())
+    (url, state.http_cert_fp.clone())
 }
 
 pub async fn list_nodes(

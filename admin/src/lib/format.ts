@@ -106,37 +106,43 @@ export interface RelayDockerParams {
 }
 
 const shellEscape = (val: string) => `'${val.replace(/'/g, "'\"'\"'")}'`;
+const cleanSingleLine = (val: string) => val.replace(/[\r\n\0]+/g, " ").trim();
+const SAFE_IMAGE_RE = /^[A-Za-z0-9._:/@-]+$/;
 const serviceName = (raw?: string) =>
   (raw ?? "airhand-plus-relay").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "airhand-plus-relay";
 
 function relayEnvVars(p: RelayDockerParams): Array<[string, string]> {
-  const env: Array<[string, string]> = [["AIRHAND_MODE", "relay"], ["AIRHAND_CONTROL_URL", p.controlUrl.trim()]];
-  if (p.controlCertFp?.trim()) env.push(["AIRHAND_CONTROL_FP", p.controlCertFp.trim()]);
-  env.push(["AIRHAND_RELAY_TOKEN", p.nodeToken.trim()]);
-  if (p.publicAddr?.trim()) env.push(["AIRHAND_RELAY_PUBLIC_ADDR", p.publicAddr.trim()]);
-  if (p.region?.trim()) env.push(["AIRHAND_RELAY_REGION", p.region.trim()]);
+  const env: Array<[string, string]> = [["AIRHAND_MODE", "relay"], ["AIRHAND_CONTROL_URL", cleanSingleLine(p.controlUrl)]];
+  if (p.controlCertFp?.trim()) env.push(["AIRHAND_CONTROL_FP", cleanSingleLine(p.controlCertFp)]);
+  env.push(["AIRHAND_RELAY_TOKEN", cleanSingleLine(p.nodeToken)]);
+  if (p.publicAddr?.trim()) env.push(["AIRHAND_RELAY_PUBLIC_ADDR", cleanSingleLine(p.publicAddr)]);
+  if (p.region?.trim()) env.push(["AIRHAND_RELAY_REGION", cleanSingleLine(p.region)]);
   env.push(["AIRHAND_RELAY_CERT", "/data/relay-cert.pem"], ["AIRHAND_RELAY_KEY", "/data/relay-key.pem"]);
   return env;
 }
 
 export function buildRelayDockerRun(params: RelayDockerParams): string {
-  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").replace(/[\r\n\0]+/g, "").trim()
+    || "ghcr.io/tsymq-live/airhand-plus-server:latest";
+  const renderedImage = SAFE_IMAGE_RE.test(image) ? image : shellEscape(image);
   return [
     "docker run -d --restart unless-stopped \\",
     `  --name ${serviceName(params.name)} \\`,
     "  -p 4433:4433/udp \\",
     "  -v airhand-plus-relay-data:/data \\",
     ...relayEnvVars(params).map(([k, v]) => `  -e ${k}=${k === "AIRHAND_MODE" || k.endsWith("_CERT") || k.endsWith("_KEY") ? v : shellEscape(v)} \\`),
-    `  ${image}`,
+    `  ${renderedImage}`,
   ].join("\n");
 }
 
 export function buildRelayDockerCompose(params: RelayDockerParams): string {
-  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").trim();
+  const image = (params.image || "ghcr.io/tsymq-live/airhand-plus-server:latest").replace(/[\r\n\0]+/g, "").trim()
+    || "ghcr.io/tsymq-live/airhand-plus-server:latest";
+  const renderedImage = SAFE_IMAGE_RE.test(image) ? image : JSON.stringify(image);
   return [
     "services:",
     `  ${serviceName(params.name)}:`,
-    `    image: ${image}`,
+    `    image: ${renderedImage}`,
     "    restart: unless-stopped",
     "    ports:",
     '      - "4433:4433/udp"',

@@ -1017,6 +1017,10 @@ pub(crate) fn vaapi_cpb_kbits(bitrate: u32, target_percentage: u32) -> u32 {
     u32::try_from(peak.div_ceil(2)).unwrap_or(u32::MAX)
 }
 
+fn vaapi_live_update_restarts_gop(bitrate_mutable_playing: bool) -> bool {
+    !bitrate_mutable_playing
+}
+
 #[derive(Debug, Clone, Copy)]
 struct HysteresisRule {
     drop_permille: u64,
@@ -1715,7 +1719,7 @@ impl LinuxHwEncoder {
                 bail!("failed to set VA-API bitrate property");
             }
             let _ = try_set_u32(&self.enc, "cpb-size", cpb);
-            Ok(true)
+            Ok(vaapi_live_update_restarts_gop(true))
         } else {
             let pipeline = self.guard.pipeline();
             pipeline
@@ -1730,7 +1734,7 @@ impl LinuxHwEncoder {
             if !set_ok {
                 bail!("failed to set VA-API bitrate in Ready state");
             }
-            Ok(true)
+            Ok(vaapi_live_update_restarts_gop(false))
         }
     }
 
@@ -2722,5 +2726,11 @@ mod tests {
         assert!(cell.lock().unwrap_or_else(|e| e.into_inner()).is_some());
         invalidate_probe_cache();
         assert!(cell.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+    }
+
+    #[test]
+    fn vaapi_live_bitrate_update_does_not_claim_gop_restart() {
+        assert!(!vaapi_live_update_restarts_gop(true));
+        assert!(vaapi_live_update_restarts_gop(false));
     }
 }

@@ -292,6 +292,7 @@ class ScreenCapture(
                 ),
             )
             call(JSONObject().put("op", "capture").put("failure", JSONObject.NULL))
+            e.startDrain()
             e
         } catch (ex: Exception) {
             Log.w(TAG, "can't start ${info.name} at ${w}x$h: $ex")
@@ -310,42 +311,61 @@ class ScreenCapture(
         private val drain: Thread
 
         init {
-            val caps = info.getCapabilitiesForType(codec.mime)
-            fun basic() = MediaFormat.createVideoFormat(codec.mime, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60)
-            }
-            fun full(tuned: Boolean) = basic().apply {
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3600)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+            var createdInputSurface: Surface? = null
+            var createdEglSurface: EGLSurface? = null
+            try {
+                val caps = info.getCapabilitiesForType(codec.mime)
+                fun basic() = MediaFormat.createVideoFormat(codec.mime, width, height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
-                if (tuned) tune(codec, caps, width, height, fps)
-            }
-            val formats = listOf("tuned" to full(true), "low latency" to full(false), "basic" to basic())
-            var used = ""
-            for ((i, attempt) in formats.withIndex()) {
-                val (name, format) = attempt
-                try {
-                    mc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    used = name
-                    break
-                } catch (e: Exception) {
-                    if (i == formats.lastIndex) throw e
-                    Log.w(TAG, "${info.name} rejected the $name format, retrying with fewer options: $e")
-                    mc.reset()
+                fun full(tuned: Boolean) = basic().apply {
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3600)
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                        setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
+                    if (tuned) tune(codec, caps, width, height, fps)
                 }
+                val formats = listOf("tuned" to full(true), "low latency" to full(false), "basic" to basic())
+                var used = ""
+                for ((i, attempt) in formats.withIndex()) {
+                    val (name, format) = attempt
+                    try {
+                        mc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        used = name
+                        break
+                    } catch (e: Exception) {
+                        if (i == formats.lastIndex) throw e
+                        Log.w(TAG, "${info.name} rejected the $name format, retrying with fewer options: $e")
+                        mc.reset()
+                    }
+                }
+                createdInputSurface = mc.createInputSurface()
+                mc.start()
+                createdEglSurface = egl.windowSurface(createdInputSurface)
+                inputSurface = createdInputSurface
+                eglSurface = createdEglSurface
+                drain = Thread({ drainLoop() }, "airhand-encode-out")
+                Log.i(TAG, "encoder ${info.name} started ($used): ${codec.label} ${width}x$height ${fps}fps ${kbps}kbps")
+            } catch (t: Throwable) {
+                createdEglSurface?.let {
+                    runCatching { egl.makeIdle() }
+                    runCatching { egl.destroy(it) }
+                }
+                runCatching { mc.stop() }
+                runCatching { mc.release() }
+                runCatching { createdInputSurface?.release() }
+                throw t
             }
-            inputSurface = mc.createInputSurface()
-            mc.start()
-            eglSurface = egl.windowSurface(inputSurface)
-            drain = Thread({ drainLoop() }, "airhand-encode-out").apply { start() }
-            Log.i(TAG, "encoder ${info.name} started ($used): ${codec.label} ${width}x$height ${fps}fps ${kbps}kbps")
+        }
+
+        fun startDrain() {
+            drain.start()
         }
 
         fun setBitrate(kbps: Int) = runCatching {
@@ -393,7 +413,8 @@ class ScreenCapture(
 
         fun release() {
             draining = false
-            drain.join(500)
+            runCatching { mc.signalEndOfInputStream() }
+            if (drain.isAlive) runCatching { drain.join(1500) }
             runCatching { egl.makeIdle() }
             runCatching { egl.destroy(eglSurface) }
             runCatching { mc.stop() }

@@ -284,4 +284,15 @@ class AccountStoreTest {
         assertTrue(shouldAutoBindHost(sess, matchingBinding.copy(ownerUserId = "u2"), "relay.example.com:4433", force = false))
         assertTrue(shouldAutoBindHost(sess, matchingBinding.copy(server = "other.example.com:4433"), "relay.example.com:4433", force = false))
     }
+
+    @Test
+    fun buildOauthUrlUsesTicketIdAndOmitsPollSecret() {
+        val url = AccountManager.buildOauthUrl("https://auth.example.com:8443/", "github", "tkt+123/45")
+        assertEquals(
+            "https://auth.example.com:8443/api/auth/oauth/github/start?ticketId=tkt%2B123%2F45",
+            url,
+        )
+        assertFalse(url.contains("poll_secret"))
+        assertFalse(url.contains("?ticket="))
+    }
 }

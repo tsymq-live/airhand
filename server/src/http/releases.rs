@@ -188,6 +188,19 @@ pub async fn latest(State(state): State<HttpState>) -> Json<LatestReleaseRespons
         }
     }
 
+    let _refresh_guard = state.release_refresh_lock.lock().await;
+    {
+        let guard = state.release_cache.read().await;
+        if let Some(cached) = guard.as_ref()
+            && cached.payload.repo == repo
+        {
+            let ttl = if cached.ok { CACHE_OK_TTL } else { CACHE_ERR_TTL };
+            if cached.fetched_at.elapsed() < ttl {
+                return Json(cached.payload.clone());
+            }
+        }
+    }
+
     let fetched = fetch_github_release(&state.http_client, &repo).await;
     let ok = fetched.is_some();
     let payload = fetched.unwrap_or_else(|| fallback_release(&repo));

@@ -170,7 +170,9 @@ final class Updater {
     }
 
     func openPage() {
-        guard let repo = Updater.repo, let url = URL(string: state.release?.page ?? "https://github.com/\(repo)/releases") else { return }
+        guard let repo = Updater.repo,
+              let url = URL(string: state.release?.page ?? "https://github.com/\(repo)/releases"),
+              url.scheme?.lowercased() == "https" else { return }
         UIApplication.shared.open(url)
     }
 

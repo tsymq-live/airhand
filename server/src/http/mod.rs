@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, HeaderName, HeaderValue, ORIGIN,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, HeaderName, HeaderValue, ORIGIN, REFERER,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -38,6 +38,7 @@ use crate::store::{Store, StoreError, VerifiedUser};
 use self::tls_dual::Conn;
 
 pub const SESSION_COOKIE_NAME: &str = "airhand_session";
+pub const OAUTH_STATE_COOKIE_NAME: &str = "airhand_oauth_state";
 
 #[derive(Clone)]
 pub struct HttpState {
@@ -51,10 +52,14 @@ pub struct HttpState {
     pub email_limiter: Arc<EmailSendRateLimiter>,
     pub http_client: reqwest::Client,
     pub release_cache: Arc<tokio::sync::RwLock<Option<releases::CachedRelease>>>,
+    pub release_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub settings_lock: Arc<tokio::sync::Mutex<()>>,
+    pub http_cert_fp: String,
 }
 
 impl HttpState {
     pub fn new(broker: Arc<Broker>) -> Result<Self> {
+        let http_cert_fp = broker.cert_fingerprint().to_string();
         Ok(Self {
             store: broker.store().clone(),
             settings: broker.settings().clone(),
@@ -66,7 +71,15 @@ impl HttpState {
             email_limiter: Arc::new(EmailSendRateLimiter::default()),
             http_client: crate::oauth::build_http_client()?,
             release_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            release_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            settings_lock: Arc::new(tokio::sync::Mutex::new(())),
+            http_cert_fp,
         })
+    }
+
+    pub fn with_http_cert_fp(mut self, fp: String) -> Self {
+        self.http_cert_fp = fp;
+        self
     }
 
     pub fn cleanup_transient(&self) {
@@ -211,8 +224,9 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 fn extract_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     if let Some(xff) = header_str(headers, "x-forwarded-for")
-        && let Some(first) = xff.split(',').next()
-        && let Ok(ip) = first.trim().parse::<IpAddr>()
+        && let Some(ip) = xff
+            .rsplit(',')
+            .find_map(|part| part.trim().parse::<IpAddr>().ok())
     {
         return Some(ip.to_canonical());
     }
@@ -225,9 +239,31 @@ fn extract_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AuthSource {
+pub(super) enum AuthSource {
     Bearer,
     Cookie,
+}
+
+fn extract_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let cookie_hdr = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())?;
+    for part in cookie_hdr.split(';') {
+        let part = part.trim();
+        if let Some((k, v)) = part.split_once('=')
+            && k.trim() == name
+        {
+            let tok = v.trim();
+            if !tok.is_empty() {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn extract_oauth_state_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie_value(headers, OAUTH_STATE_COOKIE_NAME)
 }
 
 fn extract_session_token(headers: &HeaderMap) -> Option<(String, AuthSource)> {
@@ -246,23 +282,7 @@ fn extract_session_token(headers: &HeaderMap) -> Option<(String, AuthSource)> {
             }
         }
     }
-    if let Some(cookie_hdr) = headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-    {
-        for part in cookie_hdr.split(';') {
-            let part = part.trim();
-            if let Some((k, v)) = part.split_once('=')
-                && k.trim() == SESSION_COOKIE_NAME
-            {
-                let tok = v.trim();
-                if !tok.is_empty() {
-                    return Some((tok.to_string(), AuthSource::Cookie));
-                }
-            }
-        }
-    }
-    None
+    extract_cookie_value(headers, SESSION_COOKIE_NAME).map(|tok| (tok, AuthSource::Cookie))
 }
 
 fn is_unsafe_method(m: &Method) -> bool {
@@ -272,35 +292,46 @@ fn is_unsafe_method(m: &Method) -> bool {
     )
 }
 
-fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
-    let origin_hdr = parts.headers.get(ORIGIN).and_then(|v| v.to_str().ok());
-    if let Some(origin_raw) = origin_hdr {
-        let origin_url = url::Url::parse(origin_raw.trim())
-            .map_err(|_| ApiError::forbidden("csrf_failed", "invalid Origin header"))?;
-        let origin_host = origin_url
-            .host_str()
-            .ok_or_else(|| ApiError::forbidden("csrf_failed", "missing Origin host"))?;
-        let origin_authority = match origin_url.port() {
-            Some(p) => format!("{origin_host}:{p}"),
-            None => origin_host.to_string(),
-        };
-        let req_host = ctx
-            .host
-            .as_deref()
-            .ok_or_else(|| ApiError::forbidden("csrf_failed", "missing Host header"))?;
-        let default_suffix = if ctx.https { ":443" } else { ":80" };
-        let normalized_req_host = req_host.strip_suffix(default_suffix).unwrap_or(req_host);
-        if origin_authority.eq_ignore_ascii_case(normalized_req_host) {
-            return Ok(());
-        }
+fn verify_same_origin_url(raw: &str, ctx: &ClientCtx, label: &str) -> Result<(), ApiError> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|_| ApiError::forbidden("csrf_failed", format!("invalid {label} header")))?;
+    let expected_scheme = if ctx.https { "https" } else { "http" };
+    if !parsed.scheme().eq_ignore_ascii_case(expected_scheme) {
         return Err(ApiError::forbidden(
             "csrf_failed",
-            "Origin does not match Host",
+            format!("{label} scheme does not match request scheme"),
         ));
     }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ApiError::forbidden("csrf_failed", format!("missing {label} host")))?;
+    let authority = match parsed.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    let req_host = ctx
+        .host
+        .as_deref()
+        .ok_or_else(|| ApiError::forbidden("csrf_failed", "missing Host header"))?;
+    let default_suffix = if ctx.https { ":443" } else { ":80" };
+    let normalized_req_host = req_host.strip_suffix(default_suffix).unwrap_or(req_host);
+    if authority.eq_ignore_ascii_case(normalized_req_host) {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "csrf_failed",
+        format!("{label} does not match Host"),
+    ))
+}
 
-    let has_xhr = parts
-        .headers
+pub(super) fn verify_cookie_csrf_headers(headers: &HeaderMap, ctx: &ClientCtx) -> Result<(), ApiError> {
+    if let Some(origin_raw) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        return verify_same_origin_url(origin_raw, ctx, "Origin");
+    }
+    if let Some(referer_raw) = headers.get(REFERER).and_then(|v| v.to_str().ok()) {
+        return verify_same_origin_url(referer_raw, ctx, "Referer");
+    }
+    let has_xhr = headers
         .get("x-requested-with")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.trim().is_empty());
@@ -309,8 +340,12 @@ fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
     }
     Err(ApiError::forbidden(
         "csrf_failed",
-        "cookie-authenticated write requires matching Origin or X-Requested-With header",
+        "cookie-authenticated write requires matching Origin, Referer, or X-Requested-With header",
     ))
+}
+
+fn verify_cookie_csrf(parts: &Parts, ctx: &ClientCtx) -> Result<(), ApiError> {
+    verify_cookie_csrf_headers(&parts.headers, ctx)
 }
 
 #[derive(Debug, Clone)]
@@ -395,15 +430,50 @@ pub fn clear_session_cookie_header(https: bool) -> HeaderValue {
     HeaderValue::from_str(&val).expect("static clear cookie header")
 }
 
+pub fn set_oauth_state_cookie_header(nonce: &str, https: bool) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let val = format!(
+        "{OAUTH_STATE_COOKIE_NAME}={nonce}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600{secure}"
+    );
+    HeaderValue::from_str(&val).expect("oauth state nonce is ASCII safe")
+}
+
+pub fn clear_oauth_state_cookie_header(https: bool) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let val = format!(
+        "{OAUTH_STATE_COOKIE_NAME}=; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=0{secure}"
+    );
+    HeaderValue::from_str(&val).expect("static clear oauth state cookie header")
+}
+
 async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path();
     let is_api = path.starts_with("/api/");
     let is_immutable = !is_api && path.contains("/assets/");
     let is_public_media = !is_api && (path == "/icon.png" || path.starts_with("/screenshots/"));
+    let direct_tls = req.extensions().get::<Conn>().is_some_and(|c| c.tls);
+    let peer_loopback = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(a)| a.ip().to_canonical().is_loopback());
+    let forwarded_https = peer_loopback
+        && req
+            .headers()
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"));
+    let is_https = direct_tls || forwarded_https;
+
     let mut resp = next.run(req).await;
     if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
         return resp;
     }
+    let ok = resp.status() == StatusCode::OK;
+    let is_html = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"));
     let headers = resp.headers_mut();
     headers.insert(
         HeaderName::from_static("x-content-type-options"),
@@ -417,6 +487,12 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
+    if is_https {
+        headers.insert(
+            HeaderName::from_static("strict-transport-security"),
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
     headers.entry(CONTENT_SECURITY_POLICY).or_insert_with(|| {
         HeaderValue::from_static(
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
@@ -427,9 +503,19 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
         HeaderValue::from_static(if is_api {
             "no-store"
         } else if is_immutable {
-            "public, max-age=31536000, immutable"
+            if ok && !is_html {
+                "public, max-age=31536000, immutable"
+            } else if is_html {
+                "no-cache"
+            } else {
+                "no-store"
+            }
         } else if is_public_media {
-            "public, max-age=86400"
+            if ok {
+                "public, max-age=86400"
+            } else {
+                "no-store"
+            }
         } else {
             "no-cache"
         }),
@@ -514,7 +600,10 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route("/api/auth/ticket", post(auth::create_ticket))
         .route("/api/auth/ticket/{id}", get(auth::poll_ticket))
         .route("/api/auth/ticket/{id}/approve", post(auth::approve_ticket))
-        .route("/api/auth/oauth/{provider}/start", get(auth::oauth_start))
+        .route(
+            "/api/auth/oauth/{provider}/start",
+            get(auth::oauth_start).post(auth::oauth_start),
+        )
         .route(
             "/api/auth/oauth/{provider}/callback",
             get(auth::oauth_callback),
@@ -641,13 +730,15 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
 
     let routed = match static_root.filter(|dir| dir.join("index.html").is_file()) {
         Some(dir) => {
+            let assets = ServeDir::new(dir.join("assets"));
             let spa = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-            base.fallback_service(spa)
+            base.nest_service("/assets", assets).fallback_service(spa)
         }
         None => base.route("/", get(index_placeholder)),
     };
 
     routed
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }

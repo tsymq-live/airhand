@@ -15,12 +15,13 @@ import {
   initAccount,
   initSettings,
   loadDevices,
+  lockApp,
   refreshCloudDevicesIfStale,
   refreshSettings,
   syncKeyboardLock,
 } from "./lib/actions";
 import { api } from "./lib/api";
-import { supportedDecoders } from "./lib/codec";
+import { getMatchedProfiles, supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
@@ -51,16 +52,19 @@ function Console() {
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
-    });
-    void api.serverStatus().then(store.setServer);
+    }).catch(() => {});
+    void api.serverStatus().then(store.setServer).catch(() => {});
     const unUpdate = api.updates?.onChanged(store.setUpdate);
-    void api.updates?.status().then(store.setUpdate);
+    void api.updates?.status().then(store.setUpdate).catch(() => {});
     const unSettings = initSettings();
     const unGpu = api.gpuSettings?.onChange(store.setGpu);
     void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
-    void supportedDecoders().then(store.setDecoders);
+    void supportedDecoders().then((decoders) => {
+      store.setDecoders(decoders);
+      api.setDecoderProfiles?.(getMatchedProfiles());
+    }).catch(() => {});
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);
@@ -73,10 +77,12 @@ function Console() {
     window.addEventListener("focus", onFocusRefresh);
     document.addEventListener("visibilitychange", onVisibilityRefresh);
     const onKey = (e: KeyboardEvent) => {
-      if (store.get().appLocked) return;
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
-      } else if (handleConsoleShortcut(e, false)) {
+        return;
+      }
+      if (store.get().appLocked) return;
+      if (handleConsoleShortcut(e, false)) {
         e.preventDefault();
       }
     };
@@ -138,7 +144,7 @@ function Console() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reset = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => store.setAppLocked(true), ms);
+      timer = setTimeout(() => lockApp(), ms);
     };
     reset();
     const events = ["pointerdown", "keydown", "wheel", "mousemove"] as const;

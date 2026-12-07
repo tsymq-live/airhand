@@ -235,3 +235,88 @@ test("静止画面仅有一帧时解码超时触发 unsupported，正常出帧�
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("非有限 onVideo 返回值回退为当前时间；溢出遇到关键帧立即重置并解码；flush(>8) 跳到最新关键帧；resized 抛错仍释放 frame", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decodedTs: number[] = [];
+  let closes = 0;
+  let lastCallbacks: any = null;
+  (globalThis as any).VideoDecoder = class {
+    state = "configured";
+    decodeQueueSize = 0;
+    constructor(cb: any) { lastCallbacks = cb; }
+    configure() {}
+    close() { closes++; this.state = "closed"; }
+    decode(chunk: any) { decodedTs.push(chunk.timestamp); }
+  };
+  (globalThis as any).EncodedVideoChunk = class {
+    timestamp: number;
+    constructor(opts: any) { this.timestamp = opts.timestamp; }
+  };
+
+  let dueOverride = (now: number) => now;
+  let keyRequests = 0;
+  let throwResized = false;
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => dueOverride(now) } as any,
+    requestKeyframe() { keyRequests++; },
+    unsupported() {},
+    recovered() {},
+    resized() { if (throwResized) throw new Error("resize failed"); },
+    firstFrameTimeoutMs: 5000,
+  });
+  try {
+    dueOverride = () => Number.NaN;
+    player.push({ seq: 1, key: true, codec: "h264", width: 640, height: 360, captureUs: 1000 }, new Uint8Array(4));
+    assert.equal(decodedTs.length, 1);
+
+    decodedTs.length = 0;
+    dueOverride = (now) => now + 5000;
+    for (let seq = 2; seq <= 12; seq++) {
+      player.push(
+        { seq, key: seq === 5 || seq === 10, codec: "h264", width: 640, height: 360, captureUs: seq * 1000 },
+        new Uint8Array(4),
+      );
+    }
+    assert.equal(decodedTs.length, 0);
+    player.flush();
+    assert.deepEqual(decodedTs, [10_000, 11_000, 12_000]);
+
+    decodedTs.length = 0;
+    closes = 0;
+    keyRequests = 0;
+    dueOverride = (now) => now + 5000;
+    for (let seq = 13; seq <= 132; seq++) {
+      player.push(
+        { seq, key: seq === 13, codec: "h264", width: 640, height: 360, captureUs: seq * 1000 },
+        new Uint8Array(4),
+      );
+    }
+    assert.equal(closes, 0);
+    player.push({ seq: 133, key: true, codec: "h264", width: 640, height: 360, captureUs: 133_000 }, new Uint8Array(4));
+    assert.equal(closes, 1);
+    assert.equal(keyRequests, 0);
+    assert.deepEqual(decodedTs, [133_000]);
+
+    throwResized = true;
+    let frameClosed = 0;
+    assert.throws(
+      () =>
+        lastCallbacks.output({
+          timestamp: 133_000,
+          displayWidth: 800,
+          displayHeight: 600,
+          close() { frameClosed++; },
+        }),
+      /resize failed/,
+    );
+    assert.equal(frameClosed, 1);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});

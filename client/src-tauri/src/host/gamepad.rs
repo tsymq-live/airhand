@@ -453,7 +453,7 @@ mod imp {
                 count = pads.len(),
                 "the controller didn't come back, unplugging its virtual gamepads"
             );
-            drop(pads);
+            discard(pads);
         }
     }
 

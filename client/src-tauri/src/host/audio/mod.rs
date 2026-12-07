@@ -73,6 +73,7 @@ impl Packetizer {
     }
 
     pub fn push(&mut self, pcm: &[f32], captured: Option<Instant>, emit: &mut Emit) -> Result<()> {
+        let pcm = &pcm[..pcm.len() & !1];
         let held = self.pcm.len() / CHANNELS;
         match captured {
             Some(t) => self.t0 = Some(t.checked_sub(frames_dur(held)).unwrap_or(t)),
@@ -218,7 +219,11 @@ pub fn subscribe(tx: mpsc::Sender<Bytes>) -> AudioSubscription {
     if let Some(shared) = hub.upgrade()
         && !shared.stop.load(Ordering::Acquire)
     {
-        shared.subs.lock().unwrap().push(sub);
+        shared
+            .subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sub);
         return AudioSubscription::new(shared, id);
     }
     let shared = Arc::new(Shared {
@@ -228,10 +233,15 @@ pub fn subscribe(tx: mpsc::Sender<Bytes>) -> AudioSubscription {
     });
     *hub = Arc::downgrade(&shared);
     let thread_shared = shared.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("airhand-audio".into())
         .spawn(move || capture_loop(thread_shared))
-        .expect("spawn audio thread");
+    {
+        warn!("can't spawn audio capture thread: {e}");
+        shared.stop.store(true, Ordering::Release);
+        set_failure(&shared, Some(format!("can't spawn audio thread: {e}")));
+        *hub = Weak::new();
+    }
     AudioSubscription::new(shared, id)
 }
 
@@ -271,7 +281,7 @@ fn broadcast(shared: &Shared, seq: u32, data: &[u8], start: bool, captured: Inst
         Bytes::from(media::frame(&header.encode(), &[data]))
     };
     let (mut normal, mut first) = (None, None);
-    let mut subs = shared.subs.lock().unwrap();
+    let mut subs = shared.subs.lock().unwrap_or_else(|e| e.into_inner());
     for s in subs.iter_mut() {
         let msg = if start || s.fresh {
             first.get_or_insert_with(|| encode(true)).clone()
@@ -286,12 +296,20 @@ fn broadcast(shared: &Shared, seq: u32, data: &[u8], start: bool, captured: Inst
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn capture_loop(_shared: Arc<Shared>) {
+fn capture_loop(shared: Arc<Shared>) {
+    shared.stop.store(true, Ordering::Release);
     info!("audio capture isn't supported on this platform");
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn capture_loop(shared: Arc<Shared>) {
+    struct StopOnExit<'a>(&'a AtomicBool);
+    impl Drop for StopOnExit<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let _stop = StopOnExit(&shared.stop);
     super::capture::raise_priority();
     let mut packetizer = match Packetizer::new() {
         Ok(p) => p,
@@ -379,7 +397,12 @@ fn capture_loop(shared: Arc<Shared>) {
         }
         if lost {
             cap = None;
-            std::thread::sleep(Duration::from_millis(200));
+            for _ in 0..10 {
+                if shared.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             continue;
         }
         std::thread::sleep(Duration::from_millis(5));

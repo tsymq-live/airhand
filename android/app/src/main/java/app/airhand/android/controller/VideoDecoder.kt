@@ -13,6 +13,8 @@ import android.view.Surface
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class VideoPacket(
     val seq: Int,
@@ -68,14 +70,23 @@ class VideoDecoder(
     }
 
     fun setSurface(s: Surface?) {
-        handler.post {
-            if (surface === s) return@post
-            surface = s
-            pending.forEach { it.ack() }
-            pending.clear()
-            releaseCodec()
-            needKey = true
-            if (s != null) askKeyframe(force = true)
+        val wait = s == null && Thread.currentThread() !== thread
+        val latch = if (wait) CountDownLatch(1) else null
+        val posted = handler.post {
+            try {
+                if (surface === s) return@post
+                surface = s
+                pending.forEach { it.ack() }
+                pending.clear()
+                releaseCodec()
+                needKey = true
+                if (s != null) askKeyframe(force = true)
+            } finally {
+                latch?.countDown()
+            }
+        }
+        if (posted && latch != null) {
+            runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }
         }
     }
 
@@ -85,6 +96,7 @@ class VideoDecoder(
 
     fun resetStream() {
         handler.post {
+            pending.forEach { it.ack() }
             pending.clear()
             releaseCodec()
             needKey = true
@@ -158,9 +170,17 @@ class VideoDecoder(
         feed()
     }
 
+    private fun pruneStaleDecoding(now: Long) {
+        val it = decoding.entries.iterator()
+        while (it.hasNext()) {
+            if (now - it.next().value > STALE_DECODE_NS) it.remove()
+        }
+    }
+
     private fun feed() {
         handler.removeCallbacks(feedTask)
         val mc = codec ?: return
+        pruneStaleDecoding(System.nanoTime())
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
             val first = pending.first()
             val now = System.nanoTime()
@@ -280,6 +300,7 @@ class VideoDecoder(
             if (codec !== this@VideoDecoder.codec) return
             try {
                 val now = System.nanoTime()
+                pruneStaleDecoding(now)
                 decoding.remove(info.presentationTimeUs)?.let { sent ->
                     val elapsed = (now - sent).coerceIn(0, 500_000_000)
                     decodeAvgNs = if (decodeAvgNs == 0L) elapsed else decodeAvgNs + (elapsed - decodeAvgNs) / 10
@@ -316,6 +337,7 @@ class VideoDecoder(
         private const val MAX_PENDING_BYTES = 32 * 1024 * 1024
 
         private const val STATS_EVERY_MS = 500L
+        private const val STALE_DECODE_NS = 1_000_000_000L
 
         fun csd(p: VideoPacket): List<ByteArray> {
             val nals = AnnexB.split(p.data, p.offset, p.length)
@@ -383,6 +405,7 @@ class VideoDecoder(
 
 object AnnexB {
     fun split(data: ByteArray, offset: Int, length: Int): List<IntRange> {
+        if (offset < 0 || length <= 0 || offset > data.size - length) return emptyList()
         val out = ArrayList<IntRange>()
         val end = offset + length
         var start = -1

@@ -48,7 +48,11 @@ pub(crate) struct Phone {
 impl Phone {
     pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
         if let Some(f) = &senders.files {
-            shared.files.lock().unwrap().insert(id, f.clone());
+            shared
+                .files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, f.clone());
         }
         Self {
             shared,
@@ -69,7 +73,11 @@ impl Phone {
 
 impl Drop for Phone {
     fn drop(&mut self) {
-        self.shared.files.lock().unwrap().remove(&self.id);
+        self.shared
+            .files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
         self.shared
@@ -112,7 +120,11 @@ struct PhoneDebugSource {
 
 impl HostPlatformDebug for PhoneDebugSource {
     fn snapshot(&self) -> HostPlatformSnapshot {
-        let info = self.shared.info.lock().unwrap();
+        let info = self
+            .shared
+            .info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let hostname = info.hostname.clone();
         let os = info.os.clone();
         let version = info.version.clone();
@@ -159,7 +171,7 @@ impl Platform for Phone {
         let sh = &self.shared;
         self.broadcasts = Some(sh.broadcast.subscribe());
         {
-            let info = sh.info.lock().unwrap();
+            let info = sh.info.lock().unwrap_or_else(|e| e.into_inner());
             self.out.send(&HostMsg::Hello(HostHello {
                 hostname: info.hostname.clone(),
                 os: info.os.clone(),
@@ -202,7 +214,14 @@ impl Platform for Phone {
     async fn request(&mut self, req: Request) -> Result<()> {
         let sh = &self.shared;
         match req {
-            Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
+            Request::Input(events) => {
+                let payload = json!({ "type": "input", "events": events });
+                if events.iter().any(|e| matches!(e, InputEvent::ReleaseAll)) {
+                    sh.event(payload);
+                } else {
+                    sh.event_lossy(payload);
+                }
+            }
             Request::Settings(s) => sh.video.set_settings(self.id, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),

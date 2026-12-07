@@ -35,6 +35,13 @@ impl State {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pop {
+    Item(Vec<u8>),
+    Timeout,
+    Closed,
+}
+
 #[derive(Default)]
 pub(crate) struct SessionQueue {
     state: Mutex<State>,
@@ -43,7 +50,7 @@ pub(crate) struct SessionQueue {
 
 impl SessionQueue {
     fn reliable(&self, bytes: Vec<u8>) -> Result<(), UiClosed> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.closed {
             return Err(UiClosed);
         }
@@ -68,24 +75,27 @@ impl SessionQueue {
         Ok(())
     }
 
-    pub fn pop(&self, timeout: Duration) -> Option<Vec<u8>> {
-        let s = self.state.lock().unwrap();
+    pub fn pop(&self, timeout: Duration) -> Pop {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (mut s, _) = self
             .ready
             .wait_timeout_while(s, timeout, |s| !s.ready())
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(end) = s.terminal.take() {
-            return Some(end);
+            return Pop::Item(end);
         }
         if let Some(bytes) = s.reliable.pop_front() {
             s.bytes -= bytes.len();
-            return Some(bytes);
+            return Pop::Item(bytes);
         }
-        s.stats.take().or_else(|| s.audio.pop_front())
+        if let Some(bytes) = s.stats.take().or_else(|| s.audio.pop_front()) {
+            return Pop::Item(bytes);
+        }
+        if s.closed { Pop::Closed } else { Pop::Timeout }
     }
 
     pub fn close(&self) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *s = State {
             closed: true,
             ..State::default()
@@ -100,7 +110,7 @@ impl SessionUi for SessionQueue {
         if Kind::of(&packet) != Some(Kind::Audio) {
             return self.reliable(packet);
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.closed {
             return Err(UiClosed);
         }
@@ -119,7 +129,7 @@ impl SessionUi for SessionQueue {
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
         match event {
             SessionEvent::Closed { .. } | SessionEvent::Stats { .. } => {
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if s.closed {
                     return Err(UiClosed);
                 }
@@ -178,18 +188,22 @@ mod tests {
             )
             .unwrap();
         }
+        let Pop::Item(first) = q.pop(Duration::ZERO) else {
+            panic!("expected clipboard item");
+        };
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&q.pop(Duration::ZERO).unwrap()).unwrap()["type"],
+            serde_json::from_slice::<serde_json::Value>(&first).unwrap()["type"],
             "clipboard"
         );
         let mut audio = Vec::new();
-        while let Some(p) = q.pop(Duration::ZERO) {
+        while let Pop::Item(p) = q.pop(Duration::ZERO) {
             if let Some(h) = VideoHeader::decode(&p) {
                 flow.on_ack(h.seq, None);
             } else if let Some(h) = AudioHeader::decode(&p) {
                 audio.push(h.seq);
             }
         }
+        assert_eq!(q.pop(Duration::ZERO), Pop::Timeout);
         assert_eq!(flow.inflight(), 0);
         assert_eq!(audio.len(), AUDIO_MESSAGES);
         assert_eq!(audio.last(), Some(&2048));
@@ -212,11 +226,13 @@ mod tests {
                     .is_err()
             );
             assert!(q.packet(vec![1]).is_err());
-            let end: serde_json::Value =
-                serde_json::from_slice(&q.pop(Duration::ZERO).unwrap()).unwrap();
+            let Pop::Item(bytes) = q.pop(Duration::ZERO) else {
+                panic!("expected terminal item");
+            };
+            let end: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(end["type"], "closed");
             assert_eq!(end["retry"], true);
-            assert!(q.pop(Duration::ZERO).is_none());
+            assert_eq!(q.pop(Duration::ZERO), Pop::Closed);
         }
     }
 
@@ -226,7 +242,7 @@ mod tests {
         let reader = q.clone();
         let task = std::thread::spawn(move || reader.pop(Duration::from_secs(10)));
         q.close();
-        assert!(task.join().unwrap().is_none());
+        assert_eq!(task.join().unwrap(), Pop::Closed);
     }
 
     #[test]
@@ -240,8 +256,10 @@ mod tests {
             detail: None,
         })
         .unwrap();
-        let ev: serde_json::Value =
-            serde_json::from_slice(&q.pop(Duration::ZERO).unwrap()).unwrap();
+        let Pop::Item(bytes) = q.pop(Duration::ZERO) else {
+            panic!("expected virtualDisplay item");
+        };
+        let ev: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             ev,
             serde_json::json!({

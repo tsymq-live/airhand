@@ -14,28 +14,23 @@ pub struct Tls {
 }
 
 pub fn load_or_generate(cert_path: &Path, key_path: &Path, names: &[String]) -> Result<Tls> {
-    if !cert_path.exists() || !key_path.exists() {
+    let cert_exists = cert_path
+        .try_exists()
+        .with_context(|| format!("can't inspect the certificate path: {}", cert_path.display()))?;
+    let key_exists = key_path
+        .try_exists()
+        .with_context(|| format!("can't inspect the private key path: {}", key_path.display()))?;
+    if !cert_exists || !key_exists {
         info!(
             "no HTTPS certificate found, generating a self-signed one: {}",
             cert_path.display()
         );
         let ck = rcgen::generate_simple_self_signed(names.to_vec())
             .context("can't generate the certificate")?;
-        for dir in [cert_path.parent(), key_path.parent()]
-            .into_iter()
-            .flatten()
-        {
-            std::fs::create_dir_all(dir).ok();
-        }
-        std::fs::write(cert_path, ck.cert.pem())
+        write_atomic(cert_path, ck.cert.pem().as_bytes(), false)
             .with_context(|| format!("can't write the certificate: {}", cert_path.display()))?;
-        std::fs::write(key_path, ck.signing_key.serialize_pem())
+        write_atomic(key_path, ck.signing_key.serialize_pem().as_bytes(), true)
             .with_context(|| format!("can't write the private key: {}", key_path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(key_path, std::fs::Permissions::from_mode(0o600));
-        }
     }
 
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
@@ -50,6 +45,62 @@ pub fn load_or_generate(cert_path: &Path, key_path: &Path, names: &[String]) -> 
     let key = PrivateKeyDer::from_pem_file(key_path)
         .with_context(|| format!("can't read the private key: {}", key_path.display()))?;
     build(chain, key)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let parent = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("airhand");
+
+    for _ in 0..16 {
+        let tmp = parent.join(format!(".{name}.tmp.{:016x}", rand::random::<u64>()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(if secret { 0o600 } else { 0o644 });
+        }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let res = (|| -> std::io::Result<()> {
+            #[cfg(unix)]
+            if secret {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        drop(f);
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to create unique temporary file",
+    ))
 }
 
 pub fn generate(names: &[String]) -> Result<Tls> {
@@ -86,11 +137,21 @@ mod tests {
         let a = generate(&["localhost".into(), "192.168.1.10".into()]).unwrap();
         assert_eq!(a.fingerprint.len(), 64);
 
-        let dir = std::env::temp_dir().join(format!("airhand-web-tls-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "airhand-web-tls-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
         let first = load_or_generate(&cert, &key, &["localhost".into()]).unwrap();
         let again = load_or_generate(&cert, &key, &["localhost".into()]).unwrap();
         assert_eq!(first.fingerprint, again.fingerprint);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -17,9 +17,17 @@ const RX_BUFFER: usize = 16 * 1024;
 const MAX_PENDING: usize = 256;
 const MAX_ISO_SCHEDULED: usize = 256;
 const MAX_ISO_OUT_DATA: usize = proto::MAX_TRANSFER as usize;
+const MAX_RETAINED_BUF: usize = 64 * 1024;
 const PACER_NAP: Duration = Duration::from_millis(20);
 const PACER_NAP_SHARED: Duration = Duration::from_millis(1);
 const PACER_STACK: usize = 256 * 1024;
+
+fn shrink_buf(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > MAX_RETAINED_BUF {
+        buf.shrink_to(MAX_RETAINED_BUF);
+    }
+}
 
 const PORT_RESET_REQUEST_TYPE: u8 = 0x23;
 const PORT_RESET_FEATURE: u16 = 4;
@@ -215,6 +223,7 @@ impl Tx {
             let reply = std::mem::take(&mut self.buf);
             self.send(&reply[..HEADER_LEN + n]);
             self.buf = reply;
+            shrink_buf(&mut self.buf);
         }
         self.pending.len()
     }
@@ -256,6 +265,7 @@ impl Tx {
         let reply = std::mem::take(&mut self.buf);
         self.send(&reply[..at]);
         self.buf = reply;
+        shrink_buf(&mut self.buf);
     }
 }
 
@@ -308,6 +318,7 @@ impl Link {
         }
         tx.waker = None;
         tx.pending.clear();
+        shrink_buf(&mut tx.buf);
         tx.iso.reset(None);
         self.iso_wake.notify_all();
         self.pending.store(0, Ordering::SeqCst);
@@ -552,37 +563,34 @@ impl<D: UsbDevice + ?Sized> Connection<'_, D> {
                 packets.push(IsoPacket::parse(&d));
             }
             self.submit_iso(s, packets);
-            return Ok(());
-        }
-
-        if s.ep == 0 {
+        } else if s.ep == 0 {
             self.control(s);
-            return Ok(());
-        }
-
-        let address = s.endpoint_address();
-        let usable = self
-            .core
-            .dev
-            .info()
-            .endpoint(address)
-            .is_some_and(|e| matches!(e.kind, EndpointKind::Interrupt | EndpointKind::Bulk));
-        if !usable {
-            self.reply_status(s.seqnum, -errno::EPIPE, 0);
-            return Ok(());
-        }
-        match s.direction {
-            Direction::In => self.core.link.submit_in(
-                &self.core.dev,
-                self.generation,
-                PendingIn { seqnum: s.seqnum, endpoint: address, len: s.transfer_buffer_length },
-            ),
-            Direction::Out => {
-                let ok = self.core.dev.on_out(address, &self.out);
-                let (status, actual) = if ok { (0, self.out.len() as u32) } else { (-errno::EPIPE, 0) };
-                self.reply_status(s.seqnum, status, actual);
+        } else {
+            let address = s.endpoint_address();
+            let usable = self
+                .core
+                .dev
+                .info()
+                .endpoint(address)
+                .is_some_and(|e| matches!(e.kind, EndpointKind::Interrupt | EndpointKind::Bulk));
+            if !usable {
+                self.reply_status(s.seqnum, -errno::EPIPE, 0);
+            } else {
+                match s.direction {
+                    Direction::In => self.core.link.submit_in(
+                        &self.core.dev,
+                        self.generation,
+                        PendingIn { seqnum: s.seqnum, endpoint: address, len: s.transfer_buffer_length },
+                    ),
+                    Direction::Out => {
+                        let ok = self.core.dev.on_out(address, &self.out);
+                        let (status, actual) = if ok { (0, self.out.len() as u32) } else { (-errno::EPIPE, 0) };
+                        self.reply_status(s.seqnum, status, actual);
+                    }
+                }
             }
         }
+        shrink_buf(&mut self.out);
         Ok(())
     }
 
@@ -614,6 +622,11 @@ impl<D: UsbDevice + ?Sized> Connection<'_, D> {
 
     fn control(&mut self, s: &Submit) {
         let setup = SetupPacket::from_bytes(s.setup);
+        if setup.length > 0 && (s.direction == Direction::In) != setup.is_in() {
+            log::debug!("stalling control request with mismatched URB direction {setup:02x?}");
+            self.reply_status(s.seqnum, -errno::EPIPE, 0);
+            return;
+        }
         let want = if setup.is_in() { usize::from(setup.length).min(s.transfer_buffer_length as usize) } else { 0 };
         self.reply.clear();
         self.reply.resize(HEADER_LEN + want, 0);
@@ -633,6 +646,7 @@ impl<D: UsbDevice + ?Sized> Connection<'_, D> {
         proto::write_ret_submit(&mut self.reply, s.seqnum, status, actual as u32);
         let data = if setup.is_in() { actual } else { 0 };
         self.core.link.send(self.generation, &self.reply[..HEADER_LEN + data]);
+        shrink_buf(&mut self.reply);
     }
 
     fn put(&mut self, bytes: &[u8], want: usize) -> ControlOutcome {

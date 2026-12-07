@@ -18,14 +18,19 @@ function load(file: string, sandbox: object, exports: string[]) {
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function linkHarness() {
+function linkHarness(opts: { setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout; setInterval?: typeof setInterval } = {}) {
   const posted: any[] = [];
   let worker: any;
+  let intervalFn: (() => void) | null = null;
   const sandbox: any = {
-    console, JSON, performance, setTimeout, clearTimeout,
-    setInterval: () => 0,
+    console, JSON, performance,
+    FILE_ERRORS: ["notFound", "denied", "changed", "io", "tooLarge", "expired", "invalid", "busy", "tooMany", "closed"],
+    setTimeout: opts.setTimeout ?? setTimeout,
+    clearTimeout: opts.clearTimeout ?? clearTimeout,
+    setInterval: opts.setInterval ?? ((fn: () => void) => { intervalFn = fn; return 0; }),
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
       constructor() { worker = this; }
       postMessage(m: any) { posted.push(m); }
     },
@@ -35,7 +40,7 @@ function linkHarness() {
   const fromWorker = (m: unknown) => worker.onmessage({ data: m });
   const text = (m: unknown) => fromWorker({ t: "text", text: JSON.stringify(m) });
   const sent = () => posted.filter((m) => m.t === "send").map((m) => JSON.parse(m.text));
-  return { link, posted, fromWorker, text, sent, LOST: sandbox.LOST };
+  return { link, posted, fromWorker, text, sent, worker, triggerPing: () => intervalFn?.(), LOST: sandbox.LOST };
 }
 
 const settings = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
@@ -131,6 +136,8 @@ function workerHarness() {
   const sockets: any[] = [];
   const players: any[] = [];
   const mics: any[] = [];
+  const profiles: any[] = [];
+  const audioExtraDelays: number[] = [];
   const self: any = { postMessage: (m: any, o: { transfer: unknown[] }) => posted.push({ m, transfer: o.transfer }) };
   class FakeSocket {
     static OPEN = 1;
@@ -140,9 +147,9 @@ function workerHarness() {
     closed: unknown[] | null = null;
     binaryType = "";
     url: string;
-    onopen: () => void = () => {};
-    onmessage: (e: { data: unknown }) => void = () => {};
-    onclose: () => void = () => {};
+    onopen: (() => void) | null = () => {};
+    onmessage: ((e: { data: unknown }) => void) | null = () => {};
+    onclose: (() => void) | null = () => {};
     constructor(url: string) { this.url = url; sockets.push(this); }
     send(d: unknown) { this.sent.push(d); }
     close(...args: unknown[]) { this.closed = args; }
@@ -152,7 +159,14 @@ function workerHarness() {
     setInterval: () => 0,
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
-    AudioStream: class { push() {} reset() {} setPort() {} setExtraDelay() {} },
+    setMatchedProfiles: (p: any) => profiles.push(p),
+    supportedDecoders: async () => [],
+    AudioStream: class {
+      push() {}
+      reset() {}
+      setPort() {}
+      setExtraDelay(ms: number) { audioExtraDelays.push(ms); }
+    },
     MicEncoder: class {
       out: (pkt: Uint8Array) => void;
       ports: unknown[] = [];
@@ -176,7 +190,7 @@ function workerHarness() {
   };
   load("console-worker.ts", sandbox, []);
   const toWorker = (m: unknown) => self.onmessage({ data: m });
-  return { posted, sockets, players, mics, toWorker };
+  return { posted, sockets, players, mics, profiles, audioExtraDelays, toWorker };
 }
 
 function packet(ch: number, kind: number, seq: number, payload = [7]) {
@@ -427,4 +441,133 @@ test("deviceStatus 与 serverMeta 消息会推给对应监听者并支持取消�
       os: "Windows",
     },
   ]);
+});
+
+test("Worker：profiles 消息同步到 codec，dropCanvas 只销毁对应流，unbind 重置音频额外延迟，open 替换旧连接并屏蔽过期回调", () => {
+  const w = workerHarness();
+  const canvas = () => ({ width: 16, height: 9, getContext: () => ({}) });
+
+  w.toWorker({ t: "profiles", profiles: { h264: "avc1.640028" } });
+  assert.deepEqual(plain(w.profiles), [{ h264: "avc1.640028" }]);
+
+  w.toWorker({ t: "open", url: "ws://one" });
+  const ws1 = w.sockets[0];
+  const savedOnOpen = ws1.onopen;
+  const savedOnMsg = ws1.onmessage;
+  const savedOnClose = ws1.onclose;
+  ws1.readyState = 1;
+
+  w.toWorker({ t: "view", id: 1, canvas: canvas() });
+  w.toWorker({ t: "canvas", id: 1, stream: 1, canvas: canvas() });
+  const [p0, p1] = w.players;
+  w.toWorker({ t: "bind", ch: 9, id: 1 });
+  assert.deepEqual(w.audioExtraDelays, [0]);
+  w.toWorker({ t: "unbind", ch: 9 });
+  assert.deepEqual(w.audioExtraDelays, [0, 0]);
+
+  w.toWorker({ t: "dropCanvas", id: 1, stream: 1 });
+  assert.equal(p0.disposed, 0);
+  assert.equal(p1.disposed, 1);
+
+  w.toWorker({ t: "open", url: "ws://two" });
+  const ws2 = w.sockets[1];
+  assert.equal(ws1.closed[0], 1000);
+  const postedCount = w.posted.length;
+  savedOnOpen?.();
+  savedOnMsg?.({ data: '{"type":"server"}' });
+  savedOnClose?.();
+  assert.equal(w.posted.length, postedCount, "旧 WebSocket 回调必须被忽略");
+  ws2.readyState = 1;
+  ws2.onopen?.();
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "open" });
+});
+
+test("ConsoleLink：普通 RPC 超时与 MAX_PENDING 仅拒绝调用不关连接，ping 超时才关闭连接；offerFiles 按 sid 淘汰并保留活跃读取、unbind 时清理", async () => {
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let nextTimerId = 1;
+  const h = linkHarness({
+    setTimeout: ((fn: () => void, ms = 0) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    }) as typeof setTimeout,
+    clearTimeout: ((id: number) => {
+      timers.delete(id);
+    }) as typeof clearTimeout,
+  });
+  await tick();
+  h.fromWorker({ t: "open" });
+
+  const rpc = h.link.command({ cmd: "keyframe", sid: 5 });
+  for (const [id, t] of [...timers.entries()]) {
+    if (t.ms >= 30_000) { timers.delete(id); t.fn(); }
+  }
+  await assert.rejects(rpc, (e: any) => e === h.LOST);
+  assert.equal(h.posted.some((m) => m.t === "close"), false);
+
+  h.triggerPing();
+  for (const [id, t] of [...timers.entries()]) {
+    if (t.ms >= 30_000) { timers.delete(id); t.fn(); }
+  }
+  assert.ok(h.posted.some((m) => m.t === "close" && m.reason === "command timeout"));
+
+  const closeBeforeMax = h.posted.filter((m) => m.t === "close").length;
+  const inflight: Promise<unknown>[] = [];
+  for (let i = 0; i < 128; i++) inflight.push(h.link.command({ cmd: "keyframe", sid: 5 }));
+  await assert.rejects(h.link.command({ cmd: "keyframe", sid: 5 }), (e: any) => e === h.LOST);
+  assert.equal(h.posted.filter((m) => m.t === "close").length, closeBeforeMax);
+  for (const r of h.sent().filter((c) => c.cmd === "keyframe" && c.id)) {
+    h.text({ type: "reply", id: r.id, ok: {} });
+  }
+  await Promise.allSettled(inflight);
+
+  const view = h.link.view({ transferControlToOffscreen: () => ({}) }, {});
+  void h.link.connect("111111", opts, view, () => {}, false);
+  const c1 = h.sent().find((m) => m.cmd === "connect" && m.code === "111111");
+  h.text({ type: "reply", id: c1.id, ok: { sid: 1 } });
+
+  void h.link.connect("222222", opts, view, () => {}, false);
+  const c2 = h.sent().find((m) => m.cmd === "connect" && m.code === "222222");
+  h.text({ type: "reply", id: c2.id, ok: { sid: 2 } });
+
+  let releaseList!: () => void;
+  const gate = new Promise<void>((res) => { releaseList = res; });
+  const offer = (name: string, wait?: Promise<void>) => ({
+    items: () => [{ path: [name], kind: "dir", size: 0, mtime: null }],
+    has: (n: string) => n === name,
+    list: async () => { if (wait) await wait; return [{ path: [name], kind: "dir", size: 0, mtime: null }]; },
+    read: async () => new Uint8Array(0),
+  });
+
+  const pF1 = h.link.offerFiles(1, offer("f1.txt", gate));
+  h.text({ type: "reply", id: h.sent().at(-1).id, ok: {} });
+  await pF1;
+
+  h.text({ type: "fileList", req: 10, path: ["f1.txt"] });
+
+  for (const name of ["f2.txt", "f3.txt"]) {
+    const p = h.link.offerFiles(1, offer(name));
+    h.text({ type: "reply", id: h.sent().at(-1).id, ok: {} });
+    await p;
+  }
+  const pOther = h.link.offerFiles(2, offer("other.txt"));
+  h.text({ type: "reply", id: h.sent().at(-1).id, ok: {} });
+  await pOther;
+
+  releaseList();
+  await tick();
+  const list10 = h.sent().find((m) => m.cmd === "fileListed" && m.req === 10);
+  assert.equal(list10.error, undefined);
+  assert.equal(list10.entries.length, 1);
+
+  h.text({ type: "fileList", req: 11, path: ["f1.txt"] });
+  await tick();
+  assert.equal(h.sent().find((m) => m.cmd === "fileListed" && m.req === 11).error, "expired");
+
+  h.text({ type: "event", ch: c1.ch, event: { type: "closed", reason: { kind: "hostEnded" }, retry: false } });
+  h.text({ type: "fileList", req: 12, path: ["f2.txt"] });
+  h.text({ type: "fileList", req: 13, path: ["other.txt"] });
+  await tick();
+  assert.equal(h.sent().find((m) => m.cmd === "fileListed" && m.req === 12).error, "expired");
+  assert.equal(h.sent().find((m) => m.cmd === "fileListed" && m.req === 13).error, undefined);
 });

@@ -26,7 +26,7 @@ pub fn append_msg<T: Encode<()>>(buf: &mut Vec<u8>, msg: &T) {
     let start = buf.len();
     buf.extend_from_slice(&[0u8; PREFIX]);
     minicbor::encode(msg, &mut *buf).expect("writing to a Vec can't fail");
-    let len = (buf.len() - start - PREFIX) as u32;
+    let len = u32::try_from(buf.len() - start - PREFIX).expect("message exceeds u32 frame limit");
     buf[start..start + PREFIX].copy_from_slice(&len.to_le_bytes());
 }
 
@@ -55,8 +55,9 @@ pub fn decode_known<'b, T: Decode<'b, ()>>(payload: &'b [u8]) -> Result<T, Frame
 }
 
 pub fn frame(payload: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(payload.len()).expect("payload exceeds u32 frame limit");
     let mut buf = Vec::with_capacity(PREFIX + payload.len());
-    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(payload);
     buf
 }

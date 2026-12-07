@@ -3,15 +3,15 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub use airhand_link::account::{
-    AccountError, AccountUser, DeviceGroup, EmailAuthStatus, HTTP_TIMEOUT, LoginChallenge,
-    OAuthProviders, SendEmailCodeResult, ServerAuthInfo, resolve_api_url,
+    AccountError, AccountUser, DeviceGroup, HTTP_TIMEOUT, LoginChallenge, SendEmailCodeResult,
+    ServerAuthInfo, resolve_api_url,
 };
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
     GroupWrapper, LoginResponse, MeResponse, PollTicketResponse,
     SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, TlsTrust,
     candidate_api_urls, error_from_status, looks_like_api_response, pinned_tls_config,
-    tofu_tls_config, url_matches_relay_host,
+    tofu_tls_config, url_matches_relay_host, validate_path_segment,
 };
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
@@ -23,7 +23,7 @@ use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
     Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers,
-    NextTimeout, RustlsConnector, SocksConnector, TcpConnector, Transport, TransportAdapter,
+    NextTimeout, SocksConnector, TcpConnector, Transport, TransportAdapter,
 };
 use ureq::{Agent, Error as UreqError};
 
@@ -41,9 +41,13 @@ pub type UpsertSavedDeviceInput = airhand_link::account::UpsertSavedDeviceInput<
 type BindDeviceResponse = SharedBindDeviceResponse<serde_json::Value>;
 type DeviceWrapper = SharedDeviceWrapper<serde_json::Value>;
 type SavedWrapper = SharedSavedWrapper<serde_json::Value>;
+pub type PersistedSessionUpdate = (String, Vec<String>);
+pub type RefreshedAuth = (String, Option<AccountAuth>, Vec<String>);
+pub type ProfileRefresh = (AccountState, Option<RefreshedAuth>);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)]
 pub enum LoginOutcome {
     Challenge(LoginChallenge),
     SignedIn(AccountState),
@@ -158,7 +162,7 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
             .trim_end_matches(']');
         let port = authority.port_u16().unwrap_or(443);
         if !host.eq_ignore_ascii_case(&self.target_host) || port != self.target_port {
-            return Ok(Some(Either::A(transport)));
+            return Err(UreqError::Tls("unexpected TLS target host"));
         }
         let name_borrowed: ServerName<'_> = host
             .try_into()
@@ -208,6 +212,7 @@ impl ApiClient {
             .map_err(|e| HttpCallError::Other(AccountError::new("proxy_error", format!("{e:#}"))))?;
         Ok(Agent::config_builder()
             .https_only(false)
+            .max_redirects(0)
             .http_status_as_error(false)
             .proxy(proxy)
             .timeout_global(Some(HTTP_TIMEOUT))
@@ -242,8 +247,7 @@ impl ApiClient {
                 tls_config,
                 target_host,
                 target_port,
-            ))
-            .chain(RustlsConnector::default());
+            ));
         Ok(Agent::with_parts(
             Self::base_config(target_url)?,
             connector,
@@ -304,45 +308,136 @@ impl ApiClient {
         let mut last_err: Option<AccountError> = None;
         for base in base_urls {
             let url = format!("{}{path}", base.trim_end_matches('/'));
-            let default_agent = Self::build_default_agent(&url)?;
-            let mut tofu_seen: Option<Arc<Mutex<Option<[u8; 32]>>>> = None;
-            let res = match Self::call_once(
-                &default_agent,
-                &url,
-                &method,
-                token,
-                extra_header,
-                body_bytes.as_deref(),
-            ) {
-                Ok(r) => Ok(r),
-                Err(e) if is_ureq_tls_error(&e) => match trust {
-                    TlsTrust::Pinned(fp) => {
-                        let custom = Self::build_custom_agent(pinned_tls_config(fp), &url)?;
-                        Self::call_once(
-                            &custom,
-                            &url,
-                            &method,
-                            token,
-                            extra_header,
-                            body_bytes.as_deref(),
-                        )
+            if url.starts_with("http://") {
+                let uri: ureq::http::Uri = url.parse().map_err(|e| {
+                    HttpCallError::Other(AccountError::new("invalid_url", format!("{e}")))
+                })?;
+                let host = uri
+                    .authority()
+                    .map(|a| a.host().trim_start_matches('[').trim_end_matches(']'))
+                    .unwrap_or("");
+                let is_loopback = host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback());
+                if !is_loopback {
+                    return Err(HttpCallError::Other(AccountError::new(
+                        "invalid_url",
+                        "plaintext HTTP is only allowed for loopback",
+                    )));
+                }
+            }
+            let matches_relay = url_matches_relay_host(&url, relay_server);
+            let res = match (trust, matches_relay) {
+                (TlsTrust::Pinned(fp), true) => {
+                    let custom = Self::build_custom_agent(pinned_tls_config(fp), &url)?;
+                    Self::call_once(
+                        &custom,
+                        &url,
+                        &method,
+                        token,
+                        extra_header,
+                        body_bytes.as_deref(),
+                    )
+                }
+                (TlsTrust::Pinned(_), false) | (TlsTrust::FirstUse, false) => {
+                    let default_agent = Self::build_default_agent(&url)?;
+                    Self::call_once(
+                        &default_agent,
+                        &url,
+                        &method,
+                        token,
+                        extra_header,
+                        body_bytes.as_deref(),
+                    )
+                }
+                (TlsTrust::FirstUse, true) => {
+                    let default_agent = Self::build_default_agent(&url)?;
+                    match Self::call_once(
+                        &default_agent,
+                        &url,
+                        &method,
+                        token,
+                        extra_header,
+                        body_bytes.as_deref(),
+                    ) {
+                        Ok(r) => Ok(r),
+                        Err(e) if is_ureq_tls_error(&e) => {
+                            let health_url = format!("{}/api/health", base.trim_end_matches('/'));
+                            let (cfg, seen) = tofu_tls_config();
+                            let probe_agent = Self::build_custom_agent(cfg, &health_url)?;
+                            match Self::call_once(
+                                &probe_agent,
+                                &health_url,
+                                &Method::GET,
+                                None,
+                                None,
+                                None,
+                            ) {
+                                Ok(mut probe_resp) => {
+                                    let p_status = probe_resp.status().as_u16();
+                                    let p_bytes =
+                                        probe_resp.body_mut().read_to_vec().map_err(|io_e| {
+                                            HttpCallError::Other(AccountError::new(
+                                                "network_error",
+                                                io_e.to_string(),
+                                            ))
+                                        })?;
+                                    let p_parsed = if p_status >= 400 {
+                                        serde_json::from_slice::<ServerApiErrorBody>(&p_bytes).ok()
+                                    } else {
+                                        None
+                                    };
+                                    let fp_opt =
+                                        *seen.lock().unwrap_or_else(|x| x.into_inner());
+                                    let Some(fp) = fp_opt.filter(|_| {
+                                        looks_like_api_response(
+                                            p_status,
+                                            &p_bytes,
+                                            p_parsed.as_ref(),
+                                        )
+                                    }) else {
+                                        last_err = Some(AccountError::new(
+                                            "tls_error",
+                                            "untrusted server failed TOFU API probe",
+                                        ));
+                                        continue;
+                                    };
+                                    *learned_fp = Some(fp);
+                                    if method == Method::GET
+                                        && path == "/api/health"
+                                        && token.is_none()
+                                        && extra_header.is_none()
+                                        && body_bytes.is_none()
+                                    {
+                                        if p_status >= 400 {
+                                            return Err(HttpCallError::Status {
+                                                status: p_status,
+                                                err: error_from_status(
+                                                    p_status,
+                                                    p_parsed.as_ref(),
+                                                ),
+                                            });
+                                        }
+                                        return Ok((p_status, p_bytes));
+                                    }
+                                    let pinned =
+                                        Self::build_custom_agent(pinned_tls_config(fp), &url)?;
+                                    Self::call_once(
+                                        &pinned,
+                                        &url,
+                                        &method,
+                                        token,
+                                        extra_header,
+                                        body_bytes.as_deref(),
+                                    )
+                                }
+                                Err(pe) => Err(pe),
+                            }
+                        }
+                        Err(e) => Err(e),
                     }
-                    TlsTrust::FirstUse if url_matches_relay_host(&url, relay_server) => {
-                        let (cfg, seen) = tofu_tls_config();
-                        tofu_seen = Some(seen);
-                        let custom = Self::build_custom_agent(cfg, &url)?;
-                        Self::call_once(
-                            &custom,
-                            &url,
-                            &method,
-                            token,
-                            extra_header,
-                            body_bytes.as_deref(),
-                        )
-                    }
-                    TlsTrust::FirstUse => Err(e),
-                },
-                Err(e) => Err(e),
+                }
             };
             match res {
                 Ok(mut resp) => {
@@ -355,12 +450,6 @@ impl ApiClient {
                     } else {
                         None
                     };
-                    if let Some(seen) = tofu_seen
-                        && looks_like_api_response(status, &bytes, parsed.as_ref())
-                        && let Some(fp) = *seen.lock().unwrap()
-                    {
-                        *learned_fp = Some(fp);
-                    }
                     if status >= 400 {
                         return Err(HttpCallError::Status {
                             status,
@@ -679,15 +768,7 @@ impl AccountManager {
         self.emit_changed();
     }
 
-    pub fn refresh_profile(
-        &self,
-    ) -> Result<
-        (
-            AccountState,
-            Option<(String, Option<AccountAuth>, Vec<String>)>,
-        ),
-        AccountError,
-    > {
+    pub fn refresh_profile(&self) -> Result<ProfileRefresh, AccountError> {
         let (server, urls, trust, token) = self.auth_context()?;
         match self.call_json::<MeResponse>(
             &server,
@@ -809,7 +890,7 @@ impl AccountManager {
         username: String,
         password: String,
         lang: Option<String>,
-    ) -> Result<(LoginOutcome, Option<(String, Vec<String>)>), AccountError> {
+    ) -> Result<(LoginOutcome, Option<PersistedSessionUpdate>), AccountError> {
         let (host_name, _) = crate::sysinfo::host_identity();
         let mut body = serde_json::json!({
             "username": username.trim(),
@@ -937,11 +1018,12 @@ impl AccountManager {
         let body = serde_json::json!({ "clientName": host_name });
         let (server, ticket): (String, TicketResponse) =
             self.post_public("/api/auth/ticket", &body)?;
+        let ticket_id = validate_path_segment(&ticket.ticket_id)?.to_string();
         let base = resolve_api_url(
             self.inner.lock().unwrap().advertised_api_url.as_deref(),
             &server,
         )?;
-        let login_url = format!("{base}/manage/login?ticketId={}", ticket.ticket_id);
+        let login_url = format!("{base}/manage/login?ticketId={ticket_id}");
         update::open_external_url(&login_url)
             .map_err(|e| AccountError::new("open_browser_failed", format!("{e:#}")))?;
         {
@@ -949,21 +1031,21 @@ impl AccountManager {
             if g.server == server {
                 g.pending_ticket = Some(PendingTicket {
                     server,
-                    ticket_id: ticket.ticket_id.clone(),
+                    ticket_id: ticket_id.clone(),
                     poll_secret: ticket.poll_secret,
                 });
             }
         }
         self.emit_changed();
         Ok(BrowserLoginStart {
-            ticket_id: ticket.ticket_id,
+            ticket_id,
             expires_in_secs: ticket.expires_in_secs,
         })
     }
 
     pub fn poll_browser_login(
         &self,
-    ) -> Result<(BrowserLoginPoll, Option<(String, Vec<String>)>), AccountError> {
+    ) -> Result<(BrowserLoginPoll, Option<PersistedSessionUpdate>), AccountError> {
         let ticket = self
             .inner
             .lock()
@@ -971,6 +1053,7 @@ impl AccountManager {
             .pending_ticket
             .clone()
             .ok_or_else(|| AccountError::new("no_pending_ticket", "no pending browser login"))?;
+        let ticket_id = validate_path_segment(&ticket.ticket_id)?.to_string();
         let (server, urls, trust) = self.base_urls_and_trust()?;
         if ticket.server != server {
             self.cancel_browser_login();
@@ -979,7 +1062,7 @@ impl AccountManager {
                 "server changed during browser login",
             ));
         }
-        let path = format!("/api/auth/ticket/{}", ticket.ticket_id);
+        let path = format!("/api/auth/ticket/{ticket_id}");
         match self.call_json::<PollTicketResponse>(
             &server,
             &urls,
@@ -1124,6 +1207,7 @@ impl AccountManager {
         id: &str,
         patch: UpdateDevicePatch,
     ) -> Result<OwnedDevice, AccountError> {
+        let id = validate_path_segment(id)?;
         let body = Self::to_json(patch)?;
         let res: DeviceWrapper =
             self.authed_json(Method::PATCH, &format!("/api/devices/owned/{id}"), Some(&body))?.1;
@@ -1131,6 +1215,7 @@ impl AccountManager {
     }
 
     pub fn unbind_owned(&self, id: &str) -> Result<String, AccountError> {
+        let id = validate_path_segment(id)?;
         self.authed_delete(&format!("/api/devices/owned/{id}"))
     }
 
@@ -1146,6 +1231,7 @@ impl AccountManager {
         id: &str,
         patch: UpdateDevicePatch,
     ) -> Result<SavedDevice, AccountError> {
+        let id = validate_path_segment(id)?;
         let body = Self::to_json(patch)?;
         let res: SavedWrapper =
             self.authed_json(Method::PATCH, &format!("/api/devices/saved/{id}"), Some(&body))?.1;
@@ -1153,6 +1239,7 @@ impl AccountManager {
     }
 
     pub fn delete_saved(&self, id: &str) -> Result<(), AccountError> {
+        let id = validate_path_segment(id)?;
         self.authed_delete(&format!("/api/devices/saved/{id}"))?;
         Ok(())
     }
@@ -1174,6 +1261,7 @@ impl AccountManager {
         name: Option<String>,
         sort_order: Option<i64>,
     ) -> Result<DeviceGroup, AccountError> {
+        let id = validate_path_segment(id)?;
         let body = serde_json::json!({ "name": name, "sortOrder": sort_order });
         let res: GroupWrapper =
             self.authed_json(Method::PATCH, &format!("/api/devices/groups/{id}"), Some(&body))?.1;
@@ -1181,6 +1269,7 @@ impl AccountManager {
     }
 
     pub fn delete_group(&self, id: &str) -> Result<(), AccountError> {
+        let id = validate_path_segment(id)?;
         self.authed_delete(&format!("/api/devices/groups/{id}"))?;
         Ok(())
     }
@@ -1397,5 +1486,131 @@ mod tests {
             other => panic!("expected tls_error, got {:?}", other.map(|(s, _)| s)),
         }
         assert_eq!(learned, None);
+    }
+
+    #[test]
+    fn path_segment_rejects_traversal_and_delimiters() {
+        for bad in ["", ".", "..", "../admin", "a/b", "a\\b", "x?y=1", "x#frag", "a b"] {
+            assert!(
+                validate_path_segment(bad).is_err(),
+                "expected invalid path segment {bad:?} to be rejected"
+            );
+        }
+        assert_eq!(validate_path_segment("dev_123-abc.ok").unwrap(), "dev_123-abc.ok");
+    }
+
+    #[test]
+    fn first_use_probes_health_unauthenticated_before_sending_bearer_token() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ck = rcgen::generate_simple_self_signed(vec!["airhand".into(), "localhost".into()])
+            .unwrap();
+        let der = CertificateDer::from(ck.cert.der().to_vec());
+        let fp: [u8; 32] = Sha256::digest(der.as_ref()).into();
+        let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+        let srv_cfg = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)
+                .unwrap(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let seen_reqs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen_reqs);
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                let Ok((sock, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                    continue;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, sock);
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf) else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let is_health = raw.starts_with("GET /api/health ");
+                seen_srv.lock().unwrap().push(raw);
+                let payload = if is_health {
+                    serde_json::json!({
+                        "needsSetup": false,
+                        "registrationMode": "admin_only",
+                        "guestRelayKbps": 1000,
+                        "publicApiUrl": null,
+                        "oauth": { "google": false, "github": false, "wechat": false }
+                    })
+                } else {
+                    serde_json::json!({
+                        "user": {
+                            "id": "u1",
+                            "username": "alice",
+                            "displayName": "Alice",
+                            "email": "a@example.com",
+                            "emailVerified": true,
+                            "role": "user"
+                        }
+                    })
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        struct StopGuard(Arc<AtomicBool>, std::net::SocketAddr, Option<std::thread::JoinHandle<()>>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let _guard = StopGuard(stop, addr, Some(srv));
+
+        let client = ApiClient::new();
+        let urls = vec![format!("https://{addr}")];
+        let mut learned = None;
+        let res = client.request_raw(
+            "127.0.0.1:4433",
+            &urls,
+            TlsTrust::FirstUse,
+            &mut learned,
+            Method::GET,
+            "/api/auth/me",
+            Some("super-secret-bearer-token"),
+            None,
+            None,
+        );
+        assert!(res.is_ok(), "authenticated FirstUse flow failed: {res:?}");
+        assert_eq!(learned, Some(fp));
+
+        let reqs = seen_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "expected unauthenticated /api/health probe then /api/auth/me");
+        assert!(reqs[0].starts_with("GET /api/health "));
+        assert!(!reqs[0].contains("super-secret-bearer-token"));
+        assert!(!reqs[0].to_ascii_lowercase().contains("authorization:"));
+        assert!(reqs[1].starts_with("GET /api/auth/me "));
+        assert!(reqs[1].contains("super-secret-bearer-token"));
     }
 }

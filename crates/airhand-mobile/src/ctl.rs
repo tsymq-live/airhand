@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
-use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
+use airhand_link::net::{Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
 use anyhow::Result;
@@ -12,6 +12,7 @@ use serde_json::json;
 
 use crate::queue::Queue;
 use crate::rt::rt;
+pub use crate::session_queue::Pop;
 use crate::session_queue::SessionQueue;
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +23,8 @@ pub struct LinkSettings {
     pub fingerprint: String,
     #[serde(default)]
     pub trust: Option<Learned>,
+    #[serde(default)]
+    pub trusts: HashMap<String, String>,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -43,19 +46,29 @@ pub struct Learned {
 pub const TRUST_EVENT: &str = "serverTrust";
 
 struct EventTrust {
-    mem: MemoryTrust,
+    map: Mutex<HashMap<String, [u8; 32]>>,
     events: Arc<Queue<String>>,
 }
 
 impl TrustStore for EventTrust {
     fn load(&self, server: &str) -> Option<[u8; 32]> {
-        self.mem.load(server)
+        let key = server.trim().to_ascii_lowercase();
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied()
     }
 
     fn save(&self, server: &str, fp: [u8; 32]) {
-        self.mem.save(server, fp);
+        let canonical = server.trim();
+        let key = canonical.to_ascii_lowercase();
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, fp);
         self.events.push(
-            json!({ "type": TRUST_EVENT, "server": server, "fp": format_fingerprint(&fp) })
+            json!({ "type": TRUST_EVENT, "server": canonical, "fp": format_fingerprint(&fp) })
                 .to_string(),
         );
     }
@@ -72,14 +85,42 @@ impl LinkSettings {
     }
 
     pub fn link(&self, events: Arc<Queue<String>>) -> Result<LinkConfig> {
-        let learned = self.trust.as_ref().and_then(|t| {
-            let fp = parse_fingerprint(&t.fp).ok()??;
-            Some((t.server.trim(), fp))
-        });
-        let mem = match learned {
-            Some((server, fp)) => MemoryTrust::with(server, Some(fp)),
-            None => MemoryTrust::default(),
-        };
+        let active_key = self.server.trim().to_ascii_lowercase();
+        let fail_on_invalid = self.fingerprint.trim().is_empty();
+        let mut map = HashMap::new();
+        for (raw_server, raw_fp) in &self.trusts {
+            let key = raw_server.trim().to_ascii_lowercase();
+            if key.is_empty() || raw_fp.trim().is_empty() {
+                continue;
+            }
+            match parse_fingerprint(raw_fp) {
+                Ok(Some(fp)) => {
+                    map.insert(key, fp);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if fail_on_invalid && key == active_key {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if let Some(t) = self.trust.as_ref() {
+            let key = t.server.trim().to_ascii_lowercase();
+            if !key.is_empty() && !t.fp.trim().is_empty() {
+                match parse_fingerprint(&t.fp) {
+                    Ok(Some(fp)) => {
+                        map.insert(key, fp);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        if fail_on_invalid && key == active_key {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
         let token = self
             .auth_token
             .as_deref()
@@ -93,7 +134,10 @@ impl LinkSettings {
             self.os.clone(),
         )?
         .with_auth_token(token)
-        .with_store(Arc::new(EventTrust { mem, events })))
+        .with_store(Arc::new(EventTrust {
+            map: Mutex::new(map),
+            events,
+        })))
     }
 }
 
@@ -110,10 +154,6 @@ pub enum Cmd {
         opts: ConnectOptions,
     },
     RemoteFiles { sid: u32, clip: u32 },
-    OfferFiles {
-        sid: u32,
-        files: Vec<crate::files::FdFile>,
-    },
     #[serde(untagged)]
     Session(Command),
 }
@@ -155,7 +195,7 @@ impl Ctl {
         }));
         let ev = events.clone();
         svc.set_device_status_handler(Arc::new(move |u| {
-            ev.push(
+            ev.push_lossy(
                 json!({
                     "type": "deviceStatus",
                     "deviceId": u.device_id,
@@ -179,20 +219,56 @@ impl Ctl {
     }
 
     pub fn has_session(&self, sid: u32) -> bool {
-        self.sessions.lock().unwrap().contains_key(&sid)
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&sid)
     }
 
-    pub fn poll_session(&self, sid: u32, timeout: Duration) -> Option<Vec<u8>> {
-        let q = self.sessions.lock().unwrap().get(&sid).cloned()?;
-        q.pop(timeout)
+    pub fn poll_session(&self, sid: u32, timeout: Duration) -> Pop {
+        let Some(q) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&sid)
+            .cloned()
+        else {
+            return Pop::Closed;
+        };
+        let pop = q.pop(timeout);
+        if matches!(pop, Pop::Closed) {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, &q)) {
+                map.remove(&sid);
+            }
+        }
+        pop
     }
 
     pub fn ack(&self, sid: u32, seq: u32) {
-        let _ = self.svc.ack(sid, 0, seq);
+        self.ack_stream(sid, 0, seq);
+    }
+
+    pub fn ack_stream(&self, sid: u32, stream: u8, seq: u32) {
+        let _ = self.svc.ack(sid, stream, seq);
     }
 
     pub fn mic(&self, sid: u32, packet: &[u8]) {
         let _ = self.svc.mic(sid, bytes::Bytes::copy_from_slice(packet));
+    }
+
+    pub fn offer_files(
+        &self,
+        sid: u32,
+        metas: Vec<crate::files::FileMeta>,
+        fds: &[i32],
+    ) -> Result<(), Problem> {
+        let provider = crate::files::FdFiles::from_fds(metas, fds);
+        if provider.is_empty() {
+            Ok(())
+        } else {
+            self.svc.offer_files(sid, Arc::new(provider))
+        }
     }
 
     pub fn call(&self, json: &str) -> String {
@@ -217,17 +293,13 @@ impl Ctl {
                     Err(p) => err(p),
                 };
             }
-            Cmd::OfferFiles { sid, files } => {
-                let provider = crate::files::FdFiles::new(files);
-                if provider.is_empty() {
-                    Ok(())
-                } else {
-                    self.svc.offer_files(sid, Arc::new(provider))
-                }
-            }
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
-                    && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
+                    && let Some(q) = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&sid)
                 {
                     q.close();
                 }
@@ -248,7 +320,10 @@ impl Ctl {
         );
         match result {
             Ok(info) => {
-                self.sessions.lock().unwrap().insert(info.sid, queue);
+                self.sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(info.sid, queue);
                 json!({ "ok": info }).to_string()
             }
             Err(p) => err(p),
@@ -259,7 +334,7 @@ impl Ctl {
 impl Drop for Ctl {
     fn drop(&mut self) {
         self.events.close();
-        for (_, q) in self.sessions.lock().unwrap().drain() {
+        for (_, q) in self.sessions.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             q.close();
         }
     }
@@ -305,6 +380,7 @@ mod tests {
             server: "127.0.0.1:4433".into(),
             fingerprint: "zz".into(),
             trust: None,
+            trusts: HashMap::new(),
             name: String::new(),
             os: String::new(),
             identity: None,
@@ -362,6 +438,7 @@ mod tests {
             server: "127.0.0.1:1".into(),
             fingerprint: String::new(),
             trust: None,
+            trusts: HashMap::new(),
             name: "test".into(),
             os: "test".into(),
             identity: Some("11".repeat(32)),
@@ -428,5 +505,64 @@ mod tests {
                 enabled: false,
             })
         ));
+    }
+
+    #[test]
+    fn trusts_map_retains_multiple_hosts() {
+        let fp_a = "aa".repeat(32);
+        let fp_b = "bb".repeat(32);
+        let cfg: LinkSettings = serde_json::from_str(&format!(
+            r#"{{
+                "server": "RelayA.example:4433",
+                "fingerprint": "",
+                "trusts": {{
+                    "relaya.example:4433": "{fp_a}",
+                    "relayb.example:4433": "{fp_b}"
+                }}
+            }}"#
+        ))
+        .unwrap();
+        let link = cfg.link(Arc::new(Queue::new(4))).unwrap();
+        let airhand_link::net::Trust::FirstUse(store) = &link.trust else {
+            panic!("expected trust on first use");
+        };
+        assert_eq!(store.load("relaya.example:4433"), Some([0xaa; 32]));
+        assert_eq!(store.load("RELAYB.EXAMPLE:4433"), Some([0xbb; 32]));
+
+        let bad_active: LinkSettings = serde_json::from_str(
+            r#"{
+                "server": "relaya.example:4433",
+                "fingerprint": "",
+                "trusts": { "relaya.example:4433": "not-hex" }
+            }"#,
+        )
+        .unwrap();
+        assert!(bad_active.link(Arc::new(Queue::new(4))).is_err());
+    }
+
+    #[test]
+    fn poll_session_returns_closed_and_reaps_closed_queue() {
+        let ctl = Ctl::start(&LinkSettings {
+            server: "127.0.0.1:1".into(),
+            fingerprint: String::new(),
+            trust: None,
+            trusts: HashMap::new(),
+            name: "test".into(),
+            os: "test".into(),
+            identity: Some("11".repeat(32)),
+            auth_token: None,
+        })
+        .unwrap();
+        assert!(matches!(ctl.poll_session(999, Duration::ZERO), Pop::Closed));
+
+        let q = Arc::new(SessionQueue::default());
+        ctl.sessions.lock().unwrap().insert(42, q.clone());
+        assert!(ctl.has_session(42));
+        assert!(matches!(ctl.poll_session(42, Duration::ZERO), Pop::Timeout));
+        assert!(ctl.has_session(42));
+
+        q.close();
+        assert!(matches!(ctl.poll_session(42, Duration::ZERO), Pop::Closed));
+        assert!(!ctl.has_session(42));
     }
 }

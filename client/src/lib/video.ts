@@ -1,7 +1,7 @@
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
 import { annexBToAvc, avcC, codecString, decoderOptimizeForLatency, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
-import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
+import { renderPlan, StreamEnhancer, type Area, type EnhanceLevel } from "./enhance.ts";
 import type { VideoHeader } from "./media.ts";
 
 interface PendingVideo {
@@ -59,6 +59,7 @@ export class VideoPlayer {
   private area: Area | null = null;
   private level: EnhanceLevel = "off";
   private enhanceBroken = false;
+  private enhancer: StreamEnhancer | null = null;
   private decodeSamples: { at: number; ms: number }[] = [];
   private renderAvg = 0;
 
@@ -101,6 +102,8 @@ export class VideoPlayer {
     this.reset();
     this.last?.close();
     this.last = null;
+    this.enhancer?.dispose();
+    this.enhancer = null;
   }
 
   setLayout(area: Area | null, level: EnhanceLevel) {
@@ -118,14 +121,20 @@ export class VideoPlayer {
     if (v.key) this.waitKey = false;
     else if (this.waitKey) { this.options.requestKeyframe(); return; }
     const now = performance.now();
-    v.due = this.options.sync.onVideo(hostUs, now, this.decodeAvg);
+    const rawDue = this.options.sync.onVideo(hostUs, now, this.decodeAvg);
+    v.due = Number.isFinite(rawDue) ? rawDue : now;
     this.pump();
     if (this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
     this.queue.push(v);
     this.queuedBytes += v.data.byteLength;
     if (this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
       this.reset();
-      this.options.requestKeyframe();
+      if (v.key) {
+        this.waitKey = false;
+        this.decode(v);
+      } else {
+        this.options.requestKeyframe();
+      }
     } else this.schedule();
   }
 
@@ -150,6 +159,16 @@ export class VideoPlayer {
     const q = this.queue;
     this.queue = [];
     this.queuedBytes = 0;
+    if (q.length > 8) {
+      let lastKey = -1;
+      for (let i = q.length - 1; i >= 0; i--) {
+        if (q[i].key) { lastKey = i; break; }
+      }
+      if (lastKey > 0) {
+        for (let i = lastKey; i < q.length; i++) this.decode(q[i]);
+        return;
+      }
+    }
     for (const v of q) this.decode(v);
   }
 
@@ -266,28 +285,34 @@ export class VideoPlayer {
   }
 
   private draw(frame: VideoFrame) {
-    const t0 = this.pending.get(frame.timestamp);
-    if (t0 !== undefined) {
-      this.pending.delete(frame.timestamp);
-      const now = performance.now();
-      const ms = Math.max(0, now - t0);
-      this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
-      this.decodeSamples.push({ at: now, ms });
-      while (this.decodeSamples.length > 0 && now - this.decodeSamples[0].at > DECODE_WINDOW_MS) {
-        this.decodeSamples.shift();
+    let stored = false;
+    try {
+      const t0 = this.pending.get(frame.timestamp);
+      if (t0 !== undefined) {
+        this.pending.delete(frame.timestamp);
+        const now = performance.now();
+        const ms = Math.max(0, now - t0);
+        this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
+        this.decodeSamples.push({ at: now, ms });
+        while (this.decodeSamples.length > 0 && now - this.decodeSamples[0].at > DECODE_WINDOW_MS) {
+          this.decodeSamples.shift();
+        }
       }
+      if (this.pending.size > 32) this.pending.clear();
+      const w = frame.displayWidth;
+      const h = frame.displayHeight;
+      if (w !== this.frameW || h !== this.frameH) {
+        this.frameW = w;
+        this.frameH = h;
+        this.options.resized(w, h);
+      }
+      this.last?.close();
+      this.last = frame;
+      stored = true;
+      this.render(frame);
+    } finally {
+      if (!stored) frame.close();
     }
-    if (this.pending.size > 32) this.pending.clear();
-    const w = frame.displayWidth;
-    const h = frame.displayHeight;
-    if (w !== this.frameW || h !== this.frameH) {
-      this.frameW = w;
-      this.frameH = h;
-      this.options.resized(w, h);
-    }
-    this.last?.close();
-    this.last = frame;
-    this.render(frame);
   }
 
   private render(frame: VideoFrame) {
@@ -297,9 +322,15 @@ export class VideoPlayer {
       const fw = frame.displayWidth;
       const fh = frame.displayHeight;
       const plan = renderPlan(fw, fh, this.area, this.level);
-      const enhanced = plan.enhance && !this.enhanceBroken
-        ? (this.options.enhance ?? enhanceFrame)(frame, plan.w, plan.h, this.level)
-        : null;
+      let enhanced: OffscreenCanvas | null = null;
+      if (plan.enhance && !this.enhanceBroken) {
+        if (this.options.enhance) {
+          enhanced = this.options.enhance(frame, plan.w, plan.h, this.level);
+        } else {
+          this.enhancer ??= new StreamEnhancer();
+          enhanced = this.enhancer.render(frame, plan.w, plan.h, this.level);
+        }
+      }
       if (canvas.width !== plan.w || canvas.height !== plan.h) {
         canvas.width = plan.w;
         canvas.height = plan.h;

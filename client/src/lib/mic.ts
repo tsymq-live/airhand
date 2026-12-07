@@ -47,6 +47,7 @@ export class MicCapture {
     if (this.running) return;
     const gen = ++this.gen;
     if (!(await micSupported())) throw "unsupported" satisfies MicError;
+    if (gen !== this.gen) return;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -60,31 +61,40 @@ export class MicCapture {
       return;
     }
     const ctx = new AudioContext({ latencyHint: "interactive" });
+    let node: AudioWorkletNode | null = null;
     try {
       await ctx.audioWorklet.addModule(workletUrl);
       if (gen !== this.gen) throw new Error("stopped");
-      const node = new AudioWorkletNode(ctx, "airhand-mic", {
+      node = new AudioWorkletNode(ctx, "airhand-mic", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [1],
       });
       ctx.createMediaStreamSource(stream).connect(node);
       node.connect(ctx.destination);
+      await ctx.resume().catch(() => {});
+      if (gen !== this.gen) throw new Error("stopped");
       const pipe = new MessageChannel();
       node.port.postMessage({ port: pipe.port2 } satisfies MicControl, [pipe.port2]);
       this.attach(pipe.port1);
-      await ctx.resume().catch(() => {});
       this.stream = stream;
       this.ctx = ctx;
       this.node = node;
     } catch (e) {
+      node?.disconnect();
       for (const t of stream.getTracks()) t.stop();
       void ctx.close().catch(() => {});
       if (gen !== this.gen) return;
       console.warn("can't start the microphone", e);
       throw "failed" satisfies MicError;
     }
-    stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+    const track = stream.getAudioTracks()[0];
+    if (track?.readyState === "ended") {
+      this.stop();
+      this.onEnded?.();
+      return;
+    }
+    track?.addEventListener("ended", () => {
       if (gen !== this.gen) return;
       this.stop();
       this.onEnded?.();

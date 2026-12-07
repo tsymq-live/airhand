@@ -97,15 +97,7 @@ fn secret_hint(secret: &str) -> String {
     if secret.is_empty() {
         String::new()
     } else {
-        let tail: String = secret
-            .chars()
-            .rev()
-            .take(4)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        format!("****{tail}")
+        "********".to_string()
     }
 }
 
@@ -180,8 +172,21 @@ pub fn merge_smtp(cur: &SmtpConfig, upd: SmtpConfigUpdate) -> Result<SmtpConfig,
     let username = upd.username.trim().to_string();
     let from_email = upd.from_email.trim().to_string();
     let from_name = upd.from_name.trim().chars().take(64).collect::<String>();
+    let next_port = if upd.port == 0 {
+        cur.port.max(1)
+    } else {
+        upd.port
+    };
+    let endpoint_changed =
+        !host.eq_ignore_ascii_case(&cur.host) || next_port != cur.port || upd.security != cur.security;
     let password = match upd.password.as_deref() {
-        None | Some("********") => cur.password.clone(),
+        None | Some("********") => {
+            if endpoint_changed {
+                String::new()
+            } else {
+                cur.password.clone()
+            }
+        }
         Some(s) => {
             if has_crlf(s) {
                 return Err("SMTP password must not contain control or newline characters");
@@ -211,7 +216,7 @@ pub fn merge_smtp(cur: &SmtpConfig, upd: SmtpConfigUpdate) -> Result<SmtpConfig,
     Ok(SmtpConfig {
         enabled: upd.enabled,
         host,
-        port: if upd.port == 0 { cur.port.max(1) } else { upd.port },
+        port: next_port,
         security: upd.security,
         username,
         password,
@@ -493,8 +498,12 @@ impl Settings {
         }
         if let Some(api_url) = upd.public_api_url {
             let trimmed = api_url.as_deref().map(str::trim).unwrap_or("");
-            self.public_api_url =
-                (!trimmed.is_empty()).then(|| trimmed.trim_end_matches('/').to_string());
+            if trimmed.is_empty() {
+                self.public_api_url = None;
+            } else {
+                validate_public_api_url(trimmed)?;
+                self.public_api_url = Some(trimmed.trim_end_matches('/').to_string());
+            }
         }
         if let Some(g) = upd.oauth_google {
             self.oauth_google = merge_oauth(&self.oauth_google, g)?;
@@ -536,6 +545,47 @@ impl Settings {
             return Err("SMTP must be enabled and configured before enabling email verification");
         }
         Ok(())
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+fn validate_public_api_url(raw: &str) -> Result<(), &'static str> {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'))
+    {
+        return Err("publicApiUrl must not contain whitespace, control characters, query, or fragment");
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "invalid publicApiUrl")?;
+    if parsed.cannot_be_a_base()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("invalid publicApiUrl format");
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("publicApiUrl must include a host");
+    };
+    if host.is_empty() {
+        return Err("publicApiUrl must include a host");
+    }
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback_host(host) => Ok(()),
+        "http" => Err("publicApiUrl must use https (http is only allowed for loopback hosts)"),
+        _ => Err("publicApiUrl must start with https:// or http://"),
     }
 }
 
@@ -700,14 +750,6 @@ impl RuntimeSettings {
         self.inner.read().unwrap().email_verify_register
     }
 
-    pub fn email_verify_login(&self) -> bool {
-        self.inner.read().unwrap().email_verify_login
-    }
-
-    pub fn smtp(&self) -> SmtpConfig {
-        self.inner.read().unwrap().smtp.clone()
-    }
-
     pub fn guest_relay_kbps(&self) -> u64 {
         self.guest_relay_kbps.load(Ordering::Relaxed)
     }
@@ -725,22 +767,9 @@ impl RuntimeSettings {
     }
 
     #[cfg(test)]
-    pub fn set_file_limit_for_test(&self, v: Option<u64>) {
-        self.file_limit_encoded
-            .store(pack_limit(v), Ordering::Relaxed);
-        self.inner.write().unwrap().file_limit_bytes = v;
-    }
-
-    #[cfg(test)]
     pub fn set_guest_file_limit_for_test(&self, v: Option<u64>) {
         self.guest_file_limit_encoded
             .store(pack_limit(v), Ordering::Relaxed);
         self.inner.write().unwrap().guest_file_limit_bytes = v;
-    }
-
-    #[cfg(test)]
-    pub fn set_guest_relay_kbps_for_test(&self, kbps: u64) {
-        self.guest_relay_kbps.store(kbps, Ordering::Relaxed);
-        self.inner.write().unwrap().guest_relay_kbps = kbps;
     }
 }

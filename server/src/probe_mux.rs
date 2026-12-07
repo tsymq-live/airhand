@@ -25,9 +25,14 @@ fn prefix_key(ip: IpAddr) -> IpAddr {
     }
 }
 
+struct ProbeRateState {
+    table: HashMap<IpAddr, (Instant, u8)>,
+    last_prune: Instant,
+}
+
 struct ProbeMuxUdpSocket {
     inner: Arc<dyn AsyncUdpSocket>,
-    rate: Mutex<HashMap<IpAddr, (Instant, u8)>>,
+    rate: Mutex<ProbeRateState>,
 }
 
 impl fmt::Debug for ProbeMuxUdpSocket {
@@ -40,20 +45,29 @@ impl ProbeMuxUdpSocket {
     fn new(inner: Arc<dyn AsyncUdpSocket>) -> Self {
         Self {
             inner,
-            rate: Mutex::new(HashMap::new()),
+            rate: Mutex::new(ProbeRateState {
+                table: HashMap::new(),
+                last_prune: Instant::now(),
+            }),
         }
     }
 
     fn allow_probe(&self, ip: IpAddr) -> bool {
         let key = prefix_key(ip);
         let now = Instant::now();
-        let mut table = self.rate.lock().unwrap();
-        if table.len() >= RATE_TABLE_MAX {
-            table.retain(|_, (since, _)| {
-                now.saturating_duration_since(*since) < Duration::from_secs(2)
-            });
+        let mut state = self.rate.lock().unwrap();
+        if !state.table.contains_key(&key) && state.table.len() >= RATE_TABLE_MAX {
+            if now.saturating_duration_since(state.last_prune) >= Duration::from_secs(1) {
+                state.last_prune = now;
+                state.table.retain(|_, (since, _)| {
+                    now.saturating_duration_since(*since) < Duration::from_secs(2)
+                });
+            }
+            if state.table.len() >= RATE_TABLE_MAX {
+                return false;
+            }
         }
-        let entry = table.entry(key).or_insert((now, 0));
+        let entry = state.table.entry(key).or_insert((now, 0));
         if now.saturating_duration_since(entry.0) >= Duration::from_secs(1) {
             *entry = (now, 1);
             true
@@ -256,5 +270,44 @@ mod tests {
         .unwrap();
         conn.close(0u32.into(), b"done");
         accept_task.await.unwrap();
+    }
+
+    #[test]
+    fn probe_rate_table_enforces_hard_cap() {
+        use std::pin::Pin;
+        use std::task::{Context as TaskCtx, Poll};
+
+        #[derive(Debug)]
+        struct DummySock;
+        impl AsyncUdpSocket for DummySock {
+            fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+                unimplemented!()
+            }
+            fn try_send(&self, _transmit: &Transmit) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_recv(
+                &self,
+                _cx: &mut TaskCtx,
+                _bufs: &mut [IoSliceMut<'_>],
+                _meta: &mut [RecvMeta],
+            ) -> Poll<io::Result<usize>> {
+                Poll::Pending
+            }
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                Ok("127.0.0.1:0".parse().unwrap())
+            }
+        }
+
+        let mux = ProbeMuxUdpSocket::new(Arc::new(DummySock));
+        for i in 0..RATE_TABLE_MAX {
+            let ip = IpAddr::from([10, ((i >> 16) & 0xff) as u8, ((i >> 8) & 0xff) as u8, (i & 0xff) as u8]);
+            assert!(mux.allow_probe(ip), "expected entry {i} within cap to succeed");
+        }
+        let overflow_ip = IpAddr::from([11, 0, 0, 1]);
+        assert!(!mux.allow_probe(overflow_ip), "new IP past RATE_TABLE_MAX must be rejected");
+        assert_eq!(mux.rate.lock().unwrap().table.len(), RATE_TABLE_MAX);
+        // Existing entries continue to work.
+        assert!(mux.allow_probe(IpAddr::from([10, 0, 0, 1])));
     }
 }

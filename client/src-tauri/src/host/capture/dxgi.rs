@@ -177,10 +177,30 @@ impl GpuFrame {
             src.ctx
                 .Map(&tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .context("Map")?;
-            copy_mapped(&mapped, w, h, self.rotation, out);
-            src.ctx.Unmap(&tex, 0);
+            let _unmap = UnmapGuard(&src.ctx, &tex);
+            copy_mapped(&mapped, w, h, self.rotation, out)?;
         }
         Ok(())
+    }
+}
+
+struct UnmapGuard<'a>(&'a ID3D11DeviceContext, &'a ID3D11Texture2D);
+
+impl Drop for UnmapGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.Unmap(self.1, 0) };
+    }
+}
+
+struct FrameGuard {
+    dup: IDXGIOutputDuplication,
+    res: Option<IDXGIResource>,
+}
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        self.res = None;
+        let _ = unsafe { self.dup.ReleaseFrame() };
     }
 }
 
@@ -211,18 +231,29 @@ unsafe fn copy_mapped(
     h: u32,
     rotation: Rotation,
     dst: &mut [u8],
-) {
-    let row = w as usize * 4;
+) -> Result<()> {
+    let row = (w as usize).checked_mul(4).context("frame width overflow")?;
     let pitch = mapped.RowPitch as usize;
     let src = mapped.pData as *const u8;
-    assert!(dst.len() >= row * h as usize);
+    if w == 0 || h == 0 || src.is_null() || pitch < row {
+        bail!("invalid mapped DXGI surface");
+    }
+    let total = row
+        .checked_mul(h as usize)
+        .context("frame buffer size overflow")?;
+    if dst.len() < total {
+        bail!("destination buffer too small: {} < {total}", dst.len());
+    }
     unsafe {
         if rotation != Rotation::None {
-            let len = pitch * (h as usize - 1) + row;
+            let len = pitch
+                .checked_mul(h as usize - 1)
+                .and_then(|v| v.checked_add(row))
+                .context("mapped surface size overflow")?;
             let src = std::slice::from_raw_parts(src, len);
             copy_rotated(src, w as usize, h as usize, pitch, rotation, dst);
         } else if pitch == row {
-            std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), row * h as usize);
+            std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), total);
         } else {
             for y in 0..h as usize {
                 std::ptr::copy_nonoverlapping(
@@ -233,6 +264,7 @@ unsafe fn copy_mapped(
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn create_device(
@@ -538,6 +570,10 @@ impl Capturer for DxgiCapturer {
             }
             return Err(anyhow!("AcquireNextFrame: {e}"));
         }
+        let mut frame_guard = FrameGuard {
+            dup: self.dup.clone(),
+            res,
+        };
         let mut update = CaptureUpdate::default();
 
         let mut pointer_changed = false;
@@ -569,14 +605,15 @@ impl Capturer for DxgiCapturer {
         let copied = if info.LastPresentTime == 0 && !self.first {
             Ok(None)
         } else {
-            res.take()
+            frame_guard
+                .res
+                .take()
                 .ok_or_else(|| anyhow!("desktop resource is null"))
                 .and_then(|r| Ok(r.cast::<ID3D11Texture2D>()?))
                 .and_then(|tex| self.copy(&tex, pool))
                 .map(Some)
         };
-        drop(res);
-        let _ = unsafe { self.dup.ReleaseFrame() };
+        drop(frame_guard);
         let Some(copied) = copied? else {
             if draw
                 && (pointer_changed || !self.drawn_fresh)
@@ -598,13 +635,11 @@ impl Capturer for DxgiCapturer {
                         .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 }
                 .context("Map")?;
+                let _unmap = UnmapGuard(&self.ctx, &staging);
                 let (fw, fh) = self.rotation.rotated_size(w, h);
                 let mut frame = pool.checkout(fw, fh);
                 let f = Arc::get_mut(&mut frame).expect("unique frame");
-                unsafe {
-                    copy_mapped(&mapped, w, h, self.rotation, f.pixels_mut());
-                    self.ctx.Unmap(&staging, 0);
-                }
+                unsafe { copy_mapped(&mapped, w, h, self.rotation, f.pixels_mut()) }?;
                 frame
             }
         };
@@ -697,7 +732,11 @@ fn draw_on_gpu(
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .context("Map")?;
+        let _unmap = UnmapGuard(&ctx, &staging);
         let row = rw as usize * 4;
+        if mapped.pData.is_null() || (mapped.RowPitch as usize) < row {
+            bail!("invalid mapped staging texture");
+        }
         for y in 0..rh as usize {
             std::ptr::copy_nonoverlapping(
                 (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
@@ -705,7 +744,6 @@ fn draw_on_gpu(
                 row,
             );
         }
-        ctx.Unmap(&staging, 0);
     }
     overlay::draw(bitmap, pos, size, &mut buf, |x, y| {
         let (tx, ty) = rot.texel((x, y), size);

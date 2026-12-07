@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,14 +19,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal fun JSONObject.optStr(key: String): String =
     if (!has(key) || isNull(key)) "" else optString(key, "")
@@ -534,7 +540,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         parse: (JSONObject) -> T?,
         serverOf: (T) -> String,
     ): T? {
-        val loaded = JsonFile.read(file)?.let {
+        val loaded = SecretFile.read(file)?.let {
             runCatching { parse(JSONObject(it)) }.getOrNull()
         }?.takeIf { serverOf(it).isBlank() || serverOf(it) == currentServer }
         if (loaded == null && file.exists()) AtomicFile(file).delete()
@@ -542,7 +548,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
     }
 
     private fun writeOrDelete(file: File, json: JSONObject?) {
-        if (json == null) AtomicFile(file).delete() else JsonFile.write(file, json.toString())
+        if (json == null) AtomicFile(file).delete() else SecretFile.write(file, json.toString())
     }
 
     private fun initialState(): AccountState {
@@ -565,7 +571,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         params: JSONObject = JSONObject(),
         token: String? = _state.value.session?.token,
         apiUrl: String? = _state.value.apiUrl ?: _state.value.session?.apiUrl ?: _state.value.serverInfo?.publicApiUrl,
-    ): Any? = withContext(Dispatchers.IO) {
+    ): Any? {
         val s = settings.value
         val req = JSONObject()
         val it = params.keys()
@@ -576,18 +582,39 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         req.put("server", s.server)
         req.put("fingerprint", s.fingerprint)
         req.put("trust", s.trustJson())
+        req.put("trusts", s.trustsJson())
         req.put("apiUrl", apiUrl ?: JSONObject.NULL)
         req.put("token", token ?: JSONObject.NULL)
         req.put("op", op)
+        val reqJson = req.toString()
 
-        val raw = Native.accountCall(req.toString())
+        val raw = try {
+            withTimeout(35_000L) {
+                suspendCancellableCoroutine<String> { cont ->
+                    val future = rpcExecutor.submit {
+                        try {
+                            val res = Native.accountCall(reqJson)
+                            if (cont.isActive) cont.resume(res)
+                        } catch (t: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(t)
+                        }
+                    }
+                    cont.invokeOnCancellation { future.cancel(true) }
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw AccountException("timeout", "Account request timed out")
+        }
+
         val parsed = runCatching { JSONTokener(raw).nextValue() as? JSONObject }.getOrNull()
             ?: throw AccountException("invalid_response", "Invalid native account response")
         parsed.optJSONObject("learnedTrust")?.let { lt ->
             val srv = lt.optString("server", "").trim()
             val fp = lt.optString("fp", "").trim()
             val cur = settings.value
-            if (srv.isNotEmpty() && fp.isNotEmpty() && cur.server.trim() == srv && cur.fingerprint.isBlank() && cur.learnedFp == null) {
+            if (srv.isNotEmpty() && fp.isNotEmpty() && cur.server.trim().equals(srv, ignoreCase = true) &&
+                cur.fingerprint.isBlank() && cur.learnedFp == null
+            ) {
                 settings.learnTrust(srv, fp)
             }
         }
@@ -598,7 +625,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                 message = err?.optStr("message")?.ifBlank { "Account request failed" } ?: "Account request failed",
             )
         }
-        parsed.opt("ok")
+        return parsed.opt("ok")
     }
 
     private suspend fun rpcObj(
@@ -878,9 +905,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
 
     fun oauthUrl(provider: String, start: BrowserLoginStart): String {
         val base = (start.resolvedApiUrl ?: _state.value.apiUrl ?: start.loginUrl.substringBefore("/manage/login").substringBefore("/login")).trimEnd('/')
-        val encodedTicket = java.net.URLEncoder.encode(start.ticketId, "UTF-8")
-        val encodedSecret = java.net.URLEncoder.encode(start.pollSecret, "UTF-8")
-        return "$base/api/auth/oauth/$provider/start?ticket=$encodedTicket&poll_secret=$encodedSecret"
+        return buildOauthUrl(base, provider, start.ticketId)
     }
 
     private fun startPollLoop(start: BrowserLoginStart) {
@@ -903,7 +928,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                     return@launch
                 }
                 when (res.optStr("status")) {
-                    "completed" -> {
+                    "approved" -> {
                         val token = res.optStrOrNull("token")
                         val userObj = res.optJSONObject("user")
                         if (token != null && userObj != null) {
@@ -1384,6 +1409,18 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         scope.launch {
             resolveHostKey()
             runCatching { refreshServerInfo() }
+        }
+    }
+
+    companion object {
+        private val rpcExecutor = Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "airhand-account-rpc").apply { isDaemon = true }
+        }
+
+        internal fun buildOauthUrl(base: String, provider: String, ticketId: String): String {
+            val encodedProvider = URLEncoder.encode(provider.trim(), "UTF-8")
+            val encodedTicket = URLEncoder.encode(ticketId, "UTF-8")
+            return "${base.trimEnd('/')}/api/auth/oauth/$encodedProvider/start?ticketId=$encodedTicket"
         }
     }
 }
