@@ -279,6 +279,13 @@ pub struct HostDirectState {
     pub port_mapped_addr: Option<String>,
     pub direct_method: Option<String>,
     pub prflx_discovered: u32,
+    pub active_direct_kind: Option<String>,
+    pub alt_direct_peer_addr: Option<String>,
+    pub alt_direct_kind: Option<String>,
+    pub selector_alt_direct_rtt_ms: Option<f64>,
+    pub selector_relay_score_ms: Option<f64>,
+    pub selector_direct_score_ms: Option<f64>,
+    pub selector_alt_direct_score_ms: Option<f64>,
 }
 
 impl Default for HostDirectState {
@@ -299,12 +306,23 @@ impl Default for HostDirectState {
             port_mapped_addr: None,
             direct_method: None,
             prflx_discovered: 0,
+            active_direct_kind: None,
+            alt_direct_peer_addr: None,
+            alt_direct_kind: None,
+            selector_alt_direct_rtt_ms: None,
+            selector_relay_score_ms: None,
+            selector_direct_score_ms: None,
+            selector_alt_direct_score_ms: None,
         }
     }
 }
 
 impl HostDirectState {
-    pub fn into_proto(self, direct_quic: Option<QuicLinkStats>) -> HostDirectDebug {
+    pub fn into_proto(
+        self,
+        direct_quic: Option<QuicLinkStats>,
+        alt_direct_quic: Option<QuicLinkStats>,
+    ) -> HostDirectDebug {
         HostDirectDebug {
             enabled: self.enabled,
             state: self.state,
@@ -322,6 +340,14 @@ impl HostDirectState {
             port_mapped_addr: self.port_mapped_addr,
             direct_method: self.direct_method,
             prflx_discovered: self.prflx_discovered,
+            active_direct_kind: self.active_direct_kind,
+            alt_direct_peer_addr: self.alt_direct_peer_addr,
+            alt_direct_kind: self.alt_direct_kind,
+            alt_direct_quic,
+            selector_alt_direct_rtt_ms: self.selector_alt_direct_rtt_ms,
+            selector_relay_score_ms: self.selector_relay_score_ms,
+            selector_direct_score_ms: self.selector_direct_score_ms,
+            selector_alt_direct_score_ms: self.selector_alt_direct_score_ms,
         }
     }
 }
@@ -336,6 +362,9 @@ pub struct ControllerDirectState {
     pub port_mapped_addr: Option<String>,
     pub direct_method: Option<String>,
     pub prflx_discovered: u32,
+    pub active_direct_kind: Option<String>,
+    pub alt_direct_peer_addr: Option<String>,
+    pub alt_direct_kind: Option<String>,
 }
 
 #[derive(Debug, Default)]

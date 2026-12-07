@@ -8,7 +8,7 @@ mod nat_tests;
 pub(crate) mod portmap;
 pub mod punch;
 pub mod select;
-mod socket;
+pub(crate) mod socket;
 pub(crate) mod tls;
 
 use std::collections::HashSet;
@@ -90,7 +90,28 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
     usable_ip(ip).then_some(ip)
 }
 
+pub(crate) fn merge_candidates(
+    primary: Vec<SocketAddr>,
+    alt: Vec<SocketAddr>,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::with_capacity((primary.len() + alt.len()).min(MAX_DIRECT_ADDRS));
+    for a in primary.into_iter().chain(alt) {
+        let a = canonical(a);
+        if a.port() != 0 && usable_ip(a.ip()) && !out.contains(&a) {
+            out.push(a);
+            if out.len() >= MAX_DIRECT_ADDRS {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn usable_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if crate::bypass::is_fake_or_tun_ip(ip) {
+        return false;
+    }
     match ip {
         IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),
@@ -116,8 +137,7 @@ fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
-    a == 198 && (b == 18 || b == 19)
+    crate::bypass::is_fake_ip_v4(ip)
 }
 
 pub(crate) fn is_routable_public_ipv4(ip: Ipv4Addr) -> bool {
@@ -133,7 +153,9 @@ pub(crate) fn is_local_or_private(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             v4.is_private() || v4.is_link_local() || is_cgnat_ipv4(v4) || is_fake_ip_v4(v4)
         }
-        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_unique_local() || v6.is_unicast_link_local() || crate::bypass::is_tun_v6(v6)
+        }
     }
 }
 

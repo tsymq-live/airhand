@@ -348,6 +348,7 @@ impl FlowState {
         self.old_path = Some(self.sent);
         self.last_report = None;
         self.packets_per_frame = 1.0;
+        self.rate.path_changed();
         if lost {
             self.pending.clear();
             self.pending_bytes = 0;
@@ -454,6 +455,15 @@ impl Rate {
         self.raised = None;
         self.estimate = (self.estimate * (1.0 - loss.min(1.0) / 2.0)).max(self.floor());
         self.apply();
+    }
+
+    fn path_changed(&mut self) {
+        self.capacity = None;
+        self.episode = None;
+        self.hold = None;
+        self.loss = None;
+        self.loss_cut = None;
+        self.raised = None;
     }
 
     fn lossy(&self, now: Instant) -> bool {
@@ -1157,5 +1167,25 @@ mod tests {
         r.estimate = 2099.0;
         r.apply();
         assert_eq!(r.applied, 2099);
+    }
+
+    #[test]
+    fn path_changed_clears_stale_capacity_loss_and_episode_state() {
+        let mut f = FlowState::default();
+        let t0 = Instant::now();
+        f.rate.capacity = Some(650.0);
+        f.rate.episode = Some((2, 120.0));
+        f.rate.hold = Some(t0 + Duration::from_secs(5));
+        f.rate.loss = Some((0.25, t0));
+        f.rate.loss_cut = Some(t0);
+        f.rate.raised = Some(t0);
+
+        f.path_changed(false);
+        assert!(f.rate.capacity.is_none());
+        assert!(f.rate.episode.is_none());
+        assert!(f.rate.hold.is_none());
+        assert!(f.rate.loss.is_none());
+        assert!(f.rate.loss_cut.is_none());
+        assert!(f.rate.raised.is_none());
     }
 }

@@ -982,6 +982,7 @@ function ProxySettingsTab() {
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const [noProxy, setNoProxy] = useState(remoteProxy?.noProxy ?? "localhost,127.0.0.1,::1");
+  const [smartTunRouting, setSmartTunRouting] = useState(remoteProxy?.smartTunRouting ?? true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProxyTestResult | null>(null);
@@ -991,7 +992,7 @@ function ProxySettingsTab() {
   useEffect(() => {
     if (!remoteProxy) return;
     setMode(remoteProxy.mode); setHost(remoteProxy.host); setPort(remoteProxy.port ? String(remoteProxy.port) : "");
-    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setPassword(""); setClearPassword(false);
+    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setSmartTunRouting(remoteProxy.smartTunRouting ?? true); setPassword(""); setClearPassword(false);
   }, [remoteProxy]);
 
   if (api.kind === "web") {
@@ -1010,6 +1011,7 @@ function ProxySettingsTab() {
       mode, host: host.trim(),
       port: Number.isInteger(portNum) && portNum > 0 && portNum <= 65535 ? portNum : 0,
       username: username.trim(), password: clearPassword ? "" : password.length > 0 ? password : undefined, noProxy: noProxy.trim(),
+      smartTunRouting,
     };
   };
 
@@ -1044,6 +1046,16 @@ function ProxySettingsTab() {
           </div>
           <div className="am-hint">{t(mode === "socks5" ? "settings.proxy.socks5Hint" : "settings.proxy.modeHint")}</div>
         </div>
+
+        {mode !== "socks5" && (
+          <SwitchRow
+            label={t("settings.proxy.smartTun")}
+            hint={t("settings.proxy.smartTunHint")}
+            checked={smartTunRouting}
+            disabled={busy}
+            onChange={(v) => { setSmartTunRouting(v); setSavedNotice(false); }}
+          />
+        )}
 
         {manual && (
           <>

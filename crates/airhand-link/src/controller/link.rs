@@ -10,7 +10,7 @@ use super::receiver::HostReceiver;
 use crate::lanes::{Feed, LaneStreams, Registration, Router, Via, first_stream, open_lane};
 use crate::merge::Merge;
 use crate::paths::{DatagramSender, Paths};
-use crate::relay_conn::{EdgeRelayGuard, select_relay};
+use crate::relay_conn::EdgeRelayGuard;
 use crate::secure::{FileKeys, Initiator, STEP_TIMEOUT, Sealer};
 
 pub struct Established {
@@ -47,7 +47,36 @@ pub async fn establish_with_relays(
     relays: &[RelayAssignment],
     initiator: Initiator,
 ) -> Result<Established> {
-    let selected = select_relay(endpoint, center_conn, center_router, session_id, relays).await?;
+    establish_with_relays_uplink(
+        endpoint,
+        center_router,
+        center_conn,
+        session_id,
+        relays,
+        None,
+        initiator,
+    )
+    .await
+}
+
+pub async fn establish_with_relays_uplink(
+    endpoint: &Endpoint,
+    center_router: &Arc<Router>,
+    center_conn: &Connection,
+    session_id: u64,
+    relays: &[RelayAssignment],
+    uplink: Option<&crate::bypass::PhysicalUplink>,
+    initiator: Initiator,
+) -> Result<Established> {
+    let selected = crate::relay_conn::select_relay_with_uplink(
+        endpoint,
+        center_conn,
+        center_router,
+        session_id,
+        relays,
+        uplink,
+    )
+    .await?;
     establish_selected(
         &selected.router,
         &selected.conn,

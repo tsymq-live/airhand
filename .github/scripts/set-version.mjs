@@ -19,6 +19,12 @@ const targets = [
   ["ios/project.yml", /^(\s*AIRHAND_VERSION:\s*")([^"]*)(")/m, version],
   ["web/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   ["web/Cargo.lock", /^(name = "airhand-web"\r?\nversion = ")([^"]*)(")/m, version],
+  ["crates/airhand-link/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
+  ["Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
+  ["web/Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
+  ["client/src-tauri/Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
+  ["android/native/Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
+  ["ios/native/Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
 ];
 
 for (const [file, pattern, value] of targets) {

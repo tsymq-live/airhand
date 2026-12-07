@@ -12,7 +12,7 @@ use airhand_proto::session::{
 
 use super::Punch;
 
-const REFLEX_TIMEOUT: Duration = Duration::from_millis(280);
+const REFLEX_TIMEOUT: Duration = Duration::from_millis(700);
 const MAX_V4_REFLECTORS: usize = 3;
 const MAX_V6_REFLECTORS: usize = 2;
 const MAX_SEQ_DELTA: i32 = 16;
@@ -197,6 +197,7 @@ fn select_reflectors(reflectors: &[SocketAddr], want_v4: bool, limit: usize) -> 
         if addr.port() == 0
             || addr.ip().is_loopback()
             || addr.is_ipv4() != want_v4
+            || crate::bypass::is_fake_or_tun_ip(addr.ip())
             || !super::usable_ip(addr.ip())
         {
             continue;

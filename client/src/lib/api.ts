@@ -479,6 +479,7 @@ export interface ProxySettingsView {
   username: string;
   hasPassword: boolean;
   noProxy: string;
+  smartTunRouting: boolean;
 }
 
 export interface ProxySettingsInput {
@@ -488,6 +489,7 @@ export interface ProxySettingsInput {
   username: string;
   password?: string | null;
   noProxy: string;
+  smartTunRouting: boolean;
 }
 
 export interface ProxyTestResult {

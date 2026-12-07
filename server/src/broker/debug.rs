@@ -643,12 +643,20 @@ impl Broker {
             .filter(|c| !c.node_latencies.is_empty())
             .map(|c| c.node_latencies.as_slice())
             .unwrap_or(&snap.ctrl_latencies_at_start);
+        let center_host_rtt = (center_signaling.host_quic.rtt_ms > 0.0
+            && center_signaling.host_quic.rtt_ms.is_finite())
+        .then_some(center_signaling.host_quic.rtt_ms.round() as u32);
+        let center_ctrl_rtt = (center_signaling.controller_quic.rtt_ms > 0.0
+            && center_signaling.controller_quic.rtt_ms.is_finite())
+        .then_some(center_signaling.controller_quic.rtt_ms.round() as u32);
         let latency_matrix = build_latency_matrix(
             &summaries,
             &snap.candidate_node_ids,
             active_relay_id.as_deref(),
             host_lats,
             ctrl_lats,
+            center_host_rtt,
+            center_ctrl_rtt,
         );
 
         let breakdown = compute_breakdown(
@@ -701,6 +709,38 @@ impl Broker {
     }
 }
 
+fn parse_ip_str(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Some(sa.ip().to_canonical());
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.split(']').next())
+        && let Ok(ip) = inner.parse::<std::net::IpAddr>()
+    {
+        return Some(ip.to_canonical());
+    }
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical())
+}
+
+fn is_fake_or_tun_addr_str(raw: &str) -> bool {
+    let Some(ip) = parse_ip_str(raw) else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let [s0, s1, s2, ..] = v6.segments();
+            s0 == 0xfdfe && s1 == 0xdcba && s2 == 0x9876
+        }
+    }
+}
+
 fn resolve_effective_path(
     server_mode: &str,
     host: Option<&HostSessionDebug>,
@@ -735,6 +775,8 @@ fn build_latency_matrix(
     selected_id: Option<&str>,
     host_lats: &[NodeLatency],
     ctrl_lats: &[NodeLatency],
+    center_host_rtt_ms: Option<u32>,
+    center_ctrl_rtt_ms: Option<u32>,
 ) -> Vec<RelayNodeMatrixEntry> {
     let mut meta_map: HashMap<&str, (&str, &str, &str)> = HashMap::new();
     for n in summaries {
@@ -776,8 +818,12 @@ fn build_latency_matrix(
                     ("", "", "")
                 }
             });
-            let h = host_map.get(id.as_str()).copied();
-            let c = ctrl_map.get(id.as_str()).copied();
+            let mut h = host_map.get(id.as_str()).copied();
+            let mut c = ctrl_map.get(id.as_str()).copied();
+            if id == CENTER_NODE_ID {
+                h = h.or(center_host_rtt_ms);
+                c = c.or(center_ctrl_rtt_ms);
+            }
             let combined = match (h, c) {
                 (Some(hv), Some(cv)) => Some(hv.saturating_add(cv)),
                 _ => None,
@@ -819,11 +865,11 @@ pub(crate) fn compute_breakdown(
     let cs = ctrl.and_then(|c| c.streams.first());
     let cf = ctrl.and_then(|c| c.frontend.as_ref());
 
-    let direct_rtt = host
-        .and_then(|h| h.direct.direct_quic.as_ref().map(|q| q.rtt_ms))
-        .or_else(|| {
-            ctrl.and_then(|c| c.direct_quic.as_ref().map(|q| q.rtt_ms))
-        })
+    let direct_quic = host
+        .and_then(|h| h.direct.direct_quic.as_ref())
+        .or_else(|| ctrl.and_then(|c| c.direct_quic.as_ref()));
+    let direct_rtt = direct_quic
+        .map(|q| q.rtt_ms)
         .or_else(|| host.and_then(|h| h.direct.selector_direct_rtt_ms));
 
     let relay_total_rtt = relay
@@ -842,10 +888,26 @@ pub(crate) fn compute_breakdown(
 
     let (network_one_way_ms, network_detail) = if effective_path == "direct" {
         if let Some(rtt) = direct_rtt {
-            (
-                Some(rtt / 2.0),
-                format!("Direct QUIC one-way estimate (RTT {rtt:.1} ms / 2)"),
-            )
+            let mut detail = if let Some(dq) = direct_quic
+                && dq.min_rtt_ms > 0.0
+                && (dq.rtt_ms - dq.min_rtt_ms) > 20.0
+            {
+                let base = dq.min_rtt_ms / 2.0;
+                let q = (dq.rtt_ms - dq.min_rtt_ms) / 2.0;
+                format!(
+                    "Direct QUIC one-way estimate (RTT {rtt:.1} ms / 2: ~{base:.1} ms base + ~{q:.1} ms queuing)"
+                )
+            } else {
+                format!("Direct QUIC one-way estimate (RTT {rtt:.1} ms / 2)")
+            };
+            if let Some(dq) = direct_quic
+                && let Some(hq) = hs.and_then(|s| s.queue_delay_ms)
+                && dq.min_rtt_ms > 0.0
+                && hq > (dq.rtt_ms - dq.min_rtt_ms) + 40.0
+            {
+                let _ = write!(detail, "; asymmetric send-side queuing={hq:.1} ms");
+            }
+            (Some(rtt / 2.0), detail)
         } else if let Some(app_rtt) = ctrl.and_then(|c| c.app_rtt_ms) {
             (
                 Some(app_rtt / 2.0),
@@ -1134,12 +1196,152 @@ pub(crate) fn analyze_findings(
         }
     }
 
+    // Detect TUN/VPN or Fake-IP proxy interference on Host and Controller
+    let relay_pub_is_fake = endpoints
+        .relay_public_addr
+        .as_deref()
+        .is_some_and(is_fake_or_tun_addr_str);
+    let max_inflation_for = |legs: &[Option<&QuicLinkStats>]| -> f64 {
+        legs.iter()
+            .flatten()
+            .filter(|q| q.min_rtt_ms > 0.0)
+            .map(|q| (q.rtt_ms - q.min_rtt_ms).max(0.0))
+            .fold(0.0_f64, f64::max)
+    };
+    if let Some(h) = host {
+        let explicit = h.tun_detected == Some(true);
+        let fake_local = h.direct.local_candidates.iter().any(|a| is_fake_or_tun_addr_str(a));
+        let fake_relay = !relay_pub_is_fake
+            && h.relay_quic
+                .as_ref()
+                .and_then(|q| q.remote_addr.as_deref())
+                .is_some_and(is_fake_or_tun_addr_str);
+        let fake_direct = h
+            .direct
+            .direct_peer_addr
+            .as_deref()
+            .is_some_and(is_fake_or_tun_addr_str);
+        if explicit || fake_local || fake_relay || fake_direct {
+            let active_kind = if endpoints.effective_media_path == "direct" {
+                h.direct.active_direct_kind.as_deref()
+            } else {
+                h.signaling_path_kind.as_deref()
+            };
+            let bypassed = h.tun_bypass_status.as_deref() == Some("ready")
+                && active_kind == Some("physical_bypass")
+                && !fake_relay
+                && !fake_direct;
+            let inflation = max_inflation_for(&[
+                h.direct.direct_quic.as_ref(),
+                h.relay_quic.as_ref(),
+                Some(&center.host_quic),
+            ]);
+            findings.push(DiagnosticFinding {
+                severity: if bypassed {
+                    "info"
+                } else if inflation > 100.0 {
+                    "critical"
+                } else {
+                    "warning"
+                },
+                code: "TUN_PROXY_DETECTED".into(),
+                title: if bypassed {
+                    "Host TUN/VPN detected (bypassed via physical uplink)".into()
+                } else {
+                    "Host TUN/VPN or Fake-IP proxy detected on active path".into()
+                },
+                detail: format!(
+                    "tunDetected={:?}, tunIface={:?}, physicalUplink={:?}, bypassStatus={:?}, sigKind={:?}, activeDirectKind={:?}, fakeIndicators(local={}, relay={}, direct={}), maxInflation={:.1} ms.",
+                    h.tun_detected,
+                    h.tun_iface,
+                    h.physical_uplink,
+                    h.tun_bypass_status,
+                    h.signaling_path_kind,
+                    h.direct.active_direct_kind,
+                    fake_local,
+                    fake_relay,
+                    fake_direct,
+                    inflation
+                ),
+                suggestion: if bypassed {
+                    "Smart TUN routing bypassed the virtual tunnel for lower jitter while keeping system path in hot standby.".into()
+                } else {
+                    "Enable Smart TUN Routing in Proxy settings, or add peer/relay IPs to TUN DIRECT rules (UDP traffic inside Fake-IP TUN suffers severe queuing bloat).".into()
+                },
+            });
+        }
+    }
+    if let Some(c) = ctrl {
+        let explicit = c.tun_detected == Some(true);
+        let fake_local = c.local_candidates.iter().any(|a| is_fake_or_tun_addr_str(a));
+        let fake_relay = !relay_pub_is_fake
+            && c.relay_quic
+                .as_ref()
+                .and_then(|q| q.remote_addr.as_deref())
+                .is_some_and(is_fake_or_tun_addr_str);
+        let fake_direct = c
+            .direct_peer_addr
+            .as_deref()
+            .is_some_and(is_fake_or_tun_addr_str);
+        if explicit || fake_local || fake_relay || fake_direct {
+            let active_kind = if endpoints.effective_media_path == "direct" {
+                c.active_direct_kind.as_deref()
+            } else {
+                c.signaling_path_kind.as_deref()
+            };
+            let bypassed = c.tun_bypass_status.as_deref() == Some("ready")
+                && active_kind == Some("physical_bypass")
+                && !fake_relay
+                && !fake_direct;
+            let inflation = max_inflation_for(&[
+                c.direct_quic.as_ref(),
+                c.relay_quic.as_ref(),
+                Some(&center.controller_quic),
+            ]);
+            findings.push(DiagnosticFinding {
+                severity: if bypassed {
+                    "info"
+                } else if inflation > 100.0 {
+                    "critical"
+                } else {
+                    "warning"
+                },
+                code: "TUN_PROXY_DETECTED".into(),
+                title: if bypassed {
+                    "Controller TUN/VPN detected (bypassed via physical uplink)".into()
+                } else {
+                    "Controller TUN/VPN or Fake-IP proxy detected on active path".into()
+                },
+                detail: format!(
+                    "tunDetected={:?}, tunIface={:?}, physicalUplink={:?}, bypassStatus={:?}, sigKind={:?}, activeDirectKind={:?}, fakeIndicators(local={}, relay={}, direct={}), maxInflation={:.1} ms.",
+                    c.tun_detected,
+                    c.tun_iface,
+                    c.physical_uplink,
+                    c.tun_bypass_status,
+                    c.signaling_path_kind,
+                    c.active_direct_kind,
+                    fake_local,
+                    fake_relay,
+                    fake_direct,
+                    inflation
+                ),
+                suggestion: if bypassed {
+                    "Smart TUN routing bypassed the virtual tunnel for lower jitter while keeping system path in hot standby.".into()
+                } else {
+                    "Enable Smart TUN Routing in Proxy settings, or bypass UDP/Fake-IP hijacking in the VPN/TUN client for direct P2P & relay traffic.".into()
+                },
+            });
+        }
+    }
+
     // Inspect all QUIC legs for packet loss, queuing delay, congestion, blocked frames
     let mut quic_legs: Vec<(&str, &QuicLinkStats)> = vec![
         ("Center↔Host (signaling)", &center.host_quic),
         ("Center↔Controller (signaling)", &center.controller_quic),
     ];
-    if let Some(r) = relay {
+    if let Some(r) = relay
+        && r.is_edge
+    {
         if let Some(ref q) = r.host_quic {
             quic_legs.push(("Relay↔Host", q));
         }
@@ -1154,6 +1356,9 @@ pub(crate) fn analyze_findings(
         if let Some(ref q) = h.direct.direct_quic {
             quic_legs.push(("Host↔Ctrl Direct", q));
         }
+        if let Some(ref q) = h.direct.alt_direct_quic {
+            quic_legs.push(("Host↔Ctrl Direct Alt", q));
+        }
     }
     if let Some(c) = ctrl {
         if let Some(ref q) = c.relay_quic {
@@ -1161,6 +1366,9 @@ pub(crate) fn analyze_findings(
         }
         if let Some(ref q) = c.direct_quic {
             quic_legs.push(("Controller↔Host Direct", q));
+        }
+        if let Some(ref q) = c.alt_direct_quic {
+            quic_legs.push(("Controller↔Host Direct Alt", q));
         }
     }
 
@@ -1532,13 +1740,20 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     // Network Topology & Full IPs
     let _ = writeln!(out, "## 1. Network Topology & IP Endpoints");
     let _ = writeln!(out, "```text");
+    let host_sig_kind = r
+        .host
+        .as_ref()
+        .and_then(|h| h.signaling_path_kind.as_deref());
     let _ = writeln!(
         out,
-        "[Host: {}] public_ip={} sig_remote={} sig_local={}",
+        "[Host: {}] public_ip={} sig_remote={} sig_local={}{}",
         r.session.host_name,
         r.endpoints.host_public_ip,
         r.endpoints.host_signaling_remote,
-        r.endpoints.host_signaling_local.as_deref().unwrap_or("-")
+        r.endpoints.host_signaling_local.as_deref().unwrap_or("-"),
+        host_sig_kind
+            .map(|k| format!(" sig_kind={k}"))
+            .unwrap_or_default()
     );
     let _ = writeln!(
         out,
@@ -1547,11 +1762,35 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         r.endpoints.host_local_candidates,
         r.endpoints.host_socks5_proxy
     );
-    if r.endpoints.effective_media_path == "direct" {
+    if let Some(ref h) = r.host
+        && (h.tun_detected.is_some()
+            || h.tun_iface.is_some()
+            || h.physical_uplink.is_some()
+            || h.tun_bypass_status.is_some())
+    {
         let _ = writeln!(
             out,
-            "   ===[DIRECT P2P QUIC]===> peer={} (hostRTT={}, ctrlRTT={})",
+            "   TUN detected={:?} | iface={:?} | physical_uplink={:?} | bypass_status={:?}",
+            h.tun_detected, h.tun_iface, h.physical_uplink, h.tun_bypass_status
+        );
+    }
+    if r.endpoints.effective_media_path == "direct" {
+        let active_kind = r
+            .host
+            .as_ref()
+            .and_then(|h| h.direct.active_direct_kind.as_deref())
+            .or_else(|| {
+                r.controller
+                    .as_ref()
+                    .and_then(|c| c.active_direct_kind.as_deref())
+            });
+        let _ = writeln!(
+            out,
+            "   ===[DIRECT P2P QUIC]===> peer={}{} (hostRTT={}, ctrlRTT={})",
             r.endpoints.host_direct_peer_addr.as_deref().unwrap_or("-"),
+            active_kind
+                .map(|k| format!(" kind={k}"))
+                .unwrap_or_default(),
             fmt_opt_f64(
                 r.host
                     .as_ref()
@@ -1565,6 +1804,44 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
                 " ms"
             ),
         );
+        let alt_peer = r
+            .host
+            .as_ref()
+            .and_then(|h| h.direct.alt_direct_peer_addr.as_deref())
+            .or_else(|| {
+                r.controller
+                    .as_ref()
+                    .and_then(|c| c.alt_direct_peer_addr.as_deref())
+            });
+        let alt_kind = r
+            .host
+            .as_ref()
+            .and_then(|h| h.direct.alt_direct_kind.as_deref())
+            .or_else(|| {
+                r.controller
+                    .as_ref()
+                    .and_then(|c| c.alt_direct_kind.as_deref())
+            });
+        if alt_peer.is_some() || alt_kind.is_some() {
+            let _ = writeln!(
+                out,
+                "   ===[DIRECT ALT STANDBY QUIC]===> peer={} kind={} (hostRTT={}, ctrlRTT={})",
+                alt_peer.unwrap_or("-"),
+                alt_kind.unwrap_or("-"),
+                fmt_opt_f64(
+                    r.host
+                        .as_ref()
+                        .and_then(|h| h.direct.alt_direct_quic.as_ref().map(|q| q.rtt_ms)),
+                    " ms"
+                ),
+                fmt_opt_f64(
+                    r.controller
+                        .as_ref()
+                        .and_then(|c| c.alt_direct_quic.as_ref().map(|q| q.rtt_ms)),
+                    " ms"
+                ),
+            );
+        }
     }
     let _ = writeln!(
         out,
@@ -1580,13 +1857,20 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         r.endpoints.relay_host_addr.as_deref().unwrap_or("-"),
         r.endpoints.relay_ctrl_addr.as_deref().unwrap_or("-"),
     );
+    let ctrl_sig_kind = r
+        .controller
+        .as_ref()
+        .and_then(|c| c.signaling_path_kind.as_deref());
     let _ = writeln!(
         out,
-        "[Controller: {}] public_ip={} sig_remote={} sig_local={}",
+        "[Controller: {}] public_ip={} sig_remote={} sig_local={}{}",
         r.session.controller_name,
         r.endpoints.controller_public_ip,
         r.endpoints.controller_signaling_remote,
-        r.endpoints.controller_signaling_local.as_deref().unwrap_or("-")
+        r.endpoints.controller_signaling_local.as_deref().unwrap_or("-"),
+        ctrl_sig_kind
+            .map(|k| format!(" sig_kind={k}"))
+            .unwrap_or_default()
     );
     let _ = writeln!(
         out,
@@ -1596,6 +1880,18 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         r.endpoints.controller_direct_peer_addr,
         r.endpoints.controller_socks5_proxy
     );
+    if let Some(ref c) = r.controller
+        && (c.tun_detected.is_some()
+            || c.tun_iface.is_some()
+            || c.physical_uplink.is_some()
+            || c.tun_bypass_status.is_some())
+    {
+        let _ = writeln!(
+            out,
+            "   TUN detected={:?} | iface={:?} | physical_uplink={:?} | bypass_status={:?}",
+            c.tun_detected, c.tun_iface, c.physical_uplink, c.tun_bypass_status
+        );
+    }
     let _ = writeln!(out, "```\n");
 
     // Automated findings
@@ -1615,13 +1911,18 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
 
     // E2E Breakdown
     let _ = writeln!(out, "## 3. End-to-End Latency Breakdown (Glass-to-Glass Estimate)");
+    let direct_vs_relay = match r.breakdown.direct_vs_relay_diff_ms {
+        Some(d) if d >= 0.0 => format!("Direct saves {d:.1} ms vs Relay"),
+        Some(d) => format!("Direct +{:.1} ms slower than Relay", -d),
+        None => "-".to_string(),
+    };
     let _ = writeln!(
         out,
-        "- Estimated Total E2E: **{}** | Network One-Way (~1/2 RTT): **{}** | Bottleneck Stage: **{}** | Direct-vs-Relay RTT Delta: **{}**",
+        "- Estimated Total E2E: **{}** | Network One-Way (~1/2 RTT): **{}** | Bottleneck Stage: **{}** | Direct vs Relay: **{}**",
         fmt_opt_f64(r.breakdown.estimated_total_ms, " ms"),
         fmt_opt_f64(r.breakdown.network_one_way_ms, " ms"),
         r.breakdown.bottleneck_stage.as_deref().unwrap_or("-"),
-        fmt_opt_f64(r.breakdown.direct_vs_relay_diff_ms, " ms"),
+        direct_vs_relay,
     );
     let _ = writeln!(
         out,
@@ -1649,7 +1950,9 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     );
     push_quic_row(&mut out, "Center↔Host (sig)", &r.center_signaling.host_quic);
     push_quic_row(&mut out, "Center↔Ctrl (sig)", &r.center_signaling.controller_quic);
-    if let Some(ref rel) = r.relay {
+    if let Some(ref rel) = r.relay
+        && rel.is_edge
+    {
         if let Some(ref q) = rel.host_quic {
             push_quic_row(&mut out, "Relay↔Host", q);
         }
@@ -1664,6 +1967,9 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         if let Some(ref q) = h.direct.direct_quic {
             push_quic_row(&mut out, "Host↔Ctrl (direct)", q);
         }
+        if let Some(ref q) = h.direct.alt_direct_quic {
+            push_quic_row(&mut out, "Host↔Ctrl (direct alt)", q);
+        }
     }
     if let Some(ref c) = r.controller {
         if let Some(ref q) = c.relay_quic {
@@ -1672,15 +1978,44 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         if let Some(ref q) = c.direct_quic {
             push_quic_row(&mut out, "Ctrl↔Host (direct)", q);
         }
+        if let Some(ref q) = c.alt_direct_quic {
+            push_quic_row(&mut out, "Ctrl↔Host (direct alt)", q);
+        }
+    }
+    if r.relay.as_ref().is_some_and(|rel| !rel.is_edge) {
+        let _ = writeln!(
+            out,
+            "- Note: Center acts as relay; Relay↔Host and Relay↔Ctrl share the Center signaling QUIC connections above."
+        );
     }
     out.push('\n');
 
     // Direct P2P details
     let _ = writeln!(out, "## 5. Direct P2P & NAT Traversal State");
     if let Some(ref h) = r.host {
+        let extra = if h.direct.active_direct_kind.is_some()
+            || h.direct.alt_direct_peer_addr.is_some()
+            || h.direct.selector_alt_direct_rtt_ms.is_some()
+            || h.direct.selector_relay_score_ms.is_some()
+            || h.direct.selector_direct_score_ms.is_some()
+            || h.direct.selector_alt_direct_score_ms.is_some()
+        {
+            format!(
+                ", activeKind=`{:?}`, altDirect=`{:?}` (`{:?}`), selectorAltDirectRTT=`{}`, scores(relay/direct/alt)=`{}/{}/{}`",
+                h.direct.active_direct_kind,
+                h.direct.alt_direct_peer_addr,
+                h.direct.alt_direct_kind,
+                fmt_opt_f64(h.direct.selector_alt_direct_rtt_ms, " ms"),
+                fmt_opt_f64(h.direct.selector_relay_score_ms, " ms"),
+                fmt_opt_f64(h.direct.selector_direct_score_ms, " ms"),
+                fmt_opt_f64(h.direct.selector_alt_direct_score_ms, " ms"),
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "- Host Direct: enabled=`{}`, state=`{}`, round=`{}`, failures=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, selectorRelayRTT=`{}`, selectorDirectRTT=`{}`, directPeer=`{:?}`",
+            "- Host Direct: enabled=`{}`, state=`{}`, round=`{}`, failures=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, selectorRelayRTT=`{}`, selectorDirectRTT=`{}`, directPeer=`{:?}`{}",
             h.direct.enabled,
             h.direct.state,
             h.direct.round,
@@ -1693,6 +2028,7 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
             fmt_opt_f64(h.direct.selector_relay_rtt_ms, " ms"),
             fmt_opt_f64(h.direct.selector_direct_rtt_ms, " ms"),
             h.direct.direct_peer_addr,
+            extra,
         );
         let _ = writeln!(
             out,
@@ -1703,9 +2039,17 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         let _ = writeln!(out, "- Host direct state unavailable: {:?}", r.host_error);
     }
     if let Some(ref c) = r.controller {
+        let alt_extra = if c.active_direct_kind.is_some() || c.alt_direct_peer_addr.is_some() {
+            format!(
+                ", activeKind=`{:?}`, altDirect=`{:?}` (`{:?}`)",
+                c.active_direct_kind, c.alt_direct_peer_addr, c.alt_direct_kind
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "- Controller Direct: connected=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, directPeer=`{:?}`, observed=`{:?}`, localCandidates=`{:?}`, peerCandidates=`{:?}`",
+            "- Controller Direct: connected=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, directPeer=`{:?}`{}, observed=`{:?}`, localCandidates=`{:?}`, peerCandidates=`{:?}`",
             c.direct_connected,
             c.media_path,
             c.nat_type,
@@ -1713,6 +2057,7 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
             c.direct_method,
             c.prflx_discovered,
             c.direct_peer_addr,
+            alt_extra,
             c.observed_addr,
             c.local_candidates,
             c.peer_candidates
@@ -1788,7 +2133,7 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     if let Some(ref c) = r.controller {
         let _ = writeln!(
             out,
-            "- Controller Info: name=`{}`, os=`{}`, version=`{}`, uptime=`{}s`, res=`{}x{}`, fps=`{:.1}`, kbps=`{:.1}`, appRtt=`{}` (min `{}`, jitter `{}`), stallPct=`{:.2}%`, skipped/total=`{}/{}`",
+            "- Controller Info: name=`{}`, os=`{}`, version=`{}`, uptime=`{}s`, res=`{}x{}`, fps=`{:.1}`, kbps=`{:.1}`, appRtt=`{}` (min `{}`, jitter `{}`), recentStallPct=`{:.2}%`, skipped/total=`{}/{}`",
             c.name,
             c.os,
             c.version,
@@ -1807,7 +2152,7 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
         if !c.streams.is_empty() {
             let _ = writeln!(
                 out,
-                "| Stream | Held (frames/bytes) | ReorderWait avg/max (ms) | LostReports | KeyframeReqs | Skipped | Stalled | Delivered |\n|---:|---:|---:|---:|---:|---:|---:|---:|"
+                "| Stream | Held (frames/bytes) | ReorderWait avg/max (ms) | LostReports | KeyframeReqs | Skipped | Stalled (cumul) | Delivered |\n|---:|---:|---:|---:|---:|---:|---:|---:|"
             );
             for s in &c.streams {
                 let _ = writeln!(
@@ -2109,5 +2454,489 @@ mod tests {
         assert!(md.contains("symmetric_rand"));
         assert!(md.contains("QUIC_PACKET_LOSS"));
         assert!(md.contains("edge-sin"));
+    }
+
+    #[test]
+    fn non_edge_center_deduplicates_relay_legs_and_populates_center_matrix() {
+        let meta = SessionDebugMeta {
+            session_id: "b30d6c4da3ca96f7".into(),
+            host_code: 787_833,
+            host_name: "host-a".into(),
+            host_os: "Windows".into(),
+            host_ip: "71.47.132.134".into(),
+            host_device_id: None,
+            host_user_id: None,
+            controller_name: "ctrl-b".into(),
+            controller_username: Some("danran".into()),
+            controller_user_id: None,
+            controller_ip: "72.18.82.150".into(),
+            same_account: true,
+            guest_throttled: false,
+            throttle_kbps: None,
+            file_limit_bytes: None,
+            path_mode: "direct".into(),
+            routed_to_edge: false,
+            center_activated: false,
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            started_at: 1_700_000_000,
+            duration_secs: 44,
+            relay_bytes: 1000,
+            file_bytes: 0,
+            current_bps: 500,
+        };
+        let host_q = QuicLinkStats {
+            rtt_ms: 254.4,
+            min_rtt_ms: 244.1,
+            sent_packets: 100,
+            ..Default::default()
+        };
+        let ctrl_q = QuicLinkStats {
+            rtt_ms: 525.8,
+            min_rtt_ms: 307.0,
+            sent_packets: 100,
+            ..Default::default()
+        };
+        let center = CenterSignalingDebug {
+            host_quic: host_q.clone(),
+            controller_quic: ctrl_q.clone(),
+            host_open_frame_streams: 0,
+            ctrl_open_frame_streams: 0,
+            host_open_file_streams: 0,
+            ctrl_open_file_streams: 0,
+            last_video_ago_ms: None,
+        };
+        let relay = RelaySessionDebug {
+            node_id: CENTER_NODE_ID.into(),
+            node_name: "Center".into(),
+            region: "center".into(),
+            is_edge: false,
+            host_quic: Some(host_q),
+            ctrl_quic: Some(ctrl_q),
+            ..Default::default()
+        };
+        let mut endpoints = EndpointSummary {
+            host_public_ip: meta.host_ip.clone(),
+            host_signaling_remote: "71.47.132.134:57709".into(),
+            host_signaling_local: Some("172.20.0.2".into()),
+            host_observed_addr: None,
+            host_nat_type: None,
+            host_port_mapped_addr: None,
+            host_direct_method: None,
+            host_local_candidates: vec![],
+            host_direct_peer_addr: None,
+            host_socks5_proxy: Some(false),
+            controller_public_ip: meta.controller_ip.clone(),
+            controller_signaling_remote: "72.18.82.150:65151".into(),
+            controller_signaling_local: Some("172.20.0.2".into()),
+            controller_observed_addr: None,
+            controller_nat_type: None,
+            controller_port_mapped_addr: None,
+            controller_direct_method: None,
+            controller_local_candidates: vec![],
+            controller_direct_peer_addr: None,
+            controller_socks5_proxy: Some(false),
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            relay_region: "center".into(),
+            relay_public_addr: None,
+            relay_host_addr: None,
+            relay_ctrl_addr: None,
+            candidate_node_ids: vec![],
+            effective_media_path: "relayed".into(),
+        };
+        let matrix = build_latency_matrix(
+            &[],
+            &[],
+            Some(CENTER_NODE_ID),
+            &[],
+            &[],
+            Some(254),
+            Some(526),
+        );
+        assert_eq!(matrix.len(), 1);
+        assert_eq!(matrix[0].host_rtt_ms, Some(254));
+        assert_eq!(matrix[0].ctrl_rtt_ms, Some(526));
+        assert_eq!(matrix[0].combined_rtt_ms, Some(780));
+
+        let breakdown = compute_breakdown("relayed", None, None, Some(&relay));
+        let findings = analyze_findings(
+            &meta,
+            &endpoints,
+            &center,
+            Some(&relay),
+            None,
+            None,
+            None,
+            None,
+            None,
+            &matrix,
+            &breakdown,
+        );
+        assert_eq!(
+            findings.iter().filter(|f| f.code == "QUIC_BUFFERBLOAT").count(),
+            1,
+            "Center↔Ctrl bloat must not be duplicated into Relay↔Ctrl when is_edge=false"
+        );
+
+        endpoints.effective_media_path = "direct".into();
+        let resp = SessionDebugResponse {
+            collected_at: 1_700_000_044,
+            collected_at_iso: format_utc_iso(1_700_000_044),
+            collection_ms: 10,
+            session: meta,
+            endpoints,
+            center_signaling: center,
+            relay: Some(relay),
+            relay_error: None,
+            host: None,
+            host_error: None,
+            host_probe_ms: None,
+            controller: None,
+            controller_error: None,
+            controller_probe_ms: None,
+            latency_matrix: matrix,
+            breakdown,
+            findings,
+            ai_report: String::new(),
+        };
+        let md = build_ai_report(&resp);
+        assert!(!md.contains("| Relay↔Host |"));
+        assert!(!md.contains("| Relay↔Ctrl |"));
+        assert!(md.contains("Center acts as relay"));
+        assert!(md.contains("| 254ms | 526ms | 780ms |"));
+    }
+
+    #[test]
+    fn tun_proxy_finding_detects_fake_ip_and_explicit_bypass_state() {
+        let meta = SessionDebugMeta {
+            session_id: "1234".into(),
+            host_code: 111_222,
+            host_name: "h".into(),
+            host_os: "Windows".into(),
+            host_ip: "1.1.1.1".into(),
+            host_device_id: None,
+            host_user_id: None,
+            controller_name: "c".into(),
+            controller_username: None,
+            controller_user_id: None,
+            controller_ip: "2.2.2.2".into(),
+            same_account: true,
+            guest_throttled: false,
+            throttle_kbps: None,
+            file_limit_bytes: None,
+            path_mode: "direct".into(),
+            routed_to_edge: false,
+            center_activated: false,
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            started_at: 1_700_000_000,
+            duration_secs: 10,
+            relay_bytes: 0,
+            file_bytes: 0,
+            current_bps: 0,
+        };
+        let endpoints = EndpointSummary {
+            host_public_ip: "1.1.1.1".into(),
+            host_signaling_remote: "1.1.1.1:5000".into(),
+            host_signaling_local: None,
+            host_observed_addr: None,
+            host_nat_type: None,
+            host_port_mapped_addr: None,
+            host_direct_method: None,
+            host_local_candidates: vec![],
+            host_direct_peer_addr: None,
+            host_socks5_proxy: Some(false),
+            controller_public_ip: "2.2.2.2".into(),
+            controller_signaling_remote: "2.2.2.2:6000".into(),
+            controller_signaling_local: None,
+            controller_observed_addr: None,
+            controller_nat_type: None,
+            controller_port_mapped_addr: None,
+            controller_direct_method: None,
+            controller_local_candidates: vec![],
+            controller_direct_peer_addr: None,
+            controller_socks5_proxy: Some(false),
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            relay_region: "center".into(),
+            relay_public_addr: None,
+            relay_host_addr: None,
+            relay_ctrl_addr: None,
+            candidate_node_ids: vec![],
+            effective_media_path: "direct".into(),
+        };
+        let center = CenterSignalingDebug {
+            host_quic: QuicLinkStats::default(),
+            controller_quic: QuicLinkStats::default(),
+            host_open_frame_streams: 0,
+            ctrl_open_frame_streams: 0,
+            host_open_file_streams: 0,
+            ctrl_open_file_streams: 0,
+            last_video_ago_ms: None,
+        };
+        let bd = compute_breakdown("direct", None, None, None);
+
+        // 1. Legacy client without explicit tun_detected: inferred via Fake-IP + severe inflation => critical
+        let legacy_ctrl = ControllerSessionDebug {
+            local_candidates: vec!["198.18.0.1:59687".into(), "72.18.82.150:65151".into()],
+            relay_quic: Some(QuicLinkStats {
+                remote_addr: Some("198.18.1.21:4433".into()),
+                rtt_ms: 705.7,
+                min_rtt_ms: 307.1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let f1 = analyze_findings(
+            &meta,
+            &endpoints,
+            &center,
+            None,
+            None,
+            None,
+            None,
+            Some(&legacy_ctrl),
+            None,
+            &[],
+            &bd,
+        );
+        let t1 = f1.iter().find(|f| f.code == "TUN_PROXY_DETECTED").unwrap();
+        assert_eq!(t1.severity, "critical");
+
+        // 2. Explicit TUN active on system path with mild bloat => warning
+        let sys_ctrl = ControllerSessionDebug {
+            tun_detected: Some(true),
+            tun_iface: Some("Meta".into()),
+            physical_uplink: Some("Ethernet (if=12)".into()),
+            tun_bypass_status: Some("disabled".into()),
+            signaling_path_kind: Some("system".into()),
+            active_direct_kind: Some("system".into()),
+            direct_quic: Some(QuicLinkStats {
+                rtt_ms: 90.0,
+                min_rtt_ms: 70.0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let f2 = analyze_findings(
+            &meta,
+            &endpoints,
+            &center,
+            None,
+            None,
+            None,
+            None,
+            Some(&sys_ctrl),
+            None,
+            &[],
+            &bd,
+        );
+        let t2 = f2.iter().find(|f| f.code == "TUN_PROXY_DETECTED").unwrap();
+        assert_eq!(t2.severity, "warning");
+
+        // 3. Bypassed via physical_bypass => info
+        let bypassed_ctrl = ControllerSessionDebug {
+            tun_detected: Some(true),
+            tun_iface: Some("utun4".into()),
+            physical_uplink: Some("en0 (if=6)".into()),
+            tun_bypass_status: Some("ready".into()),
+            signaling_path_kind: Some("physical_bypass".into()),
+            active_direct_kind: Some("physical_bypass".into()),
+            ..Default::default()
+        };
+        let f3 = analyze_findings(
+            &meta,
+            &endpoints,
+            &center,
+            None,
+            None,
+            None,
+            None,
+            Some(&bypassed_ctrl),
+            None,
+            &[],
+            &bd,
+        );
+        let t3 = f3.iter().find(|f| f.code == "TUN_PROXY_DETECTED").unwrap();
+        assert_eq!(t3.severity, "info");
+    }
+
+    #[test]
+    fn breakdown_and_report_format_direct_vs_relay_and_alt_direct_unambiguously() {
+        let host = HostSessionDebug {
+            hostname: "win-h".into(),
+            os: "Windows".into(),
+            version: "0.4.8-rc.1".into(),
+            platform: "windows".into(),
+            session_kind: "desktop".into(),
+            tun_detected: Some(true),
+            tun_bypass_status: Some("ready".into()),
+            signaling_path_kind: Some("physical_bypass".into()),
+            direct: HostDirectDebug {
+                enabled: true,
+                state: "established".into(),
+                media_path: "direct".into(),
+                active_direct_kind: Some("physical_bypass".into()),
+                alt_direct_peer_addr: Some("72.18.82.150:60000".into()),
+                alt_direct_kind: Some("system".into()),
+                direct_quic: Some(QuicLinkStats {
+                    rtt_ms: 538.0,
+                    min_rtt_ms: 251.0,
+                    ..Default::default()
+                }),
+                alt_direct_quic: Some(QuicLinkStats {
+                    local_addr: Some("[::]:57709".into()),
+                    remote_addr: Some("72.18.82.150:60000".into()),
+                    rtt_ms: 700.0,
+                    min_rtt_ms: 260.0,
+                    ..Default::default()
+                }),
+                selector_relay_rtt_ms: Some(295.8),
+                selector_direct_rtt_ms: Some(251.0),
+                selector_alt_direct_rtt_ms: Some(260.0),
+                selector_relay_score_ms: Some(310.0),
+                selector_direct_score_ms: Some(236.0),
+                selector_alt_direct_score_ms: Some(720.0),
+                ..Default::default()
+            },
+            streams: vec![HostStreamDebug {
+                stream: 0,
+                queue_delay_ms: Some(340.3),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ctrl = ControllerSessionDebug {
+            name: "ctrl-c".into(),
+            os: "Windows".into(),
+            version: "0.4.8-rc.1".into(),
+            media_path: "direct".into(),
+            alt_direct_peer_addr: Some("71.47.132.134:57709".into()),
+            alt_direct_kind: Some("system".into()),
+            alt_direct_quic: Some(QuicLinkStats {
+                local_addr: Some("[::]:59687".into()),
+                remote_addr: Some("71.47.132.134:57709".into()),
+                rtt_ms: 710.0,
+                min_rtt_ms: 255.0,
+                ..Default::default()
+            }),
+            streams: vec![ControllerStreamDebug {
+                stream: 0,
+                stalled_frames: 8,
+                delivered_frames: 180,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Direct slower than Relay case (e.g. direct 538.0 vs relay 295.8)
+        let bd_slower = compute_breakdown("direct", Some(&host), Some(&ctrl), None);
+        let net_stage = bd_slower
+            .stages
+            .iter()
+            .find(|s| s.id == "network_one_way")
+            .unwrap();
+        assert!(net_stage.detail.contains("~125.5 ms base + ~143.5 ms queuing"));
+        assert!(net_stage.detail.contains("asymmetric send-side queuing=340.3 ms"));
+
+        let meta = SessionDebugMeta {
+            session_id: "s1".into(),
+            host_code: 1,
+            host_name: "win-h".into(),
+            host_os: "Windows".into(),
+            host_ip: "71.47.132.134".into(),
+            host_device_id: None,
+            host_user_id: None,
+            controller_name: "ctrl-c".into(),
+            controller_username: None,
+            controller_user_id: None,
+            controller_ip: "72.18.82.150".into(),
+            same_account: true,
+            guest_throttled: false,
+            throttle_kbps: None,
+            file_limit_bytes: None,
+            path_mode: "direct".into(),
+            routed_to_edge: false,
+            center_activated: false,
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            started_at: 1_700_000_000,
+            duration_secs: 44,
+            relay_bytes: 0,
+            file_bytes: 0,
+            current_bps: 0,
+        };
+        let endpoints = EndpointSummary {
+            host_public_ip: "71.47.132.134".into(),
+            host_signaling_remote: "71.47.132.134:57709".into(),
+            host_signaling_local: None,
+            host_observed_addr: None,
+            host_nat_type: None,
+            host_port_mapped_addr: None,
+            host_direct_method: None,
+            host_local_candidates: vec![],
+            host_direct_peer_addr: Some("72.18.82.150:65151".into()),
+            host_socks5_proxy: Some(false),
+            controller_public_ip: "72.18.82.150".into(),
+            controller_signaling_remote: "72.18.82.150:65151".into(),
+            controller_signaling_local: None,
+            controller_observed_addr: None,
+            controller_nat_type: None,
+            controller_port_mapped_addr: None,
+            controller_direct_method: None,
+            controller_local_candidates: vec![],
+            controller_direct_peer_addr: Some("71.47.132.134:57709".into()),
+            controller_socks5_proxy: Some(false),
+            relay_node_id: Some(CENTER_NODE_ID.into()),
+            relay_node_name: "Center".into(),
+            relay_region: "center".into(),
+            relay_public_addr: None,
+            relay_host_addr: None,
+            relay_ctrl_addr: None,
+            candidate_node_ids: vec![],
+            effective_media_path: "direct".into(),
+        };
+        let resp = SessionDebugResponse {
+            collected_at: 1_700_000_044,
+            collected_at_iso: format_utc_iso(1_700_000_044),
+            collection_ms: 5,
+            session: meta,
+            endpoints,
+            center_signaling: CenterSignalingDebug {
+                host_quic: QuicLinkStats::default(),
+                controller_quic: QuicLinkStats::default(),
+                host_open_frame_streams: 0,
+                ctrl_open_frame_streams: 0,
+                host_open_file_streams: 0,
+                ctrl_open_file_streams: 0,
+                last_video_ago_ms: None,
+            },
+            relay: None,
+            relay_error: None,
+            host: Some(host.clone()),
+            host_error: None,
+            host_probe_ms: None,
+            controller: Some(ctrl.clone()),
+            controller_error: None,
+            controller_probe_ms: None,
+            latency_matrix: vec![],
+            breakdown: bd_slower,
+            findings: vec![],
+            ai_report: String::new(),
+        };
+        let md_slower = build_ai_report(&resp);
+        assert!(md_slower.contains("Direct +242.2 ms slower than Relay"));
+        assert!(md_slower.contains("Host↔Ctrl (direct alt)"));
+        assert!(md_slower.contains("Ctrl↔Host (direct alt)"));
+        assert!(md_slower.contains("DIRECT ALT STANDBY QUIC"));
+        assert!(md_slower.contains("recentStallPct="));
+        assert!(md_slower.contains("Stalled (cumul)"));
+
+        // Direct saves latency case
+        let mut resp_faster = resp;
+        resp_faster.breakdown.direct_vs_relay_diff_ms = Some(60.0);
+        let md_faster = build_ai_report(&resp_faster);
+        assert!(md_faster.contains("Direct saves 60.0 ms vs Relay"));
     }
 }

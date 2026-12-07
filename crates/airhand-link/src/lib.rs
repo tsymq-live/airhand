@@ -3,6 +3,8 @@ pub mod account;
 #[cfg(feature = "client")]
 mod audio;
 #[cfg(feature = "client")]
+pub mod bypass;
+#[cfg(feature = "client")]
 mod clock;
 #[cfg(feature = "console")]
 pub mod console;

@@ -22,7 +22,9 @@ use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
+use crate::bypass::{self, PhysicalUplink, TunEnvironment};
 use crate::direct::Punch;
+use crate::paths::PathKind;
 use crate::problem::Problem;
 use crate::proxy::Socks5Proxy;
 
@@ -34,6 +36,8 @@ pub struct LinkConfig {
     pub os: String,
     pub auth_token: Option<String>,
     pub socks5_proxy: Option<Socks5Proxy>,
+    pub smart_tun_routing: bool,
+    pub app_version: Option<String>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -45,6 +49,8 @@ impl std::fmt::Debug for LinkConfig {
             .field("os", &self.os)
             .field("authenticated", &self.auth_token.is_some())
             .field("socks5_proxy", &self.socks5_proxy.is_some())
+            .field("smart_tun_routing", &self.smart_tun_routing)
+            .field("app_version", &self.app_version)
             .finish()
     }
 }
@@ -100,6 +106,8 @@ impl LinkConfig {
             os: os.into(),
             auth_token: None,
             socks5_proxy: None,
+            smart_tun_routing: true,
+            app_version: None,
         })
     }
 
@@ -110,6 +118,17 @@ impl LinkConfig {
 
     pub fn with_socks5_proxy(mut self, proxy: Option<Socks5Proxy>) -> Self {
         self.socks5_proxy = proxy;
+        self
+    }
+
+    pub fn with_smart_tun_routing(mut self, enabled: bool) -> Self {
+        self.smart_tun_routing = enabled;
+        self
+    }
+
+    pub fn with_app_version(mut self, version: impl Into<String>) -> Self {
+        let v = version.into();
+        self.app_version = (!v.trim().is_empty()).then_some(v);
         self
     }
 
@@ -172,6 +191,13 @@ pub enum ServerState {
 
 pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
+#[derive(Clone)]
+pub struct DirectTransport {
+    pub endpoint: Endpoint,
+    pub punch: Punch,
+    pub kind: PathKind,
+}
+
 pub struct Signal {
     pub conn: Connection,
     pub send: SendStream,
@@ -183,6 +209,10 @@ pub struct Signal {
     pub endpoint: Endpoint,
     pub punch: Punch,
     pub server_addrs: Vec<SocketAddr>,
+    pub primary_kind: PathKind,
+    pub alt_direct: Option<DirectTransport>,
+    pub bypass_server_addrs: Vec<SocketAddr>,
+    pub tun_env: TunEnvironment,
 }
 
 pub(crate) const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
@@ -240,17 +270,21 @@ pub(crate) async fn resolve_addr(addr: &str) -> Result<(Vec<SocketAddr>, String)
     resolve(addr).await
 }
 
-async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
+pub(crate) fn sni_for(addr: &str) -> String {
     let host = addr
         .rsplit_once(':')
         .map(|(h, _)| h)
         .unwrap_or(addr)
         .trim_matches(['[', ']']);
-    let sni = if host.parse::<std::net::IpAddr>().is_ok() {
+    if host.parse::<std::net::IpAddr>().is_ok() {
         "airhand".to_string()
     } else {
         host.to_string()
-    };
+    }
+}
+
+async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
+    let sni = sni_for(addr);
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host(addr)
         .await
         .with_context(|| format!("can't resolve {addr}"))?
@@ -284,7 +318,7 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
-type Attempt = (Endpoint, Punch, Connection, [u8; 32]);
+type Attempt = (Endpoint, Punch, Connection, [u8; 32], PathKind);
 
 async fn attempt(
     addr: SocketAddr,
@@ -292,13 +326,25 @@ async fn attempt(
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
     socks5: Option<Socks5Proxy>,
+    uplink: Option<PhysicalUplink>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
-    let (socket, punch, runtime) = match socks5 {
-        Some(ref proxy) => crate::proxy::bind_socks5(proxy, addr)
-            .await
-            .context("can't create a SOCKS5 UDP socket")?,
-        None => crate::direct::bind(addr).context("can't create a UDP socket")?,
+    let (kind, (socket, punch, runtime)) = match (socks5, uplink) {
+        (Some(ref proxy), _) => (
+            PathKind::System,
+            crate::proxy::bind_socks5(proxy, addr)
+                .await
+                .context("can't create a SOCKS5 UDP socket")?,
+        ),
+        (None, Some(ref up)) => (
+            PathKind::PhysicalBypass,
+            crate::direct::socket::bind_bypass(addr, up)
+                .context("can't create a physical-uplink UDP socket")?,
+        ),
+        (None, None) => (
+            PathKind::System,
+            crate::direct::bind(addr).context("can't create a UDP socket")?,
+        ),
     };
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
@@ -314,7 +360,7 @@ async fn attempt(
         .lock()
         .unwrap()
         .ok_or_else(|| anyhow!("{addr} didn't present a certificate"))?;
-    Ok((endpoint, punch, conn, fp))
+    Ok((endpoint, punch, conn, fp, kind))
 }
 
 async fn connect_any(
@@ -324,9 +370,13 @@ async fn connect_any(
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
     socks5: Option<Socks5Proxy>,
+    uplink: Option<PhysicalUplink>,
 ) -> Result<Attempt> {
     const STAGGER: Duration = Duration::from_millis(250);
     type Attempts = JoinSet<Result<Attempt>>;
+    if addrs.is_empty() {
+        bail!("{server} has no usable IP address");
+    }
     let sni: Arc<str> = sni.into();
     let mut next = addrs.into_iter();
     let mut tasks: Attempts = JoinSet::new();
@@ -338,6 +388,7 @@ async fn connect_any(
             expected,
             mismatch.clone(),
             socks5.clone(),
+            uplink.clone(),
         ));
     };
     if let Some(addr) = next.next() {
@@ -373,6 +424,7 @@ async fn connect_any(
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const TUN_RACE_WINDOW: Duration = Duration::from_millis(350);
 
 pub async fn connect_signal(
     cfg: &LinkConfig,
@@ -391,24 +443,242 @@ pub async fn connect_signal(
         })
 }
 
+fn spawn_companion_direct(
+    winner_kind: PathKind,
+    ref_addr: SocketAddr,
+    uplink: Option<&PhysicalUplink>,
+) -> Option<DirectTransport> {
+    let bound = match winner_kind {
+        PathKind::PhysicalBypass => (PathKind::System, crate::direct::bind(ref_addr).ok()?),
+        PathKind::System => {
+            let up = uplink?;
+            (
+                PathKind::PhysicalBypass,
+                crate::direct::socket::bind_bypass(ref_addr, up).ok()?,
+            )
+        }
+    };
+    let (kind, (socket, punch, runtime)) = bound;
+    let endpoint =
+        Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime).ok()?;
+    Some(DirectTransport {
+        endpoint,
+        punch,
+        kind,
+    })
+}
+
+async fn resolve_bypass_addrs(
+    server: &str,
+    uplink: &PhysicalUplink,
+    sys_addrs: Option<&[SocketAddr]>,
+) -> Vec<SocketAddr> {
+    let mut out = bypass::resolve_via_uplink(server, uplink)
+        .await
+        .unwrap_or_default();
+    if let Some(sys) = sys_addrs {
+        for &a in sys {
+            let canon = SocketAddr::new(a.ip().to_canonical(), a.port());
+            if !bypass::is_fake_or_tun_ip(canon.ip()) && !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+    }
+    interleave(out)
+}
+
+async fn race_tun_connect(
+    server: &str,
+    sni: &str,
+    expected: Option<[u8; 32]>,
+    mismatch: Arc<AtomicBool>,
+    sys_addrs: Result<Vec<SocketAddr>>,
+    bypass_addrs: Vec<SocketAddr>,
+    uplink: PhysicalUplink,
+) -> Result<Attempt> {
+    if bypass_addrs.is_empty() {
+        let addrs = sys_addrs?;
+        return connect_any(server, addrs, sni.to_string(), expected, mismatch, None, None).await;
+    }
+
+    let sys_mismatch = mismatch.clone();
+    let sys_fut = async move {
+        match sys_addrs {
+            Ok(addrs) => {
+                connect_any(server, addrs, sni.to_string(), expected, sys_mismatch, None, None)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let bypass_fut = connect_any(
+        server,
+        bypass_addrs,
+        sni.to_string(),
+        expected,
+        mismatch,
+        None,
+        Some(uplink),
+    );
+
+    tokio::pin!(sys_fut);
+    tokio::pin!(bypass_fut);
+
+    let mut sys_done: Option<Result<Attempt>> = None;
+    let mut bypass_done: Option<Result<Attempt>> = None;
+
+    tokio::select! {
+        r = &mut bypass_fut => {
+            if r.is_ok() {
+                return r;
+            }
+            bypass_done = Some(r);
+        }
+        r = &mut sys_fut => {
+            sys_done = Some(r);
+        }
+    }
+
+    if let Some(Ok(sys_att)) = sys_done {
+        if bypass_done.is_none() {
+            if let Ok(Ok(by_att)) = tokio::time::timeout(TUN_RACE_WINDOW, &mut bypass_fut).await {
+                let sys_rtt = sys_att.2.rtt().as_secs_f64() * 1000.0;
+                let by_rtt = by_att.2.rtt().as_secs_f64() * 1000.0;
+                if by_rtt <= sys_rtt * 1.15 + 20.0 {
+                    info!(sys_rtt, by_rtt, "TUN detected: preferring physical bypass signaling path");
+                    sys_att.2.close(0u32.into(), b"prefer_bypass");
+                    return Ok(by_att);
+                }
+                info!(sys_rtt, by_rtt, "TUN detected: keeping faster system/TUN signaling path");
+                by_att.2.close(0u32.into(), b"prefer_system");
+            }
+        }
+        return Ok(sys_att);
+    }
+
+    if let Some(r) = bypass_done {
+        // Bypass already failed; wait on system path
+        if let Some(sys) = sys_done {
+            return sys.or(r);
+        }
+        return sys_fut.await;
+    }
+
+    // sys_done was Err(...)
+    match bypass_fut.await {
+        Ok(att) => Ok(att),
+        Err(be) => Err(sys_done.and_then(Result::err).unwrap_or(be)),
+    }
+}
+
 async fn handshake(
     cfg: &LinkConfig,
     role: Role,
     first: Option<&ClientMsg>,
     mismatch: Arc<AtomicBool>,
 ) -> Result<Signal> {
-    let (addrs, sni) = resolve(&cfg.server).await?;
-    let server_addrs = addrs.clone();
+    let smart_enabled = cfg.socks5_proxy.is_none() && cfg.smart_tun_routing && !bypass::env_disabled();
+
+    let (mut tun_env, sys_res) = if smart_enabled {
+        tokio::join!(bypass::detect_tun_env(), resolve(&cfg.server))
+    } else {
+        let mut env = TunEnvironment::default();
+        env.status = if cfg.socks5_proxy.is_some() {
+            "none".into()
+        } else {
+            "disabled".into()
+        };
+        (env, resolve(&cfg.server).await)
+    };
+
+    let sni = sni_for(&cfg.server);
+    let sys_addrs = sys_res.map(|(addrs, _)| addrs);
+    if smart_enabled
+        && let Ok(ref addrs) = sys_addrs
+        && addrs.iter().any(|a| bypass::is_fake_or_tun_ip(a.ip()))
+    {
+        tun_env.tun_detected = true;
+        if tun_env.tun_iface.is_none() {
+            tun_env.tun_iface = Some("fake-ip-dns".into());
+        }
+        if tun_env.physical.is_none() {
+            let (phys, status) = bypass::detect_physical_uplink_fallback().await;
+            tun_env.physical = phys;
+            if tun_env.physical.is_some() {
+                tun_env.status = "ready".into();
+            } else if status != "none" {
+                tun_env.status = status;
+            } else if tun_env.status == "none" {
+                tun_env.status = "no_physical_uplink".into();
+            }
+        } else if tun_env.status == "none" {
+            tun_env.status = "ready".into();
+        }
+    }
+
+    let sys_addrs_backup = sys_addrs.as_ref().ok().cloned().unwrap_or_default();
     let expected = cfg.expected();
-    let (endpoint, punch, conn, fp) = connect_any(
-        &cfg.server,
-        addrs,
-        sni,
-        expected,
-        mismatch,
-        cfg.socks5_proxy.clone(),
-    )
-    .await?;
+    let (endpoint, punch, conn, fp, primary_kind, bypass_server_addrs) =
+        if smart_enabled && tun_env.tun_detected && let Some(uplink) = tun_env.physical.clone() {
+            let bypass_addrs = resolve_bypass_addrs(
+                &cfg.server,
+                &uplink,
+                sys_addrs.as_ref().ok().map(|v| v.as_slice()),
+            )
+            .await;
+            let (ep, p, c, f, kind) = race_tun_connect(
+                &cfg.server,
+                &sni,
+                expected,
+                mismatch,
+                sys_addrs,
+                bypass_addrs.clone(),
+                uplink,
+            )
+            .await?;
+            (ep, p, c, f, kind, bypass_addrs)
+        } else {
+            let addrs = sys_addrs?;
+            let non_fake: Vec<SocketAddr> = addrs
+                .iter()
+                .copied()
+                .filter(|a| !bypass::is_fake_or_tun_ip(a.ip()))
+                .collect();
+            let (ep, p, c, f, kind) = connect_any(
+                &cfg.server,
+                addrs,
+                sni,
+                expected,
+                mismatch,
+                cfg.socks5_proxy.clone(),
+                None,
+            )
+            .await?;
+            (ep, p, c, f, kind, non_fake)
+        };
+
+    let server_addrs = if primary_kind == PathKind::PhysicalBypass && !bypass_server_addrs.is_empty()
+    {
+        bypass_server_addrs.clone()
+    } else if !sys_addrs_backup.is_empty() {
+        sys_addrs_backup
+    } else {
+        vec![SocketAddr::new(
+            conn.remote_address().ip().to_canonical(),
+            conn.remote_address().port(),
+        )]
+    };
+
+    let alt_direct = if smart_enabled && tun_env.tun_detected {
+        spawn_companion_direct(
+            primary_kind,
+            conn.remote_address(),
+            tun_env.physical.as_ref(),
+        )
+    } else {
+        None
+    };
+
     let (mut send, mut recv) = conn.open_bi().await?;
     let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
         .with_auth_token(cfg.auth_token.clone());
@@ -451,6 +721,10 @@ async fn handshake(
         endpoint,
         punch,
         server_addrs,
+        primary_kind,
+        alt_direct,
+        bypass_server_addrs,
+        tun_env,
     })
 }
 
