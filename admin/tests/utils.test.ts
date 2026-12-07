@@ -19,6 +19,7 @@ import {
 } from "../src/lib/format.ts";
 import { apiErrorMessage } from "../src/lib/i18n.ts";
 import {
+  MACOS_SETUP_COMMAND,
   detectVisitorPlatform,
   formatPublishedDate,
   matchReleaseDownloads,
@@ -330,5 +331,9 @@ test("home helpers resolve web console URLs, visitor platforms, and release down
   assert.ok(zhDate && zhDate.includes("2026") && zhDate.includes("12") && zhDate.includes("07"));
   assert.equal(formatPublishedDate(null, "en"), null);
   assert.equal(formatPublishedDate("not-a-date", "zh"), null);
+
+  assert.ok(MACOS_SETUP_COMMAND.includes("xattr -dr com.apple.quarantine"));
+  assert.ok(MACOS_SETUP_COMMAND.includes('"/Applications/Airhand Plus.app"'));
+  assert.ok(MACOS_SETUP_COMMAND.includes('open "/Applications/Airhand Plus.app"'));
 });
 

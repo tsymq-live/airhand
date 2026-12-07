@@ -118,6 +118,15 @@ fn server_line(server: &ServerState) -> String {
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        menu.append(&item(
+            app,
+            "console",
+            tr!("显示主界面", "Show main window"),
+        )?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&label(
         app,
         format!("Airhand Plus  v{}", crate::config::VERSION),
@@ -140,7 +149,12 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         None => {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
-            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+            #[cfg(not(target_os = "macos"))]
+            menu.append(&item(
+                app,
+                "console",
+                tr!("显示主界面", "Show main window"),
+            )?)?;
             #[cfg(windows)]
             if let Some(on) = st.user_autostart {
                 menu.append(&CheckMenuItem::with_id(
@@ -250,7 +264,11 @@ fn service_items(
         )?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+    menu.append(&item(
+        app,
+        "console",
+        tr!("显示主界面", "Show main window"),
+    )?)?;
     menu.append(&CheckMenuItem::with_id(
         app,
         "autostart",

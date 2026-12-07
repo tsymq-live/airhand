@@ -19,6 +19,9 @@ export interface MatchedDownloads {
   iosIpa: DownloadLink;
 }
 
+export const MACOS_SETUP_COMMAND =
+  'xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app" && open "/Applications/Airhand Plus.app"';
+
 export function resolveWebConsoleUrl(
   loc: { protocol: string; hostname: string },
   port = 8090,
