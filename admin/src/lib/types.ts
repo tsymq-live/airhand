@@ -935,3 +935,19 @@ export interface SessionDebugResponse {
   aiReport: string;
 }
 
+export interface ReleaseAssetInfo {
+  name: string;
+  size: number;
+  downloadUrl: string;
+}
+
+export interface LatestReleaseInfo {
+  repo: string;
+  tagName: string | null;
+  name: string | null;
+  publishedAt: string | null;
+  releaseUrl: string;
+  fallbackUrl: string;
+  assets: ReleaseAssetInfo[];
+}
+

@@ -941,7 +941,7 @@ impl AccountManager {
             self.inner.lock().unwrap().advertised_api_url.as_deref(),
             &server,
         )?;
-        let login_url = format!("{base}/login?ticketId={}", ticket.ticket_id);
+        let login_url = format!("{base}/manage/login?ticketId={}", ticket.ticket_id);
         update::open_external_url(&login_url)
             .map_err(|e| AccountError::new("open_browser_failed", format!("{e:#}")))?;
         {
@@ -1076,7 +1076,7 @@ impl AccountManager {
         let g = self.inner.lock().unwrap();
         let url = resolve_api_url(g.advertised_api_url.as_deref(), &g.server)?;
         drop(g);
-        update::open_external_url(&format!("{url}/"))
+        update::open_external_url(&format!("{}/manage", url.trim_end_matches('/')))
             .map_err(|e| AccountError::new("open_browser_failed", format!("{e:#}")))
     }
 

@@ -871,7 +871,7 @@ fn dispatch_inner(
                 "ticketId": ticket.ticket_id,
                 "pollSecret": ticket.poll_secret,
                 "expiresInSecs": ticket.expires_in_secs,
-                "loginUrl": format!("{base}/login?ticketId={}", ticket.ticket_id),
+                "loginUrl": format!("{base}/manage/login?ticketId={}", ticket.ticket_id),
             }))
         }
         AccountOp::PollBrowserLogin {
@@ -1406,7 +1406,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             started["ok"]["loginUrl"],
-            format!("{api_url}/login?ticketId=t1")
+            format!("{api_url}/manage/login?ticketId=t1")
         );
 
         let polled: serde_json::Value = serde_json::from_str(&call(

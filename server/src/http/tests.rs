@@ -586,6 +586,13 @@ async fn static_spa_serving_fallback_and_api_404() {
     assert_eq!(hdrs.get("cache-control").unwrap(), "no-cache");
     assert!(String::from_utf8_lossy(&raw).contains("SPA"));
 
+    for manage_path in ["/features", "/download", "/manage", "/manage/admin/users"] {
+        let (st, hdrs, raw) = raw_get(&app, manage_path, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("cache-control").unwrap(), "no-cache");
+        assert!(String::from_utf8_lossy(&raw).contains("SPA"));
+    }
+
     let (st, hdrs, body) = call_json(&app, Method::GET, "/api/unknown", None, &[]).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(hdrs.get("cache-control").unwrap(), "no-store");
@@ -1577,4 +1584,52 @@ async fn admin_session_debug_requires_admin_and_handles_missing_session() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "session_not_found");
 }
+
+#[test]
+fn releases_parser_filters_non_https_assets_and_builds_fallback() {
+    use super::releases::{fallback_release, parse_github_release};
+
+    let fb = fallback_release("tsymq-live/airhand");
+    assert_eq!(fb.repo, "tsymq-live/airhand");
+    assert_eq!(fb.tag_name, None);
+    assert!(fb.assets.is_empty());
+    assert_eq!(fb.release_url, "https://github.com/tsymq-live/airhand/releases");
+    assert_eq!(fb.fallback_url, "https://github.com/tsymq-live/airhand/releases");
+
+    let payload = serde_json::json!({
+        "tag_name": "v0.4.7",
+        "name": "Airhand Plus v0.4.7",
+        "published_at": "2026-12-06T00:00:00Z",
+        "html_url": "https://github.com/tsymq-live/airhand/releases/tag/v0.4.7",
+        "assets": [
+            {
+                "name": "AirhandPlus_0.4.7_windows-x64-setup.exe",
+                "size": 5797275,
+                "browser_download_url": "https://github.com/tsymq-live/airhand/releases/download/v0.4.7/AirhandPlus_0.4.7_windows-x64-setup.exe"
+            },
+            {
+                "name": "insecure.exe",
+                "size": 123,
+                "browser_download_url": "http://example.com/insecure.exe"
+            },
+            {
+                "name": "",
+                "size": 123,
+                "browser_download_url": "https://example.com/empty.exe"
+            }
+        ]
+    });
+
+    let parsed = parse_github_release("tsymq-live/airhand", &payload).expect("valid release");
+    assert_eq!(parsed.tag_name.as_deref(), Some("v0.4.7"));
+    assert_eq!(parsed.name.as_deref(), Some("Airhand Plus v0.4.7"));
+    assert_eq!(
+        parsed.release_url,
+        "https://github.com/tsymq-live/airhand/releases/tag/v0.4.7"
+    );
+    assert_eq!(parsed.assets.len(), 1);
+    assert_eq!(parsed.assets[0].name, "AirhandPlus_0.4.7_windows-x64-setup.exe");
+    assert_eq!(parsed.assets[0].size, 5797275);
+}
+
 

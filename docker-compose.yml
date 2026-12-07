@@ -23,15 +23,15 @@ services:
     restart: unless-stopped
     ports:
       - "${AIRHAND_PORT:-4433}:4433/udp" # QUIC 中转与信令（UDP）
-      - "${AIRHAND_HTTP_PORT:-8091}:8443/tcp" # Web 管理后台与账号 API（单端口 HTTP/HTTPS 双协议）
+      - "${AIRHAND_HTTP_PORT:-8091}:8091/tcp" # 软件官网（/）、Web 管理后台（/manage）与账号 API（单端口 HTTP/HTTPS 双协议）
     volumes:
       - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（控制码、账号、设备、配置与日志）
     environment:
       RUST_LOG: info
       # 自动生成证书时写入的域名/IP（逗号分隔）
       AIRHAND_CERT_NAMES: airhand,localhost
-      # Web 管理后台与账号 API 监听地址；设为 off 可关闭控制平面
-      # AIRHAND_HTTP_LISTEN: "0.0.0.0:8443"
+      # 软件官网、Web 管理后台与账号 API 监听地址；设为 off 可关闭控制平面
+      # AIRHAND_HTTP_LISTEN: "0.0.0.0:8091"
       # Web 管理后台静态前端目录（镜像内置 /usr/share/airhand/admin；如需自定义可挂载并覆盖）
       # AIRHAND_HTTP_ROOT: "/usr/share/airhand/admin"
       # 对外公布的控制平面 URL（用于客户端自动发现后台与 OAuth 回调，留空则从请求 Host 推断）

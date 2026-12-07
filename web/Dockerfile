@@ -41,7 +41,7 @@ RUN --mount=type=cache,id=airhand-cargo-registry,target=/usr/local/cargo/registr
 FROM debian:bookworm-slim
 COPY --from=builder /airhand-web /usr/local/bin/airhand-web
 COPY --from=ui /ui/dist /usr/share/airhand/www
-ENV AIRHAND_WEB_LISTEN=0.0.0.0:8080 \
+ENV AIRHAND_WEB_LISTEN=0.0.0.0:8090 \
     AIRHAND_WEB_ROOT=/usr/share/airhand/www \
     AIRHAND_WEB_CERT=/data/cert.pem \
     AIRHAND_WEB_KEY=/data/key.pem \
@@ -50,5 +50,5 @@ ENV AIRHAND_WEB_LISTEN=0.0.0.0:8080 \
     RUST_LOG=info
 VOLUME ["/data"]
 # HTTP 和 HTTPS 共用这一个端口
-EXPOSE 8080/tcp
+EXPOSE 8090/tcp
 ENTRYPOINT ["/usr/local/bin/airhand-web"]

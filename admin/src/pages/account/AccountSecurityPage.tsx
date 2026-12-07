@@ -187,7 +187,7 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
                       <IconUnlink /><span>{t.security.unlinkBtn}</span>
                     </button>
                   ) : p.enabled ? (
-                    <a className="btn btn-secondary btn-sm" href={oauthStartUrl(p.key, { mode: "link", redirect: "/account/security" })}>{p.icon}<span>{t.security.linkBtn}</span></a>
+                    <a className="btn btn-secondary btn-sm" href={oauthStartUrl(p.key, { mode: "link", redirect: "/manage/account/security" })}>{p.icon}<span>{t.security.linkBtn}</span></a>
                   ) : <span className="badge badge-neutral">{t.common.disabled}</span>}
                 </div>
               </div>

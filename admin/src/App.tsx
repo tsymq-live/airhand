@@ -3,8 +3,21 @@ import { Layout, type ThemeMode } from "./components/Layout";
 import { ToastProvider, useToast } from "./components/Toast";
 import { api, ApiRequestError } from "./lib/api";
 import { apiErrorMessage, detectInitialLang, dictionaries, I18nContext, useI18n, type Lang } from "./lib/i18n";
-import { defaultLandingPath, getTicketParam, isAdminPath, useRouter } from "./lib/router";
-import type { HealthInfo, UserRecord } from "./lib/types";
+import {
+  defaultLandingPath,
+  getTicketParam,
+  isAdminPath,
+  isManagePath,
+  isSitePath,
+  legacyToManagePath,
+  safeRedirectTarget,
+  useRouter,
+} from "./lib/router";
+import type { HealthInfo, LatestReleaseInfo, UserRecord } from "./lib/types";
+import { DownloadPage } from "./pages/site/DownloadPage";
+import { FeaturesPage } from "./pages/site/FeaturesPage";
+import { HomePage } from "./pages/site/HomePage";
+import { SiteShell } from "./pages/site/SiteShell";
 import { AccountSecurityPage } from "./pages/account/AccountSecurityPage";
 import { MyConnectionsPage } from "./pages/account/MyConnectionsPage";
 import { MyDevicesPage } from "./pages/account/MyDevicesPage";
@@ -23,20 +36,19 @@ import { SetupPage } from "./pages/auth/SetupPage";
 
 const THEME_KEY = "airhand_admin_theme";
 const LANG_KEY = "airhand_admin_lang";
-const PUBLIC_PATHS = new Set(["/login", "/register", "/forgot-password", "/setup"]);
+const PUBLIC_MANAGE_PATHS = new Set([
+  "/manage/login",
+  "/manage/register",
+  "/manage/forgot-password",
+  "/manage/setup",
+]);
 
 function detectInitialTheme(): ThemeMode {
   return typeof window !== "undefined" && window.localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
 }
 
-function safeRedirectTarget(raw: string | null): string | null {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
-  const pathOnly = raw.split("?")[0];
-  return PUBLIC_PATHS.has(pathOnly) ? null : raw;
-}
-
 function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: () => void }) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const { toast } = useToast();
   const { route, navigate } = useRouter();
 
@@ -44,6 +56,7 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const [bootError, setBootError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<UserRecord | null>(null);
+  const [releaseInfo, setReleaseInfo] = useState<LatestReleaseInfo | null>(null);
 
   const bootstrap = useCallback(async () => {
     setBooting(true);
@@ -60,46 +73,90 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   }, [t]);
 
   useEffect(() => { void bootstrap(); }, [bootstrap]);
+  useEffect(() => {
+    void api.latestRelease().then(setReleaseInfo).catch(() => {});
+  }, []);
 
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.health()); } catch {   }
   }, []);
+
+  const legacyMapped = legacyToManagePath(route.path);
+  const isManage = isManagePath(route.path);
+
+  useEffect(() => {
+    if (isManage || legacyMapped) {
+      document.title = lang === "zh" ? "Airhand Plus — 管理后台与账号中心" : "Airhand Plus — Admin & Account Portal";
+      return;
+    }
+    if (route.path === "/features") document.title = t.home.featuresPageTitle;
+    else if (route.path === "/download") document.title = t.home.downloadPageTitle;
+    else document.title = t.home.pageTitle;
+  }, [isManage, legacyMapped, lang, route.path, t.home.pageTitle, t.home.featuresPageTitle, t.home.downloadPageTitle]);
+
+  useEffect(() => {
+    if (!isManage && isSitePath(route.path)) {
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    }
+  }, [isManage, route.path]);
 
   const ticketId = getTicketParam(route.params);
   const approvedParam = route.params.get("approved") === "1";
   const redirectParam = safeRedirectTarget(route.params.get("redirect"));
 
   useEffect(() => {
-    if (booting || !health) return;
-    if (health.needsSetup) {
-      if (route.path !== "/setup") navigate("/setup", { replace: true });
+    if (legacyMapped) {
+      navigate(`${legacyMapped}${route.search}`, { replace: true });
       return;
     }
-    if (route.path === "/setup" || route.path === "/") {
-      navigate(user ? defaultLandingPath(user.role) : "/login", { replace: true });
+    if (!isManage) {
+      if (!isSitePath(route.path)) navigate("/", { replace: true });
+      return;
+    }
+    if (booting || !health) return;
+    if (health.needsSetup) {
+      if (route.path !== "/manage/setup") navigate("/manage/setup", { replace: true });
+      return;
+    }
+    if (route.path === "/manage/setup" || route.path === "/manage") {
+      navigate(user ? defaultLandingPath(user.role) : "/manage/login", { replace: true });
       return;
     }
     if (!user) {
-      if (!PUBLIC_PATHS.has(route.path)) {
-        navigate(`/login?redirect=${encodeURIComponent(`${route.path}${route.search}`)}`, { replace: true });
+      if (!PUBLIC_MANAGE_PATHS.has(route.path)) {
+        navigate(`/manage/login?redirect=${encodeURIComponent(`${route.path}${route.search}`)}`, { replace: true });
       }
       return;
     }
-    if ((route.path === "/login" && !ticketId && !approvedParam) || (route.path === "/register" && !ticketId)) {
+    if ((route.path === "/manage/login" && !ticketId && !approvedParam) || (route.path === "/manage/register" && !ticketId)) {
       navigate(redirectParam ?? defaultLandingPath(user.role), { replace: true });
       return;
     }
     if (isAdminPath(route.path) && user.role !== "admin") {
       toast(t.errors.admin_required, "danger");
-      navigate("/account/devices", { replace: true });
+      navigate("/manage/account/devices", { replace: true });
     }
-  }, [booting, health, user, route.path, route.search, ticketId, approvedParam, redirectParam, navigate, toast, t.errors.admin_required]);
+  }, [
+    legacyMapped,
+    isManage,
+    booting,
+    health,
+    user,
+    route.path,
+    route.search,
+    ticketId,
+    approvedParam,
+    redirectParam,
+    navigate,
+    toast,
+    t.errors.admin_required,
+  ]);
 
   const handleSetupComplete = useCallback((createdUser: UserRecord) => {
     setHealth((prev) => (prev ? { ...prev, needsSetup: false } : prev));
     setUser(createdUser);
     void refreshHealth();
-    navigate("/admin", { replace: true });
+    navigate("/manage/admin", { replace: true });
   }, [navigate, refreshHealth]);
 
   const handleAuthenticated = useCallback((authedUser: UserRecord, opts?: { stayForTicket?: boolean }) => {
@@ -110,8 +167,44 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const handleSignOut = useCallback(async () => {
     try { await api.logout(); } catch {   }
     setUser(null);
-    if (route.path !== "/login") navigate("/login", { replace: true });
-  }, [navigate, route.path]);
+    if (isManage && route.path !== "/manage/login") navigate("/manage/login", { replace: true });
+  }, [isManage, navigate, route.path]);
+
+  if (legacyMapped) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: "center" }}>
+          <div className="muted">{t.common.loading}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isManage) {
+    return (
+      <SiteShell
+        currentPath={route.path === "/features" || route.path === "/download" ? route.path : "/"}
+        health={health}
+        user={user}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        navigate={navigate}
+      >
+        {route.path === "/features" ? (
+          <FeaturesPage health={health} user={user} navigate={navigate} />
+        ) : route.path === "/download" ? (
+          <DownloadPage health={health} releaseInfo={releaseInfo} />
+        ) : (
+          <HomePage
+            health={health}
+            user={user}
+            releaseInfo={releaseInfo}
+            navigate={navigate}
+          />
+        )}
+      </SiteShell>
+    );
+  }
 
   if (booting || !health) {
     return (
@@ -128,7 +221,9 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
     );
   }
 
-  if (health.needsSetup) return <SetupPage theme={theme} onToggleTheme={onToggleTheme} onSetupComplete={handleSetupComplete} />;
+  if (health.needsSetup) {
+    return <SetupPage theme={theme} onToggleTheme={onToggleTheme} onSetupComplete={handleSetupComplete} navigate={navigate} />;
+  }
 
   const loginPage = (u: UserRecord | null) => (
     <LoginPage
@@ -139,8 +234,8 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
     />
   );
 
-  if (route.path === "/login" && (!user || ticketId || approvedParam)) return loginPage(user);
-  if (route.path === "/register" && (!user || ticketId)) {
+  if (route.path === "/manage/login" && (!user || ticketId || approvedParam)) return loginPage(user);
+  if (route.path === "/manage/register" && (!user || ticketId)) {
     return (
       <RegisterPage
         health={health} initialInviteCode={route.params.get("invite") ?? ""} ticketId={ticketId}
@@ -148,7 +243,7 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       />
     );
   }
-  if (route.path === "/forgot-password" && !user) {
+  if (route.path === "/manage/forgot-password" && !user) {
     return <ForgotPasswordPage health={health} theme={theme} onToggleTheme={onToggleTheme} navigate={navigate} />;
   }
   if (!user) return loginPage(null);
@@ -158,18 +253,18 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const renderPage = () => {
     if (isAdminPath(route.path) && user.role !== "admin") return <MyDevicesPage />;
     switch (route.path) {
-      case "/admin": return <OverviewPage health={health} navigate={navigate} />;
-      case "/admin/nodes": return <NodesPage />;
-      case "/admin/users": return <UsersPage currentUser={user} />;
-      case "/admin/invites": return <InvitesPage />;
-      case "/admin/devices": return <DevicesPage />;
-      case "/admin/sessions": return <SessionsPage />;
-      case "/admin/settings": return <SettingsPage onHealthRefresh={refreshHealth} navigate={navigate} />;
-      case "/admin/logs": return <LogsPage initialTab={initialLogTab} />;
-      case "/account/devices": return <MyDevicesPage />;
-      case "/account/security":
+      case "/manage/admin": return <OverviewPage health={health} navigate={navigate} />;
+      case "/manage/admin/nodes": return <NodesPage />;
+      case "/manage/admin/users": return <UsersPage currentUser={user} />;
+      case "/manage/admin/invites": return <InvitesPage />;
+      case "/manage/admin/devices": return <DevicesPage />;
+      case "/manage/admin/sessions": return <SessionsPage />;
+      case "/manage/admin/settings": return <SettingsPage onHealthRefresh={refreshHealth} navigate={navigate} />;
+      case "/manage/admin/logs": return <LogsPage initialTab={initialLogTab} />;
+      case "/manage/account/devices": return <MyDevicesPage />;
+      case "/manage/account/security":
         return <AccountSecurityPage user={user} health={health} initialErrorCode={route.params.get("error")} onUserUpdated={setUser} />;
-      case "/account/connections": return <MyConnectionsPage />;
+      case "/manage/account/connections": return <MyConnectionsPage />;
       default: return user.role === "admin" ? <OverviewPage health={health} navigate={navigate} /> : <MyDevicesPage />;
     }
   };

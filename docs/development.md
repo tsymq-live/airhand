@@ -49,8 +49,8 @@ Service logs go to `OutputDebugString` (Sysinternals DebugView → Capture Globa
 
 ```bash
 (cd client && npm run build)
-(cd web && cargo run)   # serves ../client/dist on http://localhost:8080, connects to 127.0.0.1:4433
-# Dev HMR: run `npm run dev` in client/ and open http://localhost:1420 (/ws proxies to :8080)
+(cd web && cargo run)   # serves ../client/dist on http://localhost:8090, connects to 127.0.0.1:4433
+# Dev HMR: run `npm run dev` in client/ and open http://localhost:1420 (/ws proxies to :8090)
 ```
 
 Console WebSocket protocol is documented in `crates/airhand-link/src/console.rs`.

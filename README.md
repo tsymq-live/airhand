@@ -25,7 +25,7 @@ See [How it works → Video](docs/architecture.md#video).
 
 - **Windows service & virtual display**: SYSTEM service controls UAC/lock/sign-in screens; bundled MttVDD handles monitor-off sessions, custom virtual displays (up to 4 tabs, `640×480`–`7680×4320`), and one-click **Privacy mode** (blanks monitors, locks local input, locks screen on exit).
 - **macOS host**: ScreenCaptureKit + VideoToolbox, closed-lid clamshell virtual display on AC power, optional AWDL pause for stutter-free Wi-Fi, privacy curtain.
-- **Multi-node relay, accounts & admin UI**: Single `airhand-server` binary supports `full`, `control`, and stateless `relay` modes. Embedded HTTP/HTTPS control plane (`TCP 8443`, Docker host `8091`) serves account auth (open/invite/admin-only, Google/GitHub/WeChat OAuth, email verification), host binding (optional same-account pairing-free connect), cloud device groups, guest throttling, and the emerald-green admin SPA.
+- **Multi-node relay, accounts & admin UI**: Single `airhand-server` binary supports `full`, `control`, and stateless `relay` modes. Embedded HTTP/HTTPS control plane (`TCP 8091`) serves the official software website at `/`, account auth (open/invite/admin-only, Google/GitHub/WeChat OAuth, email verification), host binding (optional same-account pairing-free connect), cloud device groups, guest throttling, and the emerald-green admin SPA at `/manage`.
 - **Multi-session console & web console**: Tabbed React UI (`client/`), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
 - **Remote terminal**: Lightweight PTY/ConPTY terminal (`claude`, `codex`, builds) running as the signed-in user from desktop or mobile, surviving 30-min drops.
 - **Audio, mic & gamepads**: 48 kHz Opus system audio (RED + adaptive jitter buffer + optional A/V sync); controller microphone (`Airhand Plus Microphone` via `airhand-dock`/usbip-win2, Core Audio tap, PipeWire); Xbox 360 gamepad forwarding with rumble (and mobile on-screen gamepad layouts).
@@ -53,7 +53,7 @@ flowchart LR
     relay["Relay & Control (airhand-server · UDP 4433)"]
     edge["Edge Relays (--mode relay · UDP 4433)"]
     ctrl["Controller (Desktop/Web/Android/iOS)"]
-    dash["Account API & Admin UI (TCP 8091→8443)"]
+    dash["Homepage, Account API & Admin UI (TCP 8091)"]
     host <-->|"QUIC"| relay
     relay <-->|"QUIC"| ctrl
     host <-. "QUIC + Ed25519 ticket" .-> edge
@@ -67,7 +67,7 @@ Both ends connect outbound to the server (no public IP or open client ports need
 
 ## Quick start
 
-Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for accounts/admin) open; Rust, Node.js 20+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
+Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for website/accounts/admin) open; Rust, Node.js 20+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
 
 ### 1. Deploy the relay server
 
@@ -77,7 +77,7 @@ docker compose up -d
 docker compose logs airhand-plus | grep fingerprint
 ```
 
-Keep `data/` (holds TLS cert and `airhand.db`). Open `https://<server>:8091` (or `http://`) to create the initial admin user. Configure `AIRHAND_MODE=full|control|relay` as needed; see [Deployment](docs/deploy.md#relay-server).
+Keep `data/` (holds TLS cert and `airhand.db`). Open `https://<server>:8091` (or `http://`) for the official website, and `/manage` (`/manage/setup`) to create the initial admin user. Configure `AIRHAND_MODE=full|control|relay` as needed; see [Deployment](docs/deploy.md#relay-server).
 
 ### 2. Build the client
 
@@ -108,7 +108,7 @@ Open `http://localhost:8090` locally or `https://<host>:8090` remotely. See [Dep
 | Document | Contents |
 |---|---|
 | [Usage](docs/usage.md) | Host/console usage, Windows install/VDD, `config.toml`, uninstall, peripherals, terminal |
-| [Deployment](docs/deploy.md) | Relay env vars (`UDP 4433`, `TCP 8091/8443`), web console, Docker images |
+| [Deployment](docs/deploy.md) | Relay env vars (`UDP 4433`, `TCP 8091`), web console (`TCP 8090`), Docker images |
 | [Android](docs/android.md) | Phone/tablet/TV usage, gestures, game keys, screen sharing, storage |
 | [iOS](docs/ios.md) | iPhone/iPad usage, broadcast extension, Xcode build & testing |
 | [Building](docs/building.md) | Per-OS dependencies, build flags, signing, server/admin builds |
@@ -128,7 +128,7 @@ Open `http://localhost:8090` locally or `https://<host>:8090` remotely. See [Dep
 |---|---|
 | `crates/` | `airhand-proto` (wire types), `airhand-link` (QUIC/E2EE/host/controller/console), `airhand-mobile` (mobile core), `airhand-dock` (USB/IP gamepad & mic) |
 | `server/` | Relay & control-plane server (`full`/`control`/`relay`) |
-| `admin/` | Embedded React account & admin SPA (served on TCP 8443 / 8091) |
+| `admin/` | Embedded React homepage (`/`) & account/admin SPA (`/manage`, served on TCP 8091) |
 | `web/` | Web console server |
 | `client/` | Desktop Tauri (Rust) + React UI |
 | `android/` | Android Kotlin/Compose app + JNI wrapper |

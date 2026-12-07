@@ -1120,7 +1120,7 @@ async fn post_browser_start(
     let ticket: TicketResponse = post_public(&app, "/api/auth/ticket", &payload).await?;
     let effective = app.account.effective_api_url();
     let base = resolve_api_url(effective.as_deref(), &app.link.server)?;
-    let login_url = format!("{base}/login?ticketId={}", ticket.ticket_id);
+    let login_url = format!("{base}/manage/login?ticketId={}", ticket.ticket_id);
     session.set_pending_ticket(Some(PendingTicket {
         ticket_id: ticket.ticket_id.clone(),
         poll_secret: ticket.poll_secret,

@@ -49,8 +49,8 @@ target\release\airhand-plus.exe --uninstall   # 卸载服务与启动项
 
 ```bash
 (cd client && npm run build)
-(cd web && cargo run)   # 托管 ../client/dist 于 http://localhost:8080，连 127.0.0.1:4433
-# 界面热更新：client/ 下 npm run dev，访问 http://localhost:1420（/ws 反代到 :8080）
+(cd web && cargo run)   # 托管 ../client/dist 于 http://localhost:8090，连 127.0.0.1:4433
+# 界面热更新：client/ 下 npm run dev，访问 http://localhost:1420（/ws 反代到 :8090）
 ```
 
 控制台 WebSocket 协议见 `crates/airhand-link/src/console.rs`。

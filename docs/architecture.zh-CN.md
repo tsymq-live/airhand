@@ -7,7 +7,7 @@
 ```mermaid
 flowchart LR
     host["<b>被控端</b> (Win/Mac/Linux/Android/iOS)<br>DXGI/SCK/X11/MediaProjection + GPU/OpenH264 + Opus + 输入"]
-    relay["<b>airhand-server</b><br>QUIC 信令/中转 (UDP 4433) + HTTP/HTTPS 与 admin/ (TCP 8443)"]
+    relay["<b>airhand-server</b><br>QUIC 信令/中转 (UDP 4433) + HTTP/HTTPS 与 admin/ (TCP 8091)"]
     ctrl["<b>控制端</b> (桌面/网页/Android/iOS)<br>WebCodecs/MediaCodec/VideoToolbox + 本地光标 + 抖动缓冲"]
     host <-->|"QUIC + TLS 1.3"| relay
     relay <-->|"QUIC + TLS 1.3"| ctrl
@@ -15,7 +15,7 @@ flowchart LR
     host <-. "打洞直连 QUIC" .-> ctrl
 ```
 
-- **信令（v12）**：QUIC 双向流 #0 交换 `ClientHello`/`ServerHello`（可选附带 `auth_token`，下发 `api_url`、`registration_mode`、游客限速及多节点发现/票据）。`ClientMsg::Connect` 携带端到端握手初包与 `same_account` 标识经 `ServerMsg::Incoming` 零往返转交被控端；长连接推送 `DeviceStatus`、`DeviceUnbound` 并响应 `RefreshAuth`。TCP `8443` 托管 `/api/*` 与内嵌 `admin/` SPA（持久化于 `airhand.db`）。
+- **信令（v12）**：QUIC 双向流 #0 交换 `ClientHello`/`ServerHello`（可选附带 `auth_token`，下发 `api_url`、`registration_mode`、游客限速及多节点发现/票据）。`ClientMsg::Connect` 携带端到端握手初包与 `same_account` 标识经 `ServerMsg::Incoming` 零往返转交被控端；长连接推送 `DeviceStatus`、`DeviceUnbound` 并响应 `RefreshAuth`。TCP `8091` 在 `/` 托管软件官网、在 `/api/*` 提供控制面接口，并在 `/manage` 托管内嵌 `admin/` SPA（持久化于 `airhand.db`）。
 - **会话通道**：单向流头 `session_id (u64 LE) | lane (u8)`：控制（`0`，常驻）、大块（`1`，常驻）、画面（`2–5`，每帧一流）、文件（`6`，每次取用一流）。中转按通道设优先级与流限额透传密文（支持游客限速）；任一端控制通道关闭即终止会话（`crates/airhand-proto/src/stream.rs`）。
 - **端到端加密与数据报**：Noise 握手后全链路 AES-256-GCM 加密。控制/大块校验严格序号，音视频支持乱序与防重放窗口。QUIC 数据报（`session_id | kind | 密文`）承载音频（含前两包 RED 冗余）、Ping/Pong、ACK 与探测包（`crates/airhand-proto/src/datagram.rs`）。
 - **共用核心与跨端一致性**：`airhand_link::host` 通过 `host::Platform` 统一驱动桌面/Android/iOS 被控端（`host::serve`、`Outbox`、`pairing`、`InputClock` 2 秒过期输入拦截）。桌面与网页控制台共用 WebSocket 协议（`crates/airhand-link/src/console.rs`），手机端经 `airhand-mobile`（JNI / C ABI）。`crates/airhand-link/tests/protocol.json` 跨语言校验契约。

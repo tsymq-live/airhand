@@ -19,11 +19,21 @@ import {
 } from "../src/lib/format.ts";
 import { apiErrorMessage } from "../src/lib/i18n.ts";
 import {
+  detectVisitorPlatform,
+  formatPublishedDate,
+  matchReleaseDownloads,
+  resolveWebConsoleUrl,
+} from "../src/lib/home.ts";
+import {
   defaultLandingPath,
   getTicketParam,
   isAdminPath,
+  isManagePath,
+  isSitePath,
+  legacyToManagePath,
   normalizePath,
   parseLocation,
+  safeRedirectTarget,
 } from "../src/lib/router.ts";
 import { en } from "../src/locales/en.ts";
 import { zh } from "../src/locales/zh.ts";
@@ -78,15 +88,15 @@ test("format helpers format sizes, throughput, durations, codes, and URLs", () =
 
   assert.equal(
     buildInviteUrl("https://relay.example.com/", "INV-123"),
-    "https://relay.example.com/register?invite=INV-123"
+    "https://relay.example.com/manage/register?invite=INV-123"
   );
   assert.equal(
     buildOAuthCallbackUrl(
-      "https://api.example.com:8443/",
+      "https://api.example.com:8091/",
       "http://localhost:5173",
       "github"
     ),
-    "https://api.example.com:8443/api/auth/oauth/github/callback"
+    "https://api.example.com:8091/api/auth/oauth/github/callback"
   );
   assert.equal(
     buildOAuthCallbackUrl(null, "https://fallback.example.com/", "google"),
@@ -94,22 +104,50 @@ test("format helpers format sizes, throughput, durations, codes, and URLs", () =
   );
 });
 
-test("router helpers normalize paths and detect admin/ticket routes", () => {
+test("router helpers normalize paths, map legacy routes, and detect /manage routes", () => {
   assert.equal(normalizePath("/"), "/");
-  assert.equal(normalizePath("/admin///"), "/admin");
+  assert.equal(normalizePath("/manage/admin///"), "/manage/admin");
 
-  const loc = parseLocation("/login/", "?ticket=tk-99&redirect=%2Fadmin");
-  assert.equal(loc.path, "/login");
+  const loc = parseLocation("/manage/login/", "?ticket=tk-99&redirect=%2Fmanage%2Fadmin");
+  assert.equal(loc.path, "/manage/login");
   assert.equal(getTicketParam(loc.params), "tk-99");
   assert.equal(getTicketParam(new URLSearchParams("ticketId=tk-22")), "tk-22");
   assert.equal(getTicketParam(new URLSearchParams("")), null);
 
-  assert.equal(isAdminPath("/admin"), true);
-  assert.equal(isAdminPath("/admin/users"), true);
-  assert.equal(isAdminPath("/account/devices"), false);
+  assert.equal(isManagePath("/"), false);
+  assert.equal(isManagePath("/manage"), true);
+  assert.equal(isManagePath("/manage/admin/users"), true);
+  assert.equal(isManagePath("/management"), false);
 
-  assert.equal(defaultLandingPath("admin"), "/admin");
-  assert.equal(defaultLandingPath("user"), "/account/devices");
+  assert.equal(isSitePath("/"), true);
+  assert.equal(isSitePath("/features"), true);
+  assert.equal(isSitePath("/download"), true);
+  assert.equal(isSitePath("/manage"), false);
+  assert.equal(isSitePath("/unknown"), false);
+
+  assert.equal(legacyToManagePath("/login"), "/manage/login");
+  assert.equal(legacyToManagePath("/register"), "/manage/register");
+  assert.equal(legacyToManagePath("/forgot-password"), "/manage/forgot-password");
+  assert.equal(legacyToManagePath("/setup"), "/manage/setup");
+  assert.equal(legacyToManagePath("/admin/users"), "/manage/admin/users");
+  assert.equal(legacyToManagePath("/account/devices"), "/manage/account/devices");
+  assert.equal(legacyToManagePath("/"), null);
+  assert.equal(legacyToManagePath("/manage/admin"), null);
+
+  assert.equal(isAdminPath("/manage/admin"), true);
+  assert.equal(isAdminPath("/manage/admin/users"), true);
+  assert.equal(isAdminPath("/manage/account/devices"), false);
+  assert.equal(isAdminPath("/admin"), false);
+
+  assert.equal(defaultLandingPath("admin"), "/manage/admin");
+  assert.equal(defaultLandingPath("user"), "/manage/account/devices");
+
+  assert.equal(safeRedirectTarget("/manage/admin/nodes?x=1"), "/manage/admin/nodes?x=1");
+  assert.equal(safeRedirectTarget("/admin/users?tab=1"), "/manage/admin/users?tab=1");
+  assert.equal(safeRedirectTarget("/manage/login"), null);
+  assert.equal(safeRedirectTarget("/login"), null);
+  assert.equal(safeRedirectTarget("/"), null);
+  assert.equal(safeRedirectTarget("//evil.example"), null);
 });
 
 test("api client helpers map errors, OAuth URLs, and CSRF headers", () => {
@@ -196,7 +234,7 @@ test("relay docker command builders and utilization helper format accurately", a
 
   const runCmd = buildRelayDockerRun({
     name: "HK Edge 01",
-    controlUrl: "https://ctrl.example.com:8443",
+    controlUrl: "https://ctrl.example.com:8091",
     controlCertFp: "aabbcc",
     nodeToken: "ahn_secret",
     publicAddr: "hk.example.com:4433",
@@ -205,7 +243,7 @@ test("relay docker command builders and utilization helper format accurately", a
   assert.ok(runCmd.includes("--name hk-edge-01"));
   assert.ok(runCmd.includes("-p 4433:4433/udp"));
   assert.ok(runCmd.includes("AIRHAND_MODE=relay"));
-  assert.ok(runCmd.includes("AIRHAND_CONTROL_URL='https://ctrl.example.com:8443'"));
+  assert.ok(runCmd.includes("AIRHAND_CONTROL_URL='https://ctrl.example.com:8091'"));
   assert.ok(runCmd.includes("AIRHAND_CONTROL_FP='aabbcc'"));
   assert.ok(runCmd.includes("AIRHAND_RELAY_TOKEN='ahn_secret'"));
   assert.ok(runCmd.includes("AIRHAND_RELAY_PUBLIC_ADDR='hk.example.com:4433'"));
@@ -213,7 +251,7 @@ test("relay docker command builders and utilization helper format accurately", a
 
   const compose = buildRelayDockerCompose({
     name: "US West",
-    controlUrl: "https://ctrl.example.com:8443",
+    controlUrl: "https://ctrl.example.com:8091",
     nodeToken: "ahn_secret2",
   });
   assert.ok(compose.includes("us-west:"));
@@ -221,3 +259,74 @@ test("relay docker command builders and utilization helper format accurately", a
   assert.ok(compose.includes('AIRHAND_RELAY_TOKEN: "ahn_secret2"'));
   assert.ok(!compose.includes("AIRHAND_CONTROL_FP"));
 });
+
+test("home helpers resolve web console URLs, visitor platforms, and release downloads", () => {
+  assert.equal(
+    resolveWebConsoleUrl({ protocol: "http:", hostname: "localhost" }),
+    "http://localhost:8090"
+  );
+  assert.equal(
+    resolveWebConsoleUrl({ protocol: "http:", hostname: "127.0.0.1" }),
+    "http://127.0.0.1:8090"
+  );
+  assert.equal(
+    resolveWebConsoleUrl({ protocol: "http:", hostname: "relay.example.com" }),
+    "https://relay.example.com:8090"
+  );
+  assert.equal(
+    resolveWebConsoleUrl({ protocol: "https:", hostname: "::1" }),
+    "https://[::1]:8090"
+  );
+
+  assert.equal(detectVisitorPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "windows");
+  assert.equal(detectVisitorPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)"), "macos");
+  assert.equal(detectVisitorPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 5), "ios");
+  assert.equal(detectVisitorPlatform("Mozilla/5.0 (Linux; Android 14; Pixel 8)"), "android");
+  assert.equal(detectVisitorPlatform("Mozilla/5.0 (X11; Linux x86_64)"), "linux");
+
+  const fallback = "https://github.com/tsymq-live/airhand/releases";
+  const matched = matchReleaseDownloads(
+    [
+      { name: "AirhandPlus_0.4.7_windows-x64-setup.exe", size: 5797275, downloadUrl: "https://dl.example/win.exe" },
+      { name: "AirhandPlus_0.4.7_macos-arm64.dmg", size: 7808210, downloadUrl: "https://dl.example/mac-arm.dmg" },
+      { name: "AirhandPlus_0.4.7_macos-x64.dmg", size: 8574717, downloadUrl: "https://dl.example/mac-x64.dmg" },
+      { name: "AirhandPlus_0.4.7_linux-x64.deb", size: 8300364, downloadUrl: "https://dl.example/linux-x64.deb" },
+      { name: "AirhandPlus_0.4.7_linux-arm64.deb", size: 7906282, downloadUrl: "https://dl.example/linux-arm64.deb" },
+      { name: "AirhandPlus_0.4.7_android.apk", size: 13954303, downloadUrl: "https://dl.example/app.apk" },
+      { name: "AirhandPlus_0.4.7_ios-unsigned.ipa", size: 9727247, downloadUrl: "https://dl.example/app.ipa" },
+      { name: "airhand-plus-server_0.4.7_linux-x64.tar.gz", size: 5269502, downloadUrl: "https://dl.example/srv-linux-x64.tar.gz" },
+      { name: "airhand-plus-server_0.4.7_linux-arm64.tar.gz", size: 5009857, downloadUrl: "https://dl.example/srv-linux-arm64.tar.gz" },
+      { name: "airhand-plus-server_0.4.7_windows-x64.zip", size: 4703229, downloadUrl: "https://dl.example/srv-win-x64.zip" },
+      { name: "SHA256SUMS.txt", size: 1027, downloadUrl: "https://dl.example/SHA256SUMS.txt" },
+    ],
+    fallback
+  );
+  assert.equal(matched.windowsSetup.url, "https://dl.example/win.exe");
+  assert.equal(matched.windowsSetup.direct, true);
+  assert.equal(matched.macArm.url, "https://dl.example/mac-arm.dmg");
+  assert.equal(matched.macX64.url, "https://dl.example/mac-x64.dmg");
+  assert.equal(matched.linuxX64.url, "https://dl.example/linux-x64.deb");
+  assert.equal(matched.linuxArm64.url, "https://dl.example/linux-arm64.deb");
+  assert.equal(matched.androidApk.url, "https://dl.example/app.apk");
+  assert.equal(matched.iosIpa.url, "https://dl.example/app.ipa");
+  assert.equal(matched.serverLinuxX64.url, "https://dl.example/srv-linux-x64.tar.gz");
+  assert.equal(matched.serverLinuxX64.direct, true);
+  assert.equal(matched.serverLinuxArm64.url, "https://dl.example/srv-linux-arm64.tar.gz");
+  assert.equal(matched.serverWinX64.url, "https://dl.example/srv-win-x64.zip");
+  assert.equal(matched.checksums.url, "https://dl.example/SHA256SUMS.txt");
+
+  const empty = matchReleaseDownloads([], fallback);
+  assert.equal(empty.windowsSetup.url, fallback);
+  assert.equal(empty.windowsSetup.direct, false);
+  assert.equal(empty.windowsSetup.size, null);
+  assert.equal(empty.serverLinuxX64.url, fallback);
+  assert.equal(empty.checksums.direct, false);
+
+  const enDate = formatPublishedDate("2026-12-07T01:39:27Z", "en");
+  const zhDate = formatPublishedDate("2026-12-07T01:39:27Z", "zh");
+  assert.ok(enDate && enDate.includes("2026") && enDate.includes("Dec") && enDate.includes("7"));
+  assert.ok(zhDate && zhDate.includes("2026") && zhDate.includes("12") && zhDate.includes("07"));
+  assert.equal(formatPublishedDate(null, "en"), null);
+  assert.equal(formatPublishedDate("not-a-date", "zh"), null);
+});
+

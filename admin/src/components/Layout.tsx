@@ -52,20 +52,20 @@ export function Layout({
   const isAdmin = user.role === "admin";
 
   const adminNav: NavItemDef[] = [
-    { path: "/admin", label: t.nav.overview, icon: <IconOverview /> },
-    { path: "/admin/nodes", label: t.nav.nodes, icon: <IconNodes /> },
-    { path: "/admin/users", label: t.nav.users, icon: <IconUsers /> },
-    { path: "/admin/invites", label: t.nav.invites, icon: <IconTicket /> },
-    { path: "/admin/devices", label: t.nav.devices, icon: <IconDevices /> },
-    { path: "/admin/sessions", label: t.nav.sessions, icon: <IconSessions /> },
-    { path: "/admin/settings", label: t.nav.settings, icon: <IconSettings /> },
-    { path: "/admin/logs", label: t.nav.logs, icon: <IconLogs /> },
+    { path: "/manage/admin", label: t.nav.overview, icon: <IconOverview /> },
+    { path: "/manage/admin/nodes", label: t.nav.nodes, icon: <IconNodes /> },
+    { path: "/manage/admin/users", label: t.nav.users, icon: <IconUsers /> },
+    { path: "/manage/admin/invites", label: t.nav.invites, icon: <IconTicket /> },
+    { path: "/manage/admin/devices", label: t.nav.devices, icon: <IconDevices /> },
+    { path: "/manage/admin/sessions", label: t.nav.sessions, icon: <IconSessions /> },
+    { path: "/manage/admin/settings", label: t.nav.settings, icon: <IconSettings /> },
+    { path: "/manage/admin/logs", label: t.nav.logs, icon: <IconLogs /> },
   ];
 
   const portalNav: NavItemDef[] = [
-    { path: "/account/devices", label: t.nav.myDevices, icon: <IconDevices /> },
-    { path: "/account/security", label: t.nav.accountSecurity, icon: <IconSecurity /> },
-    { path: "/account/connections", label: t.nav.myConnections, icon: <IconHistory /> },
+    { path: "/manage/account/devices", label: t.nav.myDevices, icon: <IconDevices /> },
+    { path: "/manage/account/security", label: t.nav.accountSecurity, icon: <IconSecurity /> },
+    { path: "/manage/account/connections", label: t.nav.myConnections, icon: <IconHistory /> },
   ];
 
   const displayName = user.displayName || user.username;
@@ -161,6 +161,20 @@ export function Layout({
               <span>{lang === "zh" ? t.common.switchToEn : t.common.switchToZh}</span>
             </button>
           </div>
+
+          <a
+            href="/"
+            className="btn btn-ghost btn-sm btn-full"
+            style={{ justifyContent: "flex-start" }}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/");
+              setDrawerOpen(false);
+            }}
+          >
+            <IconGlobe />
+            <span>{t.nav.backToHome}</span>
+          </a>
 
           <button
             type="button"

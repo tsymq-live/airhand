@@ -81,4 +81,4 @@ Output: `android/app/build/outputs/apk/release/AirhandPlus-<ver>-release.apk` (~
 cargo build --release -p airhand-server
 ```
 
-`airhand-server` serves assets from `AIRHAND_HTTP_ROOT` or probes `./admin`, `/usr/share/airhand/admin`, and `admin/dist`. Root `Dockerfile` bundles `admin/dist` and exposes `4433/udp` and `8443/tcp`.
+`airhand-server` serves assets from `AIRHAND_HTTP_ROOT` or probes `./admin`, `/usr/share/airhand/admin`, and `admin/dist`. Root `Dockerfile` bundles `admin/dist` and exposes `4433/udp` and `8091/tcp`.

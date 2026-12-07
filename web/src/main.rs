@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    let listen: SocketAddr = env_or("AIRHAND_WEB_LISTEN", "0.0.0.0:8080")
+    let listen: SocketAddr = env_or("AIRHAND_WEB_LISTEN", "0.0.0.0:8090")
         .parse()
         .context("invalid AIRHAND_WEB_LISTEN")?;
     let root = PathBuf::from(env_or("AIRHAND_WEB_ROOT", "../client/dist"));

@@ -25,7 +25,7 @@
 
 ## 账号认证与端到端加密隔离
 
-- 控制面（**TCP 8443**）密码使用 **Argon2id** 哈希；`ahs_*` 会话令牌、`ahd_*` 绑定令牌与一次性票据均在 `airhand.db` 存 **SHA-256 哈希**；传输校验指纹/TOFU 或系统 CA。
+- 控制面（**TCP 8091**）密码使用 **Argon2id** 哈希；`ahs_*` 会话令牌、`ahd_*` 绑定令牌与一次性票据均在 `airhand.db` 存 **SHA-256 哈希**；传输校验指纹/TOFU 或系统 CA。
 - OAuth（Google/GitHub/微信）采用 `state` + PKCE（`S256`）及单次票据交换（`POST /api/auth/ticket/exchange`）。
 - 账号登录与云同步不上传端到端私钥（`config.toml` / 移动端私有目录 / `controller-key.txt`）；游客中继限速在转发层执行，不触及明文。
 

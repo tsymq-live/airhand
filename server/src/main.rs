@@ -325,7 +325,7 @@ async fn main() -> Result<()> {
     let listen: SocketAddr = env_or("AIRHAND_LISTEN", "0.0.0.0:4433")
         .parse()
         .context("invalid AIRHAND_LISTEN")?;
-    let http_listen_raw = env_or("AIRHAND_HTTP_LISTEN", "0.0.0.0:8443");
+    let http_listen_raw = env_or("AIRHAND_HTTP_LISTEN", "0.0.0.0:8091");
     let http_listen: Option<SocketAddr> = match http_listen_raw.trim().to_ascii_lowercase().as_str()
     {
         "off" | "disabled" | "none" => None,

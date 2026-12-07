@@ -4,7 +4,7 @@ import type {
   AdminSessionsQuery, AdminUserDetail, AdminUsersQuery, AdminUserView, AuditLogEntry,
   AuthSessionResponse, BatchUsersAction, BatchUsersResult, ConnectionLogEntry, CreateNodePayload,
   CreateNodeResponse, DeviceGroupRecord, DevicesResponse, EmailLogsResponse, HealthInfo,
-  InviteCodeView, LoginResponse, MaskedSettings, NodeDetailResponse, NodesListResponse,
+  InviteCodeView, LatestReleaseInfo, LoginResponse, MaskedSettings, NodeDetailResponse, NodesListResponse,
   OAuthIdentityView, OAuthProviderName, OnlineHostSnapshot, OwnedDeviceView, PurgeLogsResult,
   SavedDeviceRecord, SendEmailCodeResponse, SessionDebugResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
   TestSmtpResponse, UpdateNodePayload, UserRecord, UserSessionView,
@@ -112,6 +112,7 @@ export function oauthStartUrl(
 
 export const api = {
   health: () => request<HealthInfo>("GET", "/api/health"),
+  latestRelease: () => request<LatestReleaseInfo>("GET", "/api/releases/latest"),
   setupStatus: () => request<{ needsSetup: boolean }>("GET", "/api/setup/status"),
   completeSetup: (d: { username: string; password: string; displayName?: string }) => request<AuthSessionResponse>("POST", "/api/setup", d),
   register: (d: { username: string; password: string; displayName?: string; inviteCode?: string; email?: string; emailCode?: string; ticketId?: string }) =>

@@ -61,7 +61,7 @@ export function bytesToMiBString(bytes: number | null | undefined): string {
 }
 
 export function buildInviteUrl(origin: string, code: string): string {
-  return `${origin.replace(/\/+$/, "")}/register?invite=${encodeURIComponent(code)}`;
+  return `${origin.replace(/\/+$/, "")}/manage/register?invite=${encodeURIComponent(code)}`;
 }
 
 export function buildOAuthCallbackUrl(
