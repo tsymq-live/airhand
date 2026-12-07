@@ -1,22 +1,25 @@
+import { useMemo } from "react";
 import { IconDownload, IconSecurity } from "../../components/Icons";
+import { resolveWebConsoleUrl } from "../../lib/home";
 import { useI18n } from "../../lib/i18n";
-import type { HealthInfo, UserRecord } from "../../lib/types";
 import { ShotFrame } from "./SiteShell";
 
 export interface FeaturesPageProps {
-  health: HealthInfo | null;
-  user: UserRecord | null;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
 }
 
-export function FeaturesPage({ health, user, navigate }: FeaturesPageProps) {
+export function FeaturesPage({ navigate }: FeaturesPageProps) {
   const { t } = useI18n();
 
-  const manageCtaLabel = health?.needsSetup
-    ? t.home.ctaSetupServer
-    : user
-      ? t.home.ctaEnterConsole
-      : t.home.ctaManage;
+  const webConsoleUrl = useMemo(
+    () =>
+      resolveWebConsoleUrl(
+        typeof window !== "undefined"
+          ? window.location
+          : { protocol: "https:", hostname: "localhost" },
+      ),
+    [],
+  );
 
   const bands = [
     {
@@ -144,13 +147,14 @@ export function FeaturesPage({ health, user, navigate }: FeaturesPageProps) {
                 <IconDownload />
                 <span>{t.home.homeCtaDownload}</span>
               </button>
-              <button
-                type="button"
+              <a
+                href={webConsoleUrl}
+                target="_blank"
+                rel="noreferrer noopener"
                 className="site-btn site-btn-glass"
-                onClick={() => navigate("/manage")}
               >
-                {manageCtaLabel}
-              </button>
+                {t.home.homeCtaWeb}
+              </a>
             </div>
           </div>
         </div>

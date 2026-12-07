@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { IconActivity, IconDevices, IconDownload, IconNodes } from "../../components/Icons";
+import { IconActivity, IconDevices, IconDownload, IconSecurity } from "../../components/Icons";
 import {
   detectVisitorPlatform,
   matchReleaseDownloads,
@@ -8,19 +8,18 @@ import {
   type PlatformId,
 } from "../../lib/home";
 import { useI18n } from "../../lib/i18n";
-import type { HealthInfo, LatestReleaseInfo, UserRecord } from "../../lib/types";
+import type { HealthInfo, LatestReleaseInfo } from "../../lib/types";
 import { GITHUB_RELEASES_URL, ShotFrame } from "./SiteShell";
 
 export interface SiteHomePageProps {
   health: HealthInfo | null;
-  user: UserRecord | null;
   releaseInfo: LatestReleaseInfo | null;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
 }
 
 type StageTab = "devices" | "assist" | "settings";
 
-export function HomePage({ health, user, releaseInfo, navigate }: SiteHomePageProps) {
+export function HomePage({ health, releaseInfo, navigate }: SiteHomePageProps) {
   const { t } = useI18n();
   const [stageTab, setStageTab] = useState<StageTab>("devices");
 
@@ -69,12 +68,6 @@ export function HomePage({ health, user, releaseInfo, navigate }: SiteHomePagePr
   const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "v0.4.7");
   const primaryHref = primaryOsMeta.link?.direct ? primaryOsMeta.link.url : null;
 
-  const manageCtaLabel = health?.needsSetup
-    ? t.home.ctaSetupServer
-    : user
-      ? t.home.ctaEnterConsole
-      : t.home.heroManageLink;
-
   const activeShot =
     stageTab === "devices"
       ? {
@@ -97,7 +90,7 @@ export function HomePage({ health, user, releaseInfo, navigate }: SiteHomePagePr
   const highlights = [
     { icon: <IconActivity />, title: t.home.hl1Title, desc: t.home.hl1Desc },
     { icon: <IconDevices />, title: t.home.hl2Title, desc: t.home.hl2Desc },
-    { icon: <IconNodes />, title: t.home.hl3Title, desc: t.home.hl3Desc },
+    { icon: <IconSecurity />, title: t.home.hl3Title, desc: t.home.hl3Desc },
   ];
 
   return (
@@ -132,7 +125,7 @@ export function HomePage({ health, user, releaseInfo, navigate }: SiteHomePagePr
                 onClick={() => navigate("/download")}
               >
                 <IconDownload />
-                <span>{t.home.heroDownloadAll}</span>
+                <span>{t.home.heroDownloadNow}</span>
               </button>
             )}
 
@@ -162,14 +155,6 @@ export function HomePage({ health, user, releaseInfo, navigate }: SiteHomePagePr
             >
               {t.home.heroWebCta}
             </a>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              className="hero-inline-link"
-              onClick={() => navigate("/manage")}
-            >
-              {manageCtaLabel}
-            </button>
           </div>
         </div>
       </section>

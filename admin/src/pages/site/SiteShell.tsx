@@ -4,10 +4,8 @@ import type { ThemeMode } from "../../components/Layout";
 import { formatBytes } from "../../lib/format";
 import { resolveWebConsoleUrl, type DownloadLink } from "../../lib/home";
 import { useI18n } from "../../lib/i18n";
-import type { HealthInfo, UserRecord } from "../../lib/types";
 import "../../home.css";
 
-export const GITHUB_REPO_URL = "https://github.com/tsymq-live/airhand";
 export const GITHUB_RELEASES_URL = "https://github.com/tsymq-live/airhand/releases";
 
 export function IconWindows() {
@@ -162,8 +160,6 @@ export function ShotFrame({
 
 export interface SiteShellProps {
   currentPath: string;
-  health: HealthInfo | null;
-  user: UserRecord | null;
   theme: ThemeMode;
   onToggleTheme: () => void;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
@@ -172,8 +168,6 @@ export interface SiteShellProps {
 
 export function SiteShell({
   currentPath,
-  health,
-  user,
   theme,
   onToggleTheme,
   navigate,
@@ -186,17 +180,6 @@ export function SiteShell({
       ? window.location
       : { protocol: "https:", hostname: "localhost" },
   );
-
-  const manageCtaLabel = health?.needsSetup
-    ? t.home.ctaSetupServer
-    : user
-      ? t.home.ctaEnterConsole
-      : t.home.ctaManage;
-
-  const docsUrl =
-    lang === "zh"
-      ? `${GITHUB_REPO_URL}/blob/main/docs/deploy.zh-CN.md`
-      : `${GITHUB_REPO_URL}/blob/main/docs/deploy.md`;
 
   const goInternal = (path: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -251,7 +234,7 @@ export function SiteShell({
               rel="noreferrer noopener"
               className="site-btn site-btn-ghost site-btn-sm hide-mobile"
             >
-              {t.home.navWebConsole}
+              {t.home.navWebClient}
             </a>
             <button
               type="button"
@@ -272,11 +255,12 @@ export function SiteShell({
               {theme === "dark" ? <IconSun /> : <IconMoon />}
             </button>
             <a
-              href="/manage"
+              href="/download"
               className="site-btn site-btn-primary site-btn-sm"
-              onClick={goInternal("/manage")}
+              onClick={goInternal("/download")}
             >
-              {manageCtaLabel}
+              <IconDownload />
+              <span>{t.home.ctaDownload}</span>
             </a>
           </div>
         </div>
@@ -297,17 +281,13 @@ export function SiteShell({
             <a href="/download" className="site-footer-link" onClick={goInternal("/download")}>
               {t.home.navDownload}
             </a>
-            <a href="/manage" className="site-footer-link" onClick={goInternal("/manage")}>
-              {manageCtaLabel}
-            </a>
-            <a href={docsUrl} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerDocs}
-            </a>
-            <a href={GITHUB_RELEASES_URL} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerReleases}
-            </a>
-            <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer noopener" className="site-footer-link">
-              {t.home.footerGithub}
+            <a
+              href={webConsoleUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="site-footer-link"
+            >
+              {t.home.navWebClient}
             </a>
           </div>
         </div>

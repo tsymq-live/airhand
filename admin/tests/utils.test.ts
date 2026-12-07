@@ -301,6 +301,15 @@ test("home helpers resolve web console URLs, visitor platforms, and release down
     ],
     fallback
   );
+  assert.deepEqual(Object.keys(matched).sort(), [
+    "androidApk",
+    "iosIpa",
+    "linuxArm64",
+    "linuxX64",
+    "macArm",
+    "macX64",
+    "windowsSetup",
+  ]);
   assert.equal(matched.windowsSetup.url, "https://dl.example/win.exe");
   assert.equal(matched.windowsSetup.direct, true);
   assert.equal(matched.macArm.url, "https://dl.example/mac-arm.dmg");
@@ -309,18 +318,11 @@ test("home helpers resolve web console URLs, visitor platforms, and release down
   assert.equal(matched.linuxArm64.url, "https://dl.example/linux-arm64.deb");
   assert.equal(matched.androidApk.url, "https://dl.example/app.apk");
   assert.equal(matched.iosIpa.url, "https://dl.example/app.ipa");
-  assert.equal(matched.serverLinuxX64.url, "https://dl.example/srv-linux-x64.tar.gz");
-  assert.equal(matched.serverLinuxX64.direct, true);
-  assert.equal(matched.serverLinuxArm64.url, "https://dl.example/srv-linux-arm64.tar.gz");
-  assert.equal(matched.serverWinX64.url, "https://dl.example/srv-win-x64.zip");
-  assert.equal(matched.checksums.url, "https://dl.example/SHA256SUMS.txt");
 
   const empty = matchReleaseDownloads([], fallback);
   assert.equal(empty.windowsSetup.url, fallback);
   assert.equal(empty.windowsSetup.direct, false);
   assert.equal(empty.windowsSetup.size, null);
-  assert.equal(empty.serverLinuxX64.url, fallback);
-  assert.equal(empty.checksums.direct, false);
 
   const enDate = formatPublishedDate("2026-12-07T01:39:27Z", "en");
   const zhDate = formatPublishedDate("2026-12-07T01:39:27Z", "zh");

@@ -27,7 +27,6 @@
     0 20px 46px -12px rgba(10, 56, 38, 0.18),
     0 4px 16px -4px rgba(16, 138, 95, 0.14);
   --site-shot-stroke: rgba(11, 34, 25, 0.08);
-  --site-code-bg: rgba(10, 48, 34, 0.055);
 
   position: relative;
   min-height: 100vh;
@@ -66,7 +65,6 @@
     0 24px 54px -12px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(52, 211, 153, 0.26);
   --site-shot-stroke: rgba(255, 255, 255, 0.14);
-  --site-code-bg: rgba(4, 12, 9, 0.42);
 }
 
 [data-theme="dark"] .site-wrap {
@@ -804,6 +802,12 @@
   flex-shrink: 0;
 }
 
+.step-num-badge {
+  font-size: 14px;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+}
+
 .card-heading {
   margin: 0;
   font-size: 16.5px;
@@ -1081,66 +1085,6 @@
   flex-shrink: 0;
 }
 
-/* ---------- Server Binaries & Docker Deploy ---------- */
-.server-bin-card {
-  border-radius: 24px;
-  padding: 26px 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.server-bin-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.deploy-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 18px;
-}
-
-.deploy-code-card {
-  border-radius: 20px;
-  padding: 20px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.deploy-code-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.deploy-code-label {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--site-ink);
-}
-
-.deploy-pre {
-  margin: 0;
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: var(--site-code-bg);
-  border: 1px solid var(--site-glass-stroke);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: var(--site-ink);
-  font-family: var(--mono);
-  font-size: 12.2px;
-  line-height: 1.65;
-  overflow-x: auto;
-  max-width: 100%;
-}
-
 /* ---------- Footer ---------- */
 .site-footer {
   position: relative;
@@ -1188,10 +1132,6 @@
 /* ---------- Responsive ---------- */
 @media (max-width: 960px) {
   .cards-grid-3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .server-bin-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1284,15 +1224,12 @@
   }
 
   .cards-grid-3,
-  .cards-grid-2,
-  .deploy-grid,
-  .server-bin-grid {
+  .cards-grid-2 {
     grid-template-columns: 1fr;
   }
 
   .cta-band,
-  .dl-hero-banner,
-  .server-bin-card {
+  .dl-hero-banner {
     padding: 22px 18px;
   }
 }
