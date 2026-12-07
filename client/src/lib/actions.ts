@@ -869,24 +869,6 @@ export async function logoutAccount(): Promise<AccountState> {
 
 export async function openAccountPortal() { await api.account?.openPortal(); }
 
-export async function bindCurrentHost(alias?: string): Promise<OwnedDevice> {
-  const acc = reqAccount();
-  if (!acc.bindHost) throw new Error("host binding unavailable");
-  const dev = await acc.bindHost(alias);
-  await acc.state(false).then(store.setAccount).catch(() => {});
-  await loadCloudDevices();
-  return dev;
-}
-
-export async function unbindCurrentHost(): Promise<AccountState> {
-  const acc = reqAccount();
-  if (!acc.unbindHost) throw new Error("host binding unavailable");
-  const st = await acc.unbindHost();
-  store.setAccount(st);
-  if (st.signedIn) await loadCloudDevices();
-  return st;
-}
-
 async function updateOwnedField(id: string, patch: UpdateDevicePatch) {
   if (!api.account) return;
   const updated = await api.account.updateOwned(id, patch);

@@ -168,4 +168,36 @@ final class DevicePrefsTests: XCTestCase {
         XCTAssertEqual(a?.count, 64)
         XCTAssertNotEqual(a, MachineIdStore.hash("other-device"))
     }
+
+    func testAutoBindDecision() {
+        let user = AccountUser(id: "u1", username: "alice", displayName: "Alice", role: "user")
+        let sess = AccountSession(token: "ahs_tok", apiUrl: nil, server: "relay.example.com:4433", user: user)
+        let matching = HostBinding(
+            deviceId: "d1",
+            deviceToken: "ahd_dev",
+            ownerUserId: "u1",
+            hostKey: "hk1",
+            server: "relay.example.com:4433"
+        )
+
+        XCTAssertFalse(AccountManager.shouldAutoBind(session: nil, hostBinding: nil, currentServer: "relay.example.com:4433", force: false))
+        XCTAssertFalse(AccountManager.shouldAutoBind(session: nil, hostBinding: nil, currentServer: "relay.example.com:4433", force: true))
+        XCTAssertFalse(AccountManager.shouldAutoBind(session: sess, hostBinding: nil, currentServer: "other.example.com:4433", force: true))
+
+        XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: nil, currentServer: "relay.example.com:4433", force: false))
+        XCTAssertFalse(AccountManager.shouldAutoBind(session: sess, hostBinding: matching, currentServer: "relay.example.com:4433", force: false))
+        XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: matching, currentServer: "relay.example.com:4433", force: true))
+
+        var emptyId = matching
+        emptyId.deviceId = ""
+        XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: emptyId, currentServer: "relay.example.com:4433", force: false))
+
+        var otherUser = matching
+        otherUser.ownerUserId = "u2"
+        XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: otherUser, currentServer: "relay.example.com:4433", force: false))
+
+        var otherServer = matching
+        otherServer.server = "other.example.com:4433"
+        XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: otherServer, currentServer: "relay.example.com:4433", force: false))
+    }
 }

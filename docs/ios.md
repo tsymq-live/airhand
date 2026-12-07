@@ -29,7 +29,7 @@ Physical controllers (Xbox, PlayStation, Switch Pro, MFi) plus the on-screen gam
 ## Share
 
 Tap **Start sharing the screen** → **Start Broadcast**:
-- Displays fixed **control code**, **pairing code**, **Account binding** (stored in App Group for the broadcast extension) + same-account toggle, and **Viewing this device** list + **Disconnect all**.
+- Displays fixed **control code**, **pairing code**, and **Viewing this device** list + **Disconnect all**; signing in automatically binds this device (stored in App Group for the broadcast extension, unbound automatically on sign-out) for same-account pairing-free access.
 - View-only + playback audio (no mic); auto-rotates landscape upright; skips idle encoding with refinement frames; runs in background via system broadcast extension.
 
 ## Updates

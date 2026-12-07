@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
-import { bindCurrentHost, fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError, unbindCurrentHost } from "../lib/actions";
+import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { getLang, useT } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
@@ -9,7 +9,7 @@ import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
-import { IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLink, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
+import { IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 const MOD_ONLY_CODES = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
@@ -130,8 +130,6 @@ function GeneralSettingsTab() {
 
   const signedIn = Boolean(account?.signedIn && account.user);
   const user = account?.user ?? null;
-  const hostBound = account?.hostBound ?? null;
-  const canBindHost = Boolean(api.account?.bindHost && api.account?.unbindHost);
 
   const runAcct = async (fn: () => Promise<unknown>) => {
     if (acctBusy) return;
@@ -152,31 +150,18 @@ function GeneralSettingsTab() {
           <div className="settings-card-title">{t("account.title")}</div>
           <div className="am-group">
             {signedIn && user ? (
-              <>
-                <div className="am-row settings-account-row">
-                  <div className="settings-account-info">
-                    <div className="account-avatar settings-avatar">{(user.displayName || user.username).slice(0, 1).toUpperCase()}</div>
-                    <div className="settings-account-meta">
-                      <div className="am-value">{user.displayName || user.username}</div>
-                      <div className="muted small">@{user.username}{user.role ? ` · ${user.role}` : ""}</div>
-                    </div>
+              <div className="am-row settings-account-row">
+                <div className="settings-account-info">
+                  <div className="account-avatar settings-avatar">{(user.displayName || user.username).slice(0, 1).toUpperCase()}</div>
+                  <div className="settings-account-meta">
+                    <div className="am-value">{user.displayName || user.username}</div>
+                    <div className="muted small">@{user.username}{user.role ? ` · ${user.role}` : ""}</div>
                   </div>
-                  <button type="button" className="chip-btn" disabled={acctBusy} onClick={() => void runAcct(logoutAccount)}>
-                    <IconLogout size={13} /><span>{t("account.logout")}</span>
-                  </button>
                 </div>
-                {canBindHost && (
-                  <div className="am-row">
-                    <span className="am-label"><IconLink size={14} /><span>{t("account.hostBinding")}</span></span>
-                    <span className="sp-tools">
-                      <span className="muted small">{hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}</span>
-                      <button type="button" className={hostBound ? "chip-btn" : "chip-btn accent"} disabled={acctBusy} onClick={() => void runAcct(() => hostBound ? unbindCurrentHost() : bindCurrentHost())}>
-                        {hostBound ? t("account.unbindHost") : t("account.bindHost")}
-                      </button>
-                    </span>
-                  </div>
-                )}
-              </>
+                <button type="button" className="chip-btn" disabled={acctBusy} onClick={() => void runAcct(logoutAccount)}>
+                  <IconLogout size={13} /><span>{t("account.logout")}</span>
+                </button>
+              </div>
             ) : (
               <div className="am-row settings-account-row">
                 <div className="settings-account-info">

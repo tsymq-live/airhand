@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  bindCurrentHost,
   logoutAccount,
   openAccountPortal,
   toAccountError,
-  unbindCurrentHost,
 } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { store, useStore } from "../lib/store";
-import { IconExternalLink, IconLink, IconLogout, IconUser } from "./Icons";
+import { IconExternalLink, IconLogout, IconUser } from "./Icons";
 
 export function AccountButton() {
   const t = useT();
@@ -40,36 +38,8 @@ export function AccountButton() {
 
   const signedIn = Boolean(account?.signedIn && account.user);
   const user = account?.user ?? null;
-  const hostBound = account?.hostBound ?? null;
-  const canBindHost = Boolean(api.account.bindHost && api.account.unbindHost);
   const pendingTicket = Boolean(account?.pendingTicket && !signedIn);
   const label = user ? user.displayName || user.username : t("account.signIn");
-
-  const onBindHost = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await bindCurrentHost();
-    } catch (err) {
-      setError(toAccountError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onUnbindHost = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await unbindCurrentHost();
-    } catch (err) {
-      setError(toAccountError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const onLogout = async () => {
     if (busy) return;
@@ -113,11 +83,7 @@ export function AccountButton() {
       >
         <IconUser size={16} />
         <span className="account-btn-text">{label}</span>
-        {signedIn ? (
-          canBindHost && hostBound && <span className="account-bound-dot" />
-        ) : (
-          pendingTicket && <span className="account-pending-dot" />
-        )}
+        {!signedIn && pendingTicket && <span className="account-pending-dot" />}
       </button>
 
       {open && signedIn && user && (
@@ -136,32 +102,6 @@ export function AccountButton() {
           </div>
 
           {error && <div className="account-error">{error}</div>}
-
-          {canBindHost && (
-            <div className="am-group">
-              <div className="am-row am-stack">
-                <div className="am-row-line">
-                  <span className="am-label">
-                    <IconLink size={13} /> {t("account.hostBinding")}
-                  </span>
-                  <span className="small muted">
-                    {hostBound ? t("account.boundTo", { username: hostBound.username }) : t("account.unbound")}
-                  </span>
-                </div>
-                <div className="account-row-actions">
-                  {hostBound ? (
-                    <button className="account-action-btn danger" disabled={busy} onClick={() => void onUnbindHost()}>
-                      {t("account.unbindHost")}
-                    </button>
-                  ) : (
-                    <button className="account-action-btn primary" disabled={busy} onClick={() => void onBindHost()}>
-                      {t("account.bindHost")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
 
           <div className="am-group">
             <button className="dd-item" onClick={() => void onOpenPortal()}>

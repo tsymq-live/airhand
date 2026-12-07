@@ -529,8 +529,8 @@ test("WebConsole account 代理使用同源凭证与 X-Airhand-Web 头并透传 
   };
   loadLib("backend/web.ts", webSandbox, ["webBackend"]);
   const backend = webSandbox.webBackend();
-  assert.equal(backend.account.bindHost, undefined);
-  assert.equal(backend.account.unbindHost, undefined);
+  assert.equal("bindHost" in backend.account, false);
+  assert.equal("unbindHost" in backend.account, false);
 
   const st = await backend.account.state(true);
   assert.equal(st.signedIn, true);
@@ -634,3 +634,76 @@ test("邮箱验证码登录挑战、注册验证码与密码重置操作联动�
 
   stop();
 });
+
+test("登录/注册/验证/初始化自动返回 hostBound，退出登录清空 hostBound，且不再导出手动绑定方法", async () => {
+  const h = accountHarness({ signedIn: false });
+  h.sandbox.api.account.loginPassword = async (username: string) => {
+    h.calls.push({ method: "loginPassword", args: [username] });
+    return mkAccountState({
+      user: mkUser("u1", username),
+      hostBound: { deviceId: "dev-auto-1", userId: "u1", username },
+    });
+  };
+  h.sandbox.api.account.verifyLoginEmail = async () => {
+    h.calls.push({ method: "verifyLoginEmail", args: [] });
+    return mkAccountState({
+      user: mkUser("u2", "verified"),
+      hostBound: { deviceId: "dev-auto-2", userId: "u2", username: "verified" },
+    });
+  };
+  h.sandbox.api.account.registerPassword = async (input: any) => {
+    h.calls.push({ method: "registerPassword", args: [plain(input)] });
+    return mkAccountState({
+      user: mkUser("u3", input.username),
+      hostBound: { deviceId: "dev-auto-3", userId: "u3", username: input.username },
+    });
+  };
+  h.sandbox.api.account.completeSetup = async (input: any) => {
+    h.calls.push({ method: "completeSetup", args: [plain(input)] });
+    return mkAccountState({
+      user: mkUser("u0", input.username, { role: "admin" }),
+      hostBound: { deviceId: "dev-auto-0", userId: "u0", username: input.username },
+    });
+  };
+
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  assert.equal("bindCurrentHost" in h.sandbox, false);
+  assert.equal("unbindCurrentHost" in h.sandbox, false);
+  const actionsSrc = fs.readFileSync(new URL("../src/lib/actions.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(actionsSrc, /\b(bindCurrentHost|unbindCurrentHost)\b/);
+
+  await h.sandbox.loginWithPassword("alice", "password123");
+  await tick();
+  assert.deepEqual(plain(h.sandbox.store.get().account.hostBound), {
+    deviceId: "dev-auto-1",
+    userId: "u1",
+    username: "alice",
+  });
+
+  await h.sandbox.logoutAccount();
+  assert.equal(h.sandbox.store.get().account.signedIn, false);
+  assert.equal(h.sandbox.store.get().account.hostBound, null);
+
+  await h.sandbox.verifyLoginEmail({ challengeToken: "chal-2", code: "123456" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.hostBound.deviceId, "dev-auto-2");
+
+  await h.sandbox.logoutAccount();
+  assert.equal(h.sandbox.store.get().account.hostBound, null);
+
+  await h.sandbox.registerWithPassword({ username: "bob", password: "password123" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.hostBound.deviceId, "dev-auto-3");
+
+  await h.sandbox.logoutAccount();
+  assert.equal(h.sandbox.store.get().account.hostBound, null);
+
+  await h.sandbox.completeServerSetup({ username: "root", password: "password123" });
+  await tick();
+  assert.equal(h.sandbox.store.get().account.hostBound.deviceId, "dev-auto-0");
+
+  stop();
+});
+

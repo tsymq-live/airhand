@@ -45,8 +45,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -105,7 +103,6 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
-import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.IconBadge
@@ -131,14 +128,12 @@ fun ShareTab(
     onConnect: (String) -> Unit,
     onOpenTerminal: (String) -> Unit,
     onCloseTerminal: () -> Unit,
-    onOpenAuth: (AuthModalMode) -> Unit = {},
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by HostState.flow.collectAsState()
     val server by app.controller.server.collectAsState()
-    val acct by app.account.state.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val terminal by app.terminal.collectAsState()
@@ -148,8 +143,6 @@ fun ShareTab(
     var confirmNewCode by remember { mutableStateOf(false) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
-    var confirmUnbind by remember { mutableStateOf(false) }
-    var bindingBusy by remember { mutableStateOf(false) }
     val pairing by app.pairing.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
@@ -466,25 +459,6 @@ fun ShareTab(
             )
         }
 
-        HostBindingCard(
-            boundOwner = acct.hostBinding?.let {
-                acct.session?.user?.label ?: acct.serverAccount?.username ?: it.ownerUserId.take(8)
-            },
-            signedInUser = acct.session?.user?.label,
-            busy = bindingBusy || acct.loading,
-            onSignIn = { onOpenAuth(AuthModalMode.LOGIN) },
-            onBind = {
-                bindingBusy = true
-                scope.launch {
-                    val currentCode = st.code?.toIntOrNull() ?: app.hostCodes.load()?.code
-                    val err = runCatching { app.account.bindThisDevice(currentCode = currentCode) }.exceptionOrNull()
-                    bindingBusy = false
-                    snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_bind_done))
-                }
-            },
-            onUnbind = { confirmUnbind = true },
-        )
-
         SectionTitle(stringResource(R.string.permissions))
         SettingsCard(Modifier.padding(horizontal = 16.dp)) {
             Column(Modifier.padding(vertical = 4.dp)) {
@@ -589,27 +563,6 @@ fun ShareTab(
             onConfirm = {
                 confirmForget = false
                 app.forgetPaired()
-            },
-        )
-    }
-    if (confirmUnbind) {
-        val deviceId = acct.hostBinding?.deviceId
-        ConfirmDialog(
-            title = stringResource(R.string.account_unbind_confirm_title),
-            text = stringResource(R.string.account_unbind_confirm_text),
-            confirm = stringResource(R.string.account_unbind_this),
-            destructive = true,
-            onDismiss = { confirmUnbind = false },
-            onConfirm = {
-                confirmUnbind = false
-                if (deviceId != null) {
-                    bindingBusy = true
-                    scope.launch {
-                        val err = runCatching { app.account.unbindOwnedDevice(deviceId) }.exceptionOrNull()
-                        bindingBusy = false
-                        snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_unbind_done))
-                    }
-                }
             },
         )
     }
@@ -939,63 +892,6 @@ private fun ShareQuickPermChip(label: String, granted: Boolean) {
                 style = MaterialTheme.typography.labelSmall,
                 color = if (granted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-    }
-}
-
-@Composable
-private fun HostBindingCard(
-    boundOwner: String?,
-    signedInUser: String?,
-    busy: Boolean,
-    onSignIn: () -> Unit,
-    onBind: () -> Unit,
-    onUnbind: () -> Unit,
-) {
-    SectionTitle(stringResource(R.string.share_binding_title))
-    SettingsCard(Modifier.padding(horizontal = 16.dp)) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                IconBadge(
-                    icon = if (boundOwner != null) Icons.Outlined.Link else Icons.Outlined.LinkOff,
-                    tint = if (boundOwner != null) Brand.good else MaterialTheme.colorScheme.onSurfaceVariant,
-                    containerColor = if (boundOwner != null) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                )
-                Text(
-                    text = if (boundOwner != null) {
-                        stringResource(R.string.share_bound_title)
-                    } else {
-                        stringResource(R.string.share_unbound_title)
-                    },
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
-            Text(
-                text = when {
-                    boundOwner != null -> stringResource(R.string.share_bound_desc, boundOwner)
-                    signedInUser != null -> stringResource(R.string.share_unbound_desc, signedInUser)
-                    else -> stringResource(R.string.share_binding_signed_out)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (boundOwner != null && signedInUser != null) {
-                OutlinedButton(onClick = onUnbind, enabled = !busy, shape = RoundedCornerShape(12.dp)) {
-                    Text(stringResource(R.string.account_unbind_this))
-                }
-            } else if (boundOwner == null && signedInUser != null) {
-                FilledTonalButton(onClick = onBind, enabled = !busy, shape = RoundedCornerShape(12.dp)) {
-                    Text(stringResource(R.string.account_bind_this))
-                }
-            } else if (signedInUser == null) {
-                FilledTonalButton(onClick = onSignIn, enabled = !busy, shape = RoundedCornerShape(12.dp)) {
-                    Text(stringResource(R.string.account_sign_in_now))
-                }
-            }
         }
     }
 }

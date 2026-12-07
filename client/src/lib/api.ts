@@ -817,8 +817,6 @@ export interface AccountBackend {
   cancelBrowserLogin(): Promise<void>;
   logout(): Promise<AccountState>;
   openPortal(): Promise<void>;
-  bindHost?(alias?: string): Promise<OwnedDevice>;
-  unbindHost?(): Promise<AccountState>;
   listDevices(): Promise<CloudDevicesSnapshot>;
   updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;
   unbindOwned(id: string): Promise<void>;

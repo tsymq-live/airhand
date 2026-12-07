@@ -372,12 +372,10 @@ fun SettingsTab(
                     SettingsCategory.ACCOUNT -> {
                         AccountSettingsPanel(
                             acct = acct,
-                            host = host,
                             app = app,
                             snackbar = snackbar,
                             onOpenAuth = onOpenAuth,
                             onSignOut = { dialog = "signOut" },
-                            onUnbindThis = { dialog = "unbindThis" },
                         )
                     }
                     SettingsCategory.VIDEO -> {
@@ -708,35 +706,16 @@ fun SettingsTab(
                 scope.launch { app.account.logout() }
             },
         )
-        "unbindThis" -> ConfirmDialog(
-            title = stringResource(R.string.account_unbind_confirm_title),
-            text = stringResource(R.string.account_unbind_confirm_text),
-            confirm = stringResource(R.string.account_unbind_this),
-            destructive = true,
-            onDismiss = { dialog = null },
-            onConfirm = {
-                dialog = null
-                val id = acct.hostBinding?.deviceId
-                if (id != null) {
-                    scope.launch {
-                        val err = runCatching { app.account.unbindOwnedDevice(id) }.exceptionOrNull()
-                        snackbar.showSnackbar(err?.message ?: ctx.getString(R.string.account_unbind_done))
-                    }
-                }
-            },
-        )
     }
 }
 
 @Composable
 private fun AccountSettingsPanel(
     acct: app.airhand.android.data.AccountState,
-    host: app.airhand.android.host.HostStatus,
     app: AirhandApp,
     snackbar: SnackbarHostState,
     onOpenAuth: (AuthModalMode) -> Unit,
     onSignOut: () -> Unit,
-    onUnbindThis: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -821,26 +800,6 @@ private fun AccountSettingsPanel(
                 if (acct.loading) "…" else stringResource(R.string.account_synced),
                 enabled = !acct.loading,
             ) { launchWithDoneMsg(R.string.account_synced) { app.account.refreshDevices() } }
-            SettingsDivider()
-            if (acct.hostBinding != null) {
-                Item(
-                    Icons.Outlined.VerifiedUser,
-                    stringResource(R.string.account_unbind_this),
-                    stringResource(R.string.share_bound_desc, sess.user.label),
-                    enabled = !acct.loading,
-                    onClick = onUnbindThis,
-                )
-            } else {
-                Item(
-                    Icons.Outlined.VerifiedUser,
-                    stringResource(R.string.account_bind_this),
-                    stringResource(R.string.share_unbound_desc, sess.user.label),
-                    enabled = !acct.loading,
-                ) {
-                    val code = host.code?.toIntOrNull() ?: app.hostCodes.load()?.code
-                    launchWithDoneMsg(R.string.account_bind_done) { app.account.bindThisDevice(currentCode = code) }
-                }
-            }
             val webUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
             if (webUrl != null) {
                 SettingsDivider()

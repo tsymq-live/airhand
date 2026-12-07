@@ -294,8 +294,27 @@ final class AccountManager {
     @ObservationIgnored private let tokenLock = NSLock()
     @ObservationIgnored private var _cachedToken: String?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var activeBindTask: Task<Void, Never>?
+    @ObservationIgnored private var bindSeq: UInt64 = 0
+    @ObservationIgnored private var loggingOut = false
     @ObservationIgnored var onAuthTokenForController: ((String?) -> Void)?
     @ObservationIgnored var onHostBindingChanged: ((HostBinding?) -> Void)?
+    @ObservationIgnored var currentHostCodeProvider: (() -> Int?)?
+
+    static func shouldAutoBind(
+        session: AccountSession?,
+        hostBinding: HostBinding?,
+        currentServer: String,
+        force: Bool
+    ) -> Bool {
+        guard let session else { return false }
+        if !session.server.isEmpty && session.server != currentServer { return false }
+        if force { return true }
+        guard let binding = hostBinding, !binding.deviceId.isEmpty else { return true }
+        if binding.ownerUserId != session.user.id { return true }
+        if !binding.server.isEmpty && binding.server != currentServer { return true }
+        return false
+    }
 
     var currentToken: String? {
         tokenLock.lock()
@@ -489,6 +508,7 @@ final class AccountManager {
             session = updated
             loading = false
             onAuthTokenForController?(updated.token)
+            await autoBindThisDevice(force: false)
             try await refreshDevices()
         } catch {
             handleError(error)
@@ -533,6 +553,7 @@ final class AccountManager {
         }
         let api = await resolveApiUrl()
         applySession(token: tok, user: parseUser(uObj), resolvedApi: api)
+        await autoBindThisDevice(force: true)
         loading = false
         try await refreshDevices()
     }
@@ -760,6 +781,7 @@ final class AccountManager {
                         if let tok = res.str("token"), !tok.isEmpty, let uObj = res.obj("user") {
                             self.applySession(token: tok, user: parseUser(uObj), resolvedApi: start.resolvedApiUrl)
                             self.browserLoginPending = false
+                            await self.autoBindThisDevice(force: true)
                             _ = try? await self.refreshDevices()
                             return
                         }
@@ -789,8 +811,22 @@ final class AccountManager {
 
     @MainActor
     func logout() async {
+        loggingOut = true
+        defer { loggingOut = false }
+        while let prev = activeBindTask {
+            await prev.value
+        }
         let tok = session?.token
         let api = session?.apiUrl ?? apiUrl
+        let boundDeviceId = hostBinding?.deviceId
+        if let tok, !tok.isEmpty, let id = boundDeviceId, !id.isEmpty {
+            _ = try? await rpc("unbindOwned", params: ["id": id], tokenOverride: tok, explicitToken: true, apiOverride: api)
+        }
+        if hostBinding != nil {
+            HostBinding.clear()
+            hostBinding = nil
+            onHostBindingChanged?(nil)
+        }
         clearLocalSession()
         if let tok, !tok.isEmpty {
             _ = try? await rpc("logout", tokenOverride: tok, explicitToken: true, apiOverride: api)
@@ -814,49 +850,73 @@ final class AccountManager {
     }
 
     @MainActor
-    func bindThisDevice(alias: String? = nil, currentCode: Int? = nil) async throws -> HostBinding {
-        guard let sess = session else {
-            throw AccountError(code: "unauthorized", message: "Sign in required")
+    private func autoBindThisDevice(force: Bool) async {
+        while let prev = activeBindTask {
+            await prev.value
         }
-        loading = true
-        error = nil
-        do {
-            let hk = await resolveHostKey()
-            let machineId = MachineIdStore.ensure(fallback: UIDevice.current.identifierForVendor?.uuidString)
-            var params: JSON = [
-                "hostname": AppModel.deviceName(settings()),
-                "os": AppModel.osName,
-                "identity": IdentityStore.ensure()
-            ]
-            if let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
-                params["alias"] = alias
-            }
-            if let currentCode { params["code"] = currentCode }
-            if let hk, !hk.isEmpty { params["hostKey"] = hk }
-            if let machineId, !machineId.isEmpty { params["machineId"] = machineId }
-            let res = try await rpcObj("bindHost", params: params)
-            guard let token = res.str("deviceToken"), !token.isEmpty, let devObj = res.obj("device") else {
-                throw AccountError(code: "invalid_response", message: "Missing bound device token")
-            }
-            let dev = OwnedDevice.parse(devObj)
-            let binding = HostBinding(
-                deviceId: dev.id,
-                deviceToken: token,
-                ownerUserId: sess.user.id,
-                hostKey: dev.hostKey ?? hk ?? "",
-                server: settings().server,
-            )
-            binding.save()
-            hostBinding = binding
-            if !binding.hostKey.isEmpty { hostKey = binding.hostKey }
-            loading = false
-            onHostBindingChanged?(binding)
-            _ = try? await refreshDevices()
-            return binding
-        } catch {
-            handleError(error)
-            throw error
+        bindSeq &+= 1
+        let seq = bindSeq
+        let task = Task { @MainActor [weak self] in
+            await self?.performAutoBind(force: force)
         }
+        activeBindTask = task
+        await task.value
+        if bindSeq == seq {
+            activeBindTask = nil
+        }
+    }
+
+    @MainActor
+    private func performAutoBind(force: Bool) async {
+        guard !loggingOut, let sess = session else { return }
+        let curServer = settings().server
+        guard Self.shouldAutoBind(
+            session: sess,
+            hostBinding: hostBinding,
+            currentServer: curServer,
+            force: force
+        ) else {
+            return
+        }
+        let hk = await resolveHostKey()
+        let currentCode = currentHostCodeProvider?()
+        let machineId = MachineIdStore.ensure(fallback: UIDevice.current.identifierForVendor?.uuidString)
+        var params: JSON = [
+            "hostname": AppModel.deviceName(settings()),
+            "os": AppModel.osName,
+            "identity": IdentityStore.ensure(),
+        ]
+        if let currentCode { params["code"] = currentCode }
+        if let hk, !hk.isEmpty { params["hostKey"] = hk }
+        if let machineId, !machineId.isEmpty { params["machineId"] = machineId }
+        let apiOverride = sess.apiUrl ?? apiUrl ?? serverInfo?.publicApiUrl
+        guard let res = try? await rpcObj(
+            "bindHost",
+            params: params,
+            tokenOverride: sess.token,
+            explicitToken: true,
+            apiOverride: apiOverride
+        ) else {
+            return
+        }
+        guard !loggingOut, session?.user.id == sess.user.id, settings().server == curServer else {
+            return
+        }
+        guard let token = res.str("deviceToken"), !token.isEmpty, let devObj = res.obj("device") else {
+            return
+        }
+        let dev = OwnedDevice.parse(devObj)
+        let binding = HostBinding(
+            deviceId: dev.id,
+            deviceToken: token,
+            ownerUserId: sess.user.id,
+            hostKey: dev.hostKey ?? hk ?? "",
+            server: curServer,
+        )
+        binding.save()
+        hostBinding = binding
+        if !binding.hostKey.isEmpty { hostKey = binding.hostKey }
+        onHostBindingChanged?(binding)
     }
 
     @MainActor

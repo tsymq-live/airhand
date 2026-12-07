@@ -623,7 +623,7 @@
     <string name="account_open_dashboard">Open web dashboard</string>
     <string name="account_sign_out">Sign out</string>
     <string name="account_sign_out_title">Sign out?</string>
-    <string name="account_sign_out_text">Cloud devices stay hidden until next sign-in; bound hosts keep same-account access.</string>
+    <string name="account_sign_out_text">Signing out hides cloud devices and unbinds this device; sign in again to restore.</string>
     <string name="account_setup_needed">This server has no admin account yet. Tap to create the initial administrator account.</string>
     <string name="account_registration_open">Open registration / OAuth</string>
     <string name="account_registration_invite">Invite-only registration</string>
@@ -709,18 +709,6 @@
     <string name="account_err_smtp_not_configured">Outgoing SMTP email is not configured on this server.</string>
     <string name="account_err_invalid_login_challenge">Verification session expired. Sign in again with your password.</string>
     <string name="account_err_ambiguous_email">Multiple accounts use this email. Contact an administrator.</string>
-    <string name="share_binding_title">Account binding</string>
-    <string name="share_bound_title">Bound to your account</string>
-    <string name="share_unbound_title">Not bound to an account</string>
-    <string name="share_bound_desc">Bound to %1$s; same-account controllers connect without pairing.</string>
-    <string name="share_unbound_desc">Signed in as %1$s; bind to list online status and enable pairing-free access.</string>
-    <string name="share_binding_signed_out">Sign in under Settings › Account to bind this device to your account.</string>
-    <string name="account_bind_this">Bind this device</string>
-    <string name="account_unbind_this">Unbind this device</string>
-    <string name="account_bind_done">Device bound to account</string>
-    <string name="account_unbind_done">Device unbound</string>
-    <string name="account_unbind_confirm_title">Unbind this device?</string>
-    <string name="account_unbind_confirm_text">Unbind this device? Future same-account connections will require pairing.</string>
     <string name="account_bound_hosts">My bound devices</string>
     <string name="account_cloud_saved">Cloud saved devices</string>
     <string name="account_local_devices">Local devices</string>

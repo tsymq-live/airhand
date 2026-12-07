@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -469,11 +471,27 @@ object AccountAuthRules {
     }
 }
 
+internal fun shouldAutoBindHost(
+    session: AccountSession?,
+    hostBinding: HostBinding?,
+    currentServer: String,
+    force: Boolean,
+): Boolean {
+    if (session == null) return false
+    if (session.server.isNotBlank() && session.server != currentServer) return false
+    if (force) return true
+    return hostBinding == null ||
+        hostBinding.deviceId.isBlank() ||
+        hostBinding.ownerUserId != session.user.id ||
+        (hostBinding.server.isNotBlank() && hostBinding.server != currentServer)
+}
+
 class AccountManager(context: Context, private val settings: SettingsStore) {
     private val appContext = context.applicationContext
     private val sessionFile = File(context.filesDir, "account_session.json")
     private val bindingFile = File(context.filesDir, "host_binding.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bindMutex = Mutex()
     private val cachedMachineId: String? by lazy { resolveMachineId() }
 
     private fun resolveMachineId(): String? {
@@ -508,6 +526,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
 
     var onAuthTokenForController: ((String?) -> Unit)? = null
     var onHostBindingChanged: ((HostBinding?) -> Unit)? = null
+    var currentHostCodeProvider: (() -> Int?)? = null
 
     private inline fun <T> readMatchingFile(
         file: File,
@@ -692,6 +711,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
             saveSession(updated)
             _state.update { it.copy(session = updated, loading = false, error = null) }
             onAuthTokenForController?.invoke(updated.token)
+            autoBindThisDevice(force = false)
             refreshDevices()
         } catch (e: AccountException) {
             _state.update { it.copy(loading = false) }
@@ -710,6 +730,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         if (token.isBlank()) throw AccountException("invalid_response", "Missing session token")
         val api = resolveApiUrl()
         applyAuthenticatedSession(token, AccountUser.parse(userObj), api)
+        autoBindThisDevice(force = true)
         refreshDevices()
         _state.update { it.copy(loading = false, error = null) }
         return _state.value.session!!
@@ -888,6 +909,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                         if (token != null && userObj != null) {
                             applyAuthenticatedSession(token, AccountUser.parse(userObj), start.resolvedApiUrl)
                             _state.update { it.copy(browserLoginPending = false, error = null) }
+                            autoBindThisDevice(force = true)
                             runCatching { refreshDevices() }
                             return@launch
                         }
@@ -909,9 +931,26 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
     }
 
     suspend fun logout() {
-        val tok = _state.value.session?.token
-        val api = _state.value.session?.apiUrl ?: _state.value.apiUrl
-        clearLocalSession()
+        val (tok, api) = bindMutex.withLock {
+            val sess = _state.value.session
+            val t = sess?.token
+            val a = sess?.apiUrl ?: _state.value.apiUrl
+            val boundId = _state.value.hostBinding?.deviceId?.takeIf { it.isNotBlank() }
+            if (!t.isNullOrBlank() && boundId != null) {
+                runCatching {
+                    rpcRaw("unbindOwned", JSONObject().put("id", boundId), token = t, apiUrl = a)
+                }.onFailure { e ->
+                    android.util.Log.w("AirhandAccount", "auto-unbind failed on logout: ${e.message}")
+                }
+            }
+            if (_state.value.hostBinding != null) {
+                saveBinding(null)
+                _state.update { it.copy(hostBinding = null) }
+                onHostBindingChanged?.invoke(null)
+            }
+            clearLocalSession()
+            t to a
+        }
         if (!tok.isNullOrBlank()) {
             runCatching { rpcRaw("logout", token = tok, apiUrl = api) }
         }
@@ -935,48 +974,51 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    suspend fun bindThisDevice(alias: String? = null, currentCode: Int? = null): HostBinding {
-        val sess = _state.value.session ?: throw AccountException("unauthorized", "Sign in required")
-        _state.update { it.copy(loading = true, error = null) }
-        try {
+    private suspend fun autoBindThisDevice(force: Boolean) {
+        bindMutex.withLock {
+            val sess = _state.value.session ?: return
+            val currentServer = settings.value.server
+            if (!shouldAutoBindHost(sess, _state.value.hostBinding, currentServer, force)) return
+            val currentCode = currentHostCodeProvider?.invoke()
             val hostKey = resolveHostKey()
-            val res = rpcObj(
-                "bindHost",
-                JSONObject()
-                    .put("hostname", settings.deviceName())
-                    .put("os", ControllerClient.osName())
-                    .put("alias", alias?.trim()?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-                    .put("code", currentCode ?: JSONObject.NULL)
-                    .put("hostKey", hostKey ?: JSONObject.NULL)
-                    .put("machineId", cachedMachineId ?: JSONObject.NULL)
-                    .put("identity", settings.identity()),
-            )
-            val devObj = res.optJSONObject("device")
-                ?: throw AccountException("invalid_response", "Missing bound device")
+            val res = runCatching {
+                rpcObj(
+                    "bindHost",
+                    JSONObject()
+                        .put("hostname", settings.deviceName())
+                        .put("os", ControllerClient.osName())
+                        .put("alias", JSONObject.NULL)
+                        .put("code", currentCode ?: JSONObject.NULL)
+                        .put("hostKey", hostKey ?: JSONObject.NULL)
+                        .put("machineId", cachedMachineId ?: JSONObject.NULL)
+                        .put("identity", settings.identity()),
+                    token = sess.token,
+                    apiUrl = sess.apiUrl ?: _state.value.apiUrl ?: _state.value.serverInfo?.publicApiUrl,
+                )
+            }.getOrElse { e ->
+                android.util.Log.w("AirhandAccount", "auto-bind failed: ${e.message}")
+                return
+            }
+            val devObj = res.optJSONObject("device") ?: return
             val token = res.optStr("deviceToken")
-            if (token.isBlank()) throw AccountException("invalid_response", "Missing device token")
+            if (token.isBlank()) return
             val dev = OwnedDevice.parse(devObj)
+            if (_state.value.session?.user?.id != sess.user.id || settings.value.server != currentServer) return
             val binding = HostBinding(
                 deviceId = dev.id,
                 deviceToken = token,
                 ownerUserId = sess.user.id,
                 hostKey = dev.hostKey ?: hostKey.orEmpty(),
-                server = settings.value.server,
+                server = currentServer,
             )
             saveBinding(binding)
             _state.update {
                 it.copy(
-                    loading = false,
                     hostBinding = binding,
                     hostKey = binding.hostKey.ifBlank { it.hostKey },
-                    error = null,
                 )
             }
             onHostBindingChanged?.invoke(binding)
-            runCatching { refreshDevices() }
-            return binding
-        } catch (e: AccountException) {
-            handleRpcFailure(e)
         }
     }
 
