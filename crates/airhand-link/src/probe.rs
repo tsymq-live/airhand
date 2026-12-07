@@ -115,6 +115,45 @@ pub async fn probe_nodes(nodes: &[RelayNodeSummary]) -> Vec<NodeLatency> {
     sorted
 }
 
+pub(crate) async fn resolve_reflectors(
+    base: &[SocketAddr],
+    nodes: &[RelayNodeSummary],
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for &raw in base {
+        let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+        if addr.port() != 0 && !out.contains(&addr) {
+            out.push(addr);
+        }
+    }
+    let mut set = JoinSet::new();
+    for node in nodes.iter().take(6) {
+        let addr_str = node.addr.trim().to_owned();
+        if addr_str.is_empty() {
+            continue;
+        }
+        set.spawn(async move {
+            timeout(
+                Duration::from_millis(1500),
+                tokio::net::lookup_host(addr_str),
+            )
+            .await
+            .ok()?
+            .ok()
+            .and_then(|mut iter| iter.next())
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(raw)) = res {
+            let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+            if addr.port() != 0 && !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

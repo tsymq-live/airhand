@@ -360,10 +360,15 @@ where
     } else {
         None
     };
+    if let Some((ref hub, _)) = direct {
+        hub.update_reflectors(sig.server_addrs.clone());
+    }
 
     let allow_probe = link.socks5_proxy.is_none();
     let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
     let (lat_tx, mut lat_rx) = mpsc::channel::<Vec<NodeLatency>>(4);
+    let probe_hub = direct.as_ref().map(|(h, _)| h.clone());
+    let base_addrs = sig.server_addrs;
     let _probe_task = OwnedTask(tokio::spawn(async move {
         if !allow_probe {
             while probe_rx.recv().await.is_some() {}
@@ -378,6 +383,10 @@ where
                 msg = probe_rx.recv() => {
                     let Some(next) = msg else { break };
                     nodes = next;
+                    if let Some(ref hub) = probe_hub {
+                        let refls = crate::probe::resolve_reflectors(&base_addrs, &nodes).await;
+                        hub.update_reflectors(refls);
+                    }
                 }
                 _ = interval.tick() => {
                     if nodes.is_empty() {

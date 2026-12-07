@@ -54,6 +54,9 @@ pub struct EndpointSummary {
     pub host_signaling_remote: String,
     pub host_signaling_local: Option<String>,
     pub host_observed_addr: Option<String>,
+    pub host_nat_type: Option<String>,
+    pub host_port_mapped_addr: Option<String>,
+    pub host_direct_method: Option<String>,
     pub host_local_candidates: Vec<String>,
     pub host_direct_peer_addr: Option<String>,
     pub host_socks5_proxy: Option<bool>,
@@ -61,6 +64,9 @@ pub struct EndpointSummary {
     pub controller_signaling_remote: String,
     pub controller_signaling_local: Option<String>,
     pub controller_observed_addr: Option<String>,
+    pub controller_nat_type: Option<String>,
+    pub controller_port_mapped_addr: Option<String>,
+    pub controller_direct_method: Option<String>,
     pub controller_local_candidates: Vec<String>,
     pub controller_direct_peer_addr: Option<String>,
     pub controller_socks5_proxy: Option<bool>,
@@ -574,6 +580,11 @@ impl Broker {
             host_observed_addr: host
                 .as_ref()
                 .and_then(|h| h.direct.observed_addr.clone()),
+            host_nat_type: host.as_ref().and_then(|h| h.direct.nat_type.clone()),
+            host_port_mapped_addr: host
+                .as_ref()
+                .and_then(|h| h.direct.port_mapped_addr.clone()),
+            host_direct_method: host.as_ref().and_then(|h| h.direct.direct_method.clone()),
             host_local_candidates: host
                 .as_ref()
                 .map(|h| h.direct.local_candidates.clone())
@@ -588,6 +599,11 @@ impl Broker {
             controller_observed_addr: controller
                 .as_ref()
                 .and_then(|c| c.observed_addr.clone()),
+            controller_nat_type: controller.as_ref().and_then(|c| c.nat_type.clone()),
+            controller_port_mapped_addr: controller
+                .as_ref()
+                .and_then(|c| c.port_mapped_addr.clone()),
+            controller_direct_method: controller.as_ref().and_then(|c| c.direct_method.clone()),
             controller_local_candidates: controller
                 .as_ref()
                 .map(|c| c.local_candidates.clone())
@@ -1067,6 +1083,26 @@ pub(crate) fn analyze_findings(
                 suggestion: "Disable SOCKS5 proxy for direct LAN/WAN UDP P2P if low latency is critical.".into(),
             });
         } else if let Some(h) = host {
+            let host_sym = endpoints
+                .host_nat_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("symmetric"));
+            let ctrl_sym = endpoints
+                .controller_nat_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("symmetric"));
+            if host_sym && ctrl_sym {
+                findings.push(DiagnosticFinding {
+                    severity: "info",
+                    code: "DUAL_SYMMETRIC_NAT".into(),
+                    title: "Both peers are behind symmetric NAT".into(),
+                    detail: format!(
+                        "Host natType={:?} and Controller natType={:?} both randomize/shift external UDP ports across destinations, preventing direct hole punching without port mapping or IPv6.",
+                        endpoints.host_nat_type, endpoints.controller_nat_type
+                    ),
+                    suggestion: "Enable UPnP/NAT-PMP/PCP on at least one router, enable IPv6, or use the lowest-RTT edge relay node.".into(),
+                });
+            }
             let state = h.direct.state.as_str();
             let reason = if let (Some(dr), Some(rr)) = (h.direct.selector_direct_rtt_ms, h.direct.selector_relay_rtt_ms)
                 && dr > rr
@@ -1076,10 +1112,14 @@ pub(crate) fn analyze_findings(
                 )
             } else {
                 format!(
-                    "Direct P2P state='{}', round={}, failures={}, hostObserved={:?}, ctrlObserved={:?}.",
+                    "Direct P2P state='{}', round={}, failures={}, hostNat={:?}, ctrlNat={:?}, prflx=({}/{}), hostObserved={:?}, ctrlObserved={:?}.",
                     state,
                     h.direct.round,
                     h.direct.failures,
+                    endpoints.host_nat_type,
+                    endpoints.controller_nat_type,
+                    h.direct.prflx_discovered,
+                    ctrl.map_or(0, |c| c.prflx_discovered),
                     endpoints.host_observed_addr,
                     endpoints.controller_observed_addr
                 )
@@ -1640,12 +1680,16 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     if let Some(ref h) = r.host {
         let _ = writeln!(
             out,
-            "- Host Direct: enabled=`{}`, state=`{}`, round=`{}`, failures=`{}`, mediaPath=`{}`, selectorRelayRTT=`{}`, selectorDirectRTT=`{}`, directPeer=`{:?}`",
+            "- Host Direct: enabled=`{}`, state=`{}`, round=`{}`, failures=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, selectorRelayRTT=`{}`, selectorDirectRTT=`{}`, directPeer=`{:?}`",
             h.direct.enabled,
             h.direct.state,
             h.direct.round,
             h.direct.failures,
             h.direct.media_path,
+            h.direct.nat_type,
+            h.direct.port_mapped_addr,
+            h.direct.direct_method,
+            h.direct.prflx_discovered,
             fmt_opt_f64(h.direct.selector_relay_rtt_ms, " ms"),
             fmt_opt_f64(h.direct.selector_direct_rtt_ms, " ms"),
             h.direct.direct_peer_addr,
@@ -1661,9 +1705,13 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     if let Some(ref c) = r.controller {
         let _ = writeln!(
             out,
-            "- Controller Direct: connected=`{}`, mediaPath=`{}`, directPeer=`{:?}`, observed=`{:?}`, localCandidates=`{:?}`, peerCandidates=`{:?}`",
+            "- Controller Direct: connected=`{}`, mediaPath=`{}`, natType=`{:?}`, portMapped=`{:?}`, directMethod=`{:?}`, prflx=`{}`, directPeer=`{:?}`, observed=`{:?}`, localCandidates=`{:?}`, peerCandidates=`{:?}`",
             c.direct_connected,
             c.media_path,
+            c.nat_type,
+            c.port_mapped_addr,
+            c.direct_method,
+            c.prflx_discovered,
             c.direct_peer_addr,
             c.observed_addr,
             c.local_candidates,
@@ -1898,6 +1946,7 @@ mod tests {
                 local_candidates: vec!["192.168.1.50:55000".into()],
                 peer_candidates: vec!["198.51.100.22:60000".into()],
                 media_path: "relay".into(),
+                nat_type: Some("symmetric_rand".into()),
                 ..Default::default()
             },
             streams: vec![HostStreamDebug {
@@ -1924,6 +1973,7 @@ mod tests {
             media_path: "relay".into(),
             observed_addr: Some("198.51.100.22:60000".into()),
             local_candidates: vec!["10.0.0.12:60000".into()],
+            nat_type: Some("symmetric_seq".into()),
             app_rtt_ms: Some(120.0),
             app_min_rtt_ms: Some(65.0),
             stall_pct: 4.0,
@@ -1948,6 +1998,9 @@ mod tests {
             host_signaling_remote: "203.0.113.10:55000".into(),
             host_signaling_local: Some("198.18.0.1".into()),
             host_observed_addr: host.direct.observed_addr.clone(),
+            host_nat_type: Some("symmetric_rand".into()),
+            host_port_mapped_addr: None,
+            host_direct_method: None,
             host_local_candidates: host.direct.local_candidates.clone(),
             host_direct_peer_addr: None,
             host_socks5_proxy: Some(false),
@@ -1955,6 +2008,9 @@ mod tests {
             controller_signaling_remote: "198.51.100.22:60000".into(),
             controller_signaling_local: Some("198.18.0.1".into()),
             controller_observed_addr: ctrl.observed_addr.clone(),
+            controller_nat_type: Some("symmetric_seq".into()),
+            controller_port_mapped_addr: None,
+            controller_direct_method: None,
             controller_local_candidates: ctrl.local_candidates.clone(),
             controller_direct_peer_addr: None,
             controller_socks5_proxy: Some(false),
@@ -2019,6 +2075,8 @@ mod tests {
             &breakdown,
         );
         let codes: Vec<_> = findings.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.contains(&"DUAL_SYMMETRIC_NAT"));
+        assert!(codes.contains(&"MEDIA_RELAYED"));
         assert!(codes.contains(&"QUIC_PACKET_LOSS"));
         assert!(codes.contains(&"SLOW_SOFTWARE_ENCODE"));
         assert!(codes.contains(&"SUBOPTIMAL_RELAY"));
@@ -2048,6 +2106,7 @@ mod tests {
         assert!(md.contains("203.0.113.10"));
         assert!(md.contains("198.51.100.22"));
         assert!(md.contains("198.18.0.1:4433"));
+        assert!(md.contains("symmetric_rand"));
         assert!(md.contains("QUIC_PACKET_LOSS"));
         assert!(md.contains("edge-sin"));
     }

@@ -81,6 +81,10 @@ pub struct HostDirectDebug {
     pub selector_direct_rtt_ms: Option<f64>,
     pub direct_peer_addr: Option<String>,
     pub direct_quic: Option<QuicLinkStats>,
+    pub nat_type: Option<String>,
+    pub port_mapped_addr: Option<String>,
+    pub direct_method: Option<String>,
+    pub prflx_discovered: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -157,6 +161,10 @@ pub struct ControllerSessionDebug {
     pub direct_connected: bool,
     pub direct_peer_addr: Option<String>,
     pub direct_quic: Option<QuicLinkStats>,
+    pub nat_type: Option<String>,
+    pub port_mapped_addr: Option<String>,
+    pub direct_method: Option<String>,
+    pub prflx_discovered: u32,
     pub fps: f64,
     pub kbps: f64,
     pub app_rtt_ms: Option<f64>,

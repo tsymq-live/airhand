@@ -694,6 +694,10 @@ export interface HostDirectDebug {
   selectorDirectRttMs: number | null;
   directPeerAddr: string | null;
   directQuic: QuicLinkStats | null;
+  natType?: string | null;
+  portMappedAddr?: string | null;
+  directMethod?: string | null;
+  prflxDiscovered?: number;
 }
 
 export interface HostSessionDebug {
@@ -762,6 +766,10 @@ export interface ControllerSessionDebug {
   directConnected: boolean;
   directPeerAddr: string | null;
   directQuic: QuicLinkStats | null;
+  natType?: string | null;
+  portMappedAddr?: string | null;
+  directMethod?: string | null;
+  prflxDiscovered?: number;
   fps: number;
   kbps: number;
   appRttMs: number | null;
@@ -834,6 +842,9 @@ export interface EndpointSummary {
   hostSignalingRemote: string;
   hostSignalingLocal: string | null;
   hostObservedAddr: string | null;
+  hostNatType?: string | null;
+  hostPortMappedAddr?: string | null;
+  hostDirectMethod?: string | null;
   hostLocalCandidates: string[];
   hostDirectPeerAddr: string | null;
   hostSocks5Proxy: boolean | null;
@@ -841,6 +852,9 @@ export interface EndpointSummary {
   controllerSignalingRemote: string;
   controllerSignalingLocal: string | null;
   controllerObservedAddr: string | null;
+  controllerNatType?: string | null;
+  controllerPortMappedAddr?: string | null;
+  controllerDirectMethod?: string | null;
   controllerLocalCandidates: string[];
   controllerDirectPeerAddr: string | null;
   controllerSocks5Proxy: boolean | null;

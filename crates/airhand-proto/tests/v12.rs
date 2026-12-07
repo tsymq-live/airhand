@@ -841,3 +841,62 @@ fn session_debug_signal_layout() {
         other => panic!("unexpected msg: {other:?}"),
     }
 }
+
+#[test]
+fn direct_offer_nat_info_cbor_compat_and_reflex_layout() {
+    use airhand_proto::probe::{REFLEX_LEN, ReflexPacket};
+    use std::net::SocketAddr;
+
+    #[derive(Encode, Decode, Debug, PartialEq, Eq)]
+    struct LegacyDirectOffer {
+        #[n(0)]
+        round: u32,
+        #[n(1)]
+        addrs: Vec<SocketAddr>,
+        #[cbor(n(2), with = "minicbor::bytes")]
+        cert: [u8; 32],
+    }
+
+    let addr: SocketAddr = "203.0.113.10:41234".parse().unwrap();
+    let legacy = LegacyDirectOffer {
+        round: 2,
+        addrs: vec![addr],
+        cert: [0xaa; 32],
+    };
+    let legacy_wire = framing::to_vec(&legacy);
+    assert_eq!(legacy_wire[0], 0x83);
+
+    let decoded_new: DirectOffer = framing::decode_known(&legacy_wire).unwrap();
+    assert_eq!(decoded_new.round, 2);
+    assert_eq!(decoded_new.addrs, vec![addr]);
+    assert_eq!(decoded_new.cert, [0xaa; 32]);
+    assert_eq!(decoded_new.nat, None);
+    assert_eq!(framing::to_vec(&decoded_new), legacy_wire);
+
+    let modern = DirectOffer {
+        round: 2,
+        addrs: vec![addr],
+        cert: [0xaa; 32],
+        nat: Some(DirectNatInfo {
+            kind: NAT_SYMMETRIC_SEQ,
+            port_delta: 4,
+            caps: DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY,
+        }),
+    };
+    let modern_wire = framing::to_vec(&modern);
+    assert_eq!(modern_wire[0], 0x84);
+
+    let decoded_legacy: LegacyDirectOffer = framing::decode_known(&modern_wire).unwrap();
+    assert_eq!(decoded_legacy, legacy);
+    let roundtrip_modern: DirectOffer = framing::decode_known(&modern_wire).unwrap();
+    assert_eq!(roundtrip_modern, modern);
+
+    let req = ReflexPacket::encode_request(987654321);
+    assert_eq!(req.len(), REFLEX_LEN);
+    let nonce = ReflexPacket::decode_request(&req).unwrap();
+    assert_eq!(nonce, 987654321);
+    let resp = ReflexPacket::encode_response(nonce, addr);
+    assert_eq!(resp.len(), REFLEX_LEN);
+    assert_eq!(ReflexPacket::decode_response(&resp), Some((nonce, addr)));
+}
+

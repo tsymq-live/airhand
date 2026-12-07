@@ -1,0 +1,646 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{self, IoSliceMut};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::RangeInclusive;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use airhand_proto::probe::ReflexPacket;
+use airhand_proto::session::{DirectOffer, HostMsg};
+use airhand_proto::{framing, session::MAX_DIRECT_ADDRS};
+use quinn::udp::{RecvMeta, Transmit};
+use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, UdpPoller};
+use tokio::sync::{Notify, mpsc};
+
+use super::host::{DirectHub, HostLink};
+use super::portmap::PortMapper;
+use super::socket::{self, AuxSpawner};
+use crate::debug::{ControllerDirectState, HostDirectState};
+use crate::lanes::Inbox;
+use crate::paths::{DatagramSender, Paths};
+use crate::secure::test_lane;
+use crate::tasks::OwnedTask;
+use crate::tests::quic_pair;
+
+const HOST_PRIV_IP: Ipv4Addr = Ipv4Addr::new(10, 10, 0, 2);
+const HOST_PUB_IP: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
+const CTRL_PRIV_IP: Ipv4Addr = Ipv4Addr::new(10, 20, 0, 2);
+const CTRL_PUB_IP: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 20);
+const BIRTHDAY_RANGE: RangeInclusive<u16> = 40000..=40600;
+
+fn reflectors() -> Vec<SocketAddr> {
+    vec![
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)), 443),
+    ]
+}
+
+#[derive(Debug, Clone)]
+enum SimNatMode {
+    #[allow(dead_code)]
+    Open,
+    FullCone,
+    AddressRestrictedCone,
+    PortRestrictedCone,
+    SymmetricSeq(i32),
+    SymmetricRand(RangeInclusive<u16>),
+}
+
+#[derive(Debug)]
+struct NatBox {
+    mode: SimNatMode,
+    public_ip: Ipv4Addr,
+    private_ip: Ipv4Addr,
+    next_internal_port: u16,
+    next_cone_ext_port: u16,
+    next_seq_port: u16,
+    // internal_port -> sender to deliver packets to the socket
+    deliver: HashMap<u16, mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>>,
+    // Cone modes: internal_port -> external_port
+    cone_map: HashMap<u16, u16>,
+    // Symmetric modes: (internal_port, external_dst) -> external_port
+    sym_map: HashMap<(u16, SocketAddr), u16>,
+    // external_port -> internal_port
+    ext_to_int: HashMap<u16, u16>,
+    // external_port -> permitted remote IPs (AddressRestricted)
+    allowed_ips: HashMap<u16, HashSet<IpAddr>>,
+    // external_port -> permitted remote SocketAddrs (PortRestricted / Symmetric)
+    allowed_tuples: HashMap<u16, HashSet<SocketAddr>>,
+}
+
+impl NatBox {
+    fn new(mode: SimNatMode, public_ip: Ipv4Addr, private_ip: Ipv4Addr) -> Self {
+        Self {
+            mode,
+            public_ip,
+            private_ip,
+            next_internal_port: 45000,
+            next_cone_ext_port: 52000,
+            next_seq_port: 31000,
+            deliver: HashMap::new(),
+            cone_map: HashMap::new(),
+            sym_map: HashMap::new(),
+            ext_to_int: HashMap::new(),
+            allowed_ips: HashMap::new(),
+            allowed_tuples: HashMap::new(),
+        }
+    }
+
+    fn alloc_socket(&mut self) -> (u16, mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>) {
+        let int_port = self.next_internal_port;
+        self.next_internal_port = self.next_internal_port.wrapping_add(1).max(1024);
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.deliver.insert(int_port, tx);
+        (int_port, rx)
+    }
+
+    fn outbound(&mut self, int_port: u16, dst: SocketAddr) -> SocketAddr {
+        let dst = super::canonical(dst);
+        let ext_port = match &self.mode {
+            SimNatMode::Open => {
+                self.ext_to_int.insert(int_port, int_port);
+                return SocketAddr::new(IpAddr::V4(self.public_ip), int_port);
+            }
+            SimNatMode::FullCone
+            | SimNatMode::AddressRestrictedCone
+            | SimNatMode::PortRestrictedCone => {
+                if let Some(&p) = self.cone_map.get(&int_port) {
+                    p
+                } else {
+                    let mut p = self.next_cone_ext_port;
+                    while self.ext_to_int.contains_key(&p) {
+                        p = p.wrapping_add(1).max(1024);
+                    }
+                    self.next_cone_ext_port = p.wrapping_add(1).max(1024);
+                    self.cone_map.insert(int_port, p);
+                    self.ext_to_int.insert(p, int_port);
+                    p
+                }
+            }
+            SimNatMode::SymmetricSeq(delta) => {
+                if let Some(&p) = self.sym_map.get(&(int_port, dst)) {
+                    p
+                } else {
+                    let mut p = self.next_seq_port;
+                    while self.ext_to_int.contains_key(&p) {
+                        p = p.wrapping_add_signed(*delta as i16);
+                        if p < 1024 {
+                            p = 31000;
+                        }
+                    }
+                    self.next_seq_port = p.wrapping_add_signed(*delta as i16);
+                    if self.next_seq_port < 1024 {
+                        self.next_seq_port = 31000;
+                    }
+                    self.sym_map.insert((int_port, dst), p);
+                    self.ext_to_int.insert(p, int_port);
+                    p
+                }
+            }
+            SimNatMode::SymmetricRand(range) => {
+                if let Some(&p) = self.sym_map.get(&(int_port, dst)) {
+                    p
+                } else {
+                    let (lo, hi) = if int_port == 45000 {
+                        (20000, 29999)
+                    } else {
+                        (*range.start(), *range.end())
+                    };
+                    let mut p = rand::random_range(lo..=hi);
+                    for _ in 0..128 {
+                        if !self.ext_to_int.contains_key(&p) {
+                            break;
+                        }
+                        p = rand::random_range(lo..=hi);
+                    }
+                    self.sym_map.insert((int_port, dst), p);
+                    self.ext_to_int.insert(p, int_port);
+                    p
+                }
+            }
+        };
+
+        self.allowed_ips.entry(ext_port).or_default().insert(dst.ip());
+        self.allowed_tuples.entry(ext_port).or_default().insert(dst);
+        SocketAddr::new(IpAddr::V4(self.public_ip), ext_port)
+    }
+
+    fn inbound(&self, src: SocketAddr, ext_port: u16, payload: &[u8]) {
+        let Some(&int_port) = self.ext_to_int.get(&ext_port) else {
+            return;
+        };
+        let allowed = match self.mode {
+            SimNatMode::Open | SimNatMode::FullCone => true,
+            SimNatMode::AddressRestrictedCone => self
+                .allowed_ips
+                .get(&ext_port)
+                .is_some_and(|ips| ips.contains(&src.ip())),
+            SimNatMode::PortRestrictedCone
+            | SimNatMode::SymmetricSeq(_)
+            | SimNatMode::SymmetricRand(_) => self
+                .allowed_tuples
+                .get(&ext_port)
+                .is_some_and(|tuples| tuples.contains(&src)),
+        };
+        if !allowed {
+            return;
+        }
+        if let Some(tx) = self.deliver.get(&int_port) {
+            let _ = tx.send((src, payload.to_vec()));
+        }
+    }
+
+    fn bind_addr(&self, int_port: u16) -> SocketAddr {
+        let ip = match self.mode {
+            SimNatMode::Open => self.public_ip,
+            _ => self.private_ip,
+        };
+        SocketAddr::new(IpAddr::V4(ip), int_port)
+    }
+}
+
+#[derive(Debug)]
+struct SimNetwork {
+    host: NatBox,
+    ctrl: NatBox,
+    reflectors: HashSet<SocketAddr>,
+}
+
+impl SimNetwork {
+    fn new(host_mode: SimNatMode, ctrl_mode: SimNatMode) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            host: NatBox::new(host_mode, HOST_PUB_IP, HOST_PRIV_IP),
+            ctrl: NatBox::new(ctrl_mode, CTRL_PUB_IP, CTRL_PRIV_IP),
+            reflectors: reflectors().into_iter().collect(),
+        }))
+    }
+
+    fn send(&mut self, from_host: bool, int_port: u16, dst: SocketAddr, payload: &[u8]) {
+        let dst = super::canonical(dst);
+        let mapped_src = if from_host {
+            self.host.outbound(int_port, dst)
+        } else {
+            self.ctrl.outbound(int_port, dst)
+        };
+
+        if self.reflectors.contains(&dst) {
+            if let Some(nonce) = ReflexPacket::decode_request(payload) {
+                let resp = ReflexPacket::encode_response(nonce, mapped_src);
+                if from_host {
+                    self.host.inbound(dst, mapped_src.port(), &resp);
+                } else {
+                    self.ctrl.inbound(dst, mapped_src.port(), &resp);
+                }
+            }
+            return;
+        }
+
+        if from_host {
+            if dst.ip() == IpAddr::V4(CTRL_PUB_IP) {
+                self.ctrl.inbound(mapped_src, dst.port(), payload);
+            }
+        } else if dst.ip() == IpAddr::V4(HOST_PUB_IP) {
+            self.host.inbound(mapped_src, dst.port(), payload);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SimPoller;
+
+impl UdpPoller for SimPoller {
+    fn poll_writable(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct SimUdpSocket {
+    net: Arc<Mutex<SimNetwork>>,
+    is_host: bool,
+    int_port: u16,
+    local: SocketAddr,
+    rx: Mutex<mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>>,
+}
+
+impl std::fmt::Debug for SimUdpSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SimUdpSocket")
+            .field("is_host", &self.is_host)
+            .field("local", &self.local)
+            .finish()
+    }
+}
+
+impl SimUdpSocket {
+    fn bind(net: Arc<Mutex<SimNetwork>>, is_host: bool) -> Arc<Self> {
+        let (int_port, local, rx) = {
+            let mut n = net.lock().unwrap();
+            let box_ref = if is_host { &mut n.host } else { &mut n.ctrl };
+            let (port, rx) = box_ref.alloc_socket();
+            let local = box_ref.bind_addr(port);
+            (port, local, rx)
+        };
+        Arc::new(Self {
+            net,
+            is_host,
+            int_port,
+            local,
+            rx: Mutex::new(rx),
+        })
+    }
+}
+
+impl AsyncUdpSocket for SimUdpSocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        Box::pin(SimPoller)
+    }
+
+    fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
+        self.net
+            .lock()
+            .unwrap()
+            .send(self.is_host, self.int_port, transmit.destination, transmit.contents);
+        Ok(())
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        if bufs.is_empty() || meta.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let mut rx = self.rx.lock().unwrap();
+        match rx.poll_recv(cx) {
+            Poll::Ready(Some((from, data))) => {
+                let n = data.len().min(bufs[0].len());
+                bufs[0][..n].copy_from_slice(&data[..n]);
+                meta[0] = RecvMeta {
+                    addr: from,
+                    len: n,
+                    stride: n,
+                    ecn: None,
+                    dst_ip: None,
+                };
+                Poll::Ready(Ok(1))
+            }
+            Poll::Ready(None) => Poll::Pending,
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.local)
+    }
+}
+
+#[derive(Debug)]
+struct SimAuxSpawner {
+    net: Arc<Mutex<SimNetwork>>,
+    is_host: bool,
+    range: Option<RangeInclusive<u16>>,
+}
+
+impl AuxSpawner for SimAuxSpawner {
+    fn bind_aux(&self) -> io::Result<(Arc<dyn AsyncUdpSocket>, SocketAddr)> {
+        let sock = SimUdpSocket::bind(Arc::clone(&self.net), self.is_host);
+        let local = sock.local;
+        Ok((sock, local))
+    }
+
+    fn spray_range(&self) -> Option<RangeInclusive<u16>> {
+        self.range.clone()
+    }
+}
+
+async fn run_nat_scenario(
+    host_mode: SimNatMode,
+    ctrl_mode: SimNatMode,
+    birthday_range: Option<RangeInclusive<u16>>,
+    strip_nat_for_legacy: bool,
+) -> (HostDirectState, ControllerDirectState, bool, bool) {
+    let runtime = quinn::default_runtime().expect("tokio runtime");
+    let net = SimNetwork::new(host_mode, ctrl_mode);
+
+    let host_raw = SimUdpSocket::bind(Arc::clone(&net), true);
+    let host_spawner = Arc::new(SimAuxSpawner {
+        net: Arc::clone(&net),
+        is_host: true,
+        range: birthday_range.clone(),
+    });
+    let (host_wrapped, host_punch) = socket::wrap_async(host_raw, Some(host_spawner));
+    let host_ep = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        None,
+        host_wrapped,
+        runtime.clone(),
+    )
+    .unwrap();
+
+    let ctrl_raw = SimUdpSocket::bind(Arc::clone(&net), false);
+    let ctrl_spawner = Arc::new(SimAuxSpawner {
+        net: Arc::clone(&net),
+        is_host: false,
+        range: birthday_range,
+    });
+    let (ctrl_wrapped, ctrl_punch) = socket::wrap_async(ctrl_raw, Some(ctrl_spawner));
+    let ctrl_ep = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        None,
+        ctrl_wrapped,
+        runtime,
+    )
+    .unwrap();
+
+    let (host_relay, ctrl_relay) = quic_pair().await;
+    let (hub, _hub_task) = DirectHub::start(&host_ep, &host_punch, &host_relay).unwrap();
+    hub.update_reflectors(reflectors());
+
+    let host_paths = Paths::new(host_relay);
+    let (host_sealer, _host_opener) = test_lane(false);
+    let host_datagrams = DatagramSender::new(1, host_paths.clone(), host_sealer);
+    let (echo_tx, echoes) = mpsc::channel(8);
+    let host_inbox = Inbox::new();
+    let (out, mut ctrl_rx, _bulk_rx) = crate::host::queue::channel();
+    let (answers_tx, answers_rx) = mpsc::channel(8);
+    let (kf_tx, _) = mpsc::channel(4);
+    let started = Arc::new(Notify::new());
+    let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
+
+    let host_initial_obs = net
+        .lock()
+        .unwrap()
+        .host
+        .outbound(45000, reflectors()[0]);
+
+    let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        link: HostLink {
+            hub: hub.clone(),
+            observed: host_initial_obs,
+        },
+        session_id: 1,
+        paths: host_paths.clone(),
+        datagrams: host_datagrams,
+        echoes,
+        feed: host_inbox.feed.clone(),
+        out,
+        answers: answers_rx,
+        acks: Arc::new(OnceLock::new()),
+        keyframe: kf_tx.downgrade(),
+        started: started.clone(),
+        debug: host_debug.clone(),
+    })));
+
+    let ctrl_paths = Paths::new(ctrl_relay);
+    let ctrl_inbox = Inbox::new();
+    let (offers_tx, offers_rx) = mpsc::channel(8);
+    let ctrl_debug = Arc::new(Mutex::new(ControllerDirectState::default()));
+
+    let ctrl_initial_obs = net
+        .lock()
+        .unwrap()
+        .ctrl
+        .outbound(45000, reflectors()[0]);
+
+    let ans_tx_clone = answers_tx.clone();
+    let ctrl_task = OwnedTask(tokio::spawn(super::controller::run(
+        super::controller::Session {
+            endpoint: ctrl_ep,
+            punch: ctrl_punch,
+            reflectors: Arc::new(Mutex::new(reflectors())),
+            portmap: PortMapper::disabled(),
+            session_id: 1,
+            observed: ctrl_initial_obs,
+            paths: ctrl_paths.clone(),
+            feed: ctrl_inbox.feed.clone(),
+            offers: offers_rx,
+            answer: Box::new(move |mut offer: DirectOffer| {
+                if strip_nat_for_legacy {
+                    offer.nat = None;
+                }
+                let _ = ans_tx_clone.try_send(offer);
+            }),
+            debug: ctrl_debug.clone(),
+        },
+    )));
+
+    let bridge_task = OwnedTask(tokio::spawn(async move {
+        while let Some(bytes) = ctrl_rx.recv().await {
+            if let Ok(HostMsg::Direct(mut offer)) = framing::decode_known(&bytes[framing::PREFIX..])
+            {
+                if strip_nat_for_legacy {
+                    offer.nat = None;
+                }
+                let _ = offers_tx.send(offer).await;
+            }
+        }
+    }));
+
+    started.notify_one();
+
+    let established = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if host_paths.direct().is_some() && ctrl_paths.direct().is_some() {
+                let h = host_debug.lock().unwrap().clone();
+                let c = ctrl_debug.lock().unwrap().clone();
+                if h.direct_peer_addr.is_some() && c.direct_peer_addr.is_some() {
+                    break (h, c);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+
+    let (h_state, c_state) = match established {
+        Ok(pair) => pair,
+        Err(_) => {
+            let h = host_debug.lock().unwrap().clone();
+            let c = ctrl_debug.lock().unwrap().clone();
+            panic!(
+                "timed out waiting for direct path! host_state={h:?}, ctrl_state={c:?}, MAX_DIRECT_ADDRS={MAX_DIRECT_ADDRS}"
+            );
+        }
+    };
+
+    let host_has_direct = host_paths.direct().is_some();
+    let ctrl_has_direct = ctrl_paths.direct().is_some();
+
+    drop(echo_tx);
+    drop(kf_tx);
+    drop(_bulk_rx);
+    drop(host_inbox);
+    drop(ctrl_inbox);
+    drop(bridge_task);
+    drop(ctrl_task);
+    drop(host_task);
+
+    (h_state, c_state, host_has_direct, ctrl_has_direct)
+}
+
+#[tokio::test]
+async fn cone_to_cone_direct_succeeds() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::PortRestrictedCone,
+        SimNatMode::PortRestrictedCone,
+        None,
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("cone"));
+    assert_eq!(c.nat_type.as_deref(), Some("cone"));
+    assert_eq!(h.round, 1);
+}
+
+#[tokio::test]
+async fn symmetric_host_to_full_cone_controller_via_prflx() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
+        SimNatMode::FullCone,
+        None,
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("symmetric_rand"));
+    assert_eq!(c.nat_type.as_deref(), Some("cone"));
+    assert_eq!(h.round, 1);
+    assert!(c.prflx_discovered >= 1);
+}
+
+#[tokio::test]
+async fn address_restricted_host_to_symmetric_controller_via_prflx() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::AddressRestrictedCone,
+        SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
+        None,
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("cone"));
+    assert_eq!(c.nat_type.as_deref(), Some("symmetric_rand"));
+    assert_eq!(h.round, 1);
+    assert!(h.prflx_discovered >= 1);
+}
+
+#[tokio::test]
+async fn symmetric_seq_host_to_port_restricted_cone_controller() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::SymmetricSeq(2),
+        SimNatMode::PortRestrictedCone,
+        None,
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("symmetric_seq"));
+    assert_eq!(c.nat_type.as_deref(), Some("cone"));
+    assert_eq!(h.round, 1);
+}
+
+#[tokio::test]
+async fn port_restricted_cone_host_to_symmetric_seq_controller() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::PortRestrictedCone,
+        SimNatMode::SymmetricSeq(2),
+        None,
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("cone"));
+    assert_eq!(c.nat_type.as_deref(), Some("symmetric_seq"));
+    assert_eq!(h.round, 1);
+}
+
+#[tokio::test]
+async fn cone_host_to_symmetric_rand_controller_via_birthday() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::PortRestrictedCone,
+        SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
+        Some(BIRTHDAY_RANGE),
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("cone"));
+    assert_eq!(c.nat_type.as_deref(), Some("symmetric_rand"));
+    assert!(h.round >= 2);
+    assert_eq!(c.direct_method.as_deref(), Some("birthday_ctrl"));
+}
+
+#[tokio::test]
+async fn symmetric_rand_host_to_cone_controller_via_birthday() {
+    let (h, c, hd, cd) = run_nat_scenario(
+        SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
+        SimNatMode::PortRestrictedCone,
+        Some(BIRTHDAY_RANGE),
+        false,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.nat_type.as_deref(), Some("symmetric_rand"));
+    assert_eq!(c.nat_type.as_deref(), Some("cone"));
+    assert!(h.round >= 2);
+    assert_eq!(h.direct_method.as_deref(), Some("birthday_host"));
+}
+
+#[tokio::test]
+async fn legacy_three_field_peer_compat_succeeds() {
+    let (h, _c, hd, cd) = run_nat_scenario(
+        SimNatMode::PortRestrictedCone,
+        SimNatMode::PortRestrictedCone,
+        None,
+        true,
+    )
+    .await;
+    assert!(hd && cd);
+    assert_eq!(h.round, 1);
+}
