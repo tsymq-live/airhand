@@ -18,6 +18,7 @@ function fileError(e: unknown): FileError {
   return typeof e === "string" && (FILE_ERRORS as string[]).includes(e) ? (e as FileError) : "io";
 }
 import type { AvSyncStats } from "./avsync";
+import type { DecoderProfiles } from "./codec";
 import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
@@ -369,6 +370,10 @@ export class ConsoleLink {
   onServerMeta(cb: (m: ServerMeta) => void): () => void {
     this.serverMetaListeners.add(cb);
     return () => void this.serverMetaListeners.delete(cb);
+  }
+
+  setDecoderProfiles(profiles: DecoderProfiles): void {
+    this.post({ t: "decoderProfiles", profiles });
   }
 
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {

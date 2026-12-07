@@ -24,7 +24,7 @@ import {
   syncKeyboardLock,
 } from "./lib/actions";
 import { api } from "./lib/api";
-import { supportedDecoders } from "./lib/codec";
+import { matchedDecoderProfiles, supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { IS_REMOTE_WINDOW, markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
@@ -64,7 +64,10 @@ function Console() {
     void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
-    void supportedDecoders().then(store.setDecoders);
+    const decodersReady = supportedDecoders().then((decoders) => {
+      store.setDecoders(decoders);
+      api.setDecoderProfiles?.(matchedDecoderProfiles());
+    });
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);
@@ -73,10 +76,12 @@ function Console() {
     let unMainNav: (() => void) | undefined;
     if (IS_REMOTE_WINDOW && api.remoteWindow) {
       unRemoteOpen = api.remoteWindow.onOpen((req) => {
-        void openRemoteRequest(req);
+        void decodersReady.then(() => openRemoteRequest(req));
       });
       void api.remoteWindow.ready().then((queued) => {
-        for (const req of queued) void openRemoteRequest(req);
+        void decodersReady.then(() => {
+          for (const req of queued) void openRemoteRequest(req);
+        });
       });
     } else if (api.remoteWindow) {
       unMainNav = api.remoteWindow.onMainNavigate((tab) => store.setHomeTab(tab));

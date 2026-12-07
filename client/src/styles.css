@@ -2585,6 +2585,13 @@ kbd {
   color: var(--md-primary);
   font-variant-numeric: tabular-nums;
 }
+.qp-note {
+  grid-column: 2;
+  margin-top: -5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--md-on-surface-muted);
+}
 .qp-section {
   grid-column: 1 / -1;
   display: flex;

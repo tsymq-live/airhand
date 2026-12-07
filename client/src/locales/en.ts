@@ -165,6 +165,8 @@ const en: Record<MsgKey, Msg> = {
   "quality.idleHint": "Minimal bandwidth when idle",
   "quality.codec": "Codec",
   "quality.noDecoder": "No hardware decoder on this device",
+  "quality.noDecoderHevcWin": "H.265 decoding in Windows WebView2 / Edge / Firefox requires the Microsoft HEVC Video Extension (Microsoft Store); install it and restart",
+  "quality.noDecoderHevcWinNote": "H.265 unavailable: install the Windows HEVC Video Extension and restart",
   "quality.noEncoder": "No hardware encoder on remote host",
   "quality.adaptive": "Adaptive bitrate",
   "quality.adaptiveHint": "Lowers bitrate on congestion and recovers automatically",

@@ -20,6 +20,7 @@
 - [虚拟显示器](usage.zh-CN.md#虚拟显示器)（MttVDD）仅 x64 全用户安装可用（SignPath 签名，ARM64 不可用；与已装的 Sunshine 等 `Root\MttVDD` 实例共存时通过独立设备实例与临时切换 `VDDPATH` 协同工作；不支持 HDR），切换时画面短暂停顿。
 - 防窥挡不住本机 `Ctrl+Alt+Del`、合盖/电源键睡眠与本机扬声器；支持现代待机的机器用电池会在睡眠超时 5 分钟后终止电源请求。
 - **Airhand Plus Microphone** 在会话期间保持挂载（关转发时录静音），首次接入安装约需 6 秒，不自动设为系统默认输入。
+- **控制端 H.265（HEVC）硬解**：Windows 桌面端基于 Edge WebView2（以及 Edge / Firefox 网页端），其 HEVC 解码依赖 Windows Media Foundation，需安装系统「HEVC 视频扩展」（`Microsoft.HEVCVideoExtension`）并重启应用；未安装时会提示不可用并自动回退至 AV1 或 H.264（Chrome 网页端直接走 D3D11VA，无需该扩展）。
 
 ## macOS
 

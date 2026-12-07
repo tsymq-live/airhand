@@ -161,6 +161,8 @@ export default {
   "quality.idleHint": "静止时几乎不占带宽",
   "quality.codec": "编码格式",
   "quality.noDecoder": "本机不支持硬解该格式",
+  "quality.noDecoderHevcWin": "Windows 客户端（WebView2）与 Edge / Firefox 解码 H.265 需先安装系统「HEVC 视频扩展」（Microsoft Store），安装后重启即可启用",
+  "quality.noDecoderHevcWinNote": "H.265 不可用：需在 Microsoft Store 安装「HEVC 视频扩展」并重启",
   "quality.noEncoder": "对方无该格式硬件编码器",
   "quality.adaptive": "自适应码率",
   "quality.adaptiveHint": "拥塞时自动降码率，恢复后回升",
