@@ -40,6 +40,7 @@ struct PunchMux {
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
     mux: Mutex<PunchMux>,
+    uplink: Option<crate::bypass::PhysicalUplink>,
     #[cfg(feature = "test-hooks")]
     only_to: Mutex<Option<SocketAddr>>,
     #[cfg(test)]
@@ -172,6 +173,10 @@ impl Punch {
         self.0.is_some()
     }
 
+    pub(crate) fn uplink(&self) -> Option<&crate::bypass::PhysicalUplink> {
+        self.0.as_ref().and_then(|s| s.uplink.as_ref())
+    }
+
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         let sock = self
             .0
@@ -188,6 +193,7 @@ impl Punch {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
                 SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
             }
+            (SocketAddr::V6(_), Ok(SocketAddr::V4(_))) => return,
             _ => to,
         };
         let _ = sock.try_send(&Transmit {
@@ -279,9 +285,18 @@ pub(crate) fn wrap_std(
     std_sock: std::net::UdpSocket,
     runtime: &Arc<dyn Runtime>,
 ) -> io::Result<(Arc<dyn AsyncUdpSocket>, Punch)> {
+    wrap_std_with_uplink(std_sock, runtime, None)
+}
+
+pub(crate) fn wrap_std_with_uplink(
+    std_sock: std::net::UdpSocket,
+    runtime: &Arc<dyn Runtime>,
+    uplink: Option<crate::bypass::PhysicalUplink>,
+) -> io::Result<(Arc<dyn AsyncUdpSocket>, Punch)> {
     let wrapped = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(std_sock)?,
         mux: Mutex::default(),
+        uplink,
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
         #[cfg(test)]
@@ -294,6 +309,7 @@ pub(crate) fn wrap_plain(inner: Arc<dyn AsyncUdpSocket>) -> Arc<dyn AsyncUdpSock
     Arc::new(PunchSocket {
         inner,
         mux: Mutex::default(),
+        uplink: None,
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
         #[cfg(test)]
@@ -309,6 +325,7 @@ pub(crate) fn wrap_async(
     let wrapped = Arc::new(PunchSocket {
         inner,
         mux: Mutex::default(),
+        uplink: None,
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
         aux_spawner,
@@ -338,6 +355,6 @@ pub(crate) fn bind_bypass(
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     let socket = crate::udp::bind_on_uplink(peer, uplink)?;
-    let (wrapped, punch) = wrap_std(socket, &runtime)?;
+    let (wrapped, punch) = wrap_std_with_uplink(socket, &runtime, Some(uplink.clone()))?;
     Ok((wrapped, punch, runtime))
 }

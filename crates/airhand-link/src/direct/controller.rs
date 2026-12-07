@@ -154,7 +154,7 @@ async fn gather_ctrl_nat_and_candidates(
     let refl_primary = reflectors_for(primary_kind, reflectors, bypass_reflectors);
     let primary_fut = async {
         let nat = probe_nat(punch, observed, &refl_primary, primary_pm).await;
-        let cands = candidates(endpoint, relay, &nat, round).await;
+        let cands = candidates(endpoint, relay, &nat, round, punch.uplink()).await;
         (nat, cands)
     };
 
@@ -162,7 +162,8 @@ async fn gather_ctrl_nat_and_candidates(
         let refl_alt = reflectors_for(alt_tr.kind, reflectors, bypass_reflectors);
         let alt_fut = async {
             let nat = probe_nat(&alt_tr.punch, observed, &refl_alt, alt_pm).await;
-            let cands = candidates(&alt_tr.endpoint, relay, &nat, round).await;
+            let cands =
+                candidates(&alt_tr.endpoint, relay, &nat, round, alt_tr.punch.uplink()).await;
             (nat, cands)
         };
         let ((p_nat, p_cands), (a_nat, a_cands)) = tokio::join!(primary_fut, alt_fut);
@@ -703,7 +704,20 @@ async fn connect_round(
                 .filter(|a| a.ip() == host_pub.ip())
                 .map(|a| a.port())
                 .collect();
-            spray_ports(birthday_punch, host_pub.ip(), token, &avoid).await;
+            let mut peer_hint_ports = vec![host_pub.port()];
+            for a in ordered.iter().filter(|a| a.ip() == host_pub.ip()) {
+                if !peer_hint_ports.contains(&a.port()) {
+                    peer_hint_ports.push(a.port());
+                }
+            }
+            spray_ports(
+                birthday_punch,
+                host_pub.ip(),
+                token,
+                &avoid,
+                &peer_hint_ports,
+            )
+            .await;
         }
         std::future::pending::<()>().await;
     };

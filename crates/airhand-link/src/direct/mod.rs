@@ -35,6 +35,7 @@ pub(crate) async fn candidates(
     relay: &Connection,
     nat: &NatProfile,
     round: u32,
+    uplink: Option<&crate::bypass::PhysicalUplink>,
 ) -> Vec<SocketAddr> {
     let mut out = Vec::new();
     let local = endpoint.local_addr().ok().map(canonical);
@@ -65,6 +66,16 @@ pub(crate) async fn candidates(
         out.truncate(MAX_DIRECT_ADDRS);
         return out;
     };
+    if let Some(up) = uplink {
+        if local.is_ipv6()
+            && let Some(v6) = up.v6_ip
+        {
+            push_unique(SocketAddr::new(IpAddr::V6(v6), local.port()));
+        }
+        if let Some(v4) = up.v4_ip {
+            push_unique(SocketAddr::new(IpAddr::V4(v4), local.port()));
+        }
+    }
     for to in [canonical(relay.remote_address()), PUBLIC_V4, PUBLIC_V6] {
         if to.is_ipv6() && local.is_ipv4() {
             continue;
@@ -95,12 +106,21 @@ pub(crate) fn merge_candidates(
     alt: Vec<SocketAddr>,
 ) -> Vec<SocketAddr> {
     let mut out = Vec::with_capacity((primary.len() + alt.len()).min(MAX_DIRECT_ADDRS));
-    for a in primary.into_iter().chain(alt) {
-        let a = canonical(a);
-        if a.port() != 0 && usable_ip(a.ip()) && !out.contains(&a) {
-            out.push(a);
-            if out.len() >= MAX_DIRECT_ADDRS {
-                break;
+    let mut p_iter = primary.into_iter();
+    let mut a_iter = alt.into_iter();
+    loop {
+        let p = p_iter.next();
+        let a = a_iter.next();
+        if p.is_none() && a.is_none() {
+            break;
+        }
+        for raw in p.into_iter().chain(a) {
+            let addr = canonical(raw);
+            if addr.port() != 0 && usable_ip(addr.ip()) && !out.contains(&addr) {
+                out.push(addr);
+                if out.len() >= MAX_DIRECT_ADDRS {
+                    return out;
+                }
             }
         }
     }
@@ -277,5 +297,49 @@ mod tests {
         assert_eq!(ordered[3], "10.0.0.9:5000".parse().unwrap());
         assert_eq!(ordered[4], "100.64.5.5:5000".parse().unwrap());
         assert_eq!(ordered[5], "198.18.0.2:5000".parse().unwrap());
+    }
+
+    #[test]
+    fn merge_candidates_interleaves_without_starving_alt() {
+        let primary: Vec<SocketAddr> = (1..=18)
+            .map(|i| format!("[240e:369:811f::{i}]:50635").parse().unwrap())
+            .collect();
+        let alt: Vec<SocketAddr> = vec![
+            "27.26.229.77:50636".parse().unwrap(),
+            "[240e:369:811f::100]:50636".parse().unwrap(),
+            "192.168.2.196:50636".parse().unwrap(),
+        ];
+        let merged = merge_candidates(primary, alt.clone());
+        assert_eq!(merged.len(), MAX_DIRECT_ADDRS);
+        for a in &alt {
+            assert!(merged.contains(a), "alt candidate {a} was starved");
+        }
+        assert_eq!(merged[1], alt[0]);
+        assert_eq!(merged[3], alt[1]);
+        assert_eq!(merged[5], alt[2]);
+    }
+
+    #[test]
+    fn usable_for_local_retains_ipv6_when_merged_with_alt_dual_stack() {
+        let v4_primary: SocketAddr = "0.0.0.0:49433".parse().unwrap();
+        let v6_alt: SocketAddr = "[::]:49223".parse().unwrap();
+        let peer_addrs: Vec<SocketAddr> = vec![
+            "116.207.111.111:21305".parse().unwrap(),
+            "[240e:36a:8320:1f00::1]:49223".parse().unwrap(),
+        ];
+        let mut combined = usable_for_local(&peer_addrs, v4_primary);
+        assert_eq!(combined, vec!["116.207.111.111:21305".parse().unwrap()]);
+        for a in usable_for_local(&peer_addrs, v6_alt) {
+            if !combined.contains(&a) {
+                combined.push(a);
+            }
+        }
+        assert_eq!(
+            combined,
+            vec![
+                "116.207.111.111:21305".parse().unwrap(),
+                "[240e:36a:8320:1f00::1]:49223".parse().unwrap(),
+            ]
+        );
     }
 }

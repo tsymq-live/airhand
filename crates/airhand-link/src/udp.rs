@@ -34,11 +34,43 @@ pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
 }
 
 #[cfg(feature = "client")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DarwinBindOpt {
+    None,
+    V4(u32),
+    V6(u32),
+}
+
+#[cfg(feature = "client")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+fn darwin_bind_opt(
+    is_ipv6_socket: bool,
+    v4_if_index: Option<u32>,
+    v6_if_index: Option<u32>,
+) -> DarwinBindOpt {
+    if is_ipv6_socket {
+        match v6_if_index.or(v4_if_index).filter(|&i| i != 0) {
+            Some(idx) => DarwinBindOpt::V6(idx),
+            None => DarwinBindOpt::None,
+        }
+    } else {
+        match v4_if_index.filter(|&i| i != 0) {
+            Some(idx) => DarwinBindOpt::V4(idx),
+            None => DarwinBindOpt::None,
+        }
+    }
+}
+
+#[cfg(feature = "client")]
 pub fn bind_on_uplink(
     peer: SocketAddr,
     uplink: &crate::bypass::PhysicalUplink,
 ) -> io::Result<UdpSocket> {
-    let try_dual = uplink.v4_if_index.is_some() && uplink.v6_if_index.is_some();
+    let try_dual = uplink.v4_if_index.is_some()
+        && uplink.v6_if_index.is_some()
+        && (!cfg!(any(target_os = "macos", target_os = "ios"))
+            || uplink.v4_if_index == uplink.v6_if_index);
     if try_dual
         && let Ok(sock) = bind_uplink_inner(
             (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -92,6 +124,42 @@ pub fn bind_on_uplink(
 }
 
 #[cfg(feature = "client")]
+pub fn bind_on_uplink_single(
+    peer: SocketAddr,
+    uplink: &crate::bypass::PhysicalUplink,
+) -> io::Result<UdpSocket> {
+    if peer.is_ipv6() {
+        if uplink.v6_if_index.is_some() {
+            bind_uplink_inner(
+                (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+                false,
+                None,
+                uplink.v6_if_index,
+                &uplink.iface_name,
+            )
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "physical uplink has no IPv6 interface index",
+            ))
+        }
+    } else if uplink.v4_if_index.is_some() {
+        bind_uplink_inner(
+            (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+            false,
+            uplink.v4_if_index,
+            None,
+            &uplink.iface_name,
+        )
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "physical uplink has no IPv4 interface index",
+        ))
+    }
+}
+
+#[cfg(feature = "client")]
 fn bind_uplink_inner(
     addr: SocketAddr,
     dual: bool,
@@ -103,7 +171,7 @@ fn bind_uplink_inner(
     if dual {
         s.set_only_v6(false)?;
     }
-    bind_socket_to_iface(&s, v4_if_index, v6_if_index, iface_name)?;
+    bind_socket_to_iface(&s, addr.is_ipv6(), v4_if_index, v6_if_index, iface_name)?;
     enlarge(|n| s.set_recv_buffer_size(n));
     enlarge(|n| s.set_send_buffer_size(n));
     s.bind(&addr.into())?;
@@ -113,6 +181,7 @@ fn bind_uplink_inner(
 #[cfg(all(feature = "client", windows))]
 fn bind_socket_to_iface(
     s: &Socket,
+    _is_ipv6_socket: bool,
     v4_if_index: Option<u32>,
     v6_if_index: Option<u32>,
     _iface_name: &str,
@@ -160,16 +229,24 @@ fn bind_socket_to_iface(
 #[cfg(all(feature = "client", any(target_os = "macos", target_os = "ios")))]
 fn bind_socket_to_iface(
     s: &Socket,
+    is_ipv6_socket: bool,
     v4_if_index: Option<u32>,
     v6_if_index: Option<u32>,
     _iface_name: &str,
 ) -> io::Result<()> {
     use std::num::NonZeroU32;
-    if let Some(idx) = v4_if_index.and_then(NonZeroU32::new) {
-        s.bind_device_by_index_v4(Some(idx))?;
-    }
-    if let Some(idx) = v6_if_index.and_then(NonZeroU32::new) {
-        s.bind_device_by_index_v6(Some(idx))?;
+    match darwin_bind_opt(is_ipv6_socket, v4_if_index, v6_if_index) {
+        DarwinBindOpt::V4(idx) => {
+            if let Some(nz) = NonZeroU32::new(idx) {
+                s.bind_device_by_index_v4(Some(nz))?;
+            }
+        }
+        DarwinBindOpt::V6(idx) => {
+            if let Some(nz) = NonZeroU32::new(idx) {
+                s.bind_device_by_index_v6(Some(nz))?;
+            }
+        }
+        DarwinBindOpt::None => {}
     }
     Ok(())
 }
@@ -177,6 +254,7 @@ fn bind_socket_to_iface(
 #[cfg(all(feature = "client", target_os = "linux"))]
 fn bind_socket_to_iface(
     s: &Socket,
+    _is_ipv6_socket: bool,
     _v4_if_index: Option<u32>,
     _v6_if_index: Option<u32>,
     iface_name: &str,
@@ -190,6 +268,7 @@ fn bind_socket_to_iface(
 ))]
 fn bind_socket_to_iface(
     _s: &Socket,
+    _is_ipv6_socket: bool,
     _v4_if_index: Option<u32>,
     _v6_if_index: Option<u32>,
     _iface_name: &str,
@@ -217,6 +296,21 @@ mod tests {
         let r = socket2::SockRef::from(&s);
         assert!(r.recv_buffer_size().unwrap() >= MIN_BUFFER.min(200 << 10));
         assert!(s.local_addr().unwrap().port() != 0);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn darwin_bind_opt_uses_only_v6_for_ipv6_and_dual_stack_sockets() {
+        // Dual-stack or IPv6-only socket (AF_INET6) must only set IPV6_BOUND_IF, never IP_BOUND_IF.
+        assert_eq!(darwin_bind_opt(true, Some(11), Some(11)), DarwinBindOpt::V6(11));
+        assert_eq!(darwin_bind_opt(true, Some(11), None), DarwinBindOpt::V6(11));
+        assert_eq!(darwin_bind_opt(true, None, Some(15)), DarwinBindOpt::V6(15));
+        assert_eq!(darwin_bind_opt(true, Some(0), Some(0)), DarwinBindOpt::None);
+
+        // IPv4-only socket (AF_INET) must only set IP_BOUND_IF.
+        assert_eq!(darwin_bind_opt(false, Some(11), Some(11)), DarwinBindOpt::V4(11));
+        assert_eq!(darwin_bind_opt(false, None, Some(11)), DarwinBindOpt::None);
+        assert_eq!(darwin_bind_opt(false, Some(0), Some(11)), DarwinBindOpt::None);
     }
 
     #[cfg(all(feature = "client", target_os = "linux"))]
@@ -286,5 +380,9 @@ mod tests {
         let sock = bind_on_uplink(peer, &uplink)
             .expect("bind_on_uplink should succeed when SO_BINDTODEVICE is permitted");
         assert_ne!(sock.local_addr().unwrap().port(), 0);
+
+        let single = bind_on_uplink_single(peer, &uplink)
+            .expect("bind_on_uplink_single should bind matching family");
+        assert_eq!(single.local_addr().unwrap().is_ipv6(), peer.is_ipv6());
     }
 }
