@@ -18,6 +18,7 @@ const PAIRING_REFRESH_OPTIONS: PairingRefresh[] = ["never", "afterSession", "hou
 const PROXY_MODES: ProxyMode[] = ["none", "system", "http", "https", "socks5"];
 const MODIFIER_TARGETS: ModifierTarget[] = ["ctrl", "alt", "meta", "capsLock"];
 const MAC_REMOTE_PRESETS: MacRemotePreset[] = ["default", "swapCtrlCmd", "swapAltCmd", "custom"];
+const DEFAULT_KEYBOARD_SETTINGS = defaultKeyboardSettings();
 
 function SwitchRow({ label, hint, checked, disabled, extra, id, onChange }: {
   label: ReactNode; hint?: ReactNode; checked: boolean; disabled?: boolean; extra?: ReactNode; id?: string; onChange: (v: boolean) => void;
@@ -420,7 +421,7 @@ function DriversCard() {
 function KeyboardSettingsTab() {
   const t = useT();
   const web = api.kind === "web";
-  const kb = useStore((s) => s.settings?.keyboard ?? defaultKeyboardSettings());
+  const kb = useStore((s) => s.settings?.keyboard) ?? DEFAULT_KEYBOARD_SETTINGS;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
