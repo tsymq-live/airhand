@@ -65,6 +65,8 @@ export const IconMoon = mk(<path d="M20.2 14.4A8.2 8.2 0 0 1 9.6 3.8a8.5 8.5 0 1
 export const IconTrash = mk(<><path d="M4 7h16M9 7V4.8c0-.5.4-.8.8-.8h4.4c.4 0 .8.3.8.8V7M6.8 7l.8 11.4a1.6 1.6 0 0 0 1.6 1.6h5.6a1.6 1.6 0 0 0 1.6-1.6L17.2 7M10 11v5M14 11v5" /></>);
 
 export const IconWinMinimize = () => win(<path d="M0 5h10" />);
+export const IconWinMaximize = () => win(<rect x="0.5" y="0.5" width="9" height="9" rx="1.2" />);
+export const IconWinRestore = () => win(<><rect x="0.5" y="2.5" width="7" height="7" rx="1.2" /><path d="M2.5 2.5v-.8c0-.66.54-1.2 1.2-1.2h4.6c.66 0 1.2.54 1.2 1.2v4.6c0 .66-.54 1.2-1.2 1.2h-.8" /></>);
 export const IconWinClose = () => win(<path d="M.5.5l9 9M9.5.5l-9 9" />);
 
 export const IconPlay = ({ size = 12, ...rest }: P) => (

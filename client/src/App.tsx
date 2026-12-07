@@ -11,10 +11,14 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
   allowClose,
   applyFullscreen,
+  applySyncedDevices,
   handleConsoleShortcut,
   initAccount,
   initSettings,
+  isFullscreenBusy,
+  isFullscreenTransitioning,
   loadDevices,
+  openRemoteRequest,
   refreshCloudDevicesIfStale,
   refreshSettings,
   syncKeyboardLock,
@@ -22,7 +26,7 @@ import {
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
-import { markPlatform } from "./lib/platform";
+import { IS_REMOTE_WINDOW, markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
 
 markPlatform();
@@ -64,6 +68,22 @@ function Console() {
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);
+    const unDevices = api.remoteWindow?.onDevicesChanged(applySyncedDevices);
+    let unRemoteOpen: (() => void) | undefined;
+    let unMainNav: (() => void) | undefined;
+    if (IS_REMOTE_WINDOW && api.remoteWindow) {
+      unRemoteOpen = api.remoteWindow.onOpen((req) => {
+        void openRemoteRequest(req);
+      });
+      void api.remoteWindow.ready().then((queued) => {
+        for (const req of queued) void openRemoteRequest(req);
+      });
+    } else if (api.remoteWindow) {
+      unMainNav = api.remoteWindow.onMainNavigate((tab) => store.setHomeTab(tab));
+      void api.remoteWindow.takeMainTab().then((tab) => {
+        if (tab) store.setHomeTab(tab);
+      });
+    }
     const onFocusRefresh = () => {
       void refreshCloudDevicesIfStale(5000);
     };
@@ -93,10 +113,12 @@ function Console() {
       if (store.get().immersive) store.setImmersive(false);
     };
     const onFullscreenChange = () => {
-      if (!document.fullscreenElement) exitImmersive();
+      if (!document.fullscreenElement && !isFullscreenBusy()) exitImmersive();
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
-    const unWinFs = api.onWindowFullscreenExit(exitImmersive);
+    const unWinFs = api.onWindowFullscreenExit(() => {
+      if (!isFullscreenTransitioning()) exitImmersive();
+    });
     return () => {
       unSettings();
       unAccount();
@@ -106,6 +128,9 @@ function Console() {
       unUpdate?.();
       unGpu?.();
       unClose?.();
+      unDevices?.();
+      unRemoteOpen?.();
+      unMainNav?.();
       unWinFs();
       window.removeEventListener("focus", onFocusRefresh);
       document.removeEventListener("visibilitychange", onVisibilityRefresh);
@@ -150,6 +175,37 @@ function Console() {
   }, [appLockEnabled, autoLockMinutes, appLocked]);
 
   const active = sessions.find((s) => s.id === view);
+
+  if (IS_REMOTE_WINDOW) {
+    return (
+      <div className={`app remote-window ${immersive ? "immersive" : ""}`}>
+        {!immersive && <TitleBar maximizable />}
+        <main className="main">
+          {view === "grid" && sessions.some(isDesktop) ? (
+            <GridView />
+          ) : active?.kind === "terminal" ? (
+            <Suspense fallback={null}>
+              <TerminalView key={active.id} s={active} />
+            </Suspense>
+          ) : active ? (
+            <SessionView key={active.id} s={active} />
+          ) : (
+            <div className="stage">
+              <div className="stage-overlay">
+                <div className="overlay-card">
+                  <span className="spinner large" />
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+        <ConfirmDialog />
+        <AppLockOverlay />
+        <Popouts />
+      </div>
+    );
+  }
+
   const homeOnly = !immersive && !active && !(view === "grid" && sessions.some(isDesktop)) && sessions.length === 0;
 
   return (

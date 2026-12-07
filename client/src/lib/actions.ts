@@ -12,11 +12,13 @@ import {
   type LockVerifyResult,
   type LoginOutcome,
   type OwnedDevice,
+  type Problem,
   type ProxySettingsInput,
   type ProxySettingsView,
   type ProxyTestResult,
   type QualitySettings,
   type RegisterPasswordInput,
+  type RemoteOpenRequest,
   type ResumeToken,
   type SavedDevice,
   type SecuritySettingsPatch,
@@ -26,6 +28,7 @@ import {
   type UpdateDevicePatch,
   type VerifyLoginEmailInput,
 } from "./api";
+import { bestCodec } from "./codec";
 import {
   deleteLocalDevicePrefs,
   extractSavedDevicePrefs,
@@ -40,15 +43,19 @@ import {
 } from "./device-prefs";
 import * as devices from "./devices";
 import { defaultKeyboardSettings, keyboardLockCodes, type KeyboardSettings } from "./keyboard-settings";
-import { OS } from "./platform";
+import { IS_REMOTE_WINDOW, OS } from "./platform";
+import { DEFAULT_PRESET, presetSettings } from "./presets";
 import { RemoteSession, sessionHotkeys } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
+const isRemoteWindow = () => typeof IS_REMOTE_WINDOW !== "undefined" && IS_REMOTE_WINDOW;
+
 let pending: Session | null = null;
 let connectSeq = 0;
+let devicesInitPromise: Promise<void> | null = null;
 
 export interface OpenOptions {
   pairing?: string | null;
@@ -143,26 +150,7 @@ function resolveSavedTarget(
   };
 }
 
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
-  const st = store.get();
-  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
-  if (dup) {
-    if (st.view === "new") store.closeDraft();
-    store.setView(dup.id);
-    if (dup.state === "closed") {
-      if (opts.pairing) dup.pairWith(opts.pairing);
-      else dup.reconnect();
-    }
-    return;
-  }
-  if (!st.draft) store.newTab();
-  if (store.get().draft?.busy) return;
-  const seq = ++connectSeq;
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
-  if (st.account?.signedIn) {
-    await refreshCloudDevicesIfStale(5000);
-    if (seq !== connectSeq) return;
-  }
+function prepareDesktopSession(code: string, settings: QualitySettings, opts: OpenOptions) {
   const latest = store.get();
   const signedIn = Boolean(latest.account?.signedIn);
   const saved = resolveSavedTarget(latest.devices, latest.cloud, signedIn, code, opts);
@@ -184,6 +172,69 @@ export async function openSession(code: string, settings: QualitySettings, opts:
           prefs: initialPrefs,
         }
       : undefined;
+  return { effectiveSettings, sessionSaved };
+}
+
+function waitForServerReady(isDisposed: () => boolean, timeoutMs = 15_000): Promise<Problem | null> {
+  const check = (): Problem | null | "pending" => {
+    if (isDisposed()) return null;
+    const srv = store.get().server;
+    if (srv.state === "connected") return null;
+    if (srv.state === "disconnected" && srv.reason.kind !== "consoleLost") return srv.reason;
+    return "pending";
+  };
+  const initial = check();
+  if (initial !== "pending") return Promise.resolve(initial);
+  return new Promise((resolve) => {
+    let done = false;
+    let unsub: () => void = () => {};
+    const finish = (res: Problem | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsub();
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish(isDisposed() ? null : { kind: "notConnected" }), timeoutMs);
+    unsub = store.subscribe(() => {
+      const next = check();
+      if (next !== "pending") finish(next);
+    });
+  });
+}
+
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+  if (api.remoteWindow && !isRemoteWindow()) {
+    if (store.get().draft?.busy) return;
+    store.patchDraft({ busy: true, error: null, terminal: false });
+    try {
+      await api.remoteWindow.open({ kind: "desktop", code, settings, opts });
+      store.patchDraft({ busy: false, error: null });
+    } catch (e) {
+      store.patchDraft({ busy: false, error: toProblem(e) });
+    }
+    return;
+  }
+  const st = store.get();
+  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
+  if (dup) {
+    if (st.view === "new") store.closeDraft();
+    store.setView(dup.id);
+    if (dup.state === "closed") {
+      if (opts.pairing) dup.pairWith(opts.pairing);
+      else dup.reconnect();
+    }
+    return;
+  }
+  if (!st.draft) store.newTab();
+  if (store.get().draft?.busy) return;
+  const seq = ++connectSeq;
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  if (st.account?.signedIn) {
+    await refreshCloudDevicesIfStale(5000);
+    if (seq !== connectSeq) return;
+  }
+  const { effectiveSettings, sessionSaved } = prepareDesktopSession(code, settings, opts);
   const s = new RemoteSession(code, effectiveSettings, sessionSaved, opts.pairing);
   pending = s;
   try {
@@ -260,6 +311,17 @@ export async function openVirtualScreen(
 }
 
 export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
+  if (api.remoteWindow && !isRemoteWindow()) {
+    if (store.get().draft?.busy) return;
+    store.patchDraft({ busy: true, error: null, terminal: true });
+    try {
+      await api.remoteWindow.open({ kind: "terminal", code, opts });
+      store.patchDraft({ busy: false, error: null });
+    } catch (e) {
+      store.patchDraft({ busy: false, error: toProblem(e) });
+    }
+    return;
+  }
   const st = store.get();
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
@@ -293,6 +355,72 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   }
 }
 
+export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
+  if (devicesInitPromise) {
+    await Promise.race([devicesInitPromise, new Promise<void>((r) => setTimeout(r, 1000))]);
+  }
+  const opts: OpenOptions = req.opts ?? {};
+  if (req.kind === "desktop") {
+    const st = store.get();
+    const dup = st.sessions.filter(isDesktop).find((s) => s.code === req.code);
+    if (dup) {
+      store.setView(dup.id);
+      if (dup.state === "closed") {
+        if (opts.pairing) dup.pairWith(opts.pairing);
+        else dup.reconnect();
+      }
+      return;
+    }
+    if (st.account?.signedIn) {
+      await refreshCloudDevicesIfStale(5000);
+    }
+    const latest = store.get();
+    const fallbackSettings = req.settings ?? presetSettings(DEFAULT_PRESET, bestCodec(latest.decoders));
+    const { effectiveSettings, sessionSaved } = prepareDesktopSession(req.code, fallbackSettings, opts);
+    const s = new RemoteSession(req.code, effectiveSettings, sessionSaved, opts.pairing);
+    s.onConnected = rememberSession;
+    s.onPrefsChange = rememberPrefs;
+    store.add(s);
+    const serverErr = await waitForServerReady(() => s.isDisposed);
+    if (s.isDisposed) return;
+    if (serverErr) {
+      s.failOpen(serverErr);
+      return;
+    }
+    try {
+      await s.open();
+      if (!s.isDisposed && s.sid !== null) rememberSession(s);
+    } catch (e) {
+      if (!s.isDisposed) s.failOpen(toProblem(e));
+    }
+    return;
+  }
+  const st = store.get();
+  const saved = resolveSavedTarget(st.devices, st.cloud, Boolean(st.account?.signedIn), req.code, opts);
+  let s: TerminalSession;
+  try {
+    const { TerminalSession } = await import("./terminal");
+    s = new TerminalSession(req.code, saved, opts.pairing);
+  } catch (e) {
+    console.warn("can't load terminal session", e);
+    return;
+  }
+  s.onConnected = rememberTerminal;
+  store.add(s);
+  const serverErr = await waitForServerReady(() => s.isDisposed);
+  if (s.isDisposed) return;
+  if (serverErr) {
+    s.failOpen(serverErr);
+    return;
+  }
+  try {
+    await s.open();
+    if (!s.isDisposed && s.sid !== null) rememberTerminal(s);
+  } catch (e) {
+    if (!s.isDisposed) s.failOpen(toProblem(e));
+  }
+}
+
 export function cancelConnect() {
   const st = store.get();
   if (!pending && !st.draft?.busy) return;
@@ -319,26 +447,48 @@ export function closeTab(view: string) {
     const closing = store.get().sessions.find((s) => s.id === view);
     if (closing) void flushCloudPrefsSync(closing.code);
     store.remove(view);
+    if (isRemoteWindow() && store.get().sessions.length === 0) {
+      void Promise.all([devicesSaved(), cloudPrefsFlushed()]).then(() => api.frame?.destroy());
+    }
   }
 }
 
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
+  if (isRemoteWindow()) {
+    void openRemoteRequest(r.settings ? { kind: "desktop", code: r.code, settings: r.settings } : { kind: "terminal", code: r.code });
+    return;
+  }
   store.newTab();
   if (r.settings) void openSession(r.code, r.settings);
   else void openTerminal(r.code);
 }
 
 export async function loadDevices() {
-  const list = await api.loadDevices().catch((e) => {
-    console.warn("can't load the saved devices", e);
-    return null;
-  });
-  const now = store.get().devices;
-  const merged = list ? devices.sortDevices([...now, ...list.filter((d) => !now.some((x) => x.code === d.code))]) : now;
-  store.setDevices(merged.slice(0, devices.MAX_DEVICES), list !== null);
-  if (list && now.length > 0) saveDevices();
+  const run = (async () => {
+    const list = await api.loadDevices().catch((e) => {
+      console.warn("can't load the saved devices", e);
+      return null;
+    });
+    const now = store.get().devices;
+    const merged = list ? devices.sortDevices([...now, ...list.filter((d) => !now.some((x) => x.code === d.code))]) : now;
+    store.setDevices(merged.slice(0, devices.MAX_DEVICES), list !== null);
+    if (list && now.length > 0) saveDevices();
+  })();
+  devicesInitPromise = run;
+  await run;
+}
+
+export function applySyncedDevices(list: SavedDevice[]) {
+  const sorted = devices.sortDevices(list).slice(0, devices.MAX_DEVICES);
+  store.setDevices(sorted, true);
+  const pinByCode = new Map(sorted.map((d) => [d.code, d.unlockPin && devices.isValidUnlockPin(d.unlockPin) ? d.unlockPin : null]));
+  for (const s of store.get().sessions) {
+    if (isDesktop(s) && pinByCode.has(s.code)) {
+      s.setUnlockPin(pinByCode.get(s.code) ?? null);
+    }
+  }
 }
 
 let saving: Promise<void> = Promise.resolve();
@@ -713,15 +863,30 @@ export async function syncKeyboardLock(fullscreen: boolean) {
   await kb.lock?.(codes).catch(() => {});
 }
 
+const FULLSCREEN_SETTLE_MS = 1000;
+let fullscreenBusy = false;
+let fullscreenSettledAt = -Infinity;
+
+export const isFullscreenBusy = () => fullscreenBusy;
+export const isFullscreenTransitioning = () =>
+  fullscreenBusy || performance.now() - fullscreenSettledAt < FULLSCREEN_SETTLE_MS;
+
 export async function applyFullscreen(on: boolean) {
-  if (WEB_FULLSCREEN && on) {
-    if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    await syncKeyboardLock(true);
-  } else if (WEB_FULLSCREEN) {
-    await syncKeyboardLock(false);
-    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  fullscreenBusy = true;
+  fullscreenSettledAt = performance.now();
+  try {
+    if (WEB_FULLSCREEN && on) {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
+      await syncKeyboardLock(true);
+    } else if (WEB_FULLSCREEN) {
+      await syncKeyboardLock(false);
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    }
+    await api.setWindowFullscreen(on).catch(() => {});
+  } finally {
+    fullscreenSettledAt = performance.now();
+    fullscreenBusy = false;
   }
-  await api.setWindowFullscreen(on).catch(() => {});
 }
 
 export async function toggleFullscreen() {
@@ -740,6 +905,7 @@ export function handleConsoleShortcut(e: KeyboardEvent, allowDuringLive = false)
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
   } else if (key === "t") {
     if (e.shiftKey) reopenLast();
+    else if (isRemoteWindow() && api.remoteWindow) void api.remoteWindow.focusMain();
     else store.newTab();
   } else if (key === "w" && !e.shiftKey) {
     closeTab(st.view);
@@ -954,7 +1120,7 @@ export function initSettings(): () => void {
     applySettingsSnapshot(snap);
     if (!checkedInitialLock) {
       checkedInitialLock = true;
-      if (snap.security.appLockEnabled && snap.security.appLockOnOpen && snap.security.hasLockPassword) {
+      if (!isRemoteWindow() && snap.security.appLockEnabled && snap.security.appLockOnOpen && snap.security.hasLockPassword) {
         store.setAppLocked(true);
       }
     }

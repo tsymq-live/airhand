@@ -256,6 +256,17 @@ export class TerminalSession {
     }
   }
 
+  failOpen(problem: Problem) {
+    if (this.disposed) return;
+    this.state = "closed";
+    this.closedReason = problem;
+    this.emit();
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   get resumeToken(): ResumeToken | null {
     return this.resume;
   }

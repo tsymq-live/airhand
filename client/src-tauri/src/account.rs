@@ -17,7 +17,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::watch;
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
@@ -29,7 +29,7 @@ use ureq::{Agent, Error as UreqError};
 
 use crate::config::{self, AccountAuth};
 use crate::status::BoundAccount;
-use crate::{CONSOLE, update};
+use crate::{emit_ui, update};
 
 pub type AccountState = airhand_link::account::AccountState<BoundAccount>;
 pub type BrowserLoginPoll = airhand_link::account::BrowserLoginPoll<BoundAccount>;
@@ -497,7 +497,7 @@ impl AccountManager {
     pub fn emit_changed(&self) {
         let state = self.state();
         if let Some(app) = self.app_handle.lock().unwrap().as_ref() {
-            let _ = app.emit_to(CONSOLE, "account-changed", &state);
+            emit_ui(app, "account-changed", &state);
         }
     }
 

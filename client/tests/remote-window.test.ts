@@ -1,0 +1,529 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { test } from "node:test";
+import vm from "node:vm";
+
+function loadLib(
+  file: string,
+  sandbox: object,
+  exports: string[],
+  transform: (src: string) => string = (s) => s,
+) {
+  const source = transform(
+    fs
+      .readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8")
+      .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "")
+      .replace(/^export \{[^}]+\} from "[^"]+";\r?\n/gm, ""),
+  );
+  const js =
+    stripTypeScriptTypes(source)
+      .replace(/\bexport\s+/g, "")
+      .replace(/import\.meta\.env\.DEV/g, "false") +
+    exports.map((e) => `\nglobalThis.${e} = ${e};`).join("");
+  vm.runInNewContext(js, sandbox);
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+function mkSettingsSnap(overSecurity: Record<string, unknown> = {}) {
+  return {
+    display: { enhance: "off", localCursor: true, scrollStyle: "auto" },
+    keyboard: {},
+    security: {
+      allowRemoteControl: true,
+      pairingRefresh: "never",
+      allowClipboardSync: true,
+      dndEnabled: false,
+      dndStart: "23:00",
+      dndEnd: "07:00",
+      dndActive: false,
+      appLockEnabled: false,
+      autoLockMinutes: 0,
+      appLockOnOpen: false,
+      hasLockPassword: false,
+      lockOnEnd: false,
+      remoteTerminal: true,
+      privacyMode: false,
+      pairingUpdatedAt: 0,
+      ...overSecurity,
+    },
+    proxy: { mode: "none", host: "", port: 0, username: "", hasPassword: false, noProxy: "" },
+    host: {
+      code: null,
+      hostKey: null,
+      pairing: null,
+      pairingLocked: false,
+      paired: 0,
+      activeControllers: 0,
+      controllers: [],
+      serviceMode: false,
+      serviceConnected: null,
+      serviceRunning: null,
+      serviceElsewhere: null,
+      server: null,
+      autostart: null,
+      preventSleep: null,
+      pauseAwdl: null,
+      supportsPrivacyMode: false,
+      permissions: null,
+      windowsToGo: false,
+      userInstall: false,
+      canUninstall: false,
+      drivers: null,
+    },
+  };
+}
+
+function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
+  const lsMap = new Map<string, string>();
+  const remoteOpenCalls: unknown[] = [];
+  const focusMainCalls: Array<string | undefined> = [];
+  const fullscreenCalls: boolean[] = [];
+  let destroyCalls = 0;
+  let nextSeq = 1;
+  const createdDesktops: any[] = [];
+  const createdTerminals: any[] = [];
+  let nextDesktopOpenImpl: (s: any) => Promise<void> = async (s) => {
+    s.sid = 101;
+    s.state = "live";
+  };
+  let nextTerminalOpenImpl: (s: any) => Promise<void> = async (s) => {
+    s.sid = 202;
+    s.state = "live";
+  };
+  let settingsSnap = mkSettingsSnap();
+
+  class FakeRemoteSession {
+    kind = "desktop" as const;
+    id = `s${nextSeq++}`;
+    code: string;
+    settings: unknown;
+    saved: unknown;
+    pairing: string | null;
+    state = "connecting";
+    closedReason: unknown = null;
+    sid: number | null = null;
+    hostName = "RemotePC";
+    hostOs = "Windows 11";
+    hostKey: string | null = "hk-1";
+    resumeToken = [1, 2, 3];
+    mouseMode = "auto";
+    swapCtrlCommand = false;
+    unlockPin: string | null = null;
+    disposed = false;
+    openCalls = 0;
+    reconnectCalls = 0;
+    pairCalls: string[] = [];
+    onConnected: ((s: any) => void) | null = null;
+    onPrefsChange: ((s: any) => void) | null = null;
+
+    constructor(code: string, settings: unknown, saved?: unknown, pairing?: string | null) {
+      this.code = code;
+      this.settings = settings;
+      this.saved = saved;
+      this.pairing = pairing ?? null;
+      createdDesktops.push(this);
+    }
+
+    get isDisposed() {
+      return this.disposed;
+    }
+
+    async open() {
+      this.openCalls++;
+      await nextDesktopOpenImpl(this);
+    }
+
+    failOpen(problem: unknown) {
+      if (this.disposed) return;
+      this.state = "closed";
+      this.closedReason = problem;
+    }
+
+    reconnect() {
+      this.reconnectCalls++;
+    }
+
+    pairWith(p: string) {
+      this.pairCalls.push(p);
+    }
+
+    setUnlockPin(pin: string | null) {
+      this.unlockPin = pin;
+    }
+
+    exportPrefs() {
+      return { updatedAt: 100 };
+    }
+
+    setVisible() {}
+    setForeground() {}
+    serverConnected() {}
+    hostOnline() {}
+    dispose() {
+      this.disposed = true;
+      this.state = "closed";
+    }
+  }
+
+  class FakeTerminalSession {
+    kind = "terminal" as const;
+    id = `t${nextSeq++}`;
+    code: string;
+    saved: unknown;
+    pairing: string | null;
+    state = "connecting";
+    closedReason: unknown = null;
+    sid: number | null = null;
+    hostName = "TermHost";
+    hostOs = "Linux";
+    hostKey: string | null = "hk-term";
+    resumeToken = [9];
+    disposed = false;
+    openCalls = 0;
+    onConnected: ((s: any) => void) | null = null;
+
+    constructor(code: string, saved?: unknown, pairing?: string | null) {
+      this.code = code;
+      this.saved = saved;
+      this.pairing = pairing ?? null;
+      createdTerminals.push(this);
+    }
+
+    get isDisposed() {
+      return this.disposed;
+    }
+
+    async open() {
+      this.openCalls++;
+      await nextTerminalOpenImpl(this);
+    }
+
+    failOpen(problem: unknown) {
+      if (this.disposed) return;
+      this.state = "closed";
+      this.closedReason = problem;
+    }
+
+    setVisible() {}
+    setForeground() {}
+    serverConnected() {}
+    hostOnline() {}
+    dispose() {
+      this.disposed = true;
+      this.state = "closed";
+    }
+  }
+
+  const sandbox: any = {
+    console,
+    JSON,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Date,
+    Promise,
+    Error,
+    performance,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => lsMap.set(k, String(v)),
+      removeItem: (k: string) => lsMap.delete(k),
+    },
+    document: {
+      fullscreenElement: null as unknown,
+      documentElement: {
+        requestFullscreen: async () => {},
+      },
+      exitFullscreen: async () => {},
+    },
+    navigator: {
+      keyboard: {
+        lock: async () => {},
+        unlock: () => {},
+      },
+    },
+    useCallback: (fn: unknown) => fn,
+    useSyncExternalStore: () => null,
+    fmtCode: (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`,
+    ENHANCE_LEVELS: ["off", "low", "medium", "high"],
+    SCROLL_STYLES: ["auto", "bar"],
+    OS: "windows",
+    IS_REMOTE_WINDOW: opts.isRemoteWindow,
+    DEFAULT_PRESET: "balanced",
+    presetSettings: (_p: string, codec: string) => ({
+      fps: 60,
+      bitrateKbps: 10000,
+      maxShort: 1080,
+      adaptive: true,
+      codec,
+    }),
+    bestCodec: () => "h264",
+    defaultKeyboardSettings: () => ({}),
+    keyboardLockCodes: () => [],
+    sessionHotkeys: {},
+    RemoteSession: FakeRemoteSession,
+    FakeTerminalSession,
+    api: {
+      kind: "desktop",
+      loadDevices: async () => [],
+      saveDevices: async () => {},
+      setWindowFullscreen: async (on: boolean) => {
+        fullscreenCalls.push(on);
+      },
+      frame: {
+        minimize: async () => {},
+        toggleMaximize: async () => {},
+        isMaximized: async () => false,
+        onResized: () => () => {},
+        close: async () => {},
+        destroy: async () => {
+          destroyCalls++;
+        },
+        onCloseRequested: () => () => true,
+      },
+      remoteWindow: {
+        open: async (req: unknown) => {
+          remoteOpenCalls.push(req);
+        },
+        ready: async () => [],
+        onOpen: () => () => {},
+        focusMain: async (tab?: string) => {
+          focusMainCalls.push(tab);
+        },
+        takeMainTab: async () => null,
+        onMainNavigate: () => () => {},
+        onDevicesChanged: () => () => {},
+      },
+      settings: {
+        get: async () => settingsSnap,
+        onChanged: () => () => {},
+      },
+    },
+    toProblem: (e: unknown) =>
+      typeof e === "object" && e !== null && "kind" in e ? e : { kind: "failed", detail: String(e) },
+  };
+
+  loadLib("device-prefs.ts", sandbox, [
+    "sanitizeDevicePrefs",
+    "hasDevicePrefs",
+    "extractSavedDevicePrefs",
+    "toStoredDesktopPrefs",
+    "mergeDevicePrefs",
+    "patchCloudPrefs",
+    "loadLocalDevicePrefs",
+    "saveLocalDevicePrefs",
+    "deleteLocalDevicePrefs",
+  ]);
+  const devicesBox: any = {
+    Intl,
+    Math,
+    Date,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+  };
+  loadLib("devices.ts", devicesBox, [
+    "MAX_DEVICES",
+    "sortDevices",
+    "remember",
+    "patchDevice",
+    "renameDevice",
+    "forgetDevice",
+    "restoreDevice",
+    "isValidUnlockPin",
+  ]);
+  sandbox.devices = devicesBox;
+  loadLib("store.ts", sandbox, ["store", "emptyDraft", "isDesktop"]);
+  sandbox.store.setDevices([], true);
+  loadLib(
+    "actions.ts",
+    sandbox,
+    [
+      "openSession",
+      "openTerminal",
+      "openRemoteRequest",
+      "closeTab",
+      "initSettings",
+      "applyFullscreen",
+      "isFullscreenBusy",
+      "isFullscreenTransitioning",
+      "applySyncedDevices",
+      "handleConsoleShortcut",
+    ],
+    (src) => src.replace(/await import\("\.\/terminal"\)/g, "({ TerminalSession: FakeTerminalSession })"),
+  );
+
+  return {
+    sandbox,
+    remoteOpenCalls,
+    focusMainCalls,
+    fullscreenCalls,
+    getDestroyCalls: () => destroyCalls,
+    createdDesktops,
+    createdTerminals,
+    setNextDesktopOpenImpl: (fn: (s: any) => Promise<void>) => {
+      nextDesktopOpenImpl = fn;
+    },
+    setNextTerminalOpenImpl: (fn: (s: any) => Promise<void>) => {
+      nextTerminalOpenImpl = fn;
+    },
+    setSettingsSnap: (snap: any) => {
+      settingsSnap = snap;
+    },
+  };
+}
+
+test("主窗口 openSession 与 openTerminal 委托给独立远控窗口，不在主窗口打开会话", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: false });
+  const quality = { fps: 60, bitrateKbps: 10000, maxShort: 1080, adaptive: true, codec: "h264" };
+
+  await h.sandbox.openSession("123456", quality, { name: "Office" });
+  await h.sandbox.openTerminal("654321", { pairing: "112233" });
+
+  assert.equal(h.remoteOpenCalls.length, 2);
+  assert.equal((h.remoteOpenCalls[0] as any).kind, "desktop");
+  assert.equal((h.remoteOpenCalls[0] as any).code, "123456");
+  assert.equal((h.remoteOpenCalls[1] as any).kind, "terminal");
+  assert.equal((h.remoteOpenCalls[1] as any).code, "654321");
+  assert.equal(h.sandbox.store.get().sessions.length, 0);
+  assert.equal(h.createdDesktops.length, 0);
+  assert.equal(h.createdTerminals.length, 0);
+});
+
+test("独立远控窗口 openRemoteRequest 先挂起等待服务器连上再发起连接，并支持同主机聚焦与重连", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: true });
+
+  const openPromise = h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
+  await tick();
+
+  assert.equal(h.sandbox.store.get().sessions.length, 1);
+  assert.equal(h.createdDesktops.length, 1);
+  assert.equal(h.createdDesktops[0].openCalls, 0);
+
+  h.sandbox.store.setServer({ state: "connected" });
+  await openPromise;
+
+  assert.equal(h.createdDesktops[0].openCalls, 1);
+  assert.equal(h.createdDesktops[0].state, "live");
+  assert.equal(h.sandbox.store.get().devices.some((d: any) => d.code === "123456"), true);
+
+  // 重复打开同一主机时切换到已有标签页；若已断开则自动重连
+  h.createdDesktops[0].state = "closed";
+  await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456", opts: { pairing: "998877" } });
+  assert.equal(h.createdDesktops.length, 1);
+  assert.deepEqual([...h.createdDesktops[0].pairCalls], ["998877"]);
+  assert.equal(h.sandbox.store.get().view, h.createdDesktops[0].id);
+});
+
+test("独立远控窗口 openRemoteRequest 打开终端在连接失败时正确调用 failOpen 并保留在错误态", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: true });
+  h.setNextTerminalOpenImpl(async () => {
+    throw { kind: "pairingRequired" };
+  });
+
+  const p = h.sandbox.openRemoteRequest({ kind: "terminal", code: "654321" });
+  await tick();
+  assert.equal(h.createdTerminals.length, 1);
+  assert.equal(h.createdTerminals[0].openCalls, 0);
+
+  h.sandbox.store.setServer({ state: "connected" });
+  await p;
+
+  assert.equal(h.createdTerminals[0].openCalls, 1);
+  assert.equal(h.createdTerminals[0].state, "closed");
+  assert.equal(h.createdTerminals[0].closedReason.kind, "pairingRequired");
+});
+
+test("独立远控窗口关闭最后一个标签时自动销毁窗口，按 Ctrl+T 聚焦主窗口", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: true });
+  h.sandbox.store.setServer({ state: "connected" });
+
+  await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
+  const id = h.createdDesktops[0].id;
+
+  assert.equal(
+    h.sandbox.handleConsoleShortcut(
+      {
+        ctrlKey: true,
+        altKey: false,
+        metaKey: false,
+        shiftKey: false,
+        key: "t",
+        code: "KeyT",
+      },
+      true,
+    ),
+    true,
+  );
+  assert.deepEqual(h.focusMainCalls, [undefined]);
+
+  h.sandbox.closeTab(id);
+  await tick();
+  assert.equal(h.sandbox.store.get().sessions.length, 0);
+  assert.equal(h.getDestroyCalls(), 1);
+});
+
+test("initSettings 仅在主窗口触发 appLockOnOpen，独立远控窗口不重复锁屏", async () => {
+  const lockSnap = mkSettingsSnap({ appLockEnabled: true, appLockOnOpen: true, hasLockPassword: true });
+
+  const mainH = remoteWindowHarness({ isRemoteWindow: false });
+  mainH.setSettingsSnap(lockSnap);
+  mainH.sandbox.initSettings();
+  await tick();
+  assert.equal(mainH.sandbox.store.get().appLocked, true);
+
+  const remoteH = remoteWindowHarness({ isRemoteWindow: true });
+  remoteH.setSettingsSnap(lockSnap);
+  remoteH.sandbox.initSettings();
+  await tick();
+  assert.equal(remoteH.sandbox.store.get().appLocked, false);
+});
+
+test("applyFullscreen 在切换窗口全屏期间保持 isFullscreenTransitioning 状态", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: true });
+  let busyInsideCall = false;
+  h.sandbox.api.setWindowFullscreen = async () => {
+    busyInsideCall = h.sandbox.isFullscreenBusy();
+  };
+
+  assert.equal(h.sandbox.isFullscreenTransitioning(), false);
+  await h.sandbox.applyFullscreen(true);
+  assert.equal(busyInsideCall, true);
+  assert.equal(h.sandbox.isFullscreenBusy(), false);
+  assert.equal(h.sandbox.isFullscreenTransitioning(), true);
+});
+
+test("applySyncedDevices 更新设备列表并同步活动会话的 unlockPin", async () => {
+  const h = remoteWindowHarness({ isRemoteWindow: true });
+  h.sandbox.store.setServer({ state: "connected" });
+  await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
+
+  h.sandbox.applySyncedDevices([
+    {
+      code: "123456",
+      alias: "Work PC",
+      name: "RemotePC",
+      os: "Windows 11",
+      resume: null,
+      lastUsed: 999,
+      quality: null,
+      hostKey: "hk-1",
+      unlockPin: "246810",
+    },
+  ]);
+
+  assert.equal(h.sandbox.store.get().devices[0].alias, "Work PC");
+  assert.equal(h.createdDesktops[0].unlockPin, "246810");
+});
