@@ -17,10 +17,6 @@ export interface MatchedDownloads {
   linuxArm64: DownloadLink;
   androidApk: DownloadLink;
   iosIpa: DownloadLink;
-  serverLinuxX64: DownloadLink;
-  serverLinuxArm64: DownloadLink;
-  serverWinX64: DownloadLink;
-  checksums: DownloadLink;
 }
 
 export function resolveWebConsoleUrl(
@@ -114,19 +110,6 @@ export function matchReleaseDownloads(
     iosIpa: findAsset(assets, fallbackUrl, [
       (n) => n.includes("ios") && n.endsWith(".ipa"),
       (n) => n.endsWith(".ipa"),
-    ]),
-    serverLinuxX64: findAsset(assets, fallbackUrl, [
-      (n) => n.includes("server") && n.includes("linux") && (n.includes("x64") || n.includes("amd64")) && n.endsWith(".tar.gz"),
-    ]),
-    serverLinuxArm64: findAsset(assets, fallbackUrl, [
-      (n) => n.includes("server") && n.includes("linux") && n.includes("arm64") && n.endsWith(".tar.gz"),
-    ]),
-    serverWinX64: findAsset(assets, fallbackUrl, [
-      (n) => n.includes("server") && n.includes("windows") && n.endsWith(".zip"),
-    ]),
-    checksums: findAsset(assets, fallbackUrl, [
-      (n) => n === "sha256sums.txt",
-      (n) => n.includes("sha256") && n.endsWith(".txt"),
     ]),
   };
 }
