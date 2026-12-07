@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   annexBToAvc,
+  applyDecoderProfiles,
   avcC,
   bestCodec,
   codecString,
   codecUsable,
   decoderOptimizeForLatency,
+  matchedDecoderProfiles,
+  needsWindowsHevcExtension,
   resetDecoderProbeForTest,
   splitAnnexB,
   supportedDecoders,
@@ -81,4 +84,63 @@ test("supportedDecoders：放宽 H.265 探测顺序，记住命中的 codec 与 
     resetDecoderProbeForTest();
     (globalThis as any).VideoDecoder = prev;
   }
+});
+
+test("supportedDecoders 覆盖 L120 与 hev1.1.6.L153.B0 候选，且可通过 matchedDecoderProfiles/applyDecoderProfiles 同步到 Worker", async () => {
+  const prev = (globalThis as any).VideoDecoder;
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      if (cfg.codec.startsWith("avc1.")) return { supported: true };
+      if (cfg.codec === "hev1.1.6.L153.B0" && !cfg.optimizeForLatency) return { supported: true };
+      return { supported: false };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    const out = await supportedDecoders();
+    assert.deepEqual(out, ["h264", "h265"]);
+    const synced = matchedDecoderProfiles();
+    assert.deepEqual(synced.h265, { codec: "hev1.1.6.L153.B0", optimizeForLatency: false });
+
+    resetDecoderProbeForTest();
+    assert.equal(codecString("h265", new Uint8Array(0)), "hvc1.1.6.L153.B0");
+    assert.equal(decoderOptimizeForLatency("h265"), true);
+
+    applyDecoderProfiles(synced);
+    assert.equal(codecString("h265", new Uint8Array(0)), "hev1.1.6.L153.B0");
+    assert.equal(decoderOptimizeForLatency("h265"), false);
+
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = {
+      async isConfigSupported(cfg: any) {
+        if (cfg.codec.startsWith("avc1.")) return { supported: true };
+        if (cfg.codec === "hev1.1.6.L120.B0" && !cfg.optimizeForLatency) return { supported: true };
+        return { supported: false };
+      },
+    };
+    const out120 = await supportedDecoders();
+    assert.deepEqual(out120, ["h264", "h265"]);
+    assert.equal(codecString("h265", new Uint8Array(0)), "hev1.1.6.L120.B0");
+    assert.equal(decoderOptimizeForLatency("h265"), false);
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
+});
+
+test("needsWindowsHevcExtension 仅在 Windows 桌面端、Edge 或 Firefox 下提示缺失系统扩展", () => {
+  const winUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const edgeUa = `${winUa} Edg/131.0.0.0`;
+  const ffUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0";
+  const macUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15";
+  const linuxUa = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+
+  assert.equal(needsWindowsHevcExtension(winUa, "Win32", true), true);
+  assert.equal(needsWindowsHevcExtension(edgeUa, "Win32", false), true);
+  assert.equal(needsWindowsHevcExtension(ffUa, "Win32", false), true);
+  assert.equal(needsWindowsHevcExtension(winUa, "Win32", false), false);
+  assert.equal(needsWindowsHevcExtension(macUa, "MacIntel", true), false);
+  assert.equal(needsWindowsHevcExtension(macUa, "MacIntel", false), false);
+  assert.equal(needsWindowsHevcExtension(linuxUa, "Linux x86_64", true), false);
+  assert.equal(needsWindowsHevcExtension(linuxUa, "Linux x86_64", false), false);
 });

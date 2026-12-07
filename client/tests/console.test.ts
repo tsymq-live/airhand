@@ -147,11 +147,13 @@ function workerHarness() {
     send(d: unknown) { this.sent.push(d); }
     close(...args: unknown[]) { this.closed = args; }
   }
+  const appliedProfiles: any[] = [];
   const sandbox: any = {
     self, console, JSON, performance, setTimeout, clearTimeout,
     setInterval: () => 0,
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
+    applyDecoderProfiles: (p: any) => appliedProfiles.push(p),
     AudioStream: class { push() {} reset() {} setPort() {} setExtraDelay() {} },
     MicEncoder: class {
       out: (pkt: Uint8Array) => void;
@@ -176,7 +178,7 @@ function workerHarness() {
   };
   load("console-worker.ts", sandbox, []);
   const toWorker = (m: unknown) => self.onmessage({ data: m });
-  return { posted, sockets, players, mics, toWorker };
+  return { posted, sockets, players, mics, appliedProfiles, toWorker };
 }
 
 function packet(ch: number, kind: number, seq: number, payload = [7]) {
@@ -427,4 +429,16 @@ test("deviceStatus 与 serverMeta 消息会推给对应监听者并支持取消�
       os: "Windows",
     },
   ]);
+});
+
+test("ConsoleLink.setDecoderProfiles 在无视图时也能向 Worker 同步探测到的解码器配置", async () => {
+  const h = linkHarness();
+  const w = workerHarness();
+  const profiles = { h265: { codec: "hev1.1.6.L120.B0", optimizeForLatency: false } };
+
+  h.link.setDecoderProfiles(profiles);
+  assert.deepEqual(plain(h.posted.at(-1)), { t: "decoderProfiles", profiles });
+
+  w.toWorker({ t: "decoderProfiles", profiles });
+  assert.deepEqual(plain(w.appliedProfiles), [profiles]);
 });

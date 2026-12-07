@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import type { Codec, QualitySettings } from "../lib/api";
+import { api, type Codec, type QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
+import { CODEC_PRIORITY, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -52,6 +52,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
+  const winHevcExtMissing = !decoders.includes("h265") && needsWindowsHevcExtension(undefined, undefined, api.kind !== "web");
   const activeCodec = s.encoder?.codec ?? cur.codec;
   const encoderLine =
     s.encoder &&
@@ -134,7 +135,11 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           <div className="segmented">
             {CODEC_PRIORITY.map((c) => {
               const ok = codecOk(c);
-              const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
+              const why = !decoders.includes(c)
+                ? c === "h265" && winHevcExtMissing
+                  ? t("quality.noDecoderHevcWin")
+                  : t("quality.noDecoder")
+                : t("quality.noEncoder");
               return (
                 <span key={c} className="segmented-item" title={ok ? codecHint(c) : why}>
                   <button
@@ -148,6 +153,9 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               );
             })}
           </div>
+          {winHevcExtMissing && (s.hostCodecs?.includes("h265") ?? true) && (
+            <div className="qp-note">{t("quality.noDecoderHevcWinNote")}</div>
+          )}
 
           <div className="qp-section">{t("quality.local")}</div>
           <Label text={t("quality.enhance")} hint={t("quality.enhance.hint")} />

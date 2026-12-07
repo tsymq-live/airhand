@@ -18,16 +18,23 @@ export interface DecoderProfile {
   optimizeForLatency: boolean;
 }
 
+export type DecoderProfiles = Partial<Record<Codec, DecoderProfile>>;
+
 const PROBE_CANDIDATES: Record<Codec, { codec: string; hw: HardwareAcceleration; latency: boolean }[]> = {
   h264: [{ codec: "avc1.640033", hw: "no-preference", latency: true }],
   h265: [
     { codec: "hvc1.1.6.L153.B0", hw: "prefer-hardware", latency: true },
     { codec: "hvc1.1.6.L123.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hvc1.1.6.L120.B0", hw: "prefer-hardware", latency: true },
     { codec: "hev1.1.6.L153.B0", hw: "prefer-hardware", latency: true },
     { codec: "hev1.1.6.L123.B0", hw: "prefer-hardware", latency: true },
+    { codec: "hev1.1.6.L120.B0", hw: "prefer-hardware", latency: true },
     { codec: "hvc1.1.6.L153.B0", hw: "prefer-hardware", latency: false },
     { codec: "hvc1.1.6.L123.B0", hw: "prefer-hardware", latency: false },
+    { codec: "hvc1.1.6.L120.B0", hw: "prefer-hardware", latency: false },
+    { codec: "hev1.1.6.L153.B0", hw: "prefer-hardware", latency: false },
     { codec: "hev1.1.6.L123.B0", hw: "prefer-hardware", latency: false },
+    { codec: "hev1.1.6.L120.B0", hw: "prefer-hardware", latency: false },
   ],
   av1: [
     { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: true },
@@ -37,7 +44,7 @@ const PROBE_CANDIDATES: Record<Codec, { codec: string; hw: HardwareAcceleration;
   ],
 };
 
-let matchedProfile: Partial<Record<Codec, DecoderProfile>> = {};
+let matchedProfile: DecoderProfiles = {};
 
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
   switch (codec) {
@@ -129,6 +136,25 @@ export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): 
 
 export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
   return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
+}
+
+export function matchedDecoderProfiles(): DecoderProfiles {
+  return { ...matchedProfile };
+}
+
+export function applyDecoderProfiles(profiles: DecoderProfiles): void {
+  matchedProfile = { ...matchedProfile, ...profiles };
+}
+
+export function needsWindowsHevcExtension(
+  uaRaw = typeof navigator === "undefined" ? "" : navigator.userAgent,
+  platformRaw = typeof navigator === "undefined" ? "" : navigator.platform,
+  desktop = false,
+): boolean {
+  const isWin = /Windows/i.test(uaRaw) || /Win/i.test(platformRaw);
+  if (!isWin) return false;
+  if (desktop) return true;
+  return /\bEdg\/|\bFirefox\//.test(uaRaw);
 }
 
 let probeCache: Promise<Codec[]> | null = null;
