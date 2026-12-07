@@ -22,7 +22,7 @@ Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.tom
 
 ### Virtual display
 
-Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; skipped if another VDD such as Sunshine is present):
+Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; when another `Root\MttVDD` device such as Sunshine is present, creates an isolated device instance that reuses/coexists with it and temporarily leases `VDDPATH` on enable):
 - **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
 - **Privacy mode**: blanks physical monitors and blocks local input ([Privacy mode](#privacy-mode)).
 - Settings live in `%ProgramData%\AirhandPlus\VirtualDisplay`. Set Windows lid action to "Do nothing" to operate closed laptops.

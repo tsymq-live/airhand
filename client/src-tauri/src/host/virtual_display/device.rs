@@ -21,11 +21,15 @@ use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
 
 use super::Mode;
+pub(super) use super::vdd_path::resolution_list;
+use super::vdd_path::{ReleaseAction, SavedVddPath};
 
 pub const HARDWARE_ID: &str = r"Root\MttVDD";
 pub const INSTANCE: &str = r"ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000";
 pub const RECORD: &str = r"SOFTWARE\AirhandPlus\VirtualDisplay";
 const DRIVER_KEY: &str = r"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
+const SAVED_VDD_PATH_STATE: &str = "SavedVddPathState";
+const SAVED_VDD_PATH: &str = "SavedVddPath";
 const SETTINGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)";
 
 pub fn settings_dir() -> PathBuf {
@@ -60,6 +64,10 @@ pub(super) fn elevated() -> bool {
     }
 }
 
+fn can_admin() -> bool {
+    crate::winsvc::is_agent() || elevated()
+}
+
 fn recorded() -> bool {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(RECORD, KEY_READ)
@@ -75,7 +83,7 @@ pub(super) fn devnode() -> Option<u32> {
 }
 
 pub(super) fn usable() -> bool {
-    recorded() && devnode().is_some() && (crate::winsvc::is_agent() || elevated())
+    recorded() && devnode().is_some() && can_admin()
 }
 
 pub(super) fn enabled() -> Result<bool> {
@@ -155,101 +163,6 @@ pub(super) fn set_isolated(on: bool) {
     }
 }
 
-const COMMON: [(u32, u32); 10] = [
-    (1920, 1080),
-    (2560, 1440),
-    (3840, 2160),
-    (1366, 768),
-    (1280, 720),
-    (1600, 900),
-    (1920, 1200),
-    (2560, 1600),
-    (1280, 800),
-    (3440, 1440),
-];
-
-fn build_resolutions(modes: &[Mode]) -> Vec<(u32, u32, Vec<u32>)> {
-    let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
-    for m in modes {
-        let hz = m.hz.clamp(24, 240);
-        if let Some((_, _, rates)) = list
-            .iter_mut()
-            .find(|(w, h, _)| (*w, *h) == (m.width, m.height))
-        {
-            if !rates.contains(&hz) {
-                rates.push(hz);
-            }
-        } else {
-            let mut rates = vec![hz];
-            if hz != 60 {
-                rates.push(60);
-            }
-            list.push((m.width, m.height, rates));
-        }
-    }
-    for (w, h) in COMMON {
-        if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
-            list.push((w, h, vec![60]));
-        }
-    }
-    list
-}
-
-pub(super) fn resolution_list(modes: &[Mode]) -> Vec<(u32, u32)> {
-    build_resolutions(modes)
-        .into_iter()
-        .map(|(w, h, _)| (w, h))
-        .collect()
-}
-
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>) -> String {
-    let count = count.clamp(1, airhand_proto::session::MAX_VIRTUAL_DISPLAYS);
-    let list = build_resolutions(modes);
-    let gpu = gpu_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(escape_xml)
-        .unwrap_or_else(|| "default".to_string());
-    let mut out = format!(
-        "<?xml version='1.0' encoding='utf-8'?>\n\
-         <!-- Written by Airhand Plus before it enables its virtual display: edits are overwritten. -->\n\
-         <vdd_settings>\n    <monitors>\n        <count>{count}</count>\n    </monitors>\n\
-         \x20   <gpu>\n        <friendlyname>{gpu}</friendlyname>\n    </gpu>\n    <resolutions>\n",
-    );
-    for (w, h, rates) in list {
-        out.push_str(&format!(
-            "        <resolution>\n            <width>{w}</width>\n            <height>{h}</height>\n"
-        ));
-        for r in rates {
-            out.push_str(&format!("            <refresh_rate>{r}</refresh_rate>\n"));
-        }
-        out.push_str("        </resolution>\n");
-    }
-    out.push_str(
-        "    </resolutions>\n    <options>\n        <CustomEdid>false</CustomEdid>\n\
-         \x20       <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n\
-         \x20       <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n\
-         \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
-         \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n",
-    );
-    out
-}
-
 fn make_settings_dir() -> Result<PathBuf> {
     let dir = settings_dir();
     if dir.is_dir() {
@@ -290,16 +203,136 @@ pub(super) fn write_settings(
 ) -> Result<Vec<(u32, u32)>> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(count, modes, gpu_name))
+    std::fs::write(&path, super::vdd_path::settings_xml(count, modes, gpu_name))
         .with_context(|| format!("writing {}", path.display()))?;
+    let legacy = dir.join("option.txt");
+    if let Err(e) = std::fs::write(&legacy, super::vdd_path::option_txt(count, modes)) {
+        warn!("writing {}: {e}", legacy.display());
+    }
     Ok(resolution_list(modes))
+}
+
+fn read_vdd_path() -> Option<String> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(DRIVER_KEY, KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("VDDPATH"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn read_saved_vdd_path() -> Option<SavedVddPath> {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(RECORD, KEY_READ)
+        .ok()?;
+    let state = k.get_value::<String, _>(SAVED_VDD_PATH_STATE).ok();
+    let value = k.get_value::<String, _>(SAVED_VDD_PATH).ok();
+    SavedVddPath::from_registry(state.as_deref(), value.as_deref())
+}
+
+fn write_saved_vdd_path(backup: &SavedVddPath) -> Result<()> {
+    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .create_subkey(RECORD)
+        .with_context(|| format!("opening {RECORD}"))?;
+    k.set_value(SAVED_VDD_PATH_STATE, &backup.state_str())
+        .context("writing SavedVddPathState")?;
+    match backup {
+        SavedVddPath::Present(prev) => k
+            .set_value(SAVED_VDD_PATH, prev)
+            .context("writing SavedVddPath")?,
+        SavedVddPath::Absent => match k.delete_value(SAVED_VDD_PATH) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => r.context("clearing SavedVddPath")?,
+        },
+    }
+    Ok(())
+}
+
+fn clear_saved_vdd_path() {
+    let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(RECORD, KEY_WRITE) else {
+        return;
+    };
+    let _ = k.delete_value(SAVED_VDD_PATH_STATE);
+    let _ = k.delete_value(SAVED_VDD_PATH);
+}
+
+fn write_vdd_path_value(path: &str) -> Result<()> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .create_subkey(DRIVER_KEY)
+        .and_then(|(k, _)| k.set_value("VDDPATH", &path))
+        .context("writing the driver's settings path")
+}
+
+fn delete_vdd_path_key() -> Result<()> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    match hklm.open_subkey_with_flags(DRIVER_KEY, KEY_READ | KEY_WRITE) {
+        Ok(k) => {
+            match k.delete_value("VDDPATH") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                r => r.context("deleting temporary VDDPATH")?,
+            }
+            let empty = k.enum_values().next().is_none() && k.enum_keys().next().is_none();
+            drop(k);
+            if empty {
+                let _ = hklm.delete_subkey(DRIVER_KEY);
+                let _ = hklm.delete_subkey(r"SOFTWARE\MikeTheTech");
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("opening {DRIVER_KEY}")),
+    }
+}
+
+pub(super) fn acquire_vdd_path() -> Result<()> {
+    let dir = settings_dir();
+    let ours = dir.to_string_lossy();
+    let current = read_vdd_path();
+    let existing = read_saved_vdd_path();
+    let foreign = foreign_device().unwrap_or(false);
+    let plan = super::vdd_path::plan_acquire(&ours, current.as_deref(), existing.as_ref(), foreign);
+    if let Some(backup) = &plan.save_backup {
+        write_saved_vdd_path(backup).context("backing up existing VDDPATH")?;
+    }
+    if plan.write_vdd_path {
+        write_vdd_path_value(&ours)?;
+    }
+    Ok(())
+}
+
+pub(super) fn release_vdd_path() {
+    let Some(backup) = read_saved_vdd_path() else {
+        return;
+    };
+    let dir = settings_dir();
+    let ours = dir.to_string_lossy();
+    let current = read_vdd_path();
+    match super::vdd_path::plan_release(&ours, current.as_deref(), Some(&backup)) {
+        ReleaseAction::Noop => return,
+        ReleaseAction::Restore(prev) => {
+            if let Err(e) = write_vdd_path_value(&prev) {
+                warn!("can't restore previous VDDPATH: {e:#}");
+                return;
+            }
+        }
+        ReleaseAction::DeleteVddPath => {
+            if let Err(e) = delete_vdd_path_key() {
+                warn!("can't remove temporary VDDPATH: {e:#}");
+                return;
+            }
+        }
+        ReleaseAction::ClearBackupOnly => {
+            info!("VDDPATH was modified externally; keeping current value");
+        }
+    }
+    clear_saved_vdd_path();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
     Done,
     Declined,
-    Foreign,
+    Skipped,
 }
 
 fn string_property(
@@ -459,6 +492,97 @@ fn record_install_result(outcome: &str, error: Option<&str>) {
     }
 }
 
+fn reuse_opted_out() -> bool {
+    let outcome = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(RECORD, KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("InstallOutcome"))
+        .ok();
+    matches!(
+        outcome.as_deref().map(str::trim),
+        Some("declined" | "skipped")
+    )
+}
+
+fn has_bound_driver() -> bool {
+    let (ver, inf) = driver_meta();
+    ver.is_some() || inf.is_some()
+}
+
+fn has_compatible_preinstalled_driver(set: HDEVINFO, data: &mut SP_DEVINFO_DATA) -> bool {
+    unsafe {
+        if SetupDiBuildDriverInfoList(set, Some(data as *mut _), SPDIT_COMPATDRIVER).is_err() {
+            return false;
+        }
+        let mut drv = SP_DRVINFO_DATA_V2_W {
+            cbSize: size_of::<SP_DRVINFO_DATA_V2_W>() as u32,
+            ..Default::default()
+        };
+        let found = SetupDiEnumDriverInfoW(
+            set,
+            Some(data as *const _),
+            SPDIT_COMPATDRIVER,
+            0,
+            &mut drv,
+        )
+        .is_ok();
+        let _ = SetupDiDestroyDriverInfoList(set, Some(data as *const _), SPDIT_COMPATDRIVER);
+        found
+    }
+}
+
+fn bind_single_device_driver(inf: Option<&Path>, reboot: &mut BOOL) -> Result<bool> {
+    let (set, mut data) = open()?;
+    let preinstalled = has_compatible_preinstalled_driver(*set, &mut data);
+    if !preinstalled {
+        let Some(inf) = inf else {
+            bail!("no preinstalled Root\\MttVDD driver found in Driver Store");
+        };
+        let r = unsafe {
+            SetupCopyOEMInfW(
+                &HSTRING::from(inf),
+                PCWSTR::null(),
+                SPOST_PATH,
+                SP_COPY_STYLE(0),
+                None,
+                None,
+                None,
+            )
+        };
+        if let Err(e) = r {
+            if declined(&e) {
+                return Ok(false);
+            }
+            return Err(e).context("staging the virtual display driver package");
+        }
+        ensure!(
+            has_compatible_preinstalled_driver(*set, &mut data),
+            "staged {}, but Windows still found no compatible driver for {INSTANCE}",
+            inf.display()
+        );
+    }
+    let r = unsafe {
+        DiInstallDevice(
+            None,
+            *set,
+            &data,
+            None,
+            DIINSTALLDEVICE_FLAGS(0),
+            Some(reboot),
+        )
+    };
+    if let Err(e) = r {
+        if declined(&e) {
+            return Ok(false);
+        }
+        return Err(e).context("installing the virtual display driver on Airhand Plus device");
+    }
+    ensure!(
+        has_bound_driver(),
+        "virtual display driver installation finished, but no driver was bound to {INSTANCE}"
+    );
+    Ok(true)
+}
+
 pub fn install(inf: &Path) -> Result<Installed> {
     match install_inner(inf) {
         Ok(Installed::Done) => {
@@ -469,7 +593,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
             record_install_result("declined", None);
             Ok(Installed::Declined)
         }
-        Ok(Installed::Foreign) => Ok(Installed::Foreign),
+        Ok(Installed::Skipped) => Ok(Installed::Skipped),
         Err(e) => {
             record_install_result("failed", Some(&format!("{e:#}")));
             Err(e)
@@ -478,24 +602,66 @@ pub fn install(inf: &Path) -> Result<Installed> {
 }
 
 fn install_inner(inf: &Path) -> Result<Installed> {
-    ensure!(elevated(), "administrator rights are needed");
+    ensure!(can_admin(), "administrator rights are needed");
     ensure!(inf.is_file(), "{} is missing", inf.display());
-    if foreign_device()? {
-        info!("another Virtual Display Driver device is installed, leaving it alone");
-        return Ok(Installed::Foreign);
-    }
+    let foreign = foreign_device()?;
     let gpu_name = crate::host::gpu::preferred_vdd_gpu_name();
     write_settings(1, &[Mode::default()], gpu_name.as_deref())?;
-    let dir = settings_dir();
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .create_subkey(DRIVER_KEY)
-        .and_then(|(k, _)| k.set_value("VDDPATH", &dir.as_os_str()))
-        .context("writing the driver's settings path")?;
-    let created = create_device()?;
-    if created {
-        if let Err(e) = set_enabled(false) {
+    if foreign {
+        release_vdd_path();
+        let created = create_device()?;
+        if created
+            && let Err(e) = set_enabled(false)
+        {
             info!("can't disable the virtual display before installing the driver: {e:#}");
         }
+        let mut reboot = BOOL::default();
+        if created || !has_bound_driver() {
+            match bind_single_device_driver(Some(inf), &mut reboot) {
+                Ok(true) => {}
+                Ok(false) => {
+                    if created {
+                        let _ = remove_device();
+                    }
+                    info!("the user declined the virtual display driver");
+                    return Ok(Installed::Declined);
+                }
+                Err(e) => {
+                    if created {
+                        let _ = remove_device();
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = set_enabled(false) {
+            if created {
+                let _ = remove_device();
+            }
+            return Err(e);
+        }
+        let (record, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .create_subkey(RECORD)
+            .context("recording the virtual display")?;
+        record.set_value("Instance", &INSTANCE)?;
+        if reboot.as_bool() {
+            warn!("Windows needs a restart to finish installing the virtual display driver");
+        }
+        info!(
+            inf = ?driver_inf(),
+            "the virtual display driver is installed alongside an existing Root\\MttVDD device"
+        );
+        return Ok(Installed::Done);
+    }
+
+    clear_saved_vdd_path();
+    let dir = settings_dir();
+    write_vdd_path_value(&dir.to_string_lossy())?;
+    let created = create_device()?;
+    if created
+        && let Err(e) = set_enabled(false)
+    {
+        info!("can't disable the virtual display before installing the driver: {e:#}");
     }
     let mut reboot = BOOL::default();
     let r = unsafe {
@@ -531,6 +697,94 @@ fn install_inner(inf: &Path) -> Result<Installed> {
     }
     info!(inf = ?driver_inf(), "the virtual display driver is installed");
     Ok(Installed::Done)
+}
+
+pub fn install_reuse_only() -> Result<Installed> {
+    ensure!(can_admin(), "administrator rights are needed");
+    if !recorded() && reuse_opted_out() {
+        return Ok(Installed::Skipped);
+    }
+    if !foreign_device()? {
+        return Ok(Installed::Skipped);
+    }
+    let gpu_name = crate::host::gpu::preferred_vdd_gpu_name();
+    write_settings(1, &[Mode::default()], gpu_name.as_deref())?;
+    release_vdd_path();
+    let created = create_device()?;
+    if created
+        && let Err(e) = set_enabled(false)
+    {
+        info!("can't disable the virtual display before adopting the driver: {e:#}");
+    }
+    let mut reboot = BOOL::default();
+    if created || !has_bound_driver() {
+        let (set, mut data) = open()?;
+        let preinstalled = has_compatible_preinstalled_driver(*set, &mut data);
+        drop((set, data));
+        if !preinstalled {
+            if created {
+                let _ = remove_device();
+            }
+            return Ok(Installed::Skipped);
+        }
+        match bind_single_device_driver(None, &mut reboot) {
+            Ok(true) => {}
+            Ok(false) => {
+                if created {
+                    let _ = remove_device();
+                }
+                record_install_result("declined", None);
+                info!("the user declined the virtual display driver");
+                return Ok(Installed::Declined);
+            }
+            Err(e) => {
+                if created {
+                    let _ = remove_device();
+                }
+                return Err(e);
+            }
+        }
+    }
+    if let Err(e) = set_enabled(false) {
+        if created {
+            let _ = remove_device();
+        }
+        return Err(e);
+    }
+    let (record, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .create_subkey(RECORD)
+        .context("recording the virtual display")?;
+    record.set_value("Instance", &INSTANCE)?;
+    record_install_result("done", None);
+    if reboot.as_bool() {
+        warn!("Windows needs a restart to finish adopting the virtual display driver");
+    }
+    info!(
+        inf = ?driver_inf(),
+        "adopted an existing Root\\MttVDD driver for Airhand Plus"
+    );
+    Ok(Installed::Done)
+}
+
+pub(super) fn try_adopt_existing_driver() {
+    if !cfg!(target_arch = "x86_64") || !can_admin() || recorded() {
+        return;
+    }
+    if reuse_opted_out() {
+        return;
+    }
+    if !foreign_device().unwrap_or(false) {
+        return;
+    }
+    match install_reuse_only() {
+        Ok(Installed::Done) => {
+            crate::host::drivers::schedule_refresh();
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!("can't adopt an existing Root\\MttVDD driver: {e:#}");
+        }
+    }
 }
 
 pub(crate) fn probe_facts(service_mode_fallback: bool) -> crate::host::drivers::WinVddFacts {
@@ -579,7 +833,7 @@ pub(crate) fn probe_facts(service_mode_fallback: bool) -> crate::host::drivers::
         driver_version,
         driver_inf,
         vdd_path_set,
-        can_control: crate::winsvc::is_agent() || elevated(),
+        can_control: can_admin(),
         service_mode_fallback,
         active_displays: rt.active_count,
         privacy_active: rt.privacy_on,
@@ -590,37 +844,42 @@ pub(crate) fn probe_facts(service_mode_fallback: bool) -> crate::host::drivers::
 }
 
 pub fn uninstall() -> Result<()> {
-    ensure!(elevated(), "administrator rights are needed");
+    ensure!(can_admin(), "administrator rights are needed");
     if !recorded() {
+        release_vdd_path();
         info!("Airhand Plus didn't install a virtual display driver, nothing to remove");
         return Ok(());
     }
     super::recover();
+    release_vdd_path();
     let inf = driver_inf();
     if devnode().is_some() {
         remove_device()?;
     }
-    if let Some(inf) = inf {
-        let ok =
-            unsafe { SetupUninstallOEMInfW(&HSTRING::from(inf.as_str()), SUOI_FORCEDELETE, None) };
-        if !ok.as_bool() {
-            warn!(
-                inf,
-                "can't remove the virtual display driver from the driver store"
-            );
+    let foreign = foreign_device().unwrap_or(false);
+    if !foreign {
+        if let Some(inf) = inf {
+            let ok = unsafe {
+                SetupUninstallOEMInfW(&HSTRING::from(inf.as_str()), SUOI_FORCEDELETE, None)
+            };
+            if !ok.as_bool() {
+                warn!(
+                    inf,
+                    "can't remove the virtual display driver from the driver store"
+                );
+            }
         }
+    } else if inf.is_some() {
+        info!("another Root\\MttVDD device is present; keeping the shared virtual display driver package");
     }
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    if let Ok(k) = hklm.open_subkey_with_flags(DRIVER_KEY, KEY_READ | KEY_WRITE) {
-        let _ = k.delete_value("VDDPATH");
-        let empty = k.enum_values().next().is_none() && k.enum_keys().next().is_none();
-        drop(k);
-        if empty {
-            let _ = hklm.delete_subkey(DRIVER_KEY);
-            let _ = hklm.delete_subkey(r"SOFTWARE\MikeTheTech");
-        }
-    }
     let dir = settings_dir();
+    let ours = dir.to_string_lossy();
+    if super::vdd_path::should_delete_vdd_path_on_uninstall(&ours, read_vdd_path().as_deref(), foreign)
+        && let Err(e) = delete_vdd_path_key()
+    {
+        warn!("can't remove VDDPATH: {e:#}");
+    }
     if dir.exists()
         && let Err(e) = std::fs::remove_dir_all(&dir)
     {
@@ -635,48 +894,4 @@ pub fn uninstall() -> Result<()> {
     }
     info!("the virtual display driver is removed");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_put_the_wanted_mode_first() {
-        let xml = settings_xml(
-            3,
-            &[
-                Mode {
-                    width: 2560,
-                    height: 1440,
-                    hz: 144,
-                },
-                Mode {
-                    width: 1800,
-                    height: 1100,
-                    hz: 60,
-                },
-            ],
-            None,
-        );
-        let first = xml.find("<width>").unwrap();
-        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
-        assert_eq!(
-            xml.matches("<width>2560</width>\n            <height>1440</height>")
-                .count(),
-            1
-        );
-        assert_eq!(xml.matches("<width>").count(), COMMON.len() + 1);
-        assert!(!xml.contains("g_refresh_rate"));
-        assert!(xml.contains("<count>3</count>"));
-        assert!(xml.contains("<friendlyname>default</friendlyname>"));
-        assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(1, &[Mode::default()], Some("NVIDIA GeForce RTX 4070 & Co"));
-        assert_eq!(
-            plain.matches("<refresh_rate>60</refresh_rate>").count(),
-            COMMON.len()
-        );
-        assert!(plain.contains("<count>1</count>"));
-        assert!(plain.contains("<friendlyname>NVIDIA GeForce RTX 4070 &amp; Co</friendlyname>"));
-    }
 }

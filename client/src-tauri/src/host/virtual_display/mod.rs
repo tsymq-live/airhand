@@ -12,6 +12,8 @@ mod manager;
 mod plan;
 #[cfg(windows)]
 mod topology;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod vdd_path;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -751,7 +753,14 @@ pub fn recover() {
     #[cfg(windows)]
     if device::usable() {
         manager::recover();
+    } else {
+        device::release_vdd_path();
     }
+}
+
+pub fn adopt_existing_driver() {
+    #[cfg(windows)]
+    device::try_adopt_existing_driver();
 }
 
 pub fn shutdown() {

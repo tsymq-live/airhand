@@ -22,7 +22,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 
 ### 虚拟显示器
 
-随安装包内置 **MttVDD**（x64；默认自动安装，也可事后管理员运行 `airhand-plus.exe --install-vdd`；已装 Sunshine 等其他 VDD 时跳过）：
+随安装包内置 **MttVDD**（x64；默认自动安装，也可事后管理员运行 `airhand-plus.exe --install-vdd`；若已装 Sunshine 等其他 `Root\MttVDD` 驱动，会创建独立设备实例复用并共存，启用时临时切换 `VDDPATH` 后自动恢复）：
 - **熄屏被控**：无物理显示器时自动启用虚拟屏，物理屏恢复 2 秒或断开 30 秒后关闭。
 - **防窥模式**：物理屏黑屏并屏蔽本机键鼠（[防窥模式](#防窥模式)）。
 - 配置存 `%ProgramData%\AirhandPlus\VirtualDisplay`；笔记本合盖使用需将系统合盖设为“不采取任何操作”。
