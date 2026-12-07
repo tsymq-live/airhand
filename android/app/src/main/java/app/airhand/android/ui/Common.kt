@@ -264,44 +264,59 @@ fun CodeInput(
         decorationBox = { inner ->
             Box {
                 Box(Modifier.size(1.dp)) { inner() }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     val activeIndex = value.length.coerceAtMost(5)
                     for (i in 0 until 6) {
-                        if (i == 3) Spacer(Modifier.width(4.dp))
+                        if (i == 3) {
+                            Box(
+                                Modifier
+                                    .width(8.dp)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
                         val c = value.getOrNull(i)
                         val active = focused && enabled && i == activeIndex
                         val filled = c != null && !isError
                         val bg = when {
-                            isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
-                            filled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            active -> MaterialTheme.colorScheme.surface
+                            filled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            else -> MaterialTheme.colorScheme.surface
                         }
                         val border = when {
                             isError -> MaterialTheme.colorScheme.error
                             active -> MaterialTheme.colorScheme.primary
-                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
                             else -> MaterialTheme.colorScheme.outlineVariant
+                        }
+                        val borderWidth = when {
+                            active -> 2.dp
+                            isError -> 1.5.dp
+                            filled -> 1.25.dp
+                            else -> 1.dp
                         }
                         val textColor = when {
                             isError -> MaterialTheme.colorScheme.error
                             filled -> MaterialTheme.colorScheme.onPrimaryContainer
                             else -> MaterialTheme.colorScheme.onSurface
                         }
-                        val shape = RoundedCornerShape(14.dp)
+                        val shape = RoundedCornerShape(12.dp)
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(56.dp)
+                                .height(50.dp)
                                 .clip(shape)
                                 .background(bg)
-                                .border(if (active || isError) 1.75.dp else 1.dp, border, shape),
+                                .border(borderWidth, border, shape),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (c != null) {
                                 Text(
                                     c.toString(),
                                     fontFamily = Mono,
-                                    fontSize = 24.sp,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = textColor,
                                 )
@@ -309,7 +324,7 @@ fun CodeInput(
                                 Box(
                                     Modifier
                                         .width(2.dp)
-                                        .height(22.dp)
+                                        .height(20.dp)
                                         .graphicsLayer { alpha = cursorAlpha }
                                         .clip(RoundedCornerShape(1.dp))
                                         .background(MaterialTheme.colorScheme.primary),

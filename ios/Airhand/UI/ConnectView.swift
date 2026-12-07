@@ -3,8 +3,6 @@ import UIKit
 
 struct ConnectView: View {
     @Bindable var app: AppModel
-    @State private var digits = ""
-    @FocusState private var focused: Bool
     @State private var renaming: SavedDevice?
     @State private var newName = ""
     @State private var deleting: SavedDevice?
@@ -31,15 +29,23 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header
                     if case .disconnected(let p) = app.controller.server {
-                        serverProblemCard(Messages.problem(p))
+                        ServerProblemCard(message: Messages.problem(p)) {
+                            app.tab = .settings
+                        }
+                    }
+                    if let e = app.connectError {
+                        ConnectErrorBanner(message: e) {
+                            app.connectError = nil
+                        }
                     }
                     if let s = app.session, s.phase == .live, !app.showingSession {
-                        liveCard(s)
+                        LiveSessionCard(app: app, session: s)
                     }
                     if let t = app.terminal, Self.showsCard(t.phase), !app.showingTerminal {
-                        terminalCard(t)
+                        ActiveTerminalCard(app: app, terminal: t) {
+                            closingTerminal = true
+                        }
                     }
-                    codeCard
                     if app.account.signedIn {
                         cloudSection
                     }
@@ -50,10 +56,10 @@ struct ConnectView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(background)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .animation(.easeInOut(duration: 0.2), value: app.connectError)
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
@@ -162,7 +168,7 @@ struct ConnectView: View {
         }
     }
 
-    private static func showsCard(_ p: RemoteSession.Phase) -> Bool {
+    static func showsCard(_ p: RemoteSession.Phase) -> Bool {
         switch p {
         case .live, .reconnecting: return true
         default: return false
@@ -179,30 +185,6 @@ struct ConnectView: View {
         case .connecting: return L.t("server_connecting")
         case .disconnected(let p): return Messages.problem(p)
         }
-    }
-
-    private func serverProblemCard(_ message: String) -> some View {
-        HStack(spacing: 12) {
-            SettingsIconBadge(systemName: "wifi.exclamationmark", tint: Theme.bad, size: 32)
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button {
-                app.tab = .settings
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.bad)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L.t("tab_settings"))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.bad.opacity(0.25)))
     }
 
     private var header: some View {
@@ -263,162 +245,6 @@ struct ConnectView: View {
             .buttonStyle(.plain)
         }
         .padding(.top, 10)
-    }
-
-    private func liveCard(_ s: RemoteSession) -> some View {
-        Button { app.showingSession = true } label: {
-            HStack(spacing: 12) {
-                DeviceIcon(os: s.os, size: 40, onAccent: true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(s.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
-                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
-                }
-                Spacer()
-                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
-            }
-            .padding(14)
-            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func terminalCard(_ t: TerminalSession) -> some View {
-        Button { app.showingTerminal = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.hostName).font(.headline).foregroundStyle(.white)
-                    Text(L.t("terminal_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
-                }
-                Spacer()
-                Button { closingTerminal = true } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 40, height: 40).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L.t("terminal_close"))
-            }
-            .padding(14)
-            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
-    private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
-
-    private var codeCard: some View {
-        Card(padding: 20) {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(L.t("connect_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
-                        Spacer(minLength: 6)
-                        if !digits.isEmpty {
-                            Button {
-                                digits = ""
-                            } label: {
-                                Label(L.t("connect_clear"), systemImage: "xmark.circle.fill")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Theme.sub)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Theme.surface, in: Capsule())
-                                    .overlay(Capsule().stroke(Theme.stroke))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        PasteButton(payloadType: String.self) { strings in
-                            guard let code = strings.lazy.compactMap({ Code.find($0) }).first else {
-                                DispatchQueue.main.async { app.show(L.t("connect_no_code_in_clipboard")) }
-                                return
-                            }
-                            DispatchQueue.main.async { digits = code }
-                        }
-                        .labelStyle(.titleAndIcon)
-                        .controlSize(.small)
-                        .buttonBorderShape(.capsule)
-                        .tint(Theme.accentSoft)
-                    }
-                    Text(L.t("connect_hint")).font(.subheadline).foregroundStyle(Theme.sub)
-                }
-                CodeBoxes(digits: digits, focused: focused, error: app.connectError != nil)
-                    .contentShape(Rectangle())
-                    .onTapGesture { focused = true }
-                    .overlay {
-                        TextField("", text: $digits)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .focused($focused)
-                            .opacity(0.01)
-                            .onChange(of: digits) { _, v in onDigits(v) }
-                    }
-                if let e = app.connectError {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.bad)
-                        Text(e)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.bad)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
-                    .transition(.opacity)
-                }
-                HStack(spacing: 10) {
-                    let ready = Code.parse(digits) != nil
-                    let preferTerminal = app.settings.preferTerminal
-                    Button {
-                        if connectingTerminal { app.closeTerminal() } else { choose(terminal: true) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if connectingTerminal { ProgressView().tint(preferTerminal ? .white : Theme.accent) } else { Image(systemName: "terminal") }
-                            Text(L.t("terminal"))
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: preferTerminal, enabled: ready))
-                    Button {
-                        if connecting { app.closeSession() } else { choose(terminal: false) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if connecting { ProgressView().tint(preferTerminal ? Theme.accent : .white) } else { Image(systemName: "desktopcomputer") }
-                            Text(connecting ? L.t("connecting") : L.t("connect"))
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: !preferTerminal, enabled: ready))
-                }
-                Text(L.t("terminal_connect_hint")).font(.footnote).foregroundStyle(Theme.sub)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: app.connectError)
-    }
-
-    private func choose(terminal: Bool) {
-        if app.settings.preferTerminal != terminal { app.settings.preferTerminal = terminal }
-        if Code.parse(digits) != nil { submit() } else { focused = true }
-    }
-
-    private func onDigits(_ v: String) {
-        let clean = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
-        if clean != v { digits = clean; return }
-        if app.connectError != nil { app.connectError = nil }
-        if clean.count == 6 { submit() }
-    }
-
-    private func submit() {
-        guard let code = Code.parse(digits) else {
-            if digits.count == 6 { app.connectError = L.t("problem_invalid_code") }
-            return
-        }
-        focused = false
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code) }
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
@@ -532,12 +358,23 @@ struct ConnectView: View {
 
             if owned.isEmpty && saved.isEmpty {
                 Card {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemName: "folder", tint: Theme.sub, size: 32)
-                        Text(L.t("account_group_empty"))
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.sub)
-                            .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "folder", tint: Theme.sub, size: 32)
+                            Text(L.t("account_group_empty"))
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if selectedGroup == nil {
+                            Button {
+                                app.tab = .share
+                            } label: {
+                                Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                        }
                     }
                 }
             }
@@ -661,13 +498,23 @@ struct ConnectView: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.accent)
                                     Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                                Button {
-                                    app.authModal = .login
-                                } label: {
-                                    Label(L.t("account_sign_in_or_register"), systemImage: "person")
+                                VStack(spacing: 8) {
+                                    Button {
+                                        app.authModal = .login
+                                    } label: {
+                                        Label(L.t("account_sign_in_or_register"), systemImage: "person")
+                                    }
+                                    .buttonStyle(PrimaryButtonStyle())
+                                    Button {
+                                        app.tab = .share
+                                    } label: {
+                                        Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(SecondaryButtonStyle(tint: Theme.text))
                                 }
-                                .buttonStyle(PrimaryButtonStyle())
                             }
                         }
                     } else {
@@ -730,27 +577,34 @@ struct CodeBoxes: View {
     let error: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(0..<6, id: \.self) { i in
+                if i == 3 {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Theme.faint.opacity(0.45))
+                        .frame(width: 8, height: 2)
+                }
                 let ch = i < digits.count ? String(digits[digits.index(digits.startIndex, offsetBy: i)]) : ""
                 let filled = !ch.isEmpty
                 let active = focused && i == min(digits.count, 5)
+                let bg: Color = error ? Theme.badSoft.opacity(0.6) : (active ? Theme.card : (filled ? Theme.accentSoft.opacity(0.65) : Theme.surface))
+                let border: Color = error ? Theme.bad.opacity(0.85) : (active ? Theme.accent : (filled ? Theme.accent.opacity(0.4) : Theme.stroke))
+                let borderWidth: CGFloat = active ? 2 : (error ? 1.5 : (filled ? 1.25 : 1))
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(filled ? Theme.accentSoft.opacity(0.55) : Theme.surface)
+                        .fill(bg)
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            error ? Theme.bad.opacity(0.85) : (active ? Theme.accent : (filled ? Theme.accent.opacity(0.35) : Theme.stroke)),
-                            lineWidth: active || error ? 1.75 : 1,
-                        )
-                    Text(ch).font(.system(size: 26, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(Theme.text)
+                        .stroke(border, lineWidth: borderWidth)
+                    Text(ch)
+                        .font(.system(size: 23, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(error ? Theme.bad : Theme.text)
                     if active && ch.isEmpty {
-                        RoundedRectangle(cornerRadius: 1).fill(Theme.accent).frame(width: 2, height: 24)
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.accent).frame(width: 2, height: 20)
                             .modifier(Blink())
                     }
                 }
-                .frame(height: 58)
-                if i == 2 { Spacer().frame(width: 6) }
+                .frame(height: 50)
             }
         }
     }
@@ -781,22 +635,112 @@ struct ServerPill: View {
     }
 }
 
-private struct ModeButtonStyle: ButtonStyle {
-    var primary: Bool
-    var enabled: Bool
+struct ServerProblemCard: View {
+    let message: String
+    let onOpenSettings: () -> Void
 
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return configuration.label
-            .font(.headline.weight(.medium))
-            .foregroundStyle(primary ? Color.white : Theme.text)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Theme.gradient.opacity(primary ? (enabled ? 1 : 0.38) : 0), in: shape)
-            .background(Theme.cardHi, in: shape)
-            .overlay(shape.stroke(primary ? .clear : Theme.accent.opacity(0.45)))
-            .opacity(!primary && !enabled ? 0.6 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.spring(duration: 0.2), value: configuration.isPressed)
+    var body: some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(systemName: "wifi.exclamationmark", tint: Theme.bad, size: 32)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(action: onOpenSettings) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.bad)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L.t("tab_settings"))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.bad.opacity(0.25)))
+    }
+}
+
+struct ConnectErrorBanner: View {
+    let message: String
+    var onDismiss: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.bad)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(Theme.bad)
+                .fixedSize(horizontal: false, vertical: true)
+            if let onDismiss {
+                Spacer(minLength: 4)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.bad.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("close"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
+    }
+}
+
+struct LiveSessionCard: View {
+    let app: AppModel
+    let session: RemoteSession
+
+    var body: some View {
+        Button { app.showingSession = true } label: {
+            HStack(spacing: 12) {
+                DeviceIcon(os: session.os, size: 40, onAccent: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
+                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
+                }
+                Spacer()
+                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
+            }
+            .padding(14)
+            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ActiveTerminalCard: View {
+    let app: AppModel
+    let terminal: TerminalSession
+    let onClose: () -> Void
+
+    var body: some View {
+        Button { app.showingTerminal = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(terminal.hostName).font(.headline).foregroundStyle(.white)
+                    Text(L.t("terminal_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
+                }
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("terminal_close"))
+            }
+            .padding(14)
+            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 

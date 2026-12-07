@@ -3,6 +3,8 @@ package app.airhand.android.ui.phone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,13 +15,16 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,26 +36,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
@@ -70,13 +82,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -84,18 +99,22 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
 import app.airhand.android.ui.AuthModalMode
+import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.IconBadge
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsCard
+import app.airhand.android.ui.session.SessionActivity
+import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
 import app.airhand.android.ui.theme.Mono
@@ -105,13 +124,26 @@ import kotlinx.coroutines.launch
 fun ShareTab(
     modifier: Modifier,
     snackbar: SnackbarHostState,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    connectError: Pair<String?, String>?,
+    onClearConnectError: () -> Unit,
+    onConnect: (String) -> Unit,
+    onOpenTerminal: (String) -> Unit,
+    onCloseTerminal: () -> Unit,
     onOpenAuth: (AuthModalMode) -> Unit = {},
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by HostState.flow.collectAsState()
+    val server by app.controller.server.collectAsState()
     val acct by app.account.state.collectAsState()
+    val session by app.session.collectAsState()
+    val phase = session?.phase?.collectAsState()?.value
+    val terminal by app.terminal.collectAsState()
+    val termPhase = terminal?.phase?.collectAsState()?.value
+    var serverDetails by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
     var confirmKick by remember { mutableStateOf(false) }
@@ -122,6 +154,8 @@ fun ShareTab(
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
     val savedCode = remember(st.running, st.code) { app.hostCodes.load()?.code?.toString() }
+    val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
+    val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -161,20 +195,57 @@ fun ShareTab(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                stringResource(R.string.share_title),
+                stringResource(R.string.tab_share),
                 style = MaterialTheme.typography.titleLarge,
             )
-            if (st.running) {
-                ServerPill(st.server)
-            }
+            ServerPill(if (st.running) st.server else server) { serverDetails = true }
+        }
+
+        val s = session
+        if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
+            ActiveSessionCard(
+                name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                os = s.hostOs.collectAsState().value,
+                onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+                onDisconnect = { app.endSession(s) },
+            )
+        }
+        val t = terminal
+        if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
+            ActiveSessionCard(
+                name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
+                os = t.hostOs.collectAsState().value,
+                status = stringResource(R.string.terminal_active),
+                action = stringResource(R.string.terminal_close),
+                onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
+                onDisconnect = onCloseTerminal,
+            )
+        }
+
+        if (!st.running && server is ServerState.Disconnected) {
+            ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) })
         }
 
         if (!st.running) {
+            ConnectCodeCard(
+                app = app,
+                snackbar = snackbar,
+                code = code,
+                onCodeChange = onCodeChange,
+                connectError = connectError,
+                onClearConnectError = onClearConnectError,
+                busyCode = busyCode,
+                termBusyCode = termBusyCode,
+                onConnect = onConnect,
+                onOpenTerminal = onOpenTerminal,
+            )
+
+            SectionTitle(stringResource(R.string.share_title))
             SettingsCard(Modifier.padding(horizontal = 16.dp)) {
-                Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
-                            .size(64.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
@@ -183,23 +254,23 @@ fun ShareTab(
                             Icons.AutoMirrored.Outlined.ScreenShare,
                             null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         stringResource(R.string.share_intro_title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(5.dp))
                     Text(
                         stringResource(R.string.share_intro_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
@@ -216,16 +287,16 @@ fun ShareTab(
                         }
                     }
                     st.stoppedReason?.let {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = { start() },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .height(48.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -379,6 +450,20 @@ fun ShareTab(
                     Text(stringResource(R.string.share_stop))
                 }
             }
+
+            Spacer(Modifier.height(16.dp))
+            ConnectCodeCard(
+                app = app,
+                snackbar = snackbar,
+                code = code,
+                onCodeChange = onCodeChange,
+                connectError = connectError,
+                onClearConnectError = onClearConnectError,
+                busyCode = busyCode,
+                termBusyCode = termBusyCode,
+                onConnect = onConnect,
+                onOpenTerminal = onOpenTerminal,
+            )
         }
 
         HostBindingCard(
@@ -531,6 +616,297 @@ fun ShareTab(
     if (showA11yGuide) {
         AccessibilityGuide(onDismiss = { showA11yGuide = false })
     }
+    if (serverDetails) {
+        val activeServer = if (st.running) st.server else server
+        AlertDialog(
+            onDismissRequest = { serverDetails = false },
+            title = { Text(stringResource(R.string.server)) },
+            text = {
+                Text(Messages.server(ctx, activeServer), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+            confirmButton = { TextButton(onClick = { serverDetails = false }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+}
+
+@Composable
+private fun ConnectCodeCard(
+    app: AirhandApp,
+    snackbar: SnackbarHostState,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    connectError: Pair<String?, String>?,
+    onClearConnectError: () -> Unit,
+    busyCode: String?,
+    termBusyCode: String?,
+    onConnect: (String) -> Unit,
+    onOpenTerminal: (String) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
+    val codeFocus = remember { FocusRequester() }
+    val clipHasText = rememberClipHasText()
+    val idle = busyCode == null && termBusyCode == null
+
+    fun go(c: String) {
+        focus.clearFocus()
+        if (preferTerminal) onOpenTerminal(c) else onConnect(c)
+    }
+
+    fun choose(terminalMode: Boolean) {
+        if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
+        if (code.length == 6) {
+            focus.clearFocus()
+            if (terminalMode) onOpenTerminal(code) else onConnect(code)
+        } else {
+            runCatching { codeFocus.requestFocus() }
+        }
+    }
+
+    val errorMatches = connectError != null && (
+        connectError.first == null ||
+            connectError.first == code ||
+            Code.parse(code) == connectError.first ||
+            code.isEmpty()
+        )
+    val inputError = connectError != null && (connectError.first == code || Code.parse(code) == connectError.first)
+
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(18.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(R.string.connect_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    Text(
+                        stringResource(R.string.connect_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (idle) {
+                    if (code.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    onCodeChange("")
+                                    onClearConnectError()
+                                },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.Close, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    stringResource(R.string.connect_clear),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    } else if (clipHasText) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    val found = Code.find(app.clipboard.read())
+                                    if (found != null) {
+                                        onCodeChange(found)
+                                        onClearConnectError()
+                                        go(found)
+                                    } else {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                    }
+                                },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    stringResource(R.string.connect_paste),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            CodeInput(
+                value = code,
+                onValueChange = {
+                    onCodeChange(it)
+                    if (connectError != null) onClearConnectError()
+                },
+                onComplete = { go(it) },
+                enabled = idle,
+                isError = inputError,
+                modifier = Modifier.fillMaxWidth(),
+                focusRequester = codeFocus,
+            )
+            AnimatedVisibility(errorMatches) {
+                Surface(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Text(
+                            connectError?.second.orEmpty(),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val connectEnabled = termBusyCode == null
+                val terminalEnabled = busyCode == null
+                ModeButton(
+                    primary = !preferTerminal,
+                    enabled = connectEnabled,
+                    onClick = {
+                        if (busyCode != null) app.endSession() else choose(false)
+                    },
+                    modifier = Modifier.weight(1.35f),
+                ) {
+                    if (busyCode != null) {
+                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        Spacer(Modifier.width(7.dp))
+                        Text(stringResource(R.string.connecting), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Icon(
+                            Icons.Outlined.DesktopWindows,
+                            null,
+                            Modifier.size(18.dp),
+                            tint = if (!preferTerminal) LocalContentColor.current else MaterialTheme.colorScheme.primary.copy(alpha = if (connectEnabled) 1f else 0.38f),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(stringResource(R.string.connect), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                ModeButton(
+                    primary = preferTerminal,
+                    enabled = terminalEnabled,
+                    onClick = {
+                        if (termBusyCode != null) app.endTerminal() else choose(true)
+                    },
+                    modifier = Modifier.weight(0.95f),
+                ) {
+                    if (termBusyCode != null) {
+                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                    } else {
+                        Icon(
+                            Icons.Outlined.Terminal,
+                            null,
+                            Modifier.size(18.dp),
+                            tint = if (preferTerminal) LocalContentColor.current else MaterialTheme.colorScheme.primary.copy(alpha = if (terminalEnabled) 1f else 0.38f),
+                        )
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    Text(stringResource(R.string.terminal), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeButton(
+    primary: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(13.dp)
+    val pad = PaddingValues(horizontal = 12.dp)
+    if (primary) {
+        Button(
+            onClick = onClick,
+            modifier = modifier.height(46.dp),
+            enabled = enabled,
+            shape = shape,
+            contentPadding = pad,
+            content = content,
+        )
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = modifier.height(46.dp),
+            enabled = enabled,
+            shape = shape,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            contentPadding = pad,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun rememberClipHasText(): Boolean {
+    val ctx = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var has by remember { mutableStateOf(false) }
+    DisposableEffect(owner) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        fun check() {
+            has = runCatching {
+                cm.hasPrimaryClip() && cm.primaryClipDescription?.let {
+                    it.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || it.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+                } == true
+            }.getOrDefault(false)
+        }
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { check() }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) check() }
+        owner.lifecycle.addObserver(obs)
+        cm.addPrimaryClipChangedListener(listener)
+        check()
+        onDispose {
+            owner.lifecycle.removeObserver(obs)
+            cm.removePrimaryClipChangedListener(listener)
+        }
+    }
+    return has
 }
 
 @Composable
