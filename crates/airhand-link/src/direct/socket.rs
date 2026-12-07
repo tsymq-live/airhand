@@ -330,3 +330,14 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let (wrapped, punch) = wrap_std(socket, &runtime)?;
     Ok((wrapped, punch, runtime))
 }
+
+pub(crate) fn bind_bypass(
+    peer: SocketAddr,
+    uplink: &crate::bypass::PhysicalUplink,
+) -> io::Result<Bound> {
+    let runtime =
+        quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let socket = crate::udp::bind_on_uplink(peer, uplink)?;
+    let (wrapped, punch) = wrap_std(socket, &runtime)?;
+    Ok((wrapped, punch, runtime))
+}

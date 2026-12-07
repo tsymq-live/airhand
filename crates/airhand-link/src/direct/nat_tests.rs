@@ -18,8 +18,9 @@ use super::host::{DirectHub, HostLink};
 use super::portmap::PortMapper;
 use super::socket::{self, AuxSpawner};
 use crate::debug::{ControllerDirectState, HostDirectState};
-use crate::lanes::Inbox;
-use crate::paths::{DatagramSender, Paths};
+use crate::lanes::{Inbox, Via};
+use crate::net::DirectTransport;
+use crate::paths::{DatagramSender, PathKind, Paths};
 use crate::secure::test_lane;
 use crate::tasks::OwnedTask;
 use crate::tests::quic_pair;
@@ -452,7 +453,10 @@ async fn run_nat_scenario(
         super::controller::Session {
             endpoint: ctrl_ep,
             punch: ctrl_punch,
+            primary_kind: PathKind::System,
+            alt: None,
             reflectors: Arc::new(Mutex::new(reflectors())),
+            bypass_reflectors: Arc::default(),
             portmap: PortMapper::disabled(),
             session_id: 1,
             observed: ctrl_initial_obs,
@@ -643,4 +647,232 @@ async fn legacy_three_field_peer_compat_succeeds() {
     .await;
     assert!(hd && cd);
     assert_eq!(h.round, 1);
+}
+
+#[tokio::test]
+async fn dual_direct_hot_standby_and_failover() {
+    let runtime = quinn::default_runtime().expect("tokio runtime");
+    let net = SimNetwork::new(SimNatMode::PortRestrictedCone, SimNatMode::PortRestrictedCone);
+
+    let mk_ep = |is_host: bool| {
+        let raw = SimUdpSocket::bind(Arc::clone(&net), is_host);
+        let (wrapped, punch) = socket::wrap_async(raw, None);
+        let ep = Endpoint::new_with_abstract_socket(
+            EndpointConfig::default(),
+            None,
+            wrapped,
+            runtime.clone(),
+        )
+        .unwrap();
+        (ep, punch)
+    };
+
+    let (host_sys_ep, host_sys_punch) = mk_ep(true);
+    let (host_alt_ep, host_alt_punch) = mk_ep(true);
+    let (ctrl_sys_ep, ctrl_sys_punch) = mk_ep(false);
+    let (ctrl_alt_ep, ctrl_alt_punch) = mk_ep(false);
+
+    let (host_relay, ctrl_relay) = quic_pair().await;
+    let host_alt_tr = DirectTransport {
+        endpoint: host_alt_ep,
+        punch: host_alt_punch,
+        kind: PathKind::PhysicalBypass,
+    };
+    let (hub, _hub_task) = DirectHub::start_with_alt(
+        &host_sys_ep,
+        &host_sys_punch,
+        &host_relay,
+        PathKind::System,
+        Some(host_alt_tr),
+        reflectors(),
+    )
+    .unwrap();
+    hub.update_reflectors(reflectors());
+
+    let host_paths = Paths::new(host_relay);
+    let (host_sealer, mut host_opener) = test_lane(false);
+    let host_datagrams = DatagramSender::new(1, host_paths.clone(), host_sealer);
+    let (echo_tx, echoes) = mpsc::channel(32);
+    let host_inbox = Inbox::new();
+    let (out, mut ctrl_rx, _bulk_rx) = crate::host::queue::channel();
+    let (answers_tx, answers_rx) = mpsc::channel(8);
+    let (kf_tx, _) = mpsc::channel(4);
+    let started = Arc::new(Notify::new());
+    let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
+
+    let host_initial_obs = net
+        .lock()
+        .unwrap()
+        .host
+        .outbound(45000, reflectors()[0]);
+
+    let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        link: HostLink {
+            hub: hub.clone(),
+            observed: host_initial_obs,
+        },
+        session_id: 1,
+        paths: host_paths.clone(),
+        datagrams: host_datagrams,
+        echoes,
+        feed: host_inbox.feed.clone(),
+        out,
+        answers: answers_rx,
+        acks: Arc::new(OnceLock::new()),
+        keyframe: kf_tx.downgrade(),
+        started: started.clone(),
+        debug: host_debug.clone(),
+    })));
+
+    let ctrl_paths = Paths::new(ctrl_relay);
+    let ctrl_inbox = Inbox::new();
+    let (offers_tx, offers_rx) = mpsc::channel(8);
+    let ctrl_debug = Arc::new(Mutex::new(ControllerDirectState::default()));
+
+    let ctrl_initial_obs = net
+        .lock()
+        .unwrap()
+        .ctrl
+        .outbound(45000, reflectors()[0]);
+
+    let ans_tx_clone = answers_tx.clone();
+    let ctrl_task = OwnedTask(tokio::spawn(super::controller::run(
+        super::controller::Session {
+            endpoint: ctrl_sys_ep,
+            punch: ctrl_sys_punch,
+            primary_kind: PathKind::System,
+            alt: Some(DirectTransport {
+                endpoint: ctrl_alt_ep,
+                punch: ctrl_alt_punch,
+                kind: PathKind::PhysicalBypass,
+            }),
+            reflectors: Arc::new(Mutex::new(reflectors())),
+            bypass_reflectors: Arc::new(Mutex::new(reflectors())),
+            portmap: PortMapper::disabled(),
+            session_id: 1,
+            observed: ctrl_initial_obs,
+            paths: ctrl_paths.clone(),
+            feed: ctrl_inbox.feed.clone(),
+            offers: offers_rx,
+            answer: Box::new(move |offer: DirectOffer| {
+                let _ = ans_tx_clone.try_send(offer);
+            }),
+            debug: ctrl_debug.clone(),
+        },
+    )));
+
+    let bridge_task = OwnedTask(tokio::spawn(async move {
+        while let Some(bytes) = ctrl_rx.recv().await {
+            if let Ok(HostMsg::Direct(offer)) = framing::decode_known(&bytes[framing::PREFIX..]) {
+                let _ = offers_tx.send(offer).await;
+            }
+        }
+    }));
+
+    let host_paths_echo = host_paths.clone();
+    let mut ctrl_dgrams = ctrl_inbox.datagrams;
+    let echo_task = OwnedTask(tokio::spawn(async move {
+        while let Some((via, raw)) = ctrl_dgrams.recv().await {
+            if let Some(airhand_proto::session::HostDatagram::Probe { t }) =
+                crate::transport::open_datagram(&mut host_opener, &raw)
+            {
+                let delay = match via {
+                    Via::Relay => Duration::from_millis(120),
+                    Via::Direct | Via::DirectAlt => match host_paths_echo.direct_slot_kind(via) {
+                        Some(PathKind::PhysicalBypass) => Duration::from_millis(5),
+                        _ => Duration::from_millis(60),
+                    },
+                };
+                let tx = echo_tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = tx.send((via, t)).await;
+                });
+            }
+        }
+    }));
+
+    started.notify_one();
+
+    // 1. Both primary and secondary (hot-standby) direct slots must attach on both peers.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if host_paths.direct().is_some()
+                && host_paths.alt_direct().is_some()
+                && ctrl_paths.direct().is_some()
+                && ctrl_paths.alt_direct().is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for dual direct hot-standby slots");
+
+    assert_ne!(
+        host_paths.direct_slot_kind(Via::Direct),
+        host_paths.direct_slot_kind(Via::DirectAlt)
+    );
+    assert_ne!(
+        ctrl_paths.direct_slot_kind(Via::Direct),
+        ctrl_paths.direct_slot_kind(Via::DirectAlt)
+    );
+
+    // 2. Host selector must promote/keep the lower-latency PhysicalBypass direct slot for media.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if host_paths.media_is_direct()
+                && host_paths.active_direct_kind() == Some(PathKind::PhysicalBypass)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for host selector to activate PhysicalBypass direct path");
+
+    // 3. Simulate PhysicalBypass path failure; host must fail over immediately to System standby.
+    let active_bypass = host_paths.direct().expect("active bypass conn");
+    active_bypass.close(0u32.into(), b"simulate_drop");
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if host_paths.media_is_direct()
+                && host_paths.active_direct_kind() == Some(PathKind::System)
+                && host_paths.alt_direct().is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for immediate failover to surviving System direct slot");
+
+    let ctrl_surviving = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ctrl_paths.direct().is_some() && ctrl_paths.alt_direct().is_none() {
+                break true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for controller to keep surviving direct slot");
+    assert!(ctrl_surviving);
+    assert!(host_paths.media_is_direct());
+
+    drop(echo_task);
+    drop(ctrl_inbox.audio);
+    drop(ctrl_inbox.bulk);
+    drop(ctrl_inbox.files);
+    drop(ctrl_inbox.control);
+    drop(ctrl_inbox.video);
+    drop(kf_tx);
+    drop(host_inbox);
+    drop(bridge_task);
+    drop(ctrl_task);
+    drop(host_task);
 }

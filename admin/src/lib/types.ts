@@ -698,6 +698,14 @@ export interface HostDirectDebug {
   portMappedAddr?: string | null;
   directMethod?: string | null;
   prflxDiscovered?: number;
+  activeDirectKind?: string | null;
+  altDirectPeerAddr?: string | null;
+  altDirectKind?: string | null;
+  altDirectQuic?: QuicLinkStats | null;
+  selectorAltDirectRttMs?: number | null;
+  selectorRelayScoreMs?: number | null;
+  selectorDirectScoreMs?: number | null;
+  selectorAltDirectScoreMs?: number | null;
 }
 
 export interface HostSessionDebug {
@@ -716,6 +724,11 @@ export interface HostSessionDebug {
   awdlActive: boolean | null;
   streams: HostStreamDebug[];
   nodeLatencies: NodeLatencyItem[];
+  tunDetected?: boolean | null;
+  tunIface?: string | null;
+  physicalUplink?: string | null;
+  tunBypassStatus?: string | null;
+  signalingPathKind?: string | null;
 }
 
 export interface ControllerStreamDebug {
@@ -783,6 +796,15 @@ export interface ControllerSessionDebug {
   streams: ControllerStreamDebug[];
   frontend: ControllerFrontendDebug | null;
   nodeLatencies: NodeLatencyItem[];
+  tunDetected?: boolean | null;
+  tunIface?: string | null;
+  physicalUplink?: string | null;
+  tunBypassStatus?: string | null;
+  signalingPathKind?: string | null;
+  activeDirectKind?: string | null;
+  altDirectPeerAddr?: string | null;
+  altDirectKind?: string | null;
+  altDirectQuic?: QuicLinkStats | null;
 }
 
 export interface RelaySessionDebug {

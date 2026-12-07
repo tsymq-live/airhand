@@ -43,7 +43,7 @@ use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
-pub use link::{Established, establish, establish_with_relays};
+pub use link::{Established, establish, establish_with_relays, establish_with_relays_uplink};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 
@@ -397,8 +397,12 @@ struct Live {
     conn: Connection,
     endpoint: Endpoint,
     punch: direct::Punch,
+    primary_kind: crate::paths::PathKind,
+    alt_direct: Option<net::DirectTransport>,
     reflectors: Arc<Mutex<Vec<SocketAddr>>>,
+    bypass_reflectors: Arc<Mutex<Vec<SocketAddr>>>,
     portmap: Arc<direct::portmap::PortMapper>,
+    tun_env: crate::bypass::TunEnvironment,
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
     pending: Pending,
@@ -409,6 +413,9 @@ struct ControllerDebugCollector {
     os: String,
     version: String,
     socks5_proxy: bool,
+    primary_kind: crate::paths::PathKind,
+    alt_local_addr: Option<SocketAddr>,
+    tun_env: crate::bypass::TunEnvironment,
     paths: crate::paths::Paths,
     direct_debug: Arc<Mutex<crate::debug::ControllerDirectState>>,
     merge_debug: Vec<crate::debug::MergeDebug>,
@@ -424,13 +431,34 @@ impl ControllerDebugCollector {
         let direct_state = self.direct_debug.lock().unwrap().clone();
         let direct_conn = self.paths.direct();
         let direct_connected = direct_conn.is_some();
+        let addr_for = |kind: crate::paths::PathKind| {
+            if kind == self.primary_kind {
+                self.local_addr
+            } else {
+                self.alt_local_addr.or(self.local_addr)
+            }
+        };
+        let active_kind = self.paths.active_direct_kind();
+        let direct_local = addr_for(active_kind.unwrap_or(self.primary_kind));
         let direct_peer_addr = direct_conn
             .as_ref()
             .map(|c| crate::debug::canonical_addr(c.remote_address()))
             .or(direct_state.direct_peer_addr);
         let direct_quic = direct_conn
             .as_ref()
-            .map(|c| crate::debug::quic_stats(c, self.local_addr));
+            .map(|c| crate::debug::quic_stats(c, direct_local));
+        let active_direct_kind = active_kind
+            .map(|k| k.label().to_string())
+            .or_else(|| direct_conn.is_none().then_some(direct_state.active_direct_kind).flatten());
+        let alt_pair = self.paths.alt_direct();
+        let (alt_direct_peer_addr, alt_direct_kind, alt_direct_quic) = match alt_pair {
+            Some((c, k)) => (
+                Some(crate::debug::canonical_addr(c.remote_address())),
+                Some(k.label().to_string()),
+                Some(crate::debug::quic_stats(&c, addr_for(k))),
+            ),
+            None => (None, None, None),
+        };
         let relay_quic = Some(crate::debug::quic_stats(self.paths.relay(), self.local_addr));
         let media_path = if self.paths.media_is_direct() || st.direct {
             "direct".to_string()
@@ -475,6 +503,15 @@ impl ControllerDebugCollector {
             streams,
             frontend,
             node_latencies,
+            tun_detected: Some(self.tun_env.tun_detected),
+            tun_iface: self.tun_env.tun_iface.clone(),
+            physical_uplink: self.tun_env.physical.as_ref().map(|u| u.display_label()),
+            tun_bypass_status: Some(self.tun_env.status.clone()),
+            signaling_path_kind: Some(self.primary_kind.label().to_string()),
+            active_direct_kind,
+            alt_direct_peer_addr,
+            alt_direct_kind,
+            alt_direct_quic,
         }
     }
 }
@@ -697,12 +734,16 @@ impl ControllerService {
             }
         };
 
-        let link = establish_with_relays(
+        let uplink = (live.primary_kind == crate::paths::PathKind::PhysicalBypass)
+            .then_some(live.tun_env.physical.as_ref())
+            .flatten();
+        let link = establish_with_relays_uplink(
             &live.endpoint,
             &live.router,
             &live.conn,
             grant.session_id,
             &grant.relays,
+            uplink,
             initiator,
         )
         .await
@@ -744,7 +785,10 @@ impl ControllerService {
                 Box::pin(direct::controller::run(direct::controller::Session {
                     endpoint: live.endpoint.clone(),
                     punch: live.punch.clone(),
+                    primary_kind: live.primary_kind,
+                    alt: live.alt_direct.clone(),
                     reflectors: live.reflectors.clone(),
+                    bypass_reflectors: live.bypass_reflectors.clone(),
                     portmap: live.portmap.clone(),
                     session_id: grant.session_id,
                     observed: grant.observed,
@@ -770,13 +814,25 @@ impl ControllerService {
         };
         let merge_debug = link.receiver.merge_debug();
         let local_addr = live.endpoint.local_addr().ok();
+        let alt_local_addr = live
+            .alt_direct
+            .as_ref()
+            .and_then(|a| a.endpoint.local_addr().ok());
         let relay_node_id = link.relay_node_id.clone();
         let stats = Arc::new(Mutex::new(session::Stats::default()));
         let debug = Arc::new(ControllerDebugCollector {
             name: self.inner.cfg.name.clone(),
             os: self.inner.cfg.os.clone(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: self
+                .inner
+                .cfg
+                .app_version
+                .clone()
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
             socks5_proxy: self.inner.cfg.socks5_proxy.is_some(),
+            primary_kind: live.primary_kind,
+            alt_local_addr,
+            tun_env: live.tun_env.clone(),
             paths: link.paths.clone(),
             direct_debug,
             merge_debug,
@@ -1148,8 +1204,13 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
     let allow_probe = cfg.socks5_proxy.is_none();
     let reflectors = Arc::new(Mutex::new(sig.server_addrs.clone()));
-    let portmap = if allow_probe && sig.punch.is_active() {
-        match sig.endpoint.local_addr() {
+    let bypass_reflectors = Arc::new(Mutex::new(sig.bypass_server_addrs.clone()));
+    let (pm_ep, pm_punch) = match (&sig.alt_direct, sig.primary_kind) {
+        (Some(a), _) if a.kind == crate::paths::PathKind::PhysicalBypass => (&a.endpoint, &a.punch),
+        _ => (&sig.endpoint, &sig.punch),
+    };
+    let portmap = if allow_probe && pm_punch.is_active() {
+        match pm_ep.local_addr() {
             Ok(local) if local.port() != 0 => direct::portmap::PortMapper::start(local.port()),
             _ => direct::portmap::PortMapper::disabled(),
         }
@@ -1160,8 +1221,12 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
         punch: sig.punch.clone(),
+        primary_kind: sig.primary_kind,
+        alt_direct: sig.alt_direct.clone(),
         reflectors: reflectors.clone(),
+        bypass_reflectors: bypass_reflectors.clone(),
         portmap,
+        tun_env: sig.tun_env.clone(),
         router,
         tx: tx.clone(),
         pending: pending.clone(),
@@ -1173,7 +1238,10 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let tx_probe = tx.clone();
     let inner_probe = inner.clone();
     let probe_refl = reflectors;
+    let probe_bypass_refl = bypass_reflectors;
     let base_addrs = sig.server_addrs;
+    let bypass_base_addrs = sig.bypass_server_addrs;
+    let physical_uplink = sig.tun_env.physical.clone();
     let _probe_task = OwnedTask(tokio::spawn(async move {
         if !allow_probe {
             while probe_rx.recv().await.is_some() {}
@@ -1190,6 +1258,15 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                     nodes = next;
                     let refls = crate::probe::resolve_reflectors(&base_addrs, &nodes).await;
                     *probe_refl.lock().unwrap() = refls;
+                    if let Some(ref up) = physical_uplink {
+                        let bypass_refls = crate::probe::resolve_reflectors_with_uplink(
+                            &bypass_base_addrs,
+                            &nodes,
+                            Some(up),
+                        )
+                        .await;
+                        *probe_bypass_refl.lock().unwrap() = bypass_refls;
+                    }
                 }
                 _ = interval.tick() => {
                     if nodes.is_empty() {
@@ -1198,7 +1275,8 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 }
             }
             if !nodes.is_empty() {
-                let latencies = crate::probe::probe_nodes(&nodes).await;
+                let latencies =
+                    crate::probe::probe_nodes_with_uplink(&nodes, physical_uplink.as_ref()).await;
                 if !latencies.is_empty() {
                     *inner_probe.last_latencies.lock().unwrap() = latencies.clone();
                     let _ = tx_probe.try_send(ClientMsg::ReportLatency { latencies });

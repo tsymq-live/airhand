@@ -350,6 +350,9 @@ where
     let collector = Arc::new(super::HostSessionCollector {
         started_at: std::time::Instant::now(),
         socks5_proxy: inc.debug.socks5_proxy(),
+        primary_kind: inc.debug.signaling_path_kind(),
+        alt_local_addr: inc.debug.alt_local_addr(),
+        tun_env: inc.debug.tun_env(),
         paths: io.paths.clone(),
         frames: io.frames.clone(),
         local_addr: io.local_addr,

@@ -235,14 +235,15 @@ mod tests {
     }
 
     #[test]
-    fn deprioritizes_virtual_adapters_cgnat_apipa_and_fake_ip_ranges() {
+    fn deprioritizes_virtual_adapters_and_excludes_fake_ip_tun_ranges() {
         let mut vpn = iface("wg0", "10.200.0.2");
         vpn.is_p2p = true;
         let interfaces = [
             iface("docker0", "172.17.0.1"),
             iface("veth1234", "172.18.0.2"),
             iface("vmnet8", "192.168.152.1"),
-            iface("eth0", "198.18.0.5"),
+            iface("Clash", "198.18.0.5"),
+            iface("Clash", "fdfe:dcba:9876::1"),
             iface("eth1", "169.254.12.34"),
             vpn,
             iface("tailscale0", "100.64.10.2"),
@@ -268,11 +269,9 @@ mod tests {
             .iter()
             .position(|a| *a == "172.17.0.1:5000".parse::<SocketAddr>().unwrap())
             .unwrap();
-        let fake_idx = out
-            .iter()
-            .position(|a| *a == "198.18.0.5:5000".parse::<SocketAddr>().unwrap())
-            .unwrap();
         assert!(1 < vpn_idx && 1 < tail_idx);
-        assert!(vpn_idx < docker_idx && tail_idx < fake_idx);
+        assert!(vpn_idx < docker_idx);
+        assert!(!out.contains(&"198.18.0.5:5000".parse::<SocketAddr>().unwrap()));
+        assert!(!out.contains(&"[fdfe:dcba:9876::1]:5000".parse::<SocketAddr>().unwrap()));
     }
 }

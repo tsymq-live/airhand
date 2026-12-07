@@ -402,6 +402,8 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
             .map(|l| {
                 l.with_store(Arc::new(FileTrust::default()))
                     .with_socks5_proxy(socks5.clone())
+                    .with_smart_tun_routing(proxy.smart_tun_routing)
+                    .with_app_version(env!("CARGO_PKG_VERSION"))
             })
             .unwrap_or_else(|e| {
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
@@ -412,6 +414,8 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
                     os,
                     auth_token: None,
                     socks5_proxy: socks5,
+                    smart_tun_routing: proxy.smart_tun_routing,
+                    app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                 }
             }),
     )
@@ -427,12 +431,13 @@ pub fn apply_proxy(cfg: &ProxyConfig) {
     *PROXY.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     LINK.send_if_modified(|link| {
         let next_socks = cfg.to_socks5_for_link(&link.server);
-        if link.socks5_proxy == next_socks {
+        if link.socks5_proxy == next_socks && link.smart_tun_routing == cfg.smart_tun_routing {
             return false;
         }
         info!(
             socks5 = next_socks.is_some(),
-            "SOCKS5 proxy settings changed, rebuilding relay link"
+            smart_tun = cfg.smart_tun_routing,
+            "Proxy or smart TUN routing settings changed, rebuilding relay link"
         );
         let choice = ServerChoice::of(link);
         *link = new_link_with_proxy(&choice.server, &choice.fingerprint, cfg);
@@ -1845,6 +1850,9 @@ fn parse_proxy(doc: &DocumentMut) -> ProxyConfig {
     if let Some(v) = t.get("no_proxy").and_then(Item::as_str) {
         p.no_proxy = v.trim().to_string();
     }
+    if let Some(v) = t.get("smart_tun_routing").and_then(Item::as_bool) {
+        p.smart_tun_routing = v;
+    }
     p
 }
 
@@ -1863,6 +1871,7 @@ fn write_proxy_in_doc(doc: &mut DocumentMut, cfg: &ProxyConfig, sealed: Option<&
         t.remove("password");
     }
     t["no_proxy"] = toml_edit::value(&cfg.no_proxy);
+    t["smart_tun_routing"] = toml_edit::value(cfg.smart_tun_routing);
     Ok(())
 }
 
@@ -3327,6 +3336,7 @@ mod tests {
             username: "u1".into(),
             password: "pw!".into(),
             no_proxy: "localhost,.local".into(),
+            smart_tun_routing: false,
         };
         let sealed = secret::seal_bytes(proxy.password.as_bytes(), secret::Kind::ProxyPassword)
             .unwrap();

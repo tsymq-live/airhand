@@ -765,6 +765,8 @@ const en: Record<MsgKey, Msg> = {
   "settings.proxy.testBtn": "Test connection",
   "settings.proxy.saveBtn": "Save proxy",
   "settings.proxy.saved": "Proxy settings saved and applied",
+  "settings.proxy.smartTun": "Smart TUN routing (race physical uplink)",
+  "settings.proxy.smartTunHint": "When a system TUN/VPN proxy is detected, race both TUN and the physical NIC and keep the lower-latency, lower-jitter path with hot standby",
   "gpu.title": "Encoding GPU",
   "gpu.selectLabel": "GPU preference",
   "gpu.auto": "Automatic",

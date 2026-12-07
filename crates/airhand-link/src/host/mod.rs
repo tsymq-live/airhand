@@ -84,6 +84,9 @@ pub trait HostEvents: Send + Sync + 'static {
 pub(crate) struct HostSessionCollector {
     pub(crate) started_at: Instant,
     pub(crate) socks5_proxy: bool,
+    pub(crate) primary_kind: crate::paths::PathKind,
+    pub(crate) alt_local_addr: Option<SocketAddr>,
+    pub(crate) tun_env: crate::bypass::TunEnvironment,
     pub(crate) paths: crate::paths::Paths,
     pub(crate) frames: Vec<Arc<write::FrameStreams>>,
     pub(crate) local_addr: Option<SocketAddr>,
@@ -110,10 +113,22 @@ impl HostSessionCollector {
         } else if direct_state.media_path.is_empty() {
             direct_state.media_path = "relay".into();
         }
+        let addr_for = |kind: crate::paths::PathKind| {
+            if kind == self.primary_kind {
+                self.local_addr
+            } else {
+                self.alt_local_addr.or(self.local_addr)
+            }
+        };
+        let direct_local = addr_for(self.paths.active_direct_kind().unwrap_or(self.primary_kind));
         let direct_quic = self
             .paths
             .direct()
-            .map(|c| crate::debug::quic_stats(&c, self.local_addr));
+            .map(|c| crate::debug::quic_stats(&c, direct_local));
+        let alt_direct_quic = self
+            .paths
+            .alt_direct()
+            .map(|(c, k)| crate::debug::quic_stats(&c, addr_for(k)));
         let relay_quic = Some(crate::debug::quic_stats(self.paths.relay(), self.local_addr));
         HostSessionDebug {
             hostname: snap.hostname,
@@ -129,12 +144,17 @@ impl HostSessionCollector {
             socks5_proxy: self.socks5_proxy,
             relay_node_id: self.relay_node_id.clone(),
             relay_quic,
-            direct: direct_state.into_proto(direct_quic),
+            direct: direct_state.into_proto(direct_quic, alt_direct_quic),
             audio_enabled: snap.audio_enabled,
             mic_active: snap.mic_active,
             awdl_active: snap.awdl_active,
             streams: snap.streams,
             node_latencies,
+            tun_detected: Some(self.tun_env.tun_detected),
+            tun_iface: self.tun_env.tun_iface.clone(),
+            physical_uplink: self.tun_env.physical.as_ref().map(|u| u.display_label()),
+            tun_bypass_status: Some(self.tun_env.status.clone()),
+            signaling_path_kind: Some(self.primary_kind.label().to_string()),
         }
     }
 }
@@ -169,6 +189,24 @@ impl HostDebugSlot {
         self.registry.as_ref().is_some_and(|r| r.socks5_proxy)
     }
 
+    pub(crate) fn signaling_path_kind(&self) -> crate::paths::PathKind {
+        self.registry
+            .as_ref()
+            .map(|r| r.signaling_path_kind)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn alt_local_addr(&self) -> Option<SocketAddr> {
+        self.registry.as_ref().and_then(|r| r.alt_local_addr)
+    }
+
+    pub(crate) fn tun_env(&self) -> crate::bypass::TunEnvironment {
+        self.registry
+            .as_ref()
+            .map(|r| r.tun_env.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn register(
         &self,
         session_id: u64,
@@ -190,14 +228,25 @@ impl HostDebugSlot {
 
 pub(crate) struct HostDebugRegistry {
     socks5_proxy: bool,
+    signaling_path_kind: crate::paths::PathKind,
+    alt_local_addr: Option<SocketAddr>,
+    tun_env: crate::bypass::TunEnvironment,
     sessions: Mutex<HashMap<u64, Arc<HostSessionCollector>>>,
     last_latencies: Mutex<Vec<NodeLatency>>,
 }
 
 impl HostDebugRegistry {
-    fn new(socks5_proxy: bool) -> Self {
+    fn new(
+        socks5_proxy: bool,
+        signaling_path_kind: crate::paths::PathKind,
+        alt_local_addr: Option<SocketAddr>,
+        tun_env: crate::bypass::TunEnvironment,
+    ) -> Self {
         Self {
             socks5_proxy,
+            signaling_path_kind,
+            alt_local_addr,
+            tun_env,
             sessions: Mutex::default(),
             last_latencies: Mutex::default(),
         }
@@ -354,14 +403,22 @@ where
     events.server(ServerState::Connected);
     let (router, _router) = Router::start(&sig.conn);
     let direct = if link.socks5_proxy.is_none() {
-        DirectHub::start(&sig.endpoint, &sig.punch, &sig.conn)
-            .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
-            .ok()
+        DirectHub::start_with_alt(
+            &sig.endpoint,
+            &sig.punch,
+            &sig.conn,
+            sig.primary_kind,
+            sig.alt_direct.clone(),
+            sig.bypass_server_addrs.clone(),
+        )
+        .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
+        .ok()
     } else {
         None
     };
     if let Some((ref hub, _)) = direct {
         hub.update_reflectors(sig.server_addrs.clone());
+        hub.update_bypass_reflectors(sig.bypass_server_addrs.clone());
     }
 
     let allow_probe = link.socks5_proxy.is_none();
@@ -369,6 +426,8 @@ where
     let (lat_tx, mut lat_rx) = mpsc::channel::<Vec<NodeLatency>>(4);
     let probe_hub = direct.as_ref().map(|(h, _)| h.clone());
     let base_addrs = sig.server_addrs;
+    let bypass_base_addrs = sig.bypass_server_addrs;
+    let physical_uplink = sig.tun_env.physical.clone();
     let _probe_task = OwnedTask(tokio::spawn(async move {
         if !allow_probe {
             while probe_rx.recv().await.is_some() {}
@@ -386,6 +445,15 @@ where
                     if let Some(ref hub) = probe_hub {
                         let refls = crate::probe::resolve_reflectors(&base_addrs, &nodes).await;
                         hub.update_reflectors(refls);
+                        if let Some(ref up) = physical_uplink {
+                            let bypass_refls = crate::probe::resolve_reflectors_with_uplink(
+                                &bypass_base_addrs,
+                                &nodes,
+                                Some(up),
+                            )
+                            .await;
+                            hub.update_bypass_reflectors(bypass_refls);
+                        }
                     }
                 }
                 _ = interval.tick() => {
@@ -395,7 +463,8 @@ where
                 }
             }
             if !nodes.is_empty() {
-                let latencies = crate::probe::probe_nodes(&nodes).await;
+                let latencies =
+                    crate::probe::probe_nodes_with_uplink(&nodes, physical_uplink.as_ref()).await;
                 if !latencies.is_empty() && lat_tx.send(latencies).await.is_err() {
                     break;
                 }
@@ -407,7 +476,13 @@ where
     }
 
     let mut sessions: JoinSet<u64> = JoinSet::new();
-    let debug_reg = Arc::new(HostDebugRegistry::new(link.socks5_proxy.is_some()));
+    let alt_local_addr = sig.alt_direct.as_ref().and_then(|a| a.endpoint.local_addr().ok());
+    let debug_reg = Arc::new(HostDebugRegistry::new(
+        link.socks5_proxy.is_some(),
+        sig.primary_kind,
+        alt_local_addr,
+        sig.tun_env,
+    ));
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
     let mut rekey_again = false;
     loop {

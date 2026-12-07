@@ -757,6 +757,8 @@ export default {
   "settings.proxy.testBtn": "测试连接",
   "settings.proxy.saveBtn": "保存代理设置",
   "settings.proxy.saved": "代理设置已保存生效",
+  "settings.proxy.smartTun": "智能 TUN 择优路由（物理网卡竞速）",
+  "settings.proxy.smartTunHint": "检测到 TUN/VPN 虚拟网卡代理时，同时测速物理直连与代理通道，自动择优并保留热备切换",
   "gpu.title": "编码显卡",
   "gpu.selectLabel": "显卡选择",
   "gpu.auto": "自动选择",

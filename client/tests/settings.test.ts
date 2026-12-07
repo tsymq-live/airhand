@@ -48,6 +48,7 @@ function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record
       username: "",
       hasPassword: false,
       noProxy: "",
+      smartTunRouting: true,
     },
     host: {
       code: null,
