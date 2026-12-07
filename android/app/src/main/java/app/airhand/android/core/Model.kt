@@ -182,18 +182,121 @@ enum class OsKind(val wire: String) {
     val isPhone: Boolean get() = this == ANDROID || this == IOS
 
     companion object {
+        private val IOS_WORD = Regex("""\bios\b|\bios\d""")
+
         fun fromWire(s: String?): OsKind = entries.firstOrNull { it.wire == s && s.isNotEmpty() } ?: UNKNOWN
 
         fun of(os: String?): OsKind {
             val s = os?.lowercase() ?: return UNKNOWN
             return when {
-                s.startsWith("android") -> ANDROID
-                s.startsWith("ios") || s.startsWith("ipados") -> IOS
+                s.contains("android") -> ANDROID
+                s.startsWith("ios") || s.startsWith("ipados") || s.contains("iphone") || s.contains("ipad") || IOS_WORD.containsMatchIn(s) -> IOS
                 s.contains("windows") -> WINDOWS
-                s.contains("mac") || s.contains("os x") -> MAC
+                s.contains("mac") || s.contains("os x") || s.contains("darwin") -> MAC
                 s.isNotBlank() -> LINUX
                 else -> UNKNOWN
             }
+        }
+    }
+}
+
+enum class DeviceForm { DESKTOP, LAPTOP, PHONE, TABLET, TV, SERVER }
+
+enum class OsBrand { WINDOWS, APPLE, ANDROID, UBUNTU, LINUX, HARMONY, NONE }
+
+data class DeviceIconSpec(val form: DeviceForm, val brand: OsBrand) {
+    companion object {
+        private val OS_ANDROID = Regex("""android""")
+        private val OS_HARMONY = Regex("""harmonyos|openharmony|鸿蒙""")
+        private val OS_IOS = Regex("""ipados|iphone|ipad|\bios\b|\bios\d""")
+        private val OS_WINDOWS = Regex("""windows|\bwin(?:10|11|7|8|xp|nt|32|64)\b""")
+        private val OS_MACOS = Regex("""macos|mac\s*os|\bos\s*x\b|darwin""")
+        private val OS_UBUNTU = Regex("""ubuntu""")
+        private val OS_LINUX = Regex(
+            """linux|debian|fedora|arch|centos|rhel|red\s*hat|rocky|alma|alpine|opensuse|suse|manjaro|mint|kali|pop!?_?os|gentoo|nixos|deepin|uos|kylin|elementary|zorin|raspbian|armbian|openwrt|freebsd|unix""",
+        )
+
+        private val HINT_ANDROID = Regex(
+            """\bandroid\b|\bpixel\b|\bredmi\b|\bxiaomi\b|\bhuawei\b|\boppo\b|\bvivo\b|\boneplus\b|\brealme\b|\bhonor\b|\bmeizu\b|\biqoo\b|galaxy\s*(?:s|a|z|note|fold|flip|tab)|小米|红米|华为|荣耀|魅族|一加""",
+        )
+        private val HINT_HARMONY = Regex("""harmonyos|openharmony|鸿蒙""")
+        private val HINT_APPLE = Regex("""iphone|ipad|ipados|\bios\b|macbook|\bimac\b|\bmac\s*(?:mini|studio|pro)\b|\bmacos\b""")
+        private val HINT_WINDOWS = Regex("""\bwindows\b|\bwin(?:10|11)\b|\bsurface\b""")
+        private val HINT_UBUNTU = Regex("""\bubuntu\b""")
+        private val HINT_LINUX = Regex("""\blinux\b|\bdebian\b|\bfedora\b|\barchlinux\b|\bcentos\b|\bmanjaro\b|\bnixos\b|\bpve\b|\bproxmox\b|\braspberry\b""")
+
+        private val TV_HINT = Regex(
+            """\btv\b|television|google\s*tv|apple\s*tv|smart\s*tv|fire\s*tv|chromecast|shield|mi\s*box|智慧屏|电视|机顶盒|盒子""",
+        )
+        private val TABLET_HINT = Regex("""ipad|ipados|\btablet\b|matepad|galaxy\s*tab|mi\s*pad|\bpad\b|\btab\b|平板""")
+        private val SERVER_OS = Regex("""server|\bnas\b|truenas|unraid|synology|proxmox|esxi|openwrt|fnos""")
+        private val SERVER_HINT = Regex("""\bnas\b|\bserver\b|\bsrv\b|\brack\b|\bpve\b|proxmox|synology|truenas|unraid|qnap|群晖|威联通|飞牛|节点|服务器""")
+        private val LAPTOP_HINT = Regex(
+            """macbook|laptop|notebook|thinkpad|ideapad|thinkbook|zenbook|vivobook|zephyrus|matebook|magicbook|redmibook|xiaomibook|surface\s*(?:laptop|book)|xps\s*1[34567]|elitebook|probook|spectre|envy|latitude|\bgram\b|ultrabook|笔记本|轻薄本|游戏本""",
+        )
+        private val PHONE_HINT = Regex("""iphone|\bphone\b|\bandroid\b|\bpixel\b|手机""")
+        private val ANDROID_TABLET_OS = Regex("""tablet|\bpad\b""")
+        private val IPAD_OS = Regex("""ipados|ipad""")
+        private val IOS_OR_IPHONE_OS = Regex("""\bios\b|\bios\d|iphone""")
+
+        fun resolve(os: String?, hostname: String? = null, name: String? = null): DeviceIconSpec {
+            val osLower = (os ?: "").trim().lowercase()
+            val hintText = "${hostname ?: ""} ${name ?: ""}".lowercase()
+
+            var osIsDesktop = false
+            val brand = when {
+                OS_ANDROID.containsMatchIn(osLower) -> OsBrand.ANDROID
+                OS_HARMONY.containsMatchIn(osLower) -> OsBrand.HARMONY
+                OS_IOS.containsMatchIn(osLower) -> OsBrand.APPLE
+                OS_WINDOWS.containsMatchIn(osLower) -> {
+                    osIsDesktop = true
+                    OsBrand.WINDOWS
+                }
+                OS_MACOS.containsMatchIn(osLower) -> {
+                    osIsDesktop = true
+                    OsBrand.APPLE
+                }
+                OS_UBUNTU.containsMatchIn(osLower) -> {
+                    osIsDesktop = true
+                    OsBrand.UBUNTU
+                }
+                OS_LINUX.containsMatchIn(osLower) -> {
+                    osIsDesktop = true
+                    OsBrand.LINUX
+                }
+                HINT_ANDROID.containsMatchIn(hintText) -> OsBrand.ANDROID
+                HINT_HARMONY.containsMatchIn(hintText) -> OsBrand.HARMONY
+                HINT_APPLE.containsMatchIn(hintText) -> OsBrand.APPLE
+                HINT_WINDOWS.containsMatchIn(hintText) -> OsBrand.WINDOWS
+                HINT_UBUNTU.containsMatchIn(hintText) -> OsBrand.UBUNTU
+                HINT_LINUX.containsMatchIn(hintText) -> OsBrand.LINUX
+                else -> OsBrand.NONE
+            }
+
+            val form = when {
+                IPAD_OS.containsMatchIn(osLower) -> DeviceForm.TABLET
+                OS_ANDROID.containsMatchIn(osLower) -> when {
+                    TV_HINT.containsMatchIn(osLower) || TV_HINT.containsMatchIn(hintText) -> DeviceForm.TV
+                    ANDROID_TABLET_OS.containsMatchIn(osLower) || TABLET_HINT.containsMatchIn(hintText) -> DeviceForm.TABLET
+                    else -> DeviceForm.PHONE
+                }
+                IOS_OR_IPHONE_OS.containsMatchIn(osLower) -> {
+                    if (hintText.contains("ipad")) DeviceForm.TABLET else DeviceForm.PHONE
+                }
+                OS_HARMONY.containsMatchIn(osLower) -> when {
+                    TABLET_HINT.containsMatchIn(osLower) || TABLET_HINT.containsMatchIn(hintText) -> DeviceForm.TABLET
+                    TV_HINT.containsMatchIn(osLower) || TV_HINT.containsMatchIn(hintText) -> DeviceForm.TV
+                    else -> DeviceForm.PHONE
+                }
+                SERVER_OS.containsMatchIn(osLower) || SERVER_HINT.containsMatchIn(hintText) -> DeviceForm.SERVER
+                LAPTOP_HINT.containsMatchIn(hintText) -> DeviceForm.LAPTOP
+                !osIsDesktop && TV_HINT.containsMatchIn(hintText) -> DeviceForm.TV
+                !osIsDesktop && TABLET_HINT.containsMatchIn(hintText) -> DeviceForm.TABLET
+                !osIsDesktop && PHONE_HINT.containsMatchIn(hintText) -> DeviceForm.PHONE
+                else -> DeviceForm.DESKTOP
+            }
+
+            return DeviceIconSpec(form = form, brand = brand)
         }
     }
 }

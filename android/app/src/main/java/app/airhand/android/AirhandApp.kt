@@ -187,6 +187,9 @@ class AirhandApp : Application() {
             if (ui.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
             return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         }
+
+        fun isTablet(context: Context): Boolean =
+            context.resources.configuration.smallestScreenWidthDp >= 600
     }
 }
 

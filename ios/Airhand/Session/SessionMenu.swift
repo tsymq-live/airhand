@@ -41,7 +41,7 @@ struct SessionMenu: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            DeviceIcon(os: session.os, size: 48)
+            DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 48, badgeRing: Theme.bg)
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.hostName).font(.title3.weight(.bold)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)

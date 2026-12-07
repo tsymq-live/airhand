@@ -864,7 +864,7 @@ private fun MainMenu(
     val virtualDisplay by session.virtualDisplayState.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OsAvatar(hostOs, 40.dp)
+        OsAvatar(hostOs, 40.dp, name = name, badgeRing = MaterialTheme.colorScheme.surface)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

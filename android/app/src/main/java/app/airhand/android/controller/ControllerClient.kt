@@ -1,9 +1,11 @@
 package app.airhand.android.controller
 
+import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import app.airhand.android.AirhandApp
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -151,6 +153,20 @@ class ControllerClient(private val settings: SettingsStore) {
         private const val TAG = "airhand"
         private const val IDLE_STOP_MS = 60_000L
 
-        fun osName(): String = "Android ${Build.VERSION.RELEASE}"
+        fun formatOsName(release: String, isTv: Boolean, isTablet: Boolean): String {
+            val prefix = when {
+                isTv -> "Android TV"
+                isTablet -> "Android Tablet"
+                else -> "Android"
+            }
+            val ver = release.trim()
+            return if (ver.isEmpty()) prefix else "$prefix $ver"
+        }
+
+        fun osName(context: Context? = runCatching { AirhandApp.instance }.getOrNull()): String = formatOsName(
+            release = Build.VERSION.RELEASE ?: "",
+            isTv = context != null && AirhandApp.isTv(context),
+            isTablet = context != null && AirhandApp.isTablet(context),
+        )
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,12 +28,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.LaptopMac
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.PhoneIphone
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.TabletMac
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,7 +71,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.R
-import app.airhand.android.core.OsKind
+import app.airhand.android.core.DeviceForm
+import app.airhand.android.core.DeviceIconSpec
+import app.airhand.android.core.OsBrand
 import app.airhand.android.core.ServerState
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
@@ -90,27 +93,92 @@ fun Logo(size: Dp = 36.dp) {
     }
 }
 
-fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
-    OsKind.WINDOWS -> Icons.Outlined.DesktopWindows
-    OsKind.MAC -> Icons.Outlined.LaptopMac
-    OsKind.LINUX -> Icons.Outlined.Terminal
-    OsKind.ANDROID -> Icons.Outlined.PhoneAndroid
-    OsKind.IOS -> Icons.Outlined.PhoneIphone
-    OsKind.UNKNOWN -> Icons.Outlined.Computer
+fun deviceFormIcon(form: DeviceForm): ImageVector = when (form) {
+    DeviceForm.DESKTOP -> Icons.Outlined.DesktopWindows
+    DeviceForm.LAPTOP -> Icons.Outlined.LaptopMac
+    DeviceForm.PHONE -> Icons.Outlined.Smartphone
+    DeviceForm.TABLET -> Icons.Outlined.TabletMac
+    DeviceForm.TV -> Icons.Outlined.Tv
+    DeviceForm.SERVER -> Icons.Outlined.Dns
+}
+
+fun osIcon(os: String?): ImageVector = deviceFormIcon(DeviceIconSpec.resolve(os).form)
+
+private fun brandBadgeBg(brand: OsBrand): Color = when (brand) {
+    OsBrand.WINDOWS -> Color(0xFF0078D4)
+    OsBrand.APPLE -> Color(0xFF1F2937)
+    OsBrand.ANDROID -> Color(0xFF29B45F)
+    OsBrand.UBUNTU -> Color(0xFFE95420)
+    OsBrand.LINUX -> Color(0xFFFCD34D)
+    OsBrand.HARMONY -> Color(0xFF0A59F7)
+    OsBrand.NONE -> Color.Transparent
+}
+
+private fun brandBadgeDrawable(brand: OsBrand): Int? = when (brand) {
+    OsBrand.WINDOWS -> R.drawable.ic_os_windows
+    OsBrand.APPLE -> R.drawable.ic_os_apple
+    OsBrand.ANDROID -> R.drawable.ic_os_android
+    OsBrand.UBUNTU -> R.drawable.ic_os_ubuntu
+    OsBrand.LINUX -> R.drawable.ic_os_linux
+    OsBrand.HARMONY -> R.drawable.ic_os_harmony
+    OsBrand.NONE -> null
 }
 
 @Composable
-fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
-    val shape = RoundedCornerShape(size * 0.30f)
-    Box(
-        Modifier
-            .size(size)
-            .clip(shape)
-            .background(tint.copy(alpha = 0.12f))
-            .border(1.dp, tint.copy(alpha = 0.20f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.50f))
+fun OsAvatar(
+    os: String?,
+    size: Dp = 44.dp,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    hostname: String? = null,
+    name: String? = null,
+    badgeRing: Color? = null,
+) {
+    val spec = remember(os, hostname, name) { DeviceIconSpec.resolve(os, hostname, name) }
+    val onAccent = tint == Color.White
+    val tileShape = RoundedCornerShape(size * 0.28f)
+    val tileBg = if (onAccent) Color.White.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val tileBorder = if (onAccent) Color.White.copy(alpha = 0.26f) else MaterialTheme.colorScheme.outlineVariant
+    val glyphTint = if (onAccent) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val ringColor = badgeRing ?: if (onAccent) Brand.c2 else MaterialTheme.colorScheme.surfaceContainerLow
+
+    Box(Modifier.size(size)) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .clip(tileShape)
+                .background(tileBg)
+                .border(1.dp, tileBorder, tileShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                deviceFormIcon(spec.form),
+                contentDescription = null,
+                tint = glyphTint,
+                modifier = Modifier.size(size * 0.50f),
+            )
+        }
+        val badgeRes = brandBadgeDrawable(spec.brand)
+        if (badgeRes != null) {
+            val badgeSize = size * 0.44f
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = size * 0.06f, y = size * 0.06f)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(ringColor)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(brandBadgeBg(spec.brand)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(badgeRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(size * 0.28f),
+                )
+            }
+        }
     }
 }
 

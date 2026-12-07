@@ -325,12 +325,14 @@ struct ConnectView: View {
                     cloudRow(
                         title: d.label,
                         code: d.code,
-                        os: d.os,
+                        osString: d.displayOs,
+                        hostname: d.liveName ?? d.hostName,
+                        alias: d.alias,
                         subtitle: [Code.format(d.code), L.t(d.online ? "account_online" : "account_offline"), d.displayOs]
                             .filter { !$0.isEmpty }.joined(separator: " · "),
                         online: d.online,
                         onConnect: { app.connect(code: d.code, hostKey: d.hostKey) },
-                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey) },
+                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey) }
                     ) {
                         ownedMenu(d)
                     }
@@ -344,11 +346,13 @@ struct ConnectView: View {
                     cloudRow(
                         title: d.label,
                         code: d.code,
-                        os: d.os,
+                        osString: d.hostOs,
+                        hostname: d.hostName,
+                        alias: d.alias,
                         subtitle: [Code.format(d.code), d.hostOs].filter { !$0.isEmpty }.joined(separator: " · "),
                         online: nil,
                         onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume) },
-                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) },
+                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) }
                     ) {
                         savedMenu(d)
                     }
@@ -422,12 +426,14 @@ struct ConnectView: View {
     private func cloudRow<MenuContent: View>(
         title: String,
         code: String,
-        os: OsKind,
+        osString: String,
+        hostname: String? = nil,
+        alias: String? = nil,
         subtitle: String,
         online: Bool?,
         onConnect: @escaping () -> Void,
         onTerminal: @escaping () -> Void,
-        @ViewBuilder menu: () -> MenuContent,
+        @ViewBuilder menu: () -> MenuContent
     ) -> some View {
         let busy = app.connectingCode == code || app.connectingTerminalCode == code
         return HStack(spacing: 10) {
@@ -435,7 +441,7 @@ struct ConnectView: View {
                 if !busy { onConnect() }
             } label: {
                 HStack(spacing: 12) {
-                    DeviceIcon(os: os)
+                    DeviceIcon(osString: osString, hostname: hostname, name: alias)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             if let online {
@@ -701,7 +707,7 @@ struct LiveSessionCard: View {
     var body: some View {
         Button { app.showingSession = true } label: {
             HStack(spacing: 12) {
-                DeviceIcon(os: session.os, size: 40, onAccent: true)
+                DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 40, onAccent: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
                     Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
@@ -774,7 +780,7 @@ struct DeviceRow: View {
                 app.connect(code: device.code)
             } label: {
                 HStack(spacing: 12) {
-                    DeviceIcon(os: device.os)
+                    DeviceIcon(osString: device.hostOs, hostname: device.name, name: device.alias)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(device.title).font(.headline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
                         if waiting {

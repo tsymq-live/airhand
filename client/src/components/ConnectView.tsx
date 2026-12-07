@@ -481,7 +481,7 @@ function DeviceTableRow({
   return (
     <div className={`dl-tr ${row.online === false && !session ? "is-offline" : ""}`} role="row" onDoubleClick={() => canConnect && !editing && onConnect()}>
       <div className="dl-td dl-col-name" role="cell">
-        <span className="dl-os-icon"><DeviceOsIcon os={row.os} name={row.title} size={24} /></span>
+        <span className="dl-os-icon"><DeviceOsIcon os={row.os} hostname={row.hostname} name={row.title} size={32} /></span>
         <div className="dl-name-wrap">
           {editing ? (
             <input

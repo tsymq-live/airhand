@@ -137,21 +137,205 @@ struct SettingsIconBadge: View {
 }
 
 struct DeviceIcon: View {
-    let os: OsKind
+    let spec: DeviceIconSpec
     var size: CGFloat = 44
     var onAccent = false
+    var badgeRing: Color? = nil
+
+    init(spec: DeviceIconSpec, size: CGFloat = 44, onAccent: Bool = false, badgeRing: Color? = nil) {
+        self.spec = spec
+        self.size = size
+        self.onAccent = onAccent
+        self.badgeRing = badgeRing
+    }
+
+    init(
+        osString: String?,
+        hostname: String? = nil,
+        name: String? = nil,
+        fallbackPlatform: OsKind = .unknown,
+        size: CGFloat = 44,
+        onAccent: Bool = false,
+        badgeRing: Color? = nil
+    ) {
+        self.spec = DeviceIconSpec.resolve(os: osString, hostname: hostname, name: name, fallbackPlatform: fallbackPlatform)
+        self.size = size
+        self.onAccent = onAccent
+        self.badgeRing = badgeRing
+    }
+
+    init(os: OsKind, size: CGFloat = 44, onAccent: Bool = false, badgeRing: Color? = nil) {
+        self.spec = DeviceIconSpec.resolve(os: nil, fallbackPlatform: os)
+        self.size = size
+        self.onAccent = onAccent
+        self.badgeRing = badgeRing
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .fill(onAccent ? Color.white.opacity(0.2) : Theme.cardHi)
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .stroke(onAccent ? Color.white.opacity(0.24) : Theme.stroke)
+                Image(systemName: spec.form.symbol)
+                    .font(.system(size: size * 0.44, weight: .medium))
+                    .foregroundStyle(onAccent ? .white : Theme.text)
+            }
+            .frame(width: size, height: size)
+
+            if spec.brand != .none {
+                OsBrandBadge(
+                    brand: spec.brand,
+                    size: size * 0.44,
+                    ringColor: badgeRing ?? (onAccent ? Theme.c2 : Theme.card)
+                )
+                .offset(x: size * 0.06, y: size * 0.06)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct OsBrandBadge: View {
+    let brand: OsBrand
+    let size: CGFloat
+    let ringColor: Color
+
+    private var bgColor: Color {
+        switch brand {
+        case .windows: return Color(hex: 0x0078D4)
+        case .apple: return Color(hex: 0x1F2937)
+        case .android: return Color(hex: 0x29B45F)
+        case .ubuntu: return Color(hex: 0xE95420)
+        case .linux: return Color(hex: 0xFCD34D)
+        case .harmony: return Color(hex: 0x0A59F7)
+        case .none: return .clear
+        }
+    }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .fill(onAccent ? Color.white.opacity(0.2) : Theme.accentSoft)
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .stroke(onAccent ? Color.white.opacity(0.24) : Theme.stroke)
-            Image(systemName: os.symbol)
-                .font(.system(size: size * 0.42, weight: .medium))
-                .foregroundStyle(onAccent ? .white : Theme.accent)
+            Circle().fill(ringColor)
+            Circle().fill(bgColor).padding(1.5)
+            badgeGlyph.frame(width: max(4, size - 3), height: max(4, size - 3))
         }
         .frame(width: size, height: size)
+    }
+
+    @ViewBuilder
+    private var badgeGlyph: some View {
+        switch brand {
+        case .windows:
+            Canvas { ctx, sz in
+                let s = sz.width
+                let pad = s * 0.24
+                let gap = s * 0.065
+                let cell = (s - pad * 2 - gap) / 2
+                let r = max(0.5, cell * 0.12)
+                for row in 0..<2 {
+                    for col in 0..<2 {
+                        let rect = CGRect(
+                            x: pad + CGFloat(col) * (cell + gap),
+                            y: pad + CGFloat(row) * (cell + gap),
+                            width: cell,
+                            height: cell
+                        )
+                        ctx.fill(Path(roundedRect: rect, cornerRadius: r), with: .color(.white))
+                    }
+                }
+            }
+        case .apple:
+            Image(systemName: "apple.logo")
+                .font(.system(size: size * 0.44, weight: .medium))
+                .foregroundStyle(.white)
+        case .android:
+            Canvas { ctx, sz in
+                let w = sz.width, h = sz.height
+                let cx = w * 0.5
+                let domeTop = h * 0.36
+                let domeBottom = h * 0.69
+                let radiusX = w * 0.31
+                let radiusY = domeBottom - domeTop
+                var ant = Path()
+                ant.move(to: CGPoint(x: cx - w * 0.16, y: domeTop + h * 0.04))
+                ant.addLine(to: CGPoint(x: cx - w * 0.24, y: h * 0.21))
+                ant.move(to: CGPoint(x: cx + w * 0.16, y: domeTop + h * 0.04))
+                ant.addLine(to: CGPoint(x: cx + w * 0.24, y: h * 0.21))
+                ctx.stroke(ant, with: .color(.white), style: StrokeStyle(lineWidth: max(1.1, w * 0.075), lineCap: .round))
+                var dome = Path()
+                dome.move(to: CGPoint(x: cx - radiusX, y: domeBottom))
+                dome.addCurve(
+                    to: CGPoint(x: cx + radiusX, y: domeBottom),
+                    control1: CGPoint(x: cx - radiusX, y: domeBottom - radiusY * 1.33),
+                    control2: CGPoint(x: cx + radiusX, y: domeBottom - radiusY * 1.33)
+                )
+                dome.closeSubpath()
+                ctx.fill(dome, with: .color(.white))
+                let er = max(0.8, w * 0.05)
+                let ey = domeBottom - radiusY * 0.38
+                let ex = w * 0.125
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - ex - er, y: ey - er, width: er * 2, height: er * 2)), with: .color(Color(hex: 0x29B45F)))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx + ex - er, y: ey - er, width: er * 2, height: er * 2)), with: .color(Color(hex: 0x29B45F)))
+            }
+        case .ubuntu:
+            Canvas { ctx, sz in
+                let cx = sz.width * 0.5, cy = sz.height * 0.5
+                let ringR = sz.width * 0.23
+                let ringRect = CGRect(x: cx - ringR, y: cy - ringR, width: ringR * 2, height: ringR * 2)
+                ctx.stroke(Path(ellipseIn: ringRect), with: .color(.white), lineWidth: max(1.3, sz.width * 0.105))
+                let orbitR = sz.width * 0.255
+                let dotR = sz.width * 0.095
+                let angles: [Double] = [.pi, -.pi / 3, .pi / 3]
+                for a in angles {
+                    let dx = cx + CGFloat(cos(a)) * orbitR
+                    let dy = cy + CGFloat(sin(a)) * orbitR
+                    let dotRect = CGRect(x: dx - dotR, y: dy - dotR, width: dotR * 2, height: dotR * 2)
+                    let dotPath = Path(ellipseIn: dotRect)
+                    ctx.stroke(dotPath, with: .color(Color(hex: 0xE95420)), lineWidth: max(1.0, sz.width * 0.09))
+                    ctx.fill(dotPath, with: .color(.white))
+                }
+            }
+        case .linux:
+            Canvas { ctx, sz in
+                let w = sz.width, h = sz.height
+                let cx = w * 0.5
+                let black = Color(hex: 0x18181B)
+                let orange = Color(hex: 0xEA580C)
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.24, y: h * 0.34, width: w * 0.48, height: h * 0.52)), with: .color(black))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.15, y: h * 0.44, width: w * 0.30, height: h * 0.36)), with: .color(.white))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.165, y: h * 0.16, width: w * 0.33, height: h * 0.33)), with: .color(black))
+                let er = w * 0.045
+                let pr = w * 0.022
+                let ey = h * 0.30
+                let ex = w * 0.065
+                for sign: CGFloat in [-1, 1] {
+                    ctx.fill(Path(ellipseIn: CGRect(x: cx + sign * ex - er, y: ey - er, width: er * 2, height: er * 2)), with: .color(.white))
+                    ctx.fill(Path(ellipseIn: CGRect(x: cx + sign * ex - pr, y: ey - pr, width: pr * 2, height: pr * 2)), with: .color(black))
+                }
+                var beak = Path()
+                beak.move(to: CGPoint(x: cx - w * 0.075, y: h * 0.38))
+                beak.addQuadCurve(to: CGPoint(x: cx + w * 0.075, y: h * 0.38), control: CGPoint(x: cx, y: h * 0.34))
+                beak.addLine(to: CGPoint(x: cx, y: h * 0.46))
+                beak.closeSubpath()
+                ctx.fill(beak, with: .color(orange))
+                let fw = w * 0.18, fh = h * 0.09
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.12 - fw * 0.5, y: h * 0.78, width: fw, height: fh)), with: .color(orange))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.12 - fw * 0.5, y: h * 0.78, width: fw, height: fh)), with: .color(orange))
+            }
+        case .harmony:
+            Canvas { ctx, sz in
+                let w = sz.width, h = sz.height
+                let cx = w * 0.5, r = w * 0.22
+                ctx.stroke(Path(ellipseIn: CGRect(x: cx - r, y: h * 0.44 - r, width: r * 2, height: r * 2)), with: .color(.white), lineWidth: max(1.3, w * 0.11))
+                var line = Path()
+                line.move(to: CGPoint(x: cx - w * 0.18, y: h * 0.78))
+                line.addLine(to: CGPoint(x: cx + w * 0.18, y: h * 0.78))
+                ctx.stroke(line, with: .color(.white), style: StrokeStyle(lineWidth: max(1.2, w * 0.10), lineCap: .round))
+            }
+        case .none:
+            EmptyView()
+        }
     }
 }
 

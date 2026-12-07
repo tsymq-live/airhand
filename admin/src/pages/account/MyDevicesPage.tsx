@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { IconCopy, IconEdit, IconFolder, IconPlus, IconRefresh, IconTrash, IconUnlink } from "../../components/Icons";
+import { DeviceOsIcon, IconCopy, IconEdit, IconFolder, IconPlus, IconRefresh, IconTrash, IconUnlink } from "../../components/Icons";
 import { ConfirmModal, Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { OnlineBadge, PageHeader, useCopyToast } from "../../components/Ui";
@@ -117,15 +117,18 @@ export function MyDevicesPage() {
   };
 
   const renderCard = (
-    id: string, title: string, subtitle: string, code: number,
+    id: string, icon: ReactNode, title: string, subtitle: string, code: number,
     headRight: ReactNode, extra: ReactNode, onEdit: () => void,
     dangerIcon: ReactNode, dangerLabel: string, onDanger: () => void,
   ) => (
     <div key={id} className="device-card">
       <div className="device-head">
-        <div>
-          <div style={{ fontWeight: 650, fontSize: "15px" }}>{title}</div>
-          <div className="small muted">{subtitle}</div>
+        <div className="device-head-main">
+          {icon}
+          <div style={{ minWidth: 0 }}>
+            <div className="ellipsis" style={{ fontWeight: 650, fontSize: "15px" }}>{title}</div>
+            <div className="small muted ellipsis">{subtitle}</div>
+          </div>
         </div>
         {headRight}
       </div>
@@ -184,9 +187,12 @@ export function MyDevicesPage() {
               <div className="device-grid">
                 {filteredOwned.map((d) => {
                   const osLabel = d.liveOs || d.os;
+                  const hostLabel = d.liveName || d.hostname;
                   const gName = d.groupId ? groupNameMap.get(d.groupId) : null;
                   return renderCard(
-                    d.id, d.alias || d.liveName || d.hostname,
+                    d.id,
+                    <DeviceOsIcon os={osLabel} hostname={hostLabel} name={d.alias} size={36} />,
+                    d.alias || hostLabel,
                     `${d.hostname}${osLabel ? ` · ${osLabel}` : ""}`, d.code,
                     <OnlineBadge online={d.online} onlineText={t.common.online} offlineText={t.common.offline} />,
                     <>
@@ -213,7 +219,9 @@ export function MyDevicesPage() {
                 {filteredSaved.map((s) => {
                   const gName = s.groupId ? groupNameMap.get(s.groupId) : null;
                   return renderCard(
-                    s.id, s.alias || s.hostName || formatControlCode(s.code),
+                    s.id,
+                    <DeviceOsIcon os={s.hostOs} hostname={s.hostName} name={s.alias} size={36} />,
+                    s.alias || s.hostName || formatControlCode(s.code),
                     `${s.hostName || "—"}${s.hostOs ? ` · ${s.hostOs}` : ""}`, s.code,
                     <span className="badge badge-neutral">{gName ?? t.myDevices.ungrouped}</span>,
                     null,

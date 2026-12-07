@@ -330,6 +330,7 @@ private fun TvHome(onSettings: () -> Unit) {
                 items(cloudOwned, key = { "owned-${it.id}" }) { d ->
                     TvCloudCard(
                         title = d.label,
+                        hostname = d.liveName?.takeIf { it.isNotBlank() } ?: d.hostName,
                         subtitle = buildString {
                             append(Code.format(d.code))
                             append(" · ")
@@ -355,6 +356,7 @@ private fun TvHome(onSettings: () -> Unit) {
                 items(cloudSaved, key = { "saved-${it.id}" }) { d ->
                     TvCloudCard(
                         title = d.label,
+                        hostname = d.hostName,
                         subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
                         os = d.hostOs,
                         online = null,
@@ -420,6 +422,7 @@ private fun TvHome(onSettings: () -> Unit) {
 @Composable
 private fun TvCloudCard(
     title: String,
+    hostname: String? = null,
     subtitle: String,
     os: String,
     online: Boolean?,
@@ -447,7 +450,12 @@ private fun TvCloudCard(
             Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OsAvatar(os)
+            OsAvatar(
+                os,
+                hostname = hostname,
+                name = title,
+                badgeRing = MaterialTheme.colorScheme.surfaceContainer,
+            )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -521,7 +529,13 @@ private fun TvDeviceCard(
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs, 52.dp)
+        OsAvatar(
+            d.hostOs,
+            52.dp,
+            hostname = d.hostName,
+            name = d.alias,
+            badgeRing = if (focused) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
+        )
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(d.title().ifBlank { Code.format(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

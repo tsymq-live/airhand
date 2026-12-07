@@ -34,6 +34,11 @@
   --radius-lg: 16px;
   --sidebar-w: 248px;
   --mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --device-icon-bg: #eef2f5;
+  --device-icon-border: #dce3e8;
+  --device-icon-fg: #3c454e;
+  --device-icon-screen: #ffffff;
+  --device-badge-ring: var(--surface);
   color-scheme: light;
   font-family: "Google Sans Text", "Google Sans", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI Variable Text", "Roboto", system-ui, -apple-system, sans-serif;
   font-size: 14px;
@@ -73,6 +78,11 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 22px 50px rgba(0, 0, 0, 0.55);
+  --device-icon-bg: #202a25;
+  --device-icon-border: rgba(255, 255, 255, 0.1);
+  --device-icon-fg: #cbd5d0;
+  --device-icon-screen: #141b18;
+  --device-badge-ring: var(--surface);
   color-scheme: dark;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -525,6 +535,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .table td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .table tbody tr:last-child td { border-bottom: none; }
 .table tbody tr:hover td { background: var(--surface-2); }
+.table tbody tr:hover .device-cell { --device-badge-ring: var(--surface-2); }
 .row-actions {
   display: flex;
   align-items: center;
@@ -871,6 +882,24 @@ h1, h2, h3, h4, p { margin: 0; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+}
+.device-head-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+.device-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.os-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 .device-code {
   font-family: var(--mono);
