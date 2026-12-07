@@ -48,6 +48,7 @@ import type { TerminalSession } from "./terminal";
 export { fmtCode } from "./devices";
 
 let pending: Session | null = null;
+let connectSeq = 0;
 
 export interface OpenOptions {
   pairing?: string | null;
@@ -156,9 +157,11 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
+  const seq = ++connectSeq;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
   if (st.account?.signedIn) {
     await refreshCloudDevicesIfStale(5000);
+    if (seq !== connectSeq) return;
   }
   const latest = store.get();
   const signedIn = Boolean(latest.account?.signedIn);
@@ -260,14 +263,16 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const st = store.get();
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
+  const seq = ++connectSeq;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
   const saved = resolveSavedTarget(st.devices, st.cloud, Boolean(st.account?.signedIn), code, opts);
   let s: TerminalSession;
   try {
     const { TerminalSession } = await import("./terminal");
+    if (seq !== connectSeq) return;
     s = new TerminalSession(code, saved, opts.pairing);
   } catch (e) {
-    store.patchDraft({ busy: false, error: toProblem(e) });
+    if (seq === connectSeq) store.patchDraft({ busy: false, error: toProblem(e) });
     return;
   }
   pending = s;
@@ -288,10 +293,23 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   }
 }
 
+export function cancelConnect() {
+  const st = store.get();
+  if (!pending && !st.draft?.busy) return;
+  connectSeq++;
+  const s = pending;
+  pending = null;
+  s?.dispose();
+  store.patchDraft({ busy: false, error: null });
+}
+
 export function closeDraft() {
   const st = store.get();
   if (!st.draft || st.sessions.length === 0) return;
+  connectSeq++;
+  const s = pending;
   pending = null;
+  s?.dispose();
   store.closeDraft();
 }
 

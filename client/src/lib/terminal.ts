@@ -325,6 +325,7 @@ export class TerminalSession {
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);

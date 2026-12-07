@@ -456,6 +456,8 @@ export const en: LocaleMessages = {
       publicIp: "Public IP",
       signalingAddr: "Center Signaling",
       observedNatAddr: "NAT Observed Addr",
+      natAndMethod: "NAT Type / Method",
+      portMapped: "Port Map (UPnP/PCP)",
       directPeerAddr: "Direct Peer Addr",
       localCandidates: "Local Candidates",
       proxyYes: "SOCKS5 Enabled",

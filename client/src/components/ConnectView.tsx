@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CloudSavedDevice, Codec, DeviceGroup, HostSettingsAction, OwnedDevice, SavedDevice } from "../lib/api";
 import { api, toProblem } from "../lib/api";
 import {
-  createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
+  cancelConnect, createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
   loadDevices, lockApp, moveCloudSavedGroup, moveOwnedDeviceGroup, openSession,
   openTerminal, refreshSettings, removeCloudSaved, renameCloudGroup, renameCloudSaved, renameDevice,
   renameOwnedDevice, resetDraft, restoreDevice, runHostSettingsAction, setDeviceUnlockPin, toAccountError,
@@ -28,7 +28,7 @@ import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 import { PAIRING_PROBLEMS } from "./SessionView";
 import { SettingsPage } from "./SettingsPage";
-import { WindowButtons } from "./TitleBar";
+import { BeingControlledBadge, WindowButtons } from "./TitleBar";
 
 type SortMode = "default" | "name" | "status";
 const PAGE_SIZES = [10, 20, 50] as const;
@@ -112,7 +112,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
         {integratedChrome && (
           <header className="home-topbar" data-tauri-drag-region="deep">
             <div className="home-topbar-actions">
-              <ServerIndicator /><AccountButton />
+              <BeingControlledBadge /><ServerIndicator /><AccountButton />
               {canLock && <button type="button" className="title-btn" title={t("settings.security.lockNow")} aria-label={t("settings.security.lockNow")} onClick={lockApp}><IconLock size={15} /></button>}
             </div>
             {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
@@ -687,7 +687,7 @@ function HostCodeSection() {
               className="chip-btn"
               disabled={busyAction !== null || !rawCode}
               title={t("assist.refreshCodeHint")}
-              onClick={() => triggerHost("newCode")}
+              onClick={() => store.setConfirm({ kind: "newCode" })}
             >
               <IconRefresh size={13} className={busyAction === "newCode" ? "spin" : undefined} />
               <span>{t("settings.security.refreshCode")}</span>
@@ -748,11 +748,43 @@ function HostCodeSection() {
 
       {hostError && <div className="error-box" role="alert"><IconWarn size={15} /><span>{hostError}</span></div>}
       {activeControllers > 0 && (
-        <div className="assist-notice good" role="status">
-          <span>{t("settings.security.activeControllers", { n: activeControllers })}</span>
-          <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("kickAll")}>
-            {t("settings.security.kickAll")}
-          </button>
+        <div className="assist-controllers" role="status">
+          <div className="assist-controllers-head">
+            <span className="assist-controllers-title">
+              <span className="dot live" />
+              <span>{t("settings.security.activeControllers", { n: activeControllers })}</span>
+            </span>
+            <button type="button" className="chip-btn" disabled={busyAction !== null} onClick={() => triggerHost("kickAll")}>
+              {t("settings.security.kickAll")}
+            </button>
+          </div>
+          {(host?.controllers?.length ?? 0) > 0 && (
+            <ul className="assist-controller-list">
+              {host!.controllers!.map((c) => {
+                const displayName = c.name || c.ip;
+                const metaParts = [
+                  c.name && c.name !== c.ip ? c.ip : null,
+                  c.safety ? t("assist.controllerSafety", { code: c.safety }) : null,
+                ].filter(Boolean);
+                return (
+                  <li key={c.id} className="assist-controller-item">
+                    <span className="assist-controller-main">
+                      <span className="assist-controller-name ellipsis" title={displayName}>{displayName}</span>
+                      {c.terminal && (
+                        <span className="badge soft">
+                          <IconTerminal size={11} />
+                          <span>{t("assist.controllerTerminal")}</span>
+                        </span>
+                      )}
+                    </span>
+                    {metaParts.length > 0 && (
+                      <span className="assist-controller-meta muted small mono">{metaParts.join(" · ")}</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
       {disabledRemote && (
@@ -796,6 +828,51 @@ function HostCodeSection() {
             <span>{t("assist.hostOfflineHint")}</span>
           </div>
         )
+      )}
+      {host?.permissions && (host.permissions.screen || host.permissions.input) && (
+        <div className="assist-notice warn" role="status">
+          <span>
+            {t(
+              host.permissions.screen && host.permissions.input
+                ? "assist.permBothTitle"
+                : host.permissions.screen
+                  ? "assist.permScreenTitle"
+                  : "assist.permInputTitle",
+            )}
+          </span>
+          <span className="assist-notice-actions">
+            {host.permissions.screen && (
+              <button
+                type="button"
+                className="chip-btn"
+                disabled={busyAction !== null}
+                onClick={() => triggerHost("openPermissionScreen")}
+              >
+                {t("assist.openScreenPerm")}
+              </button>
+            )}
+            {host.permissions.input && (
+              <button
+                type="button"
+                className="chip-btn"
+                disabled={busyAction !== null}
+                onClick={() => triggerHost("openPermissionInput")}
+              >
+                {t("assist.openInputPerm")}
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+      {host?.windowsToGo && (
+        <div className="assist-notice warn" role="status">
+          <span>{t("assist.windowsToGo")}</span>
+        </div>
+      )}
+      {host?.userInstall && (
+        <div className="assist-notice soft" role="status">
+          <span>{t("assist.userInstall")}</span>
+        </div>
       )}
 
       <div className="assist-host-foot">
@@ -936,6 +1013,11 @@ function RemoteAssistPage() {
             <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
               {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
             </button>
+            {busy && (
+              <button type="button" className="ghost-btn" onClick={cancelConnect}>
+                {t("connect.cancel")}
+              </button>
+            )}
           </div>
         </div>
         {api.kind !== "web" && <HostCodeSection />}

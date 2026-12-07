@@ -483,6 +483,18 @@ export function SessionDebugDrawer({
                     <dd className="mono">{data.endpoints.hostObservedAddr || "—"}</dd>
                   </div>
                   <div>
+                    <dt>{d.natAndMethod}</dt>
+                    <dd className="mono">
+                      {data.endpoints.hostNatType || data.host?.direct.natType || "—"}
+                      {(data.endpoints.hostDirectMethod || data.host?.direct.directMethod)
+                        ? ` · ${data.endpoints.hostDirectMethod || data.host?.direct.directMethod}`
+                        : ""}
+                      {(data.endpoints.hostPortMappedAddr || data.host?.direct.portMappedAddr)
+                        ? ` · ${d.portMapped}=${data.endpoints.hostPortMappedAddr || data.host?.direct.portMappedAddr}`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div>
                     <dt>{d.directPeerAddr}</dt>
                     <dd className="mono">{data.endpoints.hostDirectPeerAddr || "—"}</dd>
                   </div>
@@ -555,6 +567,8 @@ export function SessionDebugDrawer({
                         round={data.host.direct.round}, fail={data.host.direct.failures}, selDirect=
                         {fmtMs(data.host.direct.selectorDirectRttMs)}, selRelay=
                         {fmtMs(data.host.direct.selectorRelayRttMs)}
+                        {data.host.direct.directMethod ? `, method=${data.host.direct.directMethod}` : ""}
+                        {data.host.direct.prflxDiscovered ? `, prflx=${data.host.direct.prflxDiscovered}` : ""}
                       </div>
                     ) : null}
                   </div>
@@ -632,6 +646,18 @@ export function SessionDebugDrawer({
                   <div>
                     <dt>{d.observedNatAddr}</dt>
                     <dd className="mono">{data.endpoints.controllerObservedAddr || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>{d.natAndMethod}</dt>
+                    <dd className="mono">
+                      {data.endpoints.controllerNatType || data.controller?.natType || "—"}
+                      {(data.endpoints.controllerDirectMethod || data.controller?.directMethod)
+                        ? ` · ${data.endpoints.controllerDirectMethod || data.controller?.directMethod}`
+                        : ""}
+                      {(data.endpoints.controllerPortMappedAddr || data.controller?.portMappedAddr)
+                        ? ` · ${d.portMapped}=${data.endpoints.controllerPortMappedAddr || data.controller?.portMappedAddr}`
+                        : ""}
+                    </dd>
                   </div>
                   <div>
                     <dt>{d.directPeerAddr}</dt>

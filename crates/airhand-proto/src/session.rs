@@ -265,6 +265,25 @@ open_enum! {
     }
 }
 
+pub const NAT_UNKNOWN: u8 = 0;
+pub const NAT_OPEN: u8 = 1;
+pub const NAT_CONE: u8 = 2;
+pub const NAT_SYMMETRIC_SEQ: u8 = 3;
+pub const NAT_SYMMETRIC_RAND: u8 = 4;
+
+pub const DIRECT_CAP_DISCO: u8 = 1 << 0;
+pub const DIRECT_CAP_BIRTHDAY: u8 = 1 << 1;
+
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirectNatInfo {
+    #[cbor(n(0), skip_if = "is_zero")]
+    pub kind: u8,
+    #[cbor(n(1), skip_if = "is_zero_i32")]
+    pub port_delta: i32,
+    #[cbor(n(2), skip_if = "is_zero")]
+    pub caps: u8,
+}
+
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct DirectOffer {
     #[n(0)]
@@ -273,9 +292,11 @@ pub struct DirectOffer {
     pub addrs: Vec<SocketAddr>,
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
+    #[cbor(n(3), skip_if = "Option::is_none")]
+    pub nat: Option<DirectNatInfo>,
 }
 
-pub const MAX_DIRECT_ADDRS: usize = 8;
+pub const MAX_DIRECT_ADDRS: usize = 16;
 
 impl HostMsg {
     pub fn lane(&self) -> SessionLane {
@@ -306,6 +327,10 @@ pub(crate) fn is_zero(v: &u8) -> bool {
 }
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 

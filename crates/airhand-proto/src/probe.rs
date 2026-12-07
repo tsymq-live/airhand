@@ -1,7 +1,12 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
 pub const PROBE_LEN: usize = 24;
 pub const PROBE_MAGIC: [u8; 4] = *b"AHP1";
 pub const FLAG_REQ: u8 = 0x01;
 pub const FLAG_RESP: u8 = 0x02;
+
+pub const REFLEX_LEN: usize = 32;
+pub const REFLEX_MAGIC: [u8; 4] = [0x00, b'A', b'H', b'R'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbePacket {
@@ -64,6 +69,65 @@ impl ProbePacket {
     }
 }
 
+pub struct ReflexPacket;
+
+impl ReflexPacket {
+    pub fn encode_request(nonce: u64) -> [u8; REFLEX_LEN] {
+        let mut out = [0u8; REFLEX_LEN];
+        out[0..4].copy_from_slice(&REFLEX_MAGIC);
+        out[4] = FLAG_REQ;
+        out[8..16].copy_from_slice(&nonce.to_be_bytes());
+        out
+    }
+
+    pub fn decode_request(buf: &[u8]) -> Option<u64> {
+        if buf.len() != REFLEX_LEN
+            || buf[0..4] != REFLEX_MAGIC
+            || buf[4] != FLAG_REQ
+            || buf[5..8] != [0, 0, 0]
+        {
+            return None;
+        }
+        Some(u64::from_be_bytes(buf[8..16].try_into().ok()?))
+    }
+
+    pub fn encode_response(nonce: u64, observed: SocketAddr) -> [u8; REFLEX_LEN] {
+        let mut out = [0u8; REFLEX_LEN];
+        out[0..4].copy_from_slice(&REFLEX_MAGIC);
+        out[4] = FLAG_RESP;
+        out[6..8].copy_from_slice(&observed.port().to_be_bytes());
+        out[8..16].copy_from_slice(&nonce.to_be_bytes());
+        match observed.ip().to_canonical() {
+            IpAddr::V4(v4) => {
+                out[5] = 4;
+                out[16..20].copy_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                out[5] = 6;
+                out[16..32].copy_from_slice(&v6.octets());
+            }
+        }
+        out
+    }
+
+    pub fn decode_response(buf: &[u8]) -> Option<(u64, SocketAddr)> {
+        if buf.len() != REFLEX_LEN || buf[0..4] != REFLEX_MAGIC || buf[4] != FLAG_RESP {
+            return None;
+        }
+        let port = u16::from_be_bytes([buf[6], buf[7]]);
+        if port == 0 {
+            return None;
+        }
+        let nonce = u64::from_be_bytes(buf[8..16].try_into().ok()?);
+        let ip = match buf[5] {
+            4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&buf[16..20]).ok()?)),
+            6 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&buf[16..32]).ok()?)),
+            _ => return None,
+        };
+        Some((nonce, SocketAddr::new(ip.to_canonical(), port)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +165,44 @@ mod tests {
         let mut bad_reserved = req;
         bad_reserved[6] = 1;
         assert!(ProbePacket::decode(&bad_reserved).is_none());
+    }
+
+    #[test]
+    fn reflex_packet_roundtrips_v4_v6_and_canonical_mapped_addresses() {
+        let req = ReflexPacket::encode_request(0xfeed_beef_cafe_babe);
+        assert_eq!(req.len(), REFLEX_LEN);
+        assert_eq!(
+            ReflexPacket::decode_request(&req),
+            Some(0xfeed_beef_cafe_babe)
+        );
+        assert!(ReflexPacket::decode_response(&req).is_none());
+
+        let v4: SocketAddr = "203.0.113.42:54321".parse().unwrap();
+        let resp4 = ReflexPacket::encode_response(0xfeed_beef_cafe_babe, v4);
+        assert_eq!(
+            ReflexPacket::decode_response(&resp4),
+            Some((0xfeed_beef_cafe_babe, v4))
+        );
+        assert!(ReflexPacket::decode_request(&resp4).is_none());
+
+        let mapped: SocketAddr = "[::ffff:198.51.100.7]:41000".parse().unwrap();
+        let resp_mapped = ReflexPacket::encode_response(77, mapped);
+        assert_eq!(
+            ReflexPacket::decode_response(&resp_mapped),
+            Some((77, "198.51.100.7:41000".parse().unwrap()))
+        );
+
+        let v6: SocketAddr = "[2001:db8::42]:51820".parse().unwrap();
+        let resp6 = ReflexPacket::encode_response(99, v6);
+        assert_eq!(ReflexPacket::decode_response(&resp6), Some((99, v6)));
+
+        assert!(ReflexPacket::decode_request(&req[..31]).is_none());
+        let mut bad_fam = resp4;
+        bad_fam[5] = 9;
+        assert!(ReflexPacket::decode_response(&bad_fam).is_none());
+        let mut zero_port = resp4;
+        zero_port[6] = 0;
+        zero_port[7] = 0;
+        assert!(ReflexPacket::decode_response(&zero_port).is_none());
     }
 }

@@ -213,6 +213,7 @@ function buildWebSnapshot(): AllSettingsSnapshot {
       pairingLocked: false,
       paired: 0,
       activeControllers: 0,
+      controllers: [],
       serviceMode: false,
       serviceConnected: null,
       serviceRunning: null,
@@ -222,6 +223,10 @@ function buildWebSnapshot(): AllSettingsSnapshot {
       preventSleep: null,
       pauseAwdl: null,
       supportsPrivacyMode: false,
+      permissions: null,
+      windowsToGo: false,
+      userInstall: false,
+      canUninstall: false,
       drivers: null,
     },
   };

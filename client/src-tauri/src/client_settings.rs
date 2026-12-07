@@ -696,6 +696,23 @@ pub struct ProxyTestResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HostControllerView {
+    pub id: u64,
+    pub name: String,
+    pub ip: String,
+    pub safety: Option<String>,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPermissionsView {
+    pub screen: bool,
+    pub input: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostRuntimeView {
     pub code: Option<u32>,
     #[serde(default)]
@@ -704,6 +721,8 @@ pub struct HostRuntimeView {
     pub pairing_locked: bool,
     pub paired: usize,
     pub active_controllers: usize,
+    #[serde(default)]
+    pub controllers: Vec<HostControllerView>,
     pub service_mode: bool,
     #[serde(default)]
     pub service_connected: Option<bool>,
@@ -717,6 +736,14 @@ pub struct HostRuntimeView {
     pub prevent_sleep: Option<bool>,
     pub pause_awdl: Option<bool>,
     pub supports_privacy_mode: bool,
+    #[serde(default)]
+    pub permissions: Option<HostPermissionsView>,
+    #[serde(default)]
+    pub windows_to_go: bool,
+    #[serde(default)]
+    pub user_install: bool,
+    #[serde(default)]
+    pub can_uninstall: bool,
     #[serde(default)]
     pub drivers: Option<crate::host::drivers::DriversStatus>,
 }

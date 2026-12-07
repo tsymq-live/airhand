@@ -454,6 +454,8 @@ export const zh = {
       publicIp: "公网 IP",
       signalingAddr: "中心信令端点",
       observedNatAddr: "NAT 观测公网地址",
+      natAndMethod: "NAT 类型 / 建连方式",
+      portMapped: "端口映射 (UPnP/PCP)",
       directPeerAddr: "直连对端地址",
       localCandidates: "本地直连候选",
       proxyYes: "SOCKS5 代理已启用",

@@ -275,6 +275,10 @@ pub struct HostDirectState {
     pub selector_relay_rtt_ms: Option<f64>,
     pub selector_direct_rtt_ms: Option<f64>,
     pub direct_peer_addr: Option<String>,
+    pub nat_type: Option<String>,
+    pub port_mapped_addr: Option<String>,
+    pub direct_method: Option<String>,
+    pub prflx_discovered: u32,
 }
 
 impl Default for HostDirectState {
@@ -291,6 +295,10 @@ impl Default for HostDirectState {
             selector_relay_rtt_ms: None,
             selector_direct_rtt_ms: None,
             direct_peer_addr: None,
+            nat_type: None,
+            port_mapped_addr: None,
+            direct_method: None,
+            prflx_discovered: 0,
         }
     }
 }
@@ -310,6 +318,10 @@ impl HostDirectState {
             selector_direct_rtt_ms: self.selector_direct_rtt_ms,
             direct_peer_addr: self.direct_peer_addr,
             direct_quic,
+            nat_type: self.nat_type,
+            port_mapped_addr: self.port_mapped_addr,
+            direct_method: self.direct_method,
+            prflx_discovered: self.prflx_discovered,
         }
     }
 }
@@ -320,6 +332,10 @@ pub struct ControllerDirectState {
     pub local_candidates: Vec<String>,
     pub peer_candidates: Vec<String>,
     pub direct_peer_addr: Option<String>,
+    pub nat_type: Option<String>,
+    pub port_mapped_addr: Option<String>,
+    pub direct_method: Option<String>,
+    pub prflx_discovered: u32,
 }
 
 #[derive(Debug, Default)]

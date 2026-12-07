@@ -396,6 +396,9 @@ pub struct ConnectOptions {
 struct Live {
     conn: Connection,
     endpoint: Endpoint,
+    punch: direct::Punch,
+    reflectors: Arc<Mutex<Vec<SocketAddr>>>,
+    portmap: Arc<direct::portmap::PortMapper>,
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
     pending: Pending,
@@ -455,6 +458,10 @@ impl ControllerDebugCollector {
             direct_connected,
             direct_peer_addr,
             direct_quic,
+            nat_type: direct_state.nat_type,
+            port_mapped_addr: direct_state.port_mapped_addr,
+            direct_method: direct_state.direct_method,
+            prflx_discovered: direct_state.prflx_discovered,
             fps: st.fps,
             kbps: st.kbps,
             app_rtt_ms: st.rtt_ms,
@@ -736,6 +743,9 @@ impl ControllerService {
             } else {
                 Box::pin(direct::controller::run(direct::controller::Session {
                     endpoint: live.endpoint.clone(),
+                    punch: live.punch.clone(),
+                    reflectors: live.reflectors.clone(),
+                    portmap: live.portmap.clone(),
                     session_id: grant.session_id,
                     observed: grant.observed,
                     paths: link.paths.clone(),
@@ -1136,9 +1146,22 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
+    let allow_probe = cfg.socks5_proxy.is_none();
+    let reflectors = Arc::new(Mutex::new(sig.server_addrs.clone()));
+    let portmap = if allow_probe && sig.punch.is_active() {
+        match sig.endpoint.local_addr() {
+            Ok(local) if local.port() != 0 => direct::portmap::PortMapper::start(local.port()),
+            _ => direct::portmap::PortMapper::disabled(),
+        }
+    } else {
+        direct::portmap::PortMapper::disabled()
+    };
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
+        punch: sig.punch.clone(),
+        reflectors: reflectors.clone(),
+        portmap,
         router,
         tx: tx.clone(),
         pending: pending.clone(),
@@ -1146,10 +1169,11 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     report(ServerState::Connected);
     info!("controller connected to the server");
 
-    let allow_probe = cfg.socks5_proxy.is_none();
     let (probe_tx, mut probe_rx) = mpsc::channel::<Vec<RelayNodeSummary>>(4);
     let tx_probe = tx.clone();
     let inner_probe = inner.clone();
+    let probe_refl = reflectors;
+    let base_addrs = sig.server_addrs;
     let _probe_task = OwnedTask(tokio::spawn(async move {
         if !allow_probe {
             while probe_rx.recv().await.is_some() {}
@@ -1164,6 +1188,8 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 msg = probe_rx.recv() => {
                     let Some(next) = msg else { break };
                     nodes = next;
+                    let refls = crate::probe::resolve_reflectors(&base_addrs, &nodes).await;
+                    *probe_refl.lock().unwrap() = refls;
                 }
                 _ = interval.tick() => {
                     if nodes.is_empty() {

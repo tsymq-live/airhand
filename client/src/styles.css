@@ -3417,3 +3417,166 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); box-sh
 .gpu-select:disabled { opacity: 0.65; cursor: not-allowed; background: #f3f6f4; }
 .settings-card .gpu-select { background: #f7f9fa; border-color: #dce2e6; }
 .gpu-meta { font-size: 11.5px; color: var(--md-on-surface-variant); }
+dialog.dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  width: min(412px, calc(100vw - 40px));
+  max-width: min(412px, calc(100vw - 40px));
+  overflow: visible;
+  color: var(--md-on-surface);
+}
+dialog.dialog::backdrop {
+  background: rgba(32, 33, 36, 0.36);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: fade 0.14s;
+}
+.dialog-card {
+  padding: 24px 24px 20px;
+  border-radius: var(--radius-xl);
+  background: #ffffff;
+  border: 1px solid #e6ece8;
+  box-shadow: var(--elev-4);
+  animation: pop 0.16s var(--ease-decel);
+}
+.dialog-icon {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+}
+.dialog-icon.danger {
+  color: var(--md-error);
+  background: var(--md-error-container);
+}
+.dialog-icon.accent {
+  color: var(--md-primary);
+  background: var(--md-primary-container);
+}
+.dialog-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--md-on-surface);
+}
+.dialog-body {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--md-on-surface-variant);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+.controlled-ind {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 11px 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(242, 153, 0, 0.28);
+  background: var(--md-warn-container);
+  color: var(--md-on-warn-container);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s;
+}
+.controlled-ind:hover {
+  background: #fde8be;
+  border-color: rgba(242, 153, 0, 0.45);
+}
+.controlled-ind .dot {
+  background: var(--md-warn-dot);
+  animation: pulse 1.2s infinite;
+}
+.assist-card .nt-actions .ghost-btn {
+  padding: 9px 18px;
+}
+.assist-controllers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--md-good-container);
+  color: var(--md-on-good-container);
+}
+.assist-controllers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.assist-controllers-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.assist-controller-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid rgba(20, 133, 68, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.assist-controller-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.assist-controller-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.assist-controller-name {
+  font-weight: 500;
+  color: var(--md-on-surface);
+  max-width: 190px;
+}
+.assist-controller-meta {
+  color: var(--md-on-surface-variant);
+}
+.assist-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.badge.soft {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--md-on-surface-variant);
+  border: 1px solid rgba(31, 35, 40, 0.08);
+}
+.chip-btn.danger {
+  color: var(--md-error);
+  border-color: rgba(217, 48, 37, 0.28);
+}
+.chip-btn.danger:hover:not(:disabled) {
+  background: var(--md-error-container);
+  border-color: rgba(217, 48, 37, 0.45);
+  color: var(--md-error-hover);
+}
+

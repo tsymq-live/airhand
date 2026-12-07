@@ -1,45 +1,96 @@
-import { useEffect } from "react";
-import { quit } from "../lib/actions";
+import { useEffect, useRef } from "react";
+import { quit, runHostSettingsAction } from "../lib/actions";
 import { useT } from "../lib/i18n";
-import { store, useStore } from "../lib/store";
-import { IconPower } from "./Icons";
+import { store, useStore, type Confirm } from "../lib/store";
+import { IconKey, IconPower, IconRefresh } from "./Icons";
+
+const ICONS = {
+  close: IconPower,
+  newCode: IconRefresh,
+  forgetPaired: IconKey,
+} as const;
+
+function run(c: NonNullable<Confirm>) {
+  switch (c.kind) {
+    case "close":
+      void quit();
+      return;
+    case "newCode":
+      store.setConfirm(null);
+      void runHostSettingsAction("newCode").catch((err) => console.warn("newCode failed", err));
+      return;
+    case "forgetPaired":
+      store.setConfirm(null);
+      void runHostSettingsAction("forgetPaired").catch((err) => console.warn("forgetPaired failed", err));
+      return;
+  }
+}
 
 export function ConfirmDialog() {
   const t = useT();
   const c = useStore((s) => s.confirm);
+  const appLocked = useStore((s) => s.appLocked);
+  const ref = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!c) return;
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") store.setConfirm(null);
-    };
-    window.addEventListener("keydown", esc);
-    return () => window.removeEventListener("keydown", esc);
-  }, [c]);
+    const d = ref.current;
+    if (!d) return;
+    if (c && !appLocked) {
+      if (!d.open) {
+        d.showModal();
+        cancelRef.current?.focus();
+      }
+    } else if (d.open) {
+      d.close();
+    }
+  }, [c, appLocked]);
 
-  if (!c) return null;
   const cancel = () => store.setConfirm(null);
+  const visible = c && !appLocked ? c : null;
+  const n = visible?.kind === "close" ? visible.sessions : visible?.kind === "forgetPaired" ? visible.n : 0;
+  const Icon = visible ? ICONS[visible.kind] : IconPower;
+
   return (
-    <div
-      className="modal-backdrop"
+    <dialog
+      ref={ref}
+      className="dialog"
+      aria-labelledby="confirm-title"
+      aria-describedby="confirm-body"
+      {...({ closedby: "any" } as object)}
+      onClose={() => {
+        if (store.get().confirm) store.setConfirm(null);
+      }}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) cancel();
+      }}
       data-tauri-drag-region="false"
-      onPointerDown={(e) => e.target === e.currentTarget && cancel()}
     >
-      <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div className="modal-icon">
-          <IconPower size={20} />
+      {visible && (
+        <div className="dialog-card">
+          <div className={`dialog-icon ${visible.kind === "newCode" ? "accent" : "danger"}`}>
+            <Icon size={20} />
+          </div>
+          <h3 id="confirm-title" className="dialog-title">
+            {t(`confirm.${visible.kind}.title`)}
+          </h3>
+          <p id="confirm-body" className="dialog-body">
+            {t(`confirm.${visible.kind}.body`, { n })}
+          </p>
+          <div className="dialog-actions">
+            <button ref={cancelRef} type="button" className="ghost-btn" autoFocus onClick={cancel}>
+              {t("confirm.cancel")}
+            </button>
+            <button
+              type="button"
+              className={visible.kind === "newCode" ? "primary-btn" : "danger-btn"}
+              onClick={() => run(visible)}
+            >
+              {t(`confirm.${visible.kind}.ok`)}
+            </button>
+          </div>
         </div>
-        <h3 id="confirm-title">{t(`confirm.${c.kind}.title`)}</h3>
-        <p>{t(`confirm.${c.kind}.body`, { n: c.sessions })}</p>
-        <div className="modal-actions">
-          <button className="ghost-btn" onClick={cancel}>
-            {t("confirm.cancel")}
-          </button>
-          <button className="danger-btn" autoFocus onClick={() => void quit()}>
-            {t(`confirm.${c.kind}.ok`)}
-          </button>
-        </div>
-      </div>
-    </div>
+      )}
+    </dialog>
   );
 }

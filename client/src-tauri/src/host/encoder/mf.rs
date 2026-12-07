@@ -105,6 +105,26 @@ pub(crate) fn encoder_luids() -> (HashSet<u64>, bool) {
     (luids, any_without_luid)
 }
 
+/// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
+/// mfplat 这时一个硬件编码器也不列出来（只读注册表，不碰 Media Foundation）
+pub fn windows_to_go() -> bool {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut value = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            windows::core::w!(r"SYSTEM\CurrentControlSet\Control"),
+            windows::core::w!("PortableOperatingSystem"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut len),
+        )
+    };
+    r.is_ok() && value != 0
+}
+
 fn vendor_keyword(vendor_id: u32) -> &'static [&'static str] {
     match vendor_id {
         0x10de => &["nvidia", "nvenc"],

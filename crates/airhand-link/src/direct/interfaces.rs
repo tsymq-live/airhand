@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
@@ -16,35 +16,116 @@ pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32
     }
 }
 
+fn is_benchmark_or_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+fn is_apipa_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    }
+}
+
+pub(super) fn is_virtual_iface_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("docker")
+        || n.starts_with("veth")
+        || n.starts_with("br-")
+        || n.starts_with("virbr")
+        || n.starts_with("vmnet")
+        || n.starts_with("vboxnet")
+        || n.starts_with("vethernet")
+        || n.starts_with("cni")
+        || n.starts_with("flannel")
+        || n.starts_with("calico")
+        || n.starts_with("cilium")
+        || n.starts_with("podman")
+        || n.starts_with("nerdctl")
+        || n.contains("vethernet")
+        || n.contains("hyper-v")
+        || n.contains("wsl")
+        || n.contains("vmware")
+        || n.contains("virtualbox")
+}
+
+fn is_vpn_iface_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("utun")
+        || n.starts_with("tun")
+        || n.starts_with("tap")
+        || n.starts_with("wg")
+        || n.starts_with("tailscale")
+        || n.starts_with("zt")
+        || n.contains("wireguard")
+        || n.contains("openvpn")
+        || n.contains("clash")
+        || n.contains("mihomo")
+}
+
+fn candidate_tier(iface: &Interface, ip: IpAddr) -> u8 {
+    if is_benchmark_or_fake_ip(ip)
+        || is_apipa_or_link_local(ip)
+        || is_virtual_iface_name(&iface.name)
+    {
+        return 3;
+    }
+    if iface.is_p2p()
+        || is_vpn_iface_name(&iface.name)
+        || matches!(ip, IpAddr::V4(v4) if is_cgnat_ipv4(v4))
+    {
+        return 2;
+    }
+    if super::is_global_unicast_ipv6(ip) {
+        return 0;
+    }
+    1
+}
+
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
-    let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
+    let mut by_interface: BTreeMap<_, BTreeSet<(u8, SocketAddr)>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
         let ip = iface.ip().to_canonical();
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
         }
+        let tier = candidate_tier(iface, ip);
         by_interface
             .entry((iface.is_p2p(), &iface.name))
             .or_default()
-            .insert(SocketAddr::new(ip, local.port()));
+            .insert((tier, SocketAddr::new(ip, local.port())));
     }
 
     let mut extra = Vec::new();
     for ((point_to_point, _), addrs) in by_interface {
-        for (ordinal, addr) in addrs.into_iter().enumerate() {
-            extra.push((ordinal, point_to_point, addr));
+        for (ordinal, (tier, addr)) in addrs.into_iter().enumerate() {
+            extra.push((tier, ordinal, point_to_point, addr));
         }
     }
     extra.sort_unstable();
     let mut seen: BTreeSet<_> = out.iter().copied().collect();
-    extra.retain(|(_, _, addr)| seen.insert(*addr));
+    extra.retain(|(_, _, _, addr)| seen.insert(*addr));
 
-    let room = MAX_DIRECT_ADDRS - out.len();
+    let room = MAX_DIRECT_ADDRS.saturating_sub(out.len());
+    if room == 0 {
+        return;
+    }
     if extra.len() > room {
         let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
         extra.rotate_left(skip as usize);
     }
-    out.extend(extra.into_iter().take(room).map(|(_, _, addr)| addr));
+    out.extend(extra.into_iter().take(room).map(|(_, _, _, addr)| addr));
 }
 
 #[cfg(test)]
@@ -126,12 +207,12 @@ mod tests {
         assert_eq!(out, [v4]);
         out.clear();
         append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
-        assert_eq!(out, [v4, "[fd00::2]:5000".parse().unwrap()]);
+        assert_eq!(out, ["[fd00::2]:5000".parse().unwrap(), v4]);
     }
 
     #[test]
     fn retries_rotate_overflow_without_filling_the_first_offer_with_aliases() {
-        let mut interfaces: Vec<_> = (1..=12)
+        let mut interfaces: Vec<_> = (1..=20)
             .map(|n| iface("virtual", &format!("10.0.0.{n}")))
             .collect();
         let lan = "192.168.1.4:5000".parse().unwrap();
@@ -151,5 +232,47 @@ mod tests {
             interfaces.reverse();
         }
         assert_eq!(offered.len(), interfaces.len() + 2);
+    }
+
+    #[test]
+    fn deprioritizes_virtual_adapters_cgnat_apipa_and_fake_ip_ranges() {
+        let mut vpn = iface("wg0", "10.200.0.2");
+        vpn.is_p2p = true;
+        let interfaces = [
+            iface("docker0", "172.17.0.1"),
+            iface("veth1234", "172.18.0.2"),
+            iface("vmnet8", "192.168.152.1"),
+            iface("eth0", "198.18.0.5"),
+            iface("eth1", "169.254.12.34"),
+            vpn,
+            iface("tailscale0", "100.64.10.2"),
+            iface("eth0", "192.168.1.20"),
+            iface("eth0", "2001:db8:85a3::8a2e"),
+        ];
+        let mut out = Vec::new();
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        assert_eq!(
+            out[0],
+            "[2001:db8:85a3::8a2e]:5000".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(out[1], "192.168.1.20:5000".parse::<SocketAddr>().unwrap());
+        let vpn_idx = out
+            .iter()
+            .position(|a| *a == "10.200.0.2:5000".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        let tail_idx = out
+            .iter()
+            .position(|a| *a == "100.64.10.2:5000".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        let docker_idx = out
+            .iter()
+            .position(|a| *a == "172.17.0.1:5000".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        let fake_idx = out
+            .iter()
+            .position(|a| *a == "198.18.0.5:5000".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        assert!(1 < vpn_idx && 1 < tail_idx);
+        assert!(vpn_idx < docker_idx && tail_idx < fake_idx);
     }
 }

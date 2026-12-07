@@ -1,19 +1,49 @@
+use std::collections::HashMap;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use airhand_proto::probe::{REFLEX_LEN, REFLEX_MAGIC, ReflexPacket};
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
+use tokio::sync::{mpsc, oneshot};
 
-const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
+use super::punch::{LEGACY_PUNCH, PUNCH_MAGIC, PunchPacket};
+
+const PUNCH_EVENT_QUEUE: usize = 256;
+const MAX_INFLIGHT_REFLEX: usize = 64;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PunchEvent {
+    pub from: SocketAddr,
+    pub pkt: PunchPacket,
+}
+
+#[cfg(test)]
+pub(crate) trait AuxSpawner: Send + Sync + std::fmt::Debug {
+    fn bind_aux(&self) -> io::Result<(Arc<dyn AsyncUdpSocket>, SocketAddr)>;
+    fn spray_range(&self) -> Option<std::ops::RangeInclusive<u16>> {
+        None
+    }
+}
+
+#[derive(Debug, Default)]
+struct PunchMux {
+    tokens: HashMap<[u8; 16], mpsc::Sender<PunchEvent>>,
+    reflex: HashMap<u64, oneshot::Sender<SocketAddr>>,
+}
 
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
+    mux: Mutex<PunchMux>,
     #[cfg(feature = "test-hooks")]
-    only_to: std::sync::Mutex<Option<SocketAddr>>,
+    only_to: Mutex<Option<SocketAddr>>,
+    #[cfg(test)]
+    aux_spawner: Option<Arc<dyn AuxSpawner>>,
 }
 
 impl AsyncUdpSocket for PunchSocket {
@@ -40,7 +70,53 @@ impl AsyncUdpSocket for PunchSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        self.inner.poll_recv(cx, bufs, meta)
+        loop {
+            let n = match self.inner.poll_recv(cx, bufs, meta) {
+                Poll::Ready(Ok(n)) => n,
+                other => return other,
+            };
+            let mut kept = 0usize;
+            for i in 0..n {
+                let len = meta[i].len;
+                let stride_ok = meta[i].stride == 0 || meta[i].stride >= len;
+                if stride_ok {
+                    let pkt_bytes = &bufs[i][..len];
+                    if len == LEGACY_PUNCH.len() && pkt_bytes == LEGACY_PUNCH {
+                        continue;
+                    }
+                    if len >= PUNCH_MAGIC.len() && pkt_bytes[..PUNCH_MAGIC.len()] == PUNCH_MAGIC {
+                        if let Some(pkt) = PunchPacket::decode(pkt_bytes) {
+                            let tx = self.mux.lock().unwrap().tokens.get(&pkt.token).cloned();
+                            if let Some(tx) = tx {
+                                let _ = tx.try_send(PunchEvent {
+                                    from: super::canonical(meta[i].addr),
+                                    pkt,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    if len == REFLEX_LEN && pkt_bytes[..REFLEX_MAGIC.len()] == REFLEX_MAGIC {
+                        if let Some((nonce, observed)) = ReflexPacket::decode_response(pkt_bytes) {
+                            let tx = self.mux.lock().unwrap().reflex.remove(&nonce);
+                            if let Some(tx) = tx {
+                                let _ = tx.send(observed);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if kept != i {
+                    let (left, right) = bufs.split_at_mut(i);
+                    left[kept][..len].copy_from_slice(&right[0][..len]);
+                    meta.swap(kept, i);
+                }
+                kept += 1;
+            }
+            if kept > 0 {
+                return Poll::Ready(Ok(kept));
+            }
+        }
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -60,6 +136,30 @@ impl AsyncUdpSocket for PunchSocket {
     }
 }
 
+pub(crate) struct PunchGuard {
+    sock: Option<Arc<PunchSocket>>,
+    token: [u8; 16],
+}
+
+impl Drop for PunchGuard {
+    fn drop(&mut self) {
+        if let Some(sock) = &self.sock {
+            sock.mux.lock().unwrap().tokens.remove(&self.token);
+        }
+    }
+}
+
+struct ReflexGuard<'a> {
+    sock: &'a PunchSocket,
+    nonce: u64,
+}
+
+impl Drop for ReflexGuard<'_> {
+    fn drop(&mut self) {
+        self.sock.mux.lock().unwrap().reflex.remove(&self.nonce);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Punch(Option<Arc<PunchSocket>>);
 
@@ -68,7 +168,19 @@ impl Punch {
         Self(None)
     }
 
-    pub(crate) fn send(&self, to: SocketAddr) {
+    pub(crate) fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        let sock = self
+            .0
+            .as_ref()
+            .ok_or_else(|| io::Error::other("punch socket inactive"))?;
+        sock.local_addr()
+    }
+
+    pub(crate) fn send_raw(&self, to: SocketAddr, contents: &[u8]) {
         let Some(sock) = &self.0 else {
             return;
         };
@@ -81,10 +193,76 @@ impl Punch {
         let _ = sock.try_send(&Transmit {
             destination: to,
             ecn: None,
-            contents: &PUNCH,
+            contents,
             segment_size: None,
             src_ip: None,
         });
+    }
+
+    pub(crate) fn send_punch(&self, to: SocketAddr, pkt: &PunchPacket) {
+        let (buf, len) = pkt.encode();
+        self.send_raw(to, &buf[..len]);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn send(&self, to: SocketAddr) {
+        self.send_raw(to, &LEGACY_PUNCH);
+    }
+
+    pub(crate) fn register(&self, token: [u8; 16]) -> (mpsc::Receiver<PunchEvent>, PunchGuard) {
+        let (tx, rx) = mpsc::channel(PUNCH_EVENT_QUEUE);
+        if let Some(sock) = &self.0 {
+            sock.mux.lock().unwrap().tokens.insert(token, tx);
+        }
+        (
+            rx,
+            PunchGuard {
+                sock: self.0.clone(),
+                token,
+            },
+        )
+    }
+
+    pub(crate) async fn reflex_probe(&self, to: SocketAddr, wait: Duration) -> Option<SocketAddr> {
+        let sock = self.0.as_ref()?;
+        let (tx, mut rx) = oneshot::channel();
+        let nonce: u64 = {
+            let mut mux = sock.mux.lock().unwrap();
+            if mux.reflex.len() >= MAX_INFLIGHT_REFLEX {
+                return None;
+            }
+            let mut n = rand::random::<u64>();
+            while mux.reflex.contains_key(&n) {
+                n = rand::random::<u64>();
+            }
+            mux.reflex.insert(n, tx);
+            n
+        };
+        let _guard = ReflexGuard { sock, nonce };
+        let req = ReflexPacket::encode_request(nonce);
+        self.send_raw(to, &req);
+        let half = (wait / 2).max(Duration::from_millis(20));
+        match tokio::time::timeout(half, &mut rx).await {
+            Ok(Ok(addr)) => Some(super::canonical(addr)),
+            Ok(Err(_)) => None,
+            Err(_) => {
+                self.send_raw(to, &req);
+                let rem = wait.saturating_sub(half);
+                if rem.is_zero() {
+                    return None;
+                }
+                tokio::time::timeout(rem, &mut rx)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(super::canonical)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn aux_spawner(&self) -> Option<Arc<dyn AuxSpawner>> {
+        self.0.as_ref().and_then(|s| s.aux_spawner.clone())
     }
 
     #[cfg(feature = "test-hooks")]
@@ -97,6 +275,47 @@ impl Punch {
 
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
+pub(crate) fn wrap_std(
+    std_sock: std::net::UdpSocket,
+    runtime: &Arc<dyn Runtime>,
+) -> io::Result<(Arc<dyn AsyncUdpSocket>, Punch)> {
+    let wrapped = Arc::new(PunchSocket {
+        inner: runtime.wrap_udp_socket(std_sock)?,
+        mux: Mutex::default(),
+        #[cfg(feature = "test-hooks")]
+        only_to: Default::default(),
+        #[cfg(test)]
+        aux_spawner: None,
+    });
+    Ok((wrapped.clone(), Punch(Some(wrapped))))
+}
+
+pub(crate) fn wrap_plain(inner: Arc<dyn AsyncUdpSocket>) -> Arc<dyn AsyncUdpSocket> {
+    Arc::new(PunchSocket {
+        inner,
+        mux: Mutex::default(),
+        #[cfg(feature = "test-hooks")]
+        only_to: Default::default(),
+        #[cfg(test)]
+        aux_spawner: None,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn wrap_async(
+    inner: Arc<dyn AsyncUdpSocket>,
+    aux_spawner: Option<Arc<dyn AuxSpawner>>,
+) -> (Arc<dyn AsyncUdpSocket>, Punch) {
+    let wrapped = Arc::new(PunchSocket {
+        inner,
+        mux: Mutex::default(),
+        #[cfg(feature = "test-hooks")]
+        only_to: Default::default(),
+        aux_spawner,
+    });
+    (wrapped.clone(), Punch(Some(wrapped)))
+}
+
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
@@ -108,10 +327,6 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
         };
         crate::udp::bind(any, false)
     })?;
-    let socket = Arc::new(PunchSocket {
-        inner: runtime.wrap_udp_socket(socket)?,
-        #[cfg(feature = "test-hooks")]
-        only_to: Default::default(),
-    });
-    Ok((socket.clone(), Punch(Some(socket)), runtime))
+    let (wrapped, punch) = wrap_std(socket, &runtime)?;
+    Ok((wrapped, punch, runtime))
 }

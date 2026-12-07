@@ -1,10 +1,17 @@
+mod birthday;
 pub mod controller;
 pub mod host;
 mod interfaces;
+mod nat;
+#[cfg(test)]
+mod nat_tests;
+pub(crate) mod portmap;
+pub mod punch;
 pub mod select;
 mod socket;
 pub(crate) mod tls;
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
@@ -13,6 +20,7 @@ use quinn::{Connection, Endpoint};
 pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
+use nat::NatProfile;
 pub use socket::Punch;
 pub(crate) use socket::bind;
 
@@ -25,11 +33,36 @@ const PUBLIC_V6: SocketAddr = SocketAddr::new(
 pub(crate) async fn candidates(
     endpoint: &Endpoint,
     relay: &Connection,
-    observed: SocketAddr,
+    nat: &NatProfile,
     round: u32,
 ) -> Vec<SocketAddr> {
-    let mut out = vec![canonical(observed)];
-    let Ok(local) = endpoint.local_addr() else {
+    let mut out = Vec::new();
+    let local = endpoint.local_addr().ok().map(canonical);
+    let can_use = |a: SocketAddr| {
+        a.port() != 0
+            && usable_ip(a.ip())
+            && local.is_none_or(|l| a.is_ipv4() || l.is_ipv6())
+    };
+    let mut push_unique = |a: SocketAddr| {
+        let a = canonical(a);
+        if can_use(a) && !out.contains(&a) {
+            out.push(a);
+        }
+    };
+
+    if let Some(mapped) = nat.port_mapped {
+        push_unique(mapped);
+    }
+    if let Some(v6) = nat.observed_v6 {
+        push_unique(v6);
+    }
+    if let Some(v4) = nat.observed_v4 {
+        push_unique(v4);
+    }
+    push_unique(nat.primary_observed);
+
+    let Some(local) = local else {
+        out.truncate(MAX_DIRECT_ADDRS);
         return out;
     };
     for to in [canonical(relay.remote_address()), PUBLIC_V4, PUBLIC_V6] {
@@ -37,10 +70,7 @@ pub(crate) async fn candidates(
             continue;
         }
         if let Some(ip) = route_ip(to) {
-            let a = SocketAddr::new(ip, local.port());
-            if !out.contains(&a) {
-                out.push(a);
-            }
+            push_unique(SocketAddr::new(ip, local.port()));
         }
     }
     out.truncate(MAX_DIRECT_ADDRS);
@@ -56,14 +86,54 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
     };
     let s = std::net::UdpSocket::bind(bind).ok()?;
     s.connect(to).ok()?;
-    let ip = s.local_addr().ok()?.ip();
+    let ip = s.local_addr().ok()?.ip().to_canonical();
     usable_ip(ip).then_some(ip)
 }
 
-fn usable_ip(ip: IpAddr) -> bool {
+pub(crate) fn usable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),
+    }
+}
+
+pub(crate) fn is_global_unicast_ipv6(ip: IpAddr) -> bool {
+    let IpAddr::V6(v6) = ip else {
+        return false;
+    };
+    !(v6.is_unspecified()
+        || v6.is_loopback()
+        || v6.is_multicast()
+        || v6.is_unicast_link_local()
+        || v6.is_unique_local()
+        || v6.to_ipv4_mapped().is_some())
+        && (v6.segments()[0] & 0xe000) == 0x2000
+}
+
+fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 198 && (b == 18 || b == 19)
+}
+
+pub(crate) fn is_routable_public_ipv4(ip: Ipv4Addr) -> bool {
+    !is_local_or_private(IpAddr::V4(ip))
+        && !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+}
+
+pub(crate) fn is_local_or_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_link_local() || is_cgnat_ipv4(v4) || is_fake_ip_v4(v4)
+        }
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -75,15 +145,71 @@ pub(crate) fn usable(theirs: &[SocketAddr], endpoint: &Endpoint) -> Vec<SocketAd
     let Ok(local) = endpoint.local_addr() else {
         return Vec::new();
     };
-    let mut out: Vec<SocketAddr> = theirs
+    usable_for_local(theirs, local)
+}
+
+pub(crate) fn usable_for_local(theirs: &[SocketAddr], local: SocketAddr) -> Vec<SocketAddr> {
+    let mut seen = HashSet::new();
+    theirs
         .iter()
         .take(MAX_DIRECT_ADDRS)
         .map(|a| canonical(*a))
         .filter(|a| (a.is_ipv4() || local.is_ipv6()) && a.port() != 0)
         .filter(|a| usable_ip(a.ip()))
+        .filter(|a| seen.insert(*a))
+        .collect()
+}
+
+pub(crate) fn is_same_lan(candidate: SocketAddr, local_addrs: &[SocketAddr]) -> bool {
+    let cand_ip = canonical(candidate).ip();
+    for local in local_addrs {
+        let local_ip = canonical(*local).ip();
+        match (cand_ip, local_ip) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => {
+                if a.is_private() && b.is_private() && a.octets()[..3] == b.octets()[..3] {
+                    return true;
+                }
+            }
+            (IpAddr::V6(a), IpAddr::V6(b)) => {
+                let both_ula = a.is_unique_local() && b.is_unique_local();
+                let both_gua =
+                    is_global_unicast_ipv6(IpAddr::V6(a)) && is_global_unicast_ipv6(IpAddr::V6(b));
+                if (both_ula || both_gua) && a.segments()[..4] == b.segments()[..4] {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn order_peer_candidates(
+    theirs: &[SocketAddr],
+    local_addrs: &[SocketAddr],
+) -> Vec<SocketAddr> {
+    let mut keyed: Vec<(u8, usize, SocketAddr)> = theirs
+        .iter()
+        .enumerate()
+        .map(|(idx, &raw)| {
+            let addr = canonical(raw);
+            let tier = if is_same_lan(addr, local_addrs) {
+                0
+            } else {
+                match addr.ip() {
+                    IpAddr::V6(v6) if is_global_unicast_ipv6(IpAddr::V6(v6)) => 1,
+                    IpAddr::V4(v4) if is_routable_public_ipv4(v4) => 2,
+                    IpAddr::V4(v4) if v4.is_private() => 3,
+                    IpAddr::V6(v6) if v6.is_unique_local() => 3,
+                    IpAddr::V4(v4) if is_cgnat_ipv4(v4) => 4,
+                    _ => 5,
+                }
+            };
+            (tier, idx, addr)
+        })
         .collect();
-    out.dedup();
-    out
+    keyed.sort_unstable_by_key(|&(tier, idx, _)| (tier, idx));
+    keyed.into_iter().map(|(_, _, addr)| addr).collect()
 }
 
 #[cfg(test)]
@@ -96,5 +222,38 @@ mod tests {
         assert_eq!(canonical(mapped), "203.0.113.9:5000".parse().unwrap());
         let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         assert_eq!(canonical(v6), v6);
+    }
+
+    #[test]
+    fn usable_deduplicates_non_consecutive_entries() {
+        let local: SocketAddr = "[::]:5000".parse().unwrap();
+        let a: SocketAddr = "203.0.113.1:5000".parse().unwrap();
+        let b: SocketAddr = "192.168.1.5:5000".parse().unwrap();
+        let a_mapped: SocketAddr = "[::ffff:203.0.113.1]:5000".parse().unwrap();
+        let out = usable_for_local(&[a, b, a_mapped], local);
+        assert_eq!(out, vec![a, b]);
+    }
+
+    #[test]
+    fn order_peer_candidates_prefers_same_lan_then_gua_v6_then_public_v4() {
+        let locals: Vec<SocketAddr> = vec![
+            "192.168.50.10:4000".parse().unwrap(),
+            "[2001:db8:1:2::10]:4000".parse().unwrap(),
+        ];
+        let theirs: Vec<SocketAddr> = vec![
+            "198.18.0.2:5000".parse().unwrap(),
+            "100.64.5.5:5000".parse().unwrap(),
+            "10.0.0.9:5000".parse().unwrap(),
+            "203.0.113.40:5000".parse().unwrap(),
+            "[2001:db8:99:1::2]:5000".parse().unwrap(),
+            "192.168.50.25:5000".parse().unwrap(),
+        ];
+        let ordered = order_peer_candidates(&theirs, &locals);
+        assert_eq!(ordered[0], "192.168.50.25:5000".parse().unwrap());
+        assert_eq!(ordered[1], "[2001:db8:99:1::2]:5000".parse().unwrap());
+        assert_eq!(ordered[2], "203.0.113.40:5000".parse().unwrap());
+        assert_eq!(ordered[3], "10.0.0.9:5000".parse().unwrap());
+        assert_eq!(ordered[4], "100.64.5.5:5000".parse().unwrap());
+        assert_eq!(ordered[5], "198.18.0.2:5000".parse().unwrap());
     }
 }

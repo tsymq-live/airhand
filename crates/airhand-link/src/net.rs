@@ -182,6 +182,7 @@ pub struct Signal {
     pub relay_nodes: Vec<RelayNodeSummary>,
     pub endpoint: Endpoint,
     pub punch: Punch,
+    pub server_addrs: Vec<SocketAddr>,
 }
 
 pub(crate) const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
@@ -397,6 +398,7 @@ async fn handshake(
     mismatch: Arc<AtomicBool>,
 ) -> Result<Signal> {
     let (addrs, sni) = resolve(&cfg.server).await?;
+    let server_addrs = addrs.clone();
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp) = connect_any(
         &cfg.server,
@@ -448,6 +450,7 @@ async fn handshake(
         relay_nodes: resp.relay_nodes,
         endpoint,
         punch,
+        server_addrs,
     })
 }
 

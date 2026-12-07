@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use airhand_proto::probe::{PROBE_LEN, ProbePacket};
+use airhand_proto::probe::{PROBE_LEN, ProbePacket, REFLEX_LEN, ReflexPacket};
 use anyhow::{Context as _, Result};
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, ServerConfig, UdpPoller};
 
-const MAX_PROBES_PER_SEC: u8 = 20;
+const MAX_PROBES_PER_SEC: u8 = 30;
 const RATE_TABLE_MAX: usize = 4096;
 
 fn prefix_key(ip: IpAddr) -> IpAddr {
@@ -89,11 +89,28 @@ impl AsyncUdpSocket for ProbeMuxUdpSocket {
             let mut kept = 0usize;
             for i in 0..n {
                 let len = meta[i].len;
-                if len == PROBE_LEN
-                    && (meta[i].stride == 0 || meta[i].stride >= PROBE_LEN)
+                let stride_ok = meta[i].stride == 0 || meta[i].stride >= len;
+                if stride_ok
+                    && len == PROBE_LEN
                     && let Some(resp) = ProbePacket::make_response(&bufs[i][..PROBE_LEN])
                 {
                     if self.allow_probe(meta[i].addr.ip()) {
+                        let _ = self.inner.try_send(&Transmit {
+                            destination: meta[i].addr,
+                            ecn: None,
+                            contents: &resp,
+                            segment_size: None,
+                            src_ip: meta[i].dst_ip,
+                        });
+                    }
+                    continue;
+                }
+                if stride_ok
+                    && len == REFLEX_LEN
+                    && let Some(nonce) = ReflexPacket::decode_request(&bufs[i][..REFLEX_LEN])
+                {
+                    if self.allow_probe(meta[i].addr.ip()) {
+                        let resp = ReflexPacket::encode_response(nonce, meta[i].addr);
                         let _ = self.inner.try_send(&Transmit {
                             destination: meta[i].addr,
                             ecn: None,
@@ -189,11 +206,22 @@ mod tests {
         });
 
         let client_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_local = client_sock.local_addr().unwrap();
         client_sock.connect(addr).await.unwrap();
 
-        let mut received = 0usize;
         let mut buf = [0u8; 64];
-        for i in 0..25u64 {
+        let reflex_req = ReflexPacket::encode_request(0x1234_5678);
+        client_sock.send(&reflex_req).await.unwrap();
+        let n = timeout(Duration::from_millis(200), client_sock.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let (got_nonce, got_addr) = ReflexPacket::decode_response(&buf[..n]).unwrap();
+        assert_eq!(got_nonce, 0x1234_5678);
+        assert_eq!(got_addr, client_local);
+
+        let mut received = 0usize;
+        for i in 0..35u64 {
             let req = ProbePacket::request(100 + i, 555 + i).encode();
             client_sock.send(&req).await.unwrap();
             if let Ok(Ok(n)) = timeout(Duration::from_millis(80), client_sock.recv(&mut buf)).await
@@ -204,7 +232,7 @@ mod tests {
                 received += 1;
             }
         }
-        assert_eq!(received, 20);
+        assert_eq!(received, (MAX_PROBES_PER_SEC - 1) as usize);
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
