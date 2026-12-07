@@ -255,4 +255,33 @@ class AccountStoreTest {
         assertEquals(64, a?.length)
         assertNotEquals(a, c)
     }
+
+    @Test
+    fun shouldAutoBindHostHandlesSignedOutMatchingAndMismatchCases() {
+        val sess = AccountSession(
+            token = "ahs_tok",
+            apiUrl = null,
+            server = "relay.example.com:4433",
+            user = AccountUser(id = "u1", username = "alice", displayName = "Alice", role = "user"),
+        )
+        val matchingBinding = HostBinding(
+            deviceId = "d1",
+            deviceToken = "ahd_dev",
+            ownerUserId = "u1",
+            hostKey = "hk1",
+            server = "relay.example.com:4433",
+        )
+
+        assertFalse(shouldAutoBindHost(null, null, "relay.example.com:4433", force = false))
+        assertFalse(shouldAutoBindHost(null, null, "relay.example.com:4433", force = true))
+        assertFalse(shouldAutoBindHost(sess, null, "other.example.com:4433", force = true))
+
+        assertTrue(shouldAutoBindHost(sess, null, "relay.example.com:4433", force = false))
+        assertFalse(shouldAutoBindHost(sess, matchingBinding, "relay.example.com:4433", force = false))
+        assertTrue(shouldAutoBindHost(sess, matchingBinding, "relay.example.com:4433", force = true))
+
+        assertTrue(shouldAutoBindHost(sess, matchingBinding.copy(deviceId = ""), "relay.example.com:4433", force = false))
+        assertTrue(shouldAutoBindHost(sess, matchingBinding.copy(ownerUserId = "u2"), "relay.example.com:4433", force = false))
+        assertTrue(shouldAutoBindHost(sess, matchingBinding.copy(server = "other.example.com:4433"), "relay.example.com:4433", force = false))
+    }
 }

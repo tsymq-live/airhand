@@ -35,12 +35,12 @@ Connected Bluetooth/USB/built-in gamepads (plus the on-screen gamepad) plug into
 ## Phone: Share screen (be controlled)
 
 Tap **Start sharing screen** (prompts for notifications, Android 10+ playback audio capture, and MediaProjection).
-- Shows fixed **control code**, **pairing code** (pauses after 5 failures), **Account host binding** + **Allow pairing-free same-account access**, connected viewer list + safety code notifications, and permission checklist (**Remote control** Accessibility service — Android 13+ sideloads need App info → ⋮ → Allow restricted settings, **Share sound**, **Notifications**, **Run in background**).
+- Shows fixed **control code**, **pairing code** (pauses after 5 failures), connected viewer list + safety code notifications, and permission checklist (**Remote control** Accessibility service — Android 13+ sideloads need App info → ⋮ → Allow restricted settings, **Share sound**, **Notifications**, **Run in background**). Signing in automatically binds this device for same-account pairing-free access (and signing out unbinds it).
 - Remote input: left click/touch → finger, wheel → swipe, right-click/Esc → Back, middle/Win → Home, `Alt+Tab` → Recents, `Ctrl+C/V/X/A` → clipboard actions.
 
 ## Phone: Settings
 
-- **Account**: password sign-in/register, browser login ticket, OAuth (Google/GitHub/WeChat), manual sync, sign out.
+- **Account**: password sign-in/register, browser login ticket, OAuth (Google/GitHub/WeChat), manual sync, sign out (automatically binds this device on sign-in and unbinds on sign-out).
 - **Video & display / Audio / Mouse & touch / Keyboard & input / On-screen keys**: default quality, stats overlay, auto-rotate, sound, A/V sync, input mode, wheel/scroll tuning, double-tap menu keyboard, nav bar.
 - **Network & device**: server address, SHA-256 fingerprint (empty = TOFU; switching servers clears old account auth), device name, rotate control code, forget paired devices.
 - **About & data**: clear local devices, version/protocol, [updates](#updates), **Crash log** (up to 10 Java/native/ANR exit reasons, local only, copy/shareable).

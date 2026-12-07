@@ -8,7 +8,6 @@ struct SettingsView: View {
     @State private var confirmForget = false
     @State private var confirmClear = false
     @State private var confirmSignOut = false
-    @State private var confirmUnbind = false
     @State private var showTips = false
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
@@ -216,20 +215,6 @@ struct SettingsView: View {
                 Task { await app.account.logout() }
             }
         } message: { Text(L.t("account_sign_out_text")) }
-        .confirmationDialog(L.t("account_unbind_confirm_title"), isPresented: $confirmUnbind, titleVisibility: .visible) {
-            Button(L.t("account_unbind_this"), role: .destructive) {
-                if let id = app.account.hostBinding?.deviceId {
-                    Task {
-                        do {
-                            try await app.account.unbindOwnedDevice(id)
-                            app.show(L.t("account_unbind_done"))
-                        } catch {
-                            app.show(error.localizedDescription)
-                        }
-                    }
-                }
-            }
-        } message: { Text(L.t("account_unbind_confirm_text")) }
         .confirmationDialog(L.t("clear_devices"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(L.t("delete"), role: .destructive) {
                 app.closeSession()
@@ -301,39 +286,6 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(acct.loading)
-                if acct.hostBinding != nil {
-                    Button { confirmUnbind = true } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "link.badge.minus", tint: Theme.good, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t("account_unbind_this")).foregroundStyle(Theme.text)
-                                Text(L.t("share_bound_desc", sess.user.label)).font(.caption).foregroundStyle(Theme.sub)
-                            }
-                        }
-                    }
-                    .disabled(acct.loading)
-                } else {
-                    Button {
-                        Task {
-                            do {
-                                let code = app.hostLive?.code ?? hostCode?.code
-                                _ = try await acct.bindThisDevice(currentCode: code)
-                                app.show(L.t("account_bind_done"))
-                            } catch {
-                                app.show(error.localizedDescription)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "link.badge.plus", tint: Theme.accent, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t("account_bind_this")).foregroundStyle(Theme.accent)
-                                Text(L.t("share_unbound_desc", sess.user.label)).font(.caption).foregroundStyle(Theme.sub)
-                            }
-                        }
-                    }
-                    .disabled(acct.loading)
-                }
                 if let webUrl = acct.apiUrl ?? acct.serverInfo?.publicApiUrl, let url = URL(string: webUrl) {
                     Button { UIApplication.shared.open(url) } label: {
                         HStack(spacing: 12) {

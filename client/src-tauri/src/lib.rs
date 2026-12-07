@@ -60,6 +60,7 @@ pub struct AppState {
     console: tokio::sync::OnceCell<String>,
     updater: std::sync::OnceLock<update::Updater>,
     account: Arc<account::AccountManager>,
+    bind_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -973,6 +974,133 @@ async fn clear_persisted_host_binding(
     Ok(())
 }
 
+fn should_auto_bind_host(cur: &account::AccountState, force: bool) -> bool {
+    let Some(user) = cur.user.as_ref() else {
+        return false;
+    };
+    if !cur.signed_in {
+        return false;
+    }
+    if force {
+        return true;
+    }
+    !cur.host_bound
+        .as_ref()
+        .is_some_and(|b| b.user_id == user.id && !b.device_id.is_empty())
+}
+
+async fn auto_bind_current_host(state: &AppState, force: bool) {
+    let _guard = state.bind_lock.lock().await;
+    let cur = state.account.state();
+    if !should_auto_bind_host(&cur, force) {
+        return;
+    }
+    let (has_host, inproc_host_key) = {
+        let sv = state.services.lock().unwrap();
+        let hk = match &sv.host {
+            Some(Hosting::InProcess(h)) => Some(h.gate().public_key_hex()),
+            _ => None,
+        };
+        (sv.host.is_some(), hk)
+    };
+    if !has_host {
+        return;
+    }
+    #[cfg(windows)]
+    if state.service_mode && !state.hub.borrow().service.is_some_and(|s| s.connected) {
+        return;
+    }
+    let host = state.hub.borrow().host.clone();
+    let code = host.code.or_else(|| {
+        if state.service_mode {
+            None
+        } else {
+            config::settings().code().map(|r| r.code)
+        }
+    });
+    let host_key = host.host_key.or(inproc_host_key);
+    match run_account(state, move |acct| acct.bind_host(None, code, host_key)).await {
+        Ok((_device, binding)) => {
+            let latest = state.account.state();
+            if !latest.signed_in
+                || latest.server != binding.server
+                || latest.user.as_ref().map(|u| u.id.as_str()) != Some(binding.user_id.as_str())
+            {
+                return;
+            }
+            if let Err(e) = persist_host_binding(state, binding).await {
+                warn!(
+                    code = %e.code,
+                    message = %e.message,
+                    "auto-bind: failed to persist host binding"
+                );
+            }
+        }
+        Err(e) => {
+            warn!(
+                code = %e.code,
+                message = %e.message,
+                "auto-bind: failed to bind host to account"
+            );
+        }
+    }
+}
+
+async fn finish_account_sign_in(
+    state: &AppState,
+    entries: Vec<String>,
+) -> Result<account::AccountState, account::AccountError> {
+    persist_account_sessions(state, entries).await?;
+    auto_bind_current_host(state, true).await;
+    Ok(state.account.state())
+}
+
+async fn unbind_current_host_best_effort(state: &AppState) {
+    let cur = state.account.state();
+    let device_id = state
+        .account
+        .current_host_device_id()
+        .or_else(|| {
+            state
+                .hub
+                .borrow()
+                .host
+                .bound_account
+                .as_ref()
+                .map(|b| b.device_id.clone())
+        })
+        .filter(|s| !s.is_empty());
+    if cur.signed_in
+        && let Some(id) = device_id
+    {
+        match run_account(state, move |acct| acct.unbind_owned(&id)).await {
+            Ok(_) => {}
+            Err(e) if e.code == "device_not_found" => {}
+            Err(e) => warn!(
+                code = %e.code,
+                message = %e.message,
+                "auto-unbind: failed to unbind owned device on logout"
+            ),
+        }
+    }
+    let has_host = state.services.lock().unwrap().host.is_some();
+    if has_host {
+        let maybe_bound = state.account.current_host_device_id().is_some()
+            || state.hub.borrow().host.bound_account.is_some()
+            || state.service_mode
+            || config::host_binding(&cur.server).is_some();
+        if maybe_bound
+            && let Err(e) = clear_persisted_host_binding(state, Some(cur.server)).await
+        {
+            warn!(
+                code = %e.code,
+                message = %e.message,
+                "auto-unbind: failed to clear persisted host binding on logout"
+            );
+        }
+    }
+}
+
 #[tauri::command]
 async fn account_state(
     state: tauri::State<'_, AppState>,
@@ -986,7 +1114,10 @@ async fn account_state(
             if let Some((_server, _next, entries)) = updated {
                 let _ = persist_account_sessions(&state, entries).await;
             }
-            return Ok(st);
+            if st.signed_in {
+                auto_bind_current_host(&state, false).await;
+            }
+            return Ok(state.account.state());
         }
     }
     Ok(state.account.state())
@@ -1032,7 +1163,8 @@ async fn account_login_password(
     let (outcome, session_update) =
         run_account(&state, move |acct| acct.login_password(username, password, lang)).await?;
     if let Some((_server, entries)) = session_update {
-        persist_account_sessions(&state, entries).await?;
+        let st = finish_account_sign_in(&state, entries).await?;
+        return Ok(account::LoginOutcome::SignedIn(st));
     }
     Ok(outcome)
 }
@@ -1058,10 +1190,11 @@ async fn account_verify_login_email(
     code: String,
     email: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    run_account_persist(&state, move |acct| {
+    let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.verify_login_email(challenge_token, code, email)
     })
-    .await
+    .await?;
+    finish_account_sign_in(&state, entries).await
 }
 
 #[tauri::command]
@@ -1087,10 +1220,11 @@ async fn account_register_password(
     email: Option<String>,
     email_code: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    run_account_persist(&state, move |acct| {
+    let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.register_password(username, password, display_name, invite_code, email, email_code)
     })
-    .await
+    .await?;
+    finish_account_sign_in(&state, entries).await
 }
 
 #[tauri::command]
@@ -1100,10 +1234,11 @@ async fn account_complete_setup(
     password: String,
     display_name: Option<String>,
 ) -> Result<account::AccountState, account::AccountError> {
-    run_account_persist(&state, move |acct| {
+    let (_st, _server, entries) = run_account(&state, move |acct| {
         acct.complete_setup(username, password, display_name)
     })
-    .await
+    .await?;
+    finish_account_sign_in(&state, entries).await
 }
 
 #[tauri::command]
@@ -1117,9 +1252,10 @@ async fn account_start_browser_login(
 async fn account_poll_browser_login(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::BrowserLoginPoll, account::AccountError> {
-    let (poll, persisted) = run_account(&state, |acct| acct.poll_browser_login()).await?;
+    let (mut poll, persisted) = run_account(&state, |acct| acct.poll_browser_login()).await?;
     if let Some((_server, entries)) = persisted {
-        persist_account_sessions(&state, entries).await?;
+        let st = finish_account_sign_in(&state, entries).await?;
+        poll.state = Some(st);
     }
     Ok(poll)
 }
@@ -1133,62 +1269,14 @@ fn account_cancel_browser_login(state: tauri::State<'_, AppState>) {
 async fn account_logout(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::AccountState, account::AccountError> {
+    let _guard = state.bind_lock.lock().await;
+    unbind_current_host_best_effort(&state).await;
     run_account_persist(&state, |acct| acct.logout()).await
 }
 
 #[tauri::command]
 fn account_open_portal(state: tauri::State<'_, AppState>) -> Result<(), account::AccountError> {
     state.account.open_portal()
-}
-
-#[tauri::command]
-async fn host_bind_account(
-    state: tauri::State<'_, AppState>,
-    alias: Option<String>,
-) -> Result<account::OwnedDevice, account::AccountError> {
-    let host = state.hub.borrow().host.clone();
-    let code = host.code;
-    let mut host_key = host.host_key;
-    if host_key.is_none()
-        && let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host
-    {
-        host_key = Some(h.gate().public_key_hex());
-    }
-    let (device, binding) =
-        run_account(&state, move |acct| acct.bind_host(alias, code, host_key)).await?;
-    persist_host_binding(&state, binding).await?;
-    Ok(device)
-}
-
-#[tauri::command]
-async fn host_unbind_account(
-    state: tauri::State<'_, AppState>,
-) -> Result<account::AccountState, account::AccountError> {
-    let cur = state.account.state();
-    let device_id = state
-        .account
-        .current_host_device_id()
-        .or_else(|| {
-            state
-                .hub
-                .borrow()
-                .host
-                .bound_account
-                .as_ref()
-                .map(|b| b.device_id.clone())
-        })
-        .unwrap_or_default();
-    let server = cur.server.clone();
-    if cur.signed_in && !device_id.is_empty() {
-        let id = device_id.clone();
-        match run_account(&state, move |acct| acct.unbind_owned(&id)).await {
-            Ok(_) => {}
-            Err(e) if e.code == "device_not_found" => {}
-            Err(e) => return Err(e),
-        }
-    }
-    clear_persisted_host_binding(&state, Some(server)).await?;
-    Ok(state.account.state())
 }
 
 #[tauri::command]
@@ -1981,6 +2069,7 @@ pub fn run() {
             console: Default::default(),
             updater: Default::default(),
             account,
+            bind_lock: tokio::sync::Mutex::new(()),
         })
         .on_permission_request(|_, kind| match kind {
             PermissionKind::Microphone => PermissionResponse::Allow,
@@ -2023,8 +2112,6 @@ pub fn run() {
             account_cancel_browser_login,
             account_logout,
             account_open_portal,
-            host_bind_account,
-            host_unbind_account,
             cloud_list_devices,
             cloud_update_owned,
             cloud_unbind_owned,
@@ -2071,7 +2158,14 @@ pub fn run() {
                     HostCode::default(),
                 )))
             };
+            let has_inproc_host = matches!(hosting, Some(Hosting::InProcess(_)));
             app.state::<AppState>().services.lock().unwrap().host = hosting;
+            if has_inproc_host && account_setup.state().signed_in {
+                let app_h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    auto_bind_current_host(&app_h.state::<AppState>(), false).await;
+                });
+            }
             #[cfg(windows)]
             if service_mode {
                 let app_handle = handle.clone();
@@ -2107,6 +2201,7 @@ pub fn run() {
 
             let mut link_rx = config::watch_link();
             let acct_link = Arc::clone(&account_setup);
+            let app_link = handle.clone();
             let mut prev_server = link_rx.borrow_and_update().server.clone();
             tauri::async_runtime::spawn(async move {
                 while link_rx.changed().await.is_ok() {
@@ -2114,6 +2209,12 @@ pub fn run() {
                     if next_server != prev_server {
                         prev_server = next_server.clone();
                         acct_link.on_server_switched(next_server);
+                        if acct_link.state().signed_in {
+                            let app_h = app_link.clone();
+                            tauri::async_runtime::spawn(async move {
+                                auto_bind_current_host(&app_h.state::<AppState>(), false).await;
+                            });
+                        }
                     }
                 }
             });
@@ -2127,6 +2228,7 @@ pub fn run() {
                 let mut api_url: Option<String> = None;
                 let mut bound_account: Option<status::BoundAccount> = None;
                 let mut settings_snap: Option<client_settings::AllSettingsSnapshot> = None;
+                let mut service_connected = false;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -2157,6 +2259,14 @@ pub fn run() {
                         bound_account = st.host.bound_account.clone();
                         acct_status.set_host_bound(bound_account.clone());
                     }
+                    let now_connected = st.service.is_some_and(|s| s.connected);
+                    if !service_connected && now_connected && acct_status.state().signed_in {
+                        let app_h = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            auto_bind_current_host(&app_h.state::<AppState>(), false).await;
+                        });
+                    }
+                    service_connected = now_connected;
                     let cur_settings = snapshot_settings(&handle.state::<AppState>());
                     if settings_snap.as_ref() != Some(&cur_settings) {
                         if settings_snap.is_some() {
@@ -2465,3 +2575,77 @@ pub(crate) fn enable_dpi_awareness() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state(
+        signed_in: bool,
+        user_id: Option<&str>,
+        host_bound: Option<status::BoundAccount>,
+    ) -> account::AccountState {
+        account::AccountState {
+            server: "relay.example.com:4433".into(),
+            api_url: None,
+            resolved_api_url: None,
+            signed_in,
+            user: user_id.map(|id| account::AccountUser {
+                id: id.into(),
+                username: "alice".into(),
+                display_name: "Alice".into(),
+                email: String::new(),
+                email_verified: false,
+                role: "user".into(),
+            }),
+            host_bound,
+            pending_ticket: false,
+        }
+    }
+
+    #[test]
+    fn should_auto_bind_host_covers_signed_out_bound_and_mismatch_cases() {
+        let signed_out = test_state(false, None, None);
+        assert!(!should_auto_bind_host(&signed_out, false));
+        assert!(!should_auto_bind_host(&signed_out, true));
+
+        let signed_in_unbound = test_state(true, Some("u1"), None);
+        assert!(should_auto_bind_host(&signed_in_unbound, false));
+        assert!(should_auto_bind_host(&signed_in_unbound, true));
+
+        let bound_same = test_state(
+            true,
+            Some("u1"),
+            Some(status::BoundAccount {
+                device_id: "d1".into(),
+                user_id: "u1".into(),
+                username: "alice".into(),
+            }),
+        );
+        assert!(!should_auto_bind_host(&bound_same, false));
+        assert!(should_auto_bind_host(&bound_same, true));
+
+        let bound_other = test_state(
+            true,
+            Some("u1"),
+            Some(status::BoundAccount {
+                device_id: "d1".into(),
+                user_id: "u2".into(),
+                username: "bob".into(),
+            }),
+        );
+        assert!(should_auto_bind_host(&bound_other, false));
+
+        let bound_empty_id = test_state(
+            true,
+            Some("u1"),
+            Some(status::BoundAccount {
+                device_id: String::new(),
+                user_id: "u1".into(),
+                username: "alice".into(),
+            }),
+        );
+        assert!(should_auto_bind_host(&bound_empty_id, false));
+    }
+}
+

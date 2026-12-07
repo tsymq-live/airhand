@@ -616,7 +616,7 @@
     <string name="account_open_dashboard">打开 Web 控制台 / 个人中心</string>
     <string name="account_sign_out">退出登录</string>
     <string name="account_sign_out_title">退出登录？</string>
-    <string name="account_sign_out_text">退出后隐藏云端设备，重新登录恢复；已绑定主机保持同账号免配对直连。</string>
+    <string name="account_sign_out_text">退出登录将隐藏云端设备并解除本机绑定，重新登录后会自动恢复。</string>
     <string name="account_setup_needed">当前服务器尚未初始化管理员账号，点击可直接在应用内创建初始管理员账号。</string>
     <string name="account_registration_open">已开放注册 / OAuth</string>
     <string name="account_registration_invite">仅限邀请码注册</string>
@@ -702,18 +702,6 @@
     <string name="account_err_smtp_not_configured">服务器尚未启用 SMTP 发信服务。</string>
     <string name="account_err_invalid_login_challenge">登录验证已过期，请重新输入密码。</string>
     <string name="account_err_ambiguous_email">多个账号共用此邮箱，请联系管理员。</string>
-    <string name="share_binding_title">账号绑定</string>
-    <string name="share_bound_title">已绑定到当前账号</string>
-    <string name="share_unbound_title">尚未绑定账号</string>
-    <string name="share_bound_desc">已绑定 %1$s，同账号设备可免配对码直连。</string>
-    <string name="share_unbound_desc">当前登录 %1$s；绑定后可在云端显示状态并同账号免配对直连。</string>
-    <string name="share_binding_signed_out">在“高级设置 › 账号”登录后，即可将本机绑定到你的账号。</string>
-    <string name="account_bind_this">绑定本机到账号</string>
-    <string name="account_unbind_this">解除本机绑定</string>
-    <string name="account_bind_done">本机已绑定到账号</string>
-    <string name="account_unbind_done">已解除本机绑定</string>
-    <string name="account_unbind_confirm_title">解除本机绑定？</string>
-    <string name="account_unbind_confirm_text">解除绑定后，同账号控制端连本机需重新输入配对码。</string>
     <string name="account_bound_hosts">名下绑定的设备</string>
     <string name="account_cloud_saved">云端收藏的设备</string>
     <string name="account_local_devices">仅本机设备</string>

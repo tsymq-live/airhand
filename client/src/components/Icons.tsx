@@ -50,7 +50,6 @@ export const IconCopy = mk(<><rect x="8.5" y="8.5" width="12" height="12" rx="2.
 export const IconCheck = mk(<path d="M5 12.5l4.5 4.5L19 7.5" />);
 export const IconSearch = mk(<><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></>);
 export const IconUser = mk(<><circle cx="12" cy="8.5" r="3.5" /><path d="M5.5 19.5c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5" /></>);
-export const IconLink = mk(<path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7l-1.5 1.5M14 10.5a4 4 0 0 0-5.7 0L5.5 13.3a4 4 0 0 0 5.7 5.7l1.5-1.5" />);
 export const IconExternalLink = mk(<><path d="M14.5 4.5h5v5M19.5 4.5l-8.5 8.5M18.5 13.5v4a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2h4" /></>);
 export const IconFolder = mk(<path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11z" />);
 export const IconLogout = mk(<><path d="M10 19.5H5.5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2H10M14.5 8l4 4-4 4M9.5 12h9" /></>);

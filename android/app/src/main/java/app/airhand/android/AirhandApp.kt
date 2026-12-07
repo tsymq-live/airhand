@@ -94,6 +94,9 @@ class AirhandApp : Application() {
         }
         account.onAuthTokenForController = { tok -> controller.setAuthToken(tok) }
         account.onHostBindingChanged = { b -> HostService.refreshAuth(b?.deviceToken, b != null) }
+        account.currentHostCodeProvider = {
+            app.airhand.android.host.HostState.value.code?.toIntOrNull() ?: hostCodes.load()?.code
+        }
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 

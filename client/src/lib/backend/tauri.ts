@@ -149,8 +149,6 @@ const account: AccountBackend = {
   cancelBrowserLogin: () => invoke<void>("account_cancel_browser_login"),
   logout: () => invoke<AccountState>("account_logout"),
   openPortal: () => invoke<void>("account_open_portal"),
-  bindHost: (alias) => invoke<OwnedDevice>("host_bind_account", alias !== undefined ? { alias } : {}),
-  unbindHost: () => invoke<AccountState>("host_unbind_account"),
   listDevices: () => invoke<CloudDevicesSnapshot>("cloud_list_devices"),
   updateOwned: (id, patch) => invoke<OwnedDevice>("cloud_update_owned", { id, patch }),
   unbindOwned: (id) => invoke<void>("cloud_unbind_owned", { id }),

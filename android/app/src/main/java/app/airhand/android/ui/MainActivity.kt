@@ -299,7 +299,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     onConnect = { c -> connect(c) },
                     onOpenTerminal = { c -> openTerminal(c) },
                     onCloseTerminal = { closingTerminal = true },
-                    onOpenAuth = { authModal = it },
                 )
                 MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
                 else -> ConnectTab(
