@@ -397,8 +397,9 @@ export function useSessionTitle(s: Session): string {
 }
 
 export function useSessionBadge(s: Session): { index: number; total: number; virtual: boolean } | null {
-  const siblings = useStore((st) => st.sessions.filter((x) => isDesktop(x) && x.code === s.code));
+  const sessions = useStore((st) => st.sessions);
   if (!isDesktop(s)) return null;
+  const siblings = sessions.filter((x) => isDesktop(x) && x.code === s.code);
   const virtual =
     s.virtualDisplayState === "on" ||
     s.virtualDisplayState === "starting" ||
