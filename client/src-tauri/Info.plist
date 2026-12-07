@@ -6,6 +6,12 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（显示主界面时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- 声明支持简体中文与英文，使 macOS 系统自带菜单项（听写、表情与符号、窗口拼贴等）及文件对话框跟随系统语言 -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Airhand Plus routes the controller’s voice into Airhand Plus Microphone when microphone forwarding is on. 打开麦克风转发时，Airhand Plus 将控制端的语音送进 Airhand Plus Microphone。</string>
