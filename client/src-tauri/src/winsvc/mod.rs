@@ -94,7 +94,8 @@ pub fn cli() -> Option<i32> {
         }
         "--install-vdd" => {
             init_console_logging();
-            return Some(install_vdd());
+            let reuse_only = args.get(1).is_some_and(|a| a == "--reuse-only");
+            return Some(install_vdd(reuse_only));
         }
         "--uninstall-vdd" => {
             init_console_logging();
@@ -511,19 +512,24 @@ fn install() -> Result<()> {
     Ok(())
 }
 
-fn install_vdd() -> i32 {
-    use crate::host::virtual_display::device::{Installed, install};
-    let inf = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("vdd").join("MttVDD.inf")));
-    let Some(inf) = inf else {
-        eprintln!("--install-vdd failed: can't find the installation directory");
-        return 1;
+fn install_vdd(reuse_only: bool) -> i32 {
+    use crate::host::virtual_display::device::{Installed, install, install_reuse_only};
+    let res = if reuse_only {
+        install_reuse_only()
+    } else {
+        let inf = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("vdd").join("MttVDD.inf")));
+        let Some(inf) = inf else {
+            eprintln!("--install-vdd failed: can't find the installation directory");
+            return 1;
+        };
+        install(&inf)
     };
-    match install(&inf) {
+    match res {
         Ok(Installed::Done) => 0,
         Ok(Installed::Declined) => 2,
-        Ok(Installed::Foreign) => 3,
+        Ok(Installed::Skipped) => 4,
         Err(e) => {
             eprintln!("--install-vdd failed: {e:#}");
             1

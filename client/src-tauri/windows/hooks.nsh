@@ -351,6 +351,10 @@ FunctionEnd
   ClearErrors
   ${GetOptions} $CMDLINE "/NOVDD" $1
   ${IfNot} ${Errors}
+    ReadRegStr $2 HKLM "${AIRHAND_VDDKEY}" "Instance"
+    ${If} $2 == ""
+      WriteRegStr HKLM "${AIRHAND_VDDKEY}" "InstallOutcome" "skipped"
+    ${EndIf}
     StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
     DetailPrint "MttVDD virtual display driver skipped (/NOVDD)"
   ${Else}
@@ -410,8 +414,18 @@ FunctionEnd
           DetailPrint "MttVDD virtual display driver failed ($0)"
         ${EndIf}
       ${Else}
-        StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
-        DetailPrint "MttVDD virtual display driver skipped in unattended mode"
+        ClearErrors
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd --reuse-only' $0
+        ${If} ${Errors}
+          StrCpy $0 1
+        ${EndIf}
+        ${If} $0 == 0
+          StrCpy $AirhandVddStatus "$(AirhandStatusInstalled)"
+          DetailPrint "MttVDD virtual display driver installed (reusing existing driver)"
+        ${Else}
+          StrCpy $AirhandVddStatus "$(AirhandStatusSkipped)"
+          DetailPrint "MttVDD virtual display driver skipped in unattended mode"
+        ${EndIf}
       ${EndIf}
     ${Else}
       StrCpy $AirhandVddStatus "$(AirhandStatusUnsupportedArch)"

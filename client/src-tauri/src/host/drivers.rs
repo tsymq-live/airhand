@@ -193,7 +193,7 @@ pub(crate) fn classify_windows_vdd(f: &WinVddFacts) -> DriverStatus {
             status.error = Some("virtual display device exists without a bound driver".into());
             return status;
         }
-        if !f.vdd_path_set {
+        if !f.vdd_path_set && !f.foreign_present {
             status.run_state = DriverRunState::Error;
             status.error_code = Some("vddPathMissing".into());
             status.error = Some(
@@ -793,6 +793,25 @@ mod tests {
         let st = classify_windows_vdd(&clean_none);
         assert_eq!(st.install_state, DriverInstallState::NotInstalled);
         assert_eq!(st.run_state, DriverRunState::Unavailable);
+
+        let mut coexist_standby = healthy_vdd_facts();
+        coexist_standby.foreign_present = true;
+        coexist_standby.vdd_path_set = false;
+        let st = classify_windows_vdd(&coexist_standby);
+        assert_eq!(st.install_state, DriverInstallState::Installed);
+        assert_eq!(st.run_state, DriverRunState::Standby);
+        assert_eq!(st.error_code, None);
+
+        let mut coexist_running = healthy_vdd_facts();
+        coexist_running.foreign_present = true;
+        coexist_running.vdd_path_set = false;
+        coexist_running.devnode_status = Some((DN_STARTED_FLAG, 0));
+        coexist_running.active_displays = 1;
+        let st = classify_windows_vdd(&coexist_running);
+        assert_eq!(st.install_state, DriverInstallState::Installed);
+        assert_eq!(st.run_state, DriverRunState::Running);
+        assert_eq!(st.active_count, 1);
+        assert_eq!(st.error_code, None);
     }
 
     #[test]

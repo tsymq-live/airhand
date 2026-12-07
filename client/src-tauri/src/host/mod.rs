@@ -361,7 +361,11 @@ async fn run(
     binding: Arc<std::sync::Mutex<Option<config::HostBinding>>>,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
-    let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        virtual_display::recover();
+        virtual_display::adopt_existing_driver();
+    })
+    .await;
     let initial_server = config::link().server.clone();
     let events = Arc::new(TrayStatus {
         hub,

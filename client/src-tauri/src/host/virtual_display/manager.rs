@@ -45,6 +45,7 @@ fn run() {
     let mut written_count: usize = 0;
     let mut written_resolutions: Vec<(u32, u32)> = Vec::new();
     let mut mode_failed: HashMap<usize, (u32, u32)> = HashMap::new();
+    let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
         let (privacy, sessions, stopping, slot_reqs) = {
@@ -75,6 +76,10 @@ fn run() {
             }
             Err(e) => {
                 look_failures += 1;
+                if vdd_path_leased && enabled_at.is_some_and(|t| now.duration_since(t) >= APPEAR) {
+                    device::release_vdd_path();
+                    vdd_path_leased = false;
+                }
                 if look_failures == 1 {
                     tracing::warn!("can't look at the displays: {e:#}");
                     let detail = crate::host::capture::wire_detail(&e);
@@ -105,6 +110,14 @@ fn run() {
         }
         let virtual_count = slot_reqs.len();
         let wanted_count = virtual_count.max(usize::from(privacy)).max(1);
+        if vdd_path_leased {
+            let ready = facts.enabled && facts.virtual_connected >= wanted_count;
+            let timed_out = enabled_at.is_some_and(|t| now.duration_since(t) >= APPEAR);
+            if ready || !facts.enabled || timed_out {
+                device::release_vdd_path();
+                vdd_path_leased = false;
+            }
+        }
         let need_reload = facts.enabled
             && (virtual_count > 0 || privacy)
             && (written_count != wanted_count
@@ -234,25 +247,43 @@ fn run() {
                 }
                 mode_failed.clear();
                 extend_failures = 0;
-                match device::set_enabled(true) {
-                    Ok(()) => {
-                        enabled_at = Some(now);
-                        mode_set = false;
-                        bump();
+                if let Err(e) = device::acquire_vdd_path() {
+                    warn!("{e:#}");
+                    device::release_vdd_path();
+                    let detail = crate::host::capture::wire_detail(&e);
+                    if wants.privacy {
+                        fail(detail.clone());
                     }
-                    Err(e) => {
-                        warn!("{e:#}");
-                        let detail = crate::host::capture::wire_detail(&e);
-                        if wants.privacy {
-                            fail(detail.clone());
+                    if wants.virtual_count > 0 {
+                        fail_all_pending_virtual(detail);
+                    }
+                } else {
+                    match device::set_enabled(true) {
+                        Ok(()) => {
+                            vdd_path_leased = true;
+                            enabled_at = Some(now);
+                            mode_set = false;
+                            bump();
                         }
-                        if wants.virtual_count > 0 {
-                            fail_all_pending_virtual(detail);
+                        Err(e) => {
+                            device::release_vdd_path();
+                            warn!("{e:#}");
+                            let detail = crate::host::capture::wire_detail(&e);
+                            if wants.privacy {
+                                fail(detail.clone());
+                            }
+                            if wants.virtual_count > 0 {
+                                fail_all_pending_virtual(detail);
+                            }
                         }
                     }
                 }
             }
             Step::Disable => {
+                if vdd_path_leased {
+                    device::release_vdd_path();
+                    vdd_path_leased = false;
+                }
                 info!("disabling the virtual display");
                 match device::set_enabled(false) {
                     Ok(()) => {
@@ -373,7 +404,7 @@ fn run() {
         if on_changed {
             crate::host::drivers::schedule_refresh();
         }
-        let period = if busy {
+        let period = if busy || vdd_path_leased {
             BUSY
         } else if wants.privacy || wants.sessions || wants.virtual_count > 0 || facts.enabled {
             WATCH
@@ -381,6 +412,9 @@ fn run() {
             IDLE
         };
         wait(period);
+    }
+    if vdd_path_leased {
+        device::release_vdd_path();
     }
     drop(blocker);
     let mut w = HUB.wants.lock().unwrap();
@@ -421,6 +455,7 @@ pub(super) fn recover() {
         Ok(false) => {}
         Err(e) => warn!("{e:#}"),
     }
+    device::release_vdd_path();
     if device::was_isolated() {
         info!("the local displays were left off by privacy mode, restoring them");
         if let Err(e) = topology::restore() {
