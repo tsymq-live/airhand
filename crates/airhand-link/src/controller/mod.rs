@@ -1211,7 +1211,10 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     };
     let portmap = if allow_probe && pm_punch.is_active() {
         match pm_ep.local_addr() {
-            Ok(local) if local.port() != 0 => direct::portmap::PortMapper::start(local.port()),
+            Ok(local) if local.port() != 0 => direct::portmap::PortMapper::start_with_uplink(
+                local.port(),
+                pm_punch.uplink().cloned(),
+            ),
             _ => direct::portmap::PortMapper::disabled(),
         }
     } else {

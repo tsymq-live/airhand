@@ -227,6 +227,8 @@ pub fn is_virtual_non_uplink_name(name: &str) -> bool {
         "teredo",
         "6to4",
         "isatap",
+        "iphttps",
+        "ip-https",
         "loopback",
         "km-test",
         "npcap",
@@ -248,6 +250,12 @@ fn is_active_tun_adapter(a: &AdapterInfo, default_route_ips: &[IpAddr]) -> bool 
     }
     if a.unicast_ips.iter().copied().any(is_fake_or_tun_ip) {
         return true;
+    }
+    if (is_virtual_non_uplink_name(&a.name) || is_virtual_non_uplink_name(&a.description))
+        && !is_proxy_vpn_name(&a.name)
+        && !is_proxy_vpn_name(&a.description)
+    {
+        return false;
     }
     let owns_default_ip = a
         .unicast_ips
@@ -1027,7 +1035,7 @@ async fn query_dns_once(
     let Some(query) = encode_dns_query(host, qtype, txid) else {
         return Vec::new();
     };
-    let Ok(std_sock) = crate::udp::bind_on_uplink(dns_server, uplink) else {
+    let Ok(std_sock) = crate::udp::bind_on_uplink_single(dns_server, uplink) else {
         return Vec::new();
     };
     if std_sock.set_nonblocking(true).is_err() {
@@ -1478,5 +1486,54 @@ nameserver 8.8.8.8 # public fallback
             env.physical.as_ref().map(|p| p.iface_name.as_str()),
             Some("enp3s0")
         );
+    }
+
+    #[test]
+    fn windows_teredo_and_iphttps_are_not_flagged_as_tun() {
+        let mut teredo = adapter(
+            "Teredo Tunneling Pseudo-Interface",
+            &["2001:0:14c9:d502:c0c:d877:e4e5:1ab2", "fe80::1"],
+        );
+        teredo.description = "Microsoft Teredo Tunneling Adapter".into();
+        teredo.is_tun_type = true;
+        teredo.is_p2p = true;
+        teredo.v4_if_index = None;
+        teredo.v6_if_index = Some(15);
+
+        let mut iphttps = adapter("iphttpsinterface", &["2001:db8::2", "fe80::2"]);
+        iphttps.description = "Microsoft IP-HTTPS Platform Interface".into();
+        iphttps.is_tun_type = true;
+        iphttps.is_p2p = true;
+        iphttps.v4_if_index = None;
+        iphttps.v6_if_index = Some(16);
+
+        let mut eth = adapter("以太网", &["192.168.2.196", "240e:369:811f::10"]);
+        eth.v4_if_index = Some(20);
+        eth.v6_if_index = Some(20);
+        eth.has_v4_gateway = true;
+        eth.has_v6_gateway = true;
+        eth.v4_metric = 25;
+
+        let env = select_tun_env(
+            &[teredo.clone(), iphttps.clone(), eth.clone()],
+            &["192.168.2.196".parse().unwrap()],
+        );
+        assert!(!env.tun_detected);
+        assert_eq!(env.tun_iface, None);
+        assert_eq!(env.status, "none");
+        assert_eq!(env.physical.as_ref().map(|p| p.iface_name.as_str()), Some("以太网"));
+
+        let mut wintun = adapter("Clash", &["198.18.0.1"]);
+        wintun.description = "Wintun Userspace Tunnel".into();
+        wintun.is_tun_type = true;
+        wintun.is_p2p = true;
+        wintun.has_v4_gateway = true;
+        let env2 = select_tun_env(
+            &[teredo, iphttps, wintun, eth],
+            &["198.18.0.1".parse().unwrap()],
+        );
+        assert!(env2.tun_detected);
+        assert_eq!(env2.tun_iface.as_deref(), Some("Clash"));
+        assert_eq!(env2.status, "ready");
     }
 }

@@ -36,8 +36,11 @@ async fn probe_single(
     }
     let (target, sock) = if let Some(ref up) = uplink {
         let resolved = bypass::resolve_via_uplink(addr_str, up).await.ok()?;
-        let target = resolved.into_iter().next()?;
-        let std_sock = crate::udp::bind_on_uplink(target, up).ok()?;
+        let target = resolved.into_iter().find(|a| {
+            (a.is_ipv4() && up.v4_if_index.is_some())
+                || (a.is_ipv6() && up.v6_if_index.is_some())
+        })?;
+        let std_sock = crate::udp::bind_on_uplink_single(target, up).ok()?;
         std_sock.set_nonblocking(true).ok()?;
         let sock = UdpSocket::from_std(std_sock).ok()?;
         (target, sock)

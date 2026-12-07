@@ -207,6 +207,15 @@ pub fn birthday_ports(
     avoid: &HashSet<u16>,
     range: Option<RangeInclusive<u16>>,
 ) -> Vec<u16> {
+    birthday_ports_for_peer(count, avoid, range, &[])
+}
+
+pub fn birthday_ports_for_peer(
+    count: usize,
+    avoid: &HashSet<u16>,
+    range: Option<RangeInclusive<u16>>,
+    peer_hint_ports: &[u16],
+) -> Vec<u16> {
     if count == 0 {
         return Vec::new();
     }
@@ -228,12 +237,44 @@ pub fn birthday_ports(
 
     let mut out = Vec::with_capacity(count);
     let mut seen = avoid.clone();
-    let high_target = (count * 3) / 4;
+    let hints: Vec<u16> = peer_hint_ports.iter().copied().filter(|&p| p >= 1024).collect();
+    if let Some(&first_hint) = hints.first() {
+        let seed_cap = (count / 8).min(24).min(count);
+        for p in sequential_ports(first_hint, None) {
+            if out.len() >= seed_cap {
+                break;
+            }
+            if seen.insert(p) {
+                out.push(p);
+            }
+        }
+    }
 
-    sample_band(32768, 65535, high_target, &mut out, &mut seen);
-    sample_band(1024, 32767, count, &mut out, &mut seen);
-    if out.len() < count {
+    let low_hints = hints.iter().filter(|&&p| p <= 32767).count();
+    let high_hints = hints.iter().filter(|&&p| p >= 32768).count();
+    let rem = count.saturating_sub(out.len());
+
+    if low_hints > 0 && high_hints == 0 {
+        let low_target = out.len() + (rem * 3) / 4;
+        sample_band(1024, 32767, low_target, &mut out, &mut seen);
         sample_band(32768, 65535, count, &mut out, &mut seen);
+        if out.len() < count {
+            sample_band(1024, 32767, count, &mut out, &mut seen);
+        }
+    } else if low_hints > 0 && high_hints > 0 {
+        let low_target = out.len() + rem / 2;
+        sample_band(1024, 32767, low_target, &mut out, &mut seen);
+        sample_band(32768, 65535, count, &mut out, &mut seen);
+        if out.len() < count {
+            sample_band(1024, 32767, count, &mut out, &mut seen);
+        }
+    } else {
+        let high_target = out.len() + (rem * 3) / 4;
+        sample_band(32768, 65535, high_target, &mut out, &mut seen);
+        sample_band(1024, 32767, count, &mut out, &mut seen);
+        if out.len() < count {
+            sample_band(32768, 65535, count, &mut out, &mut seen);
+        }
     }
     out
 }
@@ -349,5 +390,26 @@ mod tests {
         assert_eq!(prod.len(), 256);
         let high_count = prod.iter().filter(|&&p| p >= 32768).count();
         assert!(high_count >= 160, "high_count={high_count}");
+
+        let high_hinted = birthday_ports_for_peer(256, &avoid, None, &[50635]);
+        assert_eq!(high_hinted.len(), 256);
+        let high_hint_count = high_hinted.iter().filter(|&&p| p >= 32768).count();
+        assert!(high_hint_count >= 160, "high_hint_count={high_hint_count}");
+    }
+
+    #[test]
+    fn birthday_ports_for_peer_adapts_to_low_band_hints_and_seeds_offsets() {
+        let avoid: HashSet<u16> = [11858, 11859, 21305].into_iter().collect();
+        let low_hinted = birthday_ports_for_peer(256, &avoid, None, &[11858, 10497]);
+        assert_eq!(low_hinted.len(), 256);
+        let unique: HashSet<u16> = low_hinted.iter().copied().collect();
+        assert_eq!(unique.len(), 256);
+        assert!(unique.is_disjoint(&avoid));
+
+        let low_count = low_hinted.iter().filter(|&&p| p <= 32767).count();
+        assert!(low_count >= 160, "low_count={low_count}");
+        assert!(unique.contains(&11857));
+        assert!(unique.contains(&11860));
+        assert!(unique.contains(&11861));
     }
 }

@@ -176,7 +176,9 @@ impl DirectHub {
             return PortMapper::disabled();
         }
         match endpoint.local_addr() {
-            Ok(local) if local.port() != 0 => PortMapper::start(local.port()),
+            Ok(local) if local.port() != 0 => {
+                PortMapper::start_with_uplink(local.port(), punch.uplink().cloned())
+            }
             _ => PortMapper::disabled(),
         }
     }
@@ -361,7 +363,7 @@ async fn gather_host_nat_and_candidates(
     let refl_primary = hub.reflectors_for(hub.primary_kind);
     let primary_fut = async {
         let nat = probe_nat(&hub.punch, observed, &refl_primary, primary_pm).await;
-        let cands = candidates(&hub.endpoint, &hub.relay, &nat, round).await;
+        let cands = candidates(&hub.endpoint, &hub.relay, &nat, round, hub.punch.uplink()).await;
         (nat, cands)
     };
 
@@ -369,7 +371,8 @@ async fn gather_host_nat_and_candidates(
         let refl_alt = hub.reflectors_for(alt.kind);
         let alt_fut = async {
             let nat = probe_nat(&alt.punch, observed, &refl_alt, alt_pm).await;
-            let cands = candidates(&alt.endpoint, &hub.relay, &nat, round).await;
+            let cands =
+                candidates(&alt.endpoint, &hub.relay, &nat, round, alt.punch.uplink()).await;
             (nat, cands)
         };
         let ((p_nat, p_cands), (a_nat, a_cands)) = tokio::join!(primary_fut, alt_fut);
@@ -564,12 +567,13 @@ async fn snapshot_candidate_ips(
     nat: &NatProfile,
     round: u32,
 ) -> HashSet<SocketAddr> {
-    let mut set: HashSet<SocketAddr> = candidates(&hub.endpoint, &hub.relay, nat, round)
-        .await
-        .into_iter()
-        .collect();
+    let mut set: HashSet<SocketAddr> =
+        candidates(&hub.endpoint, &hub.relay, nat, round, hub.punch.uplink())
+            .await
+            .into_iter()
+            .collect();
     if let Some(alt) = hub.alt_endpoint() {
-        set.extend(candidates(&alt.endpoint, &hub.relay, nat, round).await);
+        set.extend(candidates(&alt.endpoint, &hub.relay, nat, round, alt.punch.uplink()).await);
     }
     set
 }
@@ -606,7 +610,14 @@ async fn establish(
     .flatten()?;
 
     let hub = s.link.hub.clone();
-    let usable_addrs = usable(&answer.addrs, &hub.endpoint);
+    let mut usable_addrs = usable(&answer.addrs, &hub.endpoint);
+    if let Some(alt) = hub.alt_endpoint() {
+        for addr in usable(&answer.addrs, &alt.endpoint) {
+            if !usable_addrs.contains(&addr) {
+                usable_addrs.push(addr);
+            }
+        }
+    }
     let ordered = order_peer_candidates(&usable_addrs, ours);
     {
         let mut d = s.debug.lock().unwrap();
@@ -685,7 +696,20 @@ async fn establish(
                 .filter(|a| a.ip() == ctrl_pub.ip())
                 .map(|a| a.port())
                 .collect();
-            spray_ports(birthday_punch, ctrl_pub.ip(), token, &avoid).await;
+            let mut peer_hint_ports = vec![ctrl_pub.port()];
+            for a in ordered.iter().filter(|a| a.ip() == ctrl_pub.ip()) {
+                if !peer_hint_ports.contains(&a.port()) {
+                    peer_hint_ports.push(a.port());
+                }
+            }
+            spray_ports(
+                birthday_punch,
+                ctrl_pub.ip(),
+                token,
+                &avoid,
+                &peer_hint_ports,
+            )
+            .await;
         }
         std::future::pending::<()>().await;
     };
