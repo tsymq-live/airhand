@@ -19,6 +19,7 @@ import {
   IconLinux,
   IconMobile,
   IconWindows,
+  MacInstallGuide,
 } from "./SiteShell";
 
 export interface DownloadPageProps {
@@ -87,6 +88,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     role: string;
     desc: string;
     icon: ReactNode;
+    note?: ReactNode;
     actions: ReactNode;
   }> = [
     {
@@ -103,6 +105,18 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
       role: t.home.roleDesktop,
       desc: t.home.macCardDesc,
       icon: <IconApple />,
+      note: (
+        <a
+          href="#macos-install-guide"
+          className="mac-card-note"
+          onClick={(e) => {
+            e.preventDefault();
+            document.getElementById("macos-install-guide")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        >
+          {t.home.macCardGuideLink}
+        </a>
+      ),
       actions: (
         <>
           <DownloadAction label={t.home.macArmBtn} link={matched.macArm} primary />
@@ -231,6 +245,12 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
             </div>
           </div>
 
+          {visitorOs === "macos" ? (
+            <div style={{ marginBottom: "24px" }}>
+              <MacInstallGuide id="macos-install-guide" />
+            </div>
+          ) : null}
+
           <div className="cards-grid-3">
             {platformCards.map((card) => {
               const recommended = visitorOs === card.id;
@@ -256,11 +276,18 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
                     {recommended ? <span className="dl-rec-tag">{t.home.recommendedBadge}</span> : null}
                   </div>
                   <p className="card-copy">{card.desc}</p>
+                  {card.note}
                   <div className="dl-links">{card.actions}</div>
                 </article>
               );
             })}
           </div>
+
+          {visitorOs !== "macos" ? (
+            <div style={{ marginTop: "24px" }}>
+              <MacInstallGuide id="macos-install-guide" />
+            </div>
+          ) : null}
         </div>
       </section>
 

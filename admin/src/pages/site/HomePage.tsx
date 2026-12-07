@@ -9,7 +9,7 @@ import {
 } from "../../lib/home";
 import { useI18n } from "../../lib/i18n";
 import type { HealthInfo, LatestReleaseInfo } from "../../lib/types";
-import { GITHUB_RELEASES_URL, ShotFrame } from "./SiteShell";
+import { GITHUB_RELEASES_URL, MacInstallGuide, ShotFrame } from "./SiteShell";
 
 export interface SiteHomePageProps {
   health: HealthInfo | null;
@@ -31,6 +31,7 @@ export function HomePage({ health, releaseInfo, navigate }: SiteHomePageProps) {
       navigator.maxTouchPoints || 0,
     );
   }, []);
+  const [showMacGuide, setShowMacGuide] = useState(() => visitorOs === "macos");
 
   const webConsoleUrl = useMemo(
     () =>
@@ -155,7 +156,18 @@ export function HomePage({ health, releaseInfo, navigate }: SiteHomePageProps) {
             >
               {t.home.heroWebCta}
             </a>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="hero-inline-link"
+              aria-expanded={showMacGuide}
+              onClick={() => setShowMacGuide((v) => !v)}
+            >
+              {t.home.macGuideToggle}
+            </button>
           </div>
+
+          {showMacGuide ? <MacInstallGuide compact /> : null}
         </div>
       </section>
 
