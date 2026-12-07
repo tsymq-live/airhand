@@ -27,9 +27,9 @@
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>
     <string name="software">软件</string>
-    <string name="tab_connect">远程</string>
-    <string name="tab_share">共享本机</string>
-    <string name="tab_settings">设置</string>
+    <string name="tab_connect">我的设备</string>
+    <string name="tab_share">远程协助</string>
+    <string name="tab_settings">高级设置</string>
     <string name="server">服务器</string>
     <string name="server_online">已连接</string>
     <string name="server_offline">未连接</string>
@@ -40,7 +40,8 @@
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
-    <string name="my_devices_empty">连接成功的设备会保存在这里，下次点一下就能连</string>
+    <string name="my_devices_empty">在“远程协助”输入 6 位控制码连接，或登录同步云端设备</string>
+    <string name="go_remote_assist">前往远程协助</string>
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>
@@ -103,7 +104,7 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑托盘菜单 / 手机“共享本机”页），配对后自动记住</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（对方“远程协助”页 / 电脑托盘菜单），配对后自动记住</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
@@ -197,7 +198,7 @@
     </plurals>
     <string name="crash_log_text">记录闪退/无响应堆栈与设备版本（不含画面及输入），存于私有目录，卸载即删。</string>
     <string name="crash_log_cleared">已清除崩溃日志</string>
-    <string name="crash_log_notice">Airhand Plus 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
+    <string name="crash_log_notice">Airhand Plus 意外退出过。想反馈的话，可以在“高级设置 → 关于与数据”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
     <string name="update_title">更新</string>
     <string name="update_check">检查更新</string>
@@ -253,7 +254,6 @@
     <string name="session_active">正在连接 · 点按回到远程画面</string>
     <string name="terminal">终端</string>
     <string name="terminal_open">打开终端（不传画面）</string>
-    <string name="terminal_connect_hint">终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）</string>
     <string name="terminal_active">终端 · 点按回到终端</string>
     <string name="terminal_opening">正在打开终端…</string>
     <string name="terminal_exited">终端里的程序已退出</string>
@@ -566,7 +566,7 @@
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_guest_relay_disabled">服务器已禁止双方均未登录的游客连接，请先登录账号</string>
     <string name="problem_host_key_changed">对方身份与上次不符（重装或冒充），确认后请用当前配对码重配对</string>
-    <string name="problem_pairing_required">首次连接需输入配对码（对方电脑托盘 / 手机“共享本机”页）</string>
+    <string name="problem_pairing_required">首次连接需输入配对码（对方“远程协助”页 / 电脑托盘）</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand Plus</string>
@@ -707,7 +707,7 @@
     <string name="share_unbound_title">尚未绑定账号</string>
     <string name="share_bound_desc">已绑定 %1$s，同账号设备可免配对码直连。</string>
     <string name="share_unbound_desc">当前登录 %1$s；绑定后可在云端显示状态并同账号免配对直连。</string>
-    <string name="share_binding_signed_out">在“设置 › 账号”登录后，即可将本机绑定到你的账号。</string>
+    <string name="share_binding_signed_out">在“高级设置 › 账号”登录后，即可将本机绑定到你的账号。</string>
     <string name="account_bind_this">绑定本机到账号</string>
     <string name="account_unbind_this">解除本机绑定</string>
     <string name="account_bind_done">本机已绑定到账号</string>

@@ -1,10 +1,6 @@
 package app.airhand.android.ui.phone
 
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,11 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -42,6 +34,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Support
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,7 +46,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
@@ -62,36 +54,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
-import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.AccountState
 import app.airhand.android.data.CloudSavedDevice
@@ -102,7 +84,6 @@ import app.airhand.android.data.SavedDevice
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.AuthModalMode
 import app.airhand.android.ui.ChoiceDialog
-import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
@@ -120,13 +101,17 @@ import kotlinx.coroutines.launch
 fun ConnectTab(
     modifier: Modifier,
     snackbar: SnackbarHostState,
+    connectError: Pair<String?, String>?,
+    onConnect: (String, String?, String?) -> Unit,
+    onOpenTerminal: (String, String?, String?) -> Unit,
+    onCloseTerminal: () -> Unit,
+    onGoAssist: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAuth: (AuthModalMode) -> Unit = {},
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val acct by app.account.state.collectAsState()
@@ -144,9 +129,6 @@ fun ConnectTab(
     val terminal by app.terminal.collectAsState()
     val termPhase = terminal?.phase?.collectAsState()?.value
 
-    var code by rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     var selectedGroup by remember { mutableStateOf<String?>(null) }
@@ -158,95 +140,12 @@ fun ConnectTab(
     var movingGroupTarget by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var unbindingOwned by remember { mutableStateOf<OwnedDevice?>(null) }
     var deletingCloudSaved by remember { mutableStateOf<CloudSavedDevice?>(null) }
-    var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    var replacing by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
-    var closingTerminal by remember { mutableStateOf(false) }
-    val clipHasText = rememberClipHasText()
-
-    LaunchedEffect(session, phase) {
-        val s = session ?: return@LaunchedEffect
-        if (phase is RemoteSession.Phase.Failed) {
-            error = Messages.problem(ctx, phase.reason)
-            errorCode = s.code
-            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, false)
-            app.endSession(s)
-        }
-        if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
-    }
-    LaunchedEffect(terminal, termPhase) {
-        val t = terminal ?: return@LaunchedEffect
-        if (termPhase is RemoteSession.Phase.Failed) {
-            error = Messages.problem(ctx, termPhase.reason)
-            errorCode = t.code
-            if (termPhase.reason.needsPairing) askUser = Triple(t.code, termPhase.reason, true)
-            app.endTerminal(t)
-        }
-        if (termPhase is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
-    }
-
-    fun connect(c: String, knownHostKey: String? = null, knownResume: String? = null) {
-        val parsed = Code.parse(c)
-        if (parsed == null) {
-            error = ctx.getString(R.string.problem_invalid_code)
-            errorCode = c
-            return
-        }
-        val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
-        error = null
-        errorCode = null
-        app.startSession(parsed, viewOnly = false, hostKey = knownHostKey, resume = knownResume)
-        focus.clearFocus()
-    }
-
-    fun openTerminal(
-        c: String,
-        confirmed: Boolean = false,
-        knownHostKey: String? = null,
-        knownResume: String? = null,
-    ) {
-        val parsed = Code.parse(c)
-        if (parsed == null) {
-            error = ctx.getString(R.string.problem_invalid_code)
-            errorCode = c
-            return
-        }
-        val cur = app.terminal.value
-        val p = cur?.phase?.value
-        if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
-            p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
-        ) {
-            if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
-            return
-        }
-        if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
-            replacing = Triple(parsed, knownHostKey, knownResume)
-            return
-        }
-        error = null
-        errorCode = null
-        app.startTerminal(parsed, hostKey = knownHostKey, resume = knownResume)
-        focus.clearFocus()
-    }
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
     val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
     val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
-
-    val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
-    val codeFocus = remember { FocusRequester() }
-    fun go(c: String) = if (preferTerminal) openTerminal(c) else connect(c)
-
-    fun choose(terminalMode: Boolean) {
-        if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
-        if (code.length == 6) {
-            if (terminalMode) openTerminal(code) else connect(code)
-        } else {
-            runCatching { codeFocus.requestFocus() }
-        }
-    }
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -327,173 +226,6 @@ fun ConnectTab(
             }
         }
 
-        item {
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            stringResource(R.string.connect_title),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (busyCode == null && termBusyCode == null) {
-                            if (code.isNotEmpty()) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            code = ""
-                                            error = null
-                                            errorCode = null
-                                        },
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Outlined.Close, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(
-                                            stringResource(R.string.connect_clear),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            } else if (clipHasText) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val found = Code.find(app.clipboard.read())
-                                            if (found != null) {
-                                                code = found
-                                                go(found)
-                                            } else {
-                                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                            }
-                                        },
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Outlined.ContentPaste, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Text(
-                                            stringResource(R.string.connect_paste),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.connect_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    CodeInput(
-                        value = code,
-                        onValueChange = {
-                            code = it
-                            if (errorCode != null) {
-                                error = null
-                                errorCode = null
-                            }
-                        },
-                        onComplete = { go(it) },
-                        enabled = busyCode == null && termBusyCode == null,
-                        isError = error != null && errorCode == code,
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = codeFocus,
-                    )
-                    androidx.compose.animation.AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
-                        Surface(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                                Text(
-                                    error ?: "",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ModeButton(
-                            primary = preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(true) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (termBusyCode != null && termBusyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                            } else {
-                                Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.terminal), maxLines = 1)
-                        }
-                        ModeButton(
-                            primary = !preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(false) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (busyCode != null && busyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.connecting), maxLines = 1)
-                            } else {
-                                Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.connect), maxLines = 1)
-                            }
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.terminal_connect_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-            }
-        }
-
         val s = session
         if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
@@ -514,7 +246,7 @@ fun ConnectTab(
                     status = stringResource(R.string.terminal_active),
                     action = stringResource(R.string.terminal_close),
                     onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
-                    onDisconnect = { closingTerminal = true },
+                    onDisconnect = onCloseTerminal,
                 )
             }
         }
@@ -536,12 +268,14 @@ fun ConnectTab(
                 termWaitingCode = termWaitingCode,
                 busyCode = busyCode,
                 termBusyCode = termBusyCode,
+                connectError = connectError,
                 onSelectGroup = { selectedGroup = it },
                 onNewGroup = { showNewGroup = true },
                 onRenameGroup = { renamingGroup = it },
                 onDeleteGroup = { deletingGroup = it },
-                onConnect = { c, hk, res -> connect(c, knownHostKey = hk, knownResume = res) },
-                onOpenTerminal = { c, hk, res -> openTerminal(c, knownHostKey = hk, knownResume = res) },
+                onConnect = onConnect,
+                onOpenTerminal = onOpenTerminal,
+                onGoAssist = onGoAssist,
                 onRenameOwned = { renamingOwned = it },
                 onMoveOwned = { movingGroupTarget = true to it.id },
                 onUnbindOwned = { unbindingOwned = it },
@@ -566,7 +300,12 @@ fun ConnectTab(
                 )
             }
             if (!acct.signedIn && visibleLocal.isEmpty()) {
-                item { EmptyDevices(onSignIn = { onOpenAuth(AuthModalMode.LOGIN) }) }
+                item {
+                    EmptyDevices(
+                        onSignIn = { onOpenAuth(AuthModalMode.LOGIN) },
+                        onGoAssist = onGoAssist,
+                    )
+                }
             }
         }
         items(visibleLocal, key = { it.code }) { d ->
@@ -574,14 +313,14 @@ fun ConnectTab(
                 d,
                 connecting = busyCode == d.code || termBusyCode == d.code,
                 waiting = waitingCode == d.code || termWaitingCode == d.code,
-                error = if (errorCode == d.code && code != d.code) error else null,
+                error = if (connectError?.first == d.code) connectError.second else null,
                 onClick = {
                     if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code)
+                    onConnect(d.code, null, null)
                 },
                 onTerminal = {
                     if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
-                    openTerminal(d.code)
+                    onOpenTerminal(d.code, null, null)
                 },
                 onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
                 onRename = { renaming = d },
@@ -592,64 +331,6 @@ fun ConnectTab(
                 onDelete = { deleting = d },
             )
         }
-    }
-
-    askUser?.let { (c, p, term) ->
-        val hint = stringResource(R.string.pairing_hint)
-        EditTextDialog(
-            title = stringResource(R.string.pairing_title),
-            initial = "",
-            label = stringResource(R.string.pairing_label),
-            supporting = Messages.problem(ctx, p),
-            placeholder = "000000",
-            keyboardType = KeyboardType.Number,
-            validate = { if (it.count(Char::isDigit) == 6) null else hint },
-            onDismiss = { askUser = null },
-            onSave = {
-                askUser = null
-                error = null
-                errorCode = null
-                if (term) {
-                    app.startTerminal(c, pairing = it.filter(Char::isDigit))
-                } else {
-                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
-                }
-            },
-        )
-    }
-    replacing?.let { (c, hk, res) ->
-        val cur = terminal
-        ConfirmDialog(
-            title = stringResource(R.string.terminal_replace_title),
-            text = stringResource(
-                R.string.terminal_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { replacing = null },
-            onConfirm = {
-                replacing = null
-                openTerminal(c, confirmed = true, knownHostKey = hk, knownResume = res)
-            },
-        )
-    }
-    if (closingTerminal) {
-        val cur = terminal
-        ConfirmDialog(
-            title = stringResource(R.string.terminal_close_title),
-            text = stringResource(
-                R.string.terminal_close_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { closingTerminal = false },
-            onConfirm = {
-                closingTerminal = false
-                app.endTerminal(cur)
-            },
-        )
     }
     renaming?.let { d ->
         EditTextDialog(
@@ -828,12 +509,14 @@ private fun LazyListScope.cloudConnectSection(
     termWaitingCode: String?,
     busyCode: String?,
     termBusyCode: String?,
+    connectError: Pair<String?, String>?,
     onSelectGroup: (String?) -> Unit,
     onNewGroup: () -> Unit,
     onRenameGroup: (DeviceGroup) -> Unit,
     onDeleteGroup: (DeviceGroup) -> Unit,
     onConnect: (String, String?, String?) -> Unit,
     onOpenTerminal: (String, String?, String?) -> Unit,
+    onGoAssist: () -> Unit,
     onRenameOwned: (OwnedDevice) -> Unit,
     onMoveOwned: (OwnedDevice) -> Unit,
     onUnbindOwned: (OwnedDevice) -> Unit,
@@ -966,6 +649,7 @@ private fun LazyListScope.cloudConnectSection(
                 online = d.online,
                 connecting = connecting,
                 waiting = waiting,
+                error = if (connectError?.first == d.code) connectError.second else null,
                 onClick = {
                     if (!waiting && !connecting) onConnect(d.code, d.hostKey, null)
                 },
@@ -1004,6 +688,7 @@ private fun LazyListScope.cloudConnectSection(
                 online = null,
                 connecting = connecting,
                 waiting = waiting,
+                error = if (connectError?.first == d.code) connectError.second else null,
                 onClick = {
                     if (!waiting && !connecting) onConnect(d.code, d.hostKey, d.resume)
                 },
@@ -1027,15 +712,31 @@ private fun LazyListScope.cloudConnectSection(
     if (filteredOwned.isEmpty() && filteredSaved.isEmpty()) {
         item(key = "cloud-empty") {
             SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(
-                    stringResource(R.string.account_group_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
+                Column(
+                    Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 22.dp),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        stringResource(R.string.account_group_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (selectedGroup == null) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = onGoAssist,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Icon(Icons.Outlined.Support, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.go_remote_assist))
+                        }
+                    }
+                }
             }
         }
     }
@@ -1050,6 +751,7 @@ private fun CloudDeviceRow(
     online: Boolean?,
     connecting: Boolean,
     waiting: Boolean,
+    error: String? = null,
     onClick: () -> Unit,
     onTerminal: () -> Unit,
     onCancel: () -> Unit,
@@ -1105,6 +807,9 @@ private fun CloudDeviceRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!waiting && error != null) {
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
             if (connecting) {
                 CircularProgressIndicator(Modifier.padding(horizontal = 10.dp).size(20.dp), strokeWidth = 2.dp)
@@ -1182,30 +887,7 @@ private fun CloudDeviceRow(
 }
 
 @Composable
-private fun ModeButton(
-    primary: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier,
-    content: @Composable RowScope.() -> Unit,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    if (primary) {
-        Button(onClick = onClick, modifier = modifier.height(48.dp), enabled = enabled, shape = shape, content = content)
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            modifier = modifier.height(48.dp),
-            enabled = enabled,
-            shape = shape,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            content = content,
-        )
-    }
-}
-
-@Composable
-private fun ActiveSessionCard(
+internal fun ActiveSessionCard(
     name: String,
     os: String,
     onOpen: () -> Unit,
@@ -1267,7 +949,7 @@ private fun ActiveSessionCard(
 }
 
 @Composable
-private fun ServerProblemCard(text: String) {
+internal fun ServerProblemCard(text: String) {
     Card(
         Modifier
             .fillMaxWidth()
@@ -1293,7 +975,7 @@ private fun ServerProblemCard(text: String) {
 }
 
 @Composable
-private fun EmptyDevices(onSignIn: () -> Unit = {}) {
+private fun EmptyDevices(onSignIn: () -> Unit = {}, onGoAssist: () -> Unit = {}) {
     SettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(
             Modifier
@@ -1322,11 +1004,30 @@ private fun EmptyDevices(onSignIn: () -> Unit = {}) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(14.dp))
-            Button(onClick = onSignIn, shape = CircleShape, modifier = Modifier.height(44.dp)) {
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onSignIn,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
                 Icon(Icons.Outlined.Person, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.account_sign_in_or_register))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onGoAssist,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Icon(Icons.Outlined.Support, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.go_remote_assist))
             }
         }
     }
@@ -1440,31 +1141,4 @@ private fun DeviceRow(
             }
         }
     }
-}
-
-@Composable
-private fun rememberClipHasText(): Boolean {
-    val ctx = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    var has by remember { mutableStateOf(false) }
-    DisposableEffect(owner) {
-        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        fun check() {
-            has = runCatching {
-                cm.hasPrimaryClip() && cm.primaryClipDescription?.let {
-                    it.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || it.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
-                } == true
-            }.getOrDefault(false)
-        }
-        val listener = ClipboardManager.OnPrimaryClipChangedListener { check() }
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) check() }
-        owner.lifecycle.addObserver(obs)
-        cm.addPrimaryClipChangedListener(listener)
-        check()
-        onDispose {
-            owner.lifecycle.removeObserver(obs)
-            cm.removePrimaryClipChangedListener(listener)
-        }
-    }
-    return has
 }

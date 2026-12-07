@@ -28,8 +28,8 @@
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>
     <string name="software">software</string>
-    <string name="tab_connect">Remote</string>
-    <string name="tab_share">Share screen</string>
+    <string name="tab_connect">My Devices</string>
+    <string name="tab_share">Remote Assist</string>
     <string name="tab_settings">Settings</string>
     <string name="server">Server</string>
     <string name="server_online">Online</string>
@@ -41,7 +41,8 @@
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
-    <string name="my_devices_empty">Devices you connect to are saved here, so next time it\'s a single tap</string>
+    <string name="my_devices_empty">Connect with a 6-digit code in Remote Assist, or sign in to sync cloud devices</string>
+    <string name="go_remote_assist">Go to Remote Assist</string>
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
@@ -107,7 +108,7 @@
     <string name="session_safety">Safety code %1$s</string>
     <string name="pairing_title">Enter the pairing code</string>
     <string name="pairing_label">Pairing code</string>
-    <string name="pairing_hint">The 6-digit pairing code shown on the other device (in the Airhand Plus tray menu on a computer, under Share screen in Airhand Plus on a phone). It remembers this phone once paired</string>
+    <string name="pairing_hint">The 6-digit pairing code shown on the other device (under Remote Assist or in the computer tray menu). It remembers this phone once paired</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>
@@ -260,7 +261,6 @@
     <string name="session_active">Connected · tap to return to the remote screen</string>
     <string name="terminal">Terminal</string>
     <string name="terminal_open">Open a terminal (no screen)</string>
-    <string name="terminal_connect_hint">Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen</string>
     <string name="terminal_active">Terminal · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
     <string name="terminal_exited">The program in the terminal exited</string>
@@ -573,7 +573,7 @@
     <string name="problem_host_offline">The device is offline</string>
     <string name="problem_guest_relay_disabled">This server does not allow connections when neither device is signed in — please sign in first</string>
     <string name="problem_host_key_changed">Remote identity changed (reinstall or impersonation). If expected, re-pair with its current pairing code</string>
-    <string name="problem_pairing_required">First connection requires pairing code (remote tray menu or phone Share screen)</string>
+    <string name="problem_pairing_required">First connection requires pairing code (remote Remote Assist page or tray menu)</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand Plus on this phone</string>

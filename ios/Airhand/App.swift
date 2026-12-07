@@ -73,12 +73,13 @@ struct RootView: View {
                 .tabItem { Label(L.t("tab_connect"), systemImage: "display") }
                 .tag(AppModel.Tab.connect)
             ShareView(app: app)
-                .tabItem { Label(L.t("tab_share"), systemImage: "dot.radiowaves.left.and.right") }
+                .tabItem { Label(L.t("tab_share"), systemImage: "lifepreserver") }
                 .tag(AppModel.Tab.share)
             SettingsView(app: app)
                 .tabItem { Label(L.t("tab_settings"), systemImage: "gearshape") }
                 .tag(AppModel.Tab.settings)
         }
+        .onChange(of: app.tab) { _, _ in app.connectError = nil }
         .toasts(app)
         .onOpenURL { url in app.open(url) }
         #if DEBUG

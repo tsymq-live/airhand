@@ -10,11 +10,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Support
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Support
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
@@ -36,15 +36,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
+import app.airhand.android.core.Problem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
@@ -94,12 +99,25 @@ class MainActivity : ComponentActivity() {
 private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val focus = LocalFocusManager.current
     val snackbar = remember { SnackbarHostState() }
     val host by HostState.flow.collectAsState()
     val session by app.session.collectAsState()
+    val phase = session?.phase?.collectAsState()?.value
     val terminal by app.terminal.collectAsState()
+    val termPhase = terminal?.phase?.collectAsState()?.value
     val update by app.updater.state.collectAsState()
     var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
+    var assistCode by rememberSaveable { mutableStateOf("") }
+    var connectError by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    var askPairing by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
+    var replacingTerminal by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
+    var closingTerminal by remember { mutableStateOf(false) }
+
+    val selectTab: (Int) -> Unit = { next ->
+        if (next != tab) connectError = null
+        onTab(next)
+    }
 
     LaunchedEffect(session) {
         val s = session ?: return@LaunchedEffect
@@ -121,6 +139,73 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                 ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
             }
         }
+    }
+
+    LaunchedEffect(session, phase) {
+        val s = session ?: return@LaunchedEffect
+        if (phase is RemoteSession.Phase.Failed) {
+            connectError = s.code to Messages.problem(ctx, phase.reason)
+            if (phase.reason.needsPairing) askPairing = Triple(s.code, phase.reason, false)
+            app.endSession(s)
+        }
+        if (phase is RemoteSession.Phase.Live) {
+            connectError = null
+            if (Code.parse(assistCode) == s.code) assistCode = ""
+        }
+    }
+
+    LaunchedEffect(terminal, termPhase) {
+        val t = terminal ?: return@LaunchedEffect
+        if (termPhase is RemoteSession.Phase.Failed) {
+            connectError = t.code to Messages.problem(ctx, termPhase.reason)
+            if (termPhase.reason.needsPairing) askPairing = Triple(t.code, termPhase.reason, true)
+            app.endTerminal(t)
+        }
+        if (termPhase is RemoteSession.Phase.Live) {
+            connectError = null
+            if (Code.parse(assistCode) == t.code) assistCode = ""
+        }
+    }
+
+    fun connect(c: String, knownHostKey: String? = null, knownResume: String? = null) {
+        val parsed = Code.parse(c)
+        if (parsed == null) {
+            connectError = c to ctx.getString(R.string.problem_invalid_code)
+            return
+        }
+        val cur = app.session.value
+        if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        connectError = null
+        app.startSession(parsed, viewOnly = false, hostKey = knownHostKey, resume = knownResume)
+        focus.clearFocus()
+    }
+
+    fun openTerminal(
+        c: String,
+        confirmed: Boolean = false,
+        knownHostKey: String? = null,
+        knownResume: String? = null,
+    ) {
+        val parsed = Code.parse(c)
+        if (parsed == null) {
+            connectError = c to ctx.getString(R.string.problem_invalid_code)
+            return
+        }
+        val cur = app.terminal.value
+        val p = cur?.phase?.value
+        if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
+            p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
+        ) {
+            if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+            return
+        }
+        if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
+            replacingTerminal = Triple(parsed, knownHostKey, knownResume)
+            return
+        }
+        connectError = null
+        app.startTerminal(parsed, hostKey = knownHostKey, resume = knownResume)
+        focus.clearFocus()
     }
 
     LaunchedEffect(Unit) {
@@ -147,7 +232,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             withDismissAction = true,
             duration = SnackbarDuration.Long,
         )
-        if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
+        if (r == SnackbarResult.ActionPerformed) selectTab(MainActivity.TAB_SETTINGS)
     }
 
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -170,18 +255,17 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                 ) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_CONNECT,
-                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        onClick = { selectTab(MainActivity.TAB_CONNECT) },
                         icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
                         label = { Text(stringResource(R.string.tab_connect)) },
                         colors = navItemColors,
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SHARE,
-                        onClick = { onTab(MainActivity.TAB_SHARE) },
+                        onClick = { selectTab(MainActivity.TAB_SHARE) },
                         icon = {
                             BadgedBox(badge = { if (host.running) Badge() }) {
-                                @Suppress("DEPRECATION")
-                                Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
+                                Icon(if (tab == 1) Icons.Filled.Support else Icons.Outlined.Support, null)
                             }
                         },
                         label = { Text(stringResource(R.string.tab_share)) },
@@ -189,7 +273,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
-                        onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                        onClick = { selectTab(MainActivity.TAB_SETTINGS) },
                         icon = {
                             BadgedBox(badge = { if (app.updater.enabled && update is UpdateState.Available) Badge() }) {
                                 Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null)
@@ -205,16 +289,89 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val m = Modifier.padding(padding)
         Crossfade(targetState = tab, animationSpec = tween(160), label = "phone-tab") { activeTab ->
             when (activeTab) {
-                MainActivity.TAB_SHARE -> ShareTab(m, snackbar, onOpenAuth = { authModal = it })
+                MainActivity.TAB_SHARE -> ShareTab(
+                    modifier = m,
+                    snackbar = snackbar,
+                    code = assistCode,
+                    onCodeChange = { assistCode = it },
+                    connectError = connectError,
+                    onClearConnectError = { connectError = null },
+                    onConnect = { c -> connect(c) },
+                    onOpenTerminal = { c -> openTerminal(c) },
+                    onCloseTerminal = { closingTerminal = true },
+                    onOpenAuth = { authModal = it },
+                )
                 MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
                 else -> ConnectTab(
-                    m,
-                    snackbar,
-                    onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                    modifier = m,
+                    snackbar = snackbar,
+                    connectError = connectError,
+                    onConnect = { c, hk, res -> connect(c, knownHostKey = hk, knownResume = res) },
+                    onOpenTerminal = { c, hk, res -> openTerminal(c, knownHostKey = hk, knownResume = res) },
+                    onCloseTerminal = { closingTerminal = true },
+                    onGoAssist = { selectTab(MainActivity.TAB_SHARE) },
+                    onOpenSettings = { selectTab(MainActivity.TAB_SETTINGS) },
                     onOpenAuth = { authModal = it },
                 )
             }
         }
+    }
+
+    askPairing?.let { (c, p, term) ->
+        val hint = stringResource(R.string.pairing_hint)
+        EditTextDialog(
+            title = stringResource(R.string.pairing_title),
+            initial = "",
+            label = stringResource(R.string.pairing_label),
+            supporting = Messages.problem(ctx, p),
+            placeholder = "000000",
+            keyboardType = KeyboardType.Number,
+            validate = { if (it.count(Char::isDigit) == 6) null else hint },
+            onDismiss = { askPairing = null },
+            onSave = {
+                askPairing = null
+                connectError = null
+                if (term) {
+                    app.startTerminal(c, pairing = it.filter(Char::isDigit))
+                } else {
+                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                }
+            },
+        )
+    }
+    replacingTerminal?.let { (c, hk, res) ->
+        val cur = terminal
+        ConfirmDialog(
+            title = stringResource(R.string.terminal_replace_title),
+            text = stringResource(
+                R.string.terminal_replace_text,
+                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
+            ),
+            confirm = stringResource(R.string.terminal_close),
+            destructive = true,
+            onDismiss = { replacingTerminal = null },
+            onConfirm = {
+                replacingTerminal = null
+                openTerminal(c, confirmed = true, knownHostKey = hk, knownResume = res)
+            },
+        )
+    }
+    if (closingTerminal) {
+        val cur = terminal
+        ConfirmDialog(
+            title = stringResource(R.string.terminal_close_title),
+            text = stringResource(
+                R.string.terminal_close_text,
+                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
+            ),
+            confirm = stringResource(R.string.terminal_close),
+            destructive = true,
+            onDismiss = { closingTerminal = false },
+            onConfirm = {
+                closingTerminal = false
+                app.endTerminal(cur)
+            },
+        )
     }
 
     authModal?.let { mode ->
