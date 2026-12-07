@@ -393,6 +393,8 @@ pub struct ConnectOptions {
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
     #[serde(default)]
     pub preferred_node: Option<String>,
+    #[serde(default)]
+    pub native_decode: Vec<airhand_proto::session::Codec>,
 }
 
 #[derive(Clone)]

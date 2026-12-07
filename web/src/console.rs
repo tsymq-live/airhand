@@ -210,6 +210,7 @@ async fn run(
         report: None,
         clipboard: None,
         session: None,
+        video_decoder: None,
         auth,
         meta: Some(meta),
     };

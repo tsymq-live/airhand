@@ -40,7 +40,15 @@ import {
 import { OS } from "./platform";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
-import { bestCodec, codecUsable } from "./codec";
+import {
+  bestCodec,
+  canFallbackToNativeDecoder,
+  codecUsable,
+  disableNativeDecoder,
+  enableNativeDecoder,
+  hevcProbeStatus,
+  nativeDecodeCodecs,
+} from "./codec";
 import type { MediaView, ViewDebugStats } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
@@ -83,7 +91,7 @@ export interface EncoderState {
 }
 
 const BACKGROUND_FPS = 5;
-const CODEC_SWITCH_TIMEOUT_MS = 4000;
+const CODEC_SWITCH_TIMEOUT_MS = 6000;
 const HOST_FALLBACK_SETTLE_MS = 1200;
 const MAX_STREAMS = 4;
 const MADE_CURSORS = 4;
@@ -610,6 +618,7 @@ export class RemoteSession implements GamepadTarget {
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
+    const nativeDecode = nativeDecodeCodecs();
     try {
       info = await api.connect(
         this.code,
@@ -621,6 +630,7 @@ export class RemoteSession implements GamepadTarget {
           audio,
           view,
           privacy: this.privacyWanted,
+          ...(nativeDecode.length ? { nativeDecode } : {}),
           ...(this.virtualDisplayWanted
             ? {
                 virtualDisplay: {
@@ -945,6 +955,11 @@ export class RemoteSession implements GamepadTarget {
         }
         break;
       }
+      case "nativeDecodeFailed":
+        console.warn(`native ${ev.codec} decoder failed: ${ev.reason}`);
+        disableNativeDecoder(ev.codec);
+        this.onUndecodable(ev.codec);
+        break;
       case "closed":
         if (this.disposed) return;
         this.attempt.invalidate();
@@ -1033,6 +1048,14 @@ export class RemoteSession implements GamepadTarget {
     if (codec === "h264") {
       this.blockingNotice = { kind: "h264Undecodable" };
       this.emit();
+      return;
+    }
+    if (this.sid !== null && canFallbackToNativeDecoder(codec)) {
+      enableNativeDecoder(codec);
+      console.warn(`WebCodecs ${codec} decode failed, switching to native decoder`);
+      this.command({ cmd: "nativeDecode", sid: this.sid, codecs: nativeDecodeCodecs() });
+      this.command({ cmd: "keyframe", sid: this.sid });
+      this.armCodecWatch(codec);
       return;
     }
     const decoders = store.get().decoders.filter((c) => c !== codec);
@@ -1941,11 +1964,20 @@ export class RemoteSession implements GamepadTarget {
   }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
 
+  private hevcTelemetryStatus(): string {
+    const probed = hevcProbeStatus();
+    if (probed.startsWith("supported:") && !store.get().decoders.includes("h265")) {
+      return "runtime_fallback";
+    }
+    return probed;
+  }
+
   private reportTelemetry() {
     if (this.sid === null || this.disposed) return;
     const vd = this.videoDebug ?? {};
     const sync = this.videoSync;
     const audioStats = this.audio?.stats ?? null;
+    const hevcStatus = this.hevcTelemetryStatus();
     const telemetry: FrontendTelemetry = {
       ...(api.kind ? { frontendKind: api.kind } : {}),
       decodeMs: this.decodeMs ?? 0,
@@ -1953,6 +1985,8 @@ export class RemoteSession implements GamepadTarget {
       ...(vd.decodeQueueSize !== undefined ? { decodeQueueSize: vd.decodeQueueSize } : {}),
       ...(vd.renderMs !== undefined ? { renderMs: vd.renderMs } : {}),
       ...(vd.enhanceLevel !== undefined ? { enhanceLevel: vd.enhanceLevel } : {}),
+      ...(vd.decoderCodec !== undefined ? { decoderCodec: vd.decoderCodec } : {}),
+      ...(hevcStatus !== "unprobed" ? { hevcStatus } : {}),
       ...(vd.wsRttMs !== undefined && vd.wsRttMs !== null ? { wsRttMs: vd.wsRttMs } : {}),
       avSyncEnabled: this.avSync,
       ...(sync ? { avSyncVideoDelayMs: sync.videoDelayMs, avSyncExtraAudioMs: sync.extraMs } : {}),

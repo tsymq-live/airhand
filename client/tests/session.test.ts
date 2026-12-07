@@ -61,7 +61,9 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
-    codecUsable: () => true, bestCodec: () => "h264",
+    codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
+    nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,
+    enableNativeDecoder: () => false, disableNativeDecoder() {},
     store: { get: () => storeState },
     MAX_PADS: 4,
     gamepads: {
@@ -820,6 +822,8 @@ function createRealSession(
     sidStart?: number;
     qualityCodec?: "h264" | "h265";
     extra?: any;
+    nativeDecoders?: string[];
+    activeNative?: string[];
   } = {},
 ) {
   const source = fs
@@ -848,6 +852,9 @@ function createRealSession(
   let deferConnect = false;
   let resolveConnect: (() => void) | null = null;
   let decoders = [...(optsCfg.codecs ?? ["h264", "h265"])];
+  const availableNative = new Set<string>(optsCfg.nativeDecoders ?? []);
+  const activeNative = new Set<string>(optsCfg.activeNative ?? []);
+  const failedNative = new Set<string>();
   const hostOs = optsCfg.os ?? "Windows 11";
     const mediaEvents: string[] = [];
     let focusCalls = 0;
@@ -865,6 +872,19 @@ function createRealSession(
       ["av1", "h265", "h264"].find(
         (c) => c === "h264" || (d.includes(c) && (h?.includes(c) ?? true)),
       ) ?? "h264",
+    hevcProbeStatus: () => "supported:test",
+    nativeDecodeCodecs: () => [...activeNative],
+    canFallbackToNativeDecoder: (c: string) =>
+      availableNative.has(c) && !activeNative.has(c) && !failedNative.has(c),
+    enableNativeDecoder: (c: string) => {
+      if (!availableNative.has(c) || failedNative.has(c)) return false;
+      activeNative.add(c);
+      return true;
+    },
+    disableNativeDecoder: (c: string) => {
+      activeNative.delete(c);
+      failedNative.add(c);
+    },
     store: {
       get: () => ({ enhance: "off", decoders: [...decoders], scrollStyle: "bar", appLocked: false }),
       setDecoders(next: string[]) { decoders = [...next]; },
@@ -1532,4 +1552,60 @@ test("placeCanvases 从 2 路缩减为 1 路时调用 view.removeCanvas(1) 并�
   assert.equal(s.canvases.length, 0);
   assert.equal(s.locate(100, 100), null);
   assert.equal(s.locatePopout(fakePopout(800, 600), 100, 100), null);
+});
+
+test("原生 H.265 解码：建连携带 nativeDecode、WebCodecs 失败先切原生、原生失败再降回 H.264", async () => {
+  const hello = {
+    type: "hello",
+    hostname: "Box",
+    os: "Windows 11",
+    platform: "windows",
+    version: "0.4.1",
+    codecs: ["h264", "h265"],
+    displays: [{ index: 0, name: "Main", width: 1920, height: 1080, x: 0, y: 0, primary: true }],
+    current: 0,
+    shown: [0],
+    actions: [],
+  };
+
+  // 1) WebCodecs 不可用、原生已激活时，connect 选项带 nativeDecode
+  const rPre = createRealSession(false, {
+    qualityCodec: "h265",
+    codecs: ["h264", "h265"],
+    nativeDecoders: ["h265"],
+    activeNative: ["h265"],
+    sidStart: 51,
+  });
+  const sPre = new rPre.RemoteSession("482913", rPre.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  await sPre.start();
+  assert.deepEqual(rPre.connectCalls[0].opts.nativeDecode, ["h265"]);
+
+  // 2) WebCodecs 先尝试 H.265，undecodable 时切到原生解码并要关键帧，不降级 H.264
+  const rFb = createRealSession(false, {
+    qualityCodec: "h265",
+    codecs: ["h264", "h265"],
+    nativeDecoders: ["h265"],
+    sidStart: 61,
+  });
+  const sFb = new rFb.RemoteSession("482913", rFb.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  await sFb.start();
+  assert.equal(rFb.connectCalls[0].opts.nativeDecode, undefined);
+  rFb.emit(hello);
+  rFb.commands.length = 0;
+
+  rFb.triggerUndecodable("h265");
+  assert.deepEqual(rFb.commands, [
+    { cmd: "nativeDecode", sid: 61, codecs: ["h265"] },
+    { cmd: "keyframe", sid: 61 },
+  ]);
+  assert.equal(sFb.settings.codec, "h265");
+  assert.deepEqual(rFb.getDecoders(), ["h264", "h265"]);
+
+  // 3) 原生也失败时收到 nativeDecodeFailed，移除 h265 并切换为 H.264
+  rFb.commands.length = 0;
+  rFb.emit({ type: "nativeDecodeFailed", codec: "h265", reason: "d3d11va init error" });
+  assert.deepEqual(rFb.getDecoders(), ["h264"]);
+  assert.equal(sFb.settings.codec, "h264");
+  assert.deepEqual(plain(sFb.toastNotice?.notice), { kind: "codecFallback", codec: "H.265", to: "H.264" });
+  assert.equal(rFb.commands.some((c: any) => c.cmd === "settings" && c.settings.codec === "h264"), true);
 });

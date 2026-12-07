@@ -1,7 +1,13 @@
+#[cfg(windows)]
+pub(crate) mod amf;
+#[cfg(windows)]
+mod d3d11;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(windows)]
 pub(crate) mod mf;
+#[cfg(windows)]
+pub(crate) mod nvenc;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -136,13 +142,53 @@ pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     (even(w), even(h))
 }
 
-type ProbedCodecsEntry = (u64, Vec<Codec>);
+const PROBE_RETRY_DELAY: Duration = Duration::from_secs(30);
+const MAX_PROBE_TIMEOUT_RETRIES: u8 = 2;
+
+type ProbedCodecsEntry = (u64, Vec<Codec>, Option<Instant>, u8);
 
 static PROBED: OnceLock<Mutex<Option<ProbedCodecsEntry>>> = OnceLock::new();
 static BLACKLIST: OnceLock<Mutex<HashSet<Codec>>> = OnceLock::new();
 static PREWARMED: OnceLock<Mutex<bool>> = OnceLock::new();
+static DIAGNOSTICS: OnceLock<Mutex<Vec<(Codec, String)>>> = OnceLock::new();
 
 pub const PROBE_ARG: &str = "--probe-encoders";
+
+fn diagnostics_list() -> &'static Mutex<Vec<(Codec, String)>> {
+    DIAGNOSTICS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn record_diagnostic(codec: Codec, msg: impl Into<String>) {
+    let mut guard = diagnostics_list().lock().unwrap_or_else(|e| e.into_inner());
+    let msg = msg.into();
+    if let Some((_, existing)) = guard.iter_mut().find(|(c, _)| *c == codec) {
+        *existing = msg;
+    } else {
+        guard.push((codec, msg));
+    }
+}
+
+pub fn codec_diagnostics() -> Vec<String> {
+    let bl: HashSet<Codec> = blacklist_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .collect();
+    diagnostics_list()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(c, msg)| {
+            let name = codec_probe_token(*c).unwrap_or("unknown");
+            if bl.contains(c) {
+                format!("{name}: {msg} (blacklisted)")
+            } else {
+                format!("{name}: {msg}")
+            }
+        })
+        .collect()
+}
 
 fn blacklist_set() -> &'static Mutex<HashSet<Codec>> {
     BLACKLIST.get_or_init(|| Mutex::new(HashSet::new()))
@@ -183,43 +229,79 @@ pub fn on_gpu_preference_changed() {
     if let Some(bl) = BLACKLIST.get() {
         bl.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+    if let Some(diag) = DIAGNOSTICS.get() {
+        diag.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     #[cfg(target_os = "linux")]
     linux::invalidate_probe_cache();
     #[cfg(not(test))]
     prewarm();
 }
 
+pub(crate) fn should_retry_probed(
+    retry_at: Option<Instant>,
+    now: Instant,
+    retries: u8,
+) -> bool {
+    matches!(retry_at, Some(t) if now >= t && retries < MAX_PROBE_TIMEOUT_RETRIES)
+}
+
 pub fn available_codecs() -> Vec<Codec> {
     let cache = PROBED.get_or_init(|| Mutex::new(None));
     let mut cur_gen = super::gpu::generation();
     loop {
-        if let Some((cached_gen, list)) =
-            cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            && *cached_gen == cur_gen
+        let mut prev_retries = 0u8;
         {
-            return list
-                .iter()
-                .copied()
-                .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
-                .collect();
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_gen, list, retry_at, retries)) = guard.as_ref()
+                && *cached_gen == cur_gen
+            {
+                if should_retry_probed(*retry_at, Instant::now(), *retries) {
+                    prev_retries = *retries + 1;
+                } else {
+                    return list
+                        .iter()
+                        .copied()
+                        .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
+                        .collect();
+                }
+            }
         }
         #[allow(unused_mut)]
         let mut list = vec![Codec::H264];
+        #[allow(unused_mut)]
+        let mut had_timeout = false;
         if !super::gpu::is_software() {
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             for c in [Codec::H265, Codec::AV1] {
-                if has_hardware(c) {
-                    list.push(c);
+                match probe_hardware(c) {
+                    ProbeOutcome::Supported => {
+                        record_diagnostic(c, "supported");
+                        list.push(c);
+                    }
+                    ProbeOutcome::Unsupported(reason) => {
+                        record_diagnostic(c, format!("unsupported ({reason})"));
+                    }
+                    ProbeOutcome::TimedOut(reason) => {
+                        had_timeout = true;
+                        record_diagnostic(c, format!("timed_out ({reason})"));
+                    }
                 }
             }
+        } else {
+            record_diagnostic(Codec::H265, "skipped (software gpu)");
+            record_diagnostic(Codec::AV1, "skipped (software gpu)");
         }
         let now_gen = super::gpu::generation();
         if now_gen != cur_gen {
             cur_gen = now_gen;
             continue;
         }
-        info!(?list, gpu_gen = cur_gen, "available codecs");
-        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((cur_gen, list.clone()));
+        let retry_at = (had_timeout && prev_retries < MAX_PROBE_TIMEOUT_RETRIES)
+            .then(|| Instant::now() + PROBE_RETRY_DELAY);
+        info!(?list, gpu_gen = cur_gen, retry = retry_at.is_some(), "available codecs");
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((cur_gen, list.clone(), retry_at, prev_retries));
         return list
             .into_iter()
             .filter(|c| *c == Codec::H264 || !is_codec_blacklisted(*c))
@@ -251,7 +333,7 @@ pub fn prewarm() {
                         m.lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .as_ref()
-                            .map(|(x, _)| *x)
+                            .map(|(x, ..)| *x)
                     });
                 if cached_gen == Some(super::gpu::generation()) {
                     *g = false;
@@ -428,19 +510,39 @@ pub(crate) fn run_probe_command(mut cmd: Command, timeout: Duration) -> Result<O
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) enum ProbeOutcome {
+    Supported,
+    Unsupported(String),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    TimedOut(String),
+}
+
 #[cfg(windows)]
-fn has_hardware(codec: Codec) -> bool {
-    mf::has_hardware(codec)
+fn probe_hardware(codec: Codec) -> ProbeOutcome {
+    mf::probe_hardware(codec)
 }
 
 #[cfg(target_os = "macos")]
-fn has_hardware(codec: Codec) -> bool {
-    vt::has_hardware(codec)
+fn probe_hardware(codec: Codec) -> ProbeOutcome {
+    if vt::has_hardware(codec) {
+        ProbeOutcome::Supported
+    } else {
+        ProbeOutcome::Unsupported("VideoToolbox unavailable".into())
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn has_hardware(codec: Codec) -> bool {
-    linux::has_hardware(codec)
+fn probe_hardware(codec: Codec) -> ProbeOutcome {
+    if linux::has_hardware(codec) {
+        ProbeOutcome::Supported
+    } else {
+        ProbeOutcome::Unsupported("hardware probe failed".into())
+    }
 }
 
 #[cfg(windows)]
@@ -451,7 +553,67 @@ fn hardware_encoder(
     kbps: u32,
     gpu: Option<&GpuFrame>,
 ) -> Result<Box<dyn VideoEncoder>> {
-    Ok(Box::new(mf::MfEncoder::new(codec, w, h, fps, kbps, gpu)?))
+    use crate::host::gpu::{ResolvedWindowsGpu, resolved_windows_target};
+    match resolved_windows_target() {
+        ResolvedWindowsGpu::Software => bail!("hardware encoding disabled by GPU preference"),
+        ResolvedWindowsGpu::Target(t) => match t.vendor_id {
+            0x10de => {
+                if nvenc::dll_available() && codec != Codec::AV1 {
+                    match nvenc::NvencEncoder::new(codec, w, h, fps, kbps, gpu) {
+                        Ok(enc) => return Ok(Box::new(enc)),
+                        Err(e) => warn!(?codec, "NVENC init failed, falling back to MF: {e:#}"),
+                    }
+                }
+            }
+            0x1002 => {
+                if amf::dll_available() {
+                    match amf::AmfEncoder::new(codec, w, h, fps, kbps, gpu) {
+                        Ok(enc) => return Ok(Box::new(enc)),
+                        Err(e) => warn!(?codec, "AMF init failed, falling back to MF: {e:#}"),
+                    }
+                }
+            }
+            _ => {}
+        },
+        ResolvedWindowsGpu::Auto => {
+            let cap_vendor = gpu
+                .and_then(|f| d3d11::adapter_vendor_and_luid(f.d3d().device()))
+                .map(|(v, _)| v);
+            if cap_vendor != Some(0x1002)
+                && cap_vendor != Some(0x8086)
+                && nvenc::dll_available()
+                && codec != Codec::AV1
+            {
+                match nvenc::NvencEncoder::new(codec, w, h, fps, kbps, gpu) {
+                    Ok(enc) => return Ok(Box::new(enc)),
+                    Err(e) => warn!(?codec, "NVENC init failed: {e:#}"),
+                }
+            }
+            if cap_vendor != Some(0x8086) && amf::dll_available() {
+                match amf::AmfEncoder::new(codec, w, h, fps, kbps, gpu) {
+                    Ok(enc) => return Ok(Box::new(enc)),
+                    Err(e) => warn!(?codec, "AMF init failed: {e:#}"),
+                }
+            }
+        }
+    }
+    match mf::MfEncoder::new(codec, w, h, fps, kbps, gpu) {
+        Ok(enc) => Ok(Box::new(enc)),
+        Err(mf_err) => {
+            if nvenc::dll_available()
+                && codec != Codec::AV1
+                && let Ok(enc) = nvenc::NvencEncoder::new(codec, w, h, fps, kbps, None)
+            {
+                return Ok(Box::new(enc));
+            }
+            if amf::dll_available()
+                && let Ok(enc) = amf::AmfEncoder::new(codec, w, h, fps, kbps, None)
+            {
+                return Ok(Box::new(enc));
+            }
+            Err(mf_err)
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -786,6 +948,105 @@ pub(crate) fn is_sync_keyframe_with_headers(codec: Codec, data: &[u8]) -> bool {
     }
 }
 
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn extract_parameter_sets(codec: Codec, data: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(codec, Codec::H264 | Codec::H265) {
+        return None;
+    }
+    let hevc = codec == Codec::H265;
+    let mut nals: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i + 3 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1 {
+            nals.push((i, 4));
+            i += 4;
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            nals.push((i, 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    if nals.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (mut has_vps, mut has_sps, mut has_pps) = (false, false, false);
+    for (idx, &(sc_pos, sc_len)) in nals.iter().enumerate() {
+        let hdr_pos = sc_pos + sc_len;
+        let Some(&hdr) = data.get(hdr_pos) else {
+            continue;
+        };
+        let nal_end = nals.get(idx + 1).map_or(data.len(), |&(next_sc, _)| next_sc);
+        let nal_type = if hevc { (hdr >> 1) & 0x3f } else { hdr & 0x1f };
+        let is_param = if hevc {
+            match nal_type {
+                32 => {
+                    has_vps = true;
+                    true
+                }
+                33 => {
+                    has_sps = true;
+                    true
+                }
+                34 => {
+                    has_pps = true;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            match nal_type {
+                7 => {
+                    has_sps = true;
+                    true
+                }
+                8 => {
+                    has_pps = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if is_param {
+            out.extend_from_slice(&data[sc_pos..nal_end]);
+        }
+    }
+    let complete = if hevc {
+        has_vps && has_sps && has_pps
+    } else {
+        has_sps && has_pps
+    };
+    complete.then_some(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum AsyncWaitAction {
+    PullOutput,
+    ReturnNoneForMoreInput,
+    PumpMore,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn decide_async_wait(
+    have_output: u32,
+    need_input: u32,
+    in_flight: u32,
+    grace_elapsed: bool,
+) -> AsyncWaitAction {
+    if have_output > 0 {
+        AsyncWaitAction::PullOutput
+    } else if need_input > 0 && in_flight < 4 && grace_elapsed {
+        AsyncWaitAction::ReturnNoneForMoreInput
+    } else {
+        AsyncWaitAction::PumpMore
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1041,5 +1302,74 @@ mod tests {
 
         crate::host::gpu::set_preference_for_test(crate::host::gpu::GpuPreference::Auto);
         assert!(!enc.compatible(&frame, &settings));
+    }
+
+    #[test]
+    fn extract_parameter_sets_h265_and_h264() {
+        let hevc = [
+            0, 0, 0, 1, 0x40, 0x01, 0x0c, 0, 0, 1, 0x42, 0x01, 0xaa, 0, 0, 0, 1, 0x44, 0x01, 0xbb,
+            0, 0, 0, 1, 0x26, 0x01, 0xff,
+        ];
+        let ps = extract_parameter_sets(Codec::H265, &hevc).unwrap();
+        assert_eq!(ps, &hevc[..20]);
+
+        let missing_pps = [0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x26, 0x01];
+        assert!(extract_parameter_sets(Codec::H265, &missing_pps).is_none());
+
+        let h264 = [0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88];
+        let ps264 = extract_parameter_sets(Codec::H264, &h264).unwrap();
+        assert_eq!(ps264, &h264[..12]);
+
+        assert!(extract_parameter_sets(Codec::AV1, &hevc).is_none());
+    }
+
+    #[test]
+    fn async_wait_decision_prevents_priming_deadlock() {
+        assert_eq!(
+            decide_async_wait(1, 0, 1, false),
+            AsyncWaitAction::PullOutput
+        );
+        assert_eq!(
+            decide_async_wait(0, 1, 1, false),
+            AsyncWaitAction::PumpMore
+        );
+        assert_eq!(
+            decide_async_wait(0, 1, 1, true),
+            AsyncWaitAction::ReturnNoneForMoreInput
+        );
+        assert_eq!(decide_async_wait(0, 0, 1, true), AsyncWaitAction::PumpMore);
+        assert_eq!(decide_async_wait(0, 1, 4, true), AsyncWaitAction::PumpMore);
+    }
+
+    #[test]
+    fn timed_out_probe_retries_until_cap() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(30);
+        assert!(!should_retry_probed(None, later, 0));
+        assert!(!should_retry_probed(Some(later), now, 0));
+        assert!(should_retry_probed(Some(now), now, 0));
+        assert!(should_retry_probed(Some(now), later, 1));
+        assert!(!should_retry_probed(Some(now), later, 2));
+    }
+
+    #[test]
+    fn codec_diagnostics_records_entries_and_blacklist() {
+        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_blacklist_for_test();
+        if let Some(diag) = DIAGNOSTICS.get() {
+            diag.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        record_diagnostic(Codec::H265, "supported");
+        assert!(codec_diagnostics().iter().any(|s| s == "h265: supported"));
+        blacklist_codec(Codec::H265);
+        assert!(
+            codec_diagnostics()
+                .iter()
+                .any(|s| s == "h265: supported (blacklisted)")
+        );
+        clear_blacklist_for_test();
+        if let Some(diag) = DIAGNOSTICS.get() {
+            diag.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
     }
 }

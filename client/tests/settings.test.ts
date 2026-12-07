@@ -129,6 +129,8 @@ function settingsHarness() {
     ENHANCE_LEVELS: ["off", "low", "medium", "high"],
     SCROLL_STYLES: ["auto", "edge"],
     OS: "windows",
+    matchedDecoderProfiles: () => ({}),
+    supportedDecoders: async () => ["h264"],
     sessionHotkeys: {},
     devices: {},
     api: {
@@ -530,6 +532,8 @@ function connectCancelHarness() {
     ENHANCE_LEVELS: ["off", "low", "medium", "high"],
     SCROLL_STYLES: ["auto", "edge"],
     OS: "linux",
+    matchedDecoderProfiles: () => ({}),
+    supportedDecoders: async () => ["h264"],
     sessionHotkeys: {},
     RemoteSession: FakeRemoteSession,
     api: {

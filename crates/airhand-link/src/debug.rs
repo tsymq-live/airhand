@@ -256,6 +256,7 @@ pub struct HostPlatformSnapshot {
     pub mic_active: bool,
     pub awdl_active: Option<bool>,
     pub streams: Vec<HostStreamDebug>,
+    pub codec_diagnostics: Vec<String>,
 }
 
 pub trait HostPlatformDebug: Send + Sync + 'static {

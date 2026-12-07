@@ -18,6 +18,7 @@ import android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel61
 import android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel62
 import android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
 import android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+import android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
 import android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -474,13 +475,23 @@ class ScreenCapture(
         }
 
         private fun MediaFormat.tune(codec: Codec, caps: MediaCodecInfo.CodecCapabilities, w: Int, h: Int, fps: Int) {
-            if (codec == Codec.H264) {
-                for (profile in intArrayOf(AVCProfileHigh, AVCProfileMain)) {
-                    val max = caps.profileLevels.filter { it.profile == profile }.maxOfOrNull { it.level } ?: continue
-                    setInteger(MediaFormat.KEY_PROFILE, profile)
-                    setInteger(MediaFormat.KEY_LEVEL, avcLevel(w, h, fps, max))
-                    break
+            when (codec) {
+                Codec.H264 -> {
+                    for (profile in intArrayOf(AVCProfileHigh, AVCProfileMain)) {
+                        val max = caps.profileLevels.filter { it.profile == profile }.maxOfOrNull { it.level } ?: continue
+                        setInteger(MediaFormat.KEY_PROFILE, profile)
+                        setInteger(MediaFormat.KEY_LEVEL, avcLevel(w, h, fps, max))
+                        break
+                    }
                 }
+                Codec.H265 -> {
+                    runCatching {
+                        if (caps.profileLevels.any { it.profile == HEVCProfileMain }) {
+                            setInteger(MediaFormat.KEY_PROFILE, HEVCProfileMain)
+                        }
+                    }
+                }
+                Codec.AV1 -> {}
             }
             if (caps.encoderCapabilities?.isBitrateModeSupported(BITRATE_MODE_VBR) == true) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, BITRATE_MODE_VBR)

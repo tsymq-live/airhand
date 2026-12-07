@@ -96,6 +96,7 @@ export interface AppInfo {
   hostname: string;
   lang: Lang;
   configPath?: string | null;
+  nativeDecoders?: Codec[];
 }
 
 export interface ServerConfig {
@@ -188,6 +189,7 @@ export interface ConnectOptions {
   privacy?: boolean;
   terminal?: boolean;
   virtualDisplay?: VirtualDisplayConfig;
+  nativeDecode?: Codec[];
 }
 
 export interface VirtualDisplayConfig {
@@ -299,6 +301,7 @@ export type SessionEvent =
   | { type: "terminalOutput"; term: number; data: string; bytes: number }
   | { type: "terminalExited"; term: number; code: number | null }
   | { type: "terminalFailed"; term: number; error: TermError; detail: string | null }
+  | { type: "nativeDecodeFailed"; codec: Codec; reason: string }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -345,6 +348,8 @@ export interface FrontendTelemetry {
   audioTargetMs?: number;
   audioUnderruns?: number;
   audioSkips?: number;
+  decoderCodec?: string | null;
+  hevcStatus?: string | null;
 }
 
 export type Command =
@@ -368,6 +373,7 @@ export type Command =
   | { cmd: "terminalResize"; sid: number; term: number; size: TermSize }
   | { cmd: "terminalAck"; sid: number; term: number; offset: number }
   | { cmd: "terminalClose"; sid: number; term: number }
+  | { cmd: "nativeDecode"; sid: number; codecs: Codec[] }
   | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
 
 export interface PopoutFrames {

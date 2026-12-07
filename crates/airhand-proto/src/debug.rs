@@ -118,6 +118,8 @@ pub struct HostSessionDebug {
     pub physical_uplink: Option<String>,
     pub tun_bypass_status: Option<String>,
     pub signaling_path_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codec_diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -155,6 +157,10 @@ pub struct ControllerFrontendDebug {
     pub audio_underruns: Option<u64>,
     pub audio_skips: Option<u64>,
     pub reported_age_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoder_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hevc_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

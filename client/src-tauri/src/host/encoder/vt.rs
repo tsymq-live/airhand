@@ -174,7 +174,7 @@ impl VtEncoder {
             ))
         };
         let mut session = None;
-        let mut low_latency = codec == Codec::H264;
+        let mut low_latency = true;
         for attempt in [low_latency, false] {
             let spec = hardware_spec(attempt, reg_id);
             let mut ptr: *mut VTCompressionSession = std::ptr::null_mut();
@@ -241,32 +241,37 @@ impl VtEncoder {
         };
         let fps_num = CFNumber::new_i32(fps.max(1) as i32);
         let gop = CFNumber::new_i32(i32::MAX);
+        let set_opt = |key: &CFString, value: &CFType| {
+            if let Err(e) = me.set(key, value) {
+                tracing::debug!(?codec, "optional VideoToolbox property ignored: {e}");
+            }
+        };
         unsafe {
             me.set(kVTCompressionPropertyKey_RealTime, yes)?;
             me.set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
-            me.set(kVTCompressionPropertyKey_ProfileLevel, profile)?;
-            me.set(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num)?;
+            set_opt(kVTCompressionPropertyKey_ProfileLevel, profile);
+            set_opt(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num);
             if me
                 .set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &gop)
                 .is_err()
             {
-                me.set(
+                set_opt(
                     kVTCompressionPropertyKey_MaxKeyFrameInterval,
                     &CFNumber::new_i32(100_000),
-                )?;
+                );
             }
-            me.set(
+            set_opt(
                 kVTCompressionPropertyKey_ColorPrimaries,
                 kCVImageBufferColorPrimaries_ITU_R_709_2,
-            )?;
-            me.set(
+            );
+            set_opt(
                 kVTCompressionPropertyKey_TransferFunction,
                 kCVImageBufferTransferFunction_ITU_R_709_2,
-            )?;
-            me.set(
+            );
+            set_opt(
                 kVTCompressionPropertyKey_YCbCrMatrix,
                 kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-            )?;
+            );
         }
         me.set_bitrate(kbps);
         let status = unsafe { me.session.prepare_to_encode_frames() };

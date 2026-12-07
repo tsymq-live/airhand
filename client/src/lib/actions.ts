@@ -28,7 +28,7 @@ import {
   type UpdateDevicePatch,
   type VerifyLoginEmailInput,
 } from "./api";
-import { bestCodec } from "./codec";
+import { bestCodec, matchedDecoderProfiles, registerNativeDecoders, supportedDecoders } from "./codec";
 import {
   deleteLocalDevicePrefs,
   extractSavedDevicePrefs,
@@ -203,6 +203,25 @@ function waitForServerReady(isDisposed: () => boolean, timeoutMs = 15_000): Prom
   });
 }
 
+let decodersProbePromise: Promise<Codec[]> | null = null;
+
+export function ensureDecodersReady(): Promise<Codec[]> {
+  decodersProbePromise ??= Promise.all([
+    supportedDecoders(),
+    (api.appInfo?.().then((info) => {
+      if (info.nativeDecoders?.length) registerNativeDecoders(info.nativeDecoders);
+    }) ?? Promise.resolve()).catch(() => {}),
+  ])
+    .then(() => {
+      const decoders = registerNativeDecoders([]);
+      store.setDecoders(decoders);
+      api.setDecoderProfiles?.(matchedDecoderProfiles());
+      return decoders;
+    })
+    .catch(() => store.get().decoders);
+  return decodersProbePromise;
+}
+
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
   if (api.remoteWindow && !isRemoteWindow()) {
     if (store.get().draft?.busy) return;
@@ -234,6 +253,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     await refreshCloudDevicesIfStale(5000);
     if (seq !== connectSeq) return;
   }
+  await ensureDecodersReady();
+  if (seq !== connectSeq) return;
   const { effectiveSettings, sessionSaved } = prepareDesktopSession(code, settings, opts);
   const s = new RemoteSession(code, effectiveSettings, sessionSaved, opts.pairing);
   pending = s;

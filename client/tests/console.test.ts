@@ -176,12 +176,14 @@ function workerHarness() {
     VideoPlayer: class {
       decodeAvg = 0;
       pushed: number[] = [];
+      raw: unknown[] = [];
       resets = 0;
       options: any;
       constructor(options: any) { this.options = options; players.push(this); }
       layouts: unknown[] = [];
       disposed = 0;
       push(h: { seq: number }) { this.pushed.push(h.seq); }
+      pushRaw(h: unknown, data: Uint8Array) { this.raw.push([h, [...data]]); }
       reset() { this.resets++; }
       dispose() { this.disposed++; }
       setLayout(area: unknown, level: unknown) { this.layouts.push([area, level]); }
@@ -582,4 +584,51 @@ test("ConsoleLink.setDecoderProfiles 在无视图时也能向 Worker 同步探�
 
   w.toWorker({ t: "decoderProfiles", profiles });
   assert.deepEqual(plain(w.appliedProfiles), [profiles]);
+});
+
+test("Worker：RAW_VIDEO 包转发给 pushRaw 并照常发送 seq ack", () => {
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://127.0.0.1:1/token" });
+  const ws = w.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+
+  const canvas = { width: 16, height: 9, getContext: () => ({}) };
+  w.toWorker({ t: "view", id: 1, canvas });
+  w.toWorker({ t: "bind", ch: 3, id: 1 });
+  w.toWorker({ t: "sid", ch: 3, sid: 7 });
+
+  const b = new Uint8Array(4 + media.RAW_HEADER_LEN + 6);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, 3, true);
+  b[4] = media.RAW_VIDEO;
+  b[5] = 0;
+  b[6] = media.RAW_PIX_NV12;
+  b[7] = 1;
+  dv.setUint32(8, 77, true);
+  dv.setBigUint64(12, 8888n, true);
+  dv.setUint32(20, 4, true);
+  dv.setUint32(24, 2, true);
+  dv.setUint32(28, 4, true);
+  dv.setUint32(32, 2, true);
+  b.set([1, 2, 3, 4, 5, 6], 4 + media.RAW_HEADER_LEN);
+
+  ws.onmessage({ data: b.buffer });
+  assert.deepEqual(plain(w.players[0].raw), [
+    [
+      {
+        stream: 0,
+        pixFmt: media.RAW_PIX_NV12,
+        key: true,
+        seq: 77,
+        tsUs: 8888,
+        codedWidth: 4,
+        codedHeight: 2,
+        displayWidth: 4,
+        displayHeight: 2,
+      },
+      [1, 2, 3, 4, 5, 6],
+    ],
+  ]);
+  assert.deepEqual(acks(ws), [[...new Uint8Array(ackMessage(7, 77, 0))]]);
 });

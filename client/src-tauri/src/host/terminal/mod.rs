@@ -187,6 +187,7 @@ impl airhand_link::debug::HostPlatformDebug for TerminalDebugSource {
             mic_active: false,
             awdl_active: None,
             streams: Vec::new(),
+            codec_diagnostics: Vec::new(),
         }
     }
 }

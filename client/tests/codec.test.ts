@@ -2,14 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   annexBToAvc,
+  annexBToHevc,
   applyDecoderProfiles,
   avcC,
   bestCodec,
+  canFallbackToNativeDecoder,
   codecString,
   codecUsable,
+  decoderFormat,
   decoderOptimizeForLatency,
+  disableNativeDecoder,
+  ebspToRbsp,
+  enableNativeDecoder,
+  hevcCodecStringFromSps,
+  hevcProbeStatus,
+  hvcC,
   matchedDecoderProfiles,
+  nativeDecodeCodecs,
   needsWindowsHevcExtension,
+  parseHevcSps,
+  registerNativeDecoders,
   resetDecoderProbeForTest,
   splitAnnexB,
   supportedDecoders,
@@ -19,6 +31,13 @@ const SPS = [0x67, 0x42, 0xc0, 0x28, 0xda, 0x01];
 const PPS = [0x68, 0xce, 0x3c, 0x80];
 const IDR = [0x65, 0x88, 0x84, 0x00, 0x00, 0x03, 0x00, 0x10];
 const AUD = [0x09, 0xf0];
+
+const HEVC_VPS = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x99];
+const HEVC_SPS_L123 = [0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xa4, 0x98];
+const HEVC_PPS = [0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40];
+const HEVC_AUD = [0x46, 0x10];
+const HEVC_IDR = [0x26, 0x01, 0xaf, 0x08];
+const HEVC_DELTA = [0x02, 0x01, 0xd0, 0x11];
 
 test("拆分 3 字节和 4 字节起始码，NAL 内部的 00 00 03 不受影响", () => {
   const data = new Uint8Array([0, 0, 0, 1, ...AUD, 0, 0, 1, ...SPS, 0, 0, 0, 1, ...PPS, 0, 0, 1, ...IDR]);
@@ -143,4 +162,134 @@ test("needsWindowsHevcExtension 仅在 Windows 桌面端、Edge 或 Firefox 下�
   assert.equal(needsWindowsHevcExtension(macUa, "MacIntel", false), false);
   assert.equal(needsWindowsHevcExtension(linuxUa, "Linux x86_64", true), false);
   assert.equal(needsWindowsHevcExtension(linuxUa, "Linux x86_64", false), false);
+});
+
+test("ebspToRbsp 与 HEVC SPS 解析、codecString 推导、hvcC 打包及 annexBToHevc", () => {
+  const ebsp = new Uint8Array([0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03, 0x01, 0x7b]);
+  assert.deepEqual(Array.from(ebspToRbsp(ebsp)), [0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x7b]);
+
+  const spsInfo = parseHevcSps(new Uint8Array(HEVC_SPS_L123))!;
+  assert.equal(spsInfo.profileIdc, 1);
+  assert.equal(spsInfo.tierFlag, 0);
+  assert.equal(spsInfo.levelIdc, 123);
+  assert.equal(spsInfo.chromaFormat, 1);
+  assert.equal(spsInfo.bitDepthLumaMinus8, 0);
+  assert.equal(hevcCodecStringFromSps(new Uint8Array(HEVC_SPS_L123), "hvc1"), "hvc1.1.6.L123.B0");
+  assert.equal(hevcCodecStringFromSps(new Uint8Array(HEVC_SPS_L123), "hev1"), "hev1.1.6.L123.B0");
+
+  const keyframe = new Uint8Array([
+    0, 0, 0, 1, ...HEVC_AUD,
+    0, 0, 0, 1, ...HEVC_VPS,
+    0, 0, 0, 1, ...HEVC_SPS_L123,
+    0, 0, 0, 1, ...HEVC_PPS,
+    0, 0, 0, 1, ...HEVC_IDR,
+  ]);
+  resetDecoderProbeForTest();
+  assert.equal(codecString("h265", keyframe), "hvc1.1.6.L123.B0");
+  assert.equal(codecString("h265", keyframe, { preferProbed: true }), "hvc1.1.6.L153.B0");
+
+  const conv = annexBToHevc(keyframe);
+  assert.deepEqual(Array.from(conv.vps!), HEVC_VPS);
+  assert.deepEqual(Array.from(conv.sps!), HEVC_SPS_L123);
+  assert.deepEqual(Array.from(conv.pps!), HEVC_PPS);
+  assert.deepEqual(Array.from(conv.data), [0, 0, 0, HEVC_IDR.length, ...HEVC_IDR]);
+
+  const delta = annexBToHevc(new Uint8Array([0, 0, 1, ...HEVC_DELTA]));
+  assert.equal(delta.vps, undefined);
+  assert.deepEqual(Array.from(delta.data), [0, 0, 0, HEVC_DELTA.length, ...HEVC_DELTA]);
+
+  const record = hvcC(conv.vps!, conv.sps!, conv.pps!);
+  assert.equal(record[0], 1);
+  assert.equal(record[1], 1);
+  assert.equal(record[12], 123);
+  assert.equal(record[21] & 0x03, 3);
+  assert.equal(record[22], 3);
+  assert.equal(record[23], 0x80 | 32);
+});
+
+test("supportedDecoders 在 Annex-B 全部不支持时回退到 HVCC 探测候选", async () => {
+  const prev = (globalThis as any).VideoDecoder;
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      if (cfg.codec.startsWith("avc1.")) return { supported: true };
+      if (cfg.codec === "hvc1.1.6.L123.B0" && !cfg.optimizeForLatency && cfg.description instanceof Uint8Array) {
+        return { supported: true };
+      }
+      return { supported: false };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    const out = await supportedDecoders();
+    assert.deepEqual(out, ["h264", "h265"]);
+    assert.equal(decoderFormat("h265"), "hvcc");
+    assert.deepEqual(matchedDecoderProfiles().h265, {
+      codec: "hvc1.1.6.L123.B0",
+      optimizeForLatency: false,
+      format: "hvcc",
+    });
+    assert.equal(hevcProbeStatus(), "supported:hvc1.1.6.L123.B0/hvcc/std");
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
+});
+
+test("原生 D3D11VA 解码器注册与 WebCodecs 混合优先级及失败禁用状态机", async () => {
+  const prev = (globalThis as any).VideoDecoder;
+
+  // 1) WebCodecs 不支持 H.265 时，原生注册前后顺序均可激活 H.265 原生解码
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      return { supported: cfg.codec.startsWith("avc1.") };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    assert.deepEqual(registerNativeDecoders(["h265"]), ["h264", "h265"]);
+    assert.deepEqual(nativeDecodeCodecs(), []);
+    const probed = await supportedDecoders();
+    assert.deepEqual(probed, ["h264", "h265"]);
+    assert.deepEqual(nativeDecodeCodecs(), ["h265"]);
+    assert.equal(hevcProbeStatus(), "native:d3d11va");
+
+    // 2) WebCodecs 探测完成后再异步注册原生解码器也能立刻激活
+    resetDecoderProbeForTest();
+    assert.deepEqual(await supportedDecoders(), ["h264"]);
+    assert.equal(hevcProbeStatus(), "unsupported");
+    assert.deepEqual(registerNativeDecoders(["h265"]), ["h264", "h265"]);
+    assert.deepEqual(nativeDecodeCodecs(), ["h265"]);
+    assert.equal(hevcProbeStatus(), "native:d3d11va");
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
+
+  // 3) WebCodecs 支持 H.265 时优先 WebCodecs，失败后回退原生，原生也失败后永久禁用
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      return { supported: cfg.codec.startsWith("avc1.") || cfg.codec.startsWith("hvc1.") };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    registerNativeDecoders(["h265"]);
+    assert.deepEqual(await supportedDecoders(), ["h264", "h265"]);
+    assert.deepEqual(nativeDecodeCodecs(), []);
+    assert.equal(canFallbackToNativeDecoder("h265"), true);
+
+    assert.equal(enableNativeDecoder("h265"), true);
+    assert.deepEqual(nativeDecodeCodecs(), ["h265"]);
+    assert.equal(canFallbackToNativeDecoder("h265"), false);
+    assert.equal(hevcProbeStatus(), "native:d3d11va");
+
+    disableNativeDecoder("h265");
+    assert.deepEqual(nativeDecodeCodecs(), []);
+    assert.equal(canFallbackToNativeDecoder("h265"), false);
+    assert.equal(enableNativeDecoder("h265"), false);
+    assert.equal(hevcProbeStatus(), "native-failed");
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
 });

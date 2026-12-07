@@ -46,6 +46,7 @@ impl HostPlatformDebug for DesktopDebugSource {
             mic_active: st.mic_active,
             awdl_active: st.awdl_active,
             streams,
+            codec_diagnostics: super::encoder::codec_diagnostics(),
         }
     }
 }

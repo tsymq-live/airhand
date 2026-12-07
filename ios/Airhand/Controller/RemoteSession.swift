@@ -157,6 +157,7 @@ final class RemoteSession {
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
+        decoder.onCodecFailed = { [weak self] c in self?.onCodecFailed(c) }
         sender = InputSender { [weak self] events in
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
@@ -755,12 +756,35 @@ final class RemoteSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
-    var usableCodecs: [Codec] { Codec.priority.filter { (hello?.codecs ?? []).contains($0) && VideoDecoder.decodable.contains($0) } }
+    private var failedDecoders: Set<Codec> = []
+
+    var usableCodecs: [Codec] {
+        Codec.priority.filter {
+            (hello?.codecs ?? []).contains($0) && VideoDecoder.decodable.contains($0) && !failedDecoders.contains($0)
+        }
+    }
 
     private func pickCodec(_ host: [Codec]) -> Codec {
-        let usable = Codec.priority.filter { host.contains($0) && VideoDecoder.decodable.contains($0) }
+        let usable = Codec.priority.filter {
+            host.contains($0) && VideoDecoder.decodable.contains($0) && !failedDecoders.contains($0)
+        }
         if let p = Codec.fromWire(preferredCodec), usable.contains(p) { return p }
         return usable.first ?? .h264
+    }
+
+    private func onCodecFailed(_ c: Codec) {
+        main {
+            guard c != .h264, self.failedDecoders.insert(c).inserted else { return }
+            Log.warn("\(c.label) decoder failed repeatedly before first frame, falling back")
+            if let host = self.hello?.codecs {
+                let next = self.pickCodec(host)
+                if self.quality.codec != next {
+                    var q = self.quality
+                    q.codec = next
+                    self.setQuality(q, fromUser: false)
+                }
+            }
+        }
     }
 
     func setCodec(_ c: Codec?) {

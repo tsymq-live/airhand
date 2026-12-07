@@ -18,10 +18,11 @@ use tracing::{debug, info, warn};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
 use super::{
-    EncodedFrame, VideoEncoder, ensure_av1_temporal_delimiter, is_sync_keyframe_with_headers,
+    EncodedFrame, VideoEncoder, annexb_nal_types, ensure_av1_temporal_delimiter,
+    extract_parameter_sets, is_sync_keyframe_with_headers,
 };
 #[cfg(test)]
-use super::{annexb_nal_types, av1_has_sequence_header};
+use super::av1_has_sequence_header;
 use crate::config::{self, HwEncoderPref};
 use crate::host::gpu::{ResolvedLinuxGpu, resolved_linux_target, runtime_overrides_legacy};
 
@@ -49,7 +50,8 @@ const NVENC_VBV_RULE: HysteresisRule = HysteresisRule {
 
 const MIN_DIM: u32 = 64;
 const MAX_DIM: u32 = 8192;
-const PROBE_DIM: u32 = 256;
+const PROBE_WIDTH: u32 = 640;
+const PROBE_HEIGHT: u32 = 360;
 
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(2_500);
 const STEADY_FRAME_TIMEOUT: Duration = Duration::from_millis(500);
@@ -905,7 +907,7 @@ fn build_probe_cache() -> ProbeCache {
                         return false;
                     }
                     let opened =
-                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                        LinuxHwEncoder::open_candidate(cand, PROBE_WIDTH, PROBE_HEIGHT, 30, 2_000)
                             .is_ok();
                     opened && !is_factory_broken(&cand.factory)
                 },
@@ -929,7 +931,7 @@ fn build_probe_cache() -> ProbeCache {
                         return false;
                     }
                     let opened =
-                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                        LinuxHwEncoder::open_candidate(cand, PROBE_WIDTH, PROBE_HEIGHT, 30, 2_000)
                             .is_ok();
                     opened && !is_factory_broken(&cand.factory)
                 },
@@ -966,7 +968,7 @@ fn build_probe_cache() -> ProbeCache {
                         return false;
                     }
                     let opened =
-                        LinuxHwEncoder::open_candidate(cand, PROBE_DIM, PROBE_DIM, 30, 2_000)
+                        LinuxHwEncoder::open_candidate(cand, PROBE_WIDTH, PROBE_HEIGHT, 30, 2_000)
                             .is_ok();
                     opened && !is_factory_broken(&cand.factory)
                 },
@@ -1424,6 +1426,7 @@ pub struct LinuxHwEncoder {
     pts_idx: u64,
     need_initial_key: bool,
     uv_scratch: Vec<u8>,
+    seq_header: Vec<u8>,
 }
 
 impl LinuxHwEncoder {
@@ -1635,6 +1638,7 @@ impl LinuxHwEncoder {
             pts_idx: 0,
             need_initial_key: true,
             uv_scratch: Vec::new(),
+            seq_header: Vec::new(),
         };
         encoder
             .smoke_test()
@@ -1851,11 +1855,28 @@ impl LinuxHwEncoder {
         if combined.is_empty() {
             bail!("hardware encoder produced an empty frame");
         }
-        let data = if self.info.codec == Codec::AV1 {
+        let mut data = if self.info.codec == Codec::AV1 {
             ensure_av1_temporal_delimiter(combined)
         } else {
             combined
         };
+        if let Some(ps) = extract_parameter_sets(self.info.codec, &data) {
+            self.seq_header = ps;
+        } else if !self.seq_header.is_empty()
+            && !is_sync_keyframe_with_headers(self.info.codec, &data)
+        {
+            let has_sync = match self.info.codec {
+                Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 5),
+                Codec::H265 => annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t)),
+                Codec::AV1 | Codec::Unknown(_) => false,
+            };
+            if has_sync {
+                let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
+                v.extend_from_slice(&self.seq_header);
+                v.extend_from_slice(&data);
+                data = v;
+            }
+        }
         let key = is_sync_keyframe_with_headers(self.info.codec, &data);
         if require_key && !key {
             self.need_initial_key = true;

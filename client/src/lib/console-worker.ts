@@ -46,6 +46,7 @@ export type FromWorker =
       decodeQueueSize: number;
       renderMs: number;
       enhanceLevel: EnhanceLevel;
+      decoderCodec: string | null;
       sync: AvSyncStats;
     }
   | { t: "fileData"; req: number; err: number; data: Uint8Array };
@@ -146,12 +147,13 @@ class View {
   }
 
   debugStats(): VideoDebugStats {
-    let best: VideoDebugStats = {
+    const best: VideoDebugStats = {
       decodeAvgMs: 0,
       decodeMaxMs: 0,
       decodeQueueSize: 0,
       renderMs: 0,
       enhanceLevel: "off",
+      decoderCodec: null,
     };
     for (const s of this.screens.values()) {
       const st = s.video.debugStats();
@@ -160,6 +162,7 @@ class View {
       best.decodeQueueSize = Math.max(best.decodeQueueSize, st.decodeQueueSize);
       best.renderMs = Math.max(best.renderMs, st.renderMs);
       if (st.enhanceLevel !== "off") best.enhanceLevel = st.enhanceLevel;
+      if (!best.decoderCodec && st.decoderCodec) best.decoderCodec = st.decoderCodec;
     }
     return best;
   }
@@ -276,6 +279,18 @@ function onBinary(buf: ArrayBuffer) {
     case media.AUDIO: {
       const a = media.audioHeader(dv);
       view.audio.push(a.start, a.captureUs, media.payload(pkt, dv));
+      break;
+    }
+    case media.RAW_VIDEO: {
+      const h = media.rawVideoHeader(dv);
+      if (h) {
+        acksOf(chan, h.stream).push(h.seq);
+        const screen = view.screens.get(h.stream);
+        if (screen) {
+          screen.seen = true;
+          screen.video.pushRaw(h, media.payload(pkt, dv));
+        }
+      }
       break;
     }
     case media.CURSOR:
@@ -403,6 +418,7 @@ setInterval(() => {
         decodeQueueSize: ds.decodeQueueSize,
         renderMs: ds.renderMs,
         enhanceLevel: ds.enhanceLevel,
+        decoderCodec: ds.decoderCodec,
         sync: v.sync.stats(),
       });
     }

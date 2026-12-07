@@ -1,8 +1,21 @@
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
-import { annexBToAvc, avcC, codecString, decoderOptimizeForLatency, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
+import {
+  annexBToAvc,
+  annexBToHevc,
+  avcC,
+  codecString,
+  decoderFormat,
+  decoderOptimizeForLatency,
+  h264NeedsAvc,
+  hvcC,
+  markH264NeedsAvc,
+  markH265NeedsHvcc,
+  markH265NoLatency,
+  matchedDecoderProfiles,
+} from "./codec.ts";
 import { renderPlan, StreamEnhancer, type Area, type EnhanceLevel } from "./enhance.ts";
-import type { VideoHeader } from "./media.ts";
+import { RAW_PIX_NV12, type RawVideoHeader, type VideoHeader } from "./media.ts";
 
 interface PendingVideo {
   key: boolean;
@@ -31,11 +44,13 @@ export interface VideoDebugStats {
   decodeQueueSize: number;
   renderMs: number;
   enhanceLevel: EnhanceLevel;
+  decoderCodec: string | null;
 }
 
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
 const FIRST_FRAME_TIMEOUT_MS = 2500;
+const HEVC_FALLBACK_TIMEOUT_MS = 1200;
 const DECODE_WINDOW_MS = 5000;
 export class VideoPlayer {
   decodeAvg = 0;
@@ -43,7 +58,12 @@ export class VideoPlayer {
   private decoder: VideoDecoder | null = null;
   private configKey = "";
   private codec: Codec = "h264";
-  private avc = false;
+  private format: "annexb" | "avc" | "hvcc" = "annexb";
+  private decoderCodecStr: string | null = null;
+  private lastKey: PendingVideo | null = null;
+  private hevcAltPrefixTried = false;
+  private hevcPreferProbed = false;
+  private lastHevcCodec = "";
   private waitKey = true;
   private chunks = 0;
   private decoded = 0;
@@ -62,6 +82,9 @@ export class VideoPlayer {
   private enhancer: StreamEnhancer | null = null;
   private decodeSamples: { at: number; ms: number }[] = [];
   private renderAvg = 0;
+  private pendingRaw: VideoFrame | null = null;
+  private rawTimer: ReturnType<typeof setTimeout> | undefined;
+  private rawDecoded = 0;
 
   constructor(options: VideoOptions) { this.options = options; }
 
@@ -80,7 +103,16 @@ export class VideoPlayer {
       decodeQueueSize: this.decoder?.decodeQueueSize ?? 0,
       renderMs: this.renderAvg,
       enhanceLevel: this.level,
+      decoderCodec: this.decoderCodecStr,
     };
+  }
+
+  private clearRaw() {
+    clearTimeout(this.rawTimer);
+    this.rawTimer = undefined;
+    this.pendingRaw?.close();
+    this.pendingRaw = null;
+    this.rawDecoded = 0;
   }
 
   reset() {
@@ -88,6 +120,7 @@ export class VideoPlayer {
     this.decoder = null;
     if (decoder && decoder.state !== "closed") decoder.close();
     this.configKey = "";
+    this.format = "annexb";
     this.waitKey = true;
     this.pending.clear();
     clearTimeout(this.timer);
@@ -96,14 +129,55 @@ export class VideoPlayer {
     this.firstFrameTimer = undefined;
     this.queue = [];
     this.queuedBytes = 0;
+    this.clearRaw();
   }
 
   dispose() {
     this.reset();
+    this.lastKey = null;
+    this.hevcAltPrefixTried = false;
+    this.hevcPreferProbed = false;
+    this.lastHevcCodec = "";
     this.last?.close();
     this.last = null;
     this.enhancer?.dispose();
     this.enhancer = null;
+  }
+
+  private altHevcPrefix(): "hvc1" | "hev1" {
+    return matchedDecoderProfiles().h265?.codec.startsWith("hev1.") ? "hvc1" : "hev1";
+  }
+
+  private hasHevcParamSets(data: Uint8Array): boolean {
+    const conv = annexBToHevc(data);
+    return Boolean(conv.vps && conv.sps && conv.pps);
+  }
+
+  private nextHevcFallback(): "noLatency" | "hvcc" | "preferProbed" | "altPrefix" | null {
+    if (decoderOptimizeForLatency("h265")) return "noLatency";
+    const keyData = this.lastKey?.codec === "h265" ? this.lastKey : null;
+    if (decoderFormat("h265") !== "hvcc" && keyData && this.hasHevcParamSets(keyData.data)) {
+      return "hvcc";
+    }
+    if (
+      !this.hevcPreferProbed &&
+      keyData &&
+      codecString("h265", keyData.data, { preferProbed: true }) !== this.lastHevcCodec
+    ) {
+      return "preferProbed";
+    }
+    if (
+      !this.hevcAltPrefixTried &&
+      decoderFormat("h265") !== "hvcc" &&
+      keyData &&
+      codecString("h265", keyData.data, {
+        prefix: this.altHevcPrefix(),
+        preferProbed: this.hevcPreferProbed,
+      }) !== this.lastHevcCodec
+    ) {
+      return "altPrefix";
+    }
+    return null;
   }
 
   setLayout(area: Area | null, level: EnhanceLevel) {
@@ -153,9 +227,84 @@ export class VideoPlayer {
     if (this.timer !== undefined || !this.queue.length) return;
     this.timer = setTimeout(this.pump, Math.max(0, this.queue[0].due - performance.now()));
   }
+  pushRaw(h: RawVideoHeader, nv12: Uint8Array) {
+    if (h.pixFmt !== RAW_PIX_NV12 || h.codedWidth === 0 || h.codedHeight === 0) return;
+    const expected = Math.floor((h.codedWidth * h.codedHeight * 3) / 2);
+    if (nv12.byteLength < expected) return;
+
+    if (this.decoder) {
+      const d = this.decoder;
+      this.decoder = null;
+      if (d.state !== "closed") d.close();
+      clearTimeout(this.firstFrameTimer);
+      this.firstFrameTimer = undefined;
+      this.pending.clear();
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      this.queue = [];
+      this.queuedBytes = 0;
+      this.configKey = "";
+      this.waitKey = false;
+    }
+
+    let frame: VideoFrame;
+    try {
+      const displayW =
+        h.displayWidth > 0 && h.displayWidth <= h.codedWidth ? h.displayWidth : h.codedWidth;
+      const displayH =
+        h.displayHeight > 0 && h.displayHeight <= h.codedHeight ? h.displayHeight : h.codedHeight;
+      frame = new VideoFrame(nv12.subarray(0, expected), {
+        format: "NV12",
+        codedWidth: h.codedWidth,
+        codedHeight: h.codedHeight,
+        visibleRect: { x: 0, y: 0, width: displayW, height: displayH },
+        timestamp: h.tsUs,
+      });
+    } catch {
+      this.options.unsupported("h265");
+      return;
+    }
+
+    this.codec = "h265";
+    this.decoderCodecStr = "native/d3d11va/nv12";
+    if (this.rawDecoded++ === 0) {
+      this.options.recovered("h265");
+    }
+
+    const now = performance.now();
+    const rawDue = this.options.sync.onVideo(h.tsUs, now, 0);
+    const due = Number.isFinite(rawDue) ? rawDue : now;
+    if (due <= now + 1) {
+      clearTimeout(this.rawTimer);
+      this.rawTimer = undefined;
+      this.pendingRaw?.close();
+      this.pendingRaw = null;
+      this.draw(frame);
+      return;
+    }
+
+    this.pendingRaw?.close();
+    this.pendingRaw = frame;
+    if (this.rawTimer === undefined) {
+      this.rawTimer = setTimeout(() => {
+        this.rawTimer = undefined;
+        const f = this.pendingRaw;
+        this.pendingRaw = null;
+        if (f) this.draw(f);
+      }, Math.max(0, due - now));
+    }
+  }
+
   flush() {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.pendingRaw) {
+      clearTimeout(this.rawTimer);
+      this.rawTimer = undefined;
+      const f = this.pendingRaw;
+      this.pendingRaw = null;
+      this.draw(f);
+    }
     const q = this.queue;
     this.queue = [];
     this.queuedBytes = 0;
@@ -174,15 +323,37 @@ export class VideoPlayer {
 
   private unsupported(codec: Codec) {
     this.reset();
-    if (codec === "h264" && !h264NeedsAvc()) markH264NeedsAvc();
-    else this.options.unsupported(codec);
+    if (codec === "h264" && !h264NeedsAvc()) {
+      markH264NeedsAvc();
+      this.options.requestKeyframe();
+      return;
+    }
+    if (codec === "h265") {
+      const step = this.nextHevcFallback();
+      if (step !== null) {
+        if (step === "noLatency") markH265NoLatency();
+        else if (step === "hvcc") markH265NeedsHvcc();
+        else if (step === "preferProbed") this.hevcPreferProbed = true;
+        else this.hevcAltPrefixTried = true;
+
+        const keyframe = this.lastKey?.codec === "h265" ? this.lastKey : null;
+        if (keyframe) this.decode(keyframe);
+        else this.options.requestKeyframe();
+        return;
+      }
+    }
+    this.options.unsupported(codec);
     this.options.requestKeyframe();
   }
 
   private armFirstFrameTimer(decoder: VideoDecoder) {
     if (this.decoded !== 0 || this.firstFrameTimer !== undefined) return;
-    const timeout = this.options.firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS;
     const codec = this.codec;
+    const base = this.options.firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS;
+    const timeout =
+      codec === "h265" && this.nextHevcFallback() !== null
+        ? Math.min(base, HEVC_FALLBACK_TIMEOUT_MS)
+        : base;
     this.firstFrameTimer = setTimeout(() => {
       this.firstFrameTimer = undefined;
       if (this.decoder === decoder && this.decoded === 0) this.unsupported(codec);
@@ -192,17 +363,47 @@ export class VideoPlayer {
   private decode(v: PendingVideo) {
     let data = v.data;
     if (v.key) {
-      const codec = codecString(v.codec, v.data);
-      let description: Uint8Array | undefined;
-      if (v.codec === "h264" && h264NeedsAvc()) {
-        const conv = annexBToAvc(v.data);
-        if (!conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
-        description = avcC(conv.sps, conv.pps);
-        data = conv.data;
+      if (v.codec !== this.codec) {
+        this.hevcAltPrefixTried = false;
+        this.hevcPreferProbed = false;
+        this.lastHevcCodec = "";
       }
-      const key = `${codec}/${v.width}x${v.height}/${decoderOptimizeForLatency(v.codec) ? "ll" : "std"}/${description?.join(",") ?? "annexb"}`;
+      this.lastKey = v;
+      let fmt: "annexb" | "avc" | "hvcc" = "annexb";
+      let description: Uint8Array | undefined;
+      let codec: string;
+      if (v.codec === "h264") {
+        codec = codecString("h264", v.data);
+        if (h264NeedsAvc()) {
+          const conv = annexBToAvc(v.data);
+          if (!conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
+          description = avcC(conv.sps, conv.pps);
+          data = conv.data;
+          fmt = "avc";
+        }
+      } else if (v.codec === "h265") {
+        const useHvcc = decoderFormat("h265") === "hvcc";
+        if (useHvcc) {
+          const conv = annexBToHevc(v.data);
+          if (!conv.vps || !conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
+          description = hvcC(conv.vps, conv.sps, conv.pps);
+          data = conv.data;
+          fmt = "hvcc";
+        }
+        const prefix = useHvcc ? "hvc1" : this.hevcAltPrefixTried ? this.altHevcPrefix() : undefined;
+        codec = codecString("h265", v.data, {
+          ...(prefix ? { prefix } : {}),
+          ...(this.hevcPreferProbed ? { preferProbed: true } : {}),
+        });
+        this.lastHevcCodec = codec;
+      } else {
+        codec = codecString(v.codec, v.data);
+      }
+      const optLatency = decoderOptimizeForLatency(v.codec);
+      this.decoderCodecStr = `${codec}/${fmt}/${optLatency ? "ll" : "std"}`;
+      const key = `${codec}/${v.width}x${v.height}/${optLatency ? "ll" : "std"}/${fmt}/${description?.join(",") ?? "annexb"}`;
       if (!this.decoder || this.decoder.state === "closed" || key !== this.configKey) {
-        if (!this.configure(v.codec, codec, v.width, v.height, key, description)) return;
+        if (!this.configure(v.codec, codec, v.width, v.height, key, fmt, optLatency, description)) return;
       }
     } else if (this.waitKey || !this.decoder || this.decoder.state === "closed" || v.codec !== this.codec) {
       this.waitKey = true;
@@ -224,7 +425,10 @@ export class VideoPlayer {
       this.options.requestKeyframe();
       return;
     }
-    if (this.avc && !v.key) data = annexBToAvc(data).data;
+    if (!v.key) {
+      if (this.format === "avc") data = annexBToAvc(data).data;
+      else if (this.format === "hvcc") data = annexBToHevc(data).data;
+    }
     this.chunks++;
     const timestamp = v.seq * 1000;
     this.pending.set(timestamp, performance.now());
@@ -237,7 +441,16 @@ export class VideoPlayer {
     }
   }
 
-  private configure(kind: Codec, codec: string, width: number, height: number, key: string, description?: Uint8Array): boolean {
+  private configure(
+    kind: Codec,
+    codec: string,
+    width: number,
+    height: number,
+    key: string,
+    fmt: "annexb" | "avc" | "hvcc",
+    optLatency: boolean,
+    description?: Uint8Array,
+  ): boolean {
     const old = this.decoder;
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
@@ -245,7 +458,7 @@ export class VideoPlayer {
     this.firstFrameTimer = undefined;
     this.pending.clear();
     this.codec = kind;
-    this.avc = description !== undefined;
+    this.format = fmt;
     this.chunks = this.decoded = 0;
     this.configuredAt = performance.now();
     let decoder: VideoDecoder | null = null;
@@ -255,7 +468,9 @@ export class VideoPlayer {
           if (this.decoder !== decoder) { frame.close(); return; }
           clearTimeout(this.firstFrameTimer);
           this.firstFrameTimer = undefined;
-          if (this.decoded++ === 0) this.options.recovered(kind);
+          if (this.decoded++ === 0) {
+            this.options.recovered(kind);
+          }
           this.draw(frame);
         },
         error: (e) => {
@@ -270,7 +485,7 @@ export class VideoPlayer {
         codec,
         codedWidth: width,
         codedHeight: height,
-        ...(decoderOptimizeForLatency(kind) ? { optimizeForLatency: true } : {}),
+        ...(optLatency ? { optimizeForLatency: true } : {}),
         hardwareAcceleration: "no-preference",
         ...(description ? { description } : {}),
       });

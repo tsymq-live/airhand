@@ -106,6 +106,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
+        video_decoder: Some(crate::decoder::create_decoder),
         auth: Some(state.account.subscribe_token()),
         meta: Some({
             let account = std::sync::Arc::clone(&state.account);

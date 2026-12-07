@@ -28,6 +28,7 @@ export interface ViewDebugStats {
   decodeQueueSize?: number;
   renderMs?: number;
   enhanceLevel?: string;
+  decoderCodec?: string | null;
   wsRttMs?: number | null;
 }
 
@@ -264,6 +265,7 @@ export class ConsoleLink {
           decodeQueueSize: m.decodeQueueSize,
           renderMs: m.renderMs,
           enhanceLevel: m.enhanceLevel,
+          decoderCodec: m.decoderCodec ?? null,
           wsRttMs: this.rtt,
         });
         return;

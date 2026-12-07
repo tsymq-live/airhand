@@ -240,6 +240,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             terminal: false,
             virtual_display: None,
             preferred_node: None,
+            native_decode: Vec::new(),
         },
     )
 }

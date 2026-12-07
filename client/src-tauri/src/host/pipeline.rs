@@ -22,7 +22,7 @@ const REFINE_AFTER: Duration = Duration::from_millis(200);
 const REFINE_DONE_BYTES: usize = 512;
 
 pub(crate) fn empty_output_failed(empty_outputs: u32, force_key: bool) -> bool {
-    (force_key && empty_outputs >= 3) || empty_outputs >= 5
+    (force_key && empty_outputs >= 6) || empty_outputs >= 8
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,10 +638,10 @@ mod tests {
     #[test]
     fn empty_output_triggers_failure_at_thresholds() {
         assert!(!empty_output_failed(1, true));
-        assert!(!empty_output_failed(2, true));
-        assert!(empty_output_failed(3, true));
-        assert!(!empty_output_failed(4, false));
-        assert!(empty_output_failed(5, false));
+        assert!(!empty_output_failed(5, true));
+        assert!(empty_output_failed(6, true));
+        assert!(!empty_output_failed(7, false));
+        assert!(empty_output_failed(8, false));
     }
 
     #[test]

@@ -155,6 +155,7 @@ impl HostSessionCollector {
             physical_uplink: self.tun_env.physical.as_ref().map(|u| u.display_label()),
             tun_bypass_status: Some(self.tun_env.status.clone()),
             signaling_path_kind: Some(self.primary_kind.label().to_string()),
+            codec_diagnostics: snap.codec_diagnostics,
         }
     }
 }
