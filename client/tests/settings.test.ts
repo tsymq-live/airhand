@@ -56,6 +56,7 @@ function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record
       pairingLocked: false,
       paired: 0,
       activeControllers: 0,
+      controllers: [],
       serviceMode: false,
       serviceConnected: null,
       serviceRunning: null,
@@ -65,6 +66,10 @@ function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record
       preventSleep: null,
       pauseAwdl: null,
       supportsPrivacyMode: false,
+      permissions: null,
+      windowsToGo: false,
+      userInstall: false,
+      canUninstall: false,
       drivers: null,
       ...hostOver,
     },
@@ -351,5 +356,296 @@ test("HostRuntimeView.drivers 同步健康与异常状态，并支持 refreshDri
   assert.deepEqual(h.hostActionCalls, [{ action: "refreshDrivers", value: undefined }]);
 
   unlisten();
+});
+
+test("HostRuntimeView 同步控制端明细、权限与环境标记，以及 openAssist / Confirm 状态", async () => {
+  const controllers = [
+    { id: 1, name: "Workstation", ip: "192.168.1.20", safety: "AB12", terminal: false },
+    { id: 2, name: "", ip: "10.0.0.8", safety: null, terminal: true },
+  ];
+  const h = settingsHarness();
+  h.setGetImpl(async () =>
+    mkSnapshot({
+      activeControllers: 2,
+      controllers,
+      permissions: { screen: true, input: false },
+      windowsToGo: true,
+      userInstall: true,
+      canUninstall: true,
+    }),
+  );
+
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  let host = h.sandbox.store.get().settings.host;
+  assert.equal(host.activeControllers, 2);
+  assert.deepEqual(host.controllers, controllers);
+  assert.deepEqual(host.permissions, { screen: true, input: false });
+  assert.equal(host.windowsToGo, true);
+  assert.equal(host.userInstall, true);
+  assert.equal(host.canUninstall, true);
+
+  h.emitChanged(
+    mkSnapshot({
+      activeControllers: 0,
+      controllers: [],
+      permissions: null,
+      windowsToGo: false,
+      userInstall: false,
+      canUninstall: false,
+    }),
+  );
+  host = h.sandbox.store.get().settings.host;
+  assert.equal(host.activeControllers, 0);
+  assert.deepEqual(host.controllers, []);
+  assert.equal(host.permissions, null);
+  assert.equal(host.windowsToGo, false);
+  assert.equal(host.userInstall, false);
+  assert.equal(host.canUninstall, false);
+
+  h.sandbox.store.setView("grid");
+  h.sandbox.store.setImmersive(true);
+  h.sandbox.store.closeDraft();
+  h.sandbox.store.openAssist();
+  assert.equal(h.sandbox.store.get().view, "new");
+  assert.equal(h.sandbox.store.get().homeTab, "assist");
+  assert.equal(h.sandbox.store.get().immersive, false);
+  assert.ok(h.sandbox.store.get().draft);
+
+  h.sandbox.store.setConfirm({ kind: "close", sessions: 2 });
+  assert.deepEqual(h.sandbox.store.get().confirm, { kind: "close", sessions: 2 });
+  h.sandbox.store.setConfirm({ kind: "newCode" });
+  assert.deepEqual(h.sandbox.store.get().confirm, { kind: "newCode" });
+  h.sandbox.store.setConfirm({ kind: "forgetPaired", n: 3 });
+  assert.deepEqual(h.sandbox.store.get().confirm, { kind: "forgetPaired", n: 3 });
+  h.sandbox.store.setConfirm(null);
+  assert.equal(h.sandbox.store.get().confirm, null);
+
+  unlisten();
+});
+
+function connectCancelHarness() {
+  const lsMap = new Map<string, string>();
+  const createdSessions: any[] = [];
+  let listDevicesImpl: () => Promise<any> = async () => ({ ownedDevices: [], savedDevices: [], groups: [] });
+  let nextOpenImpl: () => Promise<void> = async () => {};
+
+  class FakeRemoteSession {
+    kind = "desktop";
+    id = `s-${createdSessions.length + 1}`;
+    code: string;
+    settings: any;
+    saved: any;
+    pairing: any;
+    sid: number | null = 1;
+    hostName = "Remote-Host";
+    hostOs = "Windows";
+    hostKey: string | null = null;
+    resumeToken: any = null;
+    mouseMode = "auto";
+    swapCtrlCommand = false;
+    state = "connecting";
+    disposed = false;
+    disposeCount = 0;
+    rawDisposeCount = 0;
+    onConnected: any = null;
+    onPrefsChange: any = null;
+    private openFn: () => Promise<void>;
+
+    constructor(code: string, settings: any, saved: any, pairing: any) {
+      this.code = code;
+      this.settings = settings;
+      this.saved = saved;
+      this.pairing = pairing;
+      this.openFn = nextOpenImpl;
+      createdSessions.push(this);
+    }
+    async open() {
+      await this.openFn();
+    }
+    setVisible() {}
+    setForeground() {}
+    focus() {}
+    dispose() {
+      this.rawDisposeCount += 1;
+      if (this.disposed) return;
+      this.disposed = true;
+      this.disposeCount += 1;
+      this.state = "closed";
+    }
+  }
+
+  const sandbox: any = {
+    console,
+    JSON,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Date,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+    },
+    useCallback: (fn: unknown) => fn,
+    useSyncExternalStore: () => null,
+    fmtCode: (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`,
+    ENHANCE_LEVELS: ["off", "low", "medium", "high"],
+    SCROLL_STYLES: ["auto", "edge"],
+    OS: "linux",
+    sessionHotkeys: {},
+    RemoteSession: FakeRemoteSession,
+    api: {
+      kind: "desktop",
+      saveDevices: async () => {},
+      account: {
+        listDevices: () => listDevicesImpl(),
+      },
+    },
+    toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
+  };
+
+  loadLib("device-prefs.ts", sandbox, [
+    "sanitizeDevicePrefs",
+    "hasDevicePrefs",
+    "extractSavedDevicePrefs",
+    "toStoredDesktopPrefs",
+    "mergeDevicePrefs",
+    "patchCloudPrefs",
+    "loadLocalDevicePrefs",
+    "saveLocalDevicePrefs",
+    "deleteLocalDevicePrefs",
+  ]);
+  const devicesBox: any = {
+    Intl,
+    Math,
+    Date,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+  };
+  loadLib("devices.ts", devicesBox, [
+    "MAX_DEVICES",
+    "sortDevices",
+    "remember",
+    "patchDevice",
+    "renameDevice",
+    "forgetDevice",
+    "restoreDevice",
+  ]);
+  sandbox.devices = devicesBox;
+  loadLib("store.ts", sandbox, ["store", "emptyDraft", "isDesktop"]);
+  sandbox.store.setDevices([], true);
+  loadLib("actions.ts", sandbox, ["openSession", "cancelConnect"]);
+
+  return {
+    sandbox,
+    createdSessions,
+    setListDevicesImpl: (fn: () => Promise<any>) => {
+      listDevicesImpl = fn;
+    },
+    setNextOpenImpl: (fn: () => Promise<void>) => {
+      nextOpenImpl = fn;
+    },
+  };
+}
+
+test("cancelConnect 取消正在进行的连接（云端设备刷新阶段与 session.open 阶段）", async () => {
+  const quality = { codec: "h264", fps: 60, maxLongSide: 1920, maxKbps: 8000 };
+
+  // 1. pre-pending 阶段（refreshCloudDevicesIfStale 等待中）
+  {
+    const h = connectCancelHarness();
+    const listGate = deferred<any>();
+    h.setListDevicesImpl(() => listGate.promise);
+    h.sandbox.store.setAccount({
+      signedIn: true,
+      server: "s",
+      apiUrl: "https://s",
+      user: { id: "u1", username: "alice", displayName: "Alice", role: "user" },
+      hostBound: null,
+    });
+
+    const p1 = h.sandbox.openSession("123456", quality);
+    assert.equal(h.sandbox.store.get().draft.busy, true);
+    assert.equal(h.createdSessions.length, 0);
+
+    h.sandbox.cancelConnect();
+    assert.equal(h.sandbox.store.get().draft.busy, false);
+    assert.equal(h.sandbox.store.get().draft.error, null);
+
+    listGate.resolve({ ownedDevices: [], savedDevices: [], groups: [] });
+    await p1;
+
+    assert.equal(h.createdSessions.length, 0);
+    assert.equal(h.sandbox.store.get().sessions.length, 0);
+    assert.equal(h.sandbox.store.get().draft.busy, false);
+    assert.equal(h.sandbox.store.get().draft.error, null);
+  }
+
+  // 2. post-pending 阶段（s.open() 挂起时取消，且后续 reject 不覆盖 error 且 dispose 幂等）
+  {
+    const h = connectCancelHarness();
+    const openGate = deferred<void>();
+    h.setNextOpenImpl(() => openGate.promise);
+
+    const p2 = h.sandbox.openSession("234567", quality);
+    await tick();
+    assert.equal(h.createdSessions.length, 1);
+    assert.equal(h.sandbox.store.get().draft.busy, true);
+
+    h.sandbox.cancelConnect();
+    assert.equal(h.createdSessions[0].disposeCount, 1);
+    assert.equal(h.sandbox.store.get().draft.busy, false);
+    assert.equal(h.sandbox.store.get().draft.error, null);
+
+    openGate.reject(new Error("aborted after cancel"));
+    await p2;
+
+    assert.equal(h.createdSessions[0].disposeCount, 1);
+    assert.equal(h.createdSessions[0].rawDisposeCount, 2);
+    assert.equal(h.sandbox.store.get().sessions.length, 0);
+    assert.equal(h.sandbox.store.get().draft.busy, false);
+    assert.equal(h.sandbox.store.get().draft.error, null);
+  }
+
+  // 3. post-pending 阶段（s.open() 挂起时取消，且后续 resolve 不加入 sessions 且 dispose 幂等）
+  {
+    const h = connectCancelHarness();
+    const openGate = deferred<void>();
+    h.setNextOpenImpl(() => openGate.promise);
+
+    const p3 = h.sandbox.openSession("345678", quality);
+    await tick();
+    assert.equal(h.createdSessions.length, 1);
+
+    h.sandbox.cancelConnect();
+    assert.equal(h.createdSessions[0].disposeCount, 1);
+
+    openGate.resolve();
+    await p3;
+
+    assert.equal(h.createdSessions[0].disposeCount, 1);
+    assert.equal(h.createdSessions[0].rawDisposeCount, 2);
+    assert.equal(h.sandbox.store.get().sessions.length, 0);
+    assert.equal(h.sandbox.store.get().draft.busy, false);
+  }
 });
 

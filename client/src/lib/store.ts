@@ -43,7 +43,11 @@ export interface Recent {
   settings: QualitySettings | null;
 }
 
-export type Confirm = null | { kind: "close"; sessions: number };
+export type Confirm =
+  | null
+  | { kind: "close"; sessions: number }
+  | { kind: "newCode" }
+  | { kind: "forgetPaired"; n: number };
 
 export type AuthModalMode = "login" | "register" | "forgot";
 
@@ -271,6 +275,13 @@ export const store = {
     set({
       homeTab: "settings",
       ...(tab ? { settingsTab: tab } : {}),
+      draft: state.draft ?? emptyDraft(),
+      view: "new",
+      immersive: false,
+    }),
+  openAssist: () =>
+    set({
+      homeTab: "assist",
       draft: state.draft ?? emptyDraft(),
       view: "new",
       immersive: false,

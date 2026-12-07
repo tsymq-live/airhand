@@ -80,18 +80,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
             if cfg!(target_os = "macos") {
                 return;
             }
-            match event {
-                #[cfg(windows)]
-                TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => crate::open_console(tray.app_handle()),
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => crate::on_tray_left_click(tray.app_handle()),
-                _ => {}
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::open_console(tray.app_handle());
             }
         })
         .build(app)

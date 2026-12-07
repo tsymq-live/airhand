@@ -633,7 +633,7 @@ function SecuritySettingsTab() {
               <span className="sp-tools">
                 <span className="am-value mono">{formattedCode}</span>
                 {host?.code && <CopyButton text={String(host.code).padStart(6, "0")} />}
-                <button type="button" className="chip-btn" disabled={busy} onClick={() => triggerHost("newCode")}><IconRefresh size={13} /><span>{t("settings.security.refreshCode")}</span></button>
+                <button type="button" className="chip-btn" disabled={busy} onClick={() => store.setConfirm({ kind: "newCode" })}><IconRefresh size={13} /><span>{t("settings.security.refreshCode")}</span></button>
               </span>
             </div>
             <div className="am-row am-stack">
@@ -648,7 +648,7 @@ function SecuritySettingsTab() {
               </div>
               <div className="am-row-line">
                 <span className="muted small">{t("settings.security.pairedCount", { n: host?.paired ?? 0 })}</span>
-                {(host?.paired ?? 0) > 0 && <button type="button" className="chip-btn" disabled={busy} onClick={() => triggerHost("forgetPaired")}>{t("settings.security.forgetPaired")}</button>}
+                {(host?.paired ?? 0) > 0 && <button type="button" className="chip-btn" disabled={busy} onClick={() => store.setConfirm({ kind: "forgetPaired", n: host?.paired ?? 0 })}>{t("settings.security.forgetPaired")}</button>}
               </div>
             </div>
             <div className="am-row am-stack">
@@ -858,6 +858,7 @@ function AboutSettingsTab() {
   const app = useStore((s) => s.app);
   const server = useStore((s) => s.server);
   const status = useStore(serverStatus);
+  const canUninstall = useStore((s) => Boolean(s.settings?.host.canUninstall));
 
   return (
     <>
@@ -870,6 +871,24 @@ function AboutSettingsTab() {
             <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "0.4.2" })}</div>
           </div>
         </div>
+        {!web && canUninstall && (
+          <div className="am-group">
+            <div className="am-row am-stack">
+              <div className="am-row-line">
+                <span className="am-label">{t("settings.about.uninstall")}</span>
+                <button
+                  type="button"
+                  className="chip-btn danger"
+                  onClick={() => void runHostSettingsAction("uninstall").catch(() => {})}
+                >
+                  <IconTrash size={13} />
+                  <span>{t("settings.about.uninstall")}</span>
+                </button>
+              </div>
+              <div className="am-hint">{t("settings.about.uninstallHint")}</div>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="settings-card">

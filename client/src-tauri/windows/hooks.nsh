@@ -494,9 +494,14 @@ FunctionEnd
     DetailPrint "Airhand Plus system service failed ($0)"
   ${EndIf}
 
-  ; ── 4. 升级前本会话开着托盘时恢复托盘进程 ──
+  ; ── 4. 升级前本会话开着托盘时恢复托盘进程（被动/静默自动更新不弹主窗口） ──
   ${If} $AirhandRelaunch == 1
-    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    ${If} $AirhandCmdPassive == 1
+    ${OrIf} ${Silent}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--background"
+    ${Else}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    ${EndIf}
   ${EndIf}
 
   ; ── 5. 组装完成页结果摘要；交互安装自动跳过进度页直接停留在结果页 ──

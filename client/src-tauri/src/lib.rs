@@ -45,6 +45,8 @@ use i18n::Lang;
 use status::StatusHub;
 
 const CONSOLE: &str = "main";
+/// 自动启动时带上，表示只在托盘里运行，不打开主窗口（见 [`run`]、[`single_instance::acquire`]）
+pub(crate) const BACKGROUND_ARG: &str = "--background";
 
 static EXITING: AtomicBool = AtomicBool::new(false);
 
@@ -555,12 +557,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         _ => {}
-    }
-}
-
-pub(crate) fn on_tray_left_click(app: &AppHandle) {
-    if app.state::<AppState>().hub.borrow().console {
-        open_console(app);
     }
 }
 
@@ -1348,6 +1344,47 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         }
     };
 
+    let controllers = st
+        .host
+        .controllers
+        .iter()
+        .map(|c| client_settings::HostControllerView {
+            id: c.session_id,
+            name: c.peer.name.clone(),
+            ip: c.peer.ip.to_string(),
+            safety: c.safety.clone(),
+            terminal: c.terminal,
+        })
+        .collect();
+    let hosting = state.services.lock().unwrap().host.is_some();
+    #[cfg(target_os = "macos")]
+    let permissions = if hosting {
+        let p = host::macos::permissions();
+        (!p.screen || !p.input).then_some(client_settings::HostPermissionsView {
+            screen: !p.screen,
+            input: !p.input,
+        })
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let permissions = {
+        let _ = hosting;
+        None
+    };
+    #[cfg(windows)]
+    let windows_to_go = host::encoder::windows_to_go();
+    #[cfg(not(windows))]
+    let windows_to_go = false;
+    #[cfg(windows)]
+    let user_install = st.user_autostart.is_some();
+    #[cfg(not(windows))]
+    let user_install = false;
+    #[cfg(target_os = "macos")]
+    let can_uninstall = login_item::bundle().is_some();
+    #[cfg(not(target_os = "macos"))]
+    let can_uninstall = false;
+
     client_settings::AllSettingsSnapshot {
         display,
         keyboard,
@@ -1376,6 +1413,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             pairing_locked: st.host.pairing_locked,
             paired: st.host.paired,
             active_controllers: st.host.controllers.len(),
+            controllers,
             service_mode: state.service_mode,
             service_connected: st.service.map(|s| s.connected),
             service_running: st.service.map(|s| s.running),
@@ -1385,6 +1423,10 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             prevent_sleep: st.host.prevent_sleep,
             pause_awdl,
             supports_privacy_mode: host::virtual_display::supports_privacy(),
+            permissions,
+            windows_to_go,
+            user_install,
+            can_uninstall,
             drivers: st.host.drivers.clone().or_else(host::drivers::cached),
         },
     }
@@ -1814,6 +1856,21 @@ async fn settings_host_action(
                 .await?;
             }
         }
+        "openPermissionScreen" => {
+            #[cfg(target_os = "macos")]
+            host::macos::open_privacy_settings(host::macos::PrivacyPane::ScreenRecording);
+        }
+        "openPermissionInput" => {
+            #[cfg(target_os = "macos")]
+            host::macos::open_privacy_settings(host::macos::PrivacyPane::Accessibility);
+        }
+        "uninstall" => {
+            #[cfg(target_os = "macos")]
+            if login_item::bundle().is_some() {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || uninstall_app(&handle));
+            }
+        }
         other => return Err(Problem::failed(format!("unknown host action: {other}"))),
     }
     emit_settings_changed(&app, &state);
@@ -1859,7 +1916,8 @@ pub fn run() {
     let update_target = update::Target::detect(service_mode, user_install);
     #[cfg(not(windows))]
     let update_target = update::Target::detect(service_mode, false);
-    let Some(instance) = single_instance::acquire() else {
+    let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
+    let Some(instance) = single_instance::acquire(!background) else {
         return;
     };
     if !service_mode {
@@ -1985,6 +2043,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            let first_run = config::autostart_default_pending();
             account_setup.attach_app(handle.clone());
             if tray::available() {
                 tray::create(&handle)?;
@@ -2026,7 +2086,11 @@ pub fn run() {
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
             }
-            if dev_controller {
+            #[cfg(not(target_os = "macos"))]
+            let show = !background;
+            #[cfg(target_os = "macos")]
+            let show = !background && first_run;
+            if dev_controller || show {
                 open_console(&handle);
             }
             #[cfg(target_os = "macos")]
@@ -2111,6 +2175,13 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");
+    {
+        let h = app.handle().clone();
+        instance.on_activate(move || {
+            let handle = h.clone();
+            let _ = h.run_on_main_thread(move || open_console(&handle));
+        });
+    }
     #[cfg(windows)]
     let instance = if user_install {
         watch_service_installed(app.handle().clone(), instance);
@@ -2130,6 +2201,8 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => open_console(app),
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
             let state = app.state::<AppState>();

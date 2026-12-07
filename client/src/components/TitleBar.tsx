@@ -22,6 +22,28 @@ const middleClickCloses = (view: string) => ({
   onAuxClick: (e: React.MouseEvent) => { if (e.button === 1) closeTab(view); },
 });
 
+export function BeingControlledBadge() {
+  const t = useT();
+  const activeControllers = useStore((s) => s.settings?.host.activeControllers ?? 0);
+  if (api.kind === "web" || activeControllers <= 0) return null;
+  return (
+    <button
+      type="button"
+      className="controlled-ind"
+      title={t("host.beingControlledTip", { n: activeControllers })}
+      onMouseDown={keepFocus}
+      onClick={store.openAssist}
+    >
+      <span className="dot" />
+      <span>
+        {activeControllers > 1
+          ? t("host.beingControlledCount", { n: activeControllers })
+          : t("host.beingControlled")}
+      </span>
+    </button>
+  );
+}
+
 export function TitleBar() {
   const t = useT();
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
@@ -30,6 +52,7 @@ export function TitleBar() {
       {!NATIVE_WINDOW_BUTTONS && <div className="brand" aria-hidden><Logo size={20} /></div>}
       <TabStrip />
       <div className="title-actions">
+        <BeingControlledBadge />
         <ServerIndicator />
         <AccountButton />
         {canLock && (

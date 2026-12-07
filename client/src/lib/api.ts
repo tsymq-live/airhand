@@ -528,6 +528,19 @@ export interface DriversStatus {
   usbip: DriverStatus;
 }
 
+export interface HostControllerView {
+  id: number;
+  name: string;
+  ip: string;
+  safety: string | null;
+  terminal: boolean;
+}
+
+export interface HostPermissionsView {
+  screen: boolean;
+  input: boolean;
+}
+
 export interface HostRuntimeView {
   code: number | null;
   hostKey?: string | null;
@@ -535,6 +548,7 @@ export interface HostRuntimeView {
   pairingLocked: boolean;
   paired: number;
   activeControllers: number;
+  controllers?: HostControllerView[];
   serviceMode: boolean;
   serviceConnected?: boolean | null;
   serviceRunning?: boolean | null;
@@ -544,6 +558,10 @@ export interface HostRuntimeView {
   preventSleep: boolean | null;
   pauseAwdl: boolean | null;
   supportsPrivacyMode: boolean;
+  permissions?: HostPermissionsView | null;
+  windowsToGo?: boolean;
+  userInstall?: boolean;
+  canUninstall?: boolean;
   drivers?: DriversStatus | null;
 }
 
@@ -565,7 +583,10 @@ export type HostSettingsAction =
   | "setPreventSleep"
   | "setPauseAwdl"
   | "repairAwdl"
-  | "refreshDrivers";
+  | "refreshDrivers"
+  | "openPermissionScreen"
+  | "openPermissionInput"
+  | "uninstall";
 
 export interface ClientSettingsBackend {
   get(): Promise<AllSettingsSnapshot>;

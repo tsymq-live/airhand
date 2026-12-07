@@ -281,6 +281,12 @@ pub fn cli() -> Option<i32> {
     }
 }
 
+/// Windows 被标记成了 Windows To Go，用不了硬件编码（见 `mf::windows_to_go`）
+#[cfg(windows)]
+pub fn windows_to_go() -> bool {
+    mf::windows_to_go()
+}
+
 #[allow(dead_code)]
 pub(crate) fn codec_probe_token(codec: Codec) -> Option<&'static str> {
     match codec {
