@@ -403,30 +403,34 @@ unsafe extern "C-unwind" fn filter(
     info: *mut c_void,
 ) -> *mut CGEvent {
     let pass = event.as_ptr();
-    if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
-        let port = unsafe { &*info.cast::<AtomicPtr<CFMachPort>>() }.load(Ordering::Acquire);
-        if let Some(port) = unsafe { port.as_ref() } {
-            CGEvent::tap_enable(port, true);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput
+        {
+            let port = unsafe { &*info.cast::<AtomicPtr<CFMachPort>>() }.load(Ordering::Acquire);
+            if let Some(port) = unsafe { port.as_ref() } {
+                CGEvent::tap_enable(port, true);
+            }
+            return pass;
         }
-        return pass;
-    }
-    let ev = unsafe { event.as_ref() };
-    let field = |f| CGEvent::integer_value_field(Some(ev), f);
-    let seen = Seen {
-        kind: kind.0,
-        ours: field(CGEventField::EventSourceUserData) == INJECTED,
-        local: field(CGEventField::EventSourceStateID)
-            == CGEventSourceStateID::HIDSystemState.0 as i64,
-        keycode: field(CGEventField::KeyboardEventKeycode) as u16,
-        flags: CGEvent::flags(Some(ev)).0,
-    };
-    if !blocks(&seen) {
-        return pass;
-    }
-    if presses(&seen) {
-        PRESSED.store(true, Ordering::Relaxed);
-    }
-    null_mut()
+        let ev = unsafe { event.as_ref() };
+        let field = |f| CGEvent::integer_value_field(Some(ev), f);
+        let seen = Seen {
+            kind: kind.0,
+            ours: field(CGEventField::EventSourceUserData) == INJECTED,
+            local: field(CGEventField::EventSourceStateID)
+                == CGEventSourceStateID::HIDSystemState.0 as i64,
+            keycode: field(CGEventField::KeyboardEventKeycode) as u16,
+            flags: CGEvent::flags(Some(ev)).0,
+        };
+        if !blocks(&seen) {
+            return pass;
+        }
+        if presses(&seen) {
+            PRESSED.store(true, Ordering::Relaxed);
+        }
+        null_mut()
+    }))
+    .unwrap_or(pass)
 }
 
 #[cfg(test)]

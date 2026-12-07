@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FilterBar, type TimeRangeKey } from "../../components/FilterBar";
 import { IconDownload, IconMail, IconRefresh } from "../../components/Icons";
 import { Pagination } from "../../components/Pagination";
 import { useToast } from "../../components/Toast";
 import { PageHeader } from "../../components/Ui";
-import { adminExportLogsUrl, api, downloadFile } from "../../lib/api";
+import { adminExportLogsUrl, api, downloadFile, isAbortError } from "../../lib/api";
 import { formatBytes, formatControlCode, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { AdminRelayNode, AuditLogEntry, ConnectionLogEntry, EmailLogEntry, EmailLogSummary } from "../../lib/types";
@@ -30,6 +30,8 @@ function LogTable({ len, emptyText, headers, children }: { len: number; emptyTex
 export function LogsPage({ initialTab }: { initialTab?: LogsTab } = {}) {
   const { lang, t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
   const locale = lang === "zh" ? "zh-CN" : "en-US";
 
   const [tab, setTab] = useState<LogsTab>(initialTab ?? "audit");
@@ -64,9 +66,17 @@ export function LogsPage({ initialTab }: { initialTab?: LogsTab } = {}) {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
-  useEffect(() => { void api.adminListNodes().then((r) => setNodes(r.nodes)).catch(() => {}); }, []);
+  useEffect(() => {
+    const ac = new AbortController();
+    void api.adminListNodes(ac.signal).then((r) => setNodes(r.nodes)).catch(() => {});
+    return () => {
+      ac.abort();
+    };
+  }, []);
 
   const setTabOffset = (k: LogsTab, offset: number, limit?: number) =>
     setPage((p) => ({ ...p, [k]: { limit: limit ?? p[k].limit, offset } }));
@@ -93,25 +103,55 @@ export function LogsPage({ initialTab }: { initialTab?: LogsTab } = {}) {
   }), [emailAppliedQ, emailPurpose, emailStatus, emailRange, page.email]);
 
   const reload = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       if (tab === "audit") {
-        const res = await api.adminAuditLogs(auditQ(true));
+        const res = await api.adminAuditLogs(auditQ(true), ac.signal);
+        if (reqSeqRef.current !== seq) return;
+        if (res.logs.length === 0 && page.audit.offset > 0) {
+          setTabOffset("audit", res.total === 0 ? 0 : Math.floor((res.total - 1) / page.audit.limit) * page.audit.limit);
+          return;
+        }
         setAuditLogs(res.logs); setAuditTotal(res.total);
       } else if (tab === "connections") {
-        const res = await api.adminConnectionLogs(connQ(true));
+        const res = await api.adminConnectionLogs(connQ(true), ac.signal);
+        if (reqSeqRef.current !== seq) return;
+        if (res.logs.length === 0 && page.connections.offset > 0) {
+          setTabOffset("connections", res.total === 0 ? 0 : Math.floor((res.total - 1) / page.connections.limit) * page.connections.limit);
+          return;
+        }
         setConnLogs(res.logs); setConnTotal(res.total);
       } else {
-        const res = await api.adminEmailLogs(emailQ(true));
+        const res = await api.adminEmailLogs(emailQ(true), ac.signal);
+        if (reqSeqRef.current !== seq) return;
+        if (res.logs.length === 0 && page.email.offset > 0) {
+          setTabOffset("email", res.total === 0 ? 0 : Math.floor((res.total - 1) / page.email.limit) * page.email.limit);
+          return;
+        }
         setEmailLogs(res.logs); setEmailTotal(res.total);
         setEmailSummary(res.summary ?? { totalSent: 0, totalFailed: 0 });
       }
       setError(null);
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [tab, auditQ, connQ, emailQ, t]);
+    } catch (err) {
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (reqSeqRef.current === seq) setLoading(false);
+    }
+  }, [tab, auditQ, connQ, emailQ, page]);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    void reload();
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [reload]);
 
   const handleExport = async (format: "csv" | "json") => {
     setExporting(true);

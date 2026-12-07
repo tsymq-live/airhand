@@ -7,12 +7,18 @@ import { test } from "node:test";
 function harness(writeText: (text: string) => Promise<void>) {
   const source = fs.readFileSync(new URL("../src/lib/backend/web.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.WebConsole = WebConsole;";
+  const js =
+    stripTypeScriptTypes(source).replace(/\bexport\s+/g, "")
+    + "\nglobalThis.WebConsole = WebConsole;\nglobalThis.accountFetch = accountFetch;";
   const commands: any[] = [];
   const link: { events: ((ev: any) => void) | null; reply: Promise<any> } = { events: null, reply: Promise.resolve({ sid: 7 }) };
+  let fetchHandler: (url: string, init: any) => Promise<any> = async () => ({ ok: true, status: 200, text: async () => "{}" });
   const sandbox: any = {
+    URL,
+    location: { href: "https://example.com/" },
     document: { hasFocus: () => true },
     navigator: { clipboard: { writeText } },
+    fetch: (url: string, init: any) => fetchHandler(url, init),
     ConsoleLink: class {
       command(c: any) { commands.push(c); return Promise.resolve(); }
       connect(_code: string, _opts: unknown, _view: unknown, events: (ev: any) => void) {
@@ -27,7 +33,13 @@ function harness(writeText: (text: string) => Promise<void>) {
     clipSeen: null, clipToWrite: null, clipBusy: false, clipRevision: 0, clipWriteTask: null,
     clips: new Set(),
   });
-  return { backend, commands, link };
+  return {
+    backend,
+    commands,
+    link,
+    accountFetch: sandbox.accountFetch,
+    setFetch: (fn: typeof fetchHandler) => { fetchHandler = fn; },
+  };
 }
 
 function deferred() {
@@ -117,9 +129,42 @@ test("the remote clipboard goes to the browser, local changes go to sessions tha
   await backend.command({ cmd: "clipboardSync", sid: 7, enabled: false });
   backend.readClipboard = async () => "again";
   await backend.syncClipboard(false);
-  assert.equal(commands.length, 1);
+  assert.equal(commands.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands[1])), { cmd: "clipboardSync", sid: 7, enabled: false });
 
   link.events!({ type: "closed", reason: { kind: "hostEnded" }, retry: false });
   assert.equal(events.at(-1).type, "closed");
   assert.equal(backend.clips.size, 0);
+});
+
+test("clipboardFiles is forwarded when clipboard sync is enabled and dropped when disabled", async () => {
+  const { backend, link } = harness(async () => {});
+  const events: any[] = [];
+  await backend.connect("123456", {}, {}, (ev: any) => events.push(ev), true);
+
+  link.events!({ type: "clipboardFiles", clip: 1, items: [] });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "clipboardFiles");
+
+  await backend.command({ cmd: "clipboardSync", sid: 7, enabled: false });
+  link.events!({ type: "clipboardFiles", clip: 2, items: [] });
+  assert.equal(events.length, 1);
+
+  await backend.command({ cmd: "clipboardSync", sid: 7, enabled: true });
+  link.events!({ type: "clipboardFiles", clip: 3, items: [] });
+  assert.equal(events.length, 2);
+  assert.equal(events[1].clip, 3);
+});
+
+test("accountFetch rejects with http_error when HTTP 200 returns malformed non-JSON body", async () => {
+  const { accountFetch, setFetch } = harness(async () => {});
+  setFetch(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => "<html>not json</html>",
+  }));
+  await assert.rejects(
+    accountFetch("me"),
+    (err: any) => err?.code === "http_error" && err?.message === "invalid JSON response",
+  );
 });

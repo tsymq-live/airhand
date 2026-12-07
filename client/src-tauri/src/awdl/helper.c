@@ -1,3 +1,6 @@
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#include <bsm/libbsm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <launch.h>
@@ -18,6 +21,7 @@
 #include <unistd.h>
 
 #define GREETING "airhand-plus-awdl 1\n"
+#define ALLOWED_BUNDLE_ID "app.airhandplus.client"
 #define IFNAME "awdl0"
 #define MAX_CLIENTS 16
 #define MAX_LISTENERS 4
@@ -38,6 +42,7 @@ static os_log_t logger;
 static int ioc_fd = -1;
 static int route_fd = -1;
 static int sig_pipe[2] = {-1, -1};
+static bool daemon_mode = false;
 static bool holding;
 static bool was_up;
 static long long window_start;
@@ -106,6 +111,10 @@ static int start_hold(void) {
     short flags;
     was_up = get_flags(&flags) == 0 && (flags & IFF_UP);
     lowered_total = 0;
+    int e = keep_down();
+    if (e != 0) {
+        return e;
+    }
     route_fd = socket(PF_ROUTE, SOCK_RAW, AF_UNSPEC);
     if (route_fd >= 0) {
         prepare_fd(route_fd);
@@ -114,7 +123,7 @@ static int start_hold(void) {
     }
     holding = true;
     os_log(logger, "pausing AWDL (awdl0 was %{public}s)", was_up ? "up" : "down");
-    return keep_down();
+    return 0;
 }
 
 static void stop_hold(void) {
@@ -159,9 +168,128 @@ static void say(int fd, const char *s) {
     (void)!write(fd, s, strlen(s));
 }
 
+#ifndef AIRHAND_APPLE_TEAM_ID
+static CFStringRef copy_self_team_id(void) {
+    SecCodeRef self_code = NULL;
+    SecStaticCodeRef static_self = NULL;
+    CFDictionaryRef info = NULL;
+    CFStringRef team = NULL;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &self_code) != errSecSuccess || !self_code) {
+        return NULL;
+    }
+    if (SecCodeCopyStaticCode(self_code, kSecCSDefaultFlags, &static_self) == errSecSuccess &&
+        static_self) {
+        if (SecCodeCopySigningInformation(static_self, kSecCSSigningInformation, &info) ==
+                errSecSuccess &&
+            info) {
+            CFTypeRef val = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+            if (val && CFGetTypeID(val) == CFStringGetTypeID()) {
+                team = (CFStringRef)CFRetain(val);
+            }
+            CFRelease(info);
+        }
+        CFRelease(static_self);
+    }
+    CFRelease(self_code);
+    return team;
+}
+#endif
+
+static bool peer_authorized(int fd) {
+    if (!daemon_mode) {
+        uid_t uid = (uid_t)-1;
+        gid_t gid = (gid_t)-1;
+        return getpeereid(fd, &uid, &gid) == 0 && uid == geteuid();
+    }
+
+    audit_token_t token;
+    socklen_t token_len = sizeof token;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &token_len) != 0 ||
+        token_len != sizeof token) {
+        os_log_error(logger, "rejecting peer without audit token");
+        return false;
+    }
+
+    bool ok = false;
+    CFDataRef token_data = NULL;
+    CFDictionaryRef attrs = NULL;
+    SecCodeRef guest = NULL;
+    SecStaticCodeRef static_guest = NULL;
+    CFDictionaryRef info = NULL;
+    CFStringRef expected_team = NULL;
+    CFTypeRef id_val = NULL;
+    CFTypeRef team_val = NULL;
+
+    token_data = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)&token, sizeof token);
+    if (!token_data) goto cleanup;
+
+    const void *keys[] = {kSecGuestAttributeAudit};
+    const void *vals[] = {token_data};
+    attrs = CFDictionaryCreate(
+        kCFAllocatorDefault, keys, vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!attrs) goto cleanup;
+
+    if (SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &guest) != errSecSuccess ||
+        !guest) {
+        os_log_error(logger, "rejecting peer: SecCodeCopyGuestWithAttributes failed");
+        goto cleanup;
+    }
+    if (SecCodeCheckValidity(guest, kSecCSDefaultFlags, NULL) != errSecSuccess) {
+        os_log_error(logger, "rejecting peer: invalid code signature");
+        goto cleanup;
+    }
+    if (SecCodeCopyStaticCode(guest, kSecCSDefaultFlags, &static_guest) != errSecSuccess ||
+        !static_guest) {
+        goto cleanup;
+    }
+    if (SecCodeCopySigningInformation(static_guest, kSecCSSigningInformation, &info) !=
+            errSecSuccess ||
+        !info) {
+        goto cleanup;
+    }
+
+    id_val = CFDictionaryGetValue(info, kSecCodeInfoIdentifier);
+    if (!id_val || CFGetTypeID(id_val) != CFStringGetTypeID() ||
+        CFStringCompare((CFStringRef)id_val, CFSTR(ALLOWED_BUNDLE_ID), 0) != kCFCompareEqualTo) {
+        os_log_error(logger, "rejecting peer: bundle identifier mismatch");
+        goto cleanup;
+    }
+
+#ifdef AIRHAND_APPLE_TEAM_ID
+    expected_team = CFSTR(AIRHAND_APPLE_TEAM_ID);
+    CFRetain(expected_team);
+#else
+    expected_team = copy_self_team_id();
+#endif
+    if (expected_team) {
+        team_val = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+        if (!team_val || CFGetTypeID(team_val) != CFStringGetTypeID() ||
+            CFStringCompare((CFStringRef)team_val, expected_team, 0) != kCFCompareEqualTo) {
+            os_log_error(logger, "rejecting peer: team identifier mismatch");
+            goto cleanup;
+        }
+    }
+
+    ok = true;
+
+cleanup:
+    if (expected_team) CFRelease(expected_team);
+    if (info) CFRelease(info);
+    if (static_guest) CFRelease(static_guest);
+    if (guest) CFRelease(guest);
+    if (attrs) CFRelease(attrs);
+    if (token_data) CFRelease(token_data);
+    return ok;
+}
+
 static void accept_client(int listener) {
     int fd = accept(listener, NULL, NULL);
     if (fd < 0) return;
+    if (!peer_authorized(fd)) {
+        close(fd);
+        return;
+    }
     if (nclients == MAX_CLIENTS) {
         close(fd);
         return;
@@ -191,10 +319,10 @@ static bool serve_client(struct client *c) {
         }
         *nl = 0;
         if (strcmp(c->buf, "hold") != 0) return false;
-        c->holds = true;
         c->len = 0;
         int e = holding ? keep_down() : start_hold();
         if (e == 0) {
+            c->holds = true;
             say(c->fd, "ok\n");
         } else {
             char line[32];
@@ -234,6 +362,7 @@ int main(int argc, char **argv) {
     size_t nlisteners = 0;
     const char *own_path = NULL;
     if (argc == 3 && strcmp(argv[1], "--socket") == 0) {
+        daemon_mode = false;
         own_path = argv[2];
         int fd = listen_at(own_path);
         if (fd < 0) {
@@ -242,6 +371,7 @@ int main(int argc, char **argv) {
         }
         listeners[nlisteners++] = fd;
     } else if (argc == 1) {
+        daemon_mode = true;
         int *fds = NULL;
         size_t n = 0;
         int e = launch_activate_socket("Listeners", &fds, &n);

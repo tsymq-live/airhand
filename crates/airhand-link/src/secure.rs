@@ -55,9 +55,17 @@ impl Identity {
     }
 }
 
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned mutable reference within `buf`.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 impl Drop for Identity {
     fn drop(&mut self) {
-        self.private = [0; 32];
+        zeroize_bytes(&mut self.private);
     }
 }
 
@@ -71,7 +79,7 @@ pub fn unhex32(s: &str) -> Option<[u8; 32]> {
 
 pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let s = s.trim();
-    if s.len() != N * 2 {
+    if s.len() != N * 2 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; N];
@@ -100,7 +108,7 @@ impl Sealer {
     pub fn seal_frame(&mut self, frame: &mut Vec<u8>) -> Result<()> {
         anyhow::ensure!(frame.len() >= PREFIX, "not a frame");
         self.seal_at(frame, PREFIX)?;
-        let len = (frame.len() - PREFIX) as u32;
+        let len = u32::try_from(frame.len() - PREFIX).context("frame exceeds u32 length")?;
         frame[..PREFIX].copy_from_slice(&len.to_le_bytes());
         Ok(())
     }
@@ -185,6 +193,9 @@ impl Opener {
     }
 
     pub(crate) fn is_fresh(&self, c: u64) -> bool {
+        if c == u64::MAX {
+            return false;
+        }
         match &self.order {
             Order::Next(n) => c == *n,
             Order::Window(w) => w.fresh(c),
@@ -208,7 +219,7 @@ impl Opener {
             .open_in_place(nonce(c), Aad::empty(), &mut buf[..at])
             .map_err(|_| OpenError::Authentication)?;
         match &mut self.order {
-            Order::Next(next) => *next = c.saturating_add(1),
+            Order::Next(next) => *next = c + 1,
             Order::Window(w) => w.accept(c),
         }
         Ok(plain)
@@ -223,6 +234,9 @@ struct ReplayWindow {
 
 impl ReplayWindow {
     fn fresh(&self, c: u64) -> bool {
+        if c == u64::MAX {
+            return false;
+        }
         if c >= self.top {
             return true;
         }
@@ -231,11 +245,12 @@ impl ReplayWindow {
     }
 
     fn accept(&mut self, c: u64) {
+        debug_assert!(c < u64::MAX);
         if c >= self.top {
             let shift = c - self.top + 1;
             self.seen = if shift >= 128 { 0 } else { self.seen << shift };
             self.seen |= 1;
-            self.top = c.saturating_add(1);
+            self.top = c + 1;
         } else {
             self.seen |= 1 << (self.top - 1 - c);
         }
@@ -260,6 +275,7 @@ pub struct Secured {
 pub struct FileKeys {
     send: [u8; 32],
     recv: [u8; 32],
+    last_send_fetch: std::sync::Mutex<Option<u32>>,
 }
 
 impl FileKeys {
@@ -271,14 +287,22 @@ impl FileKeys {
             format!("airhand file fetch {fetch}").as_bytes(),
             &mut out,
         );
-        aead_key(&out)
+        let key = aead_key(&out);
+        zeroize_bytes(&mut out);
+        key
     }
 
-    pub fn sealer(&self, fetch: u32) -> Sealer {
-        Sealer {
+    pub fn sealer(&self, fetch: u32) -> Result<Sealer> {
+        let mut last = self.last_send_fetch.lock().unwrap();
+        if last.is_some_and(|prev| fetch <= prev) {
+            bail!("reused file fetch id {fetch}");
+        }
+        *last = Some(fetch);
+        drop(last);
+        Ok(Sealer {
             key: Self::key(&self.send, fetch),
             counter: 0,
-        }
+        })
     }
 
     pub fn opener(&self, fetch: u32) -> Opener {
@@ -291,14 +315,25 @@ impl FileKeys {
     #[cfg(test)]
     pub(crate) fn test_pair() -> (Self, Self) {
         let (x, y) = ([1u8; 32], [2u8; 32]);
-        (Self { send: x, recv: y }, Self { send: y, recv: x })
+        (
+            Self {
+                send: x,
+                recv: y,
+                last_send_fetch: std::sync::Mutex::default(),
+            },
+            Self {
+                send: y,
+                recv: x,
+                last_send_fetch: std::sync::Mutex::default(),
+            },
+        )
     }
 }
 
 impl Drop for FileKeys {
     fn drop(&mut self) {
-        self.send = [0; 32];
-        self.recv = [0; 32];
+        zeroize_bytes(&mut self.send);
+        zeroize_bytes(&mut self.recv);
     }
 }
 
@@ -313,8 +348,8 @@ struct KeyMaterial {
 
 impl Drop for KeyMaterial {
     fn drop(&mut self) {
-        self.i2r = [0; 32];
-        self.r2i = [0; 32];
+        zeroize_bytes(&mut self.i2r);
+        zeroize_bytes(&mut self.r2i);
     }
 }
 
@@ -342,13 +377,15 @@ impl KeyMaterial {
         let (i2r, r2i) = hs.dangerously_get_raw_split();
         let mut seed = [0u8; 32];
         derive(&h, &h, b"airhand safety code", &mut seed);
+        let safety = handshake::safety_code(&seed);
+        zeroize_bytes(&mut seed);
         Ok(Self {
             role,
             i2r,
             r2i,
             h,
             peer,
-            safety: handshake::safety_code(&seed),
+            safety,
         })
     }
 
@@ -367,6 +404,7 @@ impl KeyMaterial {
                 files: FileKeys {
                     send: self.raw(true, &label(SessionLane::File)),
                     recv: self.raw(false, &label(SessionLane::File)),
+                    last_send_fetch: std::sync::Mutex::default(),
                 },
             },
             self.keys(&label(SessionLane::Control), Order::Next(0)),
@@ -382,7 +420,10 @@ impl KeyMaterial {
     }
 
     fn key(&self, sending: bool, label: &[u8]) -> LessSafeKey {
-        aead_key(&self.raw(sending, label))
+        let mut raw = self.raw(sending, label);
+        let key = aead_key(&raw);
+        zeroize_bytes(&mut raw);
+        key
     }
 
     fn keys(&self, label: &[u8], order: Order) -> LaneKeys {
@@ -484,11 +525,14 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
         (None, None) => Pattern::First,
     };
     let pake = p.pairing.map(|code| {
-        Spake2::<Ed25519Group>::start_a(
-            &Password::new(handshake::pake_password(p.code, code)),
+        let mut pw = handshake::pake_password(p.code, code);
+        let res = Spake2::<Ed25519Group>::start_a(
+            &Password::new(&pw),
             &PakeId::new(PAKE_CONTROLLER),
             &PakeId::new(PAKE_HOST),
-        )
+        );
+        zeroize_bytes(&mut pw);
+        res
     });
     let mut init = HandshakeInit {
         pattern,
@@ -551,10 +595,12 @@ impl Initiator {
                 .pake
                 .as_deref()
                 .context("the host didn't answer the pairing")?;
-            let psk = spake
+            let mut psk = spake
                 .finish(theirs)
                 .map_err(|_| anyhow!("bad pairing message from the host"))?;
-            hs.set_psk(3, &psk)?;
+            let set_res = hs.set_psk(3, &psk);
+            zeroize_bytes(&mut psk);
+            set_res?;
         }
         let msg2 = reply
             .noise
@@ -733,18 +779,22 @@ where
     let mut psk = None;
     let mut pairing = None;
     if pattern == Pattern::Pairing {
+        let Some(theirs) = init.pake.as_deref().filter(|b| !b.is_empty()) else {
+            fail(send, HandshakeError::Malformed).await;
+            bail!("missing pairing message");
+        };
         let Some(attempt) = p.gate.begin_pairing() else {
             fail(send, HandshakeError::PairingUnavailable).await;
             bail!("a controller tried to pair, but pairing is off");
         };
-        let password = handshake::pake_password(p.code, attempt.code());
+        let mut password = handshake::pake_password(p.code, attempt.code());
         pairing = Some(attempt);
         let (spake, msg_b) = Spake2::<Ed25519Group>::start_b(
-            &Password::new(password),
+            &Password::new(&password),
             &PakeId::new(PAKE_CONTROLLER),
             &PakeId::new(PAKE_HOST),
         );
-        let theirs = init.pake.as_deref().unwrap_or_default();
+        zeroize_bytes(&mut password);
         match spake.finish(theirs) {
             Ok(k) => psk = Some(k),
             Err(_) => {
@@ -759,8 +809,10 @@ where
         .local_private_key(me.private())?
         .prologue(&prologue)?
         .build_responder()?;
-    if let Some(psk) = &psk {
-        hs.set_psk(3, psk)?;
+    if let Some(mut psk) = psk {
+        let set_res = hs.set_psk(3, &psk);
+        zeroize_bytes(&mut psk);
+        set_res?;
     }
     let mut payload = noise_buf();
     let n = match hs.read_message(&init.noise, &mut payload) {
@@ -788,7 +840,13 @@ where
         let mut r = recv.await?;
         let mut buf = Vec::new();
         read_step(&mut r, &mut buf).await?;
-        let finish: HandshakeFinish = framing::decode_known(&buf)?;
+        let finish: HandshakeFinish = match framing::decode_known(&buf) {
+            Ok(f) => f,
+            Err(e) => {
+                fail(send, HandshakeError::Malformed).await;
+                return Err(e.into());
+            }
+        };
         match hs.read_message(&finish.noise, &mut payload) {
             Ok(n) => (n, Some(r)),
             Err(_) if pattern == Pattern::Pairing => {
@@ -813,7 +871,12 @@ where
     let (secured, LaneKeys { opener, mut sealer }) = KeyMaterial::new(Role::Host, &mut hs)?.split();
 
     let compatible = intro.version == SESSION_VERSION;
-    let admission = if !compatible {
+    let policy_refusal = match p.gate.incoming_policy() {
+        IncomingPolicy::Allow => None,
+        IncomingPolicy::Disabled => Some(Refusal::RemoteControlDisabled),
+        IncomingPolicy::DoNotDisturb => Some(Refusal::DoNotDisturb),
+    };
+    let admission = if !compatible || policy_refusal.is_some() {
         None
     } else if pattern == Pattern::Pairing {
         Some(Admission::Paired)
@@ -826,6 +889,8 @@ where
     };
     let refused = if !compatible {
         Some(Refusal::Incompatible)
+    } else if let Some(r) = policy_refusal {
+        Some(r)
     } else if admission.is_none() {
         Some(Refusal::PairingRequired)
     } else {
@@ -1488,5 +1553,53 @@ mod tests {
         let (c, h) = run(&gate, &me, None, Some("654321")).await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().admission, Admission::Paired);
+    }
+
+    #[test]
+    fn replay_window_and_next_reject_u64_max() {
+        let w = ReplayWindow::default();
+        assert!(!w.fresh(u64::MAX));
+        let o_next = Opener {
+            key: aead_key(&[7u8; 32]),
+            order: Order::Next(u64::MAX),
+        };
+        assert!(!o_next.is_fresh(u64::MAX));
+        let o_win = test_lane(false).1;
+        assert!(!o_win.is_fresh(u64::MAX));
+    }
+
+    #[test]
+    fn unhex_rejects_non_hex_and_signs() {
+        assert_eq!(unhex::<1>("+1"), None);
+        assert_eq!(unhex::<1>("-1"), None);
+        assert_eq!(unhex::<1>("0x"), None);
+        assert_eq!(unhex::<1>("0f"), Some([0x0f]));
+    }
+
+    #[test]
+    fn file_keys_sealer_rejects_duplicate_and_non_monotonic_fetch() {
+        let (keys, _) = FileKeys::test_pair();
+        assert!(keys.sealer(1).is_ok());
+        assert!(keys.sealer(1).is_err());
+        assert!(keys.sealer(0).is_err());
+        assert!(keys.sealer(2).is_ok());
+    }
+
+    #[tokio::test]
+    async fn empty_pake_rejected_without_burning_pairing_budget() {
+        let gate = TestGate::new(Some("482913"));
+        let bad = framing::to_vec(&HandshakeInit {
+            pattern: Pattern::Pairing,
+            pake: Some(Vec::new()),
+            noise: Vec::new(),
+        });
+        let ((mut cr, _), (hr, mut hw)) = pipes();
+        let res = respond(&bad, &mut hw, async { Ok(hr) }, responder(&gate)).await;
+        assert!(res.is_err());
+        assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+        let mut buf = Vec::new();
+        read_frame(&mut cr, 1 << 16, &mut buf).await.unwrap();
+        let reply: HandshakeReply = framing::decode_known(&buf).unwrap();
+        assert_eq!(reply.error, Some(HandshakeError::Malformed));
     }
 }

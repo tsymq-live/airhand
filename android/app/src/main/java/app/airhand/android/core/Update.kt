@@ -285,7 +285,11 @@ class Updater(context: Context, private val settings: SettingsStore) {
     }
 
     private fun open(url: String, accept: String? = null): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val parsed = URL(url)
+        if (!parsed.protocol.equals("https", ignoreCase = true)) {
+            throw IOException("non-HTTPS update URL")
+        }
+        val c = parsed.openConnection() as HttpURLConnection
         c.connectTimeout = 20_000
         c.readTimeout = 60_000
         c.instanceFollowRedirects = true

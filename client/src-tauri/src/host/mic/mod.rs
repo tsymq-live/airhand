@@ -133,6 +133,8 @@ pub async fn probe(session_id: u64) -> Status {
 }
 
 pub fn open(session_id: u64, input: &Arc<MicInput>) -> Result<MicLease, MicState> {
+    #[cfg(windows)]
+    usb::hold(session_id);
     let lease = open_with(
         session_id,
         input,
@@ -145,10 +147,12 @@ pub fn open(session_id: u64, input: &Arc<MicInput>) -> Result<MicLease, MicState
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             let _ = (rx, stop, status);
         },
-    )?;
+    );
     #[cfg(windows)]
-    usb::hold(session_id);
-    Ok(lease)
+    if lease.is_err() {
+        usb::release(session_id);
+    }
+    lease
 }
 
 pub struct MicSession {
@@ -183,7 +187,7 @@ fn open_with(
     initial: Status,
     play: fn(Receiver<Vec<u8>>, &AtomicBool, &watch::Sender<Status>),
 ) -> Result<MicLease, MicState> {
-    let mut workers = WORKERS.lock().unwrap();
+    let mut workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if !supported() || workers.stopping {
         return Err(MicState::Unsupported);
     }
@@ -200,15 +204,16 @@ fn open_with(
         return Err(MicState::Busy);
     }
     let (tx, rx) = sync_channel(QUEUE);
-    *input.tx.lock().unwrap() = Some(tx);
+    *input.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let stop = Arc::new(AtomicBool::new(false));
     let (status_tx, status) = watch::channel(initial);
-    let previous = workers.last.take();
+    let previous = Arc::new(Mutex::new(workers.last.take()));
+    let prev_for_thread = previous.clone();
     let thread_stop = stop.clone();
     let spawned = std::thread::Builder::new()
         .name("airhand-mic".into())
         .spawn(move || {
-            drop(previous);
+            drop(prev_for_thread.lock().unwrap_or_else(|e| e.into_inner()).take());
             if !thread_stop.load(Ordering::Acquire) {
                 play(rx, &thread_stop, &status_tx);
             }
@@ -222,7 +227,8 @@ fn open_with(
         }
         Err(e) => {
             warn!("can't start the microphone thread: {e}");
-            *input.tx.lock().unwrap() = None;
+            workers.last = previous.lock().unwrap_or_else(|e| e.into_inner()).take();
+            *input.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
             OWNER.send_replace(None);
             return Err(MicState::Failed);
         }
@@ -400,6 +406,7 @@ pub(crate) struct Resampler {
 
 impl Resampler {
     pub fn new(rate: u32) -> Self {
+        let rate = rate.max(1);
         Self {
             step: AUDIO_SAMPLE_RATE as f64 / rate as f64,
             pos: 1.0,

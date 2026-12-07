@@ -47,6 +47,7 @@ export interface MediaView {
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
   requestKeyframe(): void;
   addCanvas(stream: number, canvas: HTMLCanvasElement): void;
+  removeCanvas?(stream: number): void;
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
   dispose(): void;
 }
@@ -64,6 +65,7 @@ type Incoming =
 const BINARY_FILE = 3;
 const NO_ERROR = 0xffffffff;
 const KEEP_LOCAL = 2;
+const MAX_LOCAL_TOTAL = 16;
 const READ_TIMEOUT_MS = 120_000;
 
 interface Pending {
@@ -77,6 +79,13 @@ interface Chan {
   onEvent: (ev: SessionEvent) => void;
 }
 
+interface OfferedFiles {
+  sid: number;
+  files: LocalFiles;
+  activeReads: number;
+  expired: boolean;
+}
+
 export const LOST: Problem = { kind: "consoleLost" };
 const RECONNECT_MAX_MS = 5000;
 const PING_MS = 2000;
@@ -88,6 +97,8 @@ export class ConsoleLink {
   private readonly worker: Worker;
   private connected = false;
   private retries = 0;
+  private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private pinging = false;
   private nextId = 1;
   private nextCh = 1;
   private nextView = 1;
@@ -101,7 +112,7 @@ export class ConsoleLink {
   private deviceStatusListeners = new Set<(u: DeviceStatusUpdate) => void>();
   private serverMetaListeners = new Set<(m: ServerMeta) => void>();
   private rtt: number | null = null;
-  private local: LocalFiles[] = [];
+  private local: OfferedFiles[] = [];
   private reads = new Map<number, { resolve: (d: Uint8Array) => void; reject: (e: FileError) => void; timer: ReturnType<typeof setTimeout> }>();
   private nextRead = 1;
 
@@ -109,11 +120,19 @@ export class ConsoleLink {
     this.url = url;
     this.worker = new ConsoleWorker();
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
+    this.worker.onerror = (e) => {
+      console.warn("console worker error", e);
+      this.onClose();
+    };
     void this.open();
     setInterval(() => void this.ping(), PING_MS);
   }
 
   private async open() {
+    if (this.reopenTimer !== null) {
+      clearTimeout(this.reopenTimer);
+      this.reopenTimer = null;
+    }
     try {
       this.post({ t: "open", url: await this.url() });
     } catch (e) {
@@ -123,14 +142,21 @@ export class ConsoleLink {
   }
 
   private reopen() {
+    if (this.reopenTimer !== null) return;
     const delay = Math.min(500 * 2 ** this.retries, RECONNECT_MAX_MS);
     this.retries++;
-    setTimeout(() => void this.open(), delay);
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = null;
+      void this.open();
+    }, delay);
   }
 
   private onClose() {
+    if (!this.connected && this.reopenTimer !== null) return;
     this.connected = false;
     this.rtt = null;
+    for (const e of this.local) e.expired = true;
+    this.local = [];
     for (const r of this.reads.values()) {
       clearTimeout(r.timer);
       r.reject("closed");
@@ -157,10 +183,9 @@ export class ConsoleLink {
     this.worker.postMessage(m, transfer);
   }
 
-  private call<T>(cmd: string, args: object = {}): Promise<T> {
+  private call<T>(cmd: string, args: object = {}, closeOnTimeout = false): Promise<T> {
     if (!this.connected) return Promise.reject(LOST);
     if (this.pending.size >= MAX_PENDING) {
-      this.post({ t: "close", reason: "too many pending calls" });
       return Promise.reject(LOST);
     }
     const id = this.nextId++;
@@ -168,7 +193,7 @@ export class ConsoleLink {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(LOST);
-        this.post({ t: "close", reason: "command timeout" });
+        if (closeOnTimeout) this.post({ t: "close", reason: "command timeout" });
       }, CALL_TIMEOUT_MS);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }) });
@@ -187,20 +212,27 @@ export class ConsoleLink {
   }
 
   private async ping() {
-    if (!this.connected) return;
+    if (!this.connected || this.pinging) return;
+    this.pinging = true;
     const t0 = performance.now();
     try {
-      await this.call("ping");
+      await this.call("ping", {}, true);
+      const ms = performance.now() - t0;
+      this.rtt = this.rtt === null ? ms : this.rtt * 0.7 + ms * 0.3;
     } catch {
       return;
+    } finally {
+      this.pinging = false;
     }
-    const ms = performance.now() - t0;
-    this.rtt = this.rtt === null ? ms : this.rtt * 0.7 + ms * 0.3;
   }
 
   private onWorker(m: FromWorker) {
     switch (m.t) {
       case "open": {
+        if (this.reopenTimer !== null) {
+          clearTimeout(this.reopenTimer);
+          this.reopenTimer = null;
+        }
         this.connected = true;
         this.retries = 0;
         const waiters = this.openWaiters;
@@ -289,17 +321,43 @@ export class ConsoleLink {
     }
   }
 
-  private localFor(path: string[]): LocalFiles | null {
-    for (let i = this.local.length - 1; i >= 0; i--) if (this.local[i].has(path[0] ?? "")) return this.local[i];
+  private localFor(path: string[]): OfferedFiles | null {
+    for (let i = this.local.length - 1; i >= 0; i--) {
+      const entry = this.local[i];
+      if (!entry.expired && entry.files.has(path[0] ?? "")) return entry;
+    }
     return null;
+  }
+
+  private pruneLocal() {
+    const perSid = new Map<number, number>();
+    let liveTotal = 0;
+    for (let i = this.local.length - 1; i >= 0; i--) {
+      const entry = this.local[i];
+      if (entry.expired) continue;
+      const count = perSid.get(entry.sid) ?? 0;
+      if (count >= KEEP_LOCAL || liveTotal >= MAX_LOCAL_TOTAL) {
+        entry.expired = true;
+      } else {
+        perSid.set(entry.sid, count + 1);
+        liveTotal++;
+      }
+    }
+    this.local = this.local.filter((e) => !e.expired || e.activeReads > 0);
   }
 
   private async answerList(req: number, path: string[]) {
     let reply: object;
     try {
-      const files = this.localFor(path);
-      if (!files) throw "expired";
-      reply = { cmd: "fileListed", req, entries: await files.list(path) };
+      const entry = this.localFor(path);
+      if (!entry) throw "expired";
+      entry.activeReads++;
+      try {
+        reply = { cmd: "fileListed", req, entries: await entry.files.list(path) };
+      } finally {
+        entry.activeReads--;
+        this.local = this.local.filter((e) => !e.expired || e.activeReads > 0);
+      }
     } catch (e) {
       reply = { cmd: "fileListed", req, error: fileError(e) };
     }
@@ -310,9 +368,15 @@ export class ConsoleLink {
     let data: Uint8Array = new Uint8Array(0);
     let err = NO_ERROR;
     try {
-      const files = this.localFor(path);
-      if (!files) throw "expired";
-      data = await files.read(path, offset, len);
+      const entry = this.localFor(path);
+      if (!entry) throw "expired";
+      entry.activeReads++;
+      try {
+        data = await entry.files.read(path, offset, len);
+      } finally {
+        entry.activeReads--;
+        this.local = this.local.filter((e) => !e.expired || e.activeReads > 0);
+      }
     } catch (e) {
       err = FILE_ERRORS.indexOf(fileError(e));
     }
@@ -334,7 +398,16 @@ export class ConsoleLink {
   }
 
   private unbind(ch: number) {
-    if (this.chans.delete(ch)) this.post({ t: "unbind", ch });
+    const chan = this.chans.get(ch);
+    if (chan && this.chans.delete(ch)) {
+      this.post({ t: "unbind", ch });
+      if (chan.sid !== null) {
+        for (const e of this.local) {
+          if (e.sid === chan.sid) e.expired = true;
+        }
+        this.local = this.local.filter((e) => !e.expired || e.activeReads > 0);
+      }
+    }
   }
 
   async appInfo(): Promise<AppInfo> {
@@ -393,6 +466,7 @@ export class ConsoleLink {
         const offscreen = canvas.transferControlToOffscreen();
         this.post({ t: "canvas", id, stream, canvas: offscreen }, [offscreen]);
       },
+      removeCanvas: (stream) => this.post({ t: "dropCanvas", id, stream }),
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
       dispose: () => {
         this.views.delete(id);
@@ -424,9 +498,16 @@ export class ConsoleLink {
   }
 
   async offerFiles(sid: number, files: LocalFiles): Promise<void> {
-    this.local.push(files);
-    while (this.local.length > KEEP_LOCAL) this.local.shift();
-    await this.call<void>("offerFiles", { sid, items: files.items() });
+    const entry: OfferedFiles = { sid, files, activeReads: 0, expired: false };
+    this.local.push(entry);
+    this.pruneLocal();
+    try {
+      await this.call<void>("offerFiles", { sid, items: files.items() });
+    } catch (e) {
+      entry.expired = true;
+      this.local = this.local.filter((x) => !x.expired || x.activeReads > 0);
+      throw e;
+    }
   }
 
   async remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]> {

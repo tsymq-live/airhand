@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, isAbortError } from "../lib/api";
 import { copyText, formatBitrateBps, formatBytes, formatControlCode, formatUptime } from "../lib/format";
 import { apiErrorMessage, useI18n } from "../lib/i18n";
 import type {
@@ -48,10 +48,13 @@ function downloadBlob(filename: string, content: string, mime: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  try {
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
 }
 
 interface QuicLegRow {
@@ -68,6 +71,8 @@ export function SessionDebugDrawer({
 }) {
   const { t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
   const d = t.sessions.diag;
 
   const [data, setData] = useState<SessionDebugResponse | null>(null);
@@ -78,32 +83,40 @@ export function SessionDebugDrawer({
 
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   const runProbe = useCallback(async (sessionId: string, silent = false) => {
     if (silent && inFlightRef.current) return;
+    if (!silent) abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     const seq = ++reqSeqRef.current;
     inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
-      const res = await api.adminSessionDebug(sessionId);
+      const res = await api.adminSessionDebug(sessionId, ac.signal);
       if (reqSeqRef.current !== seq) return;
       setData(res);
       setError(null);
     } catch (err) {
-      if (reqSeqRef.current !== seq) return;
-      setError(apiErrorMessage(err, t));
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
     } finally {
       if (reqSeqRef.current === seq) {
         inFlightRef.current = false;
         setLoading(false);
       }
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     setCopiedAi(false);
     if (!session) {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
       setData(null);
       setError(null);
       setLoading(false);
@@ -113,6 +126,12 @@ export function SessionDebugDrawer({
     setData(null);
     setError(null);
     void runProbe(session.sessionId, false);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
   }, [session?.sessionId, runProbe]);
 
   useEffect(() => {
@@ -125,6 +144,10 @@ export function SessionDebugDrawer({
 
   useEffect(() => {
     return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }

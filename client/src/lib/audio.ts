@@ -13,7 +13,15 @@ function audioContext() {
   } catch {
     ctx = new AudioContext({ latencyHint: "interactive" });
   }
-  const ready = ctx.audioWorklet.addModule(workletUrl);
+  const ready = ctx.audioWorklet.addModule(workletUrl).catch((e) => {
+    if (shared?.ctx === ctx) {
+      shared = null;
+      window.removeEventListener("pointerdown", resume, { capture: true });
+      window.removeEventListener("keydown", resume, { capture: true });
+      void ctx.close().catch(() => {});
+    }
+    throw e;
+  });
   const resume = () => {
     if (ctx.state === "suspended") void ctx.resume().catch(() => {});
   };
@@ -59,23 +67,34 @@ export class AudioOutput {
     const gen = ++this.gen;
     void (async () => {
       if (!(await opusSupported())) {
-        if (gen === this.gen) this.onUnsupported?.();
+        if (gen === this.gen) {
+          this.enabled = false;
+          this.onUnsupported?.();
+        }
         return;
       }
       const { ctx, ready } = audioContext();
       try {
         await ready;
       } catch (e) {
+        if (gen === this.gen) this.enabled = false;
         console.warn("can't load the audio worklet", e);
         return;
       }
       if (gen !== this.gen) return;
-      const node = new AudioWorkletNode(ctx, "airhand-audio", {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [CHANNELS],
-        processorOptions: { inputRate: SAMPLE_RATE },
-      });
+      let node: AudioWorkletNode;
+      try {
+        node = new AudioWorkletNode(ctx, "airhand-audio", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [CHANNELS],
+          processorOptions: { inputRate: SAMPLE_RATE },
+        });
+      } catch (e) {
+        if (gen === this.gen) this.enabled = false;
+        console.warn("can't create the audio worklet node", e);
+        return;
+      }
       node.port.onmessage = (e: MessageEvent<WorkletMessage>) => this.onWorklet(e.data);
       node.connect(ctx.destination);
       this.node = node;
@@ -104,7 +123,15 @@ export class AudioOutput {
       this.stats = m;
     } else if (m.type === "clock" && this.ctx && this.onClock) {
       const ts = this.ctx.getOutputTimestamp();
-      if (!ts.performanceTime || ts.contextTime === undefined) return;
+      if (
+        typeof ts.performanceTime !== "number" ||
+        !Number.isFinite(ts.performanceTime) ||
+        ts.performanceTime <= 0 ||
+        typeof ts.contextTime !== "number" ||
+        !Number.isFinite(ts.contextTime)
+      ) {
+        return;
+      }
       this.onClock(m.hostUs, ts.performanceTime + (m.ctxTime - ts.contextTime) * 1000, m.appliedMs);
     }
   }

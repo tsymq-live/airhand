@@ -70,15 +70,25 @@ struct BucketState {
 
 pub struct SessionThrottle {
     kbps: Arc<AtomicU64>,
+    min_burst: f64,
     state: Mutex<BucketState>,
 }
 
 impl SessionThrottle {
     pub fn new(kbps: Arc<AtomicU64>) -> Self {
+        Self::with_min_burst(kbps, 4096.0)
+    }
+
+    pub fn new_control(kbps: Arc<AtomicU64>) -> Self {
+        Self::with_min_burst(kbps, 64.0 * 1024.0)
+    }
+
+    fn with_min_burst(kbps: Arc<AtomicU64>, min_burst: f64) -> Self {
         let rate = kbps.load(Ordering::Relaxed) as f64 * 125.0;
-        let cap = (rate * 0.25).max(32.0 * 1024.0);
+        let cap = (rate * 0.25).clamp(min_burst, 256.0 * 1024.0);
         Self {
             kbps,
+            min_burst,
             state: Mutex::new(BucketState {
                 tokens: cap,
                 last: Instant::now(),
@@ -86,9 +96,9 @@ impl SessionThrottle {
         }
     }
 
-    fn refill(s: &mut BucketState, kbps: u64, now: Instant) -> (f64, f64) {
+    fn refill(s: &mut BucketState, kbps: u64, min_burst: f64, now: Instant) -> (f64, f64) {
         let rate = kbps as f64 * 125.0;
-        let cap = (rate * 0.25).max(32.0 * 1024.0);
+        let cap = (rate * 0.25).clamp(min_burst, 256.0 * 1024.0);
         let elapsed = now.saturating_duration_since(s.last).as_secs_f64();
         s.last = now;
         s.tokens = (s.tokens + elapsed * rate).min(cap);
@@ -107,7 +117,7 @@ impl SessionThrottle {
             }
             let wait = {
                 let mut s = self.state.lock().unwrap();
-                let (rate, cap) = Self::refill(&mut s, kbps, Instant::now());
+                let (rate, cap) = Self::refill(&mut s, kbps, self.min_burst, Instant::now());
                 let cap_usize = (cap as usize).max(1);
                 let step = remaining.min(cap_usize);
                 let need = step as f64;
@@ -137,7 +147,7 @@ impl SessionThrottle {
             return false;
         }
         let mut s = self.state.lock().unwrap();
-        let _ = Self::refill(&mut s, kbps, Instant::now());
+        let _ = Self::refill(&mut s, kbps, self.min_burst, Instant::now());
         let need = bytes as f64;
         if s.tokens >= need {
             s.tokens -= need;

@@ -114,6 +114,9 @@ fn crop_only((src_w, src_h): (u32, u32), (w, h): (u32, u32)) -> bool {
 }
 
 pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        return (64, 64);
+    }
     let (mut w, mut h) = (src_w as f64, src_h as f64);
     let short = w.min(h);
     if max_short > 0 && short > max_short as f64 {
@@ -373,18 +376,48 @@ pub(crate) fn parse_probe_args(args: &[String]) -> Result<(Codec, Option<u64>, O
 
 #[allow(dead_code)]
 pub(crate) fn run_probe_command(mut cmd: Command, timeout: Duration) -> Result<Output> {
+    const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
+    fn spawn_drain<R: std::io::Read + Send + 'static>(
+        mut reader: R,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let remain = MAX_PROBE_OUTPUT.saturating_sub(out.len());
+                if remain > 0 {
+                    out.extend_from_slice(&buf[..n.min(remain)]);
+                }
+            }
+            out
+        })
+    }
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .context("failed to spawn encoder probe subprocess")?;
+    let stdout_rx = child.stdout.take().map(spawn_drain);
+    let stderr_rx = child.stderr.take().map(spawn_drain);
     let deadline = Instant::now() + timeout;
     loop {
-        if child.try_wait()?.is_some() {
-            return child
-                .wait_with_output()
-                .context("failed to collect encoder probe subprocess output");
+        if let Some(status) = child.try_wait()? {
+            let stdout = stdout_rx
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_rx
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            return Ok(Output {
+                status,
+                stdout,
+                stderr,
+            });
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -857,6 +890,20 @@ mod tests {
         let err = run_probe_command(hang_cmd, Duration::from_millis(120)).unwrap_err();
         assert!(err.to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_probe_command_drains_large_output_without_deadlock() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=4096 count=64 2>/dev/null; dd if=/dev/zero bs=4096 count=320 >&2 2>/dev/null",
+        ]);
+        let out = run_probe_command(cmd, Duration::from_secs(2)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 64 * 4096);
+        assert_eq!(out.stderr.len(), 1024 * 1024);
     }
 
     fn synthetic(w: u32, h: u32) -> Frame {

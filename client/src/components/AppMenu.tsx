@@ -172,7 +172,7 @@ export function UpdateGroup() {
         <div className={`am-update ${u.state}`} role={u.state === "failed" ? "alert" : undefined}>
           <span>{updateStateText(u)}</span>
           {release?.prerelease && <span className="badge warn">{t("update.prereleaseBadge")}</span>}
-          {release && <button className="am-link" onClick={() => void updates.openPage()}>{t("update.notes")}</button>}
+          {release && <button className="am-link" onClick={() => void updates.openPage().catch(() => {})}>{t("update.notes")}</button>}
         </div>
         {u.state === "downloading" && <div className="am-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${pct}%` }} /></div>}
         {showRestartHint && <div className="am-hint">{t("update.restartHint")}</div>}
@@ -182,14 +182,14 @@ export function UpdateGroup() {
         <div className="am-row-line">
           <span className="am-label">{t("update.channel")}</span>
           <div className="segmented lang-switch" role="group" aria-label={t("update.channel")}>
-            {CHANNELS.map((c) => <button key={c} className={u.channel === c ? "active" : ""} aria-pressed={u.channel === c} onClick={() => void updates.setChannel(c)}>{t(`update.channel.${c}` as const)}</button>)}
+            {CHANNELS.map((c) => <button key={c} className={u.channel === c ? "active" : ""} aria-pressed={u.channel === c} onClick={() => void updates.setChannel(c).catch(() => {})}>{t(`update.channel.${c}` as const)}</button>)}
           </div>
         </div>
         <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
       </div>
       <div className="am-row" title={t("update.autoHint")}>
         <label className="am-label" htmlFor={autoId}>{t("update.auto")}</label>
-        <input id={autoId} type="checkbox" className="switch" checked={u.autoCheck} onChange={(e) => void updates.setAutoCheck(e.target.checked)} />
+        <input id={autoId} type="checkbox" className="switch" checked={u.autoCheck} onChange={(e) => void updates.setAutoCheck(e.target.checked).catch(() => {})} />
       </div>
     </div>
   );
@@ -215,10 +215,10 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
   const release = "release" in u ? u.release : null;
   if (release) {
     const manual = !u.canInstall || (u.state === "failed" && u.problem.kind === "noPermission");
-    return <button className="chip-btn accent" onClick={() => void updates.install()}>{manual ? t("update.download") : t(u.state === "failed" ? "update.retry" : "update.install")}</button>;
+    return <button className="chip-btn accent" onClick={() => void updates.install().catch(() => {})}>{manual ? t("update.download") : t(u.state === "failed" ? "update.retry" : "update.install")}</button>;
   }
   return (
-    <button className="chip-btn" disabled={u.state === "checking"} onClick={() => void updates.check()}>
+    <button className="chip-btn" disabled={u.state === "checking"} onClick={() => void updates.check().catch(() => {})}>
       <IconRefresh size={13} className={u.state === "checking" ? "spin" : undefined} /><span>{t("update.check")}</span>
     </button>
   );
@@ -257,7 +257,7 @@ export function LangSwitch() {
   return (
     <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
       {LANGS.map((l) => (
-        <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => { setLang(l.id); void api.setLanguage(l.id); }}>
+        <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => { setLang(l.id); void api.setLanguage(l.id).catch(() => {}); }}>
           {l.label}
         </button>
       ))}

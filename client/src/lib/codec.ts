@@ -178,7 +178,7 @@ export function supportedDecoders(): Promise<Codec[]> {
             ...(cand.latency ? { optimizeForLatency: true } : {}),
           });
           if (r.supported) {
-            matchedProfile[c] = { codec: cand.codec, optimizeForLatency: cand.latency };
+            matchedProfile[c] ??= { codec: cand.codec, optimizeForLatency: cand.latency };
             out.push(c);
             break;
           }

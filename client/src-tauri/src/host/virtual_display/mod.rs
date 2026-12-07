@@ -98,6 +98,7 @@ struct Wanted {
     linger: Option<Instant>,
     linger_virtual: Option<SessionVirtual>,
     virtuals: HashMap<u64, SessionVirtual>,
+    privacy_auto_virtuals: HashSet<u64>,
     virtual_failed: HashMap<u64, String>,
     active_slots: BTreeMap<usize, ActiveVirtual>,
     idle_since: Option<Instant>,
@@ -184,6 +185,7 @@ impl Wanted {
         if !self.usable || !self.sessions.contains(&sid) {
             return;
         }
+        self.privacy_auto_virtuals.remove(&sid);
         self.virtual_failed.remove(&sid);
         if on {
             if let Some(existing) = self.virtuals.get_mut(&sid) {
@@ -236,6 +238,7 @@ impl Wanted {
                             height: 0,
                         },
                     );
+                    self.privacy_auto_virtuals.insert(sid);
                 } else {
                     self.failed = Some("maximum virtual displays reached".into());
                     return;
@@ -270,6 +273,22 @@ impl Wanted {
         }
     }
 
+    fn apply_force_release_privacy(&mut self) {
+        self.holders.clear();
+        self.linger = None;
+        self.linger_virtual = None;
+        for sid in self.privacy_auto_virtuals.drain() {
+            self.virtuals.remove(&sid);
+        }
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+    fn apply_fail_privacy(&mut self, detail: String) {
+        self.apply_force_release_privacy();
+        self.failed = Some(detail.clone());
+        self.last_error = Some(detail);
+    }
+
     fn poke(&mut self) {
         self.poked = true;
         HUB.wake.notify_all();
@@ -301,7 +320,8 @@ pub fn allowed() -> bool {
 pub fn set_allowed(on: bool) {
     PRIVACY_ALLOWED.store(on, std::sync::atomic::Ordering::Release);
     if !on {
-        release_privacy();
+        force_release_privacy();
+        return;
     }
     let w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
     publish(&w);
@@ -353,12 +373,10 @@ fn fail(detail: String) {
     tracing::warn!("privacy mode failed: {detail}");
     {
         let mut w = HUB.wants.lock().unwrap();
-        w.holders.clear();
-        w.linger = None;
-        w.linger_virtual = None;
-        w.failed = Some(detail.clone());
-        w.last_error = Some(detail);
+        w.apply_fail_privacy(detail);
         publish(&w);
+        publish_virtual();
+        w.poke();
     }
     crate::host::drivers::schedule_refresh();
 }
@@ -610,6 +628,7 @@ impl Drop for Lease {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         w.sessions.remove(&self.session_id);
+        w.privacy_auto_virtuals.remove(&self.session_id);
         w.virtual_failed.remove(&self.session_id);
         let had_virtual = w.virtuals.remove(&self.session_id);
         if w.holders.remove(&self.session_id) && w.holders.is_empty() {
@@ -633,6 +652,14 @@ pub fn release_privacy() {
     w.linger = None;
     w.linger_virtual = None;
     tracing::info!("privacy mode ends with the remote control");
+    publish(&w);
+    publish_virtual();
+    w.poke();
+}
+
+pub fn force_release_privacy() {
+    let mut w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
+    w.apply_force_release_privacy();
     publish(&w);
     publish_virtual();
     w.poke();
@@ -903,5 +930,41 @@ mod tests {
                 height: 1440
             })
         );
+    }
+
+    #[test]
+    fn disallowing_privacy_force_releases_active_holders() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1, 2]);
+        w.apply_set_virtual(2, true, 1920, 1080, now);
+        w.apply_set_privacy(1, true, true, true, now);
+        assert!(w.holders.contains(&1));
+        assert!(w.virtuals.contains_key(&1));
+        assert!(w.privacy_auto_virtuals.contains(&1));
+        assert!(!w.privacy_auto_virtuals.contains(&2));
+
+        w.apply_force_release_privacy();
+        assert!(w.holders.is_empty());
+        assert!(w.linger.is_none());
+        assert!(w.linger_virtual.is_none());
+        assert!(!w.virtuals.contains_key(&1));
+        assert!(w.virtuals.contains_key(&2));
+    }
+
+    #[test]
+    fn privacy_failure_rolls_back_auto_allocated_virtual_slot() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1, 2]);
+        w.apply_set_virtual(2, true, 2560, 1440, now);
+        w.apply_set_privacy(1, true, true, true, now);
+        assert!(w.virtuals.contains_key(&1));
+        assert!(w.virtuals.contains_key(&2));
+
+        w.apply_fail_privacy("can't block local input".into());
+        assert!(w.holders.is_empty());
+        assert!(!w.virtuals.contains_key(&1));
+        assert!(w.virtuals.contains_key(&2));
+        assert_eq!(w.failed.as_deref(), Some("can't block local input"));
+        assert_eq!(w.last_error.as_deref(), Some("can't block local input"));
     }
 }

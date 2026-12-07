@@ -36,14 +36,14 @@ impl CursorCache {
     ) -> Result<(), SendError> {
         let mut result = Ok(());
         if let Some(shape) = shape {
-            let (reference, new) = self.place(shape);
+            let (reference, new, prev) = self.place_saving(shape);
             if new {
                 result = out.send(&HostMsg::CursorImage {
                     reference,
                     image: shape.clone(),
                 });
                 if result.is_err() {
-                    self.slots[reference.slot as usize] = None;
+                    self.slots[reference.slot as usize] = prev;
                 }
             }
             if result.is_ok() {
@@ -57,7 +57,7 @@ impl CursorCache {
         result
     }
 
-    fn place(&mut self, shape: &CursorShape) -> (CursorRef, bool) {
+    fn place_saving(&mut self, shape: &CursorShape) -> (CursorRef, bool, Option<Entry>) {
         let mut h = DefaultHasher::new();
         shape.hash(&mut h);
         let hash = h.finish();
@@ -73,7 +73,7 @@ impl CursorCache {
         {
             let e = self.slots[i].as_mut().expect("found above");
             e.used = self.clock;
-            return (reference(i, e), false);
+            return (reference(i, e), false, None);
         }
         let i = self
             .slots
@@ -89,8 +89,14 @@ impl CursorCache {
             used: self.clock,
             generation: self.clock,
         };
-        self.slots[i] = Some(e);
-        (reference(i, &e), true)
+        let prev = self.slots[i].replace(e);
+        (reference(i, &e), true, prev)
+    }
+
+    #[cfg(test)]
+    fn place(&mut self, shape: &CursorShape) -> (CursorRef, bool) {
+        let (r, new, _) = self.place_saving(shape);
+        (r, new)
     }
 }
 

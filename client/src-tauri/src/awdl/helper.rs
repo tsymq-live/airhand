@@ -25,20 +25,31 @@ pub enum Installed {
     Outdated,
 }
 
+fn safe_root_file(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    meta.file_type().is_file() && meta.uid() == 0 && (meta.mode() & 0o022) == 0
+}
+
 pub fn installed() -> Installed {
-    if !Path::new(PLIST).exists() {
+    if !safe_root_file(Path::new(PLIST)) {
         return Installed::No;
+    }
+    if std::fs::symlink_metadata(PROGRAM).is_err() {
+        return Installed::No;
+    }
+    if !safe_root_file(Path::new(PROGRAM)) {
+        return Installed::Outdated;
     }
     match std::fs::read(PROGRAM) {
         Ok(bytes) if bytes == BINARY => Installed::Yes,
-        Ok(bytes) => match version_in(&bytes) {
-            Some(v) if v >= VERSION => Installed::Yes,
-            _ => Installed::Outdated,
-        },
-        Err(_) => Installed::No,
+        Ok(_) | Err(_) => Installed::Outdated,
     }
 }
 
+#[cfg(test)]
 fn version_in(binary: &[u8]) -> Option<u32> {
     let at = binary
         .windows(GREETING.len())

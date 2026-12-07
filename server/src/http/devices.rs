@@ -76,6 +76,7 @@ pub struct BindDeviceRequest {
     host_key: Option<String>,
     #[serde(default)]
     machine_id: Option<String>,
+    #[allow(dead_code)]
     code: Option<u32>,
     prefs: Option<serde_json::Value>,
     group_id: Option<String>,
@@ -97,7 +98,7 @@ pub async fn bind_device(
             alias: req.alias,
             host_key: req.host_key,
             machine_id: req.machine_id,
-            code: req.code,
+            code: None,
             prefs: req.prefs,
             group_id: req.group_id,
             preferred_node_id: req.preferred_node_id,

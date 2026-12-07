@@ -59,7 +59,7 @@ pub async fn overview(
         .count();
     let authenticated_sessions = active_sessions
         .iter()
-        .filter(|s| s.controller_user_id.is_some() || s.same_account)
+        .filter(|s| !s.guest_throttled)
         .count();
     let guest_sessions = active_sessions.len().saturating_sub(authenticated_sessions);
 
@@ -82,7 +82,7 @@ pub async fn overview(
         .map(|(os, (online, bound))| {
             (
                 os,
-                online + bound,
+                online.saturating_add(bound),
                 serde_json::json!({
                     "os": os,
                     "online": online,
@@ -274,16 +274,22 @@ pub async fn update_user(
         .store
         .admin_update_user(
             id.clone(),
-            req.role,
-            req.disabled,
-            req.display_name,
-            req.email,
-            req.password,
-            req.email_verified,
+            crate::store::AdminUpdateUser {
+                role: req.role,
+                disabled: req.disabled,
+                display_name: req.display_name,
+                email: req.email,
+                password: req.password,
+                email_verified: req.email_verified,
+            },
         )
         .await?;
 
     if disabled_now {
+        state.broker.unbind_user_devices(&id);
+        state.broker.disconnect_user(&id);
+        state.broker.kick_user_sessions(&id);
+    } else if password_reset {
         state.broker.disconnect_user(&id);
         state.broker.kick_user_sessions(&id);
     }
@@ -457,6 +463,9 @@ pub async fn batch_users(
         BatchUsersAction::Disable | BatchUsersAction::RevokeSessions
     ) {
         for uid in &result.affected_ids {
+            if action == BatchUsersAction::Disable {
+                state.broker.unbind_user_devices(uid);
+            }
             state.broker.disconnect_user(uid);
             state.broker.kick_user_sessions(uid);
         }
@@ -954,7 +963,7 @@ pub async fn list_sessions(
                 .cmp(&a.duration_secs)
                 .then_with(|| b.started_at.cmp(&a.started_at))
         }),
-        Some("started_desc") => sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at)),
+        Some("started_desc") => sessions.sort_by_key(|a| std::cmp::Reverse(a.started_at)),
         _ => {}
     }
 
@@ -1071,28 +1080,37 @@ pub async fn update_settings(
     ctx: ClientCtx,
     Json(upd): Json<SettingsUpdate>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut next = state.settings.snapshot();
-    next.apply_update(upd)
-        .map_err(|msg| ApiError::bad_request("invalid_settings", msg))?;
+    let (audit_detail, guest_disabled) = {
+        let _guard = state.settings_lock.lock().await;
+        let mut next = state.settings.snapshot();
+        next.apply_update(upd)
+            .map_err(|msg| ApiError::bad_request("invalid_settings", msg))?;
 
-    let audit_detail = format!(
-        "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, auditRetentionDays={}, connectionRetentionDays={}, emailRetentionDays={}, emailVerifyRegister={}, emailVerifyLogin={}, smtpEnabled={}, oauth=[google:{}, github:{}, wechat:{}]",
-        next.registration_mode.as_str(),
-        next.guest_relay_kbps,
-        next.file_limit_bytes,
-        next.guest_file_limit_bytes,
-        next.audit_log_retention_days,
-        next.connection_log_retention_days,
-        next.email_log_retention_days,
-        next.email_verify_register,
-        next.email_verify_login,
-        next.smtp.enabled,
-        next.oauth_google.enabled,
-        next.oauth_github.enabled,
-        next.oauth_wechat.enabled,
-    );
+        let guest_disabled = next.guest_relay_kbps == 0;
+        let audit_detail = format!(
+            "registrationMode={}, guestRelayKbps={}, fileLimit={:?}, guestFileLimit={:?}, auditRetentionDays={}, connectionRetentionDays={}, emailRetentionDays={}, emailVerifyRegister={}, emailVerifyLogin={}, smtpEnabled={}, oauth=[google:{}, github:{}, wechat:{}]",
+            next.registration_mode.as_str(),
+            next.guest_relay_kbps,
+            next.file_limit_bytes,
+            next.guest_file_limit_bytes,
+            next.audit_log_retention_days,
+            next.connection_log_retention_days,
+            next.email_log_retention_days,
+            next.email_verify_register,
+            next.email_verify_login,
+            next.smtp.enabled,
+            next.oauth_google.enabled,
+            next.oauth_github.enabled,
+            next.oauth_wechat.enabled,
+        );
 
-    state.store.save_settings(next).await?;
+        state.store.save_settings(next).await?;
+        (audit_detail, guest_disabled)
+    };
+
+    if guest_disabled {
+        state.broker.kick_guest_sessions();
+    }
 
     write_admin_audit(
         &state,
@@ -1165,14 +1183,16 @@ pub async fn test_smtp(
     let result = mailer::send_and_log(
         &state.store,
         &cfg,
-        EmailPurpose::Test,
-        &to_email,
-        &subject,
-        &text_body,
-        &html_body,
-        Some(admin.user_id.clone()),
-        admin.username.clone(),
-        ctx.ip.to_string(),
+        mailer::EmailDispatch {
+            purpose: EmailPurpose::Test,
+            to_email: &to_email,
+            subject: &subject,
+            text_body: &text_body,
+            html_body: &html_body,
+            user_id: Some(admin.user_id.clone()),
+            username: admin.username.clone(),
+            ip: ctx.ip.to_string(),
+        },
     )
     .await;
 
@@ -1181,7 +1201,8 @@ pub async fn test_smtp(
             "sent".to_string(),
             Json(serde_json::json!({ "ok": true, "log": log })).into_response(),
         ),
-        Err((log, err)) => {
+        Err(boxed) => {
+            let (log, err) = *boxed;
             let err_msg = format!("{err:#}");
             (
                 format!("failed: {err_msg}"),
@@ -1293,7 +1314,7 @@ async fn finish_export_download(
     csv_builder: impl FnOnce() -> String,
 ) -> Result<Response, ApiError> {
     write_admin_audit(
-        &state,
+        state,
         &admin,
         &ctx,
         action,
@@ -1684,10 +1705,11 @@ fn parse_session_id(raw: &str) -> Result<u64, ApiError> {
 }
 
 fn dedupe_strings(items: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
     for item in items {
         let trimmed = item.trim().to_string();
-        if !trimmed.is_empty() && !out.contains(&trimmed) {
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
             out.push(trimmed);
         }
     }

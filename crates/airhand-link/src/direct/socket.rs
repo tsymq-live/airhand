@@ -47,6 +47,37 @@ struct PunchSocket {
     aux_spawner: Option<Arc<dyn AuxSpawner>>,
 }
 
+impl PunchSocket {
+    fn handle_control_datagram(&self, pkt_bytes: &[u8], from: SocketAddr) -> bool {
+        let len = pkt_bytes.len();
+        if len == LEGACY_PUNCH.len() && pkt_bytes == LEGACY_PUNCH {
+            return true;
+        }
+        if len >= PUNCH_MAGIC.len() && pkt_bytes[..PUNCH_MAGIC.len()] == PUNCH_MAGIC {
+            if let Some(pkt) = PunchPacket::decode(pkt_bytes) {
+                let tx = self.mux.lock().unwrap().tokens.get(&pkt.token).cloned();
+                if let Some(tx) = tx {
+                    let _ = tx.try_send(PunchEvent {
+                        from: super::canonical(from),
+                        pkt,
+                    });
+                }
+            }
+            return true;
+        }
+        if len == REFLEX_LEN && pkt_bytes[..REFLEX_MAGIC.len()] == REFLEX_MAGIC {
+            if let Some((nonce, observed)) = ReflexPacket::decode_response(pkt_bytes) {
+                let tx = self.mux.lock().unwrap().reflex.remove(&nonce);
+                if let Some(tx) = tx {
+                    let _ = tx.send(observed);
+                }
+            }
+            return true;
+        }
+        false
+    }
+}
+
 impl AsyncUdpSocket for PunchSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         self.inner.clone().create_io_poller()
@@ -78,39 +109,41 @@ impl AsyncUdpSocket for PunchSocket {
             };
             let mut kept = 0usize;
             for i in 0..n {
-                let len = meta[i].len;
-                let stride_ok = meta[i].stride == 0 || meta[i].stride >= len;
-                if stride_ok {
-                    let pkt_bytes = &bufs[i][..len];
-                    if len == LEGACY_PUNCH.len() && pkt_bytes == LEGACY_PUNCH {
-                        continue;
-                    }
-                    if len >= PUNCH_MAGIC.len() && pkt_bytes[..PUNCH_MAGIC.len()] == PUNCH_MAGIC {
-                        if let Some(pkt) = PunchPacket::decode(pkt_bytes) {
-                            let tx = self.mux.lock().unwrap().tokens.get(&pkt.token).cloned();
-                            if let Some(tx) = tx {
-                                let _ = tx.try_send(PunchEvent {
-                                    from: super::canonical(meta[i].addr),
-                                    pkt,
-                                });
-                            }
+                let len = meta[i].len.min(bufs[i].len());
+                let from = meta[i].addr;
+                let stride = meta[i].stride;
+                let consumed = if stride == 0 || stride >= len {
+                    self.handle_control_datagram(&bufs[i][..len], from)
+                } else {
+                    let mut chunks = bufs[i][..len].chunks(stride);
+                    if chunks.next().is_some_and(|first| {
+                        (first.len() == LEGACY_PUNCH.len() && first == LEGACY_PUNCH)
+                            || (first.len() >= PUNCH_MAGIC.len()
+                                && first[..PUNCH_MAGIC.len()] == PUNCH_MAGIC)
+                            || (first.len() == REFLEX_LEN
+                                && first[..REFLEX_MAGIC.len()] == REFLEX_MAGIC)
+                    }) {
+                        for seg in bufs[i][..len].chunks(stride) {
+                            let _ = self.handle_control_datagram(seg, from);
                         }
-                        continue;
+                        true
+                    } else {
+                        false
                     }
-                    if len == REFLEX_LEN && pkt_bytes[..REFLEX_MAGIC.len()] == REFLEX_MAGIC {
-                        if let Some((nonce, observed)) = ReflexPacket::decode_response(pkt_bytes) {
-                            let tx = self.mux.lock().unwrap().reflex.remove(&nonce);
-                            if let Some(tx) = tx {
-                                let _ = tx.send(observed);
-                            }
-                        }
-                        continue;
-                    }
+                };
+                if consumed {
+                    continue;
                 }
                 if kept != i {
+                    if bufs[kept].len() < len {
+                        continue;
+                    }
                     let (left, right) = bufs.split_at_mut(i);
                     left[kept][..len].copy_from_slice(&right[0][..len]);
+                    meta[i].len = len;
                     meta.swap(kept, i);
+                } else {
+                    meta[i].len = len;
                 }
                 kept += 1;
             }

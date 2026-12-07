@@ -159,7 +159,7 @@ pub(super) fn available_name<T>(
         .rfind('.')
         .filter(|&i| i > 0)
         .map_or((name.as_str(), ""), |i| name.split_at(i));
-    for n in 1u32.. {
+    for n in 1u32..=10_000 {
         let path = if n == 1 {
             parent.join(&name)
         } else {

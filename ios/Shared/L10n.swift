@@ -385,6 +385,7 @@ enum L {
         "mouse_btn_drag_desc": "锁定鼠标左键拖拽",
         "virtual_scroll_up": "向上滚动",
         "virtual_scroll_down": "向下滚动",
+        "deeplink_confirm_text": "是否通过外部链接连接到控制码 %@？",
     ]
 
     static let enTable: [String: String] = [
@@ -761,6 +762,7 @@ enum L {
         "mouse_btn_drag_desc": "Hold left mouse button to drag",
         "virtual_scroll_up": "Scroll up",
         "virtual_scroll_down": "Scroll down",
+        "deeplink_confirm_text": "Connect to device code %@ from external link?",
     ]
 }
 

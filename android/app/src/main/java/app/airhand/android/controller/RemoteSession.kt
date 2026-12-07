@@ -500,16 +500,9 @@ class RemoteSession(
     }
 
     private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
-        var quickNulls = 0
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
-            val t0 = SystemClock.elapsedRealtime()
-            val b = Native.ctlPollSession(h, sid, 250)
-            if (b == null) {
-                if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
-                continue
-            }
-            quickNulls = 0
+            val b = Native.ctlPollSession(h, sid, 250) ?: return Problem("sessionEnded") to true
             if (b.isEmpty()) continue
             if (b[0] == '{'.code.toByte()) {
                 val e = runCatching { JSONObject(String(b, Charsets.UTF_8)) }.getOrNull() ?: continue
@@ -529,7 +522,11 @@ class RemoteSession(
         when (Media.kind(b)) {
             Media.VIDEO -> {
                 val v = Media.video(b) ?: run {
-                    Native.ctlAck(h, sid, Media.seq(b))
+                    Native.ctlAckStream(h, sid, Media.stream(b), Media.seq(b))
+                    return
+                }
+                if (v.stream != 0) {
+                    Native.ctlAckStream(h, sid, v.stream, v.seq)
                     return
                 }
                 if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
@@ -544,7 +541,7 @@ class RemoteSession(
                         data = b,
                         offset = Media.payload(b),
                         length = b.size - Media.payload(b),
-                        ack = { Native.ctlAck(h, sid, v.seq) },
+                        ack = { Native.ctlAckStream(h, sid, v.stream, v.seq) },
                     ),
                 )
             }
@@ -725,15 +722,15 @@ class RemoteSession(
 
     fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
 
-    fun offerFiles(files: JSONArray): Boolean {
+    fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
         val h = handle
         val s = sid
         if (h == 0L || s < 0 || closed) {
-            ClipFiles.closeFds(files)
+            files.closeAll()
             return false
         }
-        val cmd = JSONObject().put("cmd", "offerFiles").put("sid", s).put("files", files)
-        return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
+        val r = Native.ctlOfferFiles(h, s, files.metaJson, files.fds)
+        return !r.contains("\"err\"")
     }
 
     private fun currentSettings(): Quality {
@@ -1008,15 +1005,27 @@ class RemoteSession(
         private const val BACKGROUND_FPS = 2
 
         private const val ZOOM_SETTLE_MS = 400L
+        private const val MAX_CURSOR_DIM = 512
 
-        fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {
+        internal fun parseCursorPixels(b: ByteArray, w: Int, h: Int): IntArray? {
+            if (w !in 1..MAX_CURSOR_DIM || h !in 1..MAX_CURSOR_DIM) return null
             var o = Media.payload(b)
-            if (w == 0 || h == 0 || b.size < o + w * h * 4) return null
+            val needed = w.toLong() * h.toLong() * 4L
+            if (b.size.toLong() < o.toLong() + needed) return null
             val px = IntArray(w * h)
             for (i in px.indices) {
-                px[i] = Color.argb(b[o + 3].toInt() and 0xff, b[o].toInt() and 0xff, b[o + 1].toInt() and 0xff, b[o + 2].toInt() and 0xff)
+                val r = b[o].toInt() and 0xff
+                val g = b[o + 1].toInt() and 0xff
+                val bl = b[o + 2].toInt() and 0xff
+                val a = b[o + 3].toInt() and 0xff
+                px[i] = (a shl 24) or (r shl 16) or (g shl 8) or bl
                 o += 4
             }
+            return px
+        }
+
+        fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {
+            val px = parseCursorPixels(b, w, h) ?: return null
             return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         }
     }

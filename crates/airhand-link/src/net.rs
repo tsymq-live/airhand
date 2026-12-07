@@ -540,18 +540,18 @@ async fn race_tun_connect(
     }
 
     if let Some(Ok(sys_att)) = sys_done {
-        if bypass_done.is_none() {
-            if let Ok(Ok(by_att)) = tokio::time::timeout(TUN_RACE_WINDOW, &mut bypass_fut).await {
-                let sys_rtt = sys_att.2.rtt().as_secs_f64() * 1000.0;
-                let by_rtt = by_att.2.rtt().as_secs_f64() * 1000.0;
-                if by_rtt <= sys_rtt * 1.15 + 20.0 {
-                    info!(sys_rtt, by_rtt, "TUN detected: preferring physical bypass signaling path");
-                    sys_att.2.close(0u32.into(), b"prefer_bypass");
-                    return Ok(by_att);
-                }
-                info!(sys_rtt, by_rtt, "TUN detected: keeping faster system/TUN signaling path");
-                by_att.2.close(0u32.into(), b"prefer_system");
+        if bypass_done.is_none()
+            && let Ok(Ok(by_att)) = tokio::time::timeout(TUN_RACE_WINDOW, &mut bypass_fut).await
+        {
+            let sys_rtt = sys_att.2.rtt().as_secs_f64() * 1000.0;
+            let by_rtt = by_att.2.rtt().as_secs_f64() * 1000.0;
+            if by_rtt <= sys_rtt * 1.15 + 20.0 {
+                info!(sys_rtt, by_rtt, "TUN detected: preferring physical bypass signaling path");
+                sys_att.2.close(0u32.into(), b"prefer_bypass");
+                return Ok(by_att);
             }
+            info!(sys_rtt, by_rtt, "TUN detected: keeping faster system/TUN signaling path");
+            by_att.2.close(0u32.into(), b"prefer_system");
         }
         return Ok(sys_att);
     }
@@ -582,11 +582,13 @@ async fn handshake(
     let (mut tun_env, sys_res) = if smart_enabled {
         tokio::join!(bypass::detect_tun_env(), resolve(&cfg.server))
     } else {
-        let mut env = TunEnvironment::default();
-        env.status = if cfg.socks5_proxy.is_some() {
-            "none".into()
-        } else {
-            "disabled".into()
+        let env = TunEnvironment {
+            status: if cfg.socks5_proxy.is_some() {
+                "none".into()
+            } else {
+                "disabled".into()
+            },
+            ..Default::default()
         };
         (env, resolve(&cfg.server).await)
     };
@@ -679,24 +681,24 @@ async fn handshake(
         None
     };
 
-    let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
-        .with_auth_token(cfg.auth_token.clone());
-    let mut out = framing::encode(&hello);
-    if let Some(m) = first {
-        framing::append_msg(&mut out, m);
-    }
-    send.write_all(&out).await?;
-    let mut buf = Vec::new();
-    let got = tokio::time::timeout(
-        Duration::from_secs(8),
-        read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf),
-    )
+    let (send, recv, buf) = tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
+            .with_auth_token(cfg.auth_token.clone());
+        let mut out = framing::encode(&hello);
+        if let Some(m) = first {
+            framing::append_msg(&mut out, m);
+        }
+        send.write_all(&out).await?;
+        let mut buf = Vec::new();
+        let got = read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf).await?;
+        if !got {
+            bail!("the server closed the connection during the handshake");
+        }
+        Ok::<_, anyhow::Error>((send, recv, buf))
+    })
     .await
     .map_err(|_| anyhow!("server handshake timed out"))??;
-    if !got {
-        bail!("the server closed the connection during the handshake");
-    }
     let resp: ServerHello =
         framing::decode_known(&buf).context("unexpected answer from the server")?;
     if let (Trust::FirstUse(store), None) = (&cfg.trust, expected) {

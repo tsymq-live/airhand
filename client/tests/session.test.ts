@@ -849,7 +849,9 @@ function createRealSession(
   let resolveConnect: (() => void) | null = null;
   let decoders = [...(optsCfg.codecs ?? ["h264", "h265"])];
   const hostOs = optsCfg.os ?? "Windows 11";
-  const sandbox: any = {
+    const mediaEvents: string[] = [];
+    let focusCalls = 0;
+    const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask,
     Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media,
@@ -864,13 +866,22 @@ function createRealSession(
         (c) => c === "h264" || (d.includes(c) && (h?.includes(c) ?? true)),
       ) ?? "h264",
     store: {
-      get: () => ({ enhance: "off", decoders: [...decoders], scrollStyle: "bar" }),
+      get: () => ({ enhance: "off", decoders: [...decoders], scrollStyle: "bar", appLocked: false }),
       setDecoders(next: string[]) { decoders = [...next]; },
     },
     MAX_PADS: 4,
-    gamepads: { claim() {}, release() {}, resync() {}, rumble() {} },
+    gamepads: {
+      claim() { mediaEvents.push("gamepad:claim"); },
+      release() { mediaEvents.push("gamepad:release"); },
+      resync() {},
+      rumble() {},
+    },
     document: { createElement: () => fakeEl() },
-    AudioOutput: class { onUnsupported: any = null; enable() {} disable() {} },
+    AudioOutput: class {
+      onUnsupported: any = null;
+      enable() { mediaEvents.push("audio:enable"); }
+      disable() { mediaEvents.push("audio:disable"); }
+    },
     MicCapture: class { start() { return Promise.resolve(); } stop() {} },
     ViewScroll: class { attach() {} detach() {} },
     RemoteInput: class {
@@ -886,9 +897,9 @@ function createRealSession(
       setMode(m: string, notify = true) { this.mode = m; if (notify) this.onMouseMode?.(m); }
       setRemoteCursorHidden() {}
       reset() {}
-      releaseAll() {}
+      releaseAll() { mediaEvents.push("input:releaseAll"); }
       dispose() {}
-      focus() {}
+      focus() { focusCalls++; mediaEvents.push("input:focus"); }
       enqueue() {}
       repoint() {}
     },
@@ -939,6 +950,8 @@ function createRealSession(
     session,
     connectCalls,
     commands,
+    mediaEvents,
+    getFocusCalls: () => focusCalls,
     getDecoders: () => [...decoders],
     emit: (ev: any) => onEv(ev),
     triggerUndecodable: (codec: string) => onUndecodableCb?.(codec),
@@ -1437,4 +1450,86 @@ test("Windows 自动解锁：按连接顺序与对端平台发送 unlockPin、�
     r.emit(hello(plat));
     assert.equal(commands.filter((c: any) => c.cmd === "unlockPin").length, 0, plat);
   }
+});
+
+test("setAppLocked(true) 停用音频、麦克风、手柄并屏蔽 focus()，解锁后恢复", async () => {
+  const r = createRealSession(undefined, { sidStart: 30 });
+  const s = r.session;
+  await s.start();
+  s.setForeground(true);
+  s.setInteractive(true);
+  r.emit({
+    type: "hello",
+    hostname: "Box",
+    os: "Windows 11",
+    platform: "windows",
+    actions: [],
+    version: "0.4.1",
+    maxStreams: 1,
+    displays: [{ index: 0, name: "Main", x: 0, y: 0, width: 1920, height: 1080, primary: true }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  });
+  s.setAudioEnabled(true);
+  s.setMicEnabled(true);
+  r.emit({ type: "mic", state: "ready", detail: null });
+  r.emit({ type: "gamepad", state: "ready", detail: null });
+
+  r.commands.length = 0;
+  r.mediaEvents.length = 0;
+  const focusBeforeLock = r.getFocusCalls();
+
+  s.setAppLocked(true);
+  assert.equal(s.input.interactive, false);
+  s.focus();
+  assert.equal(r.getFocusCalls(), focusBeforeLock);
+  assert.ok(r.mediaEvents.includes("input:releaseAll"));
+  assert.ok(r.mediaEvents.includes("audio:disable"));
+  assert.ok(r.mediaEvents.includes("gamepad:release"));
+  assert.ok(r.commands.some((c: any) => c.cmd === "audio" && c.enabled === false));
+  assert.ok(r.commands.some((c: any) => c.cmd === "mic" && c.enabled === false));
+
+  r.commands.length = 0;
+  r.mediaEvents.length = 0;
+  s.setAppLocked(false);
+  assert.equal(s.input.interactive, true);
+  s.focus();
+  assert.equal(r.getFocusCalls(), focusBeforeLock + 1);
+  assert.ok(r.mediaEvents.includes("audio:enable"));
+  assert.ok(r.mediaEvents.includes("gamepad:claim"));
+  assert.ok(r.commands.some((c: any) => c.cmd === "audio" && c.enabled === true));
+  assert.ok(r.commands.some((c: any) => c.cmd === "mic" && c.enabled === true));
+
+  s.dispose();
+});
+
+test("placeCanvases 从 2 路缩减为 1 路时调用 view.removeCanvas(1) 并截断数组；无画布时 locate/locatePopout 返回 null", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const removedStreams: number[] = [];
+  s.displays = [
+    { index: 0, name: "A", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+    { index: 1, name: "B", x: 1920, y: 0, width: 1920, height: 1080, primary: false },
+  ];
+  s.view = {
+    ...s.view,
+    removeCanvas: (stream: number) => removedStreams.push(stream),
+  };
+
+  s.placeCanvases([0, 1]);
+  assert.equal(s.canvases.length, 2);
+  const secondCanvas = s.canvases[1];
+
+  s.placeCanvases([0]);
+  assert.equal(s.canvases.length, 1);
+  assert.equal(s.canvasHome.length, 1);
+  assert.equal(s.sentLayouts.length, 1);
+  assert.equal(secondCanvas.removed, true);
+  assert.deepEqual(removedStreams, [1]);
+
+  s.placeCanvases([]);
+  assert.equal(s.canvases.length, 0);
+  assert.equal(s.locate(100, 100), null);
+  assert.equal(s.locatePopout(fakePopout(800, 600), 100, 100), null);
 });

@@ -7,6 +7,7 @@ use tracing::warn;
 
 const PREFIX: &str = "popout-";
 const SHARE: f64 = 0.8;
+const MAX_POPOUTS: usize = 16;
 
 pub fn on_new_window(
     app: &AppHandle,
@@ -19,6 +20,15 @@ pub fn on_new_window(
     };
     if app.get_webview_window(&label).is_some() {
         warn!(label, "popout window already exists");
+        return NewWindowResponse::Deny;
+    }
+    let open_popouts = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with(PREFIX))
+        .count();
+    if open_popouts >= MAX_POPOUTS {
+        warn!(count = open_popouts, "too many popout windows open");
         return NewWindowResponse::Deny;
     }
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank()))
@@ -107,8 +117,14 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
     let area = target.work_area();
     let w = (f64::from(area.size.width) * SHARE).round() as u32;
     let h = (f64::from(area.size.height) * SHARE).round() as u32;
-    let x = area.position.x + ((area.size.width - w) / 2) as i32;
-    let y = area.position.y + ((area.size.height - h) / 2) as i32;
+    let x = area
+        .position
+        .x
+        .saturating_add((area.size.width.saturating_sub(w) / 2) as i32);
+    let y = area
+        .position
+        .y
+        .saturating_add((area.size.height.saturating_sub(h) / 2) as i32);
     let _ = window.set_position(PhysicalPosition::new(x, y));
     let _ = window.set_size(PhysicalSize::new(w, h));
 }

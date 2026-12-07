@@ -104,5 +104,21 @@ struct RootView: View {
             AuthSheet(app: app, initialMode: mode)
                 .presentationDetents([.large])
         }
+        .alert(
+            L.t("connect_title"),
+            isPresented: Binding(
+                get: { app.pendingDeepLink != nil },
+                set: { if !$0 { app.pendingDeepLink = nil } }
+            ),
+            presenting: app.pendingDeepLink
+        ) { req in
+            Button(L.t("connect")) {
+                app.pendingDeepLink = nil
+                app.connect(code: req.code, pairing: req.pairing)
+            }
+            Button(L.t("cancel"), role: .cancel) { app.pendingDeepLink = nil }
+        } message: { req in
+            Text(L.t("deeplink_confirm_text", Code.format(req.code)))
+        }
     }
 }

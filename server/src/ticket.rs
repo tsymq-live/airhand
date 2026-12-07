@@ -95,6 +95,10 @@ impl TicketVerifier {
         Ok(())
     }
 
+    pub fn clear(&self) {
+        self.keys.write().unwrap().clear();
+    }
+
     pub fn verify(
         &self,
         raw: &[u8],

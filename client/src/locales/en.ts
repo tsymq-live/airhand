@@ -99,6 +99,9 @@ const en: Record<MsgKey, Msg> = {
   "confirm.forgetPaired.body": (p) =>
     `All ${p.n} remembered ${plural(p.n, "device", "devices")} will need the pairing code on their next connection.`,
   "confirm.forgetPaired.ok": "Forget all",
+  "confirm.uninstall.title": "Uninstall Airhand Plus?",
+  "confirm.uninstall.body": "Removes the app bundle, login item, and local configuration.",
+  "confirm.uninstall.ok": "Uninstall",
   "confirm.cancel": "Cancel",
   "connect.title": "Connect to a remote computer",
   "connect.hint": "Find the 6-digit control code on the remote computer's Remote Assist page or tray/menu bar menu",
@@ -480,6 +483,7 @@ const en: Record<MsgKey, Msg> = {
   "account.loginPassword": "Sign in with password",
   "account.loginBrowser": "Sign in in browser (OAuth / Register)",
   "account.browserWaiting": "Complete sign-in in browser. Waiting…",
+  "account.openBrowserLink": "Open browser sign-in page",
   "account.cancelBrowser": "Cancel",
   "account.openPortal": "Open web portal",
   "account.logout": "Sign out",

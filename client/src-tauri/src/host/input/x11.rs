@@ -13,6 +13,8 @@ use super::evdev;
 use crate::host::x11::X11;
 
 const WHEEL_STEP: i32 = 120;
+const MAX_WHEEL_CLICKS: i32 = 32;
+const MAX_WHEEL_ACC: i32 = WHEEL_STEP * MAX_WHEEL_CLICKS;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_CAPS_LOCK: u32 = 0xffe5;
 
@@ -83,6 +85,9 @@ impl X11Injector {
         for ev in events {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
+                    if !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
                     let (px, py) = to_root(d, *x, *y);
                     c.fake(xproto::MOTION_NOTIFY_EVENT, 0, px, py)?;
                 }
@@ -151,11 +156,12 @@ impl X11Injector {
 }
 
 fn accumulate(acc: i32, d: i32) -> i32 {
-    if acc.signum() * d.signum() < 0 {
+    let next = if acc.signum() * d.signum() < 0 {
         d
     } else {
         acc.saturating_add(d)
-    }
+    };
+    next.clamp(-MAX_WHEEL_ACC, MAX_WHEEL_ACC)
 }
 
 fn button_number(b: MouseButton) -> u8 {
@@ -170,8 +176,10 @@ fn button_number(b: MouseButton) -> u8 {
 }
 
 fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
-    let px = d.x as f64 + x.clamp(0.0, 1.0) as f64 * (d.width.max(1) - 1) as f64;
-    let py = d.y as f64 + y.clamp(0.0, 1.0) as f64 * (d.height.max(1) - 1) as f64;
+    let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
+    let px = d.x as f64 + x as f64 * (d.width.max(1) - 1) as f64;
+    let py = d.y as f64 + y as f64 * (d.height.max(1) - 1) as f64;
     (
         px.round().clamp(0.0, i16::MAX as f64) as i16,
         py.round().clamp(0.0, i16::MAX as f64) as i16,
@@ -277,12 +285,14 @@ impl Conn {
             .get_keyboard_mapping(min, max - min + 1)?
             .reply()?;
         let per = map.keysyms_per_keycode as usize;
-        let sym = |kc: u8, col: usize| {
-            if col < per {
-                map.keysyms[(kc - min) as usize * per + col]
-            } else {
-                0
+        let sym = |kc: u8, col: usize| -> u32 {
+            if col >= per || kc < min {
+                return 0;
             }
+            let idx = usize::from(kc - min)
+                .saturating_mul(per)
+                .saturating_add(col);
+            map.keysyms.get(idx).copied().unwrap_or(0)
         };
         self.bound.retain(|&kc, (ks, _)| sym(kc, 0) == *ks);
         let spare: Vec<u8> = (min..=max)
@@ -323,44 +333,50 @@ impl Conn {
             self.tap(kc, None)?;
         }
 
-        let mut binds: Vec<(u8, u32)> = Vec::new();
-        let mut keys: Vec<(u8, bool)> = Vec::new();
-        let mut segment = self.tick + 1;
-        for ch in text.chars() {
-            let Some(ks) = keysym(ch) else { continue };
-            self.tick += 1;
-            if let Some(&(kc, need_shift)) = existing.get(&ks)
-                && (!need_shift || shift.is_some())
-            {
-                keys.push((kc, need_shift));
-                continue;
-            }
-            let slot = match self.slot(ks, &spare, segment) {
-                Some(s) => Some(s),
-                None if !keys.is_empty() => {
-                    self.flush(&mut binds, &mut keys, shift)?;
-                    self.x.sync()?;
-                    std::thread::sleep(Duration::from_millis(20));
-                    segment = self.tick;
-                    self.slot(ks, &spare, segment)
+        let res = (|| -> Result<()> {
+            let mut binds: Vec<(u8, u32)> = Vec::new();
+            let mut keys: Vec<(u8, bool)> = Vec::new();
+            let mut segment = self.tick + 1;
+            for ch in text.chars() {
+                let Some(ks) = keysym(ch) else { continue };
+                self.tick += 1;
+                if let Some(&(kc, need_shift)) = existing.get(&ks)
+                    && (!need_shift || shift.is_some())
+                {
+                    keys.push((kc, need_shift));
+                    continue;
                 }
-                None => None,
-            };
-            match slot {
-                Some((kc, fresh)) => {
-                    if fresh {
-                        binds.push((kc, ks));
+                let slot = match self.slot(ks, &spare, segment) {
+                    Some(s) => Some(s),
+                    None if !keys.is_empty() => {
+                        self.flush(&mut binds, &mut keys, shift)?;
+                        self.x.sync()?;
+                        std::thread::sleep(Duration::from_millis(20));
+                        segment = self.tick;
+                        self.slot(ks, &spare, segment)
                     }
-                    keys.push((kc, false));
+                    None => None,
+                };
+                match slot {
+                    Some((kc, fresh)) => {
+                        if fresh {
+                            binds.push((kc, ks));
+                        }
+                        keys.push((kc, false));
+                    }
+                    None => tracing::debug!("no free keycode, can't type {ch:?}"),
                 }
-                None => tracing::debug!("no free keycode, can't type {ch:?}"),
+            }
+            self.flush(&mut binds, &mut keys, shift)?;
+            Ok(())
+        })();
+        if let Some(kc) = caps {
+            let restore = self.tap(kc, None);
+            if res.is_ok() {
+                restore?;
             }
         }
-        self.flush(&mut binds, &mut keys, shift)?;
-        if let Some(kc) = caps {
-            self.tap(kc, None)?;
-        }
-        Ok(())
+        res
     }
 
     fn slot(&mut self, ks: u32, spare: &[u8], segment: u64) -> Option<(u8, bool)> {
@@ -453,5 +469,29 @@ mod tests {
         assert_eq!(to_root(&d, 0.0, 0.0), (1920, 0));
         assert_eq!(to_root(&d, 1.0, 1.0), (3199, 1023));
         assert_eq!(to_root(&d, 2.0, -1.0), (3199, 0));
+    }
+
+    #[test]
+    fn wheel_accumulation_clamps_extreme_deltas() {
+        assert_eq!(accumulate(0, i32::MAX), MAX_WHEEL_ACC);
+        assert_eq!(accumulate(MAX_WHEEL_ACC, WHEEL_STEP), MAX_WHEEL_ACC);
+        assert_eq!(accumulate(0, i32::MIN), -MAX_WHEEL_ACC);
+        assert_eq!(accumulate(-MAX_WHEEL_ACC, -WHEEL_STEP), -MAX_WHEEL_ACC);
+        assert_eq!(accumulate(MAX_WHEEL_ACC, -60), -60);
+    }
+
+    #[test]
+    fn root_coordinates_handle_non_finite() {
+        let d = DisplayInfo {
+            index: 0,
+            name: String::new(),
+            x: 100,
+            y: 200,
+            width: 1920,
+            height: 1080,
+            primary: true,
+        };
+        assert_eq!(to_root(&d, f32::NAN, f32::INFINITY), (100, 200));
+        assert_eq!(to_root(&d, f32::NEG_INFINITY, 0.5), (100, 740));
     }
 }

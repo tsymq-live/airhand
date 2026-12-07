@@ -26,13 +26,25 @@ const MAX_HELD_BYTES: usize = 8 * 1024 * 1024;
 const DECODED: usize = 1024;
 const DEFAULT_RTT_MS: f64 = 100.0;
 pub const STALL: Duration = Duration::from_millis(15);
+const MAX_FRAME_READERS: usize = 64;
+const MAX_DIRECT_READERS: usize = 4;
 
 pub fn loss_wait(rtt_ms: f64) -> Duration {
-    Duration::from_secs_f64(((rtt_ms * 1.5 + 30.0) / 1000.0).clamp(0.06, 0.8))
+    let rtt = if rtt_ms.is_finite() {
+        rtt_ms
+    } else {
+        DEFAULT_RTT_MS
+    };
+    Duration::from_secs_f64(((rtt * 1.5 + 30.0) / 1000.0).clamp(0.06, 0.8))
 }
 
 fn loss_repeat(rtt_ms: f64) -> Duration {
-    Duration::from_secs_f64((rtt_ms * 2.0 / 1000.0).clamp(0.1, 1.0))
+    let rtt = if rtt_ms.is_finite() {
+        rtt_ms
+    } else {
+        DEFAULT_RTT_MS
+    };
+    Duration::from_secs_f64((rtt * 2.0 / 1000.0).clamp(0.1, 1.0))
 }
 
 #[derive(Debug)]
@@ -117,7 +129,7 @@ impl Core {
         };
         self.held_bytes -= h.data.len();
         self.opener.open(&mut h.data)?;
-        self.next += 1;
+        self.next = self.next.checked_add(1).context("counter exhausted")?;
         Ok(Some(Frame {
             data: h.data,
             arrived: h.arrived,
@@ -153,6 +165,7 @@ struct VideoCore {
     progress: Option<Instant>,
     lost_at: Option<Instant>,
     asked_key: bool,
+    need_recovery: bool,
     rtt_ms: f64,
     stats: VideoStats,
     debug: MergeDebug,
@@ -173,6 +186,7 @@ impl VideoCore {
             progress: None,
             lost_at: None,
             asked_key: false,
+            need_recovery: false,
             rtt_ms: DEFAULT_RTT_MS,
             stats: VideoStats::default(),
             debug: MergeDebug::new(stream),
@@ -267,9 +281,12 @@ impl VideoCore {
         loop {
             let c = self.next;
             if let Some(h) = self.take(c) {
-                self.next += 1;
+                let next = self.next.checked_add(1)?;
+                self.next = next;
                 let arrived = self.hand_over(&h, now);
                 if !self.decodable(c, &h) {
+                    self.need_recovery = true;
+                    self.waiting.get_or_insert(now);
                     self.debug.on_skipped(self.held.len(), self.held_bytes);
                     return Some(Video::Skipped {
                         seq: h.seq,
@@ -283,6 +300,7 @@ impl VideoCore {
                     self.decoded.pop_front();
                 }
                 self.decoded.push_back(h.seq);
+                self.need_recovery = false;
                 self.waiting = None;
                 self.lost_at = None;
                 self.asked_key = false;
@@ -292,21 +310,27 @@ impl VideoCore {
                     direct: h.direct,
                 }));
             }
-            let Some(first) = self.held.keys().next().copied() else {
+            if let Some(first) = self.held.keys().next().copied() {
+                let has_decodable = self.held.iter().any(|(c, h)| self.decodable(*c, h));
+                if has_decodable
+                    || self.held.len() >= MAX_HELD_FRAMES
+                    || self.held_bytes > MAX_HELD_VIDEO_BYTES
+                {
+                    if !has_decodable {
+                        self.need_recovery = true;
+                        self.waiting.get_or_insert(now);
+                    }
+                    debug!(
+                        from = self.next,
+                        to = first,
+                        "video: not waiting for missing frames"
+                    );
+                    self.next = first;
+                    continue;
+                }
+            } else if !self.need_recovery {
                 self.waiting = None;
                 return None;
-            };
-            if self.held.iter().any(|(c, h)| self.decodable(*c, h))
-                || self.held.len() >= MAX_HELD_FRAMES
-                || self.held_bytes > MAX_HELD_VIDEO_BYTES
-            {
-                debug!(
-                    from = self.next,
-                    to = first,
-                    "video: not waiting for missing frames"
-                );
-                self.next = first;
-                continue;
             }
             let since = *self.waiting.get_or_insert(now);
             let decoded = self.last_seq();
@@ -333,7 +357,8 @@ impl VideoCore {
             None => (since, loss_wait(self.rtt_ms)),
             Some(t) => (t, loss_repeat(self.rtt_ms)),
         };
-        Some(self.progress.map_or(from, |p| p.max(from)) + wait)
+        let progress = self.progress.map(|p| p.min(since + VIDEO_WAIT));
+        Some(progress.map_or(from, |p| p.max(from)) + wait)
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -383,9 +408,30 @@ pub struct Merge {
     streams_open: bool,
     relay: Relay,
     frames: usize,
+    direct_readers: usize,
     partial: Arc<Mutex<HashMap<u64, Instant>>>,
     ticks: Arc<Mutex<Ticks>>,
     readers: JoinSet<()>,
+}
+
+struct PartialGuard {
+    id: u64,
+    partial: Arc<Mutex<HashMap<u64, Instant>>>,
+    armed: bool,
+}
+
+impl PartialGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartialGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.partial.lock().unwrap().remove(&self.id);
+        }
+    }
 }
 
 static READERS: AtomicU64 = AtomicU64::new(0);
@@ -432,6 +478,7 @@ impl Merge {
             streams_open: true,
             relay: Relay::Waiting,
             frames: 0,
+            direct_readers: 0,
             partial: Arc::default(),
             ticks: Arc::default(),
             readers: JoinSet::new(),
@@ -453,7 +500,9 @@ impl Merge {
     }
 
     pub fn set_rtt(&mut self, rtt_ms: f64) {
-        if let Cores::Video(v) = &mut self.core {
+        if let Cores::Video(v) = &mut self.core
+            && rtt_ms.is_finite()
+        {
             v.rtt_ms = rtt_ms;
         }
     }
@@ -462,9 +511,18 @@ impl Merge {
         self.add_stream(LaneStream { recv, via })
     }
 
-    fn add_stream(&mut self, s: LaneStream) -> Result<()> {
+    fn add_stream(&mut self, mut s: LaneStream) -> Result<()> {
         let direct = s.via.is_direct();
         if matches!(self.core, Cores::Video(_)) {
+            if self.frames >= MAX_FRAME_READERS {
+                debug!(
+                    lane = ?self.lane,
+                    frames = self.frames,
+                    "dropping excess frame stream reader"
+                );
+                let _ = s.recv.stop(quinn::VarInt::from_u32(0));
+                return Ok(());
+            }
             self.frames += 1;
             self.read(
                 s.recv,
@@ -476,6 +534,16 @@ impl Merge {
             return Ok(());
         }
         if direct {
+            if self.direct_readers >= MAX_DIRECT_READERS {
+                debug!(
+                    lane = ?self.lane,
+                    readers = self.direct_readers,
+                    "dropping excess direct stream reader"
+                );
+                let _ = s.recv.stop(quinn::VarInt::from_u32(0));
+                return Ok(());
+            }
+            self.direct_readers += 1;
             self.read(s.recv, Source::Direct);
             return Ok(());
         }
@@ -499,6 +567,11 @@ impl Merge {
             _ => None,
         };
         self.readers.spawn(async move {
+            let mut guard = progress.as_ref().map(|(id, partial, _)| PartialGuard {
+                id: *id,
+                partial: partial.clone(),
+                armed: true,
+            });
             loop {
                 let mut last = None;
                 let mut gap = Duration::ZERO;
@@ -519,16 +592,20 @@ impl Merge {
                     .await
                     .map_err(Into::into);
                 let end = progress.is_some() || !matches!(packet, Ok(Some(_)));
-                if tx
+                let sent = tx
                     .send(Event {
                         source,
                         packet,
                         gap,
                     })
-                    .await
-                    .is_err()
-                    || end
-                {
+                    .await;
+                if sent.is_err() {
+                    return;
+                }
+                if end {
+                    if let Some(g) = &mut guard {
+                        g.disarm();
+                    }
                     return;
                 }
             }
@@ -545,7 +622,10 @@ impl Merge {
     ) -> Result<()> {
         if let Source::Frame { reader, .. } = source {
             self.partial.lock().unwrap().remove(&reader);
-            self.frames -= 1;
+            self.frames = self.frames.saturating_sub(1);
+        }
+        if source == Source::Direct && !matches!(packet, Ok(Some(_))) {
+            self.direct_readers = self.direct_readers.saturating_sub(1);
         }
         match packet {
             Ok(Some((data, arrived))) => match &mut self.core {
@@ -599,10 +679,10 @@ impl Merge {
             }
             tokio::select! {
                 biased;
+                ev = self.rx.recv() => self.received(ev.expect("we keep a sender"))?,
                 Some(done) = self.readers.join_next(), if !self.readers.is_empty() => {
                     done.context("session stream reader failed")?;
                 }
-                ev = self.rx.recv() => self.received(ev.expect("we keep a sender"))?,
                 s = self.streams.recv(), if self.streams_open => match s {
                     Some(s) => self.add_stream(s)?,
                     None => self.streams_open = false,
@@ -1153,5 +1233,30 @@ mod tests {
             panic!()
         };
         assert_eq!((f.data.len(), f.arrived), (HEADER_LEN + 1, 7));
+    }
+
+    #[test]
+    fn skipped_frames_still_trigger_recovery_when_buffer_drains() {
+        let (mut s, o) = test_lane(false);
+        let mut m = VideoCore::new(0, o);
+        m.rtt_ms = 100.0;
+        let t0 = Instant::now();
+        m.push(false, frame(&mut s, 1, true, None), 0).unwrap();
+        let _lost_2 = frame(&mut s, 2, false, Some(1));
+        assert_eq!(drain(&mut m, t0), [Got::F(1)]);
+
+        // Fill buffer to MAX_HELD_FRAMES with chained undecodable deltas (3..=66).
+        for seq in 3..=(MAX_HELD_FRAMES as u32 + 2) {
+            m.push(false, frame(&mut s, seq, false, Some(seq - 1)), 0)
+                .unwrap();
+        }
+        let popped = drain(&mut m, t0);
+        assert_eq!(popped.len(), MAX_HELD_FRAMES);
+        assert!(popped.iter().all(|g| matches!(g, Got::S(_))));
+        assert!(m.held.is_empty());
+
+        let wait = loss_wait(100.0);
+        assert_eq!(drain(&mut m, t0 + wait), [Got::L(1)]);
+        assert_eq!(drain(&mut m, t0 + VIDEO_WAIT), [Got::L(1), Got::K(1)]);
     }
 }

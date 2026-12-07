@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { BandwidthChart } from "../../components/BandwidthChart";
 import { IconDatabase, IconDevices, IconNodes, IconRefresh, IconSessions, IconUsers } from "../../components/Icons";
 import { CompositionDonutChart, ConnectionTrendChart, NodeLoadChart, OsDistributionChart, RecentConnectionsCard } from "../../components/OverviewCharts";
 import { CopyBox, PageHeader, SwitchRow } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatBytes, formatUptime } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { AdminOverview, HealthInfo } from "../../lib/types";
@@ -15,25 +15,50 @@ interface OverviewPageProps {
 
 export function OverviewPage({ health, navigate }: OverviewPageProps) {
   const { lang, t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const [data, setData] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    if (!silent) abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
-      setData(await api.adminOverview());
+      const next = await api.adminOverview(ac.signal);
+      if (reqSeqRef.current !== seq) return;
+      setData(next);
       setError(null);
     } catch (err) {
-      setError(apiErrorMessage(err, t));
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
-  }, [t]);
+  }, []);
 
-  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => {
+    void load(false);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, [load]);
   useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => void load(true), 5000);

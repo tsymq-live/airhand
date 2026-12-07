@@ -71,6 +71,7 @@ fn main() {
 fn awdl_helper() {
     let src = "src/awdl/helper.c";
     println!("cargo:rerun-if-changed={src}");
+    println!("cargo:rerun-if-env-changed=AIRHAND_APPLE_TEAM_ID");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"))
         .join("airhand-plus-awdl");
     let compiler = cc::Build::new()
@@ -79,12 +80,24 @@ fn awdl_helper() {
         .debug(false)
         .warnings(true)
         .get_compiler();
-    let status = compiler
-        .to_command()
-        .arg(src)
-        .arg("-o")
-        .arg(&out)
-        .args(["-Wl,-dead_strip", "-Wl,-S", "-Wl,-x"])
+    let mut cmd = compiler.to_command();
+    cmd.arg(src).arg("-o").arg(&out);
+    if let Ok(team) = std::env::var("AIRHAND_APPLE_TEAM_ID")
+        && !team.is_empty()
+        && team.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        cmd.arg(format!("-DAIRHAND_APPLE_TEAM_ID=\"{team}\""));
+    }
+    let status = cmd
+        .args([
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+            "-Wl,-dead_strip",
+            "-Wl,-S",
+            "-Wl,-x",
+        ])
         .status()
         .expect("run the C compiler for the AWDL helper");
     assert!(status.success(), "compiling {src} failed");

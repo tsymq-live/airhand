@@ -131,6 +131,7 @@ dependencies = [
  "quinn",
  "rand 0.9.5",
  "rcgen",
+ "ring",
  "rustls",
  "semver",
  "serde",
@@ -150,6 +151,7 @@ dependencies = [
  "winreg",
  "x11rb",
  "yuvutils-rs",
+ "zeroize",
 ]
 
 [[package]]

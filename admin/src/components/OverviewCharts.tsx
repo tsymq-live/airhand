@@ -365,7 +365,7 @@ export function RecentConnectionsCard({ logs, locale, navigate, t }: {
     <div className="card chart-card">
       <div className="card-header">
         <h2 className="card-title">{t.recentTitle}</h2>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate("/manage/admin/logs")}>{t.recentViewAll}</button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate("/manage/admin/logs?tab=connections")}>{t.recentViewAll}</button>
       </div>
       {rows.length === 0 ? (
         <div className="empty-state">{t.recentEmpty}</div>

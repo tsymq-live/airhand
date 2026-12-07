@@ -98,6 +98,7 @@ const clientSettings: ClientSettingsBackend = {
   setLockPassword: (currentPassword, newPassword) =>
     invoke<SecuritySettingsView>("settings_set_lock_password", { currentPassword, newPassword }),
   verifyLockPassword: (password) => invoke<LockVerifyResult>("settings_verify_lock_password", { password }),
+  lockApp: () => invoke<boolean>("settings_lock_app"),
   setProxy: (input) => invoke<ProxySettingsView>("settings_set_proxy", { input }),
   testProxy: (input) => invoke<ProxyTestResult>("settings_test_proxy", { input }),
   hostAction: (action, value) => invoke<AllSettingsSnapshot>("settings_host_action", { action, value }),

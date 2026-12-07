@@ -311,9 +311,9 @@ impl Mic {
             reply[..n].copy_from_slice(&bytes[..n]);
             ControlOutcome::Data(n)
         };
-        match (selector, setup.request) {
-            (uac::MUTE, uac::GET_CUR) => put(reply, &[u8::from(s.muted)]),
-            (uac::MUTE, uac::SET_CUR) => match data.first() {
+        match (selector, setup.request, setup.is_in()) {
+            (uac::MUTE, uac::GET_CUR, true) => put(reply, &[u8::from(s.muted)]),
+            (uac::MUTE, uac::SET_CUR, false) => match data.first() {
                 Some(&m) => {
                     let volume = s.volume;
                     s.set_controls(m != 0, volume);
@@ -321,11 +321,11 @@ impl Mic {
                 }
                 None => ControlOutcome::Stall,
             },
-            (uac::VOLUME, uac::GET_CUR) => put(reply, &s.volume.to_le_bytes()),
-            (uac::VOLUME, uac::GET_MIN) => put(reply, &VOLUME_MIN.to_le_bytes()),
-            (uac::VOLUME, uac::GET_MAX) => put(reply, &VOLUME_MAX.to_le_bytes()),
-            (uac::VOLUME, uac::GET_RES) => put(reply, &VOLUME_RES.to_le_bytes()),
-            (uac::VOLUME, uac::SET_CUR) => match data {
+            (uac::VOLUME, uac::GET_CUR, true) => put(reply, &s.volume.to_le_bytes()),
+            (uac::VOLUME, uac::GET_MIN, true) => put(reply, &VOLUME_MIN.to_le_bytes()),
+            (uac::VOLUME, uac::GET_MAX, true) => put(reply, &VOLUME_MAX.to_le_bytes()),
+            (uac::VOLUME, uac::GET_RES, true) => put(reply, &VOLUME_RES.to_le_bytes()),
+            (uac::VOLUME, uac::SET_CUR, false) => match data {
                 [lo, hi, ..] => {
                     let v = i16::from_le_bytes([*lo, *hi]);
                     let v = if v == VOLUME_SILENCE { v } else { v.clamp(VOLUME_MIN, VOLUME_MAX) };
@@ -339,13 +339,19 @@ impl Mic {
         }
     }
 
-    fn endpoint(&self, setup: &SetupPacket, reply: &mut [u8]) -> ControlOutcome {
+    fn endpoint(&self, setup: &SetupPacket, data: &[u8], reply: &mut [u8]) -> ControlOutcome {
         if setup.value_high() != uac::SAMPLING_FREQ {
             return ControlOutcome::Stall;
         }
-        match setup.request {
-            uac::SET_CUR => ControlOutcome::Ack,
-            uac::GET_CUR => {
+        match (setup.request, setup.is_in()) {
+            (uac::SET_CUR, false) => {
+                if data.len() < 3 {
+                    return ControlOutcome::Stall;
+                }
+                let rate = u32::from_le_bytes([data[0], data[1], data[2], 0]);
+                if rate == self.config.sample_rate { ControlOutcome::Ack } else { ControlOutcome::Stall }
+            }
+            (uac::GET_CUR, true) => {
                 let rate = self.config.sample_rate.to_le_bytes();
                 let n = reply.len().min(3);
                 reply[..n].copy_from_slice(&rate[..n]);
@@ -370,7 +376,7 @@ impl UsbDevice for Mic {
             Recipient::Interface if target == AUDIO_CONTROL && entity == FEATURE_UNIT => {
                 self.feature_unit(setup, data, reply)
             }
-            Recipient::Endpoint if target == EP_IN => self.endpoint(setup, reply),
+            Recipient::Endpoint if target == EP_IN => self.endpoint(setup, data, reply),
             _ => ControlOutcome::Stall,
         }
     }
@@ -686,5 +692,33 @@ mod tests {
         assert_eq!(reply, [0x80, 0xBB, 0x00]);
         let standard = SetupPacket { request_type: 0x80, request: 6, value: 0x0100, index: 0, length: 18 };
         assert_eq!(dev.control(&standard, &[], &mut [0; 18]), ControlOutcome::NotHandled);
+    }
+
+    #[test]
+    fn the_endpoint_validates_sampling_freq_and_direction() {
+        let mic = Microphone::new();
+        let dev = mic.device().device();
+
+        let set_ok = SetupPacket { request_type: 0x22, request: uac::SET_CUR, value: 0x0100, index: 0x0081, length: 3 };
+        assert_eq!(dev.control(&set_ok, &[0x80, 0xBB, 0x00], &mut []), ControlOutcome::Ack);
+        assert_eq!(dev.control(&set_ok, &[0x44, 0xAC, 0x00], &mut []), ControlOutcome::Stall);
+        assert_eq!(dev.control(&set_ok, &[0x80, 0xBB], &mut []), ControlOutcome::Stall);
+
+        let wrong_in =
+            SetupPacket { request_type: 0xA2, request: uac::SET_CUR, value: 0x0100, index: 0x0081, length: 3 };
+        assert_eq!(dev.control(&wrong_in, &[0x80, 0xBB, 0x00], &mut []), ControlOutcome::Stall);
+
+        let wrong_out =
+            SetupPacket { request_type: 0x22, request: uac::GET_CUR, value: 0x0100, index: 0x0081, length: 3 };
+        assert_eq!(dev.control(&wrong_out, &[], &mut [0; 3]), ControlOutcome::Stall);
+
+        let wrong_fu = SetupPacket {
+            request_type: 0x21,
+            request: uac::GET_CUR,
+            value: u16::from(uac::MUTE) << 8,
+            index: 0x0200,
+            length: 1,
+        };
+        assert_eq!(dev.control(&wrong_fu, &[], &mut [0; 1]), ControlOutcome::Stall);
     }
 }

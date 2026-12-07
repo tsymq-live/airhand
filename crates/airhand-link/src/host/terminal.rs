@@ -95,6 +95,7 @@ struct State {
     killed: bool,
     attached: Option<Attach>,
     generation: u64,
+    detach_timer: Option<tokio::task::AbortHandle>,
 }
 
 impl State {
@@ -142,6 +143,9 @@ impl Term {
     fn kill(&self) {
         {
             let mut s = self.lock();
+            if let Some(h) = s.detach_timer.take() {
+                h.abort();
+            }
             if s.killed {
                 return;
             }
@@ -162,6 +166,9 @@ fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
             while !s.killed && s.attached.is_some() && s.end() - s.sent >= READ_AHEAD {
                 s = term.cond.wait(s).unwrap_or_else(|e| e.into_inner());
             }
+            if s.killed {
+                break;
+            }
         }
         let n = match reader.read(&mut chunk) {
             Ok(0) => break,
@@ -175,7 +182,7 @@ fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
         {
             let mut s = term.lock();
             if s.killed {
-                continue;
+                break;
             }
             s.buf.extend(&chunk[..n]);
             if s.attached.is_none() && s.buf.len() > KEEP {
@@ -233,27 +240,47 @@ fn wait_exit(term: Arc<Term>) {
     term.changed();
 }
 
+#[derive(Default)]
+struct TermTable {
+    terms: HashMap<TermToken, Arc<Term>>,
+    spawning: usize,
+}
+
 pub struct TermHost {
     shells: Arc<dyn Shells>,
-    terms: Mutex<HashMap<TermToken, Arc<Term>>>,
+    table: Mutex<TermTable>,
     me: Weak<TermHost>,
+}
+
+struct SpawnReservation<'a> {
+    host: &'a TermHost,
+    armed: bool,
+}
+
+impl Drop for SpawnReservation<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut tbl = self.host.table();
+            tbl.spawning = tbl.spawning.saturating_sub(1);
+        }
+    }
 }
 
 impl TermHost {
     pub fn new(shells: Arc<dyn Shells>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             shells,
-            terms: Mutex::default(),
+            table: Mutex::default(),
             me: me.clone(),
         })
     }
 
-    fn terms(&self) -> MutexGuard<'_, HashMap<TermToken, Arc<Term>>> {
-        self.terms.lock().unwrap_or_else(|e| e.into_inner())
+    fn table(&self) -> MutexGuard<'_, TermTable> {
+        self.table.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn kill_all(&self) {
-        let all: Vec<_> = self.terms().drain().map(|(_, t)| t).collect();
+        let all: Vec<_> = self.table().terms.drain().map(|(_, t)| t).collect();
         if !all.is_empty() {
             info!(terminals = all.len(), "ending all remote terminals");
         }
@@ -263,7 +290,7 @@ impl TermHost {
     }
 
     pub fn count(&self) -> usize {
-        self.terms().len()
+        self.table().terms.len()
     }
 
     pub fn session(
@@ -282,16 +309,24 @@ impl TermHost {
     }
 
     fn remove(&self, t: &Term) {
-        let mut terms = self.terms();
-        if terms.get(&t.token).is_some_and(|x| std::ptr::eq(&**x, t)) {
-            terms.remove(&t.token);
+        let mut tbl = self.table();
+        if tbl.terms.get(&t.token).is_some_and(|x| std::ptr::eq(&**x, t)) {
+            tbl.terms.remove(&t.token);
         }
     }
 
     async fn spawn(&self, controller: PublicKey, size: TermSize) -> Result<Arc<Term>, SpawnError> {
-        if self.count() >= MAX_HOST_TERMINALS {
-            return Err(SpawnError::new(TermError::TooMany));
+        {
+            let mut tbl = self.table();
+            if tbl.terms.len().saturating_add(tbl.spawning) >= MAX_HOST_TERMINALS {
+                return Err(SpawnError::new(TermError::TooMany));
+            }
+            tbl.spawning += 1;
         }
+        let mut reserve = SpawnReservation {
+            host: self,
+            armed: true,
+        };
         let shells = self.shells.clone();
         let pty = tokio::task::spawn_blocking(move || shells.spawn(size.sanitized()))
             .await
@@ -328,12 +363,16 @@ impl TermHost {
                 "can't start the terminal's threads: {e}"
             )));
         }
-        self.terms().insert(term.token, term.clone());
+        let mut tbl = self.table();
+        reserve.armed = false;
+        tbl.spawning = tbl.spawning.saturating_sub(1);
+        tbl.terms.insert(term.token, term.clone());
         Ok(term)
     }
 
     fn find(&self, token: &TermToken, controller: &PublicKey) -> Option<Arc<Term>> {
-        self.terms()
+        self.table()
+            .terms
             .get(token)
             .filter(|t| t.controller == *controller)
             .cloned()
@@ -344,17 +383,31 @@ impl TermHost {
             term.kill();
             return;
         };
-        let expire = async move {
-            tokio::time::sleep(GRACE).await;
-            if term.lock().generation == generation {
-                info!("a detached remote terminal expired");
+        let rt = match tokio::runtime::Handle::try_current() {
+            Ok(rt) => rt,
+            Err(_) => {
+                warn!("no runtime to expire a detached terminal");
                 term.kill();
                 me.remove(&term);
+                return;
             }
         };
-        match tokio::runtime::Handle::try_current() {
-            Ok(rt) => drop(rt.spawn(expire)),
-            Err(_) => warn!("no runtime to expire a detached terminal"),
+        let t = term.clone();
+        let m = me.clone();
+        let expire = async move {
+            tokio::time::sleep(GRACE).await;
+            if t.lock().generation == generation {
+                info!("a detached remote terminal expired");
+                t.kill();
+                m.remove(&t);
+            }
+        };
+        let abort = rt.spawn(expire).abort_handle();
+        let mut s = term.lock();
+        if s.killed || s.generation != generation || s.attached.is_some() {
+            abort.abort();
+        } else if let Some(prev) = s.detach_timer.replace(abort) {
+            prev.abort();
         }
     }
 }
@@ -377,6 +430,19 @@ pub struct SessionTerms {
     open: HashMap<u32, (Arc<Term>, Option<OwnedTask<()>>)>,
 }
 
+const EVENT_RETRIES: usize = 25;
+
+async fn send_reliable(out: &Outbox, event: TermEvent) {
+    let encoded = Outbox::encode(&HostMsg::Terminal(Some(event)));
+    for _ in 0..EVENT_RETRIES {
+        match out.send_encoded(encoded.clone()) {
+            Ok(()) => return,
+            Err(SendError::Full) => tokio::time::sleep(FULL_RETRY).await,
+            Err(_) => return,
+        }
+    }
+}
+
 impl SessionTerms {
     pub async fn handle(&mut self, req: TermRequest) {
         self.open.retain(|_, (t, _)| !t.lock().killed);
@@ -384,6 +450,7 @@ impl SessionTerms {
             TermRequest::Open { id, size, resume } => self.open_term(id, size, resume).await,
             TermRequest::Input { id, data } => {
                 if let Some((t, _)) = self.open.get(&id)
+                    && t.lock().attached_to(self.attach(id))
                     && let Err(std::sync::mpsc::TrySendError::Full(_)) =
                         t.feed.try_send(Feed::Data(data))
                 {
@@ -391,7 +458,9 @@ impl SessionTerms {
                 }
             }
             TermRequest::Resize { id, size } => {
-                if let Some((t, _)) = self.open.get(&id) {
+                if let Some((t, _)) = self.open.get(&id)
+                    && t.lock().attached_to(self.attach(id))
+                {
                     let _ = t.feed.try_send(Feed::Resize(size.sanitized()));
                 }
             }
@@ -428,19 +497,20 @@ impl SessionTerms {
         }
     }
 
-    fn send(&self, e: TermEvent) {
+    async fn send(&self, e: TermEvent) {
         if let Some(out) = &self.out {
-            let _ = out.send(&HostMsg::Terminal(Some(e)));
+            send_reliable(out, e).await;
         }
     }
 
-    fn fail(&self, id: u32, e: SpawnError) {
+    async fn fail(&self, id: u32, e: SpawnError) {
         warn!(id, error = ?e.error, detail = ?e.detail, "can't open a remote terminal");
         self.send(TermEvent::Failed {
             id,
             error: e.error,
             detail: e.detail,
-        });
+        })
+        .await;
     }
 
     async fn open_term(&mut self, id: u32, size: TermSize, resume: Option<Resume>) {
@@ -448,43 +518,57 @@ impl SessionTerms {
             return;
         }
         if self.open.contains_key(&id) {
-            return self.fail(
-                id,
-                SpawnError {
-                    error: TermError::Unavailable,
-                    detail: Some(format!("terminal {id} is already open")),
-                },
-            );
+            return self
+                .fail(
+                    id,
+                    SpawnError {
+                        error: TermError::Unavailable,
+                        detail: Some(format!("terminal {id} is already open")),
+                    },
+                )
+                .await;
         }
         if self.open.len() >= MAX_TERMINALS {
-            return self.fail(id, SpawnError::new(TermError::TooMany));
+            return self.fail(id, SpawnError::new(TermError::TooMany)).await;
         }
         let (term, want) = match resume {
             Some(r) => match self.host.find(&r.token, &self.controller) {
                 Some(t) => (t, Some(r.offset)),
-                None => return self.fail(id, SpawnError::new(TermError::Expired)),
+                None => return self.fail(id, SpawnError::new(TermError::Expired)).await,
             },
             None => match self.host.spawn(self.controller, size).await {
                 Ok(t) => (t, None),
-                Err(e) => return self.fail(id, e),
+                Err(e) => return self.fail(id, e).await,
             },
         };
         let a = self.attach(id);
         let offset = {
             let mut s = term.lock();
             if s.killed {
-                drop(s);
-                return self.fail(id, SpawnError::new(TermError::Expired));
+                Err(SpawnError::new(TermError::Expired))
+            } else if s.attached.is_some() {
+                Err(SpawnError {
+                    error: TermError::Unavailable,
+                    detail: Some("terminal is already attached".into()),
+                })
+            } else {
+                if let Some(h) = s.detach_timer.take() {
+                    h.abort();
+                }
+                let from = match want {
+                    Some(w) if w <= s.end() => w.max(s.start),
+                    _ => s.start,
+                };
+                s.drain_to(from);
+                s.sent = s.start;
+                s.attached = Some(a);
+                s.generation += 1;
+                Ok(s.start)
             }
-            let from = match want {
-                Some(w) if w <= s.end() => w.max(s.start),
-                _ => s.start,
-            };
-            s.drain_to(from);
-            s.sent = s.start;
-            s.attached = Some(a);
-            s.generation += 1;
-            s.start
+        };
+        let offset = match offset {
+            Ok(o) => o,
+            Err(e) => return self.fail(id, e).await,
         };
         term.changed();
         if want.is_some() {
@@ -501,7 +585,8 @@ impl SessionTerms {
             token: term.token,
             offset,
             resumed: want.is_some(),
-        });
+        })
+        .await;
         let out = self.out.clone().expect("checked above");
         let task = OwnedTask(tokio::spawn(pump(term.clone(), self.host.clone(), out, a)));
         self.open.insert(id, (term, Some(task)));
@@ -608,10 +693,14 @@ async fn pump(term: Arc<Term>, host: Arc<TermHost>, out: Outbox, a: Attach) {
             }
             Step::Exit(code) => {
                 info!(id = a.id, ?code, "a remote terminal exited");
-                let _ = out.send(&HostMsg::Terminal(Some(TermEvent::Exited {
-                    id: a.id,
-                    code,
-                })));
+                send_reliable(
+                    &out,
+                    TermEvent::Exited {
+                        id: a.id,
+                        code,
+                    },
+                )
+                .await;
                 term.kill();
                 host.remove(&term);
                 return;

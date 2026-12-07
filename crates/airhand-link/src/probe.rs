@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::{Duration, Instant};
 
 use airhand_proto::probe::{FLAG_RESP, PROBE_LEN, ProbePacket};
 use airhand_proto::signal::{NodeLatency, RelayNodeSummary};
@@ -19,11 +19,35 @@ const SAMPLE_TIMEOUT: Duration = Duration::from_millis(500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_NODES: usize = 32;
 
-fn now_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0)
+fn usable_probe_addr(addr: SocketAddr) -> bool {
+    if addr.port() == 0 {
+        return false;
+    }
+    match addr.ip() {
+        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()),
+        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_multicast()),
+    }
+}
+
+async fn bind_and_connect(addrs: impl IntoIterator<Item = SocketAddr>) -> Option<UdpSocket> {
+    for raw in addrs {
+        let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+        if !usable_probe_addr(target) {
+            continue;
+        }
+        let bind_addr: SocketAddr = if target.is_ipv6() {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        };
+        let Ok(sock) = UdpSocket::bind(bind_addr).await else {
+            continue;
+        };
+        if sock.connect(target).await.is_ok() {
+            return Some(sock);
+        }
+    }
+    None
 }
 
 async fn probe_single(
@@ -34,31 +58,41 @@ async fn probe_single(
     if addr_str.is_empty() {
         return None;
     }
-    let (target, sock) = if let Some(ref up) = uplink {
+    let sock = if let Some(ref up) = uplink {
         let resolved = bypass::resolve_via_uplink(addr_str, up).await.ok()?;
-        let target = resolved.into_iter().find(|a| {
-            (a.is_ipv4() && up.v4_if_index.is_some())
-                || (a.is_ipv6() && up.v6_if_index.is_some())
-        })?;
-        let std_sock = crate::udp::bind_on_uplink_single(target, up).ok()?;
-        std_sock.set_nonblocking(true).ok()?;
-        let sock = UdpSocket::from_std(std_sock).ok()?;
-        (target, sock)
+        let mut connected = None;
+        for raw in resolved {
+            let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+            if !usable_probe_addr(target) {
+                continue;
+            }
+            if !((target.is_ipv4() && up.v4_if_index.is_some())
+                || (target.is_ipv6() && up.v6_if_index.is_some()))
+            {
+                continue;
+            }
+            let Ok(std_sock) = crate::udp::bind_on_uplink_single(target, up) else {
+                continue;
+            };
+            if std_sock.set_nonblocking(true).is_err() {
+                continue;
+            }
+            let Ok(sock) = UdpSocket::from_std(std_sock) else {
+                continue;
+            };
+            if sock.connect(target).await.is_ok() {
+                connected = Some(sock);
+                break;
+            }
+        }
+        connected?
     } else {
         let resolved = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr_str))
             .await
             .ok()?
             .ok()?;
-        let target = resolved.into_iter().next()?;
-        let bind_addr: SocketAddr = if target.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        };
-        let sock = UdpSocket::bind(bind_addr).await.ok()?;
-        (target, sock)
+        bind_and_connect(resolved).await?
     };
-    sock.connect(target).await.ok()?;
 
     let mut samples: Vec<u32> = Vec::with_capacity(PROBE_SAMPLES);
     let mut buf = [0u8; 64];
@@ -67,7 +101,7 @@ async fn probe_single(
             sleep(PROBE_INTERVAL).await;
         }
         let nonce: u64 = rand::random();
-        let req = ProbePacket::request(nonce, now_us()).encode();
+        let req = ProbePacket::request(nonce, crate::clock::now_us()).encode();
         let started = Instant::now();
         if sock.send(&req).await.is_err() {
             continue;
@@ -89,6 +123,7 @@ async fn probe_single(
                         break;
                     }
                 }
+                Ok(Ok(_)) => continue,
                 _ => break,
             }
         }
@@ -162,7 +197,7 @@ pub(crate) async fn resolve_reflectors_with_uplink(
     let mut out = Vec::new();
     for &raw in base {
         let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
-        if addr.port() != 0
+        if usable_probe_addr(addr)
             && (uplink.is_none() || !bypass::is_fake_or_tun_ip(addr.ip()))
             && !out.contains(&addr)
         {
@@ -180,29 +215,28 @@ pub(crate) async fn resolve_reflectors_with_uplink(
             if let Some(ref u) = up {
                 bypass::resolve_via_uplink(&addr_str, u)
                     .await
-                    .ok()
-                    .and_then(|v| v.into_iter().next())
+                    .ok()?
+                    .into_iter()
+                    .map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
+                    .find(|&addr| usable_probe_addr(addr) && !bypass::is_fake_or_tun_ip(addr.ip()))
             } else {
-                timeout(
+                let iter = timeout(
                     Duration::from_millis(1500),
                     tokio::net::lookup_host(addr_str),
                 )
                 .await
                 .ok()?
-                .ok()
-                .and_then(|mut iter| iter.next())
+                .ok()?;
+                iter.map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
+                    .find(|&addr| usable_probe_addr(addr))
             }
         });
     }
     while let Some(res) = set.join_next().await {
-        if let Ok(Some(raw)) = res {
-            let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
-            if addr.port() != 0
-                && (uplink.is_none() || !bypass::is_fake_or_tun_ip(addr.ip()))
-                && !out.contains(&addr)
-            {
-                out.push(addr);
-            }
+        if let Ok(Some(addr)) = res
+            && !out.contains(&addr)
+        {
+            out.push(addr);
         }
     }
     out

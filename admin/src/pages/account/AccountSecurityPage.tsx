@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { IconGitHub, IconGoogle, IconRefresh, IconUnlink, IconWeChat } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { PageHeader } from "../../components/Ui";
-import { api, oauthStartUrl } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { HealthInfo, OAuthIdentityView, OAuthProviderName, UserRecord, UserSessionView } from "../../lib/types";
@@ -18,9 +18,14 @@ interface AccountSecurityPageProps {
 export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpdated }: AccountSecurityPageProps) {
   const { lang, t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const [displayName, setDisplayName] = useState(user.displayName);
   const [email, setEmail] = useState(user.email);
+  const syncedUserRef = useRef({ id: user.id, displayName: user.displayName, email: user.email });
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [emailCode, setEmailCode] = useState("");
@@ -35,9 +40,27 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
   const [sessions, setSessions] = useState<UserSessionView[]>([]);
   const [loadingSecurity, setLoadingSecurity] = useState(true);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
   const { cooldown, setCooldown } = useEmailCode(setProfileError);
 
-  useEffect(() => { setDisplayName(user.displayName); setEmail(user.email); }, [user]);
+  useEffect(() => {
+    const prev = syncedUserRef.current;
+    if (user.id !== prev.id) {
+      setDisplayName(user.displayName);
+      setEmail(user.email);
+    } else {
+      if (user.displayName !== prev.displayName) {
+        setDisplayName((cur) => (cur === prev.displayName ? user.displayName : cur));
+      }
+      if (user.email !== prev.email) {
+        setEmail((cur) => (cur === prev.email ? user.email : cur));
+      }
+    }
+    syncedUserRef.current = { id: user.id, displayName: user.displayName, email: user.email };
+  }, [user.id, user.displayName, user.email]);
+
   useEffect(() => {
     if (!initialErrorCode) return setOauthError(null);
     const map = t.errors as Record<string, string>;
@@ -45,21 +68,42 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
   }, [initialErrorCode, t]);
 
   const loadSecurity = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoadingSecurity(true);
     try {
-      const [o, s] = await Promise.all([api.listOAuth(), api.listSessions()]);
-      setIdentities(o.identities); setSessions(s.sessions);
-    } catch (err) { toast(apiErrorMessage(err, t), "danger"); }
-    finally { setLoadingSecurity(false); }
-  }, [t, toast]);
+      const [o, s] = await Promise.all([api.listOAuth(ac.signal), api.listSessions(ac.signal)]);
+      if (reqSeqRef.current !== seq) return;
+      setIdentities(o.identities);
+      setSessions(s.sessions);
+    } catch (err) {
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      toastRef.current(apiErrorMessage(err, tRef.current), "danger");
+    } finally {
+      if (reqSeqRef.current === seq) setLoadingSecurity(false);
+    }
+  }, []);
 
-  useEffect(() => { void loadSecurity(); }, [loadSecurity]);
+  useEffect(() => {
+    void loadSecurity();
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [loadSecurity]);
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
     setProfileError(null); setSavingProfile(true);
     try {
-      onUserUpdated((await api.updateProfile({ displayName: displayName.trim(), email: email.trim() })).user);
+      const updated = (await api.updateProfile({ displayName: displayName.trim(), email: email.trim() })).user;
+      syncedUserRef.current = { id: updated.id, displayName: updated.displayName, email: updated.email };
+      setDisplayName(updated.displayName);
+      setEmail(updated.email);
+      onUserUpdated(updated);
       toast(t.security.profileSavedToast, "good");
     } catch (err) { setProfileError(apiErrorMessage(err, t)); } finally { setSavingProfile(false); }
   };
@@ -80,7 +124,11 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
     setProfileError(null); setVerifyingEmail(true);
     try {
       const res = await api.accountVerifyEmail({ email: email.trim() || undefined, code: emailCode.trim() });
-      setEmailCode(""); onUserUpdated(res.user); toast(t.security.emailVerifiedToast, "good");
+      setEmailCode("");
+      syncedUserRef.current = { id: res.user.id, displayName: res.user.displayName, email: res.user.email };
+      setEmail(res.user.email);
+      onUserUpdated(res.user);
+      toast(t.security.emailVerifiedToast, "good");
     } catch (err) { setProfileError(apiErrorMessage(err, t)); } finally { setVerifyingEmail(false); }
   };
 
@@ -183,11 +231,39 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
                 <div className="small muted ellipsis">{linked ? t.security.linkedAs.replace("{name}", linked.providerUsername || linked.providerEmail || linked.providerUid) : t.security.notLinked}</div>
                 <div>
                   {linked ? (
-                    <button type="button" className="btn btn-danger btn-sm" onClick={() => void api.unlinkOAuth(p.key).then(() => { toast(t.security.oauthUnlinkedToast, "good"); return loadSecurity(); }).catch((err) => setOauthError(apiErrorMessage(err, t)))}>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setOauthError(null);
+                        setBusyAction(`unlink:${p.key}`);
+                        void api.unlinkOAuth(p.key)
+                          .then(() => { toast(t.security.oauthUnlinkedToast, "good"); return loadSecurity(); })
+                          .catch((err) => setOauthError(apiErrorMessage(err, t)))
+                          .finally(() => setBusyAction((cur) => (cur === `unlink:${p.key}` ? null : cur)));
+                      }}
+                    >
                       <IconUnlink /><span>{t.security.unlinkBtn}</span>
                     </button>
                   ) : p.enabled ? (
-                    <a className="btn btn-secondary btn-sm" href={oauthStartUrl(p.key, { mode: "link", redirect: "/manage/account/security" })}>{p.icon}<span>{t.security.linkBtn}</span></a>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setOauthError(null);
+                        setBusyAction(`link:${p.key}`);
+                        void api.startOAuthLink(p.key, "/manage/account/security")
+                          .then((res) => { window.location.assign(res.authorizeUrl); })
+                          .catch((err) => {
+                            setOauthError(apiErrorMessage(err, t));
+                            setBusyAction((cur) => (cur === `link:${p.key}` ? null : cur));
+                          });
+                      }}
+                    >
+                      {p.icon}<span>{t.security.linkBtn}</span>
+                    </button>
                   ) : <span className="badge badge-neutral">{t.common.disabled}</span>}
                 </div>
               </div>
@@ -216,7 +292,22 @@ export function AccountSecurityPage({ user, health, initialErrorCode, onUserUpda
                     <td className="mono small muted">{s.ip || "—"}</td>
                     <td className="small muted num">{formatTimestamp(s.lastUsedAt, locale)}</td>
                     <td className="small muted num">{formatTimestamp(s.expiresAt, locale)}</td>
-                    <td><button type="button" className="btn btn-danger btn-sm" disabled={s.isCurrent} onClick={() => void api.revokeSession(s.id).then(() => { toast(t.security.sessionRevokedToast, "good"); return loadSecurity(); }).catch((err) => toast(apiErrorMessage(err, t), "danger"))}>{t.security.revokeBtn}</button></td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={s.isCurrent || busyAction === `revoke:${s.id}`}
+                        onClick={() => {
+                          setBusyAction(`revoke:${s.id}`);
+                          void api.revokeSession(s.id)
+                            .then(() => { toast(t.security.sessionRevokedToast, "good"); return loadSecurity(); })
+                            .catch((err) => toast(apiErrorMessage(err, t), "danger"))
+                            .finally(() => setBusyAction((cur) => (cur === `revoke:${s.id}` ? null : cur)));
+                        }}
+                      >
+                        {t.security.revokeBtn}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

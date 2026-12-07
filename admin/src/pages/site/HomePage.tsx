@@ -54,9 +54,9 @@ export function HomePage({ health, releaseInfo, navigate }: SiteHomePageProps) {
       case "windows":
         return { label: "Windows", link: matched.windowsSetup };
       case "macos":
-        return { label: "macOS", link: matched.macArm };
+        return { label: "macOS", link: matched.macArm.direct ? matched.macArm : matched.macX64 };
       case "linux":
-        return { label: "Linux", link: matched.linuxX64 };
+        return { label: "Linux", link: matched.linuxX64.direct ? matched.linuxX64 : matched.linuxArm64 };
       case "android":
         return { label: "Android", link: matched.androidApk };
       case "ios":
@@ -66,7 +66,7 @@ export function HomePage({ health, releaseInfo, navigate }: SiteHomePageProps) {
     }
   }, [visitorOs, matched]);
 
-  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "v0.4.7");
+  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "latest");
   const primaryHref = primaryOsMeta.link?.direct ? primaryOsMeta.link.url : null;
 
   const activeShot =

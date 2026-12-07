@@ -20,6 +20,7 @@ pub(crate) struct Mail<M> {
     slots: Vec<Option<Bytes>>,
     held: Vec<usize>,
     items: VecDeque<Item<M>>,
+    tail: Option<Bytes>,
     bytes: usize,
     pub closed: bool,
     pub finished: bool,
@@ -31,6 +32,7 @@ impl<M> Mail<M> {
             slots: vec![None; slots],
             held: vec![0; slots],
             items: VecDeque::new(),
+            tail: None,
             bytes: 0,
             closed: false,
             finished: false,
@@ -39,6 +41,10 @@ impl<M> Mail<M> {
 
     pub fn set(&mut self, slot: usize, bytes: Bytes) {
         self.slots[slot] = Some(bytes);
+    }
+
+    pub fn set_tail(&mut self, bytes: Bytes) {
+        self.tail = Some(bytes);
     }
 
     pub fn full(&self, limit: Limit, extra: usize) -> bool {
@@ -110,9 +116,11 @@ impl<M> Mail<M> {
                 return Some(b);
             }
         }
-        let item = self.items.pop_front()?;
-        self.taken(&item);
-        Some(item.bytes)
+        if let Some(item) = self.items.pop_front() {
+            self.taken(&item);
+            return Some(item.bytes);
+        }
+        self.tail.take()
     }
 
     fn taken(&mut self, item: &Item<M>) {
@@ -126,6 +134,7 @@ impl<M> Mail<M> {
         self.closed = true;
         self.items.clear();
         self.slots.iter_mut().for_each(|s| *s = None);
+        self.tail = None;
         self.held.iter_mut().for_each(|h| *h = 0);
         self.bytes = 0;
     }
@@ -155,6 +164,8 @@ impl<M> Mailbox<M> {
     pub async fn recv(&self, mut prepare: impl FnMut(&mut Mail<M>)) -> Option<Bytes> {
         loop {
             let notified = self.ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut m = self.lock();
                 if m.closed {

@@ -70,4 +70,41 @@ class SettingsTest {
         )
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+
+    @Test
+    fun trustedHostsRoundtripAndLegacyMigration() {
+        val s = Settings(
+            server = "B.Example.com:4433",
+            trustedServer = "a.example.com:4433",
+            trustedFp = "aa".repeat(32),
+            trustedHosts = mapOf("a.example.com:4433" to "aa".repeat(32), "b.example.com:4433" to "bb".repeat(32)),
+        )
+        assertEquals("bb".repeat(32), s.learnedFp)
+        assertEquals(s, Settings.parse(s.toJson()))
+        val trusts = s.trustsJson()
+        assertEquals("aa".repeat(32), trusts.getString("a.example.com:4433"))
+        assertEquals("bb".repeat(32), trusts.getString("b.example.com:4433"))
+
+        val legacy = JSONObject()
+            .put("server", "Legacy.Host:4433")
+            .put("trustedServer", "Legacy.Host:4433")
+            .put("trustedFp", "cc".repeat(32))
+        val migrated = Settings.parse(legacy)
+        assertEquals("cc".repeat(32), migrated.learnedFp)
+        assertEquals(mapOf("legacy.host:4433" to "cc".repeat(32)), migrated.trustedHosts)
+    }
+
+    @Test
+    fun secretFileAesGcmRoundtripAndTamperRejection() {
+        val kg = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+        val key = kg.generateKey()
+        val plaintext = """{"code":123456,"secret":"s3cr3t"}"""
+        val enc = SecretFile.encryptWithKey(plaintext, key)
+        assertTrue(enc.startsWith("AHK1:"))
+        assertEquals(plaintext, SecretFile.decryptWithKey(enc, key))
+
+        val tampered = enc.dropLast(1) + if (enc.last() == '0') '1' else '0'
+        assertEquals(null, SecretFile.decryptWithKey(tampered, key))
+        assertEquals(null, SecretFile.decryptWithKey("not-encrypted", key))
+    }
 }

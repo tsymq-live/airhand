@@ -34,7 +34,8 @@ pub mod reset {
 
 pub const fn wire_size(len: u64) -> u64 {
     let chunks = len.div_ceil(CHUNK as u64);
-    4 + chunks * (PREFIX + SEAL_OVERHEAD) as u64 + len
+    let overhead = chunks.saturating_mul((PREFIX + SEAL_OVERHEAD) as u64);
+    4u64.saturating_add(overhead).saturating_add(len)
 }
 
 open_enum! {
@@ -174,7 +175,12 @@ impl FileMsg {
 }
 
 pub fn valid_name(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && s.len() <= MAX_NAME && !s.contains(['/', '\\', '\0'])
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.len() <= MAX_NAME
+        && !s.contains(['/', '\\', '\0', ':'])
+        && !s.chars().any(char::is_control)
 }
 
 pub fn valid_path(path: &[String]) -> bool {
@@ -182,21 +188,31 @@ pub fn valid_path(path: &[String]) -> bool {
 }
 
 pub fn link_stays_inside(dir: &[String], target: &str) -> bool {
-    if target.is_empty() || target.starts_with('/') || target.contains('\\') || target.contains(':')
+    if target.is_empty()
+        || target.starts_with('/')
+        || target.contains(['\\', ':', '\0'])
+        || target.chars().any(char::is_control)
     {
         return false;
     }
     let mut depth = dir.len() as i64;
+    let mut seen_name = false;
     for part in target.split('/') {
         match part {
             "" | "." => {}
             ".." => {
+                if seen_name {
+                    return false;
+                }
                 depth -= 1;
                 if depth < 1 {
                     return false;
                 }
             }
-            _ => depth += 1,
+            _ => {
+                seen_name = true;
+                depth += 1;
+            }
         }
     }
     true
@@ -214,6 +230,7 @@ mod tests {
         assert_eq!(wire_size(CHUNK as u64 + 1), 4 + 2 * 28 + CHUNK as u64 + 1);
         let fifty = 50 << 20;
         assert_eq!(wire_size(fifty), 4 + 200 * 28 + fifty);
+        assert_eq!(wire_size(u64::MAX), u64::MAX);
     }
 
     #[test]
@@ -221,7 +238,7 @@ mod tests {
         let p = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(valid_path(&p(&["a", "b c", "中文.txt"])));
         assert!(!valid_path(&p(&[])));
-        for bad in ["", ".", "..", "a/b", "a\\b", "a\0"] {
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0", "D:", "a:b", "a\nb"] {
             assert!(!valid_name(bad), "{bad:?}");
             assert!(!valid_path(&p(&["ok", bad])), "{bad:?}");
         }
@@ -245,6 +262,9 @@ mod tests {
         assert!(link_stays_inside(&dir(&["proj", "a", "b"]), "../../c"));
         assert!(!link_stays_inside(&dir(&["proj", "a"]), "../../c"));
         assert!(!link_stays_inside(&dir(&["proj"]), ".."));
+        assert!(!link_stays_inside(&dir(&["proj", "sub"]), "s1/.."));
+        assert!(!link_stays_inside(&dir(&["proj", "a", "b"]), "../x/.."));
+        assert!(!link_stays_inside(&dir(&["proj"]), "a\0b"));
         assert!(!link_stays_inside(&dir(&["proj"]), "/usr/bin/python3"));
         assert!(!link_stays_inside(&dir(&["proj"]), "C:/Windows"));
         assert!(!link_stays_inside(&dir(&["proj"]), "a\\b"));

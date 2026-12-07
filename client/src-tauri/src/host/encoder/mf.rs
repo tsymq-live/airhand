@@ -9,7 +9,7 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
@@ -17,6 +17,20 @@ use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardM
 use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
 use crate::host::capture::{D3dSource, GpuFrame};
 use crate::host::gpu::{ResolvedWindowsGpu, resolved_windows_target};
+
+struct BufferLock<'a>(&'a IMFMediaBuffer);
+
+impl Drop for BufferLock<'_> {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.Unlock() };
+    }
+}
+
+enum Pull {
+    Frame(EncodedFrame),
+    StreamChanged,
+    NeedMoreInput,
+}
 
 fn subtype(c: Codec) -> GUID {
     match c {
@@ -44,9 +58,7 @@ fn ensure_init() -> Result<()> {
     if !mf_available() {
         bail!("Media Foundation (mfplat.dll) is missing");
     }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    crate::host::ensure_com_mta().context("CoInitializeEx")?;
     if *MF.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE).is_ok() }) {
         Ok(())
     } else {
@@ -713,6 +725,7 @@ impl MfEncoder {
         run_ltr_probe: bool,
         encode_timeout: Duration,
     ) -> Result<Self> {
+        let fps = fps.max(1);
         unsafe {
             let transform: IMFTransform = activate.ActivateObject().context("ActivateObject")?;
             let attrs = transform.GetAttributes().context("GetAttributes")?;
@@ -932,6 +945,9 @@ impl MfEncoder {
     }
 
     fn pump(&mut self, deadline: Instant) -> Result<()> {
+        if Instant::now() > deadline {
+            bail!("the hardware encoder didn't respond in time");
+        }
         let ev = self.events.as_ref().expect("async");
         match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(e) => {
@@ -984,12 +1000,20 @@ impl MfEncoder {
 
     fn make_input(&self, bgra: &[u8]) -> Result<IMFSample> {
         let (w, h) = (self.info.width, self.info.height);
+        let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if bgra.len() < expected {
+            bail!("input BGRA buffer too small: {} < {expected}", bgra.len());
+        }
         let y_len = (w * h) as usize;
         let len = y_len + y_len / 2;
         unsafe {
             let buf = MFCreateMemoryBuffer(len as u32)?;
             let mut ptr = std::ptr::null_mut();
             buf.Lock(&mut ptr, None, None)?;
+            let lock = BufferLock(&buf);
+            if ptr.is_null() {
+                bail!("IMFMediaBuffer::Lock returned null pointer");
+            }
             let dst = std::slice::from_raw_parts_mut(ptr, len);
             let (y, uv) = dst.split_at_mut(y_len);
             let mut img = YuvBiPlanarImageMut {
@@ -1008,7 +1032,7 @@ impl MfEncoder {
                 YuvStandardMatrix::Bt709,
                 YuvConversionMode::Balanced,
             );
-            buf.Unlock()?;
+            drop(lock);
             r.map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
             buf.SetCurrentLength(len as u32)?;
             self.sample(&buf)
@@ -1022,7 +1046,9 @@ impl MfEncoder {
                 if force_key {
                     let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32));
                 } else if self.ltr_slots > 0 {
-                    if let Some(i) = ltr.recover {
+                    if let Some(i) = ltr.recover
+                        && i < 16
+                    {
                         api.SetValue(
                             &CODECAPI_AVEncVideoUseLTRFrame,
                             &VARIANT::from(1u32 << i | 1 << 16),
@@ -1038,7 +1064,10 @@ impl MfEncoder {
         }
         if self.events.is_none() {
             unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
-            return self.pull();
+            return match self.pull()? {
+                Pull::Frame(f) => Ok(Some(f)),
+                Pull::StreamChanged | Pull::NeedMoreInput => Ok(None),
+            };
         }
 
         let deadline = Instant::now() + self.encode_timeout;
@@ -1052,13 +1081,15 @@ impl MfEncoder {
                 self.pump(deadline)?;
             }
             self.have_output -= 1;
-            if let Some(f) = self.pull()? {
-                return Ok(Some(f));
+            match self.pull()? {
+                Pull::Frame(f) => return Ok(Some(f)),
+                Pull::StreamChanged => continue,
+                Pull::NeedMoreInput => return Ok(None),
             }
         }
     }
 
-    fn pull(&mut self) -> Result<Option<EncodedFrame>> {
+    fn pull(&mut self) -> Result<Pull> {
         for _ in 0..3 {
             let sample = if self.provides_samples {
                 None
@@ -1081,7 +1112,9 @@ impl MfEncoder {
             drop(unsafe { ManuallyDrop::take(&mut out[0].pEvents) });
             match r {
                 Ok(()) => {}
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    return Ok(Pull::NeedMoreInput);
+                }
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     unsafe {
                         let ty = self.transform.GetOutputAvailableType(0, 0)?;
@@ -1089,16 +1122,16 @@ impl MfEncoder {
                         self.seq_header = Self::sequence_header(&self.transform);
                     }
                     if self.events.is_some() {
-                        return Ok(None);
+                        return Ok(Pull::StreamChanged);
                     }
                     continue;
                 }
                 Err(e) => bail!("ProcessOutput: {e}"),
             }
             let Some(sample) = sample else {
-                return Ok(None);
+                return Ok(Pull::NeedMoreInput);
             };
-            return unsafe { self.read_sample(&sample) }.map(Some);
+            return unsafe { self.read_sample(&sample) }.map(Pull::Frame);
         }
         bail!("the hardware encoder keeps changing its output format")
     }
@@ -1109,8 +1142,16 @@ impl MfEncoder {
             let mut ptr = std::ptr::null_mut();
             let mut len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut len))?;
-            let mut data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-            buf.Unlock()?;
+            let lock = BufferLock(&buf);
+            let mut data = if len == 0 {
+                Vec::new()
+            } else {
+                if ptr.is_null() {
+                    bail!("IMFMediaBuffer::Lock returned null pointer");
+                }
+                std::slice::from_raw_parts(ptr, len as usize).to_vec()
+            };
+            drop(lock);
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
             let ltr = sample
                 .GetUINT32(&MFSampleExtension_LongTermReferenceFrameInfo)

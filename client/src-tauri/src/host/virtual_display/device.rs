@@ -1,3 +1,6 @@
+use std::fs::OpenOptions;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -8,13 +11,19 @@ use windows::Win32::Foundation::{
     HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    SetSecurityInfo,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
-    TokenElevation,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+    PSECURITY_DESCRIPTOR, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+    TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
-use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, WRITE_DAC,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, HSTRING, Owned, PCWSTR};
 use winreg::RegKey;
@@ -30,7 +39,7 @@ pub const RECORD: &str = r"SOFTWARE\AirhandPlus\VirtualDisplay";
 const DRIVER_KEY: &str = r"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
 const SAVED_VDD_PATH_STATE: &str = "SavedVddPathState";
 const SAVED_VDD_PATH: &str = "SavedVddPath";
-const SETTINGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)";
+const SETTINGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;LS)(A;OICI;FR;;;AU)";
 
 pub fn settings_dir() -> PathBuf {
     let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
@@ -163,14 +172,133 @@ pub(super) fn set_isolated(on: bool) {
     }
 }
 
+struct LocalAllocGuard(PSECURITY_DESCRIPTOR);
+
+impl Drop for LocalAllocGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                LocalFree(Some(HLOCAL(self.0.0)));
+            }
+        }
+    }
+}
+
+fn ensure_not_reparse_point(path: &Path) -> Result<()> {
+    let meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        bail!("refusing to follow reparse point at {}", path.display());
+    }
+    Ok(())
+}
+
+fn harden_existing_dir_acl(dir: &Path) -> Result<()> {
+    ensure_not_reparse_point(dir)?;
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(SETTINGS_SDDL),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )?;
+        let _sd_guard = LocalAllocGuard(sd);
+
+        let mut dacl_present = BOOL(0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut dacl_defaulted = BOOL(0);
+        GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)?;
+        ensure!(
+            dacl_present.as_bool() && !dacl.is_null(),
+            "SETTINGS_SDDL produced no DACL"
+        );
+
+        let handle = Owned::new(CreateFileW(
+            &HSTRING::from(dir.as_os_str()),
+            WRITE_DAC.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )?);
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        GetFileInformationByHandle(*handle, &mut info)?;
+        ensure!(
+            info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+            "refusing to follow reparse point at {}",
+            dir.display()
+        );
+        let err = SetSecurityInfo(
+            *handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl as *const ACL),
+            None,
+        );
+        ensure!(
+            err.0 == 0,
+            "SetSecurityInfo({}, DACL): win32 error {}",
+            dir.display(),
+            err.0
+        );
+    }
+    Ok(())
+}
+
+fn write_no_reparse(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
+            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+            "refusing to write through reparse point at {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("inspecting {}", path.display())),
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .with_context(|| format!("inspecting {}", path.display()))?;
+    ensure!(
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+        "refusing to write through reparse point at {}",
+        path.display()
+    );
+    file.set_len(0)
+        .and_then(|()| file.write_all(content.as_bytes()))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
 fn make_settings_dir() -> Result<PathBuf> {
     let dir = settings_dir();
-    if dir.is_dir() {
-        return Ok(dir);
-    }
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
+        ensure_not_reparse_point(parent)?;
+    }
+    match std::fs::symlink_metadata(&dir) {
+        Ok(_) => {
+            ensure_not_reparse_point(&dir)?;
+            ensure!(
+                dir.is_dir(),
+                "{} exists and is not a directory",
+                dir.display()
+            );
+            harden_existing_dir_acl(&dir)?;
+            return Ok(dir);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("inspecting {}", dir.display())),
     }
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -180,17 +308,25 @@ fn make_settings_dir() -> Result<PathBuf> {
             &mut sd,
             None,
         )?;
+        let _sd_guard = LocalAllocGuard(sd);
         let sa = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0,
             bInheritHandle: BOOL(0),
         };
         let r = CreateDirectoryW(&HSTRING::from(dir.as_path()), Some(&sa));
-        LocalFree(Some(HLOCAL(sd.0)));
-        if let Err(e) = r
-            && !dir.is_dir()
-        {
-            return Err(e).with_context(|| format!("creating {}", dir.display()));
+        if let Err(e) = r {
+            if std::fs::symlink_metadata(&dir).is_ok() {
+                ensure_not_reparse_point(&dir)?;
+                ensure!(
+                    dir.is_dir(),
+                    "{} exists and is not a directory",
+                    dir.display()
+                );
+                harden_existing_dir_acl(&dir)?;
+            } else {
+                return Err(e).with_context(|| format!("creating {}", dir.display()));
+            }
         }
     }
     Ok(dir)
@@ -203,10 +339,10 @@ pub(super) fn write_settings(
 ) -> Result<Vec<(u32, u32)>> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, super::vdd_path::settings_xml(count, modes, gpu_name))
+    write_no_reparse(&path, &super::vdd_path::settings_xml(count, modes, gpu_name))
         .with_context(|| format!("writing {}", path.display()))?;
     let legacy = dir.join("option.txt");
-    if let Err(e) = std::fs::write(&legacy, super::vdd_path::option_txt(count, modes)) {
+    if let Err(e) = write_no_reparse(&legacy, &super::vdd_path::option_txt(count, modes)) {
         warn!("writing {}: {e}", legacy.display());
     }
     Ok(resolution_list(modes))

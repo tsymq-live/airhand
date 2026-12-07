@@ -18,6 +18,7 @@ import {
   isFullscreenBusy,
   isFullscreenTransitioning,
   loadDevices,
+  lockApp,
   openRemoteRequest,
   refreshCloudDevicesIfStale,
   refreshSettings,
@@ -55,10 +56,10 @@ function Console() {
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
-    });
-    void api.serverStatus().then(store.setServer);
+    }).catch(() => {});
+    void api.serverStatus().then(store.setServer).catch(() => {});
     const unUpdate = api.updates?.onChanged(store.setUpdate);
-    void api.updates?.status().then(store.setUpdate);
+    void api.updates?.status().then(store.setUpdate).catch(() => {});
     const unSettings = initSettings();
     const unGpu = api.gpuSettings?.onChange(store.setGpu);
     void api.gpuSettings?.status().then(store.setGpu, () => {});
@@ -67,7 +68,7 @@ function Console() {
     const decodersReady = supportedDecoders().then((decoders) => {
       store.setDecoders(decoders);
       api.setDecoderProfiles?.(matchedDecoderProfiles());
-    });
+    }).catch(() => {});
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
     const unClose = api.frame?.onCloseRequested(allowClose);
@@ -98,10 +99,12 @@ function Console() {
     window.addEventListener("focus", onFocusRefresh);
     document.addEventListener("visibilitychange", onVisibilityRefresh);
     const onKey = (e: KeyboardEvent) => {
-      if (store.get().appLocked) return;
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
-      } else if (handleConsoleShortcut(e, false)) {
+        return;
+      }
+      if (store.get().appLocked) return;
+      if (handleConsoleShortcut(e, false)) {
         e.preventDefault();
       }
     };
@@ -168,7 +171,7 @@ function Console() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reset = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => store.setAppLocked(true), ms);
+      timer = setTimeout(() => lockApp(), ms);
     };
     reset();
     const events = ["pointerdown", "keydown", "wheel", "mousemove"] as const;

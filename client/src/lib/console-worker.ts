@@ -2,7 +2,7 @@ import { AckCoalescer, ackMessage } from "./ack";
 import type { Codec } from "./api";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
-import { applyDecoderProfiles, type DecoderProfiles } from "./codec";
+import { applyDecoderProfiles, supportedDecoders, type DecoderProfiles } from "./codec";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
@@ -17,6 +17,7 @@ export type ToWorker =
   | { t: "binary"; data: ArrayBuffer }
   | { t: "view"; id: number; canvas: OffscreenCanvas }
   | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas }
+  | { t: "dropCanvas"; id: number; stream: number }
   | { t: "drop"; id: number }
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
   | { t: "bind"; ch: number; id: number }
@@ -55,6 +56,10 @@ const MAX_BUFFERED = 2 * 1024 * 1024;
 const MAX_BUFFERED_FILES = 512 * 1024;
 const KEYFRAME_GAP_MS = 500;
 const STATS_MS = 1000;
+
+if (typeof VideoDecoder !== "undefined" && typeof supportedDecoders === "function") {
+  void supportedDecoders();
+}
 
 interface Chan {
   ch: number;
@@ -117,6 +122,7 @@ class View {
     }
     this.audio.reset();
     this.sync.reset();
+    this.audio.setExtraDelay(0);
   }
 
   updateSync() {
@@ -172,11 +178,19 @@ function post(m: FromWorker, transfer: Transferable[] = []) {
 const fileQueue: ArrayBuffer[] = [];
 let fileTimer: ReturnType<typeof setTimeout> | null = null;
 
+function clearFileQueue() {
+  fileQueue.length = 0;
+  if (fileTimer !== null) {
+    clearTimeout(fileTimer);
+    fileTimer = null;
+  }
+}
+
 function pumpFiles() {
   if (fileTimer !== null) return;
   while (fileQueue.length > 0) {
     if (ws?.readyState !== WebSocket.OPEN) {
-      fileQueue.length = 0;
+      clearFileQueue();
       return;
     }
     if (ws.bufferedAmount > MAX_BUFFERED_FILES) {
@@ -200,17 +214,34 @@ function send(data: string | ArrayBuffer) {
 }
 
 function open(url: string) {
+  const prev = ws;
+  ws = null;
+  clearFileQueue();
+  if (prev) {
+    prev.onopen = null;
+    prev.onmessage = null;
+    prev.onclose = null;
+    try {
+      prev.close(1000, "reopening");
+    } catch {
+    }
+  }
   const s = new WebSocket(url);
   s.binaryType = "arraybuffer";
   ws = s;
-  s.onopen = () => post({ t: "open" });
+  s.onopen = () => {
+    if (ws !== s) return;
+    post({ t: "open" });
+  };
   s.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
+    if (ws !== s) return;
     if (typeof e.data === "string") post({ t: "text", text: e.data });
     else onBinary(e.data);
   };
   s.onclose = () => {
     if (ws !== s) return;
     ws = null;
+    clearFileQueue();
     for (const ch of [...chans.keys()]) unbind(ch);
     post({ t: "closed" });
   };
@@ -275,7 +306,7 @@ function unbind(ch: number) {
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
     chan.view.chan = null;
-    for (const s of chan.view.screens.values()) s.video.reset();
+    chan.view.reset();
   }
 }
 
@@ -324,6 +355,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   switch (m.t) {
     case "canvas":
       view.addCanvas(m.stream, m.canvas);
+      return;
+    case "dropCanvas":
+      view.screens.get(m.stream)?.video.dispose();
+      view.screens.delete(m.stream);
       return;
     case "drop":
       if (view.chan) unbind(view.chan.ch);

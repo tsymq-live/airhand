@@ -3,7 +3,7 @@ import Foundation
 final class AvSync {
     private struct VideoSample { var atNs: Int64; var offsetNs: Int64 }
 
-    private let lock = NSLock()
+    private let lock = UnfairLock()
     private(set) var enabled = false
     private(set) var extraMs = 0
     private var audioNs: Int64?
@@ -38,8 +38,24 @@ final class AvSync {
         lastUpdateNs = .min
     }
 
+    func tryExtraMs() -> Int? {
+        guard lock.tryLock() else { return nil }
+        defer { lock.unlock() }
+        return extraMs
+    }
+
+    func tryAudioClock(token: Int64, hostUs: Int64, localNs: Int64, appliedMs: Double, nowNs: Int64) {
+        guard lock.tryLock() else { return }
+        defer { lock.unlock() }
+        applyAudioClockLocked(token: token, hostUs: hostUs, localNs: localNs, appliedMs: appliedMs, nowNs: nowNs)
+    }
+
     func onAudioClock(token: Int64, hostUs: Int64, localNs: Int64, appliedMs: Double, nowNs: Int64) {
         lock.lock(); defer { lock.unlock() }
+        applyAudioClockLocked(token: token, hostUs: hostUs, localNs: localNs, appliedMs: appliedMs, nowNs: nowNs)
+    }
+
+    private func applyAudioClockLocked(token: Int64, hostUs: Int64, localNs: Int64, appliedMs: Double, nowNs: Int64) {
         guard token == generation else { return }
         let off = localNs - hostUs * 1000
         if let old = audioNs, abs(off - old) <= 40 * Self.ms {

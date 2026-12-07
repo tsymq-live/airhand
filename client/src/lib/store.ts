@@ -47,7 +47,8 @@ export type Confirm =
   | null
   | { kind: "close"; sessions: number }
   | { kind: "newCode" }
-  | { kind: "forgetPaired"; n: number };
+  | { kind: "forgetPaired"; n: number }
+  | { kind: "uninstall" };
 
 export type AuthModalMode = "login" | "register" | "forgot";
 
@@ -85,6 +86,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
 
 export function loadEnhance(): EnhanceLevel {
   try {
@@ -109,6 +111,14 @@ export function loadScrollStyle(): ScrollStyle {
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
+  }
+}
+
+export function loadLockOnOpen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(LOCK_ON_OPEN_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -150,7 +160,7 @@ let state: State = {
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
   settings: null,
-  appLocked: false,
+  appLocked: loadLockOnOpen(),
   account: null,
   cloud: null,
   cloudLoading: false,
@@ -261,13 +271,21 @@ export const store = {
     saveLocal(ENHANCE_KEY, enhance);
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
+    saveLocal(
+      LOCK_ON_OPEN_KEY,
+      settings.security.appLockEnabled && settings.security.appLockOnOpen && settings.security.hasLockPassword ? "1" : "0",
+    );
     set({ settings, enhance, localCursor, scrollStyle });
     if (enhance !== prev.enhance) for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
     if (localCursor !== prev.localCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   setAppLocked: (appLocked: boolean) => {
     set({ appLocked });
-    for (const s of state.sessions.filter(isDesktop)) s.setAppLocked(appLocked);
+    for (const s of state.sessions) {
+      if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
+        (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(appLocked);
+      }
+    }
   },
   setHomeTab: (homeTab: HomeTab) => set({ homeTab }),
   setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),
@@ -296,14 +314,21 @@ export const store = {
     const view = state.view === "new" ? state.sessions[state.sessions.length - 1].id : state.view;
     set({ draft: null, view });
   },
-  add: (s: Session) =>
+  add: (s: Session) => {
+    if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
+      (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(state.appLocked);
+    }
     set({
       sessions: [...state.sessions, s],
       view: s.id,
       draft: null,
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
-    }),
+    });
+  },
   addAfter: (afterId: string, s: Session) => {
+    if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
+      (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(state.appLocked);
+    }
     const idx = state.sessions.findIndex((x) => x.id === afterId);
     const sessions = [...state.sessions];
     if (idx >= 0) sessions.splice(idx + 1, 0, s);

@@ -109,19 +109,24 @@ export function AuthDialog() {
   const [showConfirmPwd, setShowConfirmPwd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [browserLoginUrl, setBrowserLoginUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (cooldown <= 0) return;
     const timer = window.setInterval(() => setCooldown((p) => (p <= 1 ? 0 : p - 1)), 1000);
     return () => window.clearInterval(timer);
-  }, [cooldown]);
+  }, [cooldown > 0]);
+
+  useEffect(() => {
+    if (!pendingTicket || signedIn) setBrowserLoginUrl(null);
+  }, [pendingTicket, signedIn]);
 
   useEffect(() => {
     if (!pendingTicket) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       void pollBrowserLogin().then(
-        (res) => { if (!cancelled && res.status === "approved") { setError(null); setBusy(false); } },
+        (res) => { if (!cancelled && res.status === "approved") { setError(null); setBusy(false); setBrowserLoginUrl(null); } },
         (err) => { if (!cancelled) { setError(mapAuthError(t, err)); setBusy(false); } },
       );
     }, 1500);
@@ -138,7 +143,7 @@ export function AuthDialog() {
 
   useEffect(() => {
     if (!mode || signedIn) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) store.closeAuth(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) { setBrowserLoginUrl(null); store.closeAuth(); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mode, signedIn, busy]);
@@ -158,7 +163,7 @@ export function AuthDialog() {
 
   const resetEmailState = () => { setEmailCode(""); setCooldown(0); setCodeSent(false); setChallenge(null); setResetDone(false); };
   const switchMode = (next: AuthModalMode) => { setError(null); setConfirmPassword(""); setShowPwd(false); setShowConfirmPwd(false); resetEmailState(); store.openAuth(next); };
-  const handleClose = () => { if (!busy) { setError(null); resetEmailState(); store.closeAuth(); } };
+  const handleClose = () => { if (!busy) { setError(null); setBrowserLoginUrl(null); resetEmailState(); store.closeAuth(); } };
 
   const runBusy = async (fn: () => Promise<unknown>, onErr?: (err: unknown) => void) => {
     setBusy(true); setError(null);
@@ -351,7 +356,12 @@ export function AuthDialog() {
           <div className="auth-pending-box">
             <span className="spinner large" />
             <p className="muted small">{t("account.browserWaiting")}</p>
-            <button type="button" className="ghost-btn small" onClick={() => { setError(null); void cancelBrowserLogin().catch(() => {}); }}>{t("account.cancelBrowser")}</button>
+            {browserLoginUrl && (
+              <a href={browserLoginUrl} target="_blank" rel="noopener noreferrer" className="secondary-btn small">
+                {t("account.openBrowserLink")}
+              </a>
+            )}
+            <button type="button" className="ghost-btn small" onClick={() => { setError(null); setBrowserLoginUrl(null); void cancelBrowserLogin().catch(() => {}); }}>{t("account.cancelBrowser")}</button>
           </div>
         ) : effectiveMode === "setup" ? (
           <form className="auth-form" onSubmit={onSubmitSetup}>
@@ -434,7 +444,7 @@ export function AuthDialog() {
               </button>
             </form>
             <div className="auth-divider"><span>{t("account.orDivider")}</span></div>
-            <button type="button" className="auth-oauth-btn" disabled={busy} onClick={() => !busy && void runBusy(() => startBrowserLogin())}>
+            <button type="button" className="auth-oauth-btn" disabled={busy} onClick={() => !busy && void runBusy(async () => { const res = await startBrowserLogin(); setBrowserLoginUrl(res.loginUrl && /^https?:\/\//i.test(res.loginUrl) ? res.loginUrl : null); })}>
               <IconExternalLink size={15} />
               <span>{providers.length > 0 ? t("account.loginBrowserOAuth", { providers: providers.join(" / ") }) : t("account.loginBrowserAlt")}</span>
             </button>
@@ -448,7 +458,7 @@ export function AuthDialog() {
             <div className="auth-disabled-actions">
               <button type="button" className="secondary-btn" onClick={() => switchMode("login")}>{t("account.backToLogin")}</button>
               {providers.length > 0 && (
-                <button type="button" className="ghost-btn small" disabled={busy} onClick={() => !busy && void runBusy(() => startBrowserLogin())}>
+                <button type="button" className="ghost-btn small" disabled={busy} onClick={() => !busy && void runBusy(async () => { const res = await startBrowserLogin(); setBrowserLoginUrl(res.loginUrl && /^https?:\/\//i.test(res.loginUrl) ? res.loginUrl : null); })}>
                   <IconExternalLink size={14} /><span>{t("account.loginBrowserOAuth", { providers: providers.join(" / ") })}</span>
                 </button>
               )}

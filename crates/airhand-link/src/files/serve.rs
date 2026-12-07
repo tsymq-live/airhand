@@ -12,24 +12,41 @@ use airhand_proto::framing::PREFIX;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use bytes::Bytes;
 use quinn::{SendStream, VarInt, WriteError};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::AbortHandle;
 use tracing::debug;
 
 use super::{Inner, Provider};
 use crate::lanes::open_lane;
+use crate::secure::Sealer;
 
 const KEEP_OFFERS: usize = 2;
 const KEEP_TREES: usize = 8;
+const MAX_CONCURRENT_LISTS: usize = 4;
 const PAGE_BYTES: usize = 1 << 20;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+const CREDIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
 pub(super) struct Local {
     next_clip: u32,
     offers: VecDeque<Arc<Offer>>,
     last_fetch: Option<u32>,
     serving: HashMap<u32, Serving>,
+    list_tasks: HashMap<u32, AbortHandle>,
+    list_permits: Arc<Semaphore>,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Self {
+            next_clip: 0,
+            offers: VecDeque::new(),
+            last_fetch: None,
+            serving: HashMap::new(),
+            list_tasks: HashMap::new(),
+            list_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_LISTS)),
+        }
+    }
 }
 
 pub(super) struct Offer {
@@ -101,11 +118,10 @@ pub(super) fn withdraw(inner: &Arc<Inner>) {
     inner.pending.send_replace(None);
 }
 
-fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
+fn find_in_local(l: &Local, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
     if !valid_path(path) {
         return Err(FileError::Invalid);
     }
-    let l = inner.local.lock().unwrap();
     let offer = l
         .offers
         .iter()
@@ -117,6 +133,14 @@ fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileErr
     Ok(offer.clone())
 }
 
+fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
+    if !valid_path(path) {
+        return Err(FileError::Invalid);
+    }
+    let l = inner.local.lock().unwrap();
+    find_in_local(&l, clip, path)
+}
+
 pub(super) fn list(
     inner: &Arc<Inner>,
     req: u32,
@@ -125,12 +149,22 @@ pub(super) fn list(
     recursive: bool,
     cursor: u32,
 ) {
-    let offer = match find(inner, clip, &path) {
-        Ok(o) => o,
-        Err(e) => return inner.send(listing_error(req, e)),
+    let (offer, permit) = {
+        let Ok(offer) = find(inner, clip, &path) else {
+            return inner.send(listing_error(
+                req,
+                find(inner, clip, &path).err().unwrap_or(FileError::Invalid),
+            ));
+        };
+        let l = inner.local.lock().unwrap();
+        let Ok(permit) = l.list_permits.clone().try_acquire_owned() else {
+            return inner.send(listing_error(req, FileError::Busy));
+        };
+        (offer, permit)
     };
-    let inner = inner.clone();
-    inner.rt.clone().spawn(async move {
+    let inner_task = inner.clone();
+    let task = inner.rt.spawn(async move {
+        let _permit = permit;
         let tree = {
             let offer = offer.clone();
             tokio::task::spawn_blocking(move || offer.tree(&path, recursive))
@@ -141,8 +175,15 @@ pub(super) fn list(
             Ok(all) => page(req, &all, cursor as usize),
             Err(e) => listing_error(req, e),
         };
-        inner.send(msg);
+        inner_task.send(msg);
+        inner_task.local.lock().unwrap().list_tasks.remove(&req);
     });
+    let mut l = inner.local.lock().unwrap();
+    if inner.is_closed() {
+        task.abort();
+    } else if let Some(prev) = l.list_tasks.insert(req, task.abort_handle()) {
+        prev.abort();
+    }
 }
 
 fn listing_error(req: u32, error: FileError) -> FileMsg {
@@ -207,13 +248,13 @@ impl Offer {
         *self.relay_ok.get_or_init(|| {
             let mut total = 0u64;
             for item in &self.items {
-                total += item.size;
+                total = total.saturating_add(item.size);
                 if total > limit {
                     return false;
                 }
                 if item.kind == FileKind::Dir {
                     match walk(&*self.provider, &item.path, Some(limit - total)) {
-                        Ok((_, size)) => total += size,
+                        Ok((_, size)) => total = total.saturating_add(size),
                         Err(_) => return false,
                     }
                     if total > limit {
@@ -247,7 +288,7 @@ fn walk(
                     continue;
                 }
             }
-            total += e.size;
+            total = total.saturating_add(e.size);
             out.push(FileEntry { path, ..e });
             if out.len() > MAX_TREE {
                 return Err(FileError::TooMany);
@@ -263,26 +304,29 @@ fn walk(
 pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
     let fetch = req.fetch;
     let started = (|| {
-        {
-            let mut l = inner.local.lock().unwrap();
-            if l.last_fetch.is_some_and(|last| fetch <= last) {
-                return Err(FileError::Invalid);
-            }
-            l.last_fetch = Some(fetch);
-            if l.serving.len() >= MAX_SERVING {
-                return Err(FileError::Busy);
-            }
-        }
-        let offer = find(inner, req.clip, &req.path)?;
-        if req.offset > req.size {
+        if !valid_path(&req.path) || req.offset > req.size || fetch == 0 {
             return Err(FileError::Invalid);
         }
+        let mut l = inner.local.lock().unwrap();
+        let offer = find_in_local(&l, req.clip, &req.path)?;
+        if l.last_fetch.is_some_and(|last| fetch <= last) {
+            return Err(FileError::Invalid);
+        }
+        if l.serving.len() >= MAX_SERVING {
+            return Err(FileError::Busy);
+        }
+        let sealer = inner.keys.sealer(fetch).map_err(|_| FileError::Invalid)?;
+        l.last_fetch = Some(fetch);
         let (credit, credit_rx) = watch::channel(req.until);
         let (cancel, cancel_rx) = watch::channel(false);
-        let mut l = inner.local.lock().unwrap();
-        let task = inner
-            .rt
-            .spawn(serve_one(inner.clone(), offer, req, credit_rx, cancel_rx));
+        let task = inner.rt.spawn(serve_one(
+            inner.clone(),
+            offer,
+            req,
+            sealer,
+            credit_rx,
+            cancel_rx,
+        ));
         l.serving.insert(
             fetch,
             Serving {
@@ -328,6 +372,10 @@ pub(super) fn close(inner: &Inner) {
         s.cancel.send_replace(true);
         s.task.abort();
     }
+    for (_, h) in l.list_tasks.drain() {
+        h.abort();
+    }
+    l.list_permits.close();
     l.offers.clear();
 }
 
@@ -349,6 +397,7 @@ async fn serve_one(
     inner: Arc<Inner>,
     offer: Arc<Offer>,
     req: Request,
+    sealer: Sealer,
     mut credit: watch::Receiver<u64>,
     mut cancel: watch::Receiver<bool>,
 ) {
@@ -356,7 +405,7 @@ async fn serve_one(
     let name = req.path.last().cloned().unwrap_or_default();
     let mut stream: Option<SendStream> = None;
     let r = tokio::select! {
-        r = send_file(&inner, &offer, &req, &mut credit, &mut stream) => r,
+        r = send_file(&inner, &offer, &req, sealer, &mut credit, &mut stream) => r,
         _ = cancel.wait_for(|c| *c) => Err(Stop::Cancelled),
     };
     let code = |c: u32| VarInt::from_u32(c);
@@ -395,6 +444,7 @@ async fn send_file(
     inner: &Arc<Inner>,
     offer: &Arc<Offer>,
     req: &Request,
+    mut sealer: Sealer,
     credit: &mut watch::Receiver<u64>,
     stream: &mut Option<SendStream>,
 ) -> Result<(), Stop> {
@@ -433,13 +483,22 @@ async fn send_file(
             .map_err(|_| Stop::Broken)?,
     );
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
-    let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
     while pos < req.size {
-        let until = *credit
-            .wait_for(|u| *u > pos)
-            .await
-            .map_err(|_| Stop::Broken)?;
+        let until = tokio::select! {
+            res = tokio::time::timeout(CREDIT_TIMEOUT, credit.wait_for(|u| *u > pos)) => {
+                match res {
+                    Ok(Ok(u)) => *u,
+                    _ => return Err(Stop::Broken),
+                }
+            }
+            stopped = s.stopped() => {
+                return Err(match stopped {
+                    Ok(Some(c)) => Stop::Stopped(c),
+                    _ => Stop::Broken,
+                });
+            }
+        };
         let n = (until - pos).min(CHUNK as u64).min(req.size - pos) as usize;
         let (r, frame) = tokio::task::spawn_blocking(move || {
             let mut frame = Vec::with_capacity(PREFIX + n + SEAL_OVERHEAD);

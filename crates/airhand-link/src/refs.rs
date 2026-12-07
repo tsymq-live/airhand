@@ -29,7 +29,12 @@ impl KeyframeGate {
 }
 
 pub fn recover_wait(srtt_ms: f64) -> Duration {
-    Duration::from_secs_f64(((srtt_ms * 2.0 + 100.0) / 1000.0).max(0.3))
+    let srtt = if srtt_ms.is_finite() {
+        srtt_ms
+    } else {
+        100.0
+    };
+    Duration::from_secs_f64(((srtt * 2.0 + 100.0) / 1000.0).max(0.3))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -114,6 +119,7 @@ impl Refs {
     }
 
     pub fn plan(&mut self, slots: u8, now: Instant) -> Plan {
+        let slots = slots.min(u16::BITS as u8);
         if self.slots.len() != slots as usize {
             self.slots = vec![None; slots as usize];
             self.marked_at = None;
@@ -185,7 +191,7 @@ impl Refs {
         } else if let Some(i) = plan.recover {
             let base = self.slots.get(i as usize).copied().flatten().map(|s| s.seq);
             match (base, report) {
-                (Some(base), Some(r)) if r.used == 1 << i => {
+                (Some(base), Some(r)) if 1u16.checked_shl(u32::from(i)) == Some(r.used) => {
                     for (j, s) in self.slots.iter_mut().enumerate() {
                         if j != i as usize
                             && let Some(s) = s
@@ -434,5 +440,32 @@ mod tests {
         r.encoded(1, false, Plan::default(), Some(LtrReport::default()), now);
         assert!(r.lost(0, 50.0, now));
         assert_eq!(r.plan(2, now).recover, Some(1));
+    }
+
+    #[test]
+    fn high_slot_counts_clamp_safely_without_shift_overflow() {
+        let mut r = Refs::default();
+        let now = Instant::now();
+        let p = r.plan(32, now);
+        assert_eq!(p.mark, Some(0));
+        r.encoded(1, true, Plan::default(), None, now);
+        for s in 2..=20 {
+            let mark_slot = (s - 2) as u8;
+            let plan = r.plan(32, now);
+            r.encoded(
+                s,
+                false,
+                plan,
+                Some(LtrReport {
+                    marked: (mark_slot < 20).then_some(mark_slot),
+                    used: 0,
+                }),
+                now,
+            );
+        }
+        assert!(r.lost(16, 50.0, now));
+        let recover_plan = r.plan(32, now);
+        assert!(recover_plan.recover.is_none_or(|i| i < 16));
+        let _ = r.encoded(21, false, recover_plan, None, now);
     }
 }

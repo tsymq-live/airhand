@@ -72,7 +72,10 @@ static void apply(NSArray<NSNumber *> *wanted, uint64_t ticket) {
 
     uint32_t numbers[MAX_COVERS];
     size_t n = 0;
-    for (NSWindow *w in keep.allValues) numbers[n++] = (uint32_t)w.windowNumber;
+    for (NSWindow *w in keep.allValues) {
+        NSInteger wn = w.windowNumber;
+        if (wn > 0) numbers[n++] = (uint32_t)wn;
+    }
     qsort(numbers, n, sizeof numbers[0], compareNumbers);
     os_unfair_lock_lock(&shownLock);
     bool changed = n != shownCount || memcmp(numbers, shown, n * sizeof numbers[0]) != 0;
@@ -105,4 +108,13 @@ size_t ah_cover_windows(uint32_t *windows, size_t capacity) {
     memcpy(windows, shown, (n < capacity ? n : capacity) * sizeof shown[0]);
     os_unfair_lock_unlock(&shownLock);
     return n;
+}
+
+void ah_run_on_main_async(void (*fn)(void *), void *ctx) {
+    if (!fn) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            fn(ctx);
+        }
+    });
 }

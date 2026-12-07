@@ -169,7 +169,7 @@ class AirhandApp : Application() {
         val now = settings.value
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
-        val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
+        val trustReset = old.learnedFp != null && now.learnedFp == null
         if (old.server != now.server) {
             account.onServerSwitched(now.server)
         }

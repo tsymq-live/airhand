@@ -502,7 +502,7 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
-  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
+  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number } | null) {
     const input = new RemoteInput(
       screen,
       () => this.sid !== null && !this.disposed && !this.appLocked,
@@ -606,7 +606,7 @@ export class RemoteSession implements GamepadTarget {
     this.attemptAt = performance.now();
     let info;
     const sent = this.effectiveSettings();
-    const audio = this.audioEnabled && this.foreground;
+    const audio = this.audioEnabled && this.foreground && !this.appLocked;
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
@@ -1323,7 +1323,8 @@ export class RemoteSession implements GamepadTarget {
 
   private placeCanvases(displays: number[]) {
     const n = Math.min(displays.length, MAX_STREAMS);
-    if (n > 0 && displays.slice(0, n).every((d) => this.homeOf(d))) this.dropPopout(this.displays[displays[0]].name);
+    const first = this.displays[displays[0]];
+    if (n > 0 && first && displays.slice(0, n).every((d) => this.homeOf(d))) this.dropPopout(first.name);
     for (let i = 0; i < n; i++) {
       const home = this.homeOf(displays[i]);
       if (this.canvases[i] && this.canvasHome[i] === home) continue;
@@ -1334,6 +1335,13 @@ export class RemoteSession implements GamepadTarget {
       this.sentLayouts[i] = "";
       this.view.addCanvas(i, c);
     }
+    for (let i = n; i < this.canvases.length; i++) {
+      this.canvases[i]?.remove();
+      this.view.removeCanvas?.(i);
+    }
+    this.canvases.length = n;
+    this.canvasHome.length = n;
+    this.sentLayouts.length = n;
   }
 
   private homeOf(display: number): Popout | null {
@@ -1343,21 +1351,21 @@ export class RemoteSession implements GamepadTarget {
 
   private get mainStreams(): number[] {
     const out: number[] = [];
-    for (let i = 0; i < this.streamCount; i++) if (!this.canvasHome[i]) out.push(i);
+    for (let i = 0; i < this.streamCount; i++) if (!this.canvasHome[i] && this.canvases[i]) out.push(i);
     return out;
   }
 
-  private locate(x: number, y: number): { x: number; y: number; stream: number } {
+  private locate(x: number, y: number): { x: number; y: number; stream: number } | null {
     const main = this.mainStreams;
     const hit = hitTest(main.map((i) => this.canvases[i].getBoundingClientRect()), x, y);
-    return hit ? { x: hit.x, y: hit.y, stream: main[hit.index] } : { x: 0, y: 0, stream: main[0] ?? 0 };
+    return hit ? { x: hit.x, y: hit.y, stream: main[hit.index] } : null;
   }
 
-  private locatePopout(popout: Popout, x: number, y: number): { x: number; y: number; stream: number } {
+  private locatePopout(popout: Popout, x: number, y: number): { x: number; y: number; stream: number } | null {
     const i = this.canvasHome.indexOf(popout);
     const c = this.canvases[i];
     const hit = c ? hitTest([c.getBoundingClientRect()], x, y) : null;
-    return hit ? { x: hit.x, y: hit.y, stream: i } : { x: 0, y: 0, stream: Math.max(0, i) };
+    return hit ? { x: hit.x, y: hit.y, stream: i } : null;
   }
 
   private wanted(): number[] {
@@ -1450,7 +1458,8 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private syncGamepads() {
-    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    const want =
+      this.foreground && this.interactive && !this.appLocked && this.sid !== null && !this.disposed && this.gamepadState !== null;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1583,7 +1592,7 @@ export class RemoteSession implements GamepadTarget {
 
   private syncMic() {
     const want =
-      this.micEnabled && this.foreground && this.sid !== null && !this.disposed
+      this.micEnabled && this.foreground && !this.appLocked && this.sid !== null && !this.disposed
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -1636,7 +1645,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private syncAudio() {
-    const want = this.audioEnabled && this.foreground && this.sid !== null && !this.disposed;
+    const want = this.audioEnabled && this.foreground && !this.appLocked && this.sid !== null && !this.disposed;
     if (want === this.audioOn) return;
     this.audioOn = want;
     if (want) this.audio.enable();
@@ -1671,6 +1680,9 @@ export class RemoteSession implements GamepadTarget {
     if (locked) {
       for (const inp of this.inputs) inp.releaseAll();
     }
+    this.syncAudio();
+    this.syncMic();
+    this.syncGamepads();
   }
 
   updateSettings(s: QualitySettings, fromUser = true) {
@@ -1766,8 +1778,8 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
     };
     popout.onReady = () => {
-      this.opening.delete(name);
-      if (this.disposed || this.popouts.has(name) || !this.displays.some((d) => d.name === name)) popout.close();
+      if (this.opening.get(name) === popout) this.opening.delete(name);
+      if (this.disposed || this.sid === null || this.state === "closed" || this.popouts.has(name) || !this.displays.some((d) => d.name === name)) popout.close();
       else this.attachPopout(name, popout);
     };
     this.emit();
@@ -1789,7 +1801,7 @@ export class RemoteSession implements GamepadTarget {
     popout.onChange = () => this.emit();
     this.releaseAll();
     this.popoutsChanged();
-    popout.focus();
+    if (!this.appLocked) popout.focus();
   }
 
   private dropPopout(name: string) {
@@ -1829,7 +1841,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setClipboardSync(v: boolean) {
-    if (this.clipboardSync === v) return;
+    if (this.disposed || this.clipboardSync === v) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
     this.markPrefsChanged();
@@ -1921,8 +1933,12 @@ export class RemoteSession implements GamepadTarget {
     this.focus();
   }
 
-  focus() { this.input.focus(); }
-  private releaseAll() { this.input.releaseAll(); }
+  focus() {
+    if (!this.appLocked && !this.disposed) this.input.focus();
+  }
+  private releaseAll() {
+    for (const inp of this.inputs) inp.releaseAll();
+  }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
 
   private reportTelemetry() {

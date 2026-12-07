@@ -243,16 +243,9 @@ class TerminalSession(
     }
 
     private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
-        var quickNulls = 0
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
-            val t0 = SystemClock.elapsedRealtime()
-            val b = Native.ctlPollSession(h, sid, 250)
-            if (b == null) {
-                if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
-                continue
-            }
-            quickNulls = 0
+            val b = Native.ctlPollSession(h, sid, 250) ?: return Problem("sessionEnded") to true
             if (b.isEmpty() || b[0] != '{'.code.toByte()) continue
             val e = runCatching { JSONObject(String(b, Charsets.UTF_8)) }.getOrNull() ?: continue
             if (e.optString("type") == "closed") {

@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-use airhand_proto::files::{FileEntry, FileError, FileKind, link_stays_inside};
+use airhand_proto::files::{FileEntry, FileError, FileKind, link_stays_inside, valid_name};
 use fuser::{
     BackgroundSession, FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyData,
     ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request,
@@ -23,9 +24,15 @@ use super::{Source, SourceFile};
 const TTL: Duration = Duration::from_secs(1);
 const KEEP: usize = 4;
 const ROOT: u64 = 1;
+const MAX_NODES: usize = 100_000;
+const MAX_HANDLES: usize = 256;
+const MAX_READ_SIZE: usize = 1 << 20;
+const READ_WORKERS: usize = 8;
+const READ_QUEUE: usize = 64;
 
 struct Node {
     key: u64,
+    parent: u64,
     path: Vec<String>,
     kind: FileKind,
     size: u64,
@@ -34,22 +41,64 @@ struct Node {
     children: Option<Vec<(String, u64)>>,
 }
 
-#[derive(Default)]
 struct State {
     sources: Vec<(u64, Arc<dyn Source>)>,
-    nodes: Vec<Node>,
+    nodes: HashMap<u64, Node>,
+    next_ino: u64,
     handles: HashMap<u64, Arc<Mutex<Box<dyn SourceFile>>>>,
     next_fh: u64,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl State {
-    fn node(&self, ino: u64) -> Option<&Node> {
-        self.nodes.get(ino.checked_sub(1)? as usize)
+    fn new() -> Self {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            ROOT,
+            Node {
+                key: 0,
+                parent: ROOT,
+                path: Vec::new(),
+                kind: FileKind::Dir,
+                size: 0,
+                mtime: None,
+                target: None,
+                children: None,
+            },
+        );
+        Self {
+            sources: Vec::new(),
+            nodes,
+            next_ino: ROOT + 1,
+            handles: HashMap::new(),
+            next_fh: 0,
+        }
     }
 
-    fn add(&mut self, n: Node) -> u64 {
-        self.nodes.push(n);
-        self.nodes.len() as u64
+    fn node(&self, ino: u64) -> Option<&Node> {
+        self.nodes.get(&ino)
+    }
+
+    fn add(&mut self, n: Node) -> Result<u64, i32> {
+        if self.nodes.len() >= MAX_NODES {
+            return Err(libc::ENOMEM);
+        }
+        let ino = self.next_ino;
+        self.next_ino = self.next_ino.checked_add(1).ok_or(libc::ENOSPC)?;
+        self.nodes.insert(ino, n);
+        Ok(ino)
+    }
+
+    fn prune_key(&mut self, key: u64) {
+        self.nodes.retain(|&ino, n| ino == ROOT || n.key != key);
+        if let Some(root) = self.nodes.get_mut(&ROOT) {
+            root.children = None;
+        }
     }
 
     fn source(&self, key: u64) -> Option<Arc<dyn Source>> {
@@ -102,6 +151,57 @@ fn key_name(key: u64) -> String {
     format!("{key:x}")
 }
 
+struct ReadJob {
+    file: Arc<Mutex<Box<dyn SourceFile>>>,
+    offset: u64,
+    len: usize,
+    reply: ReplyData,
+}
+
+fn read_pool() -> &'static std::sync::mpsc::SyncSender<ReadJob> {
+    static POOL: OnceLock<std::sync::mpsc::SyncSender<ReadJob>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE);
+        let rx = Arc::new(Mutex::new(rx));
+        for idx in 0..READ_WORKERS {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("airhand-fuse-read-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let rx = rx.lock().unwrap();
+                            rx.recv()
+                        };
+                        let Ok(job) = job else { break };
+                        let mut f = job.file.lock().unwrap();
+                        f.seek(job.offset);
+                        let mut buf = vec![0u8; job.len];
+                        let mut got = 0;
+                        let mut err = None;
+                        while got < buf.len() {
+                            match f.read(&mut buf[got..]) {
+                                Ok(0) => break,
+                                Ok(n) => got += n,
+                                Err(e) => {
+                                    err = Some(errno(e));
+                                    break;
+                                }
+                            }
+                        }
+                        drop(f);
+                        if let Some(e) = err {
+                            job.reply.error(e);
+                        } else {
+                            job.reply.data(&buf[..got]);
+                        }
+                    }
+                });
+        }
+        tx
+    })
+}
+
 struct Fs(Arc<Mutex<State>>);
 
 impl Fs {
@@ -129,32 +229,63 @@ impl Fs {
         };
         let mut st = self.0.lock().unwrap();
         if ino == ROOT {
+            if let Some(c) = st.node(ROOT).and_then(|n| n.children.as_ref()) {
+                return Ok(c.clone());
+            }
             let keys: Vec<u64> = st.sources.iter().map(|(k, _)| *k).collect();
             let mut out = Vec::new();
+            let mut added = Vec::new();
             for key in keys {
                 let existing = st
                     .nodes
                     .iter()
-                    .position(|n| n.key == key && n.path.is_empty())
-                    .map(|i| i as u64 + 1);
-                let ino = existing.unwrap_or_else(|| {
-                    st.add(Node {
+                    .find(|&(i, n)| *i != ROOT && n.key == key && n.path.is_empty())
+                    .map(|(&i, _)| i);
+                let child_ino = match existing {
+                    Some(i) => i,
+                    None => match st.add(Node {
                         key,
+                        parent: ROOT,
                         path: Vec::new(),
                         kind: FileKind::Dir,
                         size: 0,
                         mtime: None,
                         target: None,
                         children: None,
-                    })
-                });
-                out.push((key_name(key), ino));
+                    }) {
+                        Ok(i) => {
+                            added.push(i);
+                            i
+                        }
+                        Err(err) => {
+                            for i in added {
+                                st.nodes.remove(&i);
+                            }
+                            return Err(err);
+                        }
+                    },
+                };
+                out.push((key_name(key), child_ino));
+            }
+            if let Some(root) = st.nodes.get_mut(&ROOT) {
+                root.children = Some(out.clone());
             }
             return Ok(out);
         }
+        if !st.nodes.contains_key(&ino) {
+            return Err(libc::ENOENT);
+        }
+        if let Some(c) = st.node(ino).and_then(|n| n.children.as_ref()) {
+            return Ok(c.clone());
+        }
         let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut added = Vec::new();
         for e in entries {
             let name = e.name().to_string();
+            if !valid_name(&name) || !seen.insert(name.clone()) {
+                continue;
+            }
             if e.kind == FileKind::Link
                 && !e
                     .target
@@ -168,18 +299,31 @@ impl Fs {
             }
             let mut full = path.clone();
             full.push(name.clone());
-            let ino = st.add(Node {
+            match st.add(Node {
                 key,
+                parent: ino,
                 path: full,
                 kind: e.kind,
                 size: e.size,
                 mtime: e.mtime,
                 target: e.target,
                 children: None,
-            });
-            out.push((name, ino));
+            }) {
+                Ok(child_ino) => {
+                    added.push(child_ino);
+                    out.push((name, child_ino));
+                }
+                Err(err) => {
+                    for i in added {
+                        st.nodes.remove(&i);
+                    }
+                    return Err(err);
+                }
+            }
         }
-        st.nodes[ino as usize - 1].children = Some(out.clone());
+        if let Some(parent_node) = st.nodes.get_mut(&ino) {
+            parent_node.children = Some(out.clone());
+        }
         Ok(out)
     }
 }
@@ -203,8 +347,10 @@ impl Filesystem for Fs {
             Ok(c) => match c.iter().find(|(n, _)| n == name) {
                 Some((_, ino)) => {
                     let st = self.0.lock().unwrap();
-                    let n = st.node(*ino).expect("listed");
-                    reply.entry(&TTL, &attr(*ino, n), 0);
+                    match st.node(*ino) {
+                        Some(n) => reply.entry(&TTL, &attr(*ino, n), 0),
+                        None => reply.error(libc::ENOENT),
+                    }
                 }
                 None => reply.error(libc::ENOENT),
             },
@@ -236,13 +382,17 @@ impl Filesystem for Fs {
         offset: i64,
         mut reply: ReplyDirectory,
     ) {
+        if offset < 0 {
+            return reply.error(libc::EINVAL);
+        }
         let children = match self.children(ino) {
             Ok(c) => c,
             Err(e) => return reply.error(e),
         };
         let st = self.0.lock().unwrap();
+        let parent_ino = st.node(ino).map_or(ROOT, |n| n.parent);
         let mut all = vec![(ino, FileType::Directory, ".".to_string())];
-        all.push((ROOT, FileType::Directory, "..".to_string()));
+        all.push((parent_ino, FileType::Directory, "..".to_string()));
         for (name, child) in children {
             let kind = match st.node(child).map(|n| n.kind) {
                 Some(FileKind::Dir) => FileType::Directory,
@@ -264,6 +414,9 @@ impl Filesystem for Fs {
             return reply.error(libc::EROFS);
         }
         let mut st = self.0.lock().unwrap();
+        if st.handles.len() >= MAX_HANDLES {
+            return reply.error(libc::EMFILE);
+        }
         let Some(n) = st.node(ino) else {
             return reply.error(libc::ENOENT);
         };
@@ -292,23 +445,24 @@ impl Filesystem for Fs {
         _lock_owner: Option<u64>,
         reply: ReplyData,
     ) {
+        let Ok(offset) = u64::try_from(offset) else {
+            return reply.error(libc::EINVAL);
+        };
         let Some(file) = self.0.lock().unwrap().handles.get(&fh).cloned() else {
             return reply.error(libc::EBADF);
         };
-        std::thread::spawn(move || {
-            let mut f = file.lock().unwrap();
-            f.seek(offset.max(0) as u64);
-            let mut buf = vec![0u8; size as usize];
-            let mut got = 0;
-            while got < buf.len() {
-                match f.read(&mut buf[got..]) {
-                    Ok(0) => break,
-                    Ok(n) => got += n,
-                    Err(e) => return reply.error(errno(e)),
-                }
-            }
-            reply.data(&buf[..got]);
-        });
+        let len = (size as usize).min(MAX_READ_SIZE);
+        let job = ReadJob {
+            file,
+            offset,
+            len,
+            reply,
+        };
+        match read_pool().try_send(job) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(job)) => job.reply.error(libc::EBUSY),
+            Err(std::sync::mpsc::TrySendError::Disconnected(job)) => job.reply.error(libc::EIO),
+        }
     }
 
     fn release(
@@ -336,30 +490,79 @@ static MOUNT: OnceLock<Option<Mounted>> = OnceLock::new();
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn base() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("airhand-plus-clip")
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        && !dir.is_empty()
+        && Path::new(&dir).is_absolute()
+    {
+        return PathBuf::from(dir).join("airhand-plus-clip");
+    }
+    std::env::temp_dir().join(format!("airhand-plus-clip-{}", uid_gid().0))
+}
+
+fn ensure_owned_private_dir(path: &Path) -> std::io::Result<()> {
+    let uid = uid_gid().0;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path is not a real directory",
+        ));
+    }
+    if meta.uid() != uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "directory is not owned by the current user",
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn clean_stale(base: &Path) {
+    let uid = uid_gid().0;
+    let Ok(meta) = std::fs::symlink_metadata(base) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+        return;
+    }
     let Ok(dirs) = std::fs::read_dir(base) else {
         return;
     };
+    let self_pid = std::process::id();
     for d in dirs.flatten() {
-        let alive = d
+        let path = d.path();
+        let Ok(dmeta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if dmeta.file_type().is_symlink() || !dmeta.is_dir() || dmeta.uid() != uid {
+            continue;
+        }
+        let Some(pid) = d
             .file_name()
             .to_str()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|s| s.parse::<u32>().ok())
-            .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
-        if alive {
+        else {
+            continue;
+        };
+        if pid == self_pid || Path::new(&format!("/proc/{pid}")).exists() {
             continue;
         }
         let _ = std::process::Command::new("fusermount3")
             .arg("-uz")
-            .arg(d.path())
+            .arg(&path)
             .status();
-        let _ = std::fs::remove_dir(d.path());
+        let _ = std::fs::remove_dir(&path);
     }
     let _ = std::fs::remove_dir(base);
 }
@@ -400,24 +603,21 @@ fn mount() -> Option<&'static Mounted> {
 }
 
 fn mount_at(base: &Path) -> Option<Mounted> {
+    if let Err(e) = ensure_owned_private_dir(base) {
+        tracing::warn!("can't prepare {}: {e}", base.display());
+        return None;
+    }
     clean_stale(base);
+    if let Err(e) = ensure_owned_private_dir(base) {
+        tracing::warn!("can't prepare {}: {e}", base.display());
+        return None;
+    }
     let dir = base.join(std::process::id().to_string());
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = ensure_owned_private_dir(&dir) {
         tracing::warn!("can't create {}: {e}", dir.display());
         return None;
     }
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(base, std::fs::Permissions::from_mode(0o700));
-    let state = Arc::new(Mutex::new(State::default()));
-    state.lock().unwrap().add(Node {
-        key: 0,
-        path: Vec::new(),
-        kind: FileKind::Dir,
-        size: 0,
-        mtime: None,
-        target: None,
-        children: None,
-    });
+    let state = Arc::new(Mutex::new(State::new()));
     let options = [
         MountOption::RO,
         MountOption::FSName("airhand-plus".into()),
@@ -450,18 +650,27 @@ pub fn apply(source: Arc<dyn Source>) {
             let items = source.items();
             {
                 let mut st = m.state.lock().unwrap();
-                st.sources.retain(|(k, _)| *k != key);
+                if st.sources.iter().any(|(k, _)| *k == key) {
+                    st.sources.retain(|(k, _)| *k != key);
+                    st.prune_key(key);
+                }
                 st.sources.push((key, source.clone()));
                 while st.sources.len() > KEEP {
-                    st.sources.remove(0);
+                    let (evicted, _) = st.sources.remove(0);
+                    st.prune_key(evicted);
                 }
-                st.nodes[0].children = None;
+                if let Some(root) = st.nodes.get_mut(&ROOT) {
+                    root.children = None;
+                }
             }
             let dir = m.dir.join(key_name(key));
+            let mut seen = HashSet::new();
             let paths: Vec<PathBuf> = items
                 .iter()
                 .filter(|i| matches!(i.kind, FileKind::File | FileKind::Dir))
-                .map(|i| dir.join(i.name()))
+                .map(|i| i.name())
+                .filter(|name| valid_name(name) && seen.insert(*name))
+                .map(|name| dir.join(name))
                 .collect();
             if let Err(e) = owner().set(key, paths) {
                 tracing::warn!("can't put the peer's files on the clipboard: {e:#}");
@@ -475,10 +684,10 @@ pub fn withdraw(key: u64) {
     if owner().owns(key) {
         owner().clear();
     }
-    if let Some(m) = mount() {
+    if let Some(m) = MOUNT.get().and_then(Option::as_ref) {
         let mut st = m.state.lock().unwrap();
         st.sources.retain(|(k, _)| *k != key);
-        st.nodes[0].children = None;
+        st.prune_key(key);
     }
 }
 
@@ -879,5 +1088,72 @@ mod tests {
             "file:///run/a%20b/%E4%B8%AD.txt"
         );
         assert_eq!(uri(Path::new("/x/y-z_1.~")), "file:///x/y-z_1.~");
+    }
+
+    #[test]
+    fn state_prunes_nodes_on_eviction_and_enforces_limits() {
+        let mut st = State::new();
+        let make_node = |key: u64, parent: u64, name: &str| Node {
+            key,
+            parent,
+            path: vec![name.into()],
+            kind: FileKind::File,
+            size: 1,
+            mtime: None,
+            target: None,
+            children: None,
+        };
+        let ino1 = st.add(make_node(1, ROOT, "a")).unwrap();
+        let ino2 = st.add(make_node(2, ROOT, "b")).unwrap();
+        if let Some(root) = st.nodes.get_mut(&ROOT) {
+            root.children = Some(vec![("1".into(), ino1), ("2".into(), ino2)]);
+        }
+        st.prune_key(1);
+        assert!(st.node(ROOT).is_some());
+        assert!(st.node(ROOT).unwrap().children.is_none());
+        assert!(st.node(ino1).is_none());
+        assert!(st.node(ino2).is_some());
+
+        while st.nodes.len() < MAX_NODES {
+            st.add(make_node(3, ROOT, "fill")).unwrap();
+        }
+        assert_eq!(st.add(make_node(3, ROOT, "overflow")), Err(libc::ENOMEM));
+    }
+
+    #[test]
+    fn ensure_owned_private_dir_rejects_symlinks_and_tightens_mode() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!(
+            "airhand-clip-perm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _guard = TempDir(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+
+        let target = base.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_owned_private_dir(&target).unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(&target).unwrap().mode() & 0o777,
+            0o700
+        );
+
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(ensure_owned_private_dir(&link).is_err());
+
+        let file = base.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(ensure_owned_private_dir(&file).is_err());
     }
 }

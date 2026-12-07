@@ -1,8 +1,6 @@
 use anyhow::{Context, Result, bail};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::core::GUID;
 
 use std::time::{Duration, Instant};
@@ -31,8 +29,8 @@ impl Loopback {
     }
 
     fn open_with(auto_convert: bool) -> Result<Self> {
+        crate::host::ensure_com_mta().context("CoInitializeEx")?;
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .context("can't create MMDeviceEnumerator")?;
@@ -116,6 +114,13 @@ impl Loopback {
                 let mut qpc = 0u64;
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
+                struct ReleaseBufferGuard<'a>(&'a IAudioCaptureClient, u32);
+                impl Drop for ReleaseBufferGuard<'_> {
+                    fn drop(&mut self) {
+                        let _ = unsafe { self.0.ReleaseBuffer(self.1) };
+                    }
+                }
+                let release_guard = ReleaseBufferGuard(&self.capture, frames);
                 if first.is_none() && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                     let before = Duration::from_secs_f64(
                         (out.len() - base) as f64 / 2.0 / AUDIO_SAMPLE_RATE as f64,
@@ -133,6 +138,7 @@ impl Loopback {
                     ))
                 };
                 self.conv.push(bytes, frames as usize, out);
+                std::mem::forget(release_guard);
                 self.capture.ReleaseBuffer(frames)?;
             }
         }
@@ -345,7 +351,7 @@ impl Converter {
         }
         if self.fmt.rate == AUDIO_SAMPLE_RATE {
             out.extend(tmp.iter().flatten());
-        } else {
+        } else if !tmp.is_empty() {
             let n = tmp.len();
             let at = |i: usize| if i == 0 { self.prev } else { tmp[i - 1] };
             loop {

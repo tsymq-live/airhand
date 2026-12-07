@@ -601,6 +601,7 @@ export interface ClientSettingsBackend {
   setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
   setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
   verifyLockPassword(password: string): Promise<LockVerifyResult>;
+  lockApp?(): Promise<boolean>;
   setProxy?(input: ProxySettingsInput): Promise<ProxySettingsView>;
   testProxy?(input: ProxySettingsInput): Promise<ProxyTestResult>;
   hostAction?(action: HostSettingsAction, value?: boolean): Promise<AllSettingsSnapshot>;

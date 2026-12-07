@@ -2,12 +2,13 @@ import { useEffect, useRef } from "react";
 import { quit, runHostSettingsAction } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { store, useStore, type Confirm } from "../lib/store";
-import { IconKey, IconPower, IconRefresh } from "./Icons";
+import { IconKey, IconPower, IconRefresh, IconTrash } from "./Icons";
 
 const ICONS = {
   close: IconPower,
   newCode: IconRefresh,
   forgetPaired: IconKey,
+  uninstall: IconTrash,
 } as const;
 
 function run(c: NonNullable<Confirm>) {
@@ -22,6 +23,10 @@ function run(c: NonNullable<Confirm>) {
     case "forgetPaired":
       store.setConfirm(null);
       void runHostSettingsAction("forgetPaired").catch((err) => console.warn("forgetPaired failed", err));
+      return;
+    case "uninstall":
+      store.setConfirm(null);
+      void runHostSettingsAction("uninstall").catch((err) => console.warn("uninstall failed", err));
       return;
   }
 }

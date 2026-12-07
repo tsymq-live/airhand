@@ -320,6 +320,23 @@ pub async fn run<E, S, F>(
         rekey: false,
     };
     loop {
+        while let Ok(cmd) = cmds.try_recv() {
+            match cmd {
+                HostCmd::NewCode => {
+                    id.reclaim = None;
+                    id.rekey = false;
+                    events.kicked(cmd);
+                    events.released().await;
+                }
+                HostCmd::KickAll => {
+                    if id.reclaim.is_some() {
+                        id.rekey = true;
+                    }
+                    events.kicked(cmd);
+                }
+                HostCmd::RefreshAuth => {}
+            }
+        }
         reconnect.begin();
         let result = connect_once(&link, keep, &mut id, &*events, &session, &mut cmds).await;
         events.offline();
@@ -475,6 +492,16 @@ where
         let _ = probe_tx.try_send(sig.relay_nodes);
     }
 
+    const MAX_SESSIONS: usize = 32;
+    const SIGNAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+    async fn write_signal(send: &mut quinn::SendStream, msg: &ClientMsg) -> Result<()> {
+        tokio::time::timeout(SIGNAL_WRITE_TIMEOUT, write_msg(send, msg))
+            .await
+            .map_err(|_| anyhow!("timed out writing a signaling message"))??;
+        Ok(())
+    }
+
     let mut sessions: JoinSet<u64> = JoinSet::new();
     let alt_local_addr = sig.alt_direct.as_ref().and_then(|a| a.endpoint.local_addr().ok());
     let debug_reg = Arc::new(HostDebugRegistry::new(
@@ -489,7 +516,7 @@ where
         tokio::select! {
             Some(latencies) = lat_rx.recv() => {
                 debug_reg.set_latencies(&latencies);
-                write_msg(&mut sig.send, &ClientMsg::ReportLatency { latencies }).await?;
+                write_signal(&mut sig.send, &ClientMsg::ReportLatency { latencies }).await?;
             }
             msg = rx.recv() => match msg {
                 Some(ServerMsg::Incoming {
@@ -501,6 +528,19 @@ where
                     same_account,
                     relays,
                 }) => {
+                    while let Some(done) = sessions.try_join_next() {
+                        if let Ok(id) = done {
+                            events.ended(id);
+                        }
+                    }
+                    if sessions.len() >= MAX_SESSIONS {
+                        warn!(
+                            session_id,
+                            sessions = sessions.len(),
+                            "ignoring incoming session: too many concurrent sessions"
+                        );
+                        continue;
+                    }
                     info!(session_id, name = %peer.name, ip = %peer.ip, same_account, relays = relays.len(), "controller wants to connect");
                     let run = session(Incoming {
                         conn: sig.conn.clone(),
@@ -534,7 +574,7 @@ where
                     events.registered(got, true).await;
                     id.rekey = std::mem::take(&mut rekey_again);
                     if id.rekey {
-                        write_msg(&mut sig.send, &ClientMsg::Rekey { secret }).await?;
+                        write_signal(&mut sig.send, &ClientMsg::Rekey { secret }).await?;
                     }
                     info!(code, "the server changed this host's secret, old reconnect tokens are void");
                 }
@@ -548,7 +588,7 @@ where
                 Some(ServerMsg::SessionDebugRequest { req_id, session_id }) => {
                     let envelope = debug_reg.collect(session_id);
                     let payload_json = serde_json::to_string(&envelope).unwrap_or_default();
-                    write_msg(
+                    write_signal(
                         &mut sig.send,
                         &ClientMsg::SessionDebugReport {
                             req_id,
@@ -572,7 +612,7 @@ where
             Some(cmd) = cmds.recv() => {
                 info!(?cmd, "command from the local user");
                 if cmd == HostCmd::RefreshAuth {
-                    write_msg(
+                    write_signal(
                         &mut sig.send,
                         &ClientMsg::Authenticate {
                             token: events.auth_token(),
@@ -587,7 +627,7 @@ where
                     } else {
                         id.rekey = true;
                         let saved = reclaim.expect("set when registered");
-                        write_msg(&mut sig.send, &ClientMsg::Rekey { secret: saved.secret }).await?;
+                        write_signal(&mut sig.send, &ClientMsg::Rekey { secret: saved.secret }).await?;
                     }
                 }
                 events.kicked(cmd);

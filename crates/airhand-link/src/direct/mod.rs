@@ -133,7 +133,14 @@ pub(crate) fn usable_ip(ip: IpAddr) -> bool {
         return false;
     }
     match ip {
-        IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
+        IpAddr::V4(ip) => {
+            let [a, ..] = ip.octets();
+            !(ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || a == 0
+                || a >= 240)
+        }
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),
     }
 }
@@ -161,11 +168,12 @@ fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
 }
 
 pub(crate) fn is_routable_public_ipv4(ip: Ipv4Addr) -> bool {
-    !is_local_or_private(IpAddr::V4(ip))
+    let [a, b, c, _] = ip.octets();
+    let is_ietf_protocol = a == 192 && b == 0 && c == 0;
+    usable_ip(IpAddr::V4(ip))
+        && !is_local_or_private(IpAddr::V4(ip))
         && !ip.is_loopback()
-        && !ip.is_unspecified()
-        && !ip.is_multicast()
-        && !ip.is_broadcast()
+        && !is_ietf_protocol
 }
 
 pub(crate) fn is_local_or_private(ip: IpAddr) -> bool {

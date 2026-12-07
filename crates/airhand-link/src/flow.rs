@@ -41,7 +41,7 @@ impl WindowMin {
             && self
                 .0
                 .front()
-                .is_some_and(|&(_, t)| now.duration_since(t) > MIN_RTT_WINDOW)
+                .is_some_and(|&(_, t)| now.saturating_duration_since(t) > MIN_RTT_WINDOW)
         {
             self.0.pop_front();
         }
@@ -74,6 +74,7 @@ pub struct FlowState {
     pending: VecDeque<Sent>,
     pending_bytes: usize,
     total: u64,
+    sent_bytes: u64,
     srtt_ms: f64,
     min_rtt: WindowMin,
     epoch: Instant,
@@ -96,6 +97,7 @@ impl Default for FlowState {
             pending: VecDeque::new(),
             pending_bytes: 0,
             total: 0,
+            sent_bytes: 0,
             srtt_ms: 0.0,
             min_rtt: WindowMin::default(),
             epoch: Instant::now(),
@@ -128,10 +130,11 @@ impl FlowState {
             seq,
             at: now,
             bytes,
-            before: self.total,
+            before: self.sent_bytes,
         });
         self.pending_bytes += bytes;
-        self.total += bytes as u64;
+        self.total = self.total.saturating_add(bytes as u64);
+        self.sent_bytes = self.sent_bytes.saturating_add(bytes as u64);
     }
 
     pub fn on_ack(&mut self, seq: u32, arrived: Option<u64>) {
@@ -228,7 +231,7 @@ impl FlowState {
         for (a, b) in recent.clone().zip(recent.skip(1)) {
             let gap = b.arrived.saturating_sub(a.arrived);
             if b.queue * 1000.0 >= gap as f64 {
-                bytes += b.before - a.before;
+                bytes += b.before.saturating_sub(a.before);
                 us += gap;
             }
         }
@@ -238,7 +241,8 @@ impl FlowState {
     fn used_kbps(&self) -> Option<f64> {
         let (first, last) = (self.samples.front()?, self.samples.back()?);
         let us = last.arrived.saturating_sub(first.arrived);
-        (us >= MIN_RATE_SPAN_US).then(|| (last.before - first.before) as f64 * 8000.0 / us as f64)
+        (us >= MIN_RATE_SPAN_US)
+            .then(|| last.before.saturating_sub(first.before) as f64 * 8000.0 / us as f64)
     }
 
     pub fn queue_delay(&self) -> Option<f64> {
@@ -476,6 +480,9 @@ impl Rate {
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
+        if !s.srtt.is_finite() || !s.standing.is_finite() {
+            return Verdict::Keep;
+        }
         let held = self.hold.is_some_and(|t| now < t);
         let wait = Duration::from_secs_f64(((s.srtt + s.standing) / 1000.0).clamp(0.1, 1.0));
         if s.standing > QUEUE_HIGH_MS || (s.blocked && s.standing > QUEUE_LOW_MS) {
@@ -588,7 +595,7 @@ impl Flow {
         if let Some(index) = state.pending.iter().position(|f| f.seq == seq) {
             let f = state.pending.remove(index).unwrap();
             state.pending_bytes -= f.bytes;
-            state.total -= f.bytes as u64;
+            state.total = state.total.saturating_sub(f.bytes as u64);
         }
         drop(state);
         self.cv.notify_all();
@@ -1167,6 +1174,25 @@ mod tests {
         r.estimate = 2099.0;
         r.apply();
         assert_eq!(r.applied, 2099);
+    }
+
+    #[test]
+    fn discard_keeps_throughput_samples_monotonic() {
+        let mut s = FlowState::default();
+        let t0 = s.epoch;
+        s.on_sent_at(1, 10_000, t0);
+        s.on_sent_at(2, 50_000, t0 + Duration::from_millis(20));
+        // Discard frame 2, then send frame 3 with smaller size so stale `total` would have gone backwards.
+        if let Some(idx) = s.pending.iter().position(|f| f.seq == 2) {
+            let f = s.pending.remove(idx).unwrap();
+            s.pending_bytes -= f.bytes;
+            s.total = s.total.saturating_sub(f.bytes as u64);
+        }
+        s.on_sent_at(3, 1_000, t0 + Duration::from_millis(120));
+        s.on_ack_at(1, Some(10_000), t0 + Duration::from_millis(30));
+        s.on_ack_at(3, Some(130_000), t0 + Duration::from_millis(150));
+        let used = s.used_kbps().unwrap();
+        assert!(used.is_finite() && used > 0.0 && used < 10_000.0, "{used}");
     }
 
     #[test]

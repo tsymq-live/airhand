@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { FilterBar } from "../../components/FilterBar";
 import { IconActivity, IconRefresh, IconTrash } from "../../components/Icons";
@@ -6,7 +6,7 @@ import { ConfirmModal } from "../../components/Modal";
 import { SessionDebugDrawer } from "../../components/SessionDebugDrawer";
 import { useToast } from "../../components/Toast";
 import { PageHeader, SwitchRow, useSelection } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { formatBitrateBps, formatBytes, formatControlCode, formatUptime } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { ActiveSessionSnapshot, AdminRelayNode } from "../../lib/types";
@@ -14,6 +14,8 @@ import type { ActiveSessionSnapshot, AdminRelayNode } from "../../lib/types";
 export function SessionsPage() {
   const { t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [sessions, setSessions] = useState<ActiveSessionSnapshot[]>([]);
   const [nodes, setNodes] = useState<AdminRelayNode[]>([]);
   const [searchInput, setSearchInput] = useState("");
@@ -23,15 +25,24 @@ export function SessionsPage() {
   const [nodeId, setNodeId] = useState("all");
   const [sort, setSort] = useState("bps_desc");
   const sel = useSelection();
-  const [batchKickOpen, setBatchKickOpen] = useState(false);
+  const [batchKickIds, setBatchKickIds] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [kicking, setKicking] = useState<ActiveSessionSnapshot | null>(null);
   const [diagnosing, setDiagnosing] = useState<ActiveSessionSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    if (!silent) abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
       const res = await api.adminListSessions({
@@ -40,20 +51,39 @@ export function SessionsPage() {
         throttled: throttled === "all" ? undefined : throttled,
         nodeId: nodeId === "all" ? undefined : nodeId,
         sort: sort || undefined,
-      });
+      }, ac.signal);
+      if (reqSeqRef.current !== seq) return;
       setSessions(res.sessions);
       const alive = new Set(res.sessions.map((s) => s.sessionId));
       sel.setSelected((prev) => (prev.length ? prev.filter((id) => alive.has(id)) : prev));
       setError(null);
     } catch (err) {
-      setError(apiErrorMessage(err, t));
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
-  }, [appliedSearch, pathMode, throttled, nodeId, sort, t]);
+  }, [appliedSearch, pathMode, throttled, nodeId, sort]);
 
-  useEffect(() => { void api.adminListNodes().then((r) => setNodes(r.nodes)).catch(() => {}); }, []);
-  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => {
+    const ac = new AbortController();
+    void api.adminListNodes(ac.signal).then((r) => setNodes(r.nodes)).catch(() => {});
+    return () => {
+      ac.abort();
+    };
+  }, []);
+  useEffect(() => {
+    void load(false);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, [load]);
   useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => void load(true), 5000);
@@ -94,7 +124,7 @@ export function SessionsPage() {
           </select>
         </FilterBar>
         <BatchActionBar count={sel.selected.length} onClear={sel.clear}>
-          <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchKickOpen(true)}><IconTrash /><span>{t.sessions.batchKick}</span></button>
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchKickIds([...sel.selected])}><IconTrash /><span>{t.sessions.batchKick}</span></button>
         </BatchActionBar>
         {error ? <div className="alert alert-danger" style={{ marginBottom: "14px" }}>{error}</div> : null}
         {loading && sessions.length === 0 ? <div className="empty-state">{t.common.loading}</div>
@@ -164,13 +194,17 @@ export function SessionsPage() {
         onClose={() => setKicking(null)}
       />
       <ConfirmModal
-        open={batchKickOpen} title={t.sessions.batchKickTitle} body={t.sessions.batchKickBody.replace("{n}", String(sel.selected.length))} confirmLabel={t.sessions.batchKick} busy={busy}
-        onConfirm={() => sel.selected.length ? runAction(async () => {
-          const r = await api.adminBatchKickSessions(sel.selected);
-          setBatchKickOpen(false); sel.clear();
-          toast(t.sessions.batchKickToast.replace("{kicked}", String(r.kicked)).replace("{skipped}", String(r.skipped)), "good");
-        }) : undefined}
-        onClose={() => setBatchKickOpen(false)}
+        open={batchKickIds !== null} title={t.sessions.batchKickTitle} body={t.sessions.batchKickBody.replace("{n}", String(batchKickIds?.length ?? 0))} confirmLabel={t.sessions.batchKick} busy={busy}
+        onConfirm={() => {
+          const ids = batchKickIds;
+          if (!ids || ids.length === 0) return;
+          void runAction(async () => {
+            const r = await api.adminBatchKickSessions(ids);
+            setBatchKickIds(null); sel.clear();
+            toast(t.sessions.batchKickToast.replace("{kicked}", String(r.kicked)).replace("{skipped}", String(r.skipped)), "good");
+          });
+        }}
+        onClose={() => setBatchKickIds(null)}
       />
     </div>
   );

@@ -48,7 +48,7 @@ class ProtocolTest {
                     name,
                     Media.Video(
                         m.getInt("seq"), m.getBoolean("key"), Codec.fromWire(m.getString("codec"))!!,
-                        m.getInt("width"), m.getInt("height"), m.getLong("captureUs"),
+                        m.getInt("width"), m.getInt("height"), m.getLong("captureUs"), m.optInt("stream", 0),
                     ),
                     Media.video(b),
                 )
@@ -69,6 +69,7 @@ class ProtocolTest {
         }
         assertEquals(0, Media.kind(ByteArray(10)))
         val first = bytes(media.getJSONObject(0).getString("hex"))
+        assertEquals(media.getJSONObject(0).optInt("stream", 0), Media.stream(first))
         first[2] = 9
         assertEquals(null, Media.video(first))
         assertEquals(media.getJSONObject(0).getInt("seq"), Media.seq(first))
@@ -77,6 +78,25 @@ class ProtocolTest {
             p[3] = bad.toByte()
             assertEquals("头的长度 $bad", 0, Media.kind(p))
         }
+    }
+
+    @Test
+    fun cursorPixelsRejectOverflowAndConvertRgba() {
+        val hdr = ByteArray(Media.HEADER)
+        hdr[0] = Media.CURSOR.toByte()
+        hdr[3] = Media.HEADER.toByte()
+        val valid = hdr + byteArrayOf(0x11, 0x22, 0x33, 0xff.toByte(), 0x44, 0x55, 0x66, 0x80.toByte())
+        val px = RemoteSession.parseCursorPixels(valid, 2, 1)!!
+        assertEquals(2, px.size)
+        assertEquals((0xff shl 24) or (0x11 shl 16) or (0x22 shl 8) or 0x33, px[0])
+        assertEquals((0x80 shl 24) or (0x44 shl 16) or (0x55 shl 8) or 0x66, px[1])
+
+        assertNull(RemoteSession.parseCursorPixels(valid, 0, 1))
+        assertNull(RemoteSession.parseCursorPixels(valid, -1, 1))
+        assertNull(RemoteSession.parseCursorPixels(valid, 513, 1))
+        assertNull(RemoteSession.parseCursorPixels(valid, 1, 513))
+        assertNull(RemoteSession.parseCursorPixels(valid, 65535, 65535))
+        assertNull(RemoteSession.parseCursorPixels(hdr + byteArrayOf(1, 2, 3), 1, 1))
     }
 
     @Test

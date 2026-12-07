@@ -3,6 +3,8 @@ package app.airhand.android.data
 import android.content.Context
 import android.os.Build
 import android.provider.Settings as SystemSettings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
@@ -15,6 +17,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 internal object JsonFile {
     fun read(file: File): String? = try {
@@ -34,6 +41,98 @@ internal object JsonFile {
             af.failWrite(out)
             Log.w("airhand", "can't write ${file.name}: $e")
         }
+    }
+}
+
+internal object SecretFile {
+    private const val PREFIX = "AHK1:"
+    private const val KEY_ALIAS = "airhand_secret_file_v1"
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val GCM_TAG_BYTES = 16
+    private const val HEX = "0123456789abcdef"
+
+    private fun encodeHex(bytes: ByteArray): String {
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xff
+            out[i * 2] = HEX[v ushr 4]
+            out[i * 2 + 1] = HEX[v and 0x0f]
+        }
+        return String(out)
+    }
+
+    private fun decodeHex(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    internal fun encryptWithKey(plaintext: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        require(iv != null && iv.size == GCM_IV_BYTES) { "unexpected GCM IV length" }
+        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ct.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ct, 0, combined, iv.size, ct.size)
+        return PREFIX + encodeHex(combined)
+    }
+
+    internal fun decryptWithKey(encoded: String, key: SecretKey): String? {
+        if (!encoded.startsWith(PREFIX)) return null
+        val combined = decodeHex(encoded.substring(PREFIX.length)) ?: return null
+        if (combined.size <= GCM_IV_BYTES + GCM_TAG_BYTES) return null
+        return runCatching {
+            val iv = combined.copyOfRange(0, GCM_IV_BYTES)
+            val ct = combined.copyOfRange(GCM_IV_BYTES, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    @Synchronized
+    private fun getOrCreateKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        kg.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build(),
+        )
+        kg.generateKey()
+    }.getOrNull()
+
+    fun read(file: File): String? {
+        val raw = JsonFile.read(file) ?: return null
+        if (raw.startsWith(PREFIX)) {
+            val key = getOrCreateKey() ?: return null
+            return decryptWithKey(raw, key)
+        }
+        if (getOrCreateKey() != null) write(file, raw)
+        return raw
+    }
+
+    fun write(file: File, text: String) {
+        val payload = getOrCreateKey()?.let { key ->
+            runCatching { encryptWithKey(text, key) }.getOrNull()
+        } ?: text
+        JsonFile.write(file, payload)
     }
 }
 
@@ -66,6 +165,7 @@ data class Settings(
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     val trustedServer: String = "",
     val trustedFp: String = "",
+    val trustedHosts: Map<String, String> = emptyMap(),
     val deviceName: String = "",
     val preset: String = "balanced",
     val touchMode: TouchMode = TouchMode.AUTO,
@@ -94,16 +194,43 @@ data class Settings(
     val virtualScrollbar: Boolean = true,
     val virtualMouseButtons: Boolean = true,
 ) {
-    val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
+    val learnedFp: String?
+        get() {
+            val cur = server.trim()
+            if (cur.isEmpty()) return null
+            return trustedHosts[cur.lowercase()]?.takeIf { it.isNotBlank() }
+                ?: trustedFp.takeIf { it.isNotBlank() && trustedServer.trim().equals(cur, ignoreCase = true) }
+        }
 
     fun trustJson(): Any =
         if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
+
+    fun trustsJson(): JSONObject = JSONObject().apply {
+        if (trustedServer.isNotBlank() && trustedFp.isNotBlank()) {
+            put(trustedServer.trim().lowercase(), trustedFp.trim())
+        }
+        trustedHosts.forEach { (k, v) ->
+            val nk = k.trim().lowercase()
+            val nv = v.trim()
+            if (nk.isNotEmpty() && nv.isNotEmpty()) put(nk, nv)
+        }
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
+        .put(
+            "trustedHosts",
+            JSONObject().apply {
+                trustedHosts.forEach { (k, v) ->
+                    val nk = k.trim().lowercase()
+                    val nv = v.trim()
+                    if (nk.isNotEmpty() && nv.isNotEmpty()) put(nk, nv)
+                }
+            },
+        )
         .put("deviceName", deviceName)
         .put("preset", preset)
         .put("touchMode", touchMode.id)
@@ -148,11 +275,27 @@ data class Settings(
         fun parse(o: JSONObject): Settings {
             val d = Settings()
             val tips = o.optJSONArray("tipsSeen")
+            val trustedServer = o.optString("trustedServer", "")
+            val trustedFp = o.optString("trustedFp", "")
+            val parsedHosts = LinkedHashMap<String, String>()
+            val hostsObj = o.optJSONObject("trustedHosts")
+            if (hostsObj != null) {
+                val keys = hostsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val norm = k.trim().lowercase()
+                    val fp = hostsObj.optString(k, "").trim()
+                    if (norm.isNotEmpty() && fp.isNotEmpty()) parsedHosts[norm] = fp
+                }
+            } else if (trustedServer.isNotBlank() && trustedFp.isNotBlank()) {
+                parsedHosts[trustedServer.trim().lowercase()] = trustedFp.trim()
+            }
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 fingerprint = o.optString("fingerprint", d.fingerprint),
-                trustedServer = o.optString("trustedServer", ""),
-                trustedFp = o.optString("trustedFp", ""),
+                trustedServer = trustedServer,
+                trustedFp = trustedFp,
+                trustedHosts = parsedHosts,
                 deviceName = o.optString("deviceName", ""),
                 preset = o.optString("preset", d.preset),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
@@ -206,8 +349,11 @@ class SettingsStore(context: Context) {
     }
 
     fun learnTrust(server: String, fp: String) {
-        if (server.isBlank() || fp.isBlank()) return
-        update { it.copy(trustedServer = server, trustedFp = fp) }
+        val srv = server.trim()
+        val f = fp.trim()
+        if (srv.isEmpty() || f.isEmpty()) return
+        val norm = srv.lowercase()
+        update { it.copy(trustedServer = srv, trustedFp = f, trustedHosts = it.trustedHosts + (norm to f)) }
     }
 
     fun deviceName(): String = value.deviceName.trim().ifEmpty { systemName }
@@ -563,7 +709,7 @@ class HostCodeStore(context: Context) {
     private val file = File(context.filesDir, "host.json")
 
     @Synchronized
-    fun load(): HostCode? = JsonFile.read(file)?.let {
+    fun load(): HostCode? = SecretFile.read(file)?.let {
         runCatching {
             val o = JSONObject(it)
             HostCode(o.getInt("code"), o.getString("secret"))
@@ -575,7 +721,7 @@ class HostCodeStore(context: Context) {
         if (c == null) {
             AtomicFile(file).delete()
         } else {
-            JsonFile.write(file, JSONObject().put("code", c.code).put("secret", c.secret).toString())
+            SecretFile.write(file, JSONObject().put("code", c.code).put("secret", c.secret).toString())
         }
     }
 }

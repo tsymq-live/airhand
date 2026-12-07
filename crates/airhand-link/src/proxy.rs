@@ -70,6 +70,9 @@ pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, Soc
         match method[1] {
             0x00 => {}
             0x02 => {
+                if !has_user {
+                    bail!("SOCKS5 proxy requested username/password authentication unexpectedly");
+                }
                 let user = proxy.username.as_deref().unwrap_or("");
                 let pass = proxy.password.as_deref().unwrap_or("");
                 let ub = user.as_bytes();
@@ -86,7 +89,7 @@ pub async fn socks5_udp_associate(proxy: &Socks5Proxy) -> Result<(TcpStream, Soc
                 tcp.write_all(&auth).await?;
                 let mut status = [0u8; 2];
                 tcp.read_exact(&mut status).await?;
-                if status[1] != 0x00 {
+                if status[0] != 0x01 || status[1] != 0x00 {
                     bail!("SOCKS5 username/password authentication rejected");
                 }
             }
@@ -222,6 +225,14 @@ impl Socks5UdpSocket {
         let port = u16::from_be_bytes([pkt[port_off], pkt[port_off + 1]]);
         Some((SocketAddr::new(ip, port), port_off + 2))
     }
+    fn canonical_addr(a: SocketAddr) -> SocketAddr {
+        match a {
+            SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some() => SocketAddr::V4(
+                SocketAddrV4::new(v6.ip().to_ipv4_mapped().unwrap(), v6.port()),
+            ),
+            other => other,
+        }
+    }
 }
 
 impl AsyncUdpSocket for Socks5UdpSocket {
@@ -248,11 +259,22 @@ impl AsyncUdpSocket for Socks5UdpSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
+        let mut probe = [0u8; 1];
+        if let Ok(0) = self._control.try_read(&mut probe) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "SOCKS5 control connection closed",
+            )));
+        }
         loop {
             match self.inner.poll_recv(cx, bufs, meta) {
                 Poll::Ready(Ok(count)) => {
+                    let expected = Self::canonical_addr(self.relay_target);
                     let mut kept = 0usize;
                     for i in 0..count {
+                        if Self::canonical_addr(meta[i].addr) != expected {
+                            continue;
+                        }
                         let total = meta[i].len.min(bufs[i].len());
                         let parsed = Self::parse_header(&bufs[i][..total]);
                         let Some((mut src, off)) = parsed else {
@@ -263,6 +285,9 @@ impl AsyncUdpSocket for Socks5UdpSocket {
                             continue;
                         }
                         if kept != i {
+                            if bufs[kept].len() < payload_len {
+                                continue;
+                            }
                             let (dst_slice, src_slice) = if kept < i {
                                 let (left, right) = bufs.split_at_mut(i);
                                 (&mut left[kept][..payload_len], &right[0][off..total])

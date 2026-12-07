@@ -64,6 +64,10 @@ enum BirthdayRole {
     ProbeAsSymmetric,
 }
 
+const OFFER_COOLDOWN: Duration = Duration::from_secs(1);
+const MAX_PRFLX_TARGETS: usize = 32;
+const MAX_DIALS: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum DialSlot {
     Primary,
@@ -86,7 +90,9 @@ fn select_ctrl_birthday_role(
     if !both_birthday || round < 2 {
         return BirthdayRole::None;
     }
-    if host_kind.is_symmetric() && ctrl_kind.is_symmetric() {
+    if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
+        || (host_kind.is_cone_like() && ctrl_kind.is_cone_like())
+    {
         return BirthdayRole::None;
     }
     if host_kind.is_cone_like() && ctrl_kind.is_symmetric() {
@@ -131,6 +137,7 @@ fn reflectors_for(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn gather_ctrl_nat_and_candidates(
     endpoint: &Endpoint,
     punch: &Punch,
@@ -203,6 +210,8 @@ pub(crate) async fn run(s: Session) {
         }
     };
     let mut next: Option<DirectOffer> = None;
+    let mut last_round = 0u32;
+    let mut last_offer_at: Option<Instant> = None;
     loop {
         let offer = match next.take() {
             Some(o) => o,
@@ -211,6 +220,17 @@ pub(crate) async fn run(s: Session) {
                 None => return,
             },
         };
+        if offer.round <= last_round {
+            continue;
+        }
+        if let Some(prev) = last_offer_at {
+            let elapsed = prev.elapsed();
+            if elapsed < OFFER_COOLDOWN {
+                tokio::time::sleep(OFFER_COOLDOWN - elapsed).await;
+            }
+        }
+        last_round = offer.round;
+        last_offer_at = Some(Instant::now());
 
         let (primary_nat, alt_nat, ours) = gather_ctrl_nat_and_candidates(
             &endpoint,
@@ -299,7 +319,7 @@ pub(crate) async fn run(s: Session) {
                 alt_punch_rx,
                 &debug,
             ) => c,
-            o = offers.recv() => {
+            o = recv_newer_offer(&mut offers, last_round) => {
                 next = o;
                 if next.is_none() { return; }
                 continue;
@@ -393,7 +413,7 @@ pub(crate) async fn run(s: Session) {
                     d.direct_method = None;
                     d.active_direct_kind = None;
                 }
-                o = offers.recv() => {
+                o = recv_newer_offer(&mut offers, last_round) => {
                     next = o;
                     aborted = true;
                 }
@@ -495,7 +515,7 @@ pub(crate) async fn run(s: Session) {
                     d.alt_direct_kind = None;
                     d.active_direct_kind = paths.active_direct_kind().map(|k| k.label().to_string());
                 }
-                o = offers.recv() => {
+                o = recv_newer_offer(&mut offers, last_round) => {
                     next = o;
                     break;
                 }
@@ -523,6 +543,15 @@ pub(crate) async fn run(s: Session) {
         }
         if next.is_none() && offers.is_closed() {
             return;
+        }
+    }
+}
+
+async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u32) -> Option<DirectOffer> {
+    loop {
+        let o = offers.recv().await?;
+        if o.round > min_round {
+            return Some(o);
         }
     }
 }
@@ -850,7 +879,7 @@ async fn connect_round(
                         continue;
                     }
                     let from = canonical(ev.from);
-                    if known_targets.insert(from) {
+                    if prflx_targets.len() < MAX_PRFLX_TARGETS && known_targets.insert(from) {
                         prflx_targets.insert(from);
                         punch_targets.insert(0, from);
                         let mut d = debug.lock().unwrap();
@@ -885,6 +914,7 @@ async fn connect_round(
                             let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                             punch.send_punch(from, &pong);
                             if !dialed.contains(&(DialSlot::Primary, from))
+                                && aux_scheduled.len() < MAX_DIALS
                                 && aux_scheduled.insert((DialSlot::Primary, from))
                             {
                                 aux_fallbacks.spawn(async move {
@@ -909,7 +939,7 @@ async fn connect_round(
                         continue;
                     }
                     let from = canonical(ev.from);
-                    if known_targets.insert(from) {
+                    if prflx_targets.len() < MAX_PRFLX_TARGETS && known_targets.insert(from) {
                         prflx_targets.insert(from);
                         punch_targets.insert(0, from);
                         let mut d = debug.lock().unwrap();
@@ -945,6 +975,7 @@ async fn connect_round(
                                 let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                                 alt_tr.punch.send_punch(from, &pong);
                                 if !dialed.contains(&(DialSlot::Alt, from))
+                                    && aux_scheduled.len() < MAX_DIALS
                                     && aux_scheduled.insert((DialSlot::Alt, from))
                                 {
                                     aux_fallbacks.spawn(async move {
@@ -1074,7 +1105,7 @@ fn spawn_dial(
     if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
         return;
     }
-    if !dialed.insert((slot, addr)) {
+    if dialed.len() >= MAX_DIALS || !dialed.insert((slot, addr)) {
         return;
     }
     match endpoint.connect_with(config.clone(), addr, SERVER_NAME) {

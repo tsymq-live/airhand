@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,23 @@ pub(super) const RESERVE_TTL: Duration = Duration::from_secs(10 * 60);
 pub(super) const MAX_WAITING: usize = 32;
 
 const LATENCY_STALE: Duration = Duration::from_secs(15 * 60);
+const QUIC_AUTH_WINDOW: Duration = Duration::from_secs(60);
+const QUIC_AUTH_LIMIT: usize = 10;
+
+fn allow_quic_auth(attempts: &mut VecDeque<Instant>) -> bool {
+    let now = Instant::now();
+    while attempts
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= QUIC_AUTH_WINDOW)
+    {
+        attempts.pop_front();
+    }
+    if attempts.len() >= QUIC_AUTH_LIMIT {
+        return false;
+    }
+    attempts.push_back(now);
+    true
+}
 
 #[derive(Clone)]
 pub(super) struct HostAccount {
@@ -206,6 +223,7 @@ impl Broker {
     ) -> Result<()> {
         let peer = host.peer;
         let conn_id = host.conn_id;
+        let mut auth_attempts: VecDeque<Instant> = VecDeque::new();
         while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
             match (msg, *code) {
                 (
@@ -280,26 +298,34 @@ impl Broker {
                     info!(%peer, conn_id, code = c, "host disconnected all its controllers: gave it a new secret, earlier reconnect tokens no longer work");
                 }
                 (ClientMsg::Authenticate { token }, cur_code) => {
-                    let (next_acct, info) =
-                        match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                            Some(tok) => match self.store.verify_device_token(tok).await {
-                                Ok(Some(v)) => {
-                                    let info = AccountInfo {
-                                        user_id: v.user_id.clone(),
-                                        username: v.username.clone(),
-                                    };
-                                    let acct = HostAccount {
-                                        user_id: v.user_id,
-                                        username: v.username,
-                                        device_id: v.device_id,
-                                        preferred_node_id: v.preferred_node_id,
-                                    };
-                                    (Some(acct), Some(info))
-                                }
-                                _ => (None, None),
-                            },
-                            None => (None, None),
-                        };
+                    let cleaned = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    if cleaned.is_some() && !allow_quic_auth(&mut auth_attempts) {
+                        warn!(%peer, conn_id, "host QUIC Authenticate rate limit exceeded");
+                        let _ = host.tx.send(ServerMsg::AuthResult { account: None });
+                        continue;
+                    }
+                    let (next_acct, info) = match cleaned {
+                        Some(tok) => match self.store.verify_device_token(tok).await {
+                            Ok(Some(v)) => {
+                                let info = AccountInfo {
+                                    user_id: v.user_id.clone(),
+                                    username: v.username.clone(),
+                                };
+                                let acct = HostAccount {
+                                    user_id: v.user_id,
+                                    username: v.username,
+                                    device_id: v.device_id,
+                                    preferred_node_id: v.preferred_node_id,
+                                };
+                                (Some(acct), Some(info))
+                            }
+                            _ => {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                (None, None)
+                            }
+                        },
+                        None => (None, None),
+                    };
                     host_account = next_acct.clone();
                     if let Some(c) = cur_code {
                         self.update_host_auth(conn_id, c, next_acct);
@@ -312,12 +338,12 @@ impl Broker {
                 (
                     ClientMsg::SessionDebugReport {
                         req_id,
-                        session_id: _,
+                        session_id,
                         payload_json,
                     },
                     _,
                 ) => {
-                    self.resolve_debug_report(u64::from(req_id), payload_json);
+                    self.resolve_debug_report(conn_id, session_id, req_id, payload_json);
                 }
                 (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
             }
@@ -400,6 +426,18 @@ impl Broker {
         }
     }
 
+    fn is_secret_revoked(&self, secret: &[u8; 16]) -> bool {
+        self.revoked_secrets.lock().unwrap().contains(secret)
+    }
+
+    fn revoke_secret(&self, secret: [u8; 16]) {
+        let mut set = self.revoked_secrets.lock().unwrap();
+        if set.len() >= super::MAX_REVOKED_SECRETS {
+            set.clear();
+        }
+        set.insert(secret);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn register(
         &self,
@@ -427,7 +465,12 @@ impl Broker {
                 res.secrets.owner(&r.secret)
             } else {
                 match bindings.check(r.code, &r.secret) {
-                    Owner::Free if self.issued_here(r.code, &r.secret) => Owner::Current,
+                    Owner::Free
+                        if self.issued_here(r.code, &r.secret)
+                            && !self.is_secret_revoked(&r.secret) =>
+                    {
+                        Owner::Current
+                    }
                     Owner::Free => Owner::Other,
                     owner => owner,
                 }
@@ -442,10 +485,20 @@ impl Broker {
             };
             if let Some(secrets) = secrets {
                 if let Some(old) = hosts.remove(&r.code) {
+                    if let Some(prev) = old.secrets.prev
+                        && prev != r.secret
+                    {
+                        self.revoke_secret(prev);
+                    }
                     old.conn
                         .close(VarInt::from_u32(close::REPLACED), b"replaced");
                 }
-                reserved.remove(&r.code);
+                if let Some(old_res) = reserved.remove(&r.code)
+                    && let Some(prev) = old_res.secrets.prev
+                    && prev != r.secret
+                {
+                    self.revoke_secret(prev);
+                }
                 chosen = Some((r.code, secrets));
             }
         }
@@ -607,6 +660,10 @@ impl Broker {
         let mut hosts = self.hosts.lock();
         let h = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id)?;
         h.released = true;
+        self.revoke_secret(h.secrets.cur);
+        if let Some(prev) = h.secrets.prev {
+            self.revoke_secret(prev);
+        }
         let mut bindings = self.bindings.lock();
         bindings.retire(code);
         Some(bindings.barrier())
@@ -631,6 +688,9 @@ impl Broker {
             "rekey used an unknown host secret"
         );
         if owner == Owner::Current {
+            if let Some(stale) = h.secrets.prev {
+                self.revoke_secret(stale);
+            }
             h.secrets = Secrets {
                 cur: self.issue_secret(code),
                 prev: Some(h.secrets.cur),
@@ -665,6 +725,7 @@ impl Broker {
 
         let mut waiting: Vec<u32> = Vec::new();
         let mut ctrl_latencies: HashMap<String, (u32, Instant)> = HashMap::new();
+        let mut auth_attempts: VecDeque<Instant> = VecDeque::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
                 match msg {
@@ -764,25 +825,33 @@ impl Broker {
                         }
                     }
                     ClientMsg::Authenticate { token } => {
-                        let (next_acct, info) =
-                            match token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                Some(tok) => match self.store.verify_user_token(tok).await {
-                                    Ok(Some(v)) => {
-                                        let info = AccountInfo {
-                                            user_id: v.user_id.clone(),
-                                            username: v.username.clone(),
-                                        };
-                                        let acct = CtrlAccount {
-                                            user_id: v.user_id,
-                                            username: v.username,
-                                            session_id: v.session_id,
-                                        };
-                                        (Some(acct), Some(info))
-                                    }
-                                    _ => (None, None),
-                                },
-                                None => (None, None),
-                            };
+                        let cleaned = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        if cleaned.is_some() && !allow_quic_auth(&mut auth_attempts) {
+                            warn!(%peer, conn_id, "controller QUIC Authenticate rate limit exceeded");
+                            let _ = tx.send(ServerMsg::AuthResult { account: None });
+                            continue;
+                        }
+                        let (next_acct, info) = match cleaned {
+                            Some(tok) => match self.store.verify_user_token(tok).await {
+                                Ok(Some(v)) => {
+                                    let info = AccountInfo {
+                                        user_id: v.user_id.clone(),
+                                        username: v.username.clone(),
+                                    };
+                                    let acct = CtrlAccount {
+                                        user_id: v.user_id,
+                                        username: v.username,
+                                        session_id: v.session_id,
+                                    };
+                                    (Some(acct), Some(info))
+                                }
+                                _ => {
+                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                    (None, None)
+                                }
+                            },
+                            None => (None, None),
+                        };
                         self.unregister_controller_conn(conn_id);
                         *account_state.lock().unwrap() = next_acct.clone();
                         if let Some(acct) = &next_acct {
@@ -797,10 +866,10 @@ impl Broker {
                     }
                     ClientMsg::SessionDebugReport {
                         req_id,
-                        session_id: _,
+                        session_id,
                         payload_json,
                     } => {
-                        self.resolve_debug_report(u64::from(req_id), payload_json);
+                        self.resolve_debug_report(conn_id, session_id, req_id, payload_json);
                     }
                     other => warn!(%peer, "invalid message from controller: {other:?}"),
                 }
@@ -858,11 +927,17 @@ impl Broker {
                     return Err(Denied::Revoked);
                 }
                 match hosts.get(&code) {
-                    Some(h) if h.ready => {
+                    Some(h) if h.ready && !h.released => {
                         if !ct_eq(&self.resume_token(code, &h.secrets.cur), &token) {
                             return Err(Denied::Revoked);
                         }
                         h
+                    }
+                    Some(h) if h.released => {
+                        return Err(Denied::Revoked);
+                    }
+                    None if self.bindings.lock().is_retired(code) => {
+                        return Err(Denied::Revoked);
                     }
                     _ => {
                         self.wait(ctrl, code, waiting);
@@ -875,7 +950,7 @@ impl Broker {
                     return Err(Denied::Limited);
                 }
                 match hosts.get(&code) {
-                    Some(h) if h.ready => h,
+                    Some(h) if h.ready && !h.released => h,
                     _ => return Err(Denied::Unknown),
                 }
             }
@@ -892,7 +967,9 @@ impl Broker {
     ) -> Result<(SessionGrant, NewConnectionLog), Denied> {
         let hosts = self.hosts.lock();
         match hosts.get(&code) {
-            Some(h) if h.ready => self.admit_session(ctrl, code, h, true, init, waiting),
+            Some(h) if h.ready && !h.released => {
+                self.admit_session(ctrl, code, h, true, init, waiting)
+            }
             _ => {
                 self.wait(ctrl, code, waiting);
                 Err(Denied::Offline)
@@ -934,6 +1011,11 @@ impl Broker {
         };
         let throttle = both_guests.then(|| {
             Arc::new(SessionThrottle::new(
+                self.settings.guest_relay_kbps_atomic(),
+            ))
+        });
+        let control_throttle = both_guests.then(|| {
+            Arc::new(SessionThrottle::new_control(
                 self.settings.guest_relay_kbps_atomic(),
             ))
         });
@@ -1030,6 +1112,7 @@ impl Broker {
                 throttle_kbps,
                 file_limit,
                 throttle,
+                control_throttle,
                 routed_to_edge: sched.routed_to_edge,
                 candidate_node_ids: sched.candidate_node_ids,
                 relay_node_id: Mutex::new(sched.primary_node_id.clone()),
@@ -1173,7 +1256,7 @@ impl Broker {
     }
 
     pub fn unbind_device(&self, device_id: &str) {
-        let mut offline_note = None;
+        let mut unbound = Vec::new();
         {
             let mut hosts = self.hosts.lock();
             for (&code, h) in hosts.iter_mut() {
@@ -1185,22 +1268,62 @@ impl Broker {
                     let _ = h.tx.send(ServerMsg::DeviceUnbound {
                         device_id: device_id.to_string(),
                     });
-                    offline_note = Some((uid, code, h.name.clone(), h.os.clone()));
-                    break;
+                    unbound.push((uid, code, h.name.clone(), h.os.clone()));
                 }
             }
         }
-        if let Some((uid, code, name, os)) = offline_note {
+        if !unbound.is_empty() {
             let controllers = self.controllers.lock();
-            notify_device_status(
-                &controllers,
-                &uid,
-                device_id.to_string(),
-                code,
-                false,
-                name,
-                os,
-            );
+            for (uid, code, name, os) in &unbound {
+                notify_device_status(
+                    &controllers,
+                    uid,
+                    device_id.to_string(),
+                    *code,
+                    false,
+                    name.clone(),
+                    os.clone(),
+                );
+            }
+        }
+        for (_, code, _, _) in unbound {
+            self.kick_same_account_sessions_for_host(code);
+        }
+    }
+
+    pub fn unbind_user_devices(&self, user_id: &str) {
+        let mut unbound = Vec::new();
+        {
+            let mut hosts = self.hosts.lock();
+            for (&code, h) in hosts.iter_mut() {
+                if let Some(acct) = &h.account
+                    && acct.user_id == user_id
+                {
+                    let dev_id = acct.device_id.clone();
+                    h.account = None;
+                    let _ = h.tx.send(ServerMsg::DeviceUnbound {
+                        device_id: dev_id.clone(),
+                    });
+                    unbound.push((dev_id, code, h.name.clone(), h.os.clone()));
+                }
+            }
+        }
+        if !unbound.is_empty() {
+            let controllers = self.controllers.lock();
+            for (dev_id, code, name, os) in &unbound {
+                notify_device_status(
+                    &controllers,
+                    user_id,
+                    dev_id.clone(),
+                    *code,
+                    false,
+                    name.clone(),
+                    os.clone(),
+                );
+            }
+        }
+        for (_, code, _, _) in unbound {
+            self.kick_same_account_sessions_for_host(code);
         }
     }
 
@@ -1210,8 +1333,7 @@ impl Broker {
             if let Some(acct) = &mut h.account
                 && acct.device_id == device_id
             {
-                acct.preferred_node_id = preferred_node_id;
-                break;
+                acct.preferred_node_id = preferred_node_id.clone();
             }
         }
     }
@@ -1231,6 +1353,24 @@ impl Broker {
         if let Some(list) = controllers.get_mut(user_id) {
             list.retain(|c| {
                 if c.session_id == session_id {
+                    *c.state.lock().unwrap() = None;
+                    let _ = c.tx.send(ServerMsg::AuthResult { account: None });
+                    false
+                } else {
+                    true
+                }
+            });
+            if list.is_empty() {
+                controllers.remove(user_id);
+            }
+        }
+    }
+
+    pub fn disconnect_other_user_sessions(&self, user_id: &str, keep_session_id: &str) {
+        let mut controllers = self.controllers.lock();
+        if let Some(list) = controllers.get_mut(user_id) {
+            list.retain(|c| {
+                if c.session_id != keep_session_id {
                     *c.state.lock().unwrap() = None;
                     let _ = c.tx.send(ServerMsg::AuthResult { account: None });
                     false

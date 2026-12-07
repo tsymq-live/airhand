@@ -10,7 +10,6 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.host.HostService
-import org.json.JSONArray
 
 class ShareFilesActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -18,7 +17,7 @@ class ShareFilesActivity : Activity() {
         val uris = sharedUris(intent)
         val app = application as AirhandApp
         val session = app.session.value?.takeIf { it.canOfferFiles() }
-        val send: ((JSONArray) -> Boolean)? = when {
+        val send: ((ClipFiles.OfferedFiles) -> Boolean)? = when {
             session != null -> { files -> session.offerFiles(files) }
             HostService.canOfferFiles() -> { files -> HostService.offerFiles(files) }
             else -> null

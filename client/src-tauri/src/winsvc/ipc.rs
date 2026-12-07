@@ -8,23 +8,30 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_PIPE_BUSY, HANDLE, HLOCAL,
+    LocalFree,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsWellKnownSid,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_DATA,
-    OPEN_EXISTING,
+    OPEN_EXISTING, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
-use windows::Win32::System::Pipes::GetNamedPipeClientSessionId;
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::core::HSTRING;
 
 use crate::host::HostCmd;
@@ -179,19 +186,247 @@ pub struct Agent {
     pub sync: crate::host::BindingSync,
 }
 
+const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
+const MAX_IPC_CONNS: usize = 16;
+
+async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    loop {
+        let avail = reader.fill_buf().await?;
+        if avail.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+            return String::from_utf8(std::mem::take(buf))
+                .map(Some)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC line exceeds maximum length",
+                ));
+            }
+            buf.extend_from_slice(&avail[..pos]);
+            reader.consume(pos + 1);
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+            return String::from_utf8(std::mem::take(buf))
+                .map(Some)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+        }
+        let len = avail.len();
+        if buf.len() + len > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC line exceeds maximum length",
+            ));
+        }
+        buf.extend_from_slice(avail);
+        reader.consume(len);
+    }
+}
+
+struct OwnedHandle(HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn verify_authenticode(path: &std::path::Path) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    };
+    use windows::core::PCWSTR;
+
+    let wide = HSTRING::from(path.as_os_str());
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide.as_ptr()),
+        hFile: HANDLE::default(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_REVOCATION_CHECK_NONE,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe { WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast()) };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
+    }
+    status == 0
+}
+
+fn process_integrity_medium_or_higher(proc: HANDLE) -> bool {
+    const MANDATORY_MEDIUM_RID: u32 = 0x2000;
+    let mut token = HANDLE::default();
+    if unsafe { OpenProcessToken(proc, TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let _token_guard = OwnedHandle(token);
+    let mut needed = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed) };
+    if needed < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 {
+        return false;
+    }
+    let mut buf = vec![0u8; needed as usize];
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    unsafe {
+        let label = &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        if label.Label.Sid.is_invalid() {
+            return false;
+        }
+        let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
+        if count_ptr.is_null() {
+            return false;
+        }
+        let count = *count_ptr;
+        if count == 0 {
+            return false;
+        }
+        let rid_ptr = GetSidSubAuthority(label.Label.Sid, u32::from(count - 1));
+        if rid_ptr.is_null() {
+            return false;
+        }
+        *rid_ptr >= MANDATORY_MEDIUM_RID
+    }
+}
+
+fn process_image_path(proc: HANDLE) -> Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = vec![0u16; 1024];
+    loop {
+        let mut len = buf.len() as u32;
+        match unsafe {
+            QueryFullProcessImageNameW(
+                proc,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        } {
+            Ok(()) => {
+                let s = std::ffi::OsString::from_wide(&buf[..len as usize]);
+                return Ok(std::path::PathBuf::from(s));
+            }
+            Err(e)
+                if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() && buf.len() < 32768 =>
+            {
+                buf.resize(buf.len() * 2, 0);
+            }
+            Err(e) => return Err(e).context("QueryFullProcessImageNameW"),
+        }
+    }
+}
+
+pub(super) fn verify_pipe_client(pipe: HANDLE, expected_session: u32) -> Result<()> {
+    let mut client_session = u32::MAX;
+    unsafe { GetNamedPipeClientSessionId(pipe, &mut client_session) }
+        .context("GetNamedPipeClientSessionId")?;
+    if client_session != expected_session {
+        anyhow::bail!("pipe client session {client_session} != expected {expected_session}");
+    }
+    let mut pid = 0u32;
+    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.context("GetNamedPipeClientProcessId")?;
+    if pid == 0 {
+        anyhow::bail!("pipe client PID is 0");
+    }
+    let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .context("OpenProcess pipe client")?;
+    let _proc_guard = OwnedHandle(proc);
+    if !process_integrity_medium_or_higher(proc) {
+        anyhow::bail!("pipe client integrity level below Medium");
+    }
+    let client_exe = process_image_path(proc)?;
+    let self_exe = std::env::current_exe().context("current_exe")?;
+    if !super::same_file(&client_exe, &self_exe) {
+        anyhow::bail!("pipe client binary mismatch");
+    }
+    if verify_authenticode(&self_exe) && !verify_authenticode(&client_exe) {
+        anyhow::bail!("pipe client binary failed Authenticode signature check");
+    }
+    Ok(())
+}
+
+pub(super) async fn create_first_with_retry(name: &str) -> Result<NamedPipeServer> {
+    let mut last_err = None;
+    for attempt in 0..20 {
+        match create(name, true) {
+            Ok(s) => return Ok(s),
+            Err(e) => {
+                let transient = e.chain().any(|cause| {
+                    cause.downcast_ref::<std::io::Error>().is_some_and(|ioe| {
+                        ioe.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(
+                                ioe.raw_os_error(),
+                                Some(x) if x == ERROR_ACCESS_DENIED.0 as i32
+                                    || x == ERROR_PIPE_BUSY.0 as i32
+                            )
+                    })
+                });
+                if !transient || attempt == 19 {
+                    return Err(e);
+                }
+                last_err = Some(e);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("can't create {name}")))
+}
+
 pub async fn serve(hub: StatusHub, agent: Agent) {
     serve_on(pipe_name(my_session()), hub, agent).await
 }
 
 async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
     let session = my_session();
-    let mut server = match create(&name, true) {
+    let mut server = match create_first_with_retry(&name).await {
         Ok(s) => s,
         Err(e) => {
             warn!("the tray can't reach the host: {e:#}");
             return;
         }
     };
+    let limit = Arc::new(tokio::sync::Semaphore::new(MAX_IPC_CONNS));
     info!("listening on {name}");
     loop {
         if let Err(e) = server.connect().await {
@@ -209,18 +444,21 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
             }
         };
         let client = std::mem::replace(&mut server, next);
-        let mut client_session = u32::MAX;
-        unsafe {
+        let check = {
             use std::os::windows::io::AsRawHandle;
-            let _ =
-                GetNamedPipeClientSessionId(HANDLE(client.as_raw_handle()), &mut client_session);
-        }
-        if client_session != session {
-            warn!(client_session, "rejected a tray from another session");
+            verify_pipe_client(HANDLE(client.as_raw_handle()), session)
+        };
+        if let Err(e) = check {
+            warn!("rejected unauthorized IPC tray client: {e:#}");
             continue;
         }
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            warn!("too many concurrent IPC tray connections, rejecting");
+            continue;
+        };
         let (hub, agent) = (hub.clone(), agent.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(e) = serve_tray(client, hub, agent).await {
                 debug!("tray disconnected: {e:#}");
             }
@@ -230,7 +468,8 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
 
 async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
-    let mut lines = BufReader::new(r).lines();
+    let mut reader = BufReader::new(r);
+    let mut line_buf = Vec::new();
     let mut hub_rx = hub.subscribe();
     let mut auto_rx = agent.autostart.subscribe();
     let mut link_rx = crate::config::watch_link();
@@ -251,7 +490,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
             r = link_rx.changed() => r?,
-            line = lines.next_line() => {
+            line = read_line_limited(&mut reader, &mut line_buf, MAX_IPC_LINE_BYTES) => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
                     Ok(msg) => handle(msg, &agent, &hub).await,
@@ -616,7 +855,7 @@ pub(super) fn open_pipe(name: &str, check_owner: bool) -> std::io::Result<NamedP
             FILE_SHARE_NONE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             None,
         )
     }
@@ -639,13 +878,14 @@ async fn talk(
     first: [Option<ToAgent>; 2],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
-    let mut lines = BufReader::new(r).lines();
+    let mut reader = BufReader::new(r);
+    let mut line_buf = Vec::new();
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
     loop {
         tokio::select! {
-            line = lines.next_line() => {
+            line = read_line_limited(&mut reader, &mut line_buf, MAX_IPC_LINE_BYTES) => {
                 let Some(line) = line? else { return Ok(()) };
                 let st: AgentStatus = serde_json::from_str(&line)?;
                 *seen_running = true;
@@ -681,10 +921,12 @@ mod tests {
         let hub = status::new_hub();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let autostart = Arc::new(watch::Sender::new(true));
+        let gate = DesktopGate::load(hub.clone());
         let agent = Agent {
-            cmds: cmd_tx,
+            cmds: cmd_tx.clone(),
             autostart,
-            gate: DesktopGate::load(hub.clone()),
+            gate: gate.clone(),
+            sync: crate::host::BindingSync::for_test(cmd_tx, gate, hub.clone()),
         };
         tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
 
@@ -750,5 +992,28 @@ mod tests {
         assert_eq!(changed.fingerprint, "ab".repeat(32));
         assert_eq!(current(), changed);
         crate::config::apply_server(&before);
+    }
+
+    #[tokio::test]
+    async fn read_line_limited_rejects_oversized_and_preserves_partial_reads() {
+        let mut reader = tokio::io::BufReader::with_capacity(4, b"hello\nworld\n".as_slice());
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_line_limited(&mut reader, &mut buf, 10).await.unwrap(),
+            Some("hello".into())
+        );
+        assert_eq!(
+            read_line_limited(&mut reader, &mut buf, 10).await.unwrap(),
+            Some("world".into())
+        );
+        assert_eq!(
+            read_line_limited(&mut reader, &mut buf, 10).await.unwrap(),
+            None
+        );
+
+        let mut big = tokio::io::BufReader::new(b"12345678901\n".as_slice());
+        buf.clear();
+        let err = read_line_limited(&mut big, &mut buf, 10).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 }

@@ -36,10 +36,12 @@ fn run() {
     info!("virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
+    let mut blocker_started_at: Option<Instant> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
     let mut extend_failures = 0u32;
     let mut look_failures = 0u32;
+    let mut restore_failures = 0u32;
     let mut mode = Mode::default();
     let mut mode_set = false;
     let mut written_count: usize = 0;
@@ -64,8 +66,10 @@ fn run() {
         };
         if privacy && blocker.is_none() {
             blocker = Some(Blocker::start());
+            blocker_started_at = Some(now);
         } else if !privacy {
             blocker = None;
+            blocker_started_at = None;
         }
         desktop::follow();
         let facts = device::enabled().and_then(topology::facts);
@@ -355,6 +359,9 @@ fn run() {
                     Ok(()) => failures > MAX_FAILURES,
                 };
                 if give_up {
+                    if !plan.isolated {
+                        device::set_isolated(false);
+                    }
                     info!("displays: {}", topology::describe());
                     fail(match r {
                         Err(e) => crate::host::capture::wire_detail(&e),
@@ -376,17 +383,31 @@ fn run() {
             }
             Step::Restore => {
                 info!("restoring the local displays");
-                if let Err(e) = topology::restore() {
-                    info!("{e:#}");
+                match topology::restore() {
+                    Ok(()) => {
+                        restore_failures = 0;
+                        plan.isolated = false;
+                        device::set_isolated(false);
+                        bump();
+                    }
+                    Err(e) => {
+                        restore_failures += 1;
+                        warn!("can't restore the local displays: {e:#}");
+                    }
                 }
-                plan.isolated = false;
-                device::set_isolated(false);
-                bump();
             }
+        }
+        let blocker_ready = blocker.as_ref().is_some_and(Blocker::ready);
+        let blocker_timed_out = !stopping
+            && !blocker_ready
+            && blocker_started_at.is_some_and(|t| now.duration_since(t) > APPEAR)
+            && HUB.wants.lock().unwrap().privacy(now);
+        if blocker_timed_out {
+            fail("can't block the local keyboard and mouse".into());
         }
         let on_changed = {
             let mut w = HUB.wants.lock().unwrap();
-            let on = plan.isolated && step == Step::Idle && w.privacy(now);
+            let on = plan.isolated && step == Step::Idle && w.privacy(now) && blocker_ready;
             let changed = w.on != on;
             if changed {
                 w.on = on;
@@ -396,7 +417,12 @@ fn run() {
                 }
             }
             super::publish(&w);
-            if stopping && step == Step::Idle {
+            if stopping && (step == Step::Idle || restore_failures >= MAX_FAILURES) {
+                if restore_failures >= MAX_FAILURES {
+                    warn!(
+                        "stopping before local displays could be restored; leaving Isolated=1 for recovery"
+                    );
+                }
                 break;
             }
             changed

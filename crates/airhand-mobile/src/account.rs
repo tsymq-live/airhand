@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub use airhand_link::account::{
     AccountError, AccountUser, DeviceGroup, EmailAuthStatus, LoginChallenge, OAuthProviders,
@@ -22,10 +23,12 @@ use serde::Deserialize;
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, RustlsConnector,
-    TcpConnector, Transport, TransportAdapter,
+    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, TcpConnector,
+    Transport, TransportAdapter,
 };
 use ureq::{Agent, Error as UreqError};
+
+const MAX_HTTP_BODY: u64 = 4 * 1024 * 1024;
 
 use crate::ctl::Learned;
 use crate::hex;
@@ -45,6 +48,8 @@ pub struct AccountCall {
     pub fingerprint: String,
     #[serde(default)]
     pub trust: Option<Learned>,
+    #[serde(default)]
+    pub trusts: HashMap<String, String>,
     #[serde(default)]
     pub api_url: Option<String>,
     #[serde(default)]
@@ -204,11 +209,25 @@ fn effective_tls_trust(req: &AccountCall) -> Result<TlsTrust, AccountError> {
             Err(e) => Err(AccountError::new("tls_error", format!("{e:#}"))),
         };
     }
+    let server = req.server.trim();
     if let Some(learned) = req.trust.as_ref()
-        && learned.server.trim() == req.server.trim()
+        && learned.server.trim().eq_ignore_ascii_case(server)
         && !learned.fp.trim().is_empty()
     {
         return match parse_fingerprint(&learned.fp) {
+            Ok(Some(fp)) => Ok(TlsTrust::Pinned(fp)),
+            Ok(None) => Ok(TlsTrust::FirstUse),
+            Err(e) => Err(AccountError::new("tls_error", format!("{e:#}"))),
+        };
+    }
+    if let Some(fp_str) = req.trusts.get(server).or_else(|| {
+        req.trusts
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(server))
+            .map(|(_, v)| v)
+    }) && !fp_str.trim().is_empty()
+    {
+        return match parse_fingerprint(fp_str) {
             Ok(Some(fp)) => Ok(TlsTrust::Pinned(fp)),
             Ok(None) => Ok(TlsTrust::FirstUse),
             Err(e) => Err(AccountError::new("tls_error", format!("{e:#}"))),
@@ -319,7 +338,7 @@ impl<In: Transport> Connector<In> for PinnedRustlsConnector {
             .trim_end_matches(']');
         let port = authority.port_u16().unwrap_or(443);
         if !host.eq_ignore_ascii_case(&self.target_host) || port != self.target_port {
-            return Ok(Some(Either::A(transport)));
+            return Err(UreqError::Tls("unexpected target host/port for pinned TLS"));
         }
         let name_borrowed: ServerName<'_> = host
             .try_into()
@@ -345,6 +364,7 @@ fn base_config() -> ureq::config::Config {
     Agent::config_builder()
         .https_only(false)
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(HTTP_TIMEOUT))
         .build()
 }
@@ -356,6 +376,15 @@ fn build_custom_agent(
     let uri: ureq::http::Uri = target_url
         .parse()
         .map_err(|e| AccountError::new("invalid_url", format!("{e}")))?;
+    if !uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+    {
+        return Err(AccountError::new(
+            "invalid_url",
+            "pinned TLS requires https URL",
+        ));
+    }
     let authority = uri
         .authority()
         .ok_or_else(|| AccountError::new("invalid_url", "missing URI authority"))?;
@@ -371,8 +400,7 @@ fn build_custom_agent(
             tls_config,
             target_host,
             target_port,
-        ))
-        .chain(RustlsConnector::default());
+        ));
     Ok(Agent::with_parts(
         base_config(),
         connector,
@@ -410,6 +438,69 @@ fn call_once(
     }
 }
 
+fn is_valid_http_base(raw: &str) -> bool {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Some(scheme) = uri.scheme_str() else {
+        return false;
+    };
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    if authority.as_str().contains('@') || authority.port_u16() == Some(0) {
+        return false;
+    }
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.is_empty() {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
+    } else {
+        false
+    }
+}
+
+fn read_checked_response(
+    mut resp: ureq::http::Response<ureq::Body>,
+) -> Result<(u16, Vec<u8>, Option<ServerApiErrorBody>), AccountError> {
+    let status = resp.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(AccountError::new(
+            "redirect_blocked",
+            format!("unexpected HTTP redirect {status}"),
+        ));
+    }
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_HTTP_BODY)
+        .read_to_vec()
+        .map_err(|e| AccountError::new("network_error", e.to_string()))?;
+    let parsed = if status >= 400 {
+        serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok()
+    } else {
+        None
+    };
+    Ok((status, bytes, parsed))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn request_raw(
     relay_server: &str,
@@ -432,64 +523,134 @@ fn request_raw(
     };
     let mut last_err: Option<AccountError> = None;
     for base in base_urls {
-        let url = format!("{}{path}", base.trim_end_matches('/'));
-        let mut tofu_seen: Option<Arc<Mutex<Option<[u8; 32]>>>> = None;
-        let res = match call_once(
-            &default_agent,
-            &url,
-            &method,
-            token,
-            extra_header,
-            body_bytes.as_deref(),
-        ) {
-            Ok(r) => Ok(r),
-            Err(e) if is_ureq_tls_error(&e) => match trust {
+        if !is_valid_http_base(base) {
+            last_err = Some(AccountError::new("bad_request", "invalid API base URL"));
+            continue;
+        }
+        let base_trimmed = base.trim().trim_end_matches('/');
+        let url = format!("{base_trimmed}{path}");
+        let is_https = url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+
+        let res = if !is_https {
+            call_once(
+                &default_agent,
+                &url,
+                &method,
+                token,
+                extra_header,
+                body_bytes.as_deref(),
+            )
+        } else {
+            match trust {
                 TlsTrust::Pinned(fp) => {
-                    let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
-                    call_once(
-                        &custom,
+                    if url_matches_relay_host(&url, relay_server) {
+                        let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
+                        call_once(
+                            &custom,
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                        )
+                    } else {
+                        call_once(
+                            &default_agent,
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                        )
+                    }
+                }
+                TlsTrust::FirstUse => {
+                    match call_once(
+                        &default_agent,
                         &url,
                         &method,
                         token,
                         extra_header,
                         body_bytes.as_deref(),
-                    )
+                    ) {
+                        Ok(r) => Ok(r),
+                        Err(e) if is_ureq_tls_error(&e) => {
+                            if !url_matches_relay_host(&url, relay_server) {
+                                Err(e)
+                            } else {
+                                let probe_url = format!("{base_trimmed}/api/health");
+                                let (cfg, seen) = tofu_tls_config();
+                                let tofu_agent = build_custom_agent(cfg, &probe_url)?;
+                                match call_once(
+                                    &tofu_agent,
+                                    &probe_url,
+                                    &Method::GET,
+                                    None,
+                                    None,
+                                    None,
+                                ) {
+                                    Ok(probe_resp) => {
+                                        let (probe_status, probe_bytes, probe_parsed) =
+                                            read_checked_response(probe_resp)?;
+                                        let api_ok = looks_like_api_response(
+                                            probe_status,
+                                            &probe_bytes,
+                                            probe_parsed.as_ref(),
+                                        );
+                                        let fp_opt =
+                                            *seen.lock().unwrap_or_else(|err| err.into_inner());
+                                        if let Some(fp) = fp_opt
+                                            && api_ok
+                                        {
+                                            *learned_fp = Some(fp);
+                                            if method == Method::GET
+                                                && path == "/api/health"
+                                                && token.is_none()
+                                                && extra_header.is_none()
+                                                && body_bytes.is_none()
+                                            {
+                                                if probe_status >= 400 {
+                                                    return Err(error_from_status(
+                                                        probe_status,
+                                                        probe_parsed.as_ref(),
+                                                    ));
+                                                }
+                                                return Ok((probe_status, probe_bytes));
+                                            }
+                                            let pinned = build_custom_agent(
+                                                pinned_tls_config(fp),
+                                                &url,
+                                            )?;
+                                            call_once(
+                                                &pinned,
+                                                &url,
+                                                &method,
+                                                token,
+                                                extra_header,
+                                                body_bytes.as_deref(),
+                                            )
+                                        } else {
+                                            last_err = Some(AccountError::new(
+                                                "tls_error",
+                                                "untrusted server did not return a valid API response",
+                                            ));
+                                            continue;
+                                        }
+                                    }
+                                    Err(probe_err) => Err(probe_err),
+                                }
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
-                TlsTrust::FirstUse if url_matches_relay_host(&url, relay_server) => {
-                    let (cfg, seen) = tofu_tls_config();
-                    tofu_seen = Some(seen);
-                    let custom = build_custom_agent(cfg, &url)?;
-                    call_once(
-                        &custom,
-                        &url,
-                        &method,
-                        token,
-                        extra_header,
-                        body_bytes.as_deref(),
-                    )
-                }
-                TlsTrust::FirstUse => Err(e),
-            },
-            Err(e) => Err(e),
+            }
         };
         match res {
-            Ok(mut resp) => {
-                let status = resp.status().as_u16();
-                let bytes = resp
-                    .body_mut()
-                    .read_to_vec()
-                    .map_err(|e| AccountError::new("network_error", e.to_string()))?;
-                let parsed = if status >= 400 {
-                    serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok()
-                } else {
-                    None
-                };
-                if let Some(seen) = tofu_seen
-                    && looks_like_api_response(status, &bytes, parsed.as_ref())
-                    && let Some(fp) = *seen.lock().unwrap()
-                {
-                    *learned_fp = Some(fp);
-                }
+            Ok(resp) => {
+                let (status, bytes, parsed) = read_checked_response(resp)?;
                 if status >= 400 {
                     return Err(error_from_status(status, parsed.as_ref()));
                 }
@@ -867,11 +1028,15 @@ fn dispatch_inner(
                 Some(&body),
             )?;
             let base = resolve_api_url(advertised, &server)?;
+            if !is_valid_http_base(&base) {
+                return Err(AccountError::new("bad_request", "invalid API URL"));
+            }
+            let tid = validate_id(&ticket.ticket_id)?;
             Ok(serde_json::json!({
-                "ticketId": ticket.ticket_id,
+                "ticketId": tid,
                 "pollSecret": ticket.poll_secret,
                 "expiresInSecs": ticket.expires_in_secs,
-                "loginUrl": format!("{base}/manage/login?ticketId={}", ticket.ticket_id),
+                "loginUrl": format!("{base}/manage/login?ticketId={tid}"),
             }))
         }
         AccountOp::PollBrowserLogin {
@@ -1115,12 +1280,12 @@ fn dispatch_inner(
     }
 }
 
-fn dispatch(
-    req: AccountCall,
-) -> (
+type DispatchOutcome = (
     Result<serde_json::Value, AccountError>,
     Option<(String, [u8; 32])>,
-) {
+);
+
+fn dispatch(req: AccountCall) -> DispatchOutcome {
     let server_key = req.server.trim().to_string();
     let mut learned_fp: Option<[u8; 32]> = None;
     let res = dispatch_inner(req, &mut learned_fp);
@@ -1842,5 +2007,186 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(malformed["err"]["code"], "tls_error");
+
+        // 8. Per-host trusts map matches matching server entry and rejects wrong entry
+        let trusts_ok: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "trusts": { "127.0.0.1:4433": fp_hex, "other.example.com:4433": wrong_fp },
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(trusts_ok["ok"]["registrationMode"], "admin_only");
+
+        let trusts_bad: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "trusts": { "127.0.0.1:4433": wrong_fp },
+                "apiUrl": api_url,
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(trusts_bad["err"]["code"], "tls_error");
+    }
+
+    #[test]
+    fn redirects_are_blocked() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+            }
+        });
+        let resp: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": format!("http://{addr}"),
+                "op": "serverInfo"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        srv.join().unwrap();
+        assert_eq!(resp["err"]["code"], "redirect_blocked");
+    }
+
+    #[test]
+    fn tofu_probes_health_before_sending_credentials() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let der = CertificateDer::from(ck.cert.der().to_vec());
+        let fp: [u8; 32] = Sha256::digest(der.as_ref()).into();
+        let fp_hex = format_fingerprint(&fp);
+        let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+        let srv_cfg = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)
+                .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_reqs_srv = Arc::clone(&seen_reqs);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(sock) = stream else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                    continue;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, sock);
+                let mut reader = std::io::BufReader::new(&mut stream);
+                let mut head = String::new();
+                let mut req_line = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if req_line.is_empty() {
+                        req_line = line.clone();
+                    }
+                    head.push_str(&line);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                if req_line.is_empty() {
+                    continue;
+                }
+                let raw = format!("{head}{}", String::from_utf8_lossy(&body));
+                seen_reqs_srv.lock().unwrap().push(raw);
+                let payload = if req_line.starts_with("GET /api/health ") {
+                    serde_json::json!({ "ok": true }).to_string()
+                } else {
+                    serde_json::json!({
+                        "user": {
+                            "id": "u1",
+                            "username": "alice",
+                            "displayName": "Alice",
+                            "email": "",
+                            "role": "user"
+                        },
+                        "sessionToken": "tok_tofu_login"
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        struct StopGuard(Arc<AtomicBool>, std::net::SocketAddr, Option<std::thread::JoinHandle<()>>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let _guard = StopGuard(stop, addr, Some(srv));
+
+        let res: serde_json::Value = serde_json::from_str(&call(
+            &serde_json::json!({
+                "server": "127.0.0.1:4433",
+                "apiUrl": format!("https://{addr}"),
+                "op": "loginPassword",
+                "username": "alice",
+                "password": "secret-password-value",
+                "clientType": "android",
+                "clientName": "Pixel"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(res["ok"]["sessionToken"], "tok_tofu_login");
+        assert_eq!(res["learnedTrust"]["fp"], fp_hex);
+
+        let log = seen_reqs.lock().unwrap();
+        assert_eq!(log.len(), 2, "expected unauthenticated probe + pinned login");
+        assert!(log[0].starts_with("GET /api/health "));
+        assert!(!log[0].contains("secret-password-value"));
+        assert!(log[1].starts_with("POST /api/auth/login "));
+        assert!(log[1].contains("secret-password-value"));
     }
 }

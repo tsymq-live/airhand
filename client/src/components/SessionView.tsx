@@ -177,6 +177,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const revealed = useToolbarReveal(immersive, toolbarRef);
   const closeMenu = useCallback(() => { setMenu(null); s.focus(); }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const liveState = s.state === "live";
+
+  useEffect(() => {
+    if (!liveState) setDropping(false);
+  }, [liveState]);
+  useEffect(() => {
+    if (!dropping) return;
+    const clear = () => setDropping(false);
+    window.addEventListener("blur", clear);
+    window.addEventListener("dragend", clear);
+    return () => {
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("dragend", clear);
+    };
+  }, [dropping]);
 
   useEffect(() => {
     if (!toast) return;
@@ -478,7 +493,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           e.preventDefault(); e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
         }}
-        onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false); }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
         onDrop={(e) => {
           if (api.kind !== "web" || !live) return;
           e.preventDefault(); setDropping(false);

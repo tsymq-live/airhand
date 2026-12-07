@@ -47,9 +47,7 @@ pub struct HostConfig {
     #[serde(default = "default_platform")]
     pub platform: Platform,
     #[serde(default)]
-    pub auth_token: Option<String>,
-    #[serde(default)]
-    pub same_account: bool,
+    pub same_account: Option<bool>,
 }
 
 fn default_platform() -> Platform {
@@ -73,7 +71,6 @@ pub enum Op {
     Capture { failure: Option<String> },
     Audio { failure: Option<String> },
     Clipboard { text: String },
-    OfferFiles { files: Vec<crate::files::FdFile> },
     NewPairingCode,
     ForgetPaired,
     RefreshAuth {
@@ -142,6 +139,10 @@ impl Shared {
         self.events.push(v.to_string());
     }
 
+    pub fn event_lossy(&self, v: serde_json::Value) {
+        self.events.push_lossy(v.to_string());
+    }
+
     fn broadcast(&self, msg: &HostMsg) {
         let _ = self.broadcast.send(Outbox::encode(msg));
     }
@@ -151,7 +152,11 @@ impl Shared {
     }
 
     fn report_controllers(&self) {
-        let list = self.controllers.lock().unwrap().clone();
+        let list = self
+            .controllers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.event(json!({ "type": "controllers", "list": list }));
     }
 
@@ -161,14 +166,17 @@ impl Shared {
         ip: std::net::IpAddr,
         admitted: &airhand_link::host::Admitted,
     ) {
-        self.controllers.lock().unwrap().push(ControllerView {
-            id: session_id,
-            key: hex(&admitted.key),
-            name: admitted.name.clone(),
-            ip: ip.to_string(),
-            safety: admitted.safety.clone(),
-            just_paired: admitted.admission == Admission::Paired,
-        });
+        self.controllers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ControllerView {
+                id: session_id,
+                key: hex(&admitted.key),
+                name: admitted.name.clone(),
+                ip: ip.to_string(),
+                safety: admitted.safety.clone(),
+                just_paired: admitted.admission == Admission::Paired,
+            });
         self.report_controllers();
     }
 }
@@ -206,13 +214,8 @@ impl Host {
         events.push(json!({ "type": "hostKey", "key": host_key_hex }).to_string());
         let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
         KotlinStore(events.clone()).changed(&pairing.state());
-        let auth_token = cfg
-            .auth_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let allow_same = cfg.same_account || auth_token.is_some();
+        let auth_token = link.auth_token.clone();
+        let allow_same = cfg.same_account.unwrap_or(auth_token.is_some());
         let (broadcast, _) = broadcast::channel(32);
         let shared = Arc::new(Shared {
             info: Mutex::new(Info {
@@ -286,7 +289,7 @@ impl Host {
                 let _ = self.cmd.send(HostCmd::NewCode);
             }
             Op::Displays { displays } => {
-                let mut info = sh.info.lock().unwrap();
+                let mut info = sh.info.lock().unwrap_or_else(|e| e.into_inner());
                 if info.displays != displays {
                     info.displays = displays.clone();
                     drop(info);
@@ -299,11 +302,11 @@ impl Host {
             }
             Op::Encoder { info: e } => {
                 sh.video.reset_config();
-                sh.info.lock().unwrap().encoder = Some(e.clone());
+                sh.info.lock().unwrap_or_else(|e| e.into_inner()).encoder = Some(e.clone());
                 sh.broadcast(&HostMsg::Encoder(e));
             }
             Op::Permissions { input } => {
-                let mut info = sh.info.lock().unwrap();
+                let mut info = sh.info.lock().unwrap_or_else(|e| e.into_inner());
                 if info.input != input && info.platform != Platform::Ios {
                     info.input = input;
                     drop(info);
@@ -314,7 +317,7 @@ impl Host {
                 }
             }
             Op::Capture { failure } => {
-                let mut info = sh.info.lock().unwrap();
+                let mut info = sh.info.lock().unwrap_or_else(|e| e.into_inner());
                 if info.capture_failure != failure {
                     info.capture_failure = failure.clone();
                     drop(info);
@@ -330,14 +333,6 @@ impl Host {
                     sh.broadcast(&HostMsg::Clipboard { text });
                 }
             }
-            Op::OfferFiles { files } => {
-                let provider = Arc::new(crate::files::FdFiles::new(files));
-                if !provider.is_empty() {
-                    for f in sh.files.lock().unwrap().values() {
-                        f.offer(provider.clone());
-                    }
-                }
-            }
             Op::NewPairingCode => sh.pairing.new_code(),
             Op::ForgetPaired => sh.pairing.forget(),
             Op::RefreshAuth {
@@ -350,12 +345,27 @@ impl Host {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
                 let allow = same_account.unwrap_or(norm.is_some());
-                *sh.auth_token.lock().unwrap() = norm;
+                *sh.auth_token.lock().unwrap_or_else(|e| e.into_inner()) = norm;
                 sh.same_account.store(allow, Ordering::Relaxed);
                 let _ = self.cmd.send(HostCmd::RefreshAuth);
             }
         }
         Ok(())
+    }
+
+    pub fn offer_files(&self, metas: Vec<crate::files::FileMeta>, fds: &[i32]) {
+        let provider = Arc::new(crate::files::FdFiles::from_fds(metas, fds));
+        if !provider.is_empty() {
+            for f in self
+                .shared
+                .files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+            {
+                f.offer(provider.clone());
+            }
+        }
     }
 }
 
@@ -376,7 +386,10 @@ impl HostEvents for Shared {
     }
 
     fn auth_token(&self) -> Option<String> {
-        self.auth_token.lock().unwrap().clone()
+        self.auth_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn hello(&self, api_url: Option<&str>, account: Option<&AccountInfo>) {
@@ -395,7 +408,7 @@ impl HostEvents for Shared {
     }
 
     fn unbound(&self, device_id: &str) {
-        *self.auth_token.lock().unwrap() = None;
+        *self.auth_token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.same_account.store(false, Ordering::Relaxed);
         self.event(json!({ "type": "deviceUnbound", "deviceId": device_id }));
     }
@@ -416,13 +429,16 @@ impl HostEvents for Shared {
     fn ended(&self, session_id: u64) {
         self.controllers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .retain(|c| c.id != session_id);
         self.report_controllers();
     }
 
     fn offline(&self) {
-        self.controllers.lock().unwrap().clear();
+        self.controllers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.report_controllers();
     }
 
@@ -464,8 +480,8 @@ mod tests {
                 "authToken":"ahd_dev","sameAccount":true}"#,
         )
         .unwrap();
-        assert_eq!(cfg.auth_token.as_deref(), Some("ahd_dev"));
-        assert!(cfg.same_account);
+        assert_eq!(cfg.link.auth_token.as_deref(), Some("ahd_dev"));
+        assert_eq!(cfg.same_account, Some(true));
         assert_eq!(cfg.link.name, "Pixel 8");
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
@@ -497,6 +513,30 @@ mod tests {
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }
+    }
+
+    #[test]
+    fn same_account_false_is_respected_with_auth_token() {
+        let cfg_false: HostConfig = serde_json::from_str(
+            r#"{"server":"127.0.0.1:1","fingerprint":"","name":"Phone","os":"Android","version":"0.1.0","displays":[],"codecs":["h264"],"input":false,"authToken":"ahd_dev","sameAccount":false}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg_false.link.auth_token.as_deref(), Some("ahd_dev"));
+        assert_eq!(cfg_false.same_account, Some(false));
+        let host_false = Host::start(cfg_false).unwrap();
+        assert_eq!(host_false.shared.auth_token().as_deref(), Some("ahd_dev"));
+        assert!(!host_false.shared.allows_same_account());
+        drop(host_false);
+
+        let cfg_default: HostConfig = serde_json::from_str(
+            r#"{"server":"127.0.0.1:1","fingerprint":"","name":"Phone","os":"Android","version":"0.1.0","displays":[],"codecs":["h264"],"input":false,"authToken":"ahd_dev"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg_default.link.auth_token.as_deref(), Some("ahd_dev"));
+        assert_eq!(cfg_default.same_account, None);
+        let host_default = Host::start(cfg_default).unwrap();
+        assert!(host_default.shared.allows_same_account());
+        drop(host_default);
     }
 
     #[test]

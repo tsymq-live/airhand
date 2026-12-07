@@ -517,18 +517,69 @@ function setDevices(list: SavedDevice[]) {
 }
 
 interface PendingCloudPrefsSync {
+  gen: number;
   timer: ReturnType<typeof setTimeout>;
   run: () => Promise<void>;
 }
 
+interface TrackedCloudSync {
+  gen: number;
+  promise: Promise<void>;
+}
+
 const cloudPrefsTimers = new Map<string, PendingCloudPrefsSync>();
-const inFlightCloudPrefs = new Set<Promise<void>>();
+const inFlightCloudPrefs = new Set<TrackedCloudSync>();
 const CLOUD_PREFS_DEBOUNCE_MS = 400;
 
-function trackCloudSync(p: Promise<void>): Promise<void> {
-  inFlightCloudPrefs.add(p);
+let accountGen = 0;
+let cloudLoadSeq = 0;
+let lastCloudLoadAt = 0;
+
+function accountSessionKey(a: AccountState | null | undefined): string | null {
+  if (!a?.signedIn) return null;
+  return `${a.server ?? ""}\0${a.user?.id ?? ""}`;
+}
+
+function sameAccountSession(a: AccountState | null | undefined, b: AccountState | null | undefined): boolean {
+  const ka = accountSessionKey(a);
+  return ka !== null && ka === accountSessionKey(b);
+}
+
+function cancelCloudPrefsSync(code?: string) {
+  if (code !== undefined) {
+    const item = cloudPrefsTimers.get(code);
+    if (item) {
+      clearTimeout(item.timer);
+      cloudPrefsTimers.delete(code);
+    }
+    return;
+  }
+  for (const [k, item] of cloudPrefsTimers.entries()) {
+    clearTimeout(item.timer);
+    cloudPrefsTimers.delete(k);
+  }
+}
+
+function syncAccountGen(next: AccountState | null): boolean {
+  const prev = store.get().account;
+  if (sameAccountSession(prev, next)) return false;
+  accountGen++;
+  cloudLoadSeq++;
+  lastCloudLoadAt = 0;
+  cancelCloudPrefsSync();
+  store.setCloudLoading(false);
+  if (!next?.signedIn || prev?.signedIn) {
+    store.setCloud(null);
+    store.setCloudError(null);
+  }
+  return true;
+}
+
+function trackCloudSync(p: Promise<void>, gen = accountGen): Promise<void> {
+  const entry: TrackedCloudSync = { gen, promise: p };
+  inFlightCloudPrefs.add(entry);
   return p.finally(() => {
-    inFlightCloudPrefs.delete(p);
+    inFlightCloudPrefs.delete(entry);
   });
 }
 
@@ -559,27 +610,34 @@ function patchCloud(fn: (cloud: CloudDevicesSnapshot) => Partial<CloudDevicesSna
   if (cloud) store.setCloud({ ...cloud, ...fn(cloud) });
 }
 
-async function pushCloudDevicePrefsNow(snap: {
-  code: string;
-  name: string;
-  os: string;
-  hostKey: string | null;
-  resume: ResumeToken | null;
-  prefs: DevicePrefs;
-}) {
+async function pushCloudDevicePrefsNow(
+  snap: {
+    code: string;
+    name: string;
+    os: string;
+    hostKey: string | null;
+    resume: ResumeToken | null;
+    prefs: DevicePrefs;
+  },
+  gen = accountGen,
+) {
   const accountBackend = api.account;
   const st = store.get();
-  if (!accountBackend || !st.account?.signedIn) return;
+  const startAccount = st.account;
+  if (!accountBackend || !startAccount?.signedIn || gen !== accountGen) return;
+  const sameSession = () => gen === accountGen && sameAccountSession(store.get().account, startAccount);
   const owned = findCloudOwned(st.cloud, snap.code, snap.hostKey);
   if (owned) {
     if (typeof accountBackend.updateOwned !== "function") return;
     const updated = await accountBackend.updateOwned(owned.id, { prefs: patchCloudPrefs(owned.prefs, snap.prefs) });
+    if (!sameSession()) return;
     patchCloud((c) => ({ ownedDevices: c.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated } : d)) }));
     return;
   }
   const saved = findCloudSaved(st.cloud, snap.code, snap.hostKey);
   if (saved && typeof accountBackend.updateSaved === "function") {
     const updated = await accountBackend.updateSaved(saved.id, { prefs: patchCloudPrefs(saved.prefs, snap.prefs) });
+    if (!sameSession()) return;
     patchCloud((c) => ({ savedDevices: c.savedDevices.map((d) => (d.id === saved.id ? updated : d)) }));
     return;
   }
@@ -596,6 +654,7 @@ async function pushCloudDevicePrefsNow(snap: {
     resumeToken: snap.resume ?? undefined,
     prefs: patchCloudPrefs(saved?.prefs, snap.prefs),
   });
+  if (!sameSession()) return;
   await loadCloudDevices();
 }
 
@@ -612,34 +671,39 @@ function scheduleCloudPrefsSync(snap: {
   updateOptimisticCloudPrefs(snap.code, snap.hostKey, snap.prefs);
   const existing = cloudPrefsTimers.get(snap.code);
   if (existing) clearTimeout(existing.timer);
+  const gen = accountGen;
   const run = () =>
     trackCloudSync(
-      pushCloudDevicePrefsNow(snap).catch((e) => console.warn("can't sync device prefs to cloud", e)),
+      pushCloudDevicePrefsNow(snap, gen).catch((e) => console.warn("can't sync device prefs to cloud", e)),
+      gen,
     );
   const timer = setTimeout(() => {
     cloudPrefsTimers.delete(snap.code);
     void run();
   }, CLOUD_PREFS_DEBOUNCE_MS);
-  cloudPrefsTimers.set(snap.code, { timer, run });
+  cloudPrefsTimers.set(snap.code, { gen, timer, run });
 }
 
 export async function flushCloudPrefsSync(code?: string): Promise<void> {
+  const gen = accountGen;
   const tasks: Promise<void>[] = [];
   if (code) {
     const item = cloudPrefsTimers.get(code);
     if (item) {
       clearTimeout(item.timer);
       cloudPrefsTimers.delete(code);
-      tasks.push(item.run());
+      if (item.gen === gen) tasks.push(item.run());
     }
   } else {
     for (const [k, item] of cloudPrefsTimers.entries()) {
       clearTimeout(item.timer);
       cloudPrefsTimers.delete(k);
-      tasks.push(item.run());
+      if (item.gen === gen) tasks.push(item.run());
     }
   }
-  for (const p of inFlightCloudPrefs) tasks.push(p);
+  for (const entry of inFlightCloudPrefs) {
+    if (entry.gen === gen) tasks.push(entry.promise);
+  }
   if (tasks.length > 0) await Promise.allSettled(tasks);
 }
 
@@ -697,7 +761,10 @@ function syncSavedToCloud(
   const accountBackend = api.account;
   if (!accountBackend) return;
   const st = store.get();
-  if (!st.account?.signedIn) return;
+  const startAccount = st.account;
+  if (!startAccount?.signedIn) return;
+  const gen = accountGen;
+  const sameSession = () => gen === accountGen && sameAccountSession(store.get().account, startAccount);
   const owned = findCloudOwned(st.cloud, seen.code, seen.hostKey);
   if (owned || isOwnedCode(st.cloud, seen.code)) {
     if (owned && prefs && hasDevicePrefs(prefs)) {
@@ -711,6 +778,7 @@ function syncSavedToCloud(
           accountBackend
             .updateOwned(owned.id, { prefs: patchCloudPrefs(owned.prefs, merged) })
             .then((updated) => {
+              if (!sameSession()) return;
               const latest = store.get().cloud;
               if (latest) {
                 store.setCloud({
@@ -720,6 +788,7 @@ function syncSavedToCloud(
               }
             })
             .catch((e) => console.warn("can't sync owned device prefs to cloud", e)),
+          gen,
         );
       }
     }
@@ -747,9 +816,10 @@ function syncSavedToCloud(
         resumeToken: seen.resume ?? undefined,
         prefs: prefsPayload,
       })
-      .then(() => loadCloudDevices())
+      .then(() => (sameSession() ? loadCloudDevices() : null))
       .then(() => {})
       .catch((e) => console.warn("can't sync saved device to cloud", e)),
+    gen,
   );
 }
 
@@ -783,6 +853,7 @@ export function rememberPrefs(s: RemoteSession) {
 export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
 export const forgetDevice = (code: string) => {
+  cancelCloudPrefsSync(code);
   deleteLocalDevicePrefs(code);
   setDevices(devices.forgetDevice(store.get().devices, code));
 };
@@ -837,6 +908,7 @@ export function allowClose(): boolean {
 
 export async function quit() {
   store.setConfirm(null);
+  for (const s of store.get().sessions) s.dispose();
   await Promise.all([devicesSaved(), cloudPrefsFlushed()]);
   await api.frame?.destroy();
 }
@@ -925,30 +997,44 @@ export function toAccountError(e: unknown): AccountError {
   return { code: "unknown", message: e instanceof Error ? e.message : String(e) };
 }
 
-let lastCloudLoadAt = 0;
-
 export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
   const accountBackend = api.account;
-  if (!accountBackend || !store.get().account?.signedIn) {
+  const startAccount = store.get().account;
+  if (!accountBackend || !startAccount?.signedIn) {
     store.setCloud(null);
     return null;
   }
+  const seq = ++cloudLoadSeq;
+  const gen = accountGen;
+  const sameSession = () =>
+    seq === cloudLoadSeq && gen === accountGen && sameAccountSession(store.get().account, startAccount);
   store.setCloudLoading(true);
   try {
     const snap = await accountBackend.listDevices();
+    if (!sameSession()) return null;
     store.setCloud(snap);
     lastCloudLoadAt = Date.now();
     return snap;
   } catch (e) {
+    if (!sameSession()) return null;
     const err = toAccountError(e);
     if (err.code === "unauthorized") {
-      await accountBackend.state(true).then(store.setAccount).catch(() => {});
+      await accountBackend
+        .state(true)
+        .then((next) => {
+          if (gen !== accountGen) return;
+          syncAccountGen(next);
+          store.setAccount(next);
+        })
+        .catch(() => {});
     } else {
       store.setCloudError(err.message);
     }
     return null;
   } finally {
-    store.setCloudLoading(false);
+    if (seq === cloudLoadSeq && gen === accountGen) {
+      store.setCloudLoading(false);
+    }
   }
 }
 
@@ -962,20 +1048,16 @@ export async function refreshCloudDevicesIfStale(maxAgeMs = 5000): Promise<void>
 }
 
 export function initAccount(): () => void {
+  let disposed = false;
   const unStatus = api.onDeviceStatus((u) => store.applyDeviceStatus(u));
   const accountBackend = api.account;
   if (!accountBackend) return unStatus;
-  let lastServer: string | undefined;
-  let wasSignedIn = false;
   const applyState = (next: AccountState) => {
-    const changedUser =
-      next.signedIn !== wasSignedIn ||
-      next.server !== lastServer ||
-      (next.signedIn && !store.get().cloud && !store.get().cloudLoading);
-    wasSignedIn = next.signedIn;
-    lastServer = next.server;
+    if (disposed) return;
+    const changedSession = syncAccountGen(next);
+    const needCloud = next.signedIn && (changedSession || (!store.get().cloud && !store.get().cloudLoading));
     store.setAccount(next);
-    if (next.signedIn && changedUser) {
+    if (needCloud) {
       void loadCloudDevices();
     }
   };
@@ -988,6 +1070,7 @@ export function initAccount(): () => void {
     .then(applyState)
     .catch((e) => console.warn("can't load account state", e));
   return () => {
+    disposed = true;
     unStatus();
     unChanged();
     unMeta();
@@ -1000,6 +1083,7 @@ function reqAccount() {
 }
 
 function commitAccount(st: AccountState): AccountState {
+  syncAccountGen(st);
   store.setAccount(st);
   if (st.signedIn) void loadCloudDevices();
   return st;
@@ -1028,7 +1112,9 @@ export async function pollBrowserLogin(): Promise<BrowserLoginPoll> {
 export async function cancelBrowserLogin() { await api.account?.cancelBrowserLogin(); }
 
 export async function logoutAccount(): Promise<AccountState> {
+  cancelCloudPrefsSync();
   const st = await reqAccount().logout();
+  syncAccountGen(st);
   store.setAccount(st);
   return st;
 }
@@ -1107,6 +1193,7 @@ let settingsEventSeq = 0;
 function applySettingsSnapshot(snap: AllSettingsSnapshot) {
   store.setSettings(snap);
   disableClipboardSyncIfDisallowed(snap.security);
+  if (!snap.security.hasLockPassword || !snap.security.appLockEnabled) store.setAppLocked(false);
   if (store.get().immersive) void syncKeyboardLock(true);
 }
 
@@ -1179,13 +1266,21 @@ export async function setAppLockPassword(
 export async function verifyAppLockPassword(password: string): Promise<LockVerifyResult> {
   if (!api.settings) return { ok: true, retryAfterSecs: 0 };
   const res = await api.settings.verifyLockPassword(password);
-  if (res.ok) store.setAppLocked(false);
+  if (res.ok) {
+    store.setAppLocked(false);
+    void loadDevices();
+    void refreshSettings();
+    void api.account?.state(false).then(store.setAccount).catch(() => {});
+  }
   return res;
 }
 
 export function lockApp() {
   const sec = store.get().settings?.security;
-  if (sec?.appLockEnabled && sec.hasLockPassword) store.setAppLocked(true);
+  if (sec?.appLockEnabled && sec.hasLockPassword) {
+    store.setAppLocked(true);
+    void api.settings?.lockApp?.().catch(() => {});
+  }
 }
 
 export async function saveProxySettings(input: ProxySettingsInput): Promise<ProxySettingsView | null> {

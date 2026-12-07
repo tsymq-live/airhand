@@ -67,12 +67,18 @@ struct Clicks {
     count: i64,
 }
 
+#[cfg(not(test))]
+unsafe extern "C" {
+    fn CGEventSourceFlagsState(state_id: i32) -> u64;
+}
+
 #[derive(Default)]
 pub struct MacInjector {
     source: Option<Source>,
     keys: HashSet<u16>,
     buttons: HashSet<MouseButton>,
     caps: bool,
+    caps_synced: bool,
     pos: Option<CGPoint>,
     clicks: Option<Clicks>,
     wheel: (f64, f64),
@@ -85,9 +91,13 @@ pub struct MacInjector {
 impl MacInjector {
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
         self.check_permission();
+        self.sync_caps();
         for ev in events {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
+                    if !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
                     let p = self.global_point(display, *x, *y);
                     self.mouse_move(p);
                 }
@@ -140,7 +150,20 @@ impl MacInjector {
         for b in std::mem::take(&mut self.buttons) {
             self.mouse_button(b, false);
         }
+        self.caps_synced = false;
         self.wheel = (0.0, 0.0);
+    }
+
+    fn sync_caps(&mut self) {
+        if self.caps_synced {
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            let state = unsafe { CGEventSourceFlagsState(CGEventSourceStateID::CombinedSessionState.0) };
+            self.caps = state & FLAG_CAPS != 0;
+        }
+        self.caps_synced = true;
     }
 
     fn check_permission(&mut self) {
@@ -189,6 +212,8 @@ impl MacInjector {
     }
 
     fn global_point(&mut self, d: &DisplayInfo, x: f32, y: f32) -> CGPoint {
+        let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+        let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
         let stale = self.displays_at.is_none_or(|t| t.elapsed() > DISPLAY_CACHE);
         if stale || self.displays.len() <= d.index as usize {
             self.displays = macos::displays();
@@ -197,8 +222,8 @@ impl MacInjector {
         match self.displays.get(d.index as usize) {
             Some(m) => to_points(m, x, y),
             None => CGPoint::new(
-                d.x as f64 + x.clamp(0.0, 1.0) as f64 * d.width as f64,
-                d.y as f64 + y.clamp(0.0, 1.0) as f64 * d.height as f64,
+                d.x as f64 + x as f64 * d.width as f64,
+                d.y as f64 + y as f64 * d.height as f64,
             ),
         }
     }
@@ -301,7 +326,13 @@ impl MacInjector {
     }
 
     fn wheel(&mut self, dx: f64, dy: f64) {
-        let acc = |a: f64, d: f64| if a * d < 0.0 { d } else { a + d };
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let acc = |a: f64, d: f64| {
+            let next = if a * d < 0.0 { d } else { a + d };
+            next.clamp(-10_000.0, 10_000.0)
+        };
         self.wheel.0 = acc(self.wheel.0, dx / UNITS_PER_PIXEL);
         self.wheel.1 = acc(self.wheel.1, dy / UNITS_PER_PIXEL);
         let (px, py) = (self.wheel.0.trunc(), self.wheel.1.trunc());
@@ -404,10 +435,12 @@ fn cg_button(b: MouseButton) -> CGMouseButton {
 }
 
 fn to_points(m: &Display, x: f32, y: f32) -> CGPoint {
+    let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
     let px = 1.0 / m.scale().max(1.0);
     CGPoint::new(
-        m.x + x.clamp(0.0, 1.0) as f64 * (m.points_w - px).max(0.0),
-        m.y + y.clamp(0.0, 1.0) as f64 * (m.points_h - px).max(0.0),
+        m.x + x as f64 * (m.points_w - px).max(0.0),
+        m.y + y as f64 * (m.points_h - px).max(0.0),
     )
 }
 

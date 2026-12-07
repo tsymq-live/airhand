@@ -83,9 +83,17 @@ pub enum EdgeToCenter {
     SessionDebugReply {
         req_id: u64,
         found: bool,
-        debug: Option<RelaySessionDebug>,
+        debug: Option<Box<RelaySessionDebug>>,
         error: Option<String>,
     },
+}
+
+pub struct EdgeHeartbeat {
+    pub active_sessions: usize,
+    pub current_bps: u64,
+    pub relay_total_bytes: u64,
+    pub file_total_bytes: u64,
+    pub sessions: Vec<EdgeSessionStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +114,8 @@ pub enum CenterToEdge {
     QuerySessionDebug { req_id: u64, session_id: String },
     #[serde(rename_all = "camelCase")]
     RevokeNode,
+    #[serde(rename_all = "camelCase")]
+    Superseded,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -152,6 +162,7 @@ struct LiveNode {
     sessions: Vec<EdgeSessionStats>,
     last_heartbeat: Instant,
     tx: mpsc::Sender<CenterToEdge>,
+    close_tx: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -161,13 +172,31 @@ struct NodeManagerState {
 
 type DebugReply = (bool, Option<RelaySessionDebug>, Option<String>);
 
+const MAX_NODE_DEBUG_WAITERS: usize = 1024;
+
+struct NodeDebugWaiterGuard<'a> {
+    map: &'a Mutex<HashMap<(String, u64), oneshot::Sender<DebugReply>>>,
+    key: (String, u64),
+}
+
+impl Drop for NodeDebugWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.key);
+    }
+}
+
+fn send_or_close(tx: &mpsc::Sender<CenterToEdge>, close_tx: &watch::Sender<bool>, cmd: CenterToEdge) {
+    if tx.try_send(cmd).is_err() {
+        let _ = close_tx.send(true);
+    }
+}
+
 pub struct NodeManager {
     state: Mutex<NodeManagerState>,
     next_seq: AtomicU64,
     ticket_signer: Arc<TicketSigner>,
     nodes_watch: watch::Sender<Vec<RelayNodeSummary>>,
-    debug_waiters: Mutex<HashMap<u64, oneshot::Sender<DebugReply>>>,
-    next_debug_req: AtomicU64,
+    debug_waiters: Mutex<HashMap<(String, u64), oneshot::Sender<DebugReply>>>,
 }
 
 impl NodeManager {
@@ -179,7 +208,6 @@ impl NodeManager {
             ticket_signer,
             nodes_watch,
             debug_waiters: Mutex::default(),
-            next_debug_req: AtomicU64::new(1),
         })
     }
 
@@ -196,12 +224,18 @@ impl NodeManager {
 
     pub fn resolve_session_debug(
         &self,
+        node_id: &str,
         req_id: u64,
         found: bool,
         debug: Option<RelaySessionDebug>,
         error: Option<String>,
     ) {
-        if let Some(tx) = self.debug_waiters.lock().unwrap().remove(&req_id) {
+        if let Some(tx) = self
+            .debug_waiters
+            .lock()
+            .unwrap()
+            .remove(&(node_id.to_string(), req_id))
+        {
             let _ = tx.send((found, debug, error));
         }
     }
@@ -212,6 +246,8 @@ impl NodeManager {
         session_id: u64,
         wait: Duration,
     ) -> Result<Option<RelaySessionDebug>, String> {
+        use rand::Rng as _;
+
         let tx = {
             let state = self.state.lock().unwrap();
             state.live.get(node_id).map(|n| n.tx.clone())
@@ -219,9 +255,28 @@ impl NodeManager {
         let Some(tx) = tx else {
             return Err(format!("edge node '{node_id}' is offline"));
         };
-        let req_id = self.next_debug_req.fetch_add(1, Ordering::Relaxed);
         let (wtx, wrx) = oneshot::channel();
-        self.debug_waiters.lock().unwrap().insert(req_id, wtx);
+        let (req_id, key) = {
+            let mut map = self.debug_waiters.lock().unwrap();
+            if map.len() >= MAX_NODE_DEBUG_WAITERS {
+                return Err("too many pending edge debug queries".into());
+            }
+            let mut rng = rand::rng();
+            let req_id = loop {
+                let candidate = rng.random::<u64>().max(1);
+                let k = (node_id.to_string(), candidate);
+                if !map.contains_key(&k) {
+                    break candidate;
+                }
+            };
+            let k = (node_id.to_string(), req_id);
+            map.insert(k.clone(), wtx);
+            (req_id, k)
+        };
+        let _guard = NodeDebugWaiterGuard {
+            map: &self.debug_waiters,
+            key,
+        };
         if tx
             .send(CenterToEdge::QuerySessionDebug {
                 req_id,
@@ -230,7 +285,6 @@ impl NodeManager {
             .await
             .is_err()
         {
-            self.debug_waiters.lock().unwrap().remove(&req_id);
             return Err(format!("failed to send debug query to edge node '{node_id}'"));
         }
         match tokio::time::timeout(wait, wrx).await {
@@ -238,10 +292,7 @@ impl NodeManager {
             Ok(Ok((_, _, Some(err)))) => Err(err),
             Ok(Ok((false, _, None))) | Ok(Ok((true, None, None))) => Ok(None),
             Ok(Err(_)) => Err("edge debug query canceled".into()),
-            Err(_) => {
-                self.debug_waiters.lock().unwrap().remove(&req_id);
-                Err(format!("timed out querying edge node '{node_id}'"))
-            }
+            Err(_) => Err(format!("timed out querying edge node '{node_id}'")),
         }
     }
 
@@ -296,10 +347,15 @@ impl NodeManager {
         });
     }
 
-    pub fn connect_node(&self, record: RelayNodeRecord, tx: mpsc::Sender<CenterToEdge>) -> u64 {
+    pub fn connect_node(
+        &self,
+        record: RelayNodeRecord,
+        tx: mpsc::Sender<CenterToEdge>,
+    ) -> (u64, watch::Receiver<bool>) {
         let conn_seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let node_id = record.id.clone();
-        let (prev_tx, summaries) = {
+        let (close_tx, close_rx) = watch::channel(false);
+        let (prev, summaries) = {
             let mut state = self.state.lock().unwrap();
             let prev = state.live.insert(
                 node_id,
@@ -314,15 +370,19 @@ impl NodeManager {
                     sessions: Vec::new(),
                     last_heartbeat: Instant::now(),
                     tx,
+                    close_tx,
                 },
             );
-            (prev.map(|p| p.tx), Self::collect_summaries(&state))
+            (
+                prev.map(|p| (p.tx, p.close_tx)),
+                Self::collect_summaries(&state),
+            )
         };
-        if let Some(old) = prev_tx {
-            let _ = old.try_send(CenterToEdge::RevokeNode);
+        if let Some((old_tx, old_close)) = prev {
+            send_or_close(&old_tx, &old_close, CenterToEdge::Superseded);
         }
         self.broadcast_if_changed(summaries);
-        conn_seq
+        (conn_seq, close_rx)
     }
 
     pub fn on_hello(&self, node_id: &str, conn_seq: u64, record: RelayNodeRecord) {
@@ -344,12 +404,15 @@ impl NodeManager {
         &self,
         node_id: &str,
         conn_seq: u64,
-        active_sessions: usize,
-        current_bps: u64,
-        relay_total_bytes: u64,
-        file_total_bytes: u64,
-        sessions: Vec<EdgeSessionStats>,
+        hb: EdgeHeartbeat,
     ) {
+        let EdgeHeartbeat {
+            active_sessions,
+            current_bps,
+            relay_total_bytes,
+            file_total_bytes,
+            sessions,
+        } = hb;
         let mut state = self.state.lock().unwrap();
         if let Some(node) = state.live.get_mut(node_id)
             && node.conn_seq == conn_seq
@@ -381,27 +444,56 @@ impl NodeManager {
         removed
     }
 
+    pub fn sweep_stale_nodes(&self, max_age: Duration) -> Vec<String> {
+        let mut stale_ids = Vec::new();
+        let mut to_close = Vec::new();
+        let summaries = {
+            let mut state = self.state.lock().unwrap();
+            let now = Instant::now();
+            state.live.retain(|id, n| {
+                if now.saturating_duration_since(n.last_heartbeat) > max_age {
+                    stale_ids.push(id.clone());
+                    to_close.push(n.close_tx.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            (!stale_ids.is_empty()).then(|| Self::collect_summaries(&state))
+        };
+        for close_tx in to_close {
+            let _ = close_tx.send(true);
+        }
+        if let Some(summaries) = summaries {
+            self.broadcast_if_changed(summaries);
+        }
+        stale_ids
+    }
+
     pub fn is_online(&self, node_id: &str) -> bool {
         self.state.lock().unwrap().live.contains_key(node_id)
     }
 
     pub fn sync_record(&self, record: RelayNodeRecord) {
-        let mut to_send: Option<(mpsc::Sender<CenterToEdge>, CenterToEdge)> = None;
+        let mut to_send: Option<(mpsc::Sender<CenterToEdge>, watch::Sender<bool>, CenterToEdge)> =
+            None;
         let summaries = {
             let mut state = self.state.lock().unwrap();
             if let Some(node) = state.live.get_mut(&record.id) {
                 let prev_draining = node.record.draining;
                 let disabled_now = record.disabled;
                 let tx = node.tx.clone();
+                let close_tx = node.close_tx.clone();
                 if disabled_now {
                     state.live.remove(&record.id);
-                    to_send = Some((tx, CenterToEdge::RevokeNode));
+                    to_send = Some((tx, close_tx, CenterToEdge::RevokeNode));
                 } else {
                     let next_draining = record.draining;
                     node.record = record;
                     if prev_draining != next_draining {
                         to_send = Some((
                             tx,
+                            close_tx,
                             CenterToEdge::SetDrain {
                                 draining: next_draining,
                             },
@@ -411,47 +503,56 @@ impl NodeManager {
             }
             Self::collect_summaries(&state)
         };
-        if let Some((tx, cmd)) = to_send {
-            let _ = tx.try_send(cmd);
+        if let Some((tx, close_tx, cmd)) = to_send {
+            send_or_close(&tx, &close_tx, cmd);
         }
         self.broadcast_if_changed(summaries);
     }
 
     pub fn revoke_node(&self, node_id: &str) {
-        let (tx_opt, summaries) = {
+        let (target, summaries) = {
             let mut state = self.state.lock().unwrap();
-            let tx = state.live.remove(node_id).map(|n| n.tx);
-            (tx, Self::collect_summaries(&state))
+            let target = state.live.remove(node_id).map(|n| (n.tx, n.close_tx));
+            (target, Self::collect_summaries(&state))
         };
-        if let Some(tx) = tx_opt {
-            let _ = tx.try_send(CenterToEdge::RevokeNode);
+        if let Some((tx, close_tx)) = target {
+            send_or_close(&tx, &close_tx, CenterToEdge::RevokeNode);
         }
         self.broadcast_if_changed(summaries);
     }
 
     pub fn kick_session(&self, session_id: u64, candidate_node_ids: &[String]) {
         let sid_hex = format!("{session_id:016x}");
-        let targets: Vec<mpsc::Sender<CenterToEdge>> = {
+        let targets: Vec<(mpsc::Sender<CenterToEdge>, watch::Sender<bool>)> = {
             let state = self.state.lock().unwrap();
             if candidate_node_ids.is_empty() {
                 state
                     .live
                     .values()
                     .filter(|n| n.sessions.iter().any(|s| s.session_id == sid_hex))
-                    .map(|n| n.tx.clone())
+                    .map(|n| (n.tx.clone(), n.close_tx.clone()))
                     .collect()
             } else {
                 candidate_node_ids
                     .iter()
                     .filter(|id| id.as_str() != CENTER_NODE_ID)
-                    .filter_map(|id| state.live.get(id.as_str()).map(|n| n.tx.clone()))
+                    .filter_map(|id| {
+                        state
+                            .live
+                            .get(id.as_str())
+                            .map(|n| (n.tx.clone(), n.close_tx.clone()))
+                    })
                     .collect()
             }
         };
-        for tx in targets {
-            let _ = tx.try_send(CenterToEdge::KickSession {
-                session_id: sid_hex.clone(),
-            });
+        for (tx, close_tx) in targets {
+            send_or_close(
+                &tx,
+                &close_tx,
+                CenterToEdge::KickSession {
+                    session_id: sid_hex.clone(),
+                },
+            );
         }
     }
 
@@ -773,9 +874,9 @@ mod tests {
         let r1 = mk_record("n1", "ap-east", false);
         let r2 = mk_record("n2", "us-west", false);
         let r3 = mk_record("n3", "ap-east", true);
-        let s1 = mgr.connect_node(r1.clone(), tx1);
-        let s2 = mgr.connect_node(r2.clone(), tx2);
-        let s3 = mgr.connect_node(r3.clone(), tx3);
+        let (s1, _c1) = mgr.connect_node(r1.clone(), tx1);
+        let (s2, _c2) = mgr.connect_node(r2.clone(), tx2);
+        let (s3, _c3) = mgr.connect_node(r3.clone(), tx3);
         mgr.on_hello("n1", s1, r1);
         mgr.on_hello("n2", s2, r2);
         mgr.on_hello("n3", s3, r3);

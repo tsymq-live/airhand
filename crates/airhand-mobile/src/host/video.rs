@@ -90,7 +90,8 @@ impl VideoHub {
     }
 
     pub fn subscribe(&self, id: u64, tx: mpsc::Sender<Bytes>, settings: QualitySettings) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let first = st.sessions.is_empty();
         st.sessions.insert(
             id,
             Out {
@@ -108,7 +109,6 @@ impl VideoHub {
         );
         st.merge_settings();
         st.force_key = true;
-        let first = st.sessions.len() == 1;
         drop(st);
         if first {
             self.report_active(true);
@@ -122,7 +122,7 @@ impl VideoHub {
     }
 
     pub fn remove(&self, id: u64) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let removed = st.sessions.remove(&id).is_some();
         st.merge_settings();
         let empty = st.sessions.is_empty();
@@ -134,7 +134,7 @@ impl VideoHub {
     }
 
     pub fn ack(&self, id: u64, seq: u32, arrived: Option<u64>) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let frame = st.frame_bytes();
         if let Some(o) = st.sessions.get_mut(&id) {
             o.flow.on_ack(seq, arrived);
@@ -147,7 +147,7 @@ impl VideoHub {
     }
 
     pub fn path_changed(&self, id: u64, lost: bool) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = st.sessions.get_mut(&id) {
             o.flow.path_changed(lost);
             if lost {
@@ -162,14 +162,14 @@ impl VideoHub {
     pub fn ack_stalled(&self, id: u64) -> bool {
         self.st
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .sessions
             .get(&id)
             .is_some_and(|o| o.flow.ack_stalled())
     }
 
     pub fn set_settings(&self, id: u64, s: QualitySettings) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = st.sessions.get_mut(&id) {
             o.settings = s.sanitized();
             st.merge_settings();
@@ -179,7 +179,7 @@ impl VideoHub {
     }
 
     pub fn request_keyframe(&self, id: u64, after: Option<u32>) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let sent = st.sessions.get(&id).map_or(0, |o| o.last_key);
         if let Some(after) = after
             && sent != 0
@@ -195,7 +195,7 @@ impl VideoHub {
     }
 
     fn lost_at(&self, id: u64, decoded: u32, now: Instant) -> bool {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let Some(o) = st.sessions.get_mut(&id) else {
             return false;
         };
@@ -216,7 +216,7 @@ impl VideoHub {
     }
 
     pub fn feedback(&self, id: u64, fb: airhand_proto::session::VideoReport) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = st.sessions.get_mut(&id) {
             o.flow.feedback(fb, Instant::now());
         }
@@ -225,7 +225,7 @@ impl VideoHub {
     }
 
     pub fn tick(&self) -> Option<Tick> {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let kbps = st.kbps();
         if st.version == st.told_version && kbps == st.told_kbps && !st.force_key {
             return None;
@@ -244,7 +244,7 @@ impl VideoHub {
     }
 
     pub fn wait_window(&self, timeout: Duration) -> bool {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let was_active = !st.sessions.is_empty();
         let before = st.sessions.len();
         st.sessions.retain(|_, o| !o.tx.is_closed());
@@ -257,7 +257,7 @@ impl VideoHub {
         let (mut st, _) = self
             .cv
             .wait_timeout_while(st, timeout, |s| !s.window_open())
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         let open = st.window_open();
         if !open {
             for o in st.sessions.values_mut() {
@@ -278,7 +278,7 @@ impl VideoHub {
         width: u16,
         height: u16,
     ) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         if config {
             st.config = data.to_vec();
             return;
@@ -310,6 +310,7 @@ impl VideoHub {
         };
         let bytes = Bytes::from(media::frame(&header.encode(), &[config, data]));
         let mut want_key = false;
+        let mut closed = Vec::new();
         let now = Instant::now();
         let frame_len = bytes.len().saturating_sub(4);
         for (id, o) in st.sessions.iter_mut() {
@@ -350,16 +351,33 @@ impl VideoHub {
                     o.need_key = true;
                     want_key = true;
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    closed.push(*id);
+                }
             }
         }
         if want_key {
             st.force_key = true;
         }
+        let became_empty = if closed.is_empty() {
+            false
+        } else {
+            let had_sessions = !st.sessions.is_empty();
+            for id in closed {
+                st.sessions.remove(&id);
+            }
+            st.merge_settings();
+            had_sessions && st.sessions.is_empty()
+        };
+        drop(st);
+        if became_empty {
+            self.report_active(false);
+            self.cv.notify_all();
+        }
     }
 
     pub fn debug_stream(&self, id: u64, encoder: Option<&EncoderInfo>) -> Option<HostStreamDebug> {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let (codec, width, height) = (st.last_codec, st.last_width, st.last_height);
         let o = st.sessions.get_mut(&id)?;
         let now = Instant::now();
@@ -426,7 +444,11 @@ impl VideoHub {
     }
 
     pub fn reset_config(&self) {
-        self.st.lock().unwrap().config.clear();
+        self.st
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .clear();
     }
 }
 
@@ -827,5 +849,71 @@ mod tests {
             Codec::H265
         ));
         assert!(!starts_with_parameter_set(&[1, 2, 3], Codec::H264));
+    }
+
+    #[test]
+    fn resubscribe_does_not_duplicate_active_event() {
+        let events = Arc::new(Queue::new(16));
+        let hub = VideoHub::new(events.clone());
+        let (tx1, _rx1) = mpsc::channel(4);
+        hub.subscribe(1, tx1, QualitySettings::default());
+        assert_eq!(
+            events.pop(Duration::ZERO).unwrap(),
+            r#"{"active":true,"type":"video"}"#
+        );
+
+        let (tx2, _rx2) = mpsc::channel(4);
+        hub.subscribe(1, tx2, QualitySettings::default());
+        assert!(events.pop(Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn closed_session_is_pruned_and_emits_inactive_on_push() {
+        let events = Arc::new(Queue::new(16));
+        let hub = VideoHub::new(events.clone());
+        let (tx1, rx1) = mpsc::channel(4);
+        let (tx2, rx2) = mpsc::channel(4);
+        hub.subscribe(
+            1,
+            tx1,
+            QualitySettings {
+                fps: 15,
+                codec: Codec::H264,
+                max_short: 720,
+                ..Default::default()
+            },
+        );
+        hub.subscribe(
+            2,
+            tx2,
+            QualitySettings {
+                fps: 60,
+                codec: Codec::H265,
+                max_short: 1080,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            events.pop(Duration::ZERO).unwrap(),
+            r#"{"active":true,"type":"video"}"#
+        );
+
+        drop(rx1);
+        hub.push(b"\x00\x00\x00\x01\x67", true, false, 10, Codec::H264, 1280, 720);
+        {
+            let st = hub.st.lock().unwrap();
+            assert_eq!(st.sessions.len(), 1);
+            assert!(st.sessions.contains_key(&2));
+            assert_eq!(st.settings.fps, 60);
+        }
+        assert!(events.pop(Duration::ZERO).is_none());
+
+        drop(rx2);
+        hub.push(b"\x00\x00\x00\x01\x67", true, false, 20, Codec::H264, 1280, 720);
+        assert!(hub.st.lock().unwrap().sessions.is_empty());
+        assert_eq!(
+            events.pop(Duration::ZERO).unwrap(),
+            r#"{"active":false,"type":"video"}"#
+        );
     }
 }

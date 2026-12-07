@@ -17,7 +17,7 @@
 //! hosts → reserved → sessions → bindings → waiters → controllers → failures → connects → new_codes → conns
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,7 @@ mod close {
     pub const REPLACED: u32 = 2;
     pub const SIGNAL: u32 = 3;
     pub const REGISTER_REFUSED: u32 = 4;
+    #[allow(dead_code)]
     pub const TOO_MANY_CONNECTIONS: u32 = 5;
 }
 
@@ -99,6 +100,10 @@ impl SignalTx {
     }
 }
 
+pub(super) type DebugWaiterKey = (u64, u64, u32);
+pub(super) const MAX_RECENTLY_KICKED_EDGE: usize = 4096;
+pub(super) const MAX_REVOKED_SECRETS: usize = 100_000;
+
 pub struct Broker {
     cfg: Config,
     mode: ServerMode,
@@ -123,8 +128,9 @@ pub struct Broker {
     settings: Arc<RuntimeSettings>,
     started_at: Instant,
     cert_fingerprint: String,
-    debug_waiters: Mutex<HashMap<u64, oneshot::Sender<String>>>,
-    next_debug_req: AtomicU64,
+    debug_waiters: Mutex<HashMap<DebugWaiterKey, oneshot::Sender<String>>>,
+    recently_kicked_edge: Mutex<HashMap<u64, (Vec<String>, Instant)>>,
+    revoked_secrets: Mutex<HashSet<[u8; 16]>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -278,7 +284,8 @@ impl Broker {
             started_at: Instant::now(),
             cert_fingerprint,
             debug_waiters: Mutex::default(),
-            next_debug_req: AtomicU64::new(1),
+            recently_kicked_edge: Mutex::default(),
+            revoked_secrets: Mutex::default(),
         }))
     }
 
@@ -308,6 +315,7 @@ impl Broker {
 
     pub async fn janitor(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut next_sweep = Instant::now();
         let mut next_db_cleanup = Instant::now();
         let mut next_expiry = Instant::now();
@@ -323,6 +331,19 @@ impl Broker {
             if now >= next_sweep {
                 self.expire_reserved(now);
                 self.expire_sessions(now);
+                {
+                    let mut kicked = self.recently_kicked_edge.lock().unwrap();
+                    kicked.retain(|_, (_, ts)| {
+                        now.saturating_duration_since(*ts) < Duration::from_secs(60)
+                    });
+                }
+                for stale_node_id in self.nodes.sweep_stale_nodes(Duration::from_secs(30)) {
+                    self.handle_edge_node_offline(&stale_node_id);
+                    let store = self.store.clone();
+                    tokio::spawn(async move {
+                        let _ = store.mark_relay_node_offline(&stale_node_id).await;
+                    });
+                }
                 self.failures.cleanup();
                 self.connects.cleanup();
                 self.new_codes.cleanup();
@@ -391,6 +412,11 @@ impl Broker {
 
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
         let peer = incoming.remote_address();
+        let Some(_slot) = self.admit(limiter_key(peer.ip())) else {
+            info!(%peer, "too many connections from this network, refusing");
+            incoming.refuse();
+            return;
+        };
         let conn = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -401,14 +427,6 @@ impl Broker {
                 debug!(%peer, "handshake timed out");
                 return;
             }
-        };
-        let Some(_slot) = self.admit(limiter_key(peer.ip())) else {
-            info!(%peer, "too many connections from this network, refusing");
-            conn.close(
-                VarInt::from_u32(close::TOO_MANY_CONNECTIONS),
-                b"too many connections from this network",
-            );
-            return;
         };
         if let Err(e) = self.handle_conn(conn.clone(), peer).await {
             debug!(%peer, "connection ended: {e:#}");
@@ -543,6 +561,7 @@ impl Broker {
         acceptor.abort();
         datagrams.abort();
         writer.abort();
+        self.end_conn_sessions(conn_id, "closed");
         if let Some(code) = host_code {
             self.unregister(conn_id, code);
         }

@@ -111,16 +111,21 @@ unsafe extern "C-unwind" fn on_output(
     _flags: VTEncodeInfoFlags,
     sample: *mut CMSampleBuffer,
 ) {
-    let slot = unsafe { &*(refcon as *const (Mutex<Output>, Codec)) };
-    let r = if status != 0 {
-        Err(format!("encoding failed: OSStatus {status}"))
-    } else {
-        match unsafe { sample.as_ref() } {
-            None => Ok(None),
-            Some(sb) => to_annexb(sb, slot.1).map(Some),
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if refcon.is_null() {
+            return;
         }
-    };
-    *slot.0.lock().unwrap() = Some(r);
+        let slot = unsafe { &*(refcon as *const (Mutex<Output>, Codec)) };
+        let r = if status != 0 {
+            Err(format!("encoding failed: OSStatus {status}"))
+        } else {
+            match unsafe { sample.as_ref() } {
+                None => Ok(None),
+                Some(sb) => to_annexb(sb, slot.1).map(Some),
+            }
+        };
+        *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+    }));
 }
 
 pub struct VtEncoder {
@@ -291,65 +296,73 @@ impl VtEncoder {
             (0, Some(p)) => unsafe { CFRetained::from_raw(p) },
             _ => bail!("can't get a pixel buffer (CVReturn {ret})"),
         };
+        let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if bgra.len() < expected {
+            bail!("input BGRA buffer too small: {} < {expected}", bgra.len());
+        }
         let flags = CVPixelBufferLockFlags::empty();
         if unsafe { CVPixelBufferLockBaseAddress(&pb, flags) } != 0 {
             bail!("can't lock the pixel buffer");
         }
+        struct UnlockGuard<'a>(&'a CVPixelBuffer, CVPixelBufferLockFlags);
+        impl Drop for UnlockGuard<'_> {
+            fn drop(&mut self) {
+                unsafe { CVPixelBufferUnlockBaseAddress(self.0, self.1) };
+            }
+        }
+        let _unlock = UnlockGuard(&pb, flags);
         let scratch = &mut self.uv_scratch;
-        let r = (|| {
-            let y_stride = CVPixelBufferGetBytesPerRowOfPlane(&pb, 0);
-            let uv_stride = CVPixelBufferGetBytesPerRowOfPlane(&pb, 1);
-            let y_rows = CVPixelBufferGetHeightOfPlane(&pb, 0);
-            let uv_rows = CVPixelBufferGetHeightOfPlane(&pb, 1);
-            let y_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 0) as *mut u8;
-            let uv_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 1) as *mut u8;
-            if y_ptr.is_null() || uv_ptr.is_null() || y_rows < h as usize {
-                bail!("unexpected pixel buffer layout");
-            }
-            let (uv_row, uv_h) = ((w as usize).div_ceil(2) * 2, (h as usize).div_ceil(2));
-            if uv_stride < uv_row || uv_rows < uv_h {
-                bail!("unexpected pixel buffer layout");
-            }
-            let (y, uv) = unsafe {
-                (
-                    std::slice::from_raw_parts_mut(y_ptr, y_stride * y_rows),
-                    std::slice::from_raw_parts_mut(uv_ptr, uv_stride * uv_rows),
-                )
-            };
-            let packed = uv_stride == uv_row && uv_rows == uv_h;
-            if !packed {
-                scratch.resize(uv_row * uv_h, 0);
-            }
-            let mut img = YuvBiPlanarImageMut {
-                y_plane: yuvutils_rs::BufferStoreMut::Borrowed(y),
-                y_stride: y_stride as u32,
-                uv_plane: yuvutils_rs::BufferStoreMut::Borrowed(if packed {
-                    &mut *uv
-                } else {
-                    scratch.as_mut_slice()
-                }),
-                uv_stride: if packed { uv_stride } else { uv_row } as u32,
-                width: w,
-                height: h,
-            };
-            yuvutils_rs::bgra_to_yuv_nv12(
-                &mut img,
-                bgra,
-                w * 4,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt709,
-                YuvConversionMode::Balanced,
+        let y_stride = CVPixelBufferGetBytesPerRowOfPlane(&pb, 0);
+        let uv_stride = CVPixelBufferGetBytesPerRowOfPlane(&pb, 1);
+        let y_rows = CVPixelBufferGetHeightOfPlane(&pb, 0);
+        let uv_rows = CVPixelBufferGetHeightOfPlane(&pb, 1);
+        let y_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 0) as *mut u8;
+        let uv_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 1) as *mut u8;
+        if y_ptr.is_null() || uv_ptr.is_null() || y_stride < w as usize || y_rows < h as usize {
+            bail!("unexpected pixel buffer layout");
+        }
+        let (uv_row, uv_h) = ((w as usize).div_ceil(2) * 2, (h as usize).div_ceil(2));
+        if uv_stride < uv_row || uv_rows < uv_h {
+            bail!("unexpected pixel buffer layout");
+        }
+        let (y, uv) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(y_ptr, y_stride * y_rows),
+                std::slice::from_raw_parts_mut(uv_ptr, uv_stride * uv_rows),
             )
-            .map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
-            if !packed {
-                for (dst, src) in uv.chunks_mut(uv_stride).zip(scratch.chunks(uv_row)) {
-                    dst[..uv_row].copy_from_slice(src);
-                }
+        };
+        let packed = uv_stride == uv_row && uv_rows == uv_h;
+        if !packed {
+            scratch.resize(uv_row * uv_h, 0);
+        }
+        let mut img = YuvBiPlanarImageMut {
+            y_plane: yuvutils_rs::BufferStoreMut::Borrowed(y),
+            y_stride: y_stride as u32,
+            uv_plane: yuvutils_rs::BufferStoreMut::Borrowed(if packed {
+                &mut *uv
+            } else {
+                scratch.as_mut_slice()
+            }),
+            uv_stride: if packed { uv_stride } else { uv_row } as u32,
+            width: w,
+            height: h,
+        };
+        yuvutils_rs::bgra_to_yuv_nv12(
+            &mut img,
+            bgra,
+            w * 4,
+            YuvRange::Limited,
+            YuvStandardMatrix::Bt709,
+            YuvConversionMode::Balanced,
+        )
+        .map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
+        if !packed {
+            for (dst, src) in uv.chunks_mut(uv_stride).zip(scratch.chunks(uv_row)) {
+                dst[..uv_row].copy_from_slice(src);
             }
-            Ok(())
-        })();
-        unsafe { CVPixelBufferUnlockBaseAddress(&pb, flags) };
-        r.map(|()| pb)
+        }
+        drop(_unlock);
+        Ok(pb)
     }
 }
 
@@ -410,7 +423,7 @@ impl VtEncoder {
                 &[yes],
             ))
         });
-        *self.out.0.lock().unwrap() = None;
+        *self.out.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let status = unsafe {
             self.session.encode_frame(
                 pb,
@@ -428,7 +441,7 @@ impl VtEncoder {
         if status != 0 {
             bail!("VTCompressionSessionCompleteFrames: OSStatus {status}");
         }
-        match self.out.0.lock().unwrap().take() {
+        match self.out.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Some(Ok(f)) => Ok(f),
             Some(Err(e)) => Err(anyhow!(e)),
             None => Ok(None),
@@ -438,7 +451,10 @@ impl VtEncoder {
 
 impl Drop for VtEncoder {
     fn drop(&mut self) {
-        unsafe { self.session.invalidate() };
+        unsafe {
+            let _ = self.session.complete_frames(kCMTimeInvalid);
+            self.session.invalidate();
+        }
     }
 }
 

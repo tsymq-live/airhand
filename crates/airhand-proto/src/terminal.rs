@@ -34,12 +34,21 @@ impl Default for TermSize {
 
 pub type TermToken = [u8; 16];
 
-#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Encode, Decode, Clone, Copy, PartialEq, Eq)]
 pub struct Resume {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub token: TermToken,
     #[n(1)]
     pub offset: u64,
+}
+
+impl std::fmt::Debug for Resume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resume")
+            .field("token", &"[REDACTED]")
+            .field("offset", &self.offset)
+            .finish()
+    }
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
@@ -93,7 +102,7 @@ impl TermRequest {
     }
 }
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(Encode, Decode, Clone, PartialEq, Eq)]
 pub enum TermEvent {
     #[n(0)]
     Opened {
@@ -129,6 +138,41 @@ pub enum TermEvent {
         #[n(2)]
         detail: Option<String>,
     },
+}
+
+impl std::fmt::Debug for TermEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Opened {
+                id,
+                offset,
+                resumed,
+                ..
+            } => f
+                .debug_struct("Opened")
+                .field("id", id)
+                .field("token", &"[REDACTED]")
+                .field("offset", offset)
+                .field("resumed", resumed)
+                .finish(),
+            Self::Output { id, data } => f
+                .debug_struct("Output")
+                .field("id", id)
+                .field("len", &data.len())
+                .finish(),
+            Self::Exited { id, code } => f
+                .debug_struct("Exited")
+                .field("id", id)
+                .field("code", code)
+                .finish(),
+            Self::Failed { id, error, detail } => f
+                .debug_struct("Failed")
+                .field("id", id)
+                .field("error", error)
+                .field("detail", detail)
+                .finish(),
+        }
+    }
 }
 
 open_enum! {

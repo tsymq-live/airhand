@@ -373,8 +373,9 @@ pub fn cursor_packet(c: &CursorState) -> Vec<u8> {
 pub fn frame(header: &[u8], payload: &[&[u8]]) -> Vec<u8> {
     debug_assert!(header.len() >= HEADER_LEN);
     let len = header.len() + payload.iter().map(|p| p.len()).sum::<usize>();
+    let len_u32 = u32::try_from(len).expect("media frame exceeds u32 frame limit");
     let mut buf = Vec::with_capacity(4 + len + crate::handshake::SEAL_OVERHEAD);
-    buf.extend_from_slice(&(len as u32).to_le_bytes());
+    buf.extend_from_slice(&len_u32.to_le_bytes());
     buf.extend_from_slice(header);
     for p in payload {
         buf.extend_from_slice(p);

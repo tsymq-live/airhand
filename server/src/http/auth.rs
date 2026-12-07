@@ -1,23 +1,24 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{ACCEPT_LANGUAGE, HeaderValue, LOCATION, SET_COOKIE};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::auth::{
     EMAIL_CODE_COOLDOWN_SECS, EMAIL_CODE_TTL_SECS, EmailRateLimitError, LoginChallenge, OAuthMode,
-    OAuthPending, PollTicketResult, TicketUser, generate_email_code, mask_email, normalize_email,
-    validate_email,
+    OAuthPending, PollTicketResult, TICKET_TTL, TicketUser, generate_email_code,
+    generate_pkce_verifier, mask_email, normalize_email, random_hex, validate_email,
 };
 use crate::mailer::{self, EmailPurpose};
 use crate::oauth::{self, OAuthProvider};
 use crate::settings::RegistrationMode;
 
 use super::{
-    ApiError, AuthUser, ClientCtx, HttpState, clear_session_cookie_header, extract_session_token,
-    set_session_cookie_header,
+    ApiError, AuthSource, AuthUser, ClientCtx, HttpState, clear_oauth_state_cookie_header,
+    clear_session_cookie_header, extract_oauth_state_cookie, extract_session_token,
+    set_oauth_state_cookie_header, set_session_cookie_header, verify_cookie_csrf_headers,
 };
 
 #[derive(Serialize)]
@@ -227,20 +228,23 @@ async fn send_code_email_and_record(
         .await?;
     let ttl_mins = (EMAIL_CODE_TTL_SECS / 60).max(1) as u64;
     let (subject, text_body, html_body) = mailer::build_code_email(purpose, &code, ttl_mins, lang);
-    if let Err((_log, err)) = mailer::send_and_log(
+    if let Err(boxed) = mailer::send_and_log(
         &state.store,
         smtp,
-        purpose,
-        email_norm,
-        &subject,
-        &text_body,
-        &html_body,
-        user_id,
-        username,
-        ip.to_string(),
+        mailer::EmailDispatch {
+            purpose,
+            to_email: email_norm,
+            subject: &subject,
+            text_body: &text_body,
+            html_body: &html_body,
+            user_id,
+            username,
+            ip: ip.to_string(),
+        },
     )
     .await
     {
+        let (_log, err) = *boxed;
         state
             .email_limiter
             .release_email_cooldown(purpose.as_str(), email_norm);
@@ -267,15 +271,18 @@ async fn issue_user_session_response(
     ticket_id: Option<String>,
     status: StatusCode,
 ) -> Result<Response, ApiError> {
-    let (token, session) = state
-        .store
-        .create_session(&user.id, client_type, client_name, &ctx.ip.to_string())
-        .await?;
-
     if let Some(tid) = ticket_id {
+        let desktop_name = state
+            .tickets
+            .pending_client_name(&tid)
+            .unwrap_or_else(|| "Airhand Plus Desktop".into());
+        let (desktop_token, desktop_session) = state
+            .store
+            .create_session(&user.id, "desktop", &desktop_name, &ctx.ip.to_string())
+            .await?;
         let approved = state.tickets.approve(
             &tid,
-            token.clone(),
+            desktop_token,
             TicketUser {
                 id: user.id.clone(),
                 username: user.username.clone(),
@@ -284,13 +291,21 @@ async fn issue_user_session_response(
             },
         );
         if !approved {
-            let _ = state.store.revoke_session(&user.id, &session.id).await;
+            let _ = state
+                .store
+                .revoke_session(&user.id, &desktop_session.id)
+                .await;
             return Err(ApiError::bad_request(
                 "invalid_ticket",
                 "login ticket expired before completion",
             ));
         }
     }
+
+    let (token, session) = state
+        .store
+        .create_session(&user.id, client_type, client_name, &ctx.ip.to_string())
+        .await?;
 
     let cookie = set_session_cookie_header(&token, ctx.https);
     let body = Json(AuthSessionResponse {
@@ -369,11 +384,7 @@ pub async fn register(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(if ticket_id.is_some() {
-            "desktop"
-        } else {
-            "web"
-        });
+        .unwrap_or("web");
     let client_name = req
         .client_name
         .as_deref()
@@ -410,7 +421,7 @@ pub async fn login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    if state.auth_limiter.is_limited(ctx.ip) {
+    if state.auth_limiter.is_limited_for(ctx.ip, &req.username) {
         return Err(ApiError::too_many_requests(
             "rate_limited",
             "too many failed login attempts, please try again later",
@@ -432,6 +443,7 @@ pub async fn login(
         ));
     }
 
+    let login_id = req.username.clone();
     let mut user = match state
         .store
         .authenticate_password(req.username, req.password, false)
@@ -440,23 +452,19 @@ pub async fn login(
         Ok(u) => u,
         Err(e) => {
             if !matches!(e, crate::store::StoreError::Internal(_)) {
-                state.auth_limiter.record_failure(ctx.ip);
+                state.auth_limiter.record_failure_for(ctx.ip, &login_id);
             }
             return Err(e.into());
         }
     };
-    state.auth_limiter.reset(ctx.ip);
+    state.auth_limiter.reset_for(ctx.ip, &login_id);
 
     let client_type = req
         .client_type
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(if ticket_id.is_some() {
-            "desktop"
-        } else {
-            "web"
-        });
+        .unwrap_or("web");
     let client_name = req
         .client_name
         .as_deref()
@@ -660,6 +668,7 @@ pub async fn send_email_code(
 
             if let Ok(Some(user)) = state.store.find_user_by_email(&email_norm).await
                 && !user.disabled
+                && user.email_verified
             {
                 send_code_email_and_record(
                     &state,
@@ -816,13 +825,14 @@ pub async fn confirm_password_reset(
     ctx: ClientCtx,
     Json(req): Json<ConfirmPasswordResetRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if state.auth_limiter.is_limited(ctx.ip) {
+    if state.auth_limiter.is_limited_for(ctx.ip, &req.email) {
         return Err(ApiError::too_many_requests(
             "rate_limited",
             "too many failed attempts, please try again later",
         ));
     }
 
+    let reset_email = req.email.clone();
     let user = match state
         .store
         .confirm_password_reset_by_email(req.email, req.code, req.new_password)
@@ -831,13 +841,13 @@ pub async fn confirm_password_reset(
         Ok(u) => u,
         Err(e) => {
             if !matches!(e, crate::store::StoreError::Internal(_)) {
-                state.auth_limiter.record_failure(ctx.ip);
+                state.auth_limiter.record_failure_for(ctx.ip, &reset_email);
             }
             return Err(e.into());
         }
     };
 
-    state.auth_limiter.reset(ctx.ip);
+    state.auth_limiter.reset_for(ctx.ip, &reset_email);
     state.broker.disconnect_user(&user.id);
     state.broker.kick_user_sessions(&user.id);
 
@@ -915,28 +925,20 @@ pub async fn create_ticket(
         Json(CreateTicketResponse {
             ticket_id,
             poll_secret,
-            expires_in_secs: 300,
+            expires_in_secs: TICKET_TTL.as_secs(),
         }),
     )
         .into_response())
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PollTicketQuery {
-    poll_secret: Option<String>,
-}
-
 pub async fn poll_ticket(
     State(state): State<HttpState>,
     Path(id): Path<String>,
-    Query(q): Query<PollTicketQuery>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let secret = headers
         .get("x-poll-secret")
         .and_then(|v| v.to_str().ok())
-        .or(q.poll_secret.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::unauthorized("missing_poll_secret", "missing pollSecret"))?;
@@ -972,6 +974,7 @@ pub async fn approve_ticket(
     Path(id): Path<String>,
     body: Option<Json<ApproveTicketRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let pending_name = state.tickets.pending_client_name(&id);
     if !state.tickets.is_pending(&id) {
         return Err(ApiError::not_found(
             "ticket_not_found",
@@ -980,6 +983,9 @@ pub async fn approve_ticket(
     }
     let client_name = body
         .and_then(|Json(b)| b.client_name)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(pending_name)
         .unwrap_or_else(|| "Airhand Plus Desktop".into());
     let (token, session) = state
         .store
@@ -1022,7 +1028,11 @@ fn validate_safe_redirect(redirect: Option<String>) -> Result<Option<String>, Ap
     else {
         return Ok(None);
     };
-    if !raw.starts_with('/') || raw.starts_with("//") || raw.contains('\r') || raw.contains('\n') {
+    if !raw.starts_with('/')
+        || raw.starts_with("//")
+        || raw.contains('\\')
+        || raw.chars().any(char::is_control)
+    {
         return Err(ApiError::bad_request(
             "invalid_redirect",
             "redirect must be a relative path starting with '/'",
@@ -1071,6 +1081,7 @@ fn oauth_callback_uri(
 
 pub async fn oauth_start(
     State(state): State<HttpState>,
+    method: Method,
     Path(provider_raw): Path<String>,
     Query(q): Query<OAuthStartQuery>,
     ctx: ClientCtx,
@@ -1091,12 +1102,21 @@ pub async fn oauth_start(
     let mode = match q.mode.as_deref().map(str::trim) {
         None | Some("") | Some("login") => OAuthMode::Login,
         Some("link") => {
-            let (tok, _) = extract_session_token(&headers).ok_or_else(|| {
+            let (tok, source) = extract_session_token(&headers).ok_or_else(|| {
                 ApiError::unauthorized("unauthorized", "sign in required to link OAuth provider")
             })?;
             let user = state.store.verify_user_token(&tok).await?.ok_or_else(|| {
                 ApiError::unauthorized("unauthorized", "invalid or expired session")
             })?;
+            if source == AuthSource::Cookie {
+                if method != Method::POST {
+                    return Err(ApiError::forbidden(
+                        "csrf_failed",
+                        "cookie-authenticated OAuth account linking requires POST",
+                    ));
+                }
+                verify_cookie_csrf_headers(&headers, &ctx)?;
+            }
             OAuthMode::Link {
                 user_id: user.user_id,
             }
@@ -1139,6 +1159,10 @@ pub async fn oauth_start(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let pkce_verifier = generate_pkce_verifier();
+    let pkce_challenge = oauth::pkce_challenge_s256(&pkce_verifier);
+    let cookie_nonce = random_hex(32);
+
     let oauth_state = state.oauth_states.insert(OAuthPending {
         provider,
         mode,
@@ -1146,24 +1170,34 @@ pub async fn oauth_start(
         invite_code,
         redirect,
         redirect_uri: redirect_uri.clone(),
+        pkce_verifier,
+        cookie_nonce: cookie_nonce.clone(),
         created_at: std::time::Instant::now(),
     });
 
-    let authorize_url = oauth::authorization_url(provider, cfg, &redirect_uri, &oauth_state)
-        .map_err(|e| ApiError::bad_request("oauth_config_error", e.to_string()))?;
+    let authorize_url =
+        oauth::authorization_url(provider, cfg, &redirect_uri, &oauth_state, &pkce_challenge)
+            .map_err(|e| ApiError::bad_request("oauth_config_error", e.to_string()))?;
+    let state_cookie = set_oauth_state_cookie_header(&cookie_nonce, ctx.https);
 
     if q.format.as_deref() == Some("json") {
-        return Ok(Json(serde_json::json!({
+        let mut resp = Json(serde_json::json!({
             "authorizeUrl": authorize_url,
             "state": oauth_state,
             "redirectUri": redirect_uri,
         }))
-        .into_response());
+        .into_response();
+        resp.headers_mut().append(SET_COOKIE, state_cookie);
+        return Ok(resp);
     }
 
     let loc = HeaderValue::from_str(&authorize_url)
         .map_err(|_| ApiError::bad_request("invalid_redirect", "invalid OAuth redirect URL"))?;
-    Ok((StatusCode::FOUND, [(LOCATION, loc)]).into_response())
+    Ok((
+        StatusCode::FOUND,
+        [(SET_COOKIE, state_cookie), (LOCATION, loc)],
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -1175,20 +1209,31 @@ pub struct OAuthCallbackQuery {
     error_description: Option<String>,
 }
 
+fn with_clear_oauth_cookie(https: bool, mut resp: Response) -> Response {
+    resp.headers_mut()
+        .append(SET_COOKIE, clear_oauth_state_cookie_header(https));
+    resp
+}
+
 pub async fn oauth_callback(
     State(state): State<HttpState>,
     Path(provider_raw): Path<String>,
     Query(q): Query<OAuthCallbackQuery>,
     ctx: ClientCtx,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let provider = OAuthProvider::parse(&provider_raw)
         .ok_or_else(|| ApiError::not_found("unknown_oauth_provider", "unknown OAuth provider"))?;
 
     if let Some(err) = q.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let desc = q.error_description.as_deref().unwrap_or(err);
-        return Err(ApiError::bad_request(
-            "oauth_provider_error",
-            format!("OAuth authorization failed: {desc}"),
+        return Ok(with_clear_oauth_cookie(
+            ctx.https,
+            ApiError::bad_request(
+                "oauth_provider_error",
+                format!("OAuth authorization failed: {desc}"),
+            )
+            .into_response(),
         ));
     }
 
@@ -1205,42 +1250,70 @@ pub async fn oauth_callback(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::bad_request("missing_oauth_code", "missing OAuth code"))?;
 
-    let pending = state
+    let state_cookie = extract_oauth_state_cookie(&headers);
+    let Some(pending) = state
         .oauth_states
         .take(state_param)
         .filter(|p| p.provider == provider)
-        .ok_or_else(|| {
+    else {
+        return Ok(with_clear_oauth_cookie(
+            ctx.https,
             ApiError::bad_request("invalid_oauth_state", "OAuth state is invalid or expired")
-        })?;
+                .into_response(),
+        ));
+    };
+
+    if !state_cookie
+        .as_deref()
+        .is_some_and(|c| crate::auth::ct_eq(c.as_bytes(), pending.cookie_nonce.as_bytes()))
+    {
+        return Ok(with_clear_oauth_cookie(
+            ctx.https,
+            ApiError::bad_request(
+                "invalid_oauth_state",
+                "OAuth browser state cookie is missing or invalid",
+            )
+            .into_response(),
+        ));
+    }
 
     let snap = state.settings.snapshot();
     let cfg = provider.config(&snap);
     if !cfg.is_configured() {
-        return Err(ApiError::bad_request(
-            "oauth_disabled",
-            "OAuth provider is no longer enabled",
+        return Ok(with_clear_oauth_cookie(
+            ctx.https,
+            ApiError::bad_request("oauth_disabled", "OAuth provider is no longer enabled")
+                .into_response(),
         ));
     }
 
-    let profile = oauth::exchange_code(
+    let profile = match oauth::exchange_code(
         &state.http_client,
         provider,
         cfg,
         &pending.redirect_uri,
         code,
+        &pending.pkce_verifier,
     )
     .await
-    .map_err(|e| {
-        warn!(
-            "OAuth code exchange failed for {}: {e:#}",
-            provider.as_str()
-        );
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "oauth_exchange_failed",
-            "failed to verify authorization code with OAuth provider",
-        )
-    })?;
+    {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(
+                "OAuth code exchange failed for {}: {e:#}",
+                provider.as_str()
+            );
+            return Ok(with_clear_oauth_cookie(
+                ctx.https,
+                ApiError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "oauth_exchange_failed",
+                    "failed to verify authorization code with OAuth provider",
+                )
+                .into_response(),
+            ));
+        }
+    };
 
     match pending.mode {
         OAuthMode::Link { user_id } => {
@@ -1249,13 +1322,19 @@ pub async fn oauth_callback(
                 let loc = HeaderValue::from_str(&redir).map_err(|_| {
                     ApiError::bad_request("invalid_redirect", "invalid redirect path")
                 })?;
-                return Ok((StatusCode::FOUND, [(LOCATION, loc)]).into_response());
+                return Ok(with_clear_oauth_cookie(
+                    ctx.https,
+                    (StatusCode::FOUND, [(LOCATION, loc)]).into_response(),
+                ));
             }
-            return Ok(Html(oauth_done_html(
-                "Account Linked",
-                "Your third-party identity has been linked. You can return to Airhand Plus.",
+            Ok(with_clear_oauth_cookie(
+                ctx.https,
+                Html(oauth_done_html(
+                    "Account Linked",
+                    "Your third-party identity has been linked. You can return to Airhand Plus.",
+                ))
+                .into_response(),
             ))
-            .into_response());
         }
         OAuthMode::Login => {
             let user = match state.store.find_oauth_user(&profile).await? {
@@ -1268,61 +1347,45 @@ pub async fn oauth_callback(
                 }
             };
 
-            if let Some(tid) = pending.ticket_id {
-                let (token, session) = state
-                    .store
-                    .create_session(
-                        &user.id,
-                        "desktop",
-                        "Airhand Plus Desktop (OAuth)",
-                        &ctx.ip.to_string(),
-                    )
-                    .await?;
-                let approved = state.tickets.approve(
-                    &tid,
-                    token,
-                    TicketUser {
-                        id: user.id.clone(),
-                        username: user.username.clone(),
-                        display_name: user.display_name.clone(),
-                        role: user.role.clone(),
-                    },
-                );
-                if !approved {
-                    let _ = state.store.revoke_session(&user.id, &session.id).await;
-                    return Err(ApiError::bad_request(
-                        "invalid_ticket",
-                        "desktop login ticket expired; please restart login from Airhand Plus",
-                    ));
-                }
-                return Ok(Html(oauth_done_html(
-                    "Sign-in Complete",
-                    "You are signed in. You may close this browser tab and return to the Airhand Plus app.",
-                ))
-                .into_response());
-            }
-
             let (token, _session) = state
                 .store
                 .create_session(&user.id, "web", "Web Browser (OAuth)", &ctx.ip.to_string())
                 .await?;
             let cookie = set_session_cookie_header(&token, ctx.https);
+
+            if let Some(tid) = pending.ticket_id {
+                let encoded_tid: String =
+                    url::form_urlencoded::byte_serialize(tid.as_bytes()).collect();
+                let consent_path = format!("/manage/login?ticketId={encoded_tid}");
+                let loc = HeaderValue::from_str(&consent_path).map_err(|_| {
+                    ApiError::bad_request("invalid_redirect", "invalid redirect path")
+                })?;
+                return Ok(with_clear_oauth_cookie(
+                    ctx.https,
+                    (StatusCode::FOUND, [(SET_COOKIE, cookie), (LOCATION, loc)]).into_response(),
+                ));
+            }
+
             if let Some(redir) = pending.redirect {
                 let loc = HeaderValue::from_str(&redir).map_err(|_| {
                     ApiError::bad_request("invalid_redirect", "invalid redirect path")
                 })?;
-                return Ok(
-                    (StatusCode::FOUND, [(SET_COOKIE, cookie), (LOCATION, loc)]).into_response()
-                );
+                return Ok(with_clear_oauth_cookie(
+                    ctx.https,
+                    (StatusCode::FOUND, [(SET_COOKIE, cookie), (LOCATION, loc)]).into_response(),
+                ));
             }
-            return Ok((
-                [(SET_COOKIE, cookie)],
-                Html(oauth_done_html(
-                    "Sign-in Complete",
-                    "You are now signed in to Airhand Plus.",
-                )),
-            )
-                .into_response());
+            Ok(with_clear_oauth_cookie(
+                ctx.https,
+                (
+                    [(SET_COOKIE, cookie)],
+                    Html(oauth_done_html(
+                        "Sign-in Complete",
+                        "You are now signed in to Airhand Plus.",
+                    )),
+                )
+                    .into_response(),
+            ))
         }
     }
 }
@@ -1478,12 +1541,35 @@ pub struct ChangePasswordRequest {
 pub async fn change_password(
     State(state): State<HttpState>,
     AuthUser(user): AuthUser,
+    ctx: ClientCtx,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    state
+    if state.auth_limiter.is_limited_for(ctx.ip, &user.user_id) {
+        return Err(ApiError::too_many_requests(
+            "rate_limited",
+            "too many failed attempts, please try again later",
+        ));
+    }
+
+    if let Err(e) = state
         .store
         .change_password(&user.user_id, req.current_password, req.new_password)
+        .await
+    {
+        if !matches!(e, crate::store::StoreError::Internal(_)) {
+            state.auth_limiter.record_failure_for(ctx.ip, &user.user_id);
+        }
+        return Err(e.into());
+    }
+    state.auth_limiter.reset_for(ctx.ip, &user.user_id);
+
+    state
+        .store
+        .revoke_other_user_sessions(&user.user_id, &user.session_id)
         .await?;
+    state
+        .broker
+        .disconnect_other_user_sessions(&user.user_id, &user.session_id);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

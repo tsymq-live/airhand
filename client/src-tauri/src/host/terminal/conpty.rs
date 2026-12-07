@@ -108,25 +108,16 @@ fn coord(size: TermSize) -> COORD {
     }
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
-}
-
 pub(super) fn shell_command(configured: Option<&str>) -> String {
     if let Some(s) = configured {
         return s.trim().to_string();
     }
     let quoted = |p: &Path| format!("\"{}\" -NoLogo", p.display());
-    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    let pwsh = find_in_path("pwsh.exe").or_else(|| {
-        program_files
-            .map(|p| p.join(r"PowerShell\7\pwsh.exe"))
-            .filter(|p| p.is_file())
-    });
-    if let Some(p) = pwsh {
-        return quoted(&p);
+    if let Some(pwsh) = std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join(r"PowerShell\7\pwsh.exe"))
+        .filter(|p| p.is_file())
+    {
+        return quoted(&pwsh);
     }
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
     let powershell = PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");

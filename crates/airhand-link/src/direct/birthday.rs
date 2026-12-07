@@ -104,7 +104,8 @@ pub(crate) async fn controller_probe(
         runtime,
     )
     .ok()?;
-    let connecting = endpoint.connect_with(cfg, peer, tls::SERVER_NAME).ok()?;
+    let dial = if from.port() != 0 { from } else { peer };
+    let connecting = endpoint.connect_with(cfg, dial, tls::SERVER_NAME).ok()?;
     let conn = tokio::time::timeout(QUIC_HANDSHAKE_BUDGET, connecting)
         .await
         .ok()
@@ -271,12 +272,14 @@ async fn wait_for_hit(
     let mut dead = vec![false; socks.len()];
     poll_fn(|cx| {
         let mut any_alive = false;
+        let mut hit_cap = false;
         let mut buf = [0u8; 512];
         for (idx, sock) in socks.iter().enumerate() {
             if dead[idx] {
                 continue;
             }
             any_alive = true;
+            let mut capped = true;
             for _ in 0..MAX_READS_PER_SOCKET_POLL {
                 let mut bufs = [IoSliceMut::new(&mut buf)];
                 let mut meta = [RecvMeta {
@@ -307,19 +310,35 @@ async fn wait_for_hit(
                             continue;
                         }
                     }
-                    Poll::Ready(Ok(_)) => break,
-                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Poll::Ready(Err(_)) => {
-                        dead[idx] = true;
+                    Poll::Ready(Ok(_)) => {
+                        capped = false;
                         break;
                     }
-                    Poll::Pending => break,
+                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        capped = false;
+                        break;
+                    }
+                    Poll::Ready(Err(_)) => {
+                        dead[idx] = true;
+                        capped = false;
+                        break;
+                    }
+                    Poll::Pending => {
+                        capped = false;
+                        break;
+                    }
                 }
+            }
+            if capped {
+                hit_cap = true;
             }
         }
         if !any_alive {
             Poll::Ready(None)
         } else {
+            if hit_cap {
+                cx.waker().wake_by_ref();
+            }
             Poll::Pending
         }
     })
@@ -327,13 +346,13 @@ async fn wait_for_hit(
 }
 
 fn bind_plain_aux(peer: SocketAddr) -> io::Result<std::net::UdpSocket> {
-    crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
+    crate::udp::bind_normal((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
         let any: SocketAddr = if peer.is_ipv6() {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         } else {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         };
-        crate::udp::bind(any, false)
+        crate::udp::bind_normal(any, false)
     })
 }
 

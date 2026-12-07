@@ -109,3 +109,29 @@ test("还没有声音时不推迟画面", () => {
   assert.equal(sync.onVideo(1_000_000, 5000, 5), 5000);
   assert.equal(sync.stats().skewMs, null);
 });
+
+test("非有限时间戳不会污染同步状态，reset() 会清零 extraMs 并重置更新节流", () => {
+  const sync = new AvSync();
+  const { applied } = run({ seconds: 10, audioMs: 80, videoMs: () => 200, enabled: true }, sync);
+  assert.ok(sync.extraMs > 0);
+
+  sync.onAudioClock(NaN, 20_000, applied);
+  sync.onAudioClock(1_000_000, Infinity, applied);
+  sync.onAudioClock(1_000_000, 20_000, NaN);
+  assert.equal(sync.onVideo(NaN, 20_000, 5), 20_000);
+  assert.equal(sync.onVideo(1_000_000, Infinity, 5), 0);
+  const dueBadDecode = sync.onVideo(20_000_000, 20_050, NaN);
+  assert.ok(Number.isFinite(dueBadDecode) && dueBadDecode >= 20_050);
+
+  sync.reset();
+  assert.equal(sync.extraMs, 0);
+  assert.equal(sync.stats().extraMs, 0);
+  assert.equal(sync.stats().videoDelayMs, 0);
+  assert.equal(sync.stats().skewMs, null);
+
+  sync.onAudioClock(-80_000, 100, 0);
+  for (let i = 0; i < 10; i++) sync.onVideo(-200_000 + i * 1000, 10 + i * 10, 5);
+  assert.ok((sync.update(100) ?? 0) > 0, "reset() 后应重置 lastUpdate，允许较小时间戳立即触发更新");
+  assert.ok(sync.extraMs > 0);
+  assert.notEqual(sync.stats().skewMs, null);
+});

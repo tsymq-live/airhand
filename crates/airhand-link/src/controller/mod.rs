@@ -6,7 +6,7 @@ mod session;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,14 +30,14 @@ use airhand_proto::signal::{
     ClientMsg, NodeLatency, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant,
     connect_outcome,
 };
-use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
+use airhand_proto::terminal::{Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use quinn::{Connection, Endpoint};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
@@ -52,6 +52,9 @@ pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 const BULK_QUEUE: usize = 4;
 const MIC_QUEUE: usize = 16;
 const HOLD_INPUT: Duration = Duration::from_secs(1);
+const MAX_HELD_INPUT: usize = 256;
+const TERM_IN_QUEUE: usize = 32;
+const MAX_QUEUED_TERM_BYTES: usize = 2 * MAX_TERMINAL_INPUT;
 
 struct ControllerPeer(Mutex<Option<(queue::Sender, mpsc::Sender<Bytes>)>>);
 
@@ -200,7 +203,7 @@ pub enum Command {
     Telemetry {
         sid: u32,
         #[serde(default)]
-        telemetry: ControllerFrontendDebug,
+        telemetry: Box<ControllerFrontendDebug>,
     },
 }
 
@@ -520,6 +523,8 @@ struct SessionHandle {
     session_id: u64,
     tx: queue::Sender,
     bulk: mpsc::Sender<Bytes>,
+    term_in: mpsc::Sender<(u32, Bytes)>,
+    term_in_bytes: Arc<AtomicUsize>,
     task: AbortHandle,
     clipboard: Option<Arc<AtomicBool>>,
     arrivals: Arc<Mutex<Vec<session::Arrivals>>>,
@@ -570,6 +575,7 @@ struct Inner {
     identity: Identity,
     rt: Handle,
     auth_token: Mutex<Option<String>>,
+    auth_watch: watch::Sender<Option<String>>,
     api_url: Mutex<Option<String>>,
     account: Mutex<Option<airhand_proto::signal::AccountInfo>>,
     device_status: Mutex<Option<DeviceStatusHandler>>,
@@ -610,11 +616,13 @@ impl ControllerService {
         identity: Identity,
     ) -> Self {
         let auth_token = cfg.auth_token.clone();
+        let (auth_watch, _) = watch::channel(auth_token.clone());
         let inner = Arc::new(Inner {
             cfg,
             identity,
             rt: rt.clone(),
             auth_token: Mutex::new(auth_token),
+            auth_watch,
             api_url: Mutex::new(None),
             account: Mutex::new(None),
             device_status: Mutex::default(),
@@ -643,16 +651,11 @@ impl ControllerService {
         if token.is_none() {
             *self.inner.account.lock().unwrap() = None;
         }
-        let tx = self
-            .inner
-            .live
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|l| l.tx.clone());
-        if let Some(tx) = tx {
-            let _ = tx.try_send(ClientMsg::Authenticate { token });
-        }
+        let _ = self.inner.auth_watch.send(token);
+    }
+
+    pub fn has_session(&self, sid: u32) -> bool {
+        self.inner.sessions.lock().unwrap().contains_key(&sid)
     }
 
     pub async fn connect(
@@ -841,6 +844,8 @@ impl ControllerService {
             local_addr,
             frontend: Mutex::default(),
         });
+        let (term_in_tx, term_in_rx) = mpsc::channel(TERM_IN_QUEUE);
+        let term_in_bytes = Arc::new(AtomicUsize::new(0));
         let io = session::SessionIo {
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
@@ -859,6 +864,7 @@ impl ControllerService {
             files: (files.clone(), files_task),
             remote: remote.clone(),
             stats,
+            term_in: (term_in_rx, term_in_bytes.clone()),
         };
         let registration = link.registration;
         let relay_guard = link.relay_guard;
@@ -877,6 +883,8 @@ impl ControllerService {
                 session_id: grant.session_id,
                 tx,
                 bulk: bulk_tx,
+                term_in: term_in_tx,
+                term_in_bytes,
                 task: handle.abort_handle(),
                 clipboard,
                 arrivals,
@@ -1000,11 +1008,41 @@ impl ControllerService {
                 }
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                for chunk in data.as_bytes().chunks(MAX_INPUT) {
-                    let data = chunk.to_vec();
-                    s.tx.send(terminal(TermRequest::Input { id, data }))?;
+                let len = data.len();
+                let mut cur = s.term_in_bytes.load(Ordering::Relaxed);
+                loop {
+                    let next = cur
+                        .checked_add(len)
+                        .ok_or_else(|| Problem::failed("too much terminal input queued"))?;
+                    if next > MAX_QUEUED_TERM_BYTES {
+                        return Err(Problem::failed("too much terminal input queued"));
+                    }
+                    match s.term_in_bytes.compare_exchange_weak(
+                        cur,
+                        next,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(observed) => cur = observed,
+                    }
                 }
-                return Ok(());
+                match s.term_in.try_send((id, Bytes::from(data))) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        let _ = s
+                            .term_in_bytes
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                                Some(cur.saturating_sub(len))
+                            });
+                        return Err(match e {
+                            mpsc::error::TrySendError::Closed(_) => Problem::SessionEnded,
+                            mpsc::error::TrySendError::Full(_) => {
+                                Problem::failed("too much terminal input queued")
+                            }
+                        });
+                    }
+                }
             }
             Command::TerminalResize {
                 sid,
@@ -1023,7 +1061,7 @@ impl ControllerService {
             Command::Telemetry { sid, telemetry } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 if let Some(s) = sessions.get(&sid) {
-                    *s.debug.frontend.lock().unwrap() = Some((telemetry, Instant::now()));
+                    *s.debug.frontend.lock().unwrap() = Some((*telemetry, Instant::now()));
                 }
                 return Ok(());
             }
@@ -1042,6 +1080,10 @@ impl ControllerService {
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
         let mut held = s.held.lock().unwrap();
         if let Some(q) = held.as_mut() {
+            if q.len() >= MAX_HELD_INPUT {
+                q.clear();
+                q.push_back(queue::input(vec![InputEvent::ReleaseAll]));
+            }
             q.push_back(msg);
             return Ok(());
         }
@@ -1135,7 +1177,10 @@ impl ControllerService {
 
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
-            let _ = s.tx.send(queue::input(vec![InputEvent::ReleaseAll]));
+            s.mic.on.store(false, Ordering::Relaxed);
+            s.held.lock().unwrap().take();
+            s.files.close();
+            s.tx.disconnect_with_release_all();
             let task = s.task;
             self.inner.rt.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1168,6 +1213,10 @@ fn server_gone() -> Problem {
 impl Drop for ControllerService {
     fn drop(&mut self) {
         for (_, s) in self.inner.sessions.lock().unwrap().drain() {
+            s.mic.on.store(false, Ordering::Relaxed);
+            s.held.lock().unwrap().take();
+            s.files.close();
+            s.tx.disconnect_with_release_all();
             s.task.abort();
         }
         self.task.abort();
@@ -1190,10 +1239,21 @@ async fn run(inner: Arc<Inner>, report: Report) {
     }
 }
 
+struct SignalConnGuard(Connection);
+
+impl Drop for SignalConnGuard {
+    fn drop(&mut self) {
+        self.0
+            .close(quinn::VarInt::from_u32(0), b"controller closed");
+    }
+}
+
 async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let mut cfg = (*inner.cfg).clone();
-    cfg.auth_token = inner.auth_token.lock().unwrap().clone();
+    let mut auth_rx = inner.auth_watch.subscribe();
+    cfg.auth_token = auth_rx.borrow_and_update().clone();
     let sig = net::connect_signal(&cfg, Role::Controller, None).await?;
+    let _sig_guard = SignalConnGuard(sig.conn.clone());
     *inner.api_url.lock().unwrap() = sig.api_url.clone();
     *inner.account.lock().unwrap() = sig.account.clone();
     if let Some(cb) = inner.server_meta.lock().unwrap().clone() {
@@ -1296,8 +1356,23 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let inner = inner.clone();
     let tx_debug = tx.clone();
     let writer = async move {
-        while let Some(m) = rx.recv().await {
-            write_msg(&mut send, &m).await?;
+        loop {
+            let m = tokio::select! {
+                biased;
+                changed = auth_rx.changed() => match changed {
+                    Ok(()) => ClientMsg::Authenticate {
+                        token: auth_rx.borrow_and_update().clone(),
+                    },
+                    Err(_) => break,
+                },
+                m = rx.recv() => match m {
+                    Some(m) => m,
+                    None => break,
+                },
+            };
+            tokio::time::timeout(Duration::from_secs(10), write_msg(&mut send, &m))
+                .await
+                .map_err(|_| anyhow!("writing to the server timed out"))??;
         }
         anyhow::Ok(())
     };

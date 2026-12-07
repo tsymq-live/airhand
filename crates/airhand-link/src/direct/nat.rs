@@ -276,7 +276,7 @@ fn classify_v4(samples: &[(SocketAddr, SocketAddr)], local: Option<SocketAddr>) 
 
 fn classify_v6(samples: &[(SocketAddr, SocketAddr)], local: Option<SocketAddr>) -> NatKind {
     if let Some(local_addr) = local
-        && !local_addr.ip().is_unspecified()
+        && super::is_global_unicast_ipv6(local_addr.ip())
         && samples.iter().all(|(_, mapped)| *mapped == local_addr)
     {
         return NatKind::Open;

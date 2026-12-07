@@ -103,6 +103,7 @@ class HostService : Service() {
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
             .put("trust", s.trustJson())
+            .put("trusts", s.trustsJson())
             .put("name", app.settings.deviceName())
             .put("os", ControllerClient.osName())
             .put("version", BuildConfig.VERSION_NAME)
@@ -132,6 +133,7 @@ class HostService : Service() {
         val h = handle
         handle = 0L
         if (h != 0L) Native.hostStop(h)
+        capture?.setActive(false)
         audio?.release()
         audio = null
         releaseWakeLock()
@@ -417,14 +419,16 @@ class HostService : Service() {
 
         fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.isNotEmpty()
 
-        fun offerFiles(files: JSONArray): Boolean {
+        fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
             val h = instance?.handle ?: 0L
             if (h == 0L) {
-                ClipFiles.closeFds(files)
+                files.closeAll()
                 return false
             }
-            Native.hostCall(h, JSONObject().put("op", "offerFiles").put("files", files).toString())
-            return HostState.value.viewers.isNotEmpty()
+            return runCatching {
+                Native.hostOfferFiles(h, files.metaJson, files.fds)
+                HostState.value.viewers.isNotEmpty()
+            }.getOrDefault(false)
         }
 
         fun clipboardChanged(text: String) {

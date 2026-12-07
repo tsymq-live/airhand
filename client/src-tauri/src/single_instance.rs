@@ -3,8 +3,18 @@ pub struct Guard {
     handle: usize,
     #[cfg(windows)]
     activate: Option<usize>,
+    #[cfg(windows)]
+    stop: Option<usize>,
+    #[cfg(windows)]
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg(target_os = "linux")]
     socket: Option<std::os::unix::net::UnixListener>,
+    #[cfg(target_os = "linux")]
+    socket_path: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(target_os = "linux")]
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg(target_os = "macos")]
     _port: Option<objc2_core_foundation::CFRetained<objc2_core_foundation::CFMessagePort>>,
 }
@@ -18,7 +28,7 @@ const ACTIVATE_EVENT: windows::core::PCWSTR = windows::core::w!("Local\\AirhandP
 pub fn acquire(activate: bool) -> Option<Guard> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::{CreateEventW, CreateMutexW};
-    use windows::core::w;
+    use windows::core::{PCWSTR, w};
 
     unsafe {
         let handle = CreateMutexW(None, true, w!("Local\\AirhandPlus.SingleInstance")).ok()?;
@@ -30,9 +40,12 @@ pub fn acquire(activate: bool) -> Option<Guard> {
             return None;
         }
         let event = CreateEventW(None, false, false, ACTIVATE_EVENT).ok();
+        let stop = CreateEventW(None, true, false, PCWSTR::null()).ok();
         Some(Guard {
             handle: handle.0 as usize,
             activate: event.map(|e| e.0 as usize),
+            stop: stop.map(|e| e.0 as usize),
+            worker: std::sync::Mutex::new(None),
         })
     }
 }
@@ -56,82 +69,226 @@ fn activate_running() {
 #[cfg(windows)]
 impl Guard {
     pub fn release(self) {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        let _ = unsafe { CloseHandle(HANDLE(self.handle as _)) };
-        if let Some(ev) = self.activate {
-            let _ = unsafe { CloseHandle(HANDLE(ev as _)) };
-        }
+        drop(self);
     }
 
     /// 别的实例请这一个打开主窗口时调用 `f`（在单独的线程上）
     pub fn on_activate(&self, f: impl Fn() + Send + 'static) {
         use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-        use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 
-        let Some(event) = self.activate else {
+        let (Some(event), Some(stop)) = (self.activate, self.stop) else {
             return;
         };
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
+            let handles = [HANDLE(stop as _), HANDLE(event as _)];
             loop {
-                if unsafe { WaitForSingleObject(HANDLE(event as _), INFINITE) } != WAIT_OBJECT_0 {
+                let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                if wait == WAIT_OBJECT_0 {
                     return;
                 }
-                f();
+                if wait.0 == WAIT_OBJECT_0.0 + 1 {
+                    f();
+                } else {
+                    return;
+                }
             }
         });
+        *self.worker.lock().unwrap() = Some(handle);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::System::Threading::SetEvent;
+
+        if let Some(stop) = self.stop {
+            let _ = unsafe { SetEvent(HANDLE(stop as _)) };
+        }
+        if let Some(worker) = self.worker.lock().unwrap().take() {
+            let _ = worker.join();
+        }
+        if let Some(stop) = self.stop.take() {
+            let _ = unsafe { CloseHandle(HANDLE(stop as _)) };
+        }
+        if let Some(ev) = self.activate.take() {
+            let _ = unsafe { CloseHandle(HANDLE(ev as _)) };
+        }
+        if self.handle != 0 {
+            let _ = unsafe { CloseHandle(HANDLE(self.handle as _)) };
+            self.handle = 0;
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
-fn socket_name() -> String {
-    format!("airhand-plus.single-instance.{}", unsafe { libc::getuid() })
+fn socket_path() -> std::path::PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { libc::getuid() };
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == uid))
+        .map(|p| p.join("airhand-plus"))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("airhand-plus-{uid}")));
+    base.join("single-instance.sock")
 }
 
 #[cfg(target_os = "linux")]
-fn acquire_at(name: &str, activate: bool) -> Option<Guard> {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
-
-    let addr = match SocketAddr::from_abstract_name(name) {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::warn!("single-instance check failed: {e}");
-            return Some(Guard { socket: None });
+fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let uid = unsafe { libc::getuid() };
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if !meta.file_type().is_dir() || meta.uid() != uid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "single-instance directory has unsafe ownership or type",
+            ));
         }
-    };
-    let socket = match UnixListener::bind_addr(&addr) {
-        Ok(s) => Some(s),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if activate {
-                let _ = UnixStream::connect_addr(&addr);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        return Ok(());
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = std::fs::symlink_metadata(dir)?;
+            if !meta.file_type().is_dir() || meta.uid() != uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "single-instance directory has unsafe ownership or type",
+                ));
             }
-            return None;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn empty_linux_guard() -> Guard {
+    Guard {
+        socket: None,
+        socket_path: None,
+        stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        worker: std::sync::Mutex::new(None),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn acquire_at(path: &std::path::Path, activate: bool) -> Option<Guard> {
+    use std::io::Write;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    if let Some(parent) = path.parent()
+        && let Err(e) = ensure_private_dir(parent)
+    {
+        tracing::warn!("single-instance check failed: {e}");
+        return Some(empty_linux_guard());
+    }
+
+    let bind_fresh = || -> std::io::Result<UnixListener> {
+        let listener = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    };
+
+    let socket = match bind_fresh() {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => match UnixStream::connect(path) {
+            Ok(mut stream) => {
+                if activate {
+                    let _ = stream.write_all(b"A");
+                }
+                return None;
+            }
+            Err(ce)
+                if matches!(
+                    ce.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                if let Ok(meta) = std::fs::symlink_metadata(path) {
+                    if meta.file_type().is_socket() && !meta.file_type().is_symlink() {
+                        let _ = std::fs::remove_file(path);
+                    } else {
+                        tracing::warn!(
+                            "single-instance path {} is not a socket, ignoring",
+                            path.display()
+                        );
+                        return Some(empty_linux_guard());
+                    }
+                }
+                match bind_fresh() {
+                    Ok(s) => Some(s),
+                    Err(e2) if e2.kind() == std::io::ErrorKind::AddrInUse => {
+                        if let Ok(mut stream) = UnixStream::connect(path) {
+                            if activate {
+                                let _ = stream.write_all(b"A");
+                            }
+                            return None;
+                        }
+                        tracing::warn!("single-instance check failed: {e2}");
+                        None
+                    }
+                    Err(e2) => {
+                        tracing::warn!("single-instance check failed: {e2}");
+                        None
+                    }
+                }
+            }
+            Err(ce) => {
+                tracing::warn!("single-instance check failed: {ce}");
+                return None;
+            }
+        },
         Err(e) => {
             tracing::warn!("single-instance check failed: {e}");
             None
         }
     };
-    Some(Guard { socket })
+
+    Some(Guard {
+        socket_path: socket.as_ref().map(|_| path.to_path_buf()),
+        socket,
+        stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        worker: std::sync::Mutex::new(None),
+    })
 }
 
 #[cfg(target_os = "linux")]
 pub fn acquire(activate: bool) -> Option<Guard> {
-    acquire_at(&socket_name(), activate)
+    acquire_at(&socket_path(), activate)
 }
 
 #[cfg(target_os = "linux")]
 impl Guard {
-    /// 别的实例请这一个打开主窗口时调用 `f`（在单独的线程上）。抽象命名空间的套接字别的用户也连得上：只认自己
+    /// 别的实例请这一个打开主窗口时调用 `f`（在单独的线程上）。只认同 UID 且发送 `'A'` 激活字节的连接
     pub fn on_activate(&self, f: impl Fn() + Send + 'static) {
+        use std::io::Read;
         use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
 
         let Some(listener) = self.socket.as_ref().and_then(|s| s.try_clone().ok()) else {
             return;
         };
-        std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { continue };
+        let stop = self.stop.clone();
+        let handle = std::thread::spawn(move || {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let Ok((mut conn, _)) = listener.accept() else {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    continue;
+                };
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 let mut cred = libc::ucred {
                     pid: 0,
                     uid: u32::MAX,
@@ -147,11 +304,33 @@ impl Guard {
                         &mut len,
                     )
                 } == 0;
-                if ok && cred.uid == unsafe { libc::getuid() } {
+                if !ok || cred.uid != unsafe { libc::getuid() } {
+                    continue;
+                }
+                let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut byte = [0u8; 1];
+                if conn.read(&mut byte).is_ok_and(|n| n == 1 && byte[0] == b'A') {
                     f();
                 }
             }
         });
+        *self.worker.lock().unwrap() = Some(handle);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(path) = self.socket_path.take() {
+            let _ = std::os::unix::net::UnixStream::connect(&path);
+            if let Some(handle) = self.worker.lock().unwrap().take() {
+                let _ = handle.join();
+            }
+            let _ = std::fs::remove_file(&path);
+        } else if let Some(handle) = self.worker.lock().unwrap().take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -211,34 +390,87 @@ impl Guard {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "airhand-single-instance-test-{}-{:016x}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn only_one_instance_and_activate() {
-        let name = format!(
-            "airhand-plus.single-instance.test.{}.{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
+        let dir = TempDir::new();
+        let sub = dir.path().join("private");
+        let path = sub.join("single-instance.sock");
+        let first = super::acquire_at(&path, false).expect("first acquire should succeed");
+        assert_eq!(
+            std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
+            0o700
         );
-        let first = super::acquire_at(&name, false).expect("first acquire should succeed");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
         let (tx, rx) = mpsc::channel();
         first.on_activate(move || {
             let _ = tx.send(());
         });
 
-        assert!(super::acquire_at(&name, false).is_none());
+        assert!(super::acquire_at(&path, false).is_none());
         assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
 
-        assert!(super::acquire_at(&name, true).is_none());
+        assert!(super::acquire_at(&path, true).is_none());
         assert!(
             rx.recv_timeout(Duration::from_secs(2)).is_ok(),
             "second acquire with activate=true should trigger on_activate"
         );
         drop(first);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn recovers_from_stale_socket_and_cleans_up_on_drop() {
+        let dir = TempDir::new();
+        let path = dir.path().join("stale.sock");
+        let stale = UnixListener::bind(&path).unwrap();
+        drop(stale);
+        assert!(path.exists());
+
+        let guard = super::acquire_at(&path, true).expect("stale socket should be recovered");
+        let (tx, rx) = mpsc::channel();
+        guard.on_activate(move || {
+            let _ = tx.send(());
+        });
+
+        let quiet = UnixStream::connect(&path).unwrap();
+        drop(quiet);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        drop(guard);
+        assert!(!path.exists());
     }
 }
 

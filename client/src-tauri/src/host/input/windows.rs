@@ -1,6 +1,4 @@
 use std::collections::HashSet;
-use std::sync::LazyLock;
-use std::sync::mpsc;
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -93,6 +91,8 @@ fn button_flags(b: MouseButton, down: bool) -> (MOUSE_EVENT_FLAGS, u32) {
 }
 
 fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (i32, i32) {
+    let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
     let (vx, vy, vw, vh) = crate::host::dpi_aware(|| unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -101,8 +101,8 @@ fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (i32, i32) {
             GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
         )
     });
-    let px = d.x as f64 + x.clamp(0.0, 1.0) as f64 * (d.width.max(1) - 1) as f64;
-    let py = d.y as f64 + y.clamp(0.0, 1.0) as f64 * (d.height.max(1) - 1) as f64;
+    let px = d.x as f64 + x as f64 * (d.width.max(1) - 1) as f64;
+    let py = d.y as f64 + y as f64 * (d.height.max(1) - 1) as f64;
     let nx = ((px - vx as f64) * 65535.0 / (vw - 1) as f64).round() as i32;
     let ny = ((py - vy as f64) * 65535.0 / (vh - 1) as f64).round() as i32;
     (nx.clamp(0, 65535), ny.clamp(0, 65535))
@@ -114,6 +114,9 @@ impl WinInjector {
         for ev in events {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
+                    if !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
                     let (nx, ny) = to_absolute(display, *x, *y);
                     self.batch.push(mouse(
                         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
@@ -195,22 +198,15 @@ impl WinInjector {
         if self.batch.is_empty() {
             return;
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        crate::host::desktop::follow();
+        let cb = std::mem::size_of::<INPUT>() as i32;
+        crate::host::dpi_aware(|| {
+            for chunk in self.batch.chunks(256) {
+                unsafe {
+                    SendInput(chunk, cb);
+                }
+            }
+        });
+        self.batch.clear();
     }
 }
-
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
-    std::thread::Builder::new()
-        .name("airhand-input".into())
-        .spawn(move || {
-            while let Ok(batch) = rx.recv() {
-                crate::host::desktop::follow();
-                crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
-                });
-            }
-        })
-        .expect("spawn input thread");
-    tx
-});

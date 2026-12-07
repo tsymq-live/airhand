@@ -33,7 +33,7 @@ impl OAuthProvider {
         }
     }
 
-    pub fn config<'a>(self, s: &'a Settings) -> &'a OAuthProviderConfig {
+    pub fn config(self, s: &Settings) -> &OAuthProviderConfig {
         match self {
             OAuthProvider::Google => &s.oauth_google,
             OAuthProvider::Github => &s.oauth_github,
@@ -48,6 +48,7 @@ pub struct OAuthProfile {
     pub provider_uid: String,
     pub username: String,
     pub email: String,
+    pub email_verified: bool,
     pub avatar_url: String,
 }
 
@@ -56,9 +57,15 @@ pub fn build_http_client() -> Result<Client> {
     Client::builder()
         .use_rustls_tls()
         .timeout(Duration::from_secs(15))
-        .user_agent("airhand-server/0.4.2")
+        .user_agent(concat!("airhand-server/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("failed to initialize OAuth HTTP client")
+}
+
+pub fn pkce_challenge_s256(verifier: &str) -> String {
+    use base64::Engine as _;
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 
 pub fn authorization_url(
@@ -66,6 +73,7 @@ pub fn authorization_url(
     cfg: &OAuthProviderConfig,
     redirect_uri: &str,
     state: &str,
+    pkce_challenge: &str,
 ) -> Result<String> {
     anyhow::ensure!(
         cfg.is_configured(),
@@ -80,7 +88,9 @@ pub fn authorization_url(
                 .append_pair("redirect_uri", redirect_uri)
                 .append_pair("response_type", "code")
                 .append_pair("scope", "openid email profile")
-                .append_pair("state", state);
+                .append_pair("state", state)
+                .append_pair("code_challenge", pkce_challenge)
+                .append_pair("code_challenge_method", "S256");
             Ok(u.into())
         }
         OAuthProvider::Github => {
@@ -89,7 +99,9 @@ pub fn authorization_url(
                 .append_pair("client_id", &cfg.client_id)
                 .append_pair("redirect_uri", redirect_uri)
                 .append_pair("scope", "read:user user:email")
-                .append_pair("state", state);
+                .append_pair("state", state)
+                .append_pair("code_challenge", pkce_challenge)
+                .append_pair("code_challenge_method", "S256");
             Ok(u.into())
         }
         OAuthProvider::Wechat => {
@@ -112,11 +124,16 @@ pub async fn exchange_code(
     cfg: &OAuthProviderConfig,
     redirect_uri: &str,
     code: &str,
+    pkce_verifier: &str,
 ) -> Result<OAuthProfile> {
     anyhow::ensure!(cfg.is_configured(), "OAuth provider disabled");
     match provider {
-        OAuthProvider::Google => exchange_google(client, cfg, redirect_uri, code).await,
-        OAuthProvider::Github => exchange_github(client, cfg, redirect_uri, code).await,
+        OAuthProvider::Google => {
+            exchange_google(client, cfg, redirect_uri, code, pkce_verifier).await
+        }
+        OAuthProvider::Github => {
+            exchange_github(client, cfg, redirect_uri, code, pkce_verifier).await
+        }
         OAuthProvider::Wechat => exchange_wechat(client, cfg, code).await,
     }
 }
@@ -136,6 +153,8 @@ struct GoogleUserInfo {
     #[serde(default)]
     email: String,
     #[serde(default)]
+    email_verified: bool,
+    #[serde(default)]
     picture: String,
 }
 
@@ -144,6 +163,7 @@ async fn exchange_google(
     cfg: &OAuthProviderConfig,
     redirect_uri: &str,
     code: &str,
+    pkce_verifier: &str,
 ) -> Result<OAuthProfile> {
     let token: GoogleTokenResp = client
         .post("https://oauth2.googleapis.com/token")
@@ -153,6 +173,7 @@ async fn exchange_google(
             ("client_secret", cfg.client_secret.as_str()),
             ("redirect_uri", redirect_uri),
             ("grant_type", "authorization_code"),
+            ("code_verifier", pkce_verifier),
         ])
         .send()
         .await?
@@ -175,10 +196,16 @@ async fn exchange_google(
         .json()
         .await?;
     anyhow::ensure!(!info.sub.is_empty(), "Google userinfo missing sub");
+    let verified_email = if info.email_verified {
+        info.email
+    } else {
+        String::new()
+    };
+    let email_verified = info.email_verified && !verified_email.is_empty();
     let username = if !info.name.is_empty() {
         info.name
-    } else if !info.email.is_empty() {
-        info.email.clone()
+    } else if !verified_email.is_empty() {
+        verified_email.clone()
     } else {
         format!("google_{}", &info.sub[..info.sub.len().min(8)])
     };
@@ -186,7 +213,8 @@ async fn exchange_google(
         provider: OAuthProvider::Google,
         provider_uid: info.sub,
         username,
-        email: info.email,
+        email: verified_email,
+        email_verified,
         avatar_url: info.picture,
     })
 }
@@ -204,8 +232,6 @@ struct GithubUser {
     #[serde(default)]
     login: String,
     #[serde(default)]
-    email: Option<String>,
-    #[serde(default)]
     avatar_url: String,
 }
 
@@ -221,6 +247,7 @@ async fn exchange_github(
     cfg: &OAuthProviderConfig,
     redirect_uri: &str,
     code: &str,
+    pkce_verifier: &str,
 ) -> Result<OAuthProfile> {
     let token: GithubTokenResp = client
         .post("https://github.com/login/oauth/access_token")
@@ -230,6 +257,7 @@ async fn exchange_github(
             ("client_secret", cfg.client_secret.as_str()),
             ("code", code),
             ("redirect_uri", redirect_uri),
+            ("code_verifier", pkce_verifier),
         ])
         .send()
         .await?
@@ -252,14 +280,14 @@ async fn exchange_github(
         .error_for_status()?
         .json()
         .await?;
-    let mut email = user.email.unwrap_or_default();
-    if email.is_empty()
-        && let Ok(resp) = client
-            .get("https://api.github.com/user/emails")
-            .header("Accept", "application/vnd.github+json")
-            .bearer_auth(&access_token)
-            .send()
-            .await
+    let mut email = String::new();
+    if let Ok(resp) = client
+        .get("https://api.github.com/user/emails")
+        .header("Accept", "application/vnd.github+json")
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        && resp.status().is_success()
         && let Ok(emails) = resp.json::<Vec<GithubEmail>>().await
     {
         email = emails
@@ -269,6 +297,7 @@ async fn exchange_github(
             .map(|e| e.email.clone())
             .unwrap_or_default();
     }
+    let email_verified = !email.is_empty();
     let username = if !user.login.is_empty() {
         user.login
     } else {
@@ -279,6 +308,7 @@ async fn exchange_github(
         provider_uid: user.id.to_string(),
         username,
         email,
+        email_verified,
         avatar_url: user.avatar_url,
     })
 }
@@ -375,6 +405,7 @@ async fn exchange_wechat(
         provider_uid: uid,
         username: info.nickname,
         email: String::new(),
+        email_verified: false,
         avatar_url: info.headimgurl,
     })
 }

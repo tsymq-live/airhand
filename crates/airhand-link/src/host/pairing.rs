@@ -19,10 +19,16 @@ pub struct Paired {
     pub since: i64,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PairingState {
     pub code: String,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
     pub paired: Vec<Paired>,
 }
 
@@ -37,9 +43,9 @@ pub struct Pairing {
 
 struct Inner {
     saved: PairingState,
-    failures: u32,
     pending: u32,
-    generation: u64,
+    code_gen: u64,
+    trust_gen: u64,
 }
 
 fn new_code() -> String {
@@ -52,9 +58,9 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn sanitize(saved: Option<PairingState>) -> (Option<String>, bool, Vec<Paired>) {
+fn sanitize(saved: Option<PairingState>) -> (Option<String>, bool, u32, Vec<Paired>) {
     let Some(s) = saved else {
-        return (None, false, Vec::new());
+        return (None, false, 0, Vec::new());
     };
     let code = airhand_proto::parse_pairing(&s.code);
     let mut paired: Vec<Paired> = s
@@ -72,23 +78,27 @@ fn sanitize(saved: Option<PairingState>) -> (Option<String>, bool, Vec<Paired>) 
         .collect();
     let extra = paired.len().saturating_sub(MAX_PAIRED);
     paired.drain(..extra);
-    (code, s.locked, paired)
+    let failures = s.failures.min(MAX_FAILURES);
+    (code, s.locked, failures, paired)
 }
 
 impl Pairing {
     pub fn new(saved: Option<PairingState>, store: impl PairingStore) -> Self {
-        let (code, locked, paired) = sanitize(saved);
+        let (code, locked, failures, paired) = sanitize(saved);
         let fresh = code.is_none();
+        let failures = if fresh { 0 } else { failures };
+        let locked = !fresh && (locked || failures >= MAX_FAILURES);
         let pairing = Self {
             state: Mutex::new(Inner {
                 saved: PairingState {
                     code: code.unwrap_or_else(new_code),
-                    locked: locked && !fresh,
+                    locked,
+                    failures,
                     paired,
                 },
-                failures: 0,
                 pending: 0,
-                generation: 0,
+                code_gen: 0,
+                trust_gen: 0,
             }),
             store: Box::new(store),
         };
@@ -111,9 +121,10 @@ impl Pairing {
         let mut st = self.lock();
         st.saved.code = new_code();
         st.saved.locked = false;
-        st.failures = 0;
+        st.saved.failures = 0;
         st.pending = 0;
-        st.generation += 1;
+        st.code_gen += 1;
+        st.trust_gen += 1;
         self.store.changed(&st.saved);
         info!("new pairing code");
     }
@@ -121,8 +132,7 @@ impl Pairing {
     pub fn forget(&self) {
         let mut st = self.lock();
         st.saved.paired.clear();
-        st.pending = 0;
-        st.generation += 1;
+        st.trust_gen += 1;
         self.store.changed(&st.saved);
         info!("forgot all paired controllers");
     }
@@ -132,25 +142,27 @@ impl Pairing {
         st.saved = PairingState {
             code: new_code(),
             locked: false,
+            failures: 0,
             paired: Vec::new(),
         };
-        st.failures = 0;
         st.pending = 0;
-        st.generation += 1;
+        st.code_gen += 1;
+        st.trust_gen += 1;
         self.store.changed(&st.saved);
         info!("new pairing code, forgot all paired controllers");
     }
 
     pub fn begin(&self) -> Option<Box<dyn PairingAttempt + '_>> {
         let mut st = self.lock();
-        if st.saved.locked || st.failures + st.pending >= MAX_FAILURES {
+        if st.saved.locked || st.saved.failures.saturating_add(st.pending) >= MAX_FAILURES {
             return None;
         }
         st.pending += 1;
         Some(Box::new(Attempt {
             pairing: self,
             code: st.saved.code.clone(),
-            generation: st.generation,
+            code_gen: st.code_gen,
+            trust_gen: st.trust_gen,
             completed: false,
         }))
     }
@@ -169,7 +181,8 @@ impl Pairing {
 struct Attempt<'a> {
     pairing: &'a Pairing,
     code: String,
-    generation: u64,
+    code_gen: u64,
+    trust_gen: u64,
     completed: bool,
 }
 
@@ -180,10 +193,10 @@ impl PairingAttempt for Attempt<'_> {
 
     fn complete(mut self: Box<Self>, key: PublicKey, name: &str) -> bool {
         let mut st = self.pairing.lock();
-        if st.generation != self.generation || st.saved.locked {
+        if st.code_gen != self.code_gen || st.trust_gen != self.trust_gen || st.saved.locked {
             return false;
         }
-        st.pending -= 1;
+        st.pending = st.pending.saturating_sub(1);
         self.completed = true;
         let k = hex(&key);
         let paired = &mut st.saved.paired;
@@ -195,7 +208,7 @@ impl PairingAttempt for Attempt<'_> {
         });
         let extra = paired.len().saturating_sub(MAX_PAIRED);
         paired.drain(..extra);
-        st.failures = 0;
+        st.saved.failures = 0;
         self.pairing.store.changed(&st.saved);
         true
     }
@@ -207,16 +220,22 @@ impl Drop for Attempt<'_> {
             return;
         }
         let mut st = self.pairing.lock();
-        if st.generation != self.generation {
+        if st.code_gen != self.code_gen {
             return;
         }
-        st.pending -= 1;
-        st.failures += 1;
-        warn!(failures = st.failures, "a pairing attempt did not complete");
-        if st.failures >= MAX_FAILURES && !st.saved.locked {
-            st.saved.locked = true;
-            self.pairing.store.changed(&st.saved);
+        st.pending = st.pending.saturating_sub(1);
+        if st.saved.locked {
+            return;
         }
+        st.saved.failures = st.saved.failures.saturating_add(1).min(MAX_FAILURES);
+        warn!(
+            failures = st.saved.failures,
+            "a pairing attempt did not complete"
+        );
+        if st.saved.failures >= MAX_FAILURES {
+            st.saved.locked = true;
+        }
+        self.pairing.store.changed(&st.saved);
     }
 }
 
@@ -260,6 +279,7 @@ mod tests {
         let saved = PairingState {
             code: "482 913".into(),
             locked: true,
+            failures: 0,
             paired: vec![
                 Paired {
                     key: good.to_ascii_uppercase(),
@@ -293,6 +313,32 @@ mod tests {
         assert!(!p.state().locked);
         assert_eq!(store.last(), p.state());
         assert_eq!(p.state().paired.len(), 1);
+    }
+
+    #[test]
+    fn failures_persist_across_restarts_and_forget_keeps_pending_budget() {
+        let store = Saved::default();
+        let p = Pairing::new(None, store.clone());
+        for _ in 0..(MAX_FAILURES - 1) {
+            drop(p.begin().unwrap());
+        }
+        assert_eq!(p.state().failures, MAX_FAILURES - 1);
+        assert!(!p.state().locked);
+        assert_eq!(store.last().failures, MAX_FAILURES - 1);
+
+        let restored = Pairing::new(Some(p.state()), Saved::default());
+        assert_eq!(restored.state().failures, MAX_FAILURES - 1);
+        drop(restored.begin().unwrap());
+        assert!(restored.state().locked);
+        assert!(restored.begin().is_none());
+
+        let p2 = Pairing::new(None, Saved::default());
+        let inflight = p2.begin().unwrap();
+        p2.forget();
+        assert_eq!(p2.pending(), 1);
+        drop(inflight);
+        assert_eq!(p2.pending(), 0);
+        assert_eq!(p2.state().failures, 1);
     }
 
     #[test]

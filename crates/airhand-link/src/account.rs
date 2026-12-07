@@ -156,6 +156,8 @@ pub struct OwnedDevice<P = ()> {
     #[serde(default)]
     pub prefs: P,
     #[serde(default)]
+    pub preferred_node_id: Option<String>,
+    #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
     pub last_seen_at: i64,
@@ -188,6 +190,8 @@ pub struct SavedDevice<P = ()> {
     pub resume_token: Option<Vec<u8>>,
     #[serde(default)]
     pub prefs: P,
+    #[serde(default)]
+    pub preferred_node_id: Option<String>,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -229,6 +233,12 @@ pub struct UpdateDevicePatch<P = ()> {
     pub group_id: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefs: Option<P>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub preferred_node_id: Option<Option<String>>,
 }
 
 impl<P> Default for UpdateDevicePatch<P> {
@@ -237,6 +247,7 @@ impl<P> Default for UpdateDevicePatch<P> {
             alias: None,
             group_id: None,
             prefs: None,
+            preferred_node_id: None,
         }
     }
 }
@@ -259,6 +270,8 @@ pub struct UpsertSavedDeviceInput<P = ()> {
     pub resume_token: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefs: Option<P>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_node_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -352,12 +365,11 @@ pub fn validate_path_segment(id: &str) -> Result<&str, AccountError> {
     let s = id.trim();
     if s.is_empty()
         || s.len() > 128
-        || s.contains('/')
-        || s.contains('\\')
-        || s.contains('?')
-        || s.contains('#')
+        || matches!(s, "." | "..")
         || s.contains("..")
-        || s.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
         return Err(AccountError::new("bad_request", "invalid resource identifier"));
     }
@@ -370,38 +382,66 @@ pub enum TlsTrust {
     FirstUse,
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
 fn extract_http_host(url: &str) -> Option<&str> {
-    if url.is_empty() || url.chars().any(|c| c.is_ascii_control() || c.is_whitespace()) {
+    if url.is_empty()
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
         return None;
     }
-    let rest = if url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
-        &url[7..]
-    } else if url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
-        &url[8..]
+    let (is_https, rest) = if url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        (true, &url[8..])
+    } else if url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        (false, &url[7..])
     } else {
         return None;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    if let Some(after_open) = authority.strip_prefix('[') {
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
         let (host, tail) = after_open.split_once(']')?;
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
         let port_ok = tail.is_empty()
             || tail
                 .strip_prefix(':')
-                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok());
-        (!host.is_empty() && port_ok).then_some(host)
-    } else {
-        match authority.split_once(':') {
-            Some((host, port)) => (!host.is_empty()
-                && !host.contains(['[', ']'])
-                && !port.is_empty()
-                && port.parse::<u16>().is_ok())
-            .then_some(host),
-            None => (!authority.contains(['[', ']'])).then_some(authority),
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok_and(|n| n != 0));
+        if !port_ok {
+            return None;
         }
+        host
+    } else {
+        if authority.contains(['[', ']']) {
+            return None;
+        }
+        match authority.split_once(':') {
+            Some((host, port)) => {
+                if host.is_empty()
+                    || host.contains(':')
+                    || port.is_empty()
+                    || !port.parse::<u16>().is_ok_and(|n| n != 0)
+                {
+                    return None;
+                }
+                host
+            }
+            None => authority,
+        }
+    };
+    if !is_https && !is_loopback_host(host) {
+        return None;
     }
+    Some(host)
 }
 
 pub fn is_valid_http_base(url: &str) -> bool {
@@ -416,7 +456,20 @@ pub fn url_matches_relay_host(url: &str, relay_server: &str) -> bool {
         return false;
     };
     let bare_relay = relay_host.trim_start_matches('[').trim_end_matches(']');
-    !bare_relay.is_empty() && url_host.eq_ignore_ascii_case(bare_relay)
+    if bare_relay.is_empty() {
+        return false;
+    }
+    if let (Ok(url_ip), Ok(relay_ip)) = (
+        url_host.parse::<std::net::IpAddr>(),
+        bare_relay.parse::<std::net::IpAddr>(),
+    ) {
+        return url_ip.to_canonical() == relay_ip.to_canonical();
+    }
+    url_host.eq_ignore_ascii_case(bare_relay)
+}
+
+pub fn should_use_relay_tls(url: &str, relay_server: &str, trust: TlsTrust) -> Option<TlsTrust> {
+    url_matches_relay_host(url, relay_server).then_some(trust)
 }
 
 pub fn looks_like_api_response(
@@ -441,25 +494,47 @@ pub fn normalize_api_base(url: Option<&str>) -> Option<String> {
 
 pub fn extract_relay_host(relay_server: &str) -> Option<(String, bool)> {
     let s = relay_server.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let bare = if let Some(rest) = s.strip_prefix('[') {
-        rest.split_once(']')?.0.trim()
-    } else if s.matches(':').count() == 1 {
-        s.split_once(':')?.0.trim()
-    } else {
-        s
-    };
-    if bare.is_empty()
-        || bare
+    if s.is_empty()
+        || s.contains("://")
+        || s.contains(['/', '\\', '?', '#', '@'])
+        || s
             .chars()
             .any(|c| c.is_ascii_control() || c.is_whitespace())
     {
         return None;
     }
-    let is_loopback =
-        bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1";
+    let bare = if let Some(rest) = s.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port_ok = tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok_and(|n| n != 0));
+        if !port_ok || host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        host
+    } else if s.matches(':').count() == 1 {
+        let (host, port) = s.split_once(':')?;
+        if host.is_empty()
+            || host.contains(['[', ']'])
+            || port.is_empty()
+            || !port.parse::<u16>().is_ok_and(|n| n != 0)
+        {
+            return None;
+        }
+        host
+    } else if s.contains(':') {
+        if s.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        s
+    } else {
+        if s.contains(['[', ']']) {
+            return None;
+        }
+        s
+    };
+    let is_loopback = is_loopback_host(bare);
     let formatted = if bare.contains(':') {
         format!("[{bare}]")
     } else {
@@ -570,14 +645,16 @@ pub fn pinned_tls_config(expected: [u8; 32]) -> Arc<ClientConfig> {
     )
 }
 
+pub type SeenCertHash = Arc<Mutex<Option<[u8; 32]>>>;
+
 #[derive(Debug)]
 pub struct TofuVerifier {
-    seen: Arc<Mutex<Option<[u8; 32]>>>,
+    seen: SeenCertHash,
     algs: WebPkiSupportedAlgorithms,
 }
 
 impl TofuVerifier {
-    pub fn new(seen: Arc<Mutex<Option<[u8; 32]>>>) -> Self {
+    pub fn new(seen: SeenCertHash) -> Self {
         Self {
             seen,
             algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
@@ -595,8 +672,22 @@ impl ServerCertVerifier for TofuVerifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
-        *self.seen.lock().unwrap() = Some(digest);
-        Ok(ServerCertVerified::assertion())
+        let mut guard = self.seen.lock().unwrap();
+        match *guard {
+            Some(prev) if prev != digest => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(Arc::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "server certificate changed during TOFU session",
+                    ),
+                ))),
+            )),
+            Some(_) => Ok(ServerCertVerified::assertion()),
+            None => {
+                *guard = Some(digest);
+                Ok(ServerCertVerified::assertion())
+            }
+        }
     }
 
     fn verify_tls12_signature(
@@ -622,7 +713,7 @@ impl ServerCertVerifier for TofuVerifier {
     }
 }
 
-pub fn tofu_tls_config() -> (Arc<ClientConfig>, Arc<Mutex<Option<[u8; 32]>>>) {
+pub fn tofu_tls_config() -> (Arc<ClientConfig>, SeenCertHash) {
     let seen = Arc::new(Mutex::new(None));
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = Arc::new(
@@ -666,6 +757,14 @@ mod tests {
             vec!["https://relay.example.com:8091".to_string()]
         );
         assert!(is_valid_http_base("https://[::1]:8091/api"));
+        assert!(is_valid_http_base("http://127.0.0.1:8091/api"));
+        assert!(is_valid_http_base("http://[::1]:8091/api"));
+        assert!(is_valid_http_base("http://localhost:8091"));
+        assert!(!is_valid_http_base("http://example.com"));
+        assert!(!is_valid_http_base("https://example.com:0"));
+        assert!(!is_valid_http_base("https://example.com?a=1"));
+        assert!(!is_valid_http_base("https://example.com#frag"));
+        assert!(!is_valid_http_base("https://example.com\\path"));
         assert!(!is_valid_http_base("ftp://example.com"));
         assert!(!is_valid_http_base("https://"));
         assert!(!is_valid_http_base("https://host with space"));
@@ -689,6 +788,16 @@ mod tests {
             "https://[::1]:8091",
             "[::1]:4433"
         ));
+        assert!(url_matches_relay_host(
+            "https://[2001:0db8::1]:8091",
+            "[2001:db8::1]:4433"
+        ));
+        assert!(url_matches_relay_host(
+            "http://127.0.0.1:8091",
+            "[::ffff:127.0.0.1]:4433"
+        ));
+        assert!(extract_relay_host("https://relay.example.com:4433").is_none());
+        assert!(extract_relay_host("relay.example.com:0").is_none());
         assert!(!url_matches_relay_host(
             "https://evil.airhand.rw2.cc:8091",
             "airhand.rw2.cc:4433"
@@ -701,6 +810,22 @@ mod tests {
             "https://user@airhand.rw2.cc:8091",
             "airhand.rw2.cc:4433"
         ));
+        assert_eq!(
+            should_use_relay_tls(
+                "https://airhand.rw2.cc:8091",
+                "airhand.rw2.cc:4433",
+                TlsTrust::FirstUse,
+            ),
+            Some(TlsTrust::FirstUse)
+        );
+        assert_eq!(
+            should_use_relay_tls(
+                "https://other.example.com:8091",
+                "airhand.rw2.cc:4433",
+                TlsTrust::Pinned([1u8; 32]),
+            ),
+            None
+        );
 
         let api_err = ServerApiErrorBody {
             error: "invalid_credentials".into(),
@@ -728,15 +853,58 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let tofu = TofuVerifier::new(Arc::clone(&seen));
         assert!(tofu.verify_server_cert(&cert, &[], &name, &[], now).is_ok());
+        assert!(tofu.verify_server_cert(&cert, &[], &name, &[], now).is_ok());
+        assert!(tofu.verify_server_cert(&wrong, &[], &name, &[], now).is_err());
         assert_eq!(*seen.lock().unwrap(), Some(expected));
     }
 
     #[test]
     fn validate_path_segment_checks() {
         assert_eq!(validate_path_segment(" dev-123 ").unwrap(), "dev-123");
-        for bad in ["", "a/b", "a\\b", "a?b", "a#b", "../x", "a b"] {
+        for bad in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "../x", "%2e%2e", "a b"] {
             assert!(validate_path_segment(bad).is_err(), "{bad:?}");
         }
         assert!(validate_path_segment(&"x".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn device_structs_preserve_preferred_node_id() {
+        let owned: OwnedDevice = serde_json::from_str(
+            r#"{"id":"d1","hostname":"pc","preferredNodeId":"edge-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(owned.preferred_node_id.as_deref(), Some("edge-1"));
+
+        let saved: SavedDevice = serde_json::from_str(
+            r#"{"id":"s1","code":123456,"preferredNodeId":"edge-2"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.preferred_node_id.as_deref(), Some("edge-2"));
+
+        let patch_set: UpdateDevicePatch =
+            serde_json::from_str(r#"{"preferredNodeId":"edge-3"}"#).unwrap();
+        assert_eq!(
+            patch_set.preferred_node_id,
+            Some(Some("edge-3".to_string()))
+        );
+        let patch_clear: UpdateDevicePatch =
+            serde_json::from_str(r#"{"preferredNodeId":null}"#).unwrap();
+        assert_eq!(patch_clear.preferred_node_id, Some(None));
+        let patch_omit: UpdateDevicePatch = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(patch_omit.preferred_node_id, None);
+
+        let upsert = UpsertSavedDeviceInput {
+            group_id: None,
+            code: 123456,
+            alias: String::new(),
+            host_name: String::new(),
+            host_os: String::new(),
+            host_key: String::new(),
+            resume_token: None,
+            prefs: None::<()>,
+            preferred_node_id: Some("edge-4".into()),
+        };
+        let encoded = serde_json::to_value(&upsert).unwrap();
+        assert_eq!(encoded["preferredNodeId"], "edge-4");
     }
 }

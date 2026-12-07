@@ -76,9 +76,7 @@ impl HostEvents for MockHostEvents {
         async {}
     }
 
-    fn released(&self) -> impl Future<Output = ()> + Send {
-        async {}
-    }
+    async fn released(&self) {}
 
     fn ended(&self, _session_id: u64) {}
 

@@ -131,6 +131,7 @@ private val ACCOUNT_ERROR_RES = mapOf(
     "network_error" to R.string.account_err_network,
     "tls_error" to R.string.account_err_network,
     "invalid_server" to R.string.account_err_network,
+    "timeout" to R.string.account_err_network,
 )
 
 fun mapAccountError(ctx: Context, err: Throwable): String {
@@ -207,8 +208,14 @@ fun AuthDialog(
     }
 
     fun openExternal(url: String) {
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        if (uri == null || (scheme != "http" && scheme != "https")) {
+            error = ctx.getString(R.string.account_err_network)
+            return
+        }
         runCatching {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
             error = it.message ?: ctx.getString(R.string.account_err_network)
         }

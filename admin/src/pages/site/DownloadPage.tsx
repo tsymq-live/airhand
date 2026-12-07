@@ -55,7 +55,7 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
     [releaseInfo, fallbackReleases],
   );
 
-  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "v0.4.7");
+  const versionBadge = releaseInfo?.tagName || (health?.version ? `v${health.version}` : "latest");
   const publishedDate = useMemo(
     () => formatPublishedDate(releaseInfo?.publishedAt, lang),
     [releaseInfo?.publishedAt, lang],
@@ -70,9 +70,9 @@ export function DownloadPage({ health, releaseInfo }: DownloadPageProps) {
       case "windows":
         return { label: "Windows", icon: <IconWindows />, link: matched.windowsSetup };
       case "macos":
-        return { label: "macOS", icon: <IconApple />, link: matched.macArm };
+        return { label: "macOS", icon: <IconApple />, link: matched.macArm.direct ? matched.macArm : matched.macX64 };
       case "linux":
-        return { label: "Linux", icon: <IconLinux />, link: matched.linuxX64 };
+        return { label: "Linux", icon: <IconLinux />, link: matched.linuxX64.direct ? matched.linuxX64 : matched.linuxArm64 };
       case "android":
         return { label: "Android", icon: <IconAndroid />, link: matched.androidApk };
       case "ios":

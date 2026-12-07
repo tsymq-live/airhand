@@ -219,6 +219,7 @@ fn format_utc_iso(unix_secs: i64) -> String {
 struct SessionSnap {
     session_id_hex: String,
     host_conn_id: u64,
+    ctrl_conn_id: u64,
     host_conn: quinn::Connection,
     ctrl_conn: quinn::Connection,
     host_tx: SignalTx,
@@ -264,30 +265,77 @@ struct SessionSnap {
     last_video_ago_ms: Option<u64>,
 }
 
+const MAX_DEBUG_WAITERS: usize = 1024;
+
+struct DebugWaiterGuard<'a> {
+    map: &'a std::sync::Mutex<HashMap<super::DebugWaiterKey, oneshot::Sender<String>>>,
+    key: super::DebugWaiterKey,
+}
+
+impl Drop for DebugWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.key);
+    }
+}
+
 impl Broker {
-    pub(super) fn resolve_debug_report(&self, req_id: u64, payload_json: String) {
-        if let Some(tx) = self.debug_waiters.lock().unwrap().remove(&req_id) {
+    pub(super) fn resolve_debug_report(
+        &self,
+        conn_id: u64,
+        session_id: u64,
+        req_id: u32,
+        payload_json: String,
+    ) {
+        if let Some(tx) = self
+            .debug_waiters
+            .lock()
+            .unwrap()
+            .remove(&(conn_id, session_id, req_id))
+        {
             let _ = tx.send(payload_json);
         }
     }
 
     async fn query_peer_debug(
         &self,
+        conn_id: u64,
         tx: &SignalTx,
         session_id: u64,
         wait: Duration,
     ) -> (Option<PeerDebugEnvelope>, Option<String>, u64) {
+        use rand::Rng as _;
+
         let t0 = Instant::now();
-        let seq = self.next_debug_req.fetch_add(1, Ordering::Relaxed);
-        let req_id = ((seq % u64::from(u32::MAX - 1)) + 1) as u32;
-        let key = u64::from(req_id);
         let (wtx, wrx) = oneshot::channel();
-        self.debug_waiters.lock().unwrap().insert(key, wtx);
+        let (req_id, key) = {
+            let mut map = self.debug_waiters.lock().unwrap();
+            if map.len() >= MAX_DEBUG_WAITERS {
+                return (
+                    None,
+                    Some("too many concurrent debug probes".to_string()),
+                    t0.elapsed().as_millis() as u64,
+                );
+            }
+            let mut rng = rand::rng();
+            let req_id = loop {
+                let candidate = rng.random::<u32>().max(1);
+                let k = (conn_id, session_id, candidate);
+                if !map.contains_key(&k) {
+                    break candidate;
+                }
+            };
+            let k = (conn_id, session_id, req_id);
+            map.insert(k, wtx);
+            (req_id, k)
+        };
+        let _guard = DebugWaiterGuard {
+            map: &self.debug_waiters,
+            key,
+        };
         if tx
             .send(ServerMsg::SessionDebugRequest { req_id, session_id })
             .is_err()
         {
-            self.debug_waiters.lock().unwrap().remove(&key);
             return (
                 None,
                 Some("signaling channel full or closed".to_string()),
@@ -307,14 +355,11 @@ impl Broker {
                 Some("debug waiter dropped".to_string()),
                 t0.elapsed().as_millis() as u64,
             ),
-            Err(_) => {
-                self.debug_waiters.lock().unwrap().remove(&key);
-                (
-                    None,
-                    Some("timed out waiting for peer debug reply (peer may be older version or busy)".to_string()),
-                    t0.elapsed().as_millis() as u64,
-                )
-            }
+            Err(_) => (
+                None,
+                Some("timed out waiting for peer debug reply (peer may be older version or busy)".to_string()),
+                t0.elapsed().as_millis() as u64,
+            ),
         }
     }
 
@@ -324,7 +369,7 @@ impl Broker {
         let snap = {
             let sessions = self.sessions.lock();
             let s = sessions.get(&session_id)?;
-            let edge = if s.routed_to_edge && !s.center_activated.load(Ordering::Relaxed) {
+            let edge = if s.routed_to_edge && !s.center_activated.load(Ordering::Acquire) {
                 s.edge_live.lock().unwrap().clone()
             } else {
                 None
@@ -334,6 +379,7 @@ impl Broker {
             SessionSnap {
                 session_id_hex: format!("{session_id:016x}"),
                 host_conn_id: s.host.0,
+                ctrl_conn_id: s.ctrl.0,
                 host_conn: s.host.1.clone(),
                 ctrl_conn: s.ctrl.1.clone(),
                 host_tx: s.host_tx.clone(),
@@ -356,7 +402,7 @@ impl Broker {
                 file_limit_bytes: s.file_limit,
                 path_mode: s.path_mode().to_string(),
                 routed_to_edge: s.routed_to_edge,
-                center_activated: s.center_activated.load(Ordering::Relaxed),
+                center_activated: s.center_activated.load(Ordering::Acquire),
                 candidate_node_ids: s.candidate_node_ids.clone(),
                 relay_node_id: s.relay_node_id.lock().unwrap().clone(),
                 relay_node_name: s.relay_node_name.lock().unwrap().clone(),
@@ -455,8 +501,18 @@ impl Broker {
             }
         };
 
-        let host_fut = self.query_peer_debug(&snap.host_tx, session_id, DEBUG_PROBE_TIMEOUT);
-        let ctrl_fut = self.query_peer_debug(&snap.ctrl_tx, session_id, DEBUG_PROBE_TIMEOUT);
+        let host_fut = self.query_peer_debug(
+            snap.host_conn_id,
+            &snap.host_tx,
+            session_id,
+            DEBUG_PROBE_TIMEOUT,
+        );
+        let ctrl_fut = self.query_peer_debug(
+            snap.ctrl_conn_id,
+            &snap.ctrl_tx,
+            session_id,
+            DEBUG_PROBE_TIMEOUT,
+        );
 
         let ((mut relay, relay_error), (host_env, host_err_tx, host_probe_ms), (ctrl_env, ctrl_err_tx, ctrl_probe_ms)) =
             tokio::join!(edge_fut, host_fut, ctrl_fut);

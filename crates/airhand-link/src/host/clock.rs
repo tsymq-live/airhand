@@ -5,7 +5,7 @@ use tracing::warn;
 
 pub struct InputClock {
     epoch: Instant,
-    base: Option<(i64, Instant)>,
+    base: Option<(i128, Instant)>,
     late_since: Option<Instant>,
 }
 
@@ -20,18 +20,21 @@ impl Default for InputClock {
 }
 
 impl InputClock {
-    const DRIFT: i64 = 1000;
+    const DRIFT: i128 = 1000;
     const RESYNC: Duration = Duration::from_secs(5);
 
     pub fn stale(&mut self, t: u64, now: Instant) -> bool {
-        let offset = now.saturating_duration_since(self.epoch).as_micros() as i64 - t as i64;
+        let offset = now.saturating_duration_since(self.epoch).as_micros() as i128 - i128::from(t);
         let base = match self.base {
             Some((b, at)) => {
-                (b + now.saturating_duration_since(at).as_micros() as i64 / Self::DRIFT).min(offset)
+                (b + now.saturating_duration_since(at).as_micros() as i128 / Self::DRIFT)
+                    .min(offset)
             }
             None => offset,
         };
-        let late = Duration::from_micros((offset - base) as u64) > INPUT_MAX_AGE;
+        let late =
+            Duration::from_micros(u64::try_from(offset.saturating_sub(base)).unwrap_or(u64::MAX))
+                > INPUT_MAX_AGE;
         let since = match (late, self.late_since) {
             (false, _) => None,
             (true, since) => Some(since.unwrap_or(now)),
@@ -105,5 +108,14 @@ mod tests {
             SKEW + (3_720_000 - 3_030) * 1000 - 3600 * 50,
             start + Duration::from_millis(3_720_000)
         ));
+    }
+
+    #[test]
+    fn extreme_timestamps_do_not_overflow_or_panic() {
+        let start = Instant::now();
+        let mut c = clock_at(start);
+        assert!(!c.stale(0, start));
+        assert!(!c.stale(u64::MAX, start + Duration::from_millis(10)));
+        assert!(c.stale(0, start + Duration::from_secs(10)));
     }
 }

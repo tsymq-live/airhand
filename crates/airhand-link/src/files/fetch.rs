@@ -1,12 +1,14 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::files::{FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, reset};
+use airhand_proto::files::{
+    FileEntry, FileError, FileMsg, MAX_FETCHES, MAX_TREE, WINDOW, reset, valid_path,
+};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, VarInt};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::debug;
 
@@ -49,6 +51,7 @@ type Page = Result<(Vec<FileEntry>, Option<u32>), FileError>;
 struct Slot {
     opener: Option<Opener>,
     tx: mpsc::Sender<Delivery>,
+    failed: watch::Sender<Option<FileError>>,
     expected: u64,
 }
 
@@ -81,7 +84,7 @@ impl PartialEq for RemoteOffer {
 }
 
 pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let items: Vec<_> = items
         .into_iter()
         .filter(|i| {
@@ -131,6 +134,7 @@ pub(super) fn listing(
 pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
     let slot = inner.remote.lock().unwrap().slots.remove(&fetch);
     if let Some(s) = slot {
+        s.failed.send_replace(Some(error));
         let _ = s.tx.try_send(Delivery::Error(error));
     }
 }
@@ -139,9 +143,18 @@ pub(super) fn close(inner: &Inner) {
     let mut r = inner.remote.lock().unwrap();
     r.lists.clear();
     for (_, s) in r.slots.drain() {
+        s.failed.send_replace(Some(FileError::Closed));
         let _ = s.tx.try_send(Delivery::Error(FileError::Closed));
     }
     r.permits.close();
+}
+
+struct ListGuard<'a>(&'a Inner, u32);
+
+impl Drop for ListGuard<'_> {
+    fn drop(&mut self) {
+        self.0.remote.lock().unwrap().lists.remove(&self.1);
+    }
 }
 
 impl RemoteOffer {
@@ -176,12 +189,24 @@ impl RemoteOffer {
         recursive: bool,
     ) -> Result<Vec<FileEntry>, FileError> {
         let mut out = Vec::new();
+        let mut seen = HashSet::new();
         let mut cursor = 0;
         loop {
             let (entries, next) = self.page(path, recursive, cursor).await?;
-            out.extend(entries);
+            for entry in entries {
+                if !valid_path(&entry.path)
+                    || (!recursive && entry.path.len() != 1)
+                    || !seen.insert(entry.path.clone())
+                {
+                    return Err(FileError::Invalid);
+                }
+                out.push(entry);
+                if out.len() > MAX_TREE {
+                    return Err(FileError::TooMany);
+                }
+            }
             match next {
-                Some(n) if n > cursor && out.len() <= airhand_proto::files::MAX_TREE => cursor = n,
+                Some(n) if n > cursor => cursor = n,
                 Some(_) => return Err(FileError::TooMany),
                 None => return Ok(out),
             }
@@ -208,6 +233,7 @@ impl RemoteOffer {
             r.lists.insert(req, tx);
             req
         };
+        let _guard = ListGuard(&self.inner, req);
         self.inner.send(FileMsg::List {
             req,
             clip: self.clip,
@@ -215,12 +241,9 @@ impl RemoteOffer {
             recursive,
             cursor,
         });
-        let got = tokio::time::timeout(LIST_TIMEOUT, rx).await;
-        self.inner.remote.lock().unwrap().lists.remove(&req);
-        match got {
+        match tokio::time::timeout(LIST_TIMEOUT, rx).await {
             Ok(Ok(page)) => page,
-            Ok(Err(_)) => Err(FileError::Closed),
-            Err(_) => Err(FileError::Closed),
+            Ok(Err(_)) | Err(_) => Err(FileError::Closed),
         }
     }
 
@@ -252,6 +275,7 @@ pub struct RemoteFile {
 struct Active {
     fetch: u32,
     rx: mpsc::Receiver<Delivery>,
+    failed: watch::Receiver<Option<FileError>>,
     at: u64,
     buf: Bytes,
     granted: u64,
@@ -287,6 +311,12 @@ impl RemoteFile {
                 self.start().await?;
             }
             let a = self.active.as_mut().expect("started above");
+            let failed = *a.failed.borrow();
+            if let Some(err) = failed {
+                self.cancel();
+                self.handle_read_error(err).await?;
+                continue;
+            }
             if !a.buf.is_empty() {
                 let n = out.len().min(a.buf.len());
                 out[..n].copy_from_slice(&a.buf[..n]);
@@ -300,8 +330,8 @@ impl RemoteFile {
                     return Ok(n);
                 }
                 let a = self.active.as_mut().expect("reading from it");
-                if a.granted < self.size && a.granted - a.at < WINDOW / 2 {
-                    a.granted = (a.at + WINDOW).min(self.size);
+                if a.granted < self.size && a.granted.saturating_sub(a.at) < WINDOW / 2 {
+                    a.granted = a.at.saturating_add(WINDOW).min(self.size);
                     self.inner.send(FileMsg::Credit {
                         fetch: a.fetch,
                         until: a.granted,
@@ -309,30 +339,52 @@ impl RemoteFile {
                 }
                 return Ok(n);
             }
-            let error = match a.rx.recv().await {
-                Some(Delivery::Data(b)) => {
-                    a.buf = b;
-                    continue;
+            let mut watch_failed = true;
+            let error = loop {
+                tokio::select! {
+                    msg = tokio::time::timeout(STREAM_TIMEOUT, a.rx.recv()) => match msg {
+                        Ok(Some(Delivery::Data(b))) => {
+                            a.buf = b;
+                            break None;
+                        }
+                        Ok(Some(Delivery::End)) | Ok(None) => break Some(FileError::Closed),
+                        Ok(Some(Delivery::Error(e))) => break Some(e),
+                        Err(_) => break Some(FileError::Closed),
+                    },
+                    res = a.failed.wait_for(Option::is_some), if watch_failed => match res {
+                        Ok(v) => {
+                            if let Some(err) = *v {
+                                break Some(err);
+                            }
+                        }
+                        Err(_) => watch_failed = false,
+                    },
                 }
-                Some(Delivery::End) | None => FileError::Closed,
-                Some(Delivery::Error(e)) => e,
+            };
+            let Some(error) = error else {
+                continue;
             };
             self.cancel();
-            let retry = matches!(error, FileError::Closed | FileError::Busy)
-                && self.retries < RETRIES
-                && !self.inner.is_closed();
-            if !retry {
-                debug!(
-                    name = self.name(),
-                    ?error,
-                    "reading a clipboard file failed"
-                );
-                self.inner.notice(self.name(), error);
-                return Err(error);
-            }
-            self.retries += 1;
-            tokio::time::sleep(Duration::from_millis(300 * u64::from(self.retries))).await;
+            self.handle_read_error(error).await?;
         }
+    }
+
+    async fn handle_read_error(&mut self, error: FileError) -> Result<(), FileError> {
+        let retry = matches!(error, FileError::Closed | FileError::Busy)
+            && self.retries < RETRIES
+            && !self.inner.is_closed();
+        if !retry {
+            debug!(
+                name = self.name(),
+                ?error,
+                "reading a clipboard file failed"
+            );
+            self.inner.notice(self.name(), error);
+            return Err(error);
+        }
+        self.retries += 1;
+        tokio::time::sleep(Duration::from_millis(300 * u64::from(self.retries))).await;
+        Ok(())
     }
 
     pub fn read_blocking(&mut self, out: &mut [u8]) -> Result<usize, FileError> {
@@ -350,7 +402,8 @@ impl RemoteFile {
             return Err(FileError::Closed);
         }
         let (tx, rx) = mpsc::channel((WINDOW as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
-        let until = (self.pos + WINDOW).min(self.size);
+        let (failed_tx, failed_rx) = watch::channel(None);
+        let until = self.pos.saturating_add(WINDOW).min(self.size);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
             r.next_fetch = r.next_fetch.wrapping_add(1).max(1);
@@ -360,6 +413,7 @@ impl RemoteFile {
                 Slot {
                     opener: Some(self.inner.keys.opener(fetch)),
                     tx,
+                    failed: failed_tx,
                     expected: self.size - self.pos,
                 },
             );
@@ -377,6 +431,7 @@ impl RemoteFile {
         self.active = Some(Active {
             fetch,
             rx,
+            failed: failed_rx,
             at: self.pos,
             buf: Bytes::new(),
             granted: until,
@@ -402,15 +457,20 @@ impl Drop for RemoteFile {
 
 pub(super) async fn accept(inner: Arc<Inner>, mut files: LaneStreams) {
     let mut tasks = JoinSet::new();
+    let max_tasks = MAX_FETCHES * 2;
     loop {
         tokio::select! {
             s = files.recv() => match s {
                 Some(s) => {
+                    if tasks.len() >= max_tasks {
+                        stop(s.recv, reset::CANCELLED);
+                        continue;
+                    }
                     tasks.spawn(receive(inner.clone(), s.recv));
                 }
                 None => break,
             },
-            Some(_) = tasks.join_next() => {}
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }
     }
 }
@@ -441,24 +501,26 @@ async fn receive(inner: Arc<Inner>, mut recv: RecvStream) {
     let max = SessionLane::File.max_frame_size();
     let mut got = 0u64;
     let outcome = loop {
-        match read_packet(&mut recv, max).await {
-            Ok(Some(mut frame)) => {
+        let pkt = tokio::time::timeout(STREAM_TIMEOUT, read_packet(&mut recv, max)).await;
+        match pkt {
+            Ok(Ok(Some(mut frame))) => {
                 if opener.open(&mut frame).is_err() {
                     debug!(fetch, "a clipboard file frame failed authentication");
                     break Delivery::Error(FileError::Io);
                 }
-                got += frame.len() as u64;
-                if got > expected {
+                if frame.len() as u64 > expected.saturating_sub(got) {
                     break Delivery::Error(FileError::Io);
                 }
+                got += frame.len() as u64;
                 if tx.send(Delivery::Data(Bytes::from(frame))).await.is_err() {
                     return stop(recv, reset::CANCELLED);
                 }
             }
-            Ok(None) if got == expected => break Delivery::End,
-            Ok(None) => break Delivery::Error(FileError::Io),
-            Err(WireError::Io(e)) => break Delivery::Error(stream_error(e)),
-            Err(_) => break Delivery::Error(FileError::Io),
+            Ok(Ok(None)) if got == expected => break Delivery::End,
+            Ok(Ok(None)) => break Delivery::Error(FileError::Io),
+            Ok(Err(WireError::Io(e))) => break Delivery::Error(stream_error(e)),
+            Ok(Err(_)) => break Delivery::Error(FileError::Io),
+            Err(_) => break Delivery::Error(FileError::Closed),
         }
     };
     if !matches!(outcome, Delivery::End) {

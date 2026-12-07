@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { IconDatabase, IconMail, IconRefresh, IconSend, IconTrash } from "../../components/Icons";
 import { ConfirmModal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { CopyBox, KvGrid, PageHeader, SwitchRow } from "../../components/Ui";
-import { ApiRequestError, api } from "../../lib/api";
+import { ApiRequestError, api, isAbortError } from "../../lib/api";
 import { buildOAuthCallbackUrl, bytesToMiBString, formatBytes, parseMiBInput } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type {
@@ -57,6 +57,8 @@ function resolveLimitBytes(mode: LimitMode, customMiB: string): number | null | 
 export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: () => Promise<void>; navigate?: (to: string) => void }) {
   const { lang, t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -86,6 +88,10 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
   const [google, setGoogle] = useState<OAuthFormState>(emptyOAuth);
   const [github, setGithub] = useState<OAuthFormState>(emptyOAuth);
   const [wechat, setWechat] = useState<OAuthFormState>(emptyOAuth);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const storageAbortRef = useRef<AbortController | null>(null);
+  const storageSeqRef = useRef(0);
 
   const applySettings = useCallback((s: MaskedSettings) => {
     setRegistrationMode(s.registrationMode);
@@ -109,24 +115,52 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
   }, []);
 
   const loadStorageStats = useCallback(async () => {
+    storageAbortRef.current?.abort();
+    const ac = new AbortController();
+    storageAbortRef.current = ac;
+    const seq = ++storageSeqRef.current;
     setStorageLoading(true);
-    try { setStorageStats(await api.adminStorageStats()); }
-    catch {   }
-    finally { setStorageLoading(false); }
+    try {
+      const next = await api.adminStorageStats(ac.signal);
+      if (storageSeqRef.current !== seq) return;
+      setStorageStats(next);
+    } catch {   }
+    finally {
+      if (storageSeqRef.current === seq) setStorageLoading(false);
+    }
   }, []);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.adminGetSettings();
+      const res = await api.adminGetSettings(ac.signal);
+      if (reqSeqRef.current !== seq) return;
       applySettings(res.settings);
       setError(null);
       void loadStorageStats();
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [applySettings, loadStorageStats, t]);
+    } catch (err) {
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (reqSeqRef.current === seq) setLoading(false);
+    }
+  }, [applySettings, loadStorageStats]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      storageSeqRef.current += 1;
+      storageAbortRef.current?.abort();
+      storageAbortRef.current = null;
+    };
+  }, [load]);
 
   const buildOAuthUpdate = (s: OAuthFormState): OAuthProviderUpdate => {
     const secret = s.secretInput.trim();

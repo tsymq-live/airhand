@@ -446,7 +446,7 @@ impl Drop for TrayReader {
 pub async fn serve() {
     let session = super::ipc::my_session();
     let name = pipe_name(session);
-    let mut server = match super::ipc::create(&name, true) {
+    let mut server = match super::ipc::create_first_with_retry(&name).await {
         Ok(s) => s,
         Err(e) => {
             warn!("clipboard files won't reach the tray: {e:#}");
@@ -469,19 +469,15 @@ pub async fn serve() {
             }
         };
         let client = std::mem::replace(&mut server, next);
-        let mut client_session = u32::MAX;
-        unsafe {
+        let check = {
             use std::os::windows::io::AsRawHandle;
-            let _ = windows::Win32::System::Pipes::GetNamedPipeClientSessionId(
+            super::ipc::verify_pipe_client(
                 windows::Win32::Foundation::HANDLE(client.as_raw_handle()),
-                &mut client_session,
-            );
-        }
-        if client_session != session {
-            warn!(
-                client_session,
-                "rejected a clipboard pipe from another session"
-            );
+                session,
+            )
+        };
+        if let Err(e) = check {
+            warn!("rejected unauthorized clipboard pipe client: {e:#}");
             continue;
         }
         info!("the tray is handling clipboard files");
@@ -491,11 +487,17 @@ pub async fn serve() {
         tokio::spawn(async move {
             let c = conn.clone();
             pump(client, conn.clone(), rx, move |f| from_tray(&c, f)).await;
-            let mut current = agent().conn.lock().unwrap();
-            if current.as_ref().is_some_and(|x| Arc::ptr_eq(x, &conn)) {
-                *current = None;
+            let is_current = {
+                let mut current = agent().conn.lock().unwrap();
+                let matched = current.as_ref().is_some_and(|x| Arc::ptr_eq(x, &conn));
+                if matched {
+                    *current = None;
+                }
+                matched
+            };
+            if is_current {
+                agent().files.lock().unwrap().clear();
             }
-            agent().files.lock().unwrap().clear();
             debug!("the tray stopped handling clipboard files");
         });
     }

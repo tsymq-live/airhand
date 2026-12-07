@@ -772,6 +772,7 @@ impl Platform for Desktop {
                 }
             }
             Request::UnlockPin(pin) => {
+                let pin = super::unlock::PinBuf::new(pin);
                 self.presence.confirmed(self.session_id);
                 let out = self.out.clone();
                 let mut privacy_rx = self.screens.privacy_changes();

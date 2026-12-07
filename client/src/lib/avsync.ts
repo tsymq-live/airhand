@@ -29,6 +29,7 @@ export class AvSync {
   private delayAvg = 0;
 
   onAudioClock(hostUs: number, localMs: number, appliedMs: number) {
+    if (!Number.isFinite(hostUs) || !Number.isFinite(localMs) || !Number.isFinite(appliedMs)) return;
     const off = localMs - hostUs / 1000;
     if (this.audio === null || Math.abs(off - this.audio) > SNAP_MS) this.audio = off;
     else this.audio += (off - this.audio) * 0.1;
@@ -36,17 +37,21 @@ export class AvSync {
   }
 
   onVideo(hostUs: number, arrivalMs: number, decodeMs: number): number {
+    if (!Number.isFinite(arrivalMs)) return 0;
+    if (!Number.isFinite(hostUs)) return arrivalMs;
+    const dec = Number.isFinite(decodeMs) ? Math.max(0, decodeMs) : 0;
     const host = hostUs / 1000;
-    const ready = arrivalMs + decodeMs + DISPLAY_MS;
+    const ready = arrivalMs + dec + DISPLAY_MS;
     this.video.push({ at: arrivalMs, off: ready - host });
     while (this.video.length > 0 && this.video[0].at < arrivalMs - WINDOW_MS) this.video.shift();
     if (this.video.length > 600) this.video.shift();
 
     let due = arrivalMs;
     if (this.enabled && this.audio !== null) {
-      due = host + this.audio - decodeMs - DISPLAY_MS;
+      due = host + this.audio - dec - DISPLAY_MS;
       due = Math.min(Math.max(due, arrivalMs), arrivalMs + MAX_VIDEO_DELAY_MS);
     }
+    if (!Number.isFinite(due)) due = arrivalMs;
     this.delayAvg += (due - arrivalMs - this.delayAvg) * 0.1;
     return due;
   }
@@ -86,5 +91,7 @@ export class AvSync {
     this.audioBase = null;
     this.video = [];
     this.delayAvg = 0;
+    this.extraMs = 0;
+    this.lastUpdate = -Infinity;
   }
 }

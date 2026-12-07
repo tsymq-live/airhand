@@ -9,7 +9,7 @@ use crate::cbor::open_enum;
 use crate::files::FileMsg;
 use crate::terminal::{TermEvent, TermRequest};
 
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(Encode, Decode, Clone)]
 pub enum HostMsg {
     #[n(1)]
     Hello(#[n(0)] HostHello),
@@ -103,6 +103,84 @@ pub enum HostMsg {
         #[cbor(n(1), skip_if = "Option::is_none")]
         detail: Option<String>,
     },
+}
+
+impl std::fmt::Debug for HostMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Hello(h) => f.debug_tuple("Hello").field(h).finish(),
+            Self::Displays {
+                displays,
+                current,
+                shown,
+            } => f
+                .debug_struct("Displays")
+                .field("displays", displays)
+                .field("current", current)
+                .field("shown", shown)
+                .finish(),
+            Self::Notice(n) => f.debug_tuple("Notice").field(n).finish(),
+            Self::Encoder(e) => f.debug_tuple("Encoder").field(e).finish(),
+            Self::Cursor { visibility, shape } => f
+                .debug_struct("Cursor")
+                .field("visibility", visibility)
+                .field("shape", shape)
+                .finish(),
+            Self::Clipboard { text } => f
+                .debug_struct("Clipboard")
+                .field("text_len", &text.len())
+                .finish(),
+            Self::Bye(r) => f.debug_tuple("Bye").field(r).finish(),
+            Self::CursorImage { reference, image } => f
+                .debug_struct("CursorImage")
+                .field("reference", reference)
+                .field("image", image)
+                .finish(),
+            Self::Direct(d) => f.debug_tuple("Direct").field(d).finish(),
+            Self::Mic { state, detail } => f
+                .debug_struct("Mic")
+                .field("state", state)
+                .field("detail", detail)
+                .finish(),
+            Self::Files(files) => f.debug_tuple("Files").field(files).finish(),
+            Self::Privacy { state, detail } => f
+                .debug_struct("Privacy")
+                .field("state", state)
+                .field("detail", detail)
+                .finish(),
+            Self::Gamepad { state, detail } => f
+                .debug_struct("Gamepad")
+                .field("state", state)
+                .field("detail", detail)
+                .finish(),
+            Self::Rumble { pad, large, small } => f
+                .debug_struct("Rumble")
+                .field("pad", pad)
+                .field("large", large)
+                .field("small", small)
+                .finish(),
+            Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
+            Self::VirtualDisplay {
+                state,
+                display,
+                width,
+                height,
+                detail,
+            } => f
+                .debug_struct("VirtualDisplay")
+                .field("state", state)
+                .field("display", display)
+                .field("width", width)
+                .field("height", height)
+                .field("detail", detail)
+                .finish(),
+            Self::Unlock { state, detail } => f
+                .debug_struct("Unlock")
+                .field("state", state)
+                .field("detail", detail)
+                .finish(),
+        }
+    }
 }
 
 open_enum! {

@@ -40,8 +40,15 @@ final class AppModel {
     var toast: Toast?
     var tab: Tab = .connect
     var authModal: AuthModalMode? = nil
+    var pendingDeepLink: DeepLinkRequest? = nil
 
     enum Tab: Hashable { case connect, share, settings }
+
+    struct DeepLinkRequest: Identifiable, Equatable {
+        var code: String
+        var pairing: String?
+        var id: String { code + "/" + (pairing ?? "") }
+    }
 
     enum AuthModalMode: String, Identifiable {
         case login
@@ -72,17 +79,13 @@ final class AppModel {
         account = AccountManager(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
             let cur = AppModel.shared.settings
             let curServer = cur.server.trimmingCharacters(in: .whitespaces)
-            let alreadyLearned = cur.trustServer?.trimmingCharacters(in: .whitespaces) == server
-                && !(cur.trustFp?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
-            guard curServer == server,
+            guard curServer.caseInsensitiveCompare(server) == .orderedSame,
                   cur.fingerprint.trimmingCharacters(in: .whitespaces).isEmpty,
-                  !alreadyLearned else { return }
-            AppModel.shared.settings.trustServer = server
-            AppModel.shared.settings.trustFp = fp
+                  cur.learnedFp == nil else { return }
+            AppModel.shared.settings.learnTrust(server: server, fp: fp)
         })
         controller = ControllerClient(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
-            AppModel.shared.settings.trustServer = server
-            AppModel.shared.settings.trustFp = fp
+            AppModel.shared.settings.learnTrust(server: server, fp: fp)
         })
         controller.authTokenProvider = { AppModel.shared.account.currentToken }
         controller.onServerMeta = { apiUrl, userId, username in
@@ -271,8 +274,8 @@ final class AppModel {
         guard let code else { return }
         let pairing = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "pairing" }?.value
             .flatMap { $0.count == 6 && $0.allSatisfy(\.isNumber) ? $0 : nil }
-        tab = .share
-        connect(code: code, pairing: pairing)
+        tab = .connect
+        pendingDeepLink = DeepLinkRequest(code: code, pairing: pairing)
     }
 
     var sharing: Bool { hostLive?.isLive == true }

@@ -2,9 +2,7 @@ use anyhow::{Context, Result};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
-use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ,
-};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::GUID;
@@ -33,8 +31,8 @@ pub(crate) fn capture_endpoint(name: &str) -> Result<Endpoint> {
 }
 
 unsafe fn enumerator() -> Result<IMMDeviceEnumerator> {
+    crate::host::ensure_com_mta().context("CoInitializeEx")?;
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .context("can't create MMDeviceEnumerator")
     }

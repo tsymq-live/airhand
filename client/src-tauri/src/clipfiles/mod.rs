@@ -202,7 +202,9 @@ pub fn local_names(
             let name = unique(&parent, &local_name(e.name()), taken);
             let mut local = parent;
             local.push(name);
-            if local.iter().map(|s| s.chars().count() + 1).sum::<usize>() > max_path {
+            let utf16_len = local.iter().map(|s| s.encode_utf16().count()).sum::<usize>()
+                + local.len().saturating_sub(1);
+            if utf16_len > max_path {
                 return None;
             }
             let mut remote = item.path.clone();
@@ -326,5 +328,27 @@ mod tests {
         );
         assert_eq!(skipped, 3);
         assert_eq!(out[4].remote, ["proj", "src", "x:y.rs"]);
+    }
+
+    #[test]
+    fn local_names_uses_utf16_code_unit_limit() {
+        let dir = e(&["d"], FileKind::Dir);
+        let non_bmp = e(&["😀😀"], FileKind::File);
+        // "d\\😀😀" has 4 Unicode scalar values (<= 5), but 1 + 1 + 4 = 6 UTF-16 code units.
+        let mut out = Vec::new();
+        let skipped = local_names(
+            &dir,
+            std::slice::from_ref(&non_bmp),
+            &mut Default::default(),
+            5,
+            &mut out,
+        );
+        assert_eq!(skipped, 1);
+        assert_eq!(out.len(), 1);
+
+        let mut out_fit = Vec::new();
+        let skipped_fit = local_names(&dir, &[non_bmp], &mut Default::default(), 6, &mut out_fit);
+        assert_eq!(skipped_fit, 0);
+        assert_eq!(out_fit.len(), 2);
     }
 }

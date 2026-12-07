@@ -91,6 +91,12 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
     });
+    let trust_proxy = env("AIRHAND_WEB_TRUST_PROXY")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        || std::env::args().any(|a| a == "--trust-proxy");
+    if trust_proxy {
+        info!("AIRHAND_WEB_TRUST_PROXY enabled: trusting Forwarded/X-Forwarded-* headers from proxy peers");
+    }
     let link = Arc::new(link);
     let api_url = env("AIRHAND_API_URL");
     let app = Arc::new(http::App {
@@ -98,6 +104,7 @@ async fn main() -> Result<()> {
         auth: password.map(auth::Auth::new),
         identity: identity::load(identity_file.as_deref()),
         account: Arc::new(account::AccountHub::new(link, api_url)),
+        trust_proxy,
     });
     let router = http::router(app.clone(), &root);
     let listener = tokio::net::TcpListener::bind(listen)

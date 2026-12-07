@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -102,10 +102,16 @@ impl Read for Reader {
     }
 }
 
+#[derive(Default)]
+struct ChildState {
+    reaped: bool,
+    exit_code: Option<i32>,
+}
+
 struct Control {
     master: OwnedFd,
     pid: libc::pid_t,
-    exited: Arc<AtomicBool>,
+    state: Arc<Mutex<ChildState>>,
     closed: Arc<AtomicBool>,
 }
 
@@ -129,33 +135,96 @@ impl PtyControl for Control {
     }
 
     fn wait(&self) -> Option<i32> {
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.reaped {
+                return st.exit_code;
+            }
+        }
+
+        let mut use_nohang_fallback = false;
+        loop {
+            let mut siginfo: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid as libc::id_t,
+                    &mut siginfo,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if r == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.raw_os_error() == Some(libc::ENOSYS) {
+                use_nohang_fallback = true;
+            }
+            break;
+        }
+
+        if use_nohang_fallback {
+            loop {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.reaped {
+                        return st.exit_code;
+                    }
+                    let mut status = 0;
+                    let r = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+                    if r != 0 {
+                        let code = (r == self.pid && libc::WIFEXITED(status))
+                            .then(|| libc::WEXITSTATUS(status));
+                        st.reaped = true;
+                        st.exit_code = code;
+                        return code;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.reaped {
+            return st.exit_code;
+        }
         let mut status = 0;
         let r = loop {
             let r = unsafe { libc::waitpid(self.pid, &mut status, 0) };
-            if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
                 continue;
             }
             break r;
         };
-        self.exited.store(true, Ordering::SeqCst);
-        (r == self.pid && libc::WIFEXITED(status)).then(|| libc::WEXITSTATUS(status))
+        let code = (r == self.pid && libc::WIFEXITED(status)).then(|| libc::WEXITSTATUS(status));
+        st.reaped = true;
+        st.exit_code = code;
+        code
     }
 
     fn kill(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        if self.exited.load(Ordering::SeqCst) {
-            return;
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.reaped {
+                return;
+            }
+            signal(self.master.as_raw_fd(), self.pid, libc::SIGHUP);
         }
-        signal(self.master.as_raw_fd(), self.pid, libc::SIGHUP);
-        let (pid, master, exited) = (self.pid, self.master.try_clone().ok(), self.exited.clone());
+        let (pid, master, state) = (self.pid, self.master.try_clone().ok(), self.state.clone());
         let _ = std::thread::Builder::new()
             .name("terminal-kill".into())
             .spawn(move || {
                 std::thread::sleep(KILL_WAIT);
-                if let Some(m) = master
-                    && !exited.load(Ordering::SeqCst)
-                {
-                    signal(m.as_raw_fd(), pid, libc::SIGKILL);
+                if let Some(m) = master {
+                    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if !st.reaped {
+                        signal(m.as_raw_fd(), pid, libc::SIGKILL);
+                    }
                 }
             });
     }
@@ -171,14 +240,14 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         .map(|s| PathBuf::from(s.trim()))
         .unwrap_or(user_shell);
     let (mut master, mut slave): (libc::c_int, libc::c_int) = (-1, -1);
-    let mut ws = winsize(size);
+    let ws = winsize(size);
     if unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            &ws,
         )
     } < 0
     {
@@ -245,7 +314,7 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         control: Arc::new(Control {
             master,
             pid,
-            exited: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(ChildState::default())),
             closed,
         }),
     })
@@ -302,5 +371,20 @@ mod tests {
         assert_eq!(control.wait(), None);
         let mut buf = [0u8; 64];
         while reader.read(&mut buf).unwrap() != 0 {}
+    }
+
+    #[test]
+    fn wait_is_idempotent_and_kill_after_wait_is_noop() {
+        let pty = spawn(TermSize::default(), Some("/bin/sh")).unwrap();
+        let Pty {
+            reader: _r,
+            mut writer,
+            control,
+        } = pty;
+        writer.write_all(b"exit 9\n").unwrap();
+        assert_eq!(control.wait(), Some(9));
+        assert_eq!(control.wait(), Some(9));
+        control.kill();
+        assert_eq!(control.wait(), Some(9));
     }
 }

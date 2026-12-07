@@ -253,15 +253,22 @@ impl Paths {
 
     pub(crate) fn report_broken(&self, conn: &Connection) {
         let found = {
-            let st = self.0.state.lock().unwrap();
-            st.direct
+            let mut st = self.0.state.lock().unwrap();
+            let hit = st
+                .direct
                 .iter()
                 .enumerate()
                 .find_map(|(idx, slot)| {
                     slot.as_ref()
                         .filter(|d| d.conn.stable_id() == conn.stable_id())
                         .map(|_| index_via(idx))
-                })
+                });
+            if let Some(via) = hit
+                && st.media == via
+            {
+                st.media = Via::Relay;
+            }
+            hit
         };
         if let Some(via) = found {
             self.0.broken.send_modify(|(n, last)| {

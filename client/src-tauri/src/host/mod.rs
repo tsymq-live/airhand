@@ -65,6 +65,39 @@ pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+#[cfg(windows)]
+pub(crate) fn ensure_com_mta() -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    struct ComGuard(std::cell::Cell<bool>);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0.get() {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    thread_local! {
+        static COM_GUARD: ComGuard = const { ComGuard(std::cell::Cell::new(false)) };
+    }
+
+    COM_GUARD.with(|guard| {
+        if guard.0.get() {
+            return Ok(());
+        }
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            guard.0.set(true);
+            Ok(())
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(())
+        } else {
+            hr.ok()
+        }
+    })
+}
+
 pub(crate) fn missing_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
@@ -167,6 +200,20 @@ pub struct BindingSync {
 }
 
 impl BindingSync {
+    #[cfg(all(test, windows))]
+    pub(crate) fn for_test(
+        cmd: mpsc::UnboundedSender<HostCmd>,
+        gate: Arc<DesktopGate>,
+        hub: StatusHub,
+    ) -> Self {
+        Self {
+            cmd,
+            gate,
+            hub,
+            binding: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
     pub fn refresh(&self) {
         let server = config::link().server.clone();
         let next = config::host_binding(&server);

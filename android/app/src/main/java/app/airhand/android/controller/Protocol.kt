@@ -14,7 +14,15 @@ object Media {
     const val CURSOR = 2
     const val AUDIO = 3
 
-    data class Video(val seq: Int, val key: Boolean, val codec: Codec, val width: Int, val height: Int, val captureUs: Long)
+    data class Video(
+        val seq: Int,
+        val key: Boolean,
+        val codec: Codec,
+        val width: Int,
+        val height: Int,
+        val captureUs: Long,
+        val stream: Int = 0,
+    )
     data class Audio(val seq: Int, val start: Boolean, val captureUs: Long)
     data class Shape(val width: Int, val height: Int, val hotX: Int, val hotY: Int)
 
@@ -39,9 +47,12 @@ object Media {
     private fun le(b: ByteArray): ByteBuffer = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
     private fun ByteBuffer.u16(i: Int) = getShort(i).toInt() and 0xffff
 
-    fun seq(b: ByteArray): Int = le(b).getInt(4)
+    fun seq(b: ByteArray): Int = if (b.size < HEADER) 0 else le(b).getInt(4)
+
+    fun stream(b: ByteArray): Int = if (b.size < HEADER) 0 else b[12].toInt() and 0xff
 
     fun video(b: ByteArray): Video? {
+        if (headerLen(b) == 0) return null
         val bb = le(b)
         return Video(
             seq = bb.getInt(4),
@@ -50,6 +61,7 @@ object Media {
             width = bb.u16(8),
             height = bb.u16(10),
             captureUs = bb.getLong(16),
+            stream = b[12].toInt() and 0xff,
         )
     }
 

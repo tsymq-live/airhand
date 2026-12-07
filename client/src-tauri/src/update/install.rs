@@ -166,30 +166,85 @@ pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,
     mut progress: impl FnMut(u64, u64),
-) -> Result<PathBuf, UpdateProblem> {
+) -> Result<(PathBuf, [u8; 32]), UpdateProblem> {
     use sha2::{Digest, Sha256};
+    use std::ffi::OsStr;
+
+    if asset.name.is_empty()
+        || Path::new(&asset.name).file_name() != Some(OsStr::new(&asset.name))
+    {
+        return Err(UpdateProblem::Corrupted);
+    }
+
     let net = |e: ureq::Error| UpdateProblem::Network {
         detail: describe(e),
     };
     let io = |e: std::io::Error| UpdateProblem::Install {
         detail: format!("can't save the download: {e}"),
     };
-    let expected = match (asset.sha256, &asset.sums) {
-        (Some(h), _) => h,
-        (None, Some(url)) => {
-            let mut r = agent.get(url).call().map_err(net)?;
-            let text = r
+    let expected = match super::release_pubkey_bytes() {
+        Some(pubkey) => {
+            let (Some(sums_url), Some(sig_url)) = (&asset.sums, &asset.sums_sig) else {
+                warn!("refusing update without signed SHA256SUMS.txt");
+                return Err(UpdateProblem::Corrupted);
+            };
+            let mut r = agent.get(sums_url).call().map_err(net)?;
+            let sums_bytes = r
                 .body_mut()
                 .with_config()
                 .limit(1 << 20)
-                .read_to_string()
+                .read_to_vec()
                 .map_err(net)?;
-            sum_of(&text, &asset.name).ok_or(UpdateProblem::Corrupted)?
+            let mut sr = agent.get(sig_url).call().map_err(net)?;
+            let sig_bytes = sr
+                .body_mut()
+                .with_config()
+                .limit(4096)
+                .read_to_vec()
+                .map_err(net)?;
+            if !super::verify_sums_signature(&pubkey, &sums_bytes, &sig_bytes) {
+                warn!("SHA256SUMS.txt signature verification failed");
+                return Err(UpdateProblem::Corrupted);
+            }
+            let sums_text =
+                std::str::from_utf8(&sums_bytes).map_err(|_| UpdateProblem::Corrupted)?;
+            let from_sums = sum_of(sums_text, &asset.name).ok_or(UpdateProblem::Corrupted)?;
+            if let Some(asset_hash) = asset.sha256
+                && asset_hash != from_sums
+            {
+                warn!("asset digest does not match signed SHA256SUMS.txt");
+                return Err(UpdateProblem::Corrupted);
+            }
+            from_sums
         }
-        (None, None) => return Err(UpdateProblem::Corrupted),
+        None => match (asset.sha256, &asset.sums) {
+            (Some(h), _) => h,
+            (None, Some(url)) => {
+                let mut r = agent.get(url).call().map_err(net)?;
+                let text = r
+                    .body_mut()
+                    .with_config()
+                    .limit(1 << 20)
+                    .read_to_string()
+                    .map_err(net)?;
+                sum_of(&text, &asset.name).ok_or(UpdateProblem::Corrupted)?
+            }
+            (None, None) => return Err(UpdateProblem::Corrupted),
+        },
     };
+
+    struct DirGuard(Option<PathBuf>);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            if let Some(d) = self.0.take() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
     let dir = new_download_dir().map_err(io)?;
-    let path = dir.join(&asset.name);
+    let mut guard = DirGuard(Some(dir));
+    let path = guard.0.as_ref().unwrap().join(&asset.name);
     let resp = agent.get(&asset.url).call().map_err(net)?;
     let total = resp
         .body()
@@ -232,11 +287,11 @@ pub(super) fn download(
             size = asset.size,
             "the download doesn't match the published checksum"
         );
-        let _ = std::fs::remove_dir_all(&dir);
         return Err(UpdateProblem::Corrupted);
     }
+    guard.0 = None;
     debug!("downloaded {}", path.display());
-    Ok(path)
+    Ok((path, expected))
 }
 
 pub(super) fn sweep(target: &Target) {
@@ -267,6 +322,25 @@ pub(super) fn sweep(target: &Target) {
     let _ = target;
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn hash_file_sha256(file: &mut std::fs::File) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Seek;
+
+    file.seek(std::io::SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hasher.finalize().into())
+}
+
 pub(super) enum Done {
     #[cfg_attr(windows, allow(dead_code))]
     Restart,
@@ -274,19 +348,24 @@ pub(super) enum Done {
     InstallerExited,
 }
 
-pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProblem> {
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(unused_variables))]
+pub(super) fn install(
+    target: &Target,
+    file: &Path,
+    expected: &[u8; 32],
+) -> Result<Done, UpdateProblem> {
     match target {
         Target::Manual => Err(UpdateProblem::Install {
             detail: "this copy of Airhand Plus can't update itself".into(),
         }),
         #[cfg(windows)]
-        Target::WindowsAllUsers => windows::run_installer(file, true),
+        Target::WindowsAllUsers => windows::run_installer(file, true, expected),
         #[cfg(windows)]
-        Target::WindowsUser => windows::run_installer(file, true),
+        Target::WindowsUser => windows::run_installer(file, false, expected),
         #[cfg(target_os = "macos")]
-        Target::App(app) => macos::replace(app, file),
+        Target::App(app) => macos::replace(app, file, expected),
         #[cfg(target_os = "linux")]
-        Target::Deb(exe) => linux::install(exe, file),
+        Target::Deb(exe) => linux::install(exe, file, expected),
     }
 }
 
@@ -356,10 +435,13 @@ fn after_exit(script: &str, args: &[&std::ffi::OsStr]) -> Result<(), UpdateProbl
 
 #[cfg(windows)]
 mod windows {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
 
     use tracing::{info, warn};
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
     };
@@ -375,7 +457,30 @@ mod windows {
 
     const ERROR_ELEVATION_REQUIRED: u32 = 740;
 
-    pub(super) fn run_installer(file: &Path, elevate: bool) -> Result<Done, UpdateProblem> {
+    pub(super) fn run_installer(
+        file: &Path,
+        elevate: bool,
+        expected: &[u8; 32],
+    ) -> Result<Done, UpdateProblem> {
+        let mut locked_file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(file)
+            .map_err(|e| UpdateProblem::Install {
+                detail: format!("can't lock the installer for verification: {e}"),
+            })?;
+        let got = super::hash_file_sha256(&mut locked_file).map_err(|_| UpdateProblem::Corrupted)?;
+        if &got != expected {
+            warn!("installer hash mismatch before launch");
+            return Err(UpdateProblem::Corrupted);
+        }
+        if let Ok(self_exe) = std::env::current_exe()
+            && crate::winsvc::ipc::verify_authenticode(&self_exe)
+            && !crate::winsvc::ipc::verify_authenticode(file)
+        {
+            warn!("downloaded installer failed Authenticode verification");
+            return Err(UpdateProblem::Corrupted);
+        }
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         }
@@ -390,6 +495,7 @@ mod windows {
             ..Default::default()
         };
         if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+            drop(locked_file);
             if e.code() == ERROR_CANCELLED.to_hresult() {
                 return Err(UpdateProblem::Declined);
             }
@@ -399,6 +505,7 @@ mod windows {
         }
         info!(elevate, "the installer is running");
         if info.hProcess.is_invalid() {
+            drop(locked_file);
             return Ok(Done::InstallerExited);
         }
         let mut code = 0u32;
@@ -407,6 +514,7 @@ mod windows {
             let _ = GetExitCodeProcess(info.hProcess, &mut code);
             let _ = CloseHandle(info.hProcess);
         }
+        drop(locked_file);
         match code {
             0 => Ok(Done::InstallerExited),
             ERROR_ELEVATION_REQUIRED => Err(UpdateProblem::Declined),
@@ -501,11 +609,22 @@ mod macos {
         Ok(app)
     }
 
-    pub(super) fn replace(app: &Path, dmg: &Path) -> Result<Done, UpdateProblem> {
+    pub(super) fn replace(
+        app: &Path,
+        dmg: &Path,
+        expected: &[u8; 32],
+    ) -> Result<Done, UpdateProblem> {
         let parent = app.parent().ok_or(UpdateProblem::NoPermission)?;
         if !writable(parent) || !writable(app) {
             return Err(UpdateProblem::NoPermission);
         }
+        let mut dmg_file = std::fs::File::open(dmg).map_err(|e| failed("disk image", e))?;
+        let got = super::hash_file_sha256(&mut dmg_file)
+            .map_err(|e| failed("hash disk image", e))?;
+        if &got != expected {
+            return Err(UpdateProblem::Corrupted);
+        }
+        drop(dmg_file);
         let work = dmg
             .parent()
             .ok_or_else(|| failed("download", "no folder"))?;
@@ -534,6 +653,16 @@ mod macos {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(e);
         }
+        if codesign_valid(app) && !codesign_valid(&staged) {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(UpdateProblem::Corrupted);
+        }
+        if let Some(team) = team_identifier(app)
+            && team_identifier(&staged).as_deref() != Some(team.as_str())
+        {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(UpdateProblem::Corrupted);
+        }
         let stale = permissions_go_stale(app, &staged);
         let old = parent.join(format!("{OLD}{tag}.app"));
         if let Err(e) = std::fs::rename(app, &old) {
@@ -560,6 +689,30 @@ mod macos {
             &[old.as_os_str(), app.as_os_str(), reset],
         )?;
         Ok(Done::Restart)
+    }
+
+    fn codesign_valid(app: &Path) -> bool {
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(app)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn team_identifier(app: &Path) -> Option<String> {
+        let out = Command::new("/usr/bin/codesign")
+            .args(["-dv", "--verbose=2"])
+            .arg(app)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        stderr.lines().find_map(|line| {
+            let team = line.trim().strip_prefix("TeamIdentifier=")?.trim();
+            (!team.is_empty() && team != "not set").then(|| team.to_owned())
+        })
     }
 
     fn permissions_go_stale(app: &Path, new: &Path) -> bool {
@@ -639,14 +792,36 @@ mod linux {
     const PKEXEC_DISMISSED: i32 = 126;
     const PKEXEC_NOT_AUTHORIZED: i32 = 127;
 
-    pub(super) fn install(exe: &Path, deb: &Path) -> Result<Done, UpdateProblem> {
-        let mut cmd = Command::new("pkexec");
-        if Path::new("/usr/bin/apt-get").exists() {
-            cmd.args(["/usr/bin/apt-get", "install", "-y"]);
+    pub(super) fn install(
+        exe: &Path,
+        deb: &Path,
+        expected: &[u8; 32],
+    ) -> Result<Done, UpdateProblem> {
+        let expected_hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
+        let script = if Path::new("/usr/bin/apt-get").exists() {
+            r#"[ -f "$1" ] && [ ! -L "$1" ]
+d="$(mktemp -d /tmp/airhand-update-root.XXXXXX)"
+trap 'rm -rf "$d"' EXIT
+chmod 0700 "$d"
+cp -- "$1" "$d/pkg.deb"
+got="$(sha256sum "$d/pkg.deb" | awk '{print $1}')"
+[ "$got" = "$2" ]
+/usr/bin/apt-get install -y "$d/pkg.deb""#
         } else {
-            cmd.args(["/usr/bin/dpkg", "-i"]);
-        }
-        let status = cmd.arg(deb).status().map_err(|e| UpdateProblem::Install {
+            r#"[ -f "$1" ] && [ ! -L "$1" ]
+d="$(mktemp -d /tmp/airhand-update-root.XXXXXX)"
+trap 'rm -rf "$d"' EXIT
+chmod 0700 "$d"
+cp -- "$1" "$d/pkg.deb"
+got="$(sha256sum "$d/pkg.deb" | awk '{print $1}')"
+[ "$got" = "$2" ]
+/usr/bin/dpkg -i "$d/pkg.deb""#
+        };
+        let mut cmd = Command::new("pkexec");
+        cmd.args(["/bin/sh", "-eu", "-c", script, "sh"])
+            .arg(deb)
+            .arg(&expected_hex);
+        let status = cmd.status().map_err(|e| UpdateProblem::Install {
             detail: format!("can't run pkexec: {e}"),
         })?;
         match status.code() {

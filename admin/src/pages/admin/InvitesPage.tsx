@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { IconCopy, IconPlus, IconRefresh, IconTrash } from "../../components/Icons";
 import { ConfirmModal, Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { PageHeader, useCopyToast } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { buildInviteUrl, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { InviteCodeView } from "../../lib/types";
@@ -14,6 +14,8 @@ const EXPIRY_SECS: Record<ExpiryPreset, number | undefined> = { never: undefined
 export function InvitesPage() {
   const { lang, t } = useI18n();
   const { toast } = useToast();
+  const tRef = useRef(t);
+  tRef.current = t;
   const handleCopy = useCopyToast();
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const [invites, setInvites] = useState<InviteCodeView[]>([]);
@@ -26,20 +28,36 @@ export function InvitesPage() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<InviteCodeView | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
-      setInvites((await api.adminListInvites()).invites);
+      const res = await api.adminListInvites(ac.signal);
+      if (reqSeqRef.current !== seq) return;
+      setInvites(res.invites);
       setError(null);
     } catch (err) {
-      setError(apiErrorMessage(err, t));
+      if (isAbortError(err) || reqSeqRef.current !== seq) return;
+      setError(apiErrorMessage(err, tRef.current));
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) setLoading(false);
     }
-  }, [t]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [load]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();

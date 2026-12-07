@@ -782,3 +782,212 @@ async fn control_mode_rejects_connect_when_no_healthy_edges() {
     assert_eq!(err, ConnectError::NoRelayAvailable);
     cluster.shutdown().await;
 }
+
+#[tokio::test]
+async fn edge_rejects_replayed_ticket_and_superseded_ws_keeps_sessions() {
+    use airhand_proto::RELAY_ALPN;
+    use airhand_proto::relay::{RelayAuth, RelayReady};
+    use quinn::crypto::rustls::QuicClientConfig;
+    use rustls::DigitallySignedStruct;
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{ServerName, UnixTime};
+    use sha2::{Digest, Sha256};
+
+    #[derive(Debug)]
+    struct EdgeFpVerifier {
+        provider: Arc<rustls::crypto::CryptoProvider>,
+        fp: [u8; 32],
+    }
+    impl ServerCertVerifier for EdgeFpVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+            let got: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+            if got == self.fp {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("edge fp mismatch".into()))
+            }
+        }
+        fn verify_tls12_signature(
+            &self,
+            msg: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(
+                msg,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+        fn verify_tls13_signature(
+            &self,
+            msg: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                msg,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    let mut cluster = TestCluster::start(ServerMode::Control).await;
+    let (edge_id, h_edge) = cluster.add_and_start_edge("edge-replay", "ap-east").await;
+    let edge_addr = h_edge.local_addr;
+    cluster.edges.push(h_edge);
+
+    let (mut host, reclaim) = register_host(&cluster.link_cfg).await;
+    let (host_router, _host_router) = Router::start(&host.conn);
+    let mut ctrl = connect_signal(&cluster.link_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    let (ctrl_router, _ctrl_router) = Router::start(&ctrl.conn);
+
+    let (initiator, init) = initiate_e2ee(reclaim.code);
+    let grant = ask_connect(&mut ctrl, 1, reclaim.code, init, None)
+        .await
+        .unwrap();
+    assert_eq!(grant.relays[0].node_id, edge_id);
+    let edge_fp = parse_cert_fp_hex(&grant.relays[0].cert_fp)
+        .unwrap()
+        .unwrap();
+
+    let inc_msg = next_incoming(&mut host).await;
+    let inc = build_incoming(&host, &host_router, reclaim.code, inc_msg);
+    let gate = KnownGate(Identity::generate());
+    let (io_res, link_res) = tokio::join!(
+        HostStreams::open(&inc, 2, 16, &gate),
+        establish_with_relays(
+            &ctrl.endpoint,
+            &ctrl_router,
+            &ctrl.conn,
+            grant.session_id,
+            &grant.relays,
+            initiator
+        )
+    );
+    let (io, _) = io_res.unwrap();
+    let mut link = link_res.unwrap();
+
+    // Replay the already-spent controller ticket against the edge node and assert rejection.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(EdgeFpVerifier {
+            provider,
+            fp: edge_fp,
+        }))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![RELAY_ALPN.to_vec()];
+    let mut client_ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    client_ep.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+        QuicClientConfig::try_from(tls).unwrap(),
+    )));
+    let replay_conn = timeout(
+        Duration::from_secs(3),
+        client_ep.connect(edge_addr, "localhost").unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (mut r_send, mut r_recv) = replay_conn.open_bi().await.unwrap();
+    write_msg(
+        &mut r_send,
+        &RelayAuth {
+            ticket: grant.relays[0].ticket.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut buf = Vec::new();
+    let res: Result<Option<RelayReady>, _> = timeout(
+        Duration::from_secs(3),
+        read_msg(&mut r_recv, MAX_SIGNAL_MSG, &mut buf),
+    )
+    .await
+    .unwrap();
+    match res {
+        Ok(Some(ready)) => assert!(!ready.ok, "replayed ticket must be rejected by edge"),
+        Ok(None) => panic!("expected explicit replay rejection, got clean stream EOF"),
+        Err(e) => {
+            let msg = format!("{e:?}");
+            assert!(
+                msg.contains("replayed ticket") || msg.contains("ConnectionLost"),
+                "expected replay close reason, got: {msg}"
+            );
+        }
+    }
+    replay_conn.close(0u32.into(), b"done");
+
+    // Superseding the edge WS connection via NodeManager::connect_node must emit Superseded
+    // (not RevokeNode) and preserve active sessions on the edge.
+    let rec = cluster
+        .broker
+        .store()
+        .get_relay_node(&edge_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (tx_dup, _rx_dup) = tokio::sync::mpsc::channel(8);
+    let (seq_dup, _close_dup) = cluster.broker.nodes().connect_node(rec, tx_dup);
+    sleep(Duration::from_millis(120)).await;
+
+    io.out
+        .send(&HostMsg::Clipboard {
+            text: "survived-superseded".into(),
+        })
+        .unwrap();
+    let got = timeout(Duration::from_secs(3), link.receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        got,
+        FromHost::Control(HostMsg::Clipboard { ref text }) if text == "survived-superseded"
+    ));
+
+    // Clean up duplicate live entry and verify stale node sweep removes unrefreshed nodes.
+    assert!(cluster.broker.nodes().disconnect_node(&edge_id, seq_dup));
+    let swept = cluster.broker.nodes().sweep_stale_nodes(Duration::ZERO);
+    assert!(swept.is_empty());
+    let (tx_stale, _rx_stale) = tokio::sync::mpsc::channel(8);
+    let stale_rec = cluster
+        .broker
+        .store()
+        .get_relay_node(&edge_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (seq_stale, mut stale_close) = cluster.broker.nodes().connect_node(stale_rec, tx_stale);
+    sleep(Duration::from_millis(10)).await;
+    let swept2 = cluster
+        .broker
+        .nodes()
+        .sweep_stale_nodes(Duration::from_millis(1));
+    assert_eq!(swept2, vec![edge_id.clone()]);
+    assert!(*stale_close.borrow_and_update());
+    assert!(!cluster.broker.nodes().disconnect_node(&edge_id, seq_stale));
+
+    io.out.send(&HostMsg::Bye(ByeReason::Kicked)).unwrap();
+    io.close(grant.session_id, Ok(())).await.unwrap();
+    drop(link);
+    cluster.shutdown().await;
+}

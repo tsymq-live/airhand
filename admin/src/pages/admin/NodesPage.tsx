@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Drawer } from "../../components/Drawer";
 import { IconCopy, IconEdit, IconEye, IconPlus, IconPower, IconRefresh, IconTrash } from "../../components/Icons";
 import { ConfirmModal, Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { CopyBox, KvGrid, PageHeader, SwitchRow, useCopyToast } from "../../components/Ui";
-import { api } from "../../lib/api";
+import { api, isAbortError } from "../../lib/api";
 import { buildRelayDockerCompose, buildRelayDockerRun, calcUtilizationPct, formatBitrateBps, formatBytes, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type { ActiveSessionSnapshot, AdminRelayNode, CreateNodeResponse, NodesSummary, ServerMode } from "../../lib/types";
@@ -47,19 +47,46 @@ export function NodesPage() {
   const [resetting, setResetting] = useState<AdminRelayNode | null>(null);
   const [deleting, setDeleting] = useState<AdminRelayNode | null>(null);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+
+  useEffect(() => () => {
+    listAbortRef.current?.abort();
+    detailAbortRef.current?.abort();
+  }, []);
+
   const load = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    const seq = ++listSeqRef.current;
+    listAbortRef.current?.abort();
+    const ac = new AbortController();
+    listAbortRef.current = ac;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
-      const res = await api.adminListNodes();
+      const res = await api.adminListNodes(ac.signal);
+      if (seq !== listSeqRef.current) return;
       setNodes(res.nodes);
       setSummary(res.summary);
       setServerMode(res.serverMode);
       setControlUrl(res.controlUrl || window.location.origin);
       setControlCertFp(res.controlCertFp || "");
       setError(null);
-    } catch (err) { setError(apiErrorMessage(err, t)); }
-    finally { setLoading(false); }
-  }, [t]);
+    } catch (err) {
+      if (isAbortError(err) || seq !== listSeqRef.current) return;
+      setError(apiErrorMessage(err, tRef.current));
+    } finally {
+      if (seq === listSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => { void load(false); }, [load]);
   useEffect(() => {
@@ -74,19 +101,29 @@ export function NodesPage() {
       await fn();
       if (toastMsg) toast(toastMsg, "good");
       await load(true);
-    } catch (err) { toast(apiErrorMessage(err, t), "danger"); }
+    } catch (err) { toast(apiErrorMessage(err, tRef.current), "danger"); }
     finally { setBusy(false); }
   };
 
   const openDetail = async (node: AdminRelayNode) => {
+    const seq = ++detailSeqRef.current;
+    detailAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
     setDetailNode(node);
+    setDetailSessions([]);
     setDetailLoading(true);
     try {
-      const res = await api.adminNodeDetail(node.id);
+      const res = await api.adminNodeDetail(node.id, ac.signal);
+      if (seq !== detailSeqRef.current) return;
       setDetailNode(res.node);
       setDetailSessions(res.activeSessions);
-    } catch (err) { toast(apiErrorMessage(err, t), "danger"); }
-    finally { setDetailLoading(false); }
+    } catch (err) {
+      if (isAbortError(err) || seq !== detailSeqRef.current) return;
+      toast(apiErrorMessage(err, tRef.current), "danger");
+    } finally {
+      if (seq === detailSeqRef.current) setDetailLoading(false);
+    }
   };
 
   const openCreate = () => setNodeForm({
@@ -306,7 +343,7 @@ export function NodesPage() {
         ) : null}
       </Modal>
 
-      <Drawer open={detailNode !== null} title={detailNode?.name ?? ""} subtitle={detailNode?.id} onClose={() => setDetailNode(null)}>
+      <Drawer open={detailNode !== null} title={detailNode?.name ?? ""} subtitle={detailNode?.id} onClose={() => { detailSeqRef.current += 1; detailAbortRef.current?.abort(); setDetailNode(null); setDetailSessions([]); setDetailLoading(false); }}>
         {detailNode ? (
           <>
             <KvGrid items={[

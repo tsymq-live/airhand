@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -18,6 +18,19 @@ use crate::db;
 use crate::oauth::{OAuthProfile, OAuthProvider};
 use crate::settings::{RuntimeSettings, Settings, SettingsDefaults};
 use crate::ticket::TicketSigner;
+
+const MAX_OWNED_DEVICES_PER_USER: i64 = 100;
+const MAX_DEVICE_GROUPS_PER_USER: i64 = 100;
+const MAX_SAVED_DEVICES_PER_USER: i64 = 500;
+const MAX_RESUME_TOKEN_BYTES: usize = 256;
+
+fn dummy_password_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| {
+        hash_password("airhand-dummy-timing-guard")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string())
+    })
+}
 
 pub fn now_secs() -> i64 {
     SystemTime::now()
@@ -458,6 +471,15 @@ pub struct StorageStats {
     pub email_log_count: i64,
 }
 
+pub struct AdminUpdateUser {
+    pub role: Option<String>,
+    pub disabled: Option<bool>,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub password: Option<String>,
+    pub email_verified: Option<bool>,
+}
+
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     settings: Arc<RuntimeSettings>,
@@ -815,6 +837,9 @@ impl Store {
             .await?;
 
         let Some((mut user, Some(hash))) = row else {
+            let _ =
+                tokio::task::spawn_blocking(move || verify_password(&password, dummy_password_hash()))
+                    .await;
             return Err(StoreError::Unauthorized(
                 "invalid_credentials",
                 "invalid username or password".into(),
@@ -1041,7 +1066,20 @@ impl Store {
         code: &str,
         expected_user_id: Option<&str>,
     ) -> StoreResult<String> {
-        let purpose = purpose.to_string();
+        let (code_id, _) = self
+            .verify_email_code_step_with_user(purpose, email, code, expected_user_id)
+            .await?;
+        Ok(code_id)
+    }
+
+    pub async fn verify_email_code_step_with_user(
+        &self,
+        purpose: &str,
+        email: &str,
+        code: &str,
+        expected_user_id: Option<&str>,
+    ) -> StoreResult<(String, Option<String>)> {
+        let purpose = purpose.trim().to_ascii_lowercase();
         let email_norm = normalize_email(email);
         let code = code.trim().to_string();
         if code.is_empty() {
@@ -1055,7 +1093,8 @@ impl Store {
         let now = now_secs();
 
         self.db_task(move |conn| {
-            let row: Option<(String, Option<String>, Vec<u8>, i64, i64)> = conn
+            type EmailCodeRow = (String, Option<String>, Vec<u8>, i64, i64);
+            let row: Option<EmailCodeRow> = conn
                 .query_row(
                     "SELECT id, user_id, code_hash, attempts, expires_at
                      FROM email_verification_codes
@@ -1101,7 +1140,7 @@ impl Store {
                     "verification code is incorrect".into(),
                 ));
             }
-            Ok(code_id)
+            Ok((code_id, row_uid))
         })
         .await
     }
@@ -1201,9 +1240,15 @@ impl Store {
             .map_err(|m| StoreError::BadRequest("invalid_email", m.into()))?;
         validate_password(&new_password)
             .map_err(|m| StoreError::BadRequest("invalid_password", m.into()))?;
-        let code_id = self
-            .verify_email_code_step("reset_password", &email_norm, &code, None)
+        let (code_id, row_uid) = self
+            .verify_email_code_step_with_user("reset_password", &email_norm, &code, None)
             .await?;
+        let Some(code_user_id) = row_uid else {
+            return Err(StoreError::BadRequest(
+                "email_code_invalid",
+                "verification code is invalid or expired".into(),
+            ));
+        };
         let new_hash = tokio::task::spawn_blocking(move || hash_password(&new_password))
             .await
             .map_err(|e| StoreError::Internal(e.into()))??;
@@ -1212,26 +1257,21 @@ impl Store {
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             consume_verified_code_tx(&tx, &code_id, now)?;
-            let sel_sql = format!(
-                "SELECT {USER_SELECT_COLS} FROM users WHERE email != '' AND email = ?1 COLLATE NOCASE LIMIT 2"
-            );
-            let mut stmt = tx.prepare(&sel_sql)?;
-            let mut rows = stmt
-                .query_map([&email_norm], map_user_record)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
-            if rows.len() > 1 {
-                return Err(StoreError::Conflict(
-                    "ambiguous_email",
-                    "multiple accounts share this email; contact an administrator".into(),
-                ));
-            }
-            let Some(user) = rows.pop() else {
+            let Some(user) = get_user_by_id(&tx, &code_user_id)? else {
                 return Err(StoreError::NotFound(
                     "user_not_found",
                     "no account found for this email address".into(),
                 ));
             };
+            if user.email.is_empty()
+                || !user.email.eq_ignore_ascii_case(&email_norm)
+                || !user.email_verified
+            {
+                return Err(StoreError::BadRequest(
+                    "email_not_verified",
+                    "email address is not verified for this account".into(),
+                ));
+            }
             if user.disabled {
                 return Err(StoreError::Forbidden(
                     "account_disabled",
@@ -1239,7 +1279,7 @@ impl Store {
                 ));
             }
             tx.execute(
-                "UPDATE users SET password_hash = ?1, email_verified = 1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
                 params![new_hash, now, &user.id],
             )?;
             tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&user.id])?;
@@ -1315,7 +1355,8 @@ impl Store {
         let token_hash = hash_token(raw_token);
         let now = now_secs();
         self.db_task(move |conn| {
-            let row: Option<(String, String, String, String, String, i64, i64, i64)> = conn
+            type TokenSessionRow = (String, String, String, String, String, i64, i64, i64);
+            let row: Option<TokenSessionRow> = conn
                 .query_row(
                     "SELECT s.id, u.id, u.username, u.display_name, u.role, u.disabled, s.last_used_at, s.expires_at
                      FROM user_sessions s
@@ -1403,6 +1444,23 @@ impl Store {
                 params![session_id, user_id],
             )?;
             Ok(n > 0)
+        })
+        .await
+    }
+
+    pub async fn revoke_other_user_sessions(
+        &self,
+        user_id: &str,
+        keep_session_id: &str,
+    ) -> StoreResult<usize> {
+        let user_id = user_id.to_string();
+        let keep_session_id = keep_session_id.to_string();
+        self.db_task(move |conn| {
+            let n = conn.execute(
+                "DELETE FROM user_sessions WHERE user_id = ?1 AND id != ?2",
+                params![&user_id, &keep_session_id],
+            )?;
+            Ok(n)
         })
         .await
     }
@@ -1522,7 +1580,8 @@ impl Store {
                 username.clone()
             };
             let raw_email = profile.email.trim();
-            let user_email = if !raw_email.is_empty()
+            let user_email = if profile.email_verified
+                && !raw_email.is_empty()
                 && validate_email(raw_email).is_ok()
                 && !email_in_use(&tx, &normalize_email(raw_email), None)?
             {
@@ -1530,12 +1589,13 @@ impl Store {
             } else {
                 String::new()
             };
+            let email_verified = !user_email.is_empty();
             let mut user = insert_user(
                 &tx,
                 &username,
                 &display_name,
                 &user_email,
-                false,
+                email_verified,
                 None,
                 "user",
                 false,
@@ -1814,6 +1874,7 @@ impl Store {
         .await
     }
 
+    #[cfg(test)]
     pub async fn admin_create_user(
         &self,
         username: String,
@@ -1884,13 +1945,16 @@ impl Store {
     pub async fn admin_update_user(
         &self,
         user_id: String,
-        role: Option<String>,
-        disabled: Option<bool>,
-        display_name: Option<String>,
-        email: Option<String>,
-        password: Option<String>,
-        email_verified: Option<bool>,
-    ) -> StoreResult<(UserRecord, bool  )> {
+        update: AdminUpdateUser,
+    ) -> StoreResult<(UserRecord, bool)> {
+        let AdminUpdateUser {
+            role,
+            disabled,
+            display_name,
+            email,
+            password,
+            email_verified,
+        } = update;
         let next_role = role
             .as_deref()
             .map(normalize_role)
@@ -1968,13 +2032,14 @@ impl Store {
                     &user_id
                 ],
             )?;
+            let reset_password = new_hash.is_some();
             if let Some(h) = new_hash {
                 tx.execute(
                     "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
                     params![h, now, &user_id],
                 )?;
             }
-            if final_disabled {
+            if final_disabled || reset_password {
                 tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&user_id])?;
             }
             let updated = get_user_by_id(&tx, &user_id)?.expect("user exists");
@@ -2050,7 +2115,7 @@ impl Store {
                     .chars()
                     .take(128)
                     .collect();
-                let code = p.code.unwrap_or(0) as i64;
+                let _ = p.code;
                 let pref_node =
                     normalize_and_check_node_tx(&tx, p.preferred_node_id.as_deref())?;
 
@@ -2074,18 +2139,6 @@ impl Store {
                              WHERE user_id = ?1 AND LOWER(host_key) = ?2
                              ORDER BY last_seen_at DESC, created_at DESC LIMIT 1",
                             params![&p.user_id, &host_key],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                }
-
-                if existing_id.is_none() && code > 0 {
-                    existing_id = tx
-                        .query_row(
-                            "SELECT id FROM account_devices
-                             WHERE user_id = ?1 AND code = ?2
-                             ORDER BY last_seen_at DESC, created_at DESC LIMIT 1",
-                            params![&p.user_id, code],
                             |r| r.get(0),
                         )
                         .optional()?;
@@ -2158,7 +2211,7 @@ impl Store {
                         },
                     )?;
                     let final_group_id = p.group_id.or(cur_group_id);
-                    let final_code = if code > 0 { code } else { cur_code };
+                    let final_code = cur_code;
                     let final_hostname = if !hostname.is_empty() {
                         hostname
                     } else {
@@ -2206,18 +2259,28 @@ impl Store {
                     )?;
                     get_owned_device(&tx, &eid)?.expect("device updated")
                 } else {
+                    let count: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM account_devices WHERE user_id = ?1",
+                        [&p.user_id],
+                        |r| r.get(0),
+                    )?;
+                    if count >= MAX_OWNED_DEVICES_PER_USER {
+                        return Err(StoreError::Conflict(
+                            "device_limit_reached",
+                            "maximum number of bound devices reached".into(),
+                        ));
+                    }
                     let alias = explicit_alias.unwrap_or_else(|| hostname.clone());
                     let prefs_json = validated_prefs.unwrap_or_else(|| "{}".into());
                     tx.execute(
                         "INSERT INTO account_devices
                          (id, user_id, group_id, device_token_hash, code, hostname, os, alias, host_key, machine_id, prefs_json, preferred_node_id, created_at, last_seen_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
                             &id,
                             &p.user_id,
                             &p.group_id,
                             token_hash,
-                            code,
                             hostname,
                             os,
                             alias,
@@ -2286,23 +2349,31 @@ impl Store {
         let host_key = host_key.filter(|s| !s.is_empty());
         let now = now_secs();
         self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if code > 0 {
+                tx.execute(
+                    "UPDATE account_devices SET code = 0 WHERE code = ?1 AND id != ?2",
+                    params![code as i64, &device_id],
+                )?;
+            }
             if let Some(hk) = host_key {
-                conn.execute(
+                tx.execute(
                     "UPDATE account_devices
                      SET code = ?1, hostname = CASE WHEN ?2 != '' THEN ?2 ELSE hostname END,
                          os = CASE WHEN ?3 != '' THEN ?3 ELSE os END, host_key = ?4, last_seen_at = ?5
                      WHERE id = ?6",
-                    params![code as i64, hostname, os, hk, now, device_id],
+                    params![code as i64, hostname, os, hk, now, &device_id],
                 )?;
             } else {
-                conn.execute(
+                tx.execute(
                     "UPDATE account_devices
                      SET code = ?1, hostname = CASE WHEN ?2 != '' THEN ?2 ELSE hostname END,
                          os = CASE WHEN ?3 != '' THEN ?3 ELSE os END, last_seen_at = ?4
                      WHERE id = ?5",
-                    params![code as i64, hostname, os, now, device_id],
+                    params![code as i64, hostname, os, now, &device_id],
                 )?;
             }
+            tx.commit()?;
             Ok(())
         })
         .await
@@ -2322,11 +2393,14 @@ impl Store {
     }
 
     pub async fn is_code_owned_by(&self, user_id: &str, code: u32) -> StoreResult<bool> {
+        if code == 0 {
+            return Ok(false);
+        }
         let user_id = user_id.to_string();
         self.db_task(move |conn| {
             let found: Option<i64> = conn
                 .query_row(
-                    "SELECT 1 FROM account_devices WHERE user_id = ?1 AND code = ?2 LIMIT 1",
+                    "SELECT 1 FROM account_devices WHERE user_id = ?1 AND code = ?2 AND code > 0 LIMIT 1",
                     params![user_id, code as i64],
                     |r| r.get(0),
                 )
@@ -2483,7 +2557,8 @@ impl Store {
         let now = now_secs();
         let sort_order = sort_order.unwrap_or(0);
         self.db_task(move |conn| {
-            let exists: Option<String> = conn
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let exists: Option<String> = tx
                 .query_row(
                     "SELECT id FROM device_groups WHERE user_id = ?1 AND name = ?2",
                     params![&user_id, &name],
@@ -2496,11 +2571,23 @@ impl Store {
                     "a group with this name already exists".into(),
                 ));
             }
-            conn.execute(
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM device_groups WHERE user_id = ?1",
+                [&user_id],
+                |r| r.get(0),
+            )?;
+            if count >= MAX_DEVICE_GROUPS_PER_USER {
+                return Err(StoreError::Conflict(
+                    "group_limit_reached",
+                    "maximum number of device groups reached".into(),
+                ));
+            }
+            tx.execute(
                 "INSERT INTO device_groups (id, user_id, name, sort_order, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![&id, &user_id, &name, sort_order, now],
             )?;
+            tx.commit()?;
             Ok(DeviceGroupRecord {
                 id,
                 name,
@@ -2615,6 +2702,15 @@ impl Store {
                 "control code must be 6 digits".into(),
             ));
         }
+        if s.resume_token
+            .as_ref()
+            .is_some_and(|t| t.len() > MAX_RESUME_TOKEN_BYTES)
+        {
+            return Err(StoreError::BadRequest(
+                "invalid_resume_token",
+                "resume token is too long".into(),
+            ));
+        }
         let now = now_secs();
         let prefs_json = validate_prefs_json(s.prefs)?;
 
@@ -2648,7 +2744,7 @@ impl Store {
                     "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, '{}'), ?11, ?12, ?13)
                      ON CONFLICT(user_id, code) DO UPDATE SET
-                        group_id = excluded.group_id,
+                        group_id = COALESCE(excluded.group_id, saved_devices.group_id),
                         alias = CASE WHEN excluded.alias != '' THEN excluded.alias ELSE saved_devices.alias END,
                         host_name = CASE WHEN excluded.host_name != '' THEN excluded.host_name ELSE saved_devices.host_name END,
                         host_os = CASE WHEN excluded.host_os != '' THEN excluded.host_os ELSE saved_devices.host_os END,
@@ -2722,6 +2818,17 @@ impl Store {
                     )?;
                     key_id
                 } else {
+                    let count: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM saved_devices WHERE user_id = ?1",
+                        [&s.user_id],
+                        |r| r.get(0),
+                    )?;
+                    if count >= MAX_SAVED_DEVICES_PER_USER {
+                        return Err(StoreError::Conflict(
+                            "saved_device_limit_reached",
+                            "maximum number of saved devices reached".into(),
+                        ));
+                    }
                     let new_id = Uuid::new_v4().to_string();
                     tx.execute(
                         "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
@@ -2745,6 +2852,17 @@ impl Store {
                     new_id
                 }
             } else {
+                let count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM saved_devices WHERE user_id = ?1",
+                    [&s.user_id],
+                    |r| r.get(0),
+                )?;
+                if count >= MAX_SAVED_DEVICES_PER_USER {
+                    return Err(StoreError::Conflict(
+                        "saved_device_limit_reached",
+                        "maximum number of saved devices reached".into(),
+                    ));
+                }
                 let new_id = Uuid::new_v4().to_string();
                 tx.execute(
                     "INSERT INTO saved_devices (id, user_id, group_id, code, alias, host_name, host_os, host_key, resume_token, prefs_json, preferred_node_id, created_at, updated_at)
@@ -2949,6 +3067,8 @@ impl Store {
         relay_node_name: Option<String>,
     ) -> StoreResult<()> {
         let now = now_secs();
+        let relay_i64 = relay_bytes.min(i64::MAX as u64) as i64;
+        let file_i64 = file_bytes.min(i64::MAX as u64) as i64;
         self.db_task(move |conn| {
             let n = conn.execute(
                 "UPDATE connection_logs
@@ -2958,8 +3078,8 @@ impl Store {
                  WHERE session_id = ?7 AND ended_at IS NULL",
                 params![
                     now,
-                    relay_bytes as i64,
-                    file_bytes as i64,
+                    relay_i64,
+                    file_i64,
                     end_reason,
                     relay_node_id,
                     relay_node_name,
@@ -2975,8 +3095,8 @@ impl Store {
                          relay_node_name = CASE WHEN ?4 IS NOT NULL AND ?4 != '' THEN ?4 ELSE relay_node_name END
                      WHERE session_id = ?5",
                     params![
-                        relay_bytes as i64,
-                        file_bytes as i64,
+                        relay_i64,
+                        file_i64,
                         relay_node_id,
                         relay_node_name,
                         session_id
@@ -3260,10 +3380,11 @@ impl Store {
         action: BatchUsersAction,
     ) -> StoreResult<BatchUsersResult> {
         let actor_user_id = actor_user_id.to_string();
-        let mut unique_ids = Vec::new();
+        let mut seen = HashSet::with_capacity(ids.len());
+        let mut unique_ids = Vec::with_capacity(ids.len());
         for id in ids {
             let id = id.trim().to_string();
-            if !id.is_empty() && !unique_ids.contains(&id) {
+            if !id.is_empty() && seen.insert(id.clone()) {
                 unique_ids.push(id);
             }
         }
@@ -3330,11 +3451,14 @@ impl Store {
         &self,
         code: u32,
     ) -> StoreResult<Option<OwnedDeviceRecord>> {
+        if code == 0 {
+            return Ok(None);
+        }
         self.db_task(move |conn| {
             let sql = format!(
                 "SELECT {OWNED_DEVICE_COLS}
                  FROM account_devices d JOIN users u ON u.id = d.user_id
-                 WHERE d.code = ?1 ORDER BY d.last_seen_at DESC LIMIT 1"
+                 WHERE d.code = ?1 AND d.code > 0 ORDER BY d.last_seen_at DESC LIMIT 1"
             );
             Ok(conn.query_row(&sql, [code as i64], map_owned_device).optional()?)
         })
@@ -3673,73 +3797,90 @@ impl Store {
         force_optimize: bool,
     ) -> StoreResult<PurgeLogsResult> {
         let now = now_secs();
-        self.db_task(move |conn| {
-            let mut deleted_audit = 0usize;
-            if do_audit && audit_active {
-                let cutoff = now.saturating_sub((audit_days as i64).saturating_mul(86_400));
-                loop {
-                    let n = conn.execute(
-                        "DELETE FROM audit_logs WHERE id IN (
-                            SELECT id FROM audit_logs WHERE created_at <= ?1 LIMIT 5000
-                        )",
-                        [cutoff],
-                    )?;
-                    deleted_audit += n;
-                    if n < 5000 {
-                        break;
-                    }
+        let mut deleted_audit = 0usize;
+        if do_audit && audit_active {
+            let cutoff = now.saturating_sub((audit_days as i64).saturating_mul(86_400));
+            loop {
+                let n = self
+                    .db_task(move |conn| {
+                        Ok(conn.execute(
+                            "DELETE FROM audit_logs WHERE id IN (
+                                SELECT id FROM audit_logs WHERE created_at <= ?1 LIMIT 5000
+                            )",
+                            [cutoff],
+                        )?)
+                    })
+                    .await?;
+                deleted_audit += n;
+                if n < 5000 {
+                    break;
                 }
+                tokio::task::yield_now().await;
             }
+        }
 
-            let mut deleted_connections = 0usize;
-            if do_conn && conn_active {
-                let cutoff = now.saturating_sub((conn_days as i64).saturating_mul(86_400));
-                let orphan_cutoff = cutoff.saturating_sub(7 * 86_400);
-                loop {
-                    let n = conn.execute(
-                        "DELETE FROM connection_logs WHERE id IN (
-                            SELECT id FROM connection_logs
-                            WHERE (ended_at IS NOT NULL AND ended_at <= ?1)
-                               OR (ended_at IS NULL AND started_at <= ?2)
-                            LIMIT 5000
-                        )",
-                        params![cutoff, orphan_cutoff],
-                    )?;
-                    deleted_connections += n;
-                    if n < 5000 {
-                        break;
-                    }
+        let mut deleted_connections = 0usize;
+        if do_conn && conn_active {
+            let cutoff = now.saturating_sub((conn_days as i64).saturating_mul(86_400));
+            let orphan_cutoff = cutoff.saturating_sub(7 * 86_400);
+            loop {
+                let n = self
+                    .db_task(move |conn| {
+                        Ok(conn.execute(
+                            "DELETE FROM connection_logs WHERE id IN (
+                                SELECT id FROM connection_logs
+                                WHERE (ended_at IS NOT NULL AND ended_at <= ?1)
+                                   OR (ended_at IS NULL AND started_at <= ?2)
+                                LIMIT 5000
+                            )",
+                            params![cutoff, orphan_cutoff],
+                        )?)
+                    })
+                    .await?;
+                deleted_connections += n;
+                if n < 5000 {
+                    break;
                 }
+                tokio::task::yield_now().await;
             }
+        }
 
-            let mut deleted_email = 0usize;
-            if do_email && email_active {
-                let cutoff = now.saturating_sub((email_days as i64).saturating_mul(86_400));
-                loop {
-                    let n = conn.execute(
-                        "DELETE FROM email_logs WHERE id IN (
-                            SELECT id FROM email_logs WHERE created_at <= ?1 LIMIT 5000
-                        )",
-                        [cutoff],
-                    )?;
-                    deleted_email += n;
-                    if n < 5000 {
-                        break;
-                    }
+        let mut deleted_email = 0usize;
+        if do_email && email_active {
+            let cutoff = now.saturating_sub((email_days as i64).saturating_mul(86_400));
+            loop {
+                let n = self
+                    .db_task(move |conn| {
+                        Ok(conn.execute(
+                            "DELETE FROM email_logs WHERE id IN (
+                                SELECT id FROM email_logs WHERE created_at <= ?1 LIMIT 5000
+                            )",
+                            [cutoff],
+                        )?)
+                    })
+                    .await?;
+                deleted_email += n;
+                if n < 5000 {
+                    break;
                 }
+                tokio::task::yield_now().await;
             }
+        }
 
-            if force_optimize || deleted_audit + deleted_connections + deleted_email >= 1000 {
-                let _ = conn.execute_batch("PRAGMA optimize;");
-            }
+        if force_optimize || deleted_audit + deleted_connections + deleted_email >= 1000 {
+            let _ = self
+                .db_task(|conn| {
+                    let _ = conn.execute_batch("PRAGMA optimize;");
+                    Ok(())
+                })
+                .await;
+        }
 
-            Ok(PurgeLogsResult {
-                deleted_audit,
-                deleted_connections,
-                deleted_email,
-            })
+        Ok(PurgeLogsResult {
+            deleted_audit,
+            deleted_connections,
+            deleted_email,
         })
-        .await
     }
 
     pub async fn storage_stats(&self) -> StoreResult<StorageStats> {
@@ -3913,15 +4054,14 @@ impl Store {
                      ORDER BY cnt DESC
                      LIMIT 6",
                 )?;
-                let rows = stmt
+                stmt
                     .query_map(params![start_7d], |r| {
                         Ok(OverviewCountItem {
                             key: r.get(0)?,
                             count: r.get::<_, i64>(1)?.max(0) as u64,
                         })
                     })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
+                    .collect::<rusqlite::Result<Vec<_>>>()?
             };
 
             Ok(OverviewConnectionStats {

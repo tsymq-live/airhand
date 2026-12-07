@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use airhand_proto::session::{
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use super::Incoming;
@@ -465,6 +466,9 @@ impl HostStreams {
             relay_node_id: _,
             local_addr: _,
         } = self;
+        let reader_finished = reader.0.is_finished();
+        reader.abort();
+        let read = (&mut reader.0).await;
         if let Some(f) = files {
             f.close();
         }
@@ -473,14 +477,12 @@ impl HostStreams {
             let _ = (&mut d.0).await;
         }
         drop((out, video, audio, incoming));
-        reader.abort();
-        let read = (&mut reader.0).await;
         if !writer.0.is_finished() {
             let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer.0.0).await;
         }
         let result = match result {
             Ok(()) => match read {
-                Ok(Err(e)) => Err(e),
+                Ok(Err(e)) if reader_finished => Err(e),
                 _ => Ok(()),
             },
             Err(e) => Err(e),
@@ -525,9 +527,16 @@ async fn read_all(r: Readers) -> Result<()> {
         answers,
         echoes,
     } = r;
+    let confirmed = Arc::new(AtomicBool::new(false));
+    let (confirmed_tx, mut confirmed_rx) = watch::channel(false);
+    let dgrams_confirmed = confirmed.clone();
+    let mic_confirmed = confirmed.clone();
     let clock = Mutex::new(InputClock::default());
     let dgrams = async {
         while let Some((via, d)) = datagrams.recv().await {
+            if !dgrams_confirmed.load(Ordering::Acquire) {
+                continue;
+            }
             let Some(m) = open_datagram::<ControllerDatagram>(&mut opener, &d) else {
                 continue;
             };
@@ -550,6 +559,9 @@ async fn read_all(r: Readers) -> Result<()> {
         let mut unbundler = Unbundler::default();
         let mut packets = VecDeque::new();
         while let Some(d) = mic_rx.recv().await {
+            if !mic_confirmed.load(Ordering::Acquire) {
+                continue;
+            }
             let Some(sealed) = d.get(datagram::HEADER..) else {
                 continue;
             };
@@ -584,6 +596,9 @@ async fn read_all(r: Readers) -> Result<()> {
         }
     };
     let bulk = async {
+        if confirmed_rx.wait_for(|&ok| ok).await.is_err() {
+            return std::future::pending::<Result<()>>().await;
+        }
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
             let r = match files_msg(&m) {
@@ -604,6 +619,8 @@ async fn read_all(r: Readers) -> Result<()> {
         let _: Confirm = framing::decode_known(&first.data)
             .context("the controller's first frame isn't a handshake confirmation")?;
         express.heard();
+        confirmed.store(true, Ordering::Release);
+        let _ = confirmed_tx.send(true);
         let _ = confirm.send(());
         let mut released = false;
         while let Some(m) = next_msg::<ControllerMsg>(&mut control, SessionLane::Control).await? {
@@ -922,12 +939,14 @@ mod tests {
             }
         }
 
-        let (_control_streams, frames) = mpsc::unbounded_channel();
-        let control = Merge::new(SessionLane::Control, test_lane(true).1, frames);
+        let (mut ctl_sealer, ctl_opener) = test_lane(true);
+        let (frames_tx, frames) = mpsc::unbounded_channel();
+        let control = Merge::new(SessionLane::Control, ctl_opener, frames);
         let (_bulk_streams, frames) = mpsc::unbounded_channel();
         let bulk = Merge::new(SessionLane::Bulk, test_lane(true).1, frames);
         let (mic_tx, mic_rx) = mpsc::channel(16);
         let (_dgram_tx, dgram_rx) = mpsc::channel(1);
+        let (confirm_tx, confirm_rx) = oneshot::channel();
         let express = Express::new(|_| {});
         let reader = tokio::spawn(read_all(Readers {
             session_id: 1,
@@ -937,13 +956,24 @@ mod tests {
             datagrams: (dgram_rx, test_lane(false).1),
             mic: (mic_rx, test_lane(false).1),
             express: express.clone(),
-            confirm: oneshot::channel().0,
+            confirm: confirm_tx,
             control_tx: mpsc::channel(1).0,
             bulk_tx: mpsc::channel(1).0,
             answers: mpsc::channel(1).0,
             echoes: mpsc::channel(1).0,
         }));
         let (mut sealer, _) = test_lane(false);
+        let mut pre_bundler = Bundler::default();
+        let pre_h = AudioHeader {
+            seq: 99,
+            start: true,
+            capture_us: 1000,
+        };
+        let pre_plain = pre_bundler
+            .bundle(Bytes::from(media::frame(&pre_h.encode(), &[&[99u8; 50]])))
+            .unwrap();
+        let pre_pkt = Bytes::from(sealer.seal_datagram(1, datagram::AUDIO, &pre_plain).unwrap());
+
         let mut bundler = Bundler::default();
         let mut sealed = |seq: u32| {
             let h = AudioHeader {
@@ -962,22 +992,40 @@ mod tests {
             }
         };
 
-        mic_tx.send(sealed(1)).await.unwrap();
-        settle().await;
-        let got = Arc::new(Mutex::new(Vec::new()));
+        let early_got = Arc::new(Mutex::new(Vec::new()));
         let receiver = ControllerReceiver::new(
             mpsc::channel(1).1,
             mpsc::channel(1).1,
-            oneshot::channel().1,
+            confirm_rx,
             express.clone(),
         );
-        receiver.set_mic(Arc::new(Sink(got.clone())));
+        mic_tx.send(pre_pkt).await.unwrap();
+        settle().await;
+
+        let (client, server) = crate::tests::quic_pair().await;
+        let mut send = client.open_uni().await.unwrap();
+        let mut first = framing::encode(&Confirm::default());
+        ctl_sealer.seal_frame(&mut first).unwrap();
+        send.write_all(&first).await.unwrap();
+        frames_tx
+            .send(crate::lanes::LaneStream {
+                recv: server.accept_uni().await.unwrap(),
+                via: Via::Relay,
+            })
+            .ok();
+        let mut receiver = receiver;
+        receiver.confirmation().await.unwrap();
+
+        mic_tx.send(sealed(1)).await.unwrap();
+        settle().await;
+        assert!(early_got.lock().unwrap().is_empty());
+        receiver.set_mic(Arc::new(Sink(early_got.clone())));
         let (d2, _d3, d4) = (sealed(2), sealed(3), sealed(4));
         for d in [d2, Bytes::from(vec![0u8; 60]), d4.clone(), d4] {
             mic_tx.send(d).await.unwrap();
         }
         settle().await;
-        assert_eq!(*got.lock().unwrap(), [2, 3, 4]);
+        assert_eq!(*early_got.lock().unwrap(), [2, 3, 4]);
         reader.abort();
     }
 

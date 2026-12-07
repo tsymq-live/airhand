@@ -485,3 +485,68 @@ fn active_count_tracks_plugged_devices() {
     plugged.unplug();
     assert_eq!(dock.active_count(), 0);
 }
+
+#[cfg(feature = "xbox360")]
+#[test]
+fn mismatched_control_direction_stalls_without_desyncing_link() {
+    let dock = dock();
+    let pad = Xbox360::new();
+    let plugged = dock.plug(&pad).unwrap();
+    let mut s = connect(plugged.attached().address.unwrap());
+    assert_eq!(import(&mut s, &plugged.busid()).0, proto::ST_OK);
+    let mut host = Host { s, seq: 0 };
+
+    let setup_in = [0x80, 0x06, 0x00, 0x01, 0, 0, 18, 0];
+    let bad = host.submit(0, false, 18, setup_in, &[0xAA; 18]);
+    let reply = host.reply(true);
+    assert_eq!((reply.command, reply.seqnum, reply.status, reply.data.len()), (proto::RET_SUBMIT, bad, EPIPE, 0));
+
+    let (status, desc) = host.control(setup_in, &[]);
+    assert_eq!((status, desc.len()), (0, 18));
+    assert_eq!(&desc[0..2], &[18, 1]);
+    plugged.unplug();
+}
+
+#[cfg(feature = "xbox360")]
+#[test]
+fn oversized_ep0_control_transfer_closes_connection_and_allows_reimport() {
+    let dock = dock();
+    let pad = Xbox360::new();
+    let plugged = dock.plug(&pad).unwrap();
+    let addr = plugged.attached().address.unwrap();
+    let busid = plugged.busid();
+
+    let mut s = connect(addr);
+    assert_eq!(import(&mut s, &busid).0, proto::ST_OK);
+    let mut host = Host { s, seq: 0 };
+    host.submit(0, true, 70_000, [0x80, 0x06, 0x00, 0x01, 0, 0, 18, 0], &[]);
+
+    let mut b = [0u8; 1];
+    let started = Instant::now();
+    match host.s.read(&mut b) {
+        Ok(0) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+        other => panic!("expected server to close connection on oversized ep0 URB, got {other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(1));
+    drop(host);
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let fresh = loop {
+        let mut next = connect(addr);
+        let (status, _) = import(&mut next, &busid);
+        if status == proto::ST_OK {
+            break next;
+        }
+        assert!(
+            status == proto::ST_DEV_BUSY && Instant::now() < deadline,
+            "re-import after protocol close failed with status {status}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut host2 = Host { s: fresh, seq: 0 };
+    let (status, desc) = host2.control([0x80, 0x06, 0x00, 0x01, 0, 0, 18, 0], &[]);
+    assert_eq!((status, desc.len()), (0, 18));
+    assert_eq!(&desc[0..2], &[18, 1]);
+    plugged.unplug();
+}

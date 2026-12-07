@@ -91,6 +91,9 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
 
     let state = app.state::<AppState>();
+    if state.is_app_locked() {
+        return;
+    }
     let Some(identity) = state.services.lock().unwrap().controller.clone() else {
         return;
     };

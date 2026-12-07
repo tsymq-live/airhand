@@ -13,11 +13,12 @@ export function useEmailCode(onError: (msg: string | null) => void) {
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
 
+  const counting = cooldown > 0;
   useEffect(() => {
-    if (cooldown <= 0) return;
+    if (!counting) return;
     const id = window.setInterval(() => setCooldown((c) => (c <= 1 ? 0 : c - 1)), 1000);
     return () => window.clearInterval(id);
-  }, [cooldown]);
+  }, [counting]);
 
   const send = async (
     purpose: "register" | "login" | "reset_password",

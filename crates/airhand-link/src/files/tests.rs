@@ -363,3 +363,146 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap();
     assert!(got == data);
 }
+
+#[tokio::test]
+async fn malformed_listing_paths_and_final_page_overflow_are_rejected() {
+    let t = Temp::new("badlist");
+    std::fs::write(t.0.join("a.txt"), b"hello").unwrap();
+    let (_a, b) = crate::tests::quic_pair().await;
+    let (rb, _tb) = Router::start(&b);
+    let (inbox_b, _reg_b) = rb.register(99);
+    let (_keys_a, keys_b) = crate::secure::FileKeys::test_pair();
+    let (to_a, mut from_b) = mpsc::unbounded_channel();
+    let (taker, _gt) = Files::start(
+        99,
+        Paths::new(b.clone()),
+        keys_b,
+        None,
+        ChanPeer(to_a),
+        inbox_b.files,
+    );
+    let item = FileEntry {
+        path: p(&["dir"]),
+        kind: FileKind::Dir,
+        size: 0,
+        mtime: None,
+        target: None,
+    };
+    let offer = taker
+        .handle(FileMsg::Offer {
+            clip: 1,
+            items: vec![item],
+        })
+        .unwrap();
+
+    // Inject malformed path (`..`) into listing response.
+    let list_fut = tokio::spawn({
+        let offer = offer.clone();
+        async move { offer.list(&p(&["dir"]), false).await }
+    });
+    let req = match tokio::time::timeout(Duration::from_secs(2), from_b.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        FileMsg::List { req, .. } => req,
+        other => panic!("expected List, got {other:?}"),
+    };
+    taker.handle(FileMsg::Listing {
+        req,
+        entries: vec![FileEntry {
+            path: p(&[".."]),
+            kind: FileKind::File,
+            size: 1,
+            mtime: None,
+            target: None,
+        }],
+        next: None,
+        error: None,
+    });
+    assert_eq!(list_fut.await.unwrap(), Err(FileError::Invalid));
+
+    // Inject final page exceeding MAX_TREE with `next: None`.
+    let list_fut = tokio::spawn({
+        let offer = offer.clone();
+        async move { offer.list(&p(&["dir"]), true).await }
+    });
+    let req = match tokio::time::timeout(Duration::from_secs(2), from_b.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        FileMsg::List { req, .. } => req,
+        other => panic!("expected List, got {other:?}"),
+    };
+    let entries = (0..=airhand_proto::files::MAX_TREE)
+        .map(|i| FileEntry {
+            path: vec![format!("f{i}")],
+            kind: FileKind::File,
+            size: 1,
+            mtime: None,
+            target: None,
+        })
+        .collect();
+    taker.handle(FileMsg::Listing {
+        req,
+        entries,
+        next: None,
+        error: None,
+    });
+    assert_eq!(list_fut.await.unwrap(), Err(FileError::TooMany));
+}
+
+#[tokio::test]
+async fn invalid_fetch_does_not_brick_subsequent_fetches() {
+    let t = Temp::new("invalid-fetch");
+    std::fs::write(t.0.join("g"), content(100, 7)).unwrap();
+    let (a, _b) = crate::tests::quic_pair().await;
+    let (ra, _ta) = Router::start(&a);
+    let (_inbox_a, _reg_a) = ra.register(77);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let giver = Files::start(
+        77,
+        Paths::new(a.clone()),
+        crate::secure::FileKeys::test_pair().0,
+        None,
+        ChanPeer(tx),
+        mpsc::unbounded_channel().1,
+    )
+    .0;
+    let clip = giver.offer(Arc::new(LocalFs::new(&[t.0.join("g")]))).unwrap();
+    let _ = rx.recv().await;
+    // Malicious out-of-bounds offset with fetch = u32::MAX must not consume last_fetch!
+    giver.handle(FileMsg::Fetch {
+        fetch: u32::MAX,
+        clip,
+        path: p(&["g"]),
+        offset: 500,
+        size: 100,
+        mtime: None,
+        until: WINDOW,
+    });
+    match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        FileMsg::Failed {
+            fetch: u32::MAX,
+            error: FileError::Invalid,
+        } => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    // Subsequent fetch = 1 still proceeds!
+    giver.handle(FileMsg::Fetch {
+        fetch: 1,
+        clip,
+        path: p(&["g"]),
+        offset: 0,
+        size: 100,
+        mtime: None,
+        until: WINDOW,
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    giver.close();
+}

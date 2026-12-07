@@ -24,7 +24,10 @@ char *ah_ctl_poll_event(int64_t h, int32_t timeout_ms);
 char *ah_ctl_call(int64_t h, const char *json);
 int32_t ah_ctl_poll_session(int64_t h, uint32_t sid, int32_t timeout_ms, uint8_t **out, size_t *len);
 void ah_ctl_ack(int64_t h, uint32_t sid, uint32_t seq);
+void ah_ctl_ack_stream(int64_t h, uint32_t sid, uint8_t stream, uint32_t seq);
 void ah_ctl_mic(int64_t h, uint32_t sid, const uint8_t *data, size_t len);
+char *ah_ctl_offer_files(int64_t h, uint32_t sid, const char *meta_json, const int32_t *fds,
+                         size_t fd_count);
 
 char *ah_files_list(int64_t key, const char *path, bool recursive);
 int64_t ah_files_open(int64_t key, const char *path, int64_t size, int64_t mtime);
@@ -36,6 +39,7 @@ int64_t ah_host_start(const char *cfg, char **err);
 void ah_host_stop(int64_t h);
 char *ah_host_poll_event(int64_t h, int32_t timeout_ms);
 char *ah_host_call(int64_t h, const char *json);
+char *ah_host_offer_files(int64_t h, const char *meta_json, const int32_t *fds, size_t fd_count);
 char *ah_host_tick(int64_t h);
 bool ah_host_wait_window(int64_t h, int32_t timeout_ms);
 void ah_host_video(int64_t h, const uint8_t *data, size_t len, int32_t flags, int64_t capture_us,

@@ -13,10 +13,16 @@ use sha2::{Digest, Sha256};
 
 use crate::oauth::OAuthProvider;
 
-const TICKET_TTL: Duration = Duration::from_secs(300);
+pub const TICKET_TTL: Duration = Duration::from_secs(600);
 const OAUTH_STATE_TTL: Duration = Duration::from_secs(600);
 const AUTH_LIMIT_WINDOW: Duration = Duration::from_secs(300);
 const AUTH_LIMIT_MAX_FAILS: usize = 10;
+const AUTH_MAX_PAIR_FAILURES: usize = 8;
+const AUTH_MAX_ID_FAILURES: usize = 30;
+const MAX_TICKETS: usize = 10_000;
+const MAX_LOGIN_CHALLENGES: usize = 10_000;
+const MAX_OAUTH_STATES: usize = 10_000;
+const MAX_RATE_KEYS: usize = 50_000;
 
 pub const USER_SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
 pub const EMAIL_CODE_TTL_SECS: i64 = 600;
@@ -182,6 +188,18 @@ pub fn generate_invite_code() -> String {
         .collect()
 }
 
+pub fn generate_pkce_verifier() -> String {
+    let bytes: [u8; 32] = rand::random();
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn random_hex(nbytes: usize) -> String {
+    use rand::RngCore as _;
+    let mut buf = vec![0u8; nbytes];
+    rand::rng().fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
 pub fn hash_token(token: &str) -> Vec<u8> {
     let mut h = Sha256::new();
     h.update(b"airhand token v1\0");
@@ -190,7 +208,14 @@ pub fn hash_token(token: &str) -> Vec<u8> {
 }
 
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,6 +235,7 @@ enum TicketState {
 
 struct TicketEntry {
     poll_secret: String,
+    client_name: String,
     state: TicketState,
     created_at: Instant,
 }
@@ -227,16 +253,28 @@ pub struct LoginTicketStore {
 }
 
 impl LoginTicketStore {
-    pub fn create(&self, _client_name: String) -> (String, String) {
+    pub fn create(&self, client_name: String) -> (String, String) {
         let ticket_id = format!("tkt_{}", generate_secret());
         let poll_secret = generate_secret();
         let mut map = self.entries.lock().unwrap();
         let now = Instant::now();
         map.retain(|_, v| now - v.created_at < TICKET_TTL);
+        while map.len() >= MAX_TICKETS {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| v.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
         map.insert(
             ticket_id.clone(),
             TicketEntry {
                 poll_secret: poll_secret.clone(),
+                client_name: client_name.trim().chars().take(64).collect(),
                 state: TicketState::Pending,
                 created_at: now,
             },
@@ -256,6 +294,20 @@ impl LoginTicketStore {
         } else {
             false
         }
+    }
+
+    pub fn pending_client_name(&self, ticket_id: &str) -> Option<String> {
+        let mut map = self.entries.lock().unwrap();
+        let now = Instant::now();
+        let entry = map.get(ticket_id)?;
+        if now - entry.created_at >= TICKET_TTL {
+            map.remove(ticket_id);
+            return None;
+        }
+        if !matches!(entry.state, TicketState::Pending) || entry.client_name.is_empty() {
+            return None;
+        }
+        Some(entry.client_name.clone())
     }
 
     pub fn approve(&self, ticket_id: &str, token: String, user: TicketUser) -> bool {
@@ -338,6 +390,17 @@ impl LoginChallengeStore {
         challenge.created_at = now;
         let mut map = self.entries.lock().unwrap();
         map.retain(|_, v| now - v.created_at < LOGIN_CHALLENGE_TTL);
+        while map.len() >= MAX_LOGIN_CHALLENGES {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| v.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
         map.insert(token.clone(), challenge);
         token
     }
@@ -397,6 +460,8 @@ pub struct OAuthPending {
     pub invite_code: Option<String>,
     pub redirect: Option<String>,
     pub redirect_uri: String,
+    pub pkce_verifier: String,
+    pub cookie_nonce: String,
     pub created_at: Instant,
 }
 
@@ -406,11 +471,23 @@ pub struct OAuthStateStore {
 }
 
 impl OAuthStateStore {
-    pub fn insert(&self, pending: OAuthPending) -> String {
+    pub fn insert(&self, mut pending: OAuthPending) -> String {
         let state = generate_secret();
         let mut map = self.entries.lock().unwrap();
         let now = Instant::now();
+        pending.created_at = now;
         map.retain(|_, v| now - v.created_at < OAUTH_STATE_TTL);
+        while map.len() >= MAX_OAUTH_STATES {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| v.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
         map.insert(state.clone(), pending);
         state
     }
@@ -445,9 +522,79 @@ fn rate_key(ip: IpAddr) -> IpAddr {
     }
 }
 
+fn norm_rate_id(identifier: &str) -> String {
+    identifier
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .take(128)
+        .collect()
+}
+
+fn prune_deque_map<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, VecDeque<Instant>>,
+    now: Instant,
+    window: Duration,
+    max_keys: usize,
+) {
+    if map.len() < max_keys {
+        return;
+    }
+    map.retain(|_, q| {
+        while q.front().is_some_and(|t| now - *t >= window) {
+            q.pop_front();
+        }
+        !q.is_empty()
+    });
+    while map.len() >= max_keys {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, q)| q.back().copied())
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+}
+
+fn push_failure_bounded<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, VecDeque<Instant>>,
+    key: K,
+    now: Instant,
+    window: Duration,
+) {
+    if !map.contains_key(&key) {
+        prune_deque_map(map, now, window, MAX_RATE_KEYS);
+    }
+    let q = map.entry(key).or_default();
+    while q.front().is_some_and(|t| now - *t >= window) {
+        q.pop_front();
+    }
+    q.push_back(now);
+}
+
+fn check_deque_limit<K: Eq + std::hash::Hash>(
+    map: &mut HashMap<K, VecDeque<Instant>>,
+    key: &K,
+    now: Instant,
+    window: Duration,
+    max: usize,
+) -> bool {
+    let Some(q) = map.get_mut(key) else {
+        return false;
+    };
+    while q.front().is_some_and(|t| now - *t >= window) {
+        q.pop_front();
+    }
+    q.len() >= max
+}
+
 #[derive(Default)]
 pub struct AuthRateLimiter {
     fails: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    by_pair: Mutex<HashMap<(IpAddr, String), VecDeque<Instant>>>,
+    by_id: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 impl AuthRateLimiter {
@@ -455,38 +602,84 @@ impl AuthRateLimiter {
         let key = rate_key(ip);
         let now = Instant::now();
         let mut map = self.fails.lock().unwrap();
-        let Some(q) = map.get_mut(&key) else {
-            return false;
-        };
-        while q.front().is_some_and(|t| now - *t >= AUTH_LIMIT_WINDOW) {
-            q.pop_front();
+        check_deque_limit(&mut map, &key, now, AUTH_LIMIT_WINDOW, AUTH_LIMIT_MAX_FAILS)
+    }
+
+    pub fn is_limited_for(&self, ip: IpAddr, identifier: &str) -> bool {
+        if self.is_limited(ip) {
+            return true;
         }
-        q.len() >= AUTH_LIMIT_MAX_FAILS
+        let norm = norm_rate_id(identifier);
+        if norm.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let key = rate_key(ip);
+        {
+            let mut pairs = self.by_pair.lock().unwrap();
+            if check_deque_limit(
+                &mut pairs,
+                &(key, norm.clone()),
+                now,
+                AUTH_LIMIT_WINDOW,
+                AUTH_MAX_PAIR_FAILURES,
+            ) {
+                return true;
+            }
+        }
+        let mut ids = self.by_id.lock().unwrap();
+        check_deque_limit(&mut ids, &norm, now, AUTH_LIMIT_WINDOW, AUTH_MAX_ID_FAILURES)
     }
 
     pub fn record_failure(&self, ip: IpAddr) {
         let key = rate_key(ip);
         let now = Instant::now();
         let mut map = self.fails.lock().unwrap();
-        let q = map.entry(key).or_default();
-        while q.front().is_some_and(|t| now - *t >= AUTH_LIMIT_WINDOW) {
-            q.pop_front();
+        push_failure_bounded(&mut map, key, now, AUTH_LIMIT_WINDOW);
+    }
+
+    pub fn record_failure_for(&self, ip: IpAddr, identifier: &str) {
+        let key = rate_key(ip);
+        let now = Instant::now();
+        {
+            let mut map = self.fails.lock().unwrap();
+            push_failure_bounded(&mut map, key, now, AUTH_LIMIT_WINDOW);
         }
-        q.push_back(now);
+        let norm = norm_rate_id(identifier);
+        if !norm.is_empty() {
+            {
+                let mut pairs = self.by_pair.lock().unwrap();
+                push_failure_bounded(&mut pairs, (key, norm.clone()), now, AUTH_LIMIT_WINDOW);
+            }
+            let mut ids = self.by_id.lock().unwrap();
+            push_failure_bounded(&mut ids, norm, now, AUTH_LIMIT_WINDOW);
+        }
     }
 
     pub fn reset(&self, ip: IpAddr) {
         self.fails.lock().unwrap().remove(&rate_key(ip));
     }
 
+    pub fn reset_for(&self, ip: IpAddr, identifier: &str) {
+        let key = rate_key(ip);
+        self.fails.lock().unwrap().remove(&key);
+        let norm = norm_rate_id(identifier);
+        if !norm.is_empty() {
+            self.by_pair.lock().unwrap().remove(&(key, norm));
+        }
+    }
+
     pub fn cleanup(&self) {
         let now = Instant::now();
-        self.fails.lock().unwrap().retain(|_, q| {
+        let retain_fresh = |q: &mut VecDeque<Instant>| {
             while q.front().is_some_and(|t| now - *t >= AUTH_LIMIT_WINDOW) {
                 q.pop_front();
             }
             !q.is_empty()
-        });
+        };
+        self.fails.lock().unwrap().retain(|_, q| retain_fresh(q));
+        self.by_pair.lock().unwrap().retain(|_, q| retain_fresh(q));
+        self.by_id.lock().unwrap().retain(|_, q| retain_fresh(q));
     }
 }
 
@@ -528,32 +721,39 @@ impl EmailSendRateLimiter {
             }
         }
 
-        let q = g.per_ip.entry(ip_key).or_default();
-        while q.front().is_some_and(|t| now - *t >= EMAIL_IP_LIMIT_WINDOW) {
-            q.pop_front();
+        if !g.per_ip.contains_key(&ip_key) {
+            prune_deque_map(&mut g.per_ip, now, EMAIL_IP_LIMIT_WINDOW, MAX_RATE_KEYS);
         }
-        if q.len() >= EMAIL_IP_LIMIT_MAX_SENDS {
+        let ip_limited = {
+            let q = g.per_ip.entry(ip_key).or_default();
+            while q.front().is_some_and(|t| now - *t >= EMAIL_IP_LIMIT_WINDOW) {
+                q.pop_front();
+            }
+            q.len() >= EMAIL_IP_LIMIT_MAX_SENDS
+        };
+        if ip_limited {
             return Err(EmailRateLimitError::IpLimited);
         }
 
-        q.push_back(now);
+        if !g.per_target.contains_key(&target_key) && g.per_target.len() >= MAX_RATE_KEYS {
+            g.per_target
+                .retain(|_, t| now.saturating_duration_since(*t) < cooldown);
+            while g.per_target.len() >= MAX_RATE_KEYS {
+                let Some(oldest) = g
+                    .per_target
+                    .iter()
+                    .min_by_key(|(_, t)| **t)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                g.per_target.remove(&oldest);
+            }
+        }
+
+        g.per_ip.get_mut(&ip_key).unwrap().push_back(now);
         g.per_target.insert(target_key, now);
         Ok(())
-    }
-
-    pub fn remaining_cooldown(&self, purpose: &str, email_lower: &str) -> Option<u64> {
-        let now = Instant::now();
-        let cooldown = Duration::from_secs(EMAIL_CODE_COOLDOWN_SECS);
-        let key = (purpose.to_string(), email_lower.to_string());
-        let mut g = self.inner.lock().unwrap();
-        let last = g.per_target.get(&key).copied()?;
-        let elapsed = now.saturating_duration_since(last);
-        if elapsed < cooldown {
-            Some(EMAIL_CODE_COOLDOWN_SECS.saturating_sub(elapsed.as_secs()).max(1))
-        } else {
-            g.per_target.remove(&key);
-            None
-        }
     }
 
     pub fn release_email_cooldown(&self, purpose: &str, email_lower: &str) {

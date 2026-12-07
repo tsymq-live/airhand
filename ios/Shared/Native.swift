@@ -11,6 +11,24 @@ enum Log {
     static func debug(_ s: String) { logger.debug("\(s, privacy: .public)") }
 }
 
+final class UnfairLock {
+    private let ptr: UnsafeMutablePointer<os_unfair_lock>
+
+    init() {
+        ptr = .allocate(capacity: 1)
+        ptr.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        ptr.deinitialize(count: 1)
+        ptr.deallocate()
+    }
+
+    @inline(__always) func lock() { os_unfair_lock_lock(ptr) }
+    @inline(__always) func unlock() { os_unfair_lock_unlock(ptr) }
+    @inline(__always) func tryLock() -> Bool { os_unfair_lock_trylock(ptr) }
+}
+
 enum Native {
     private static let once: Void = {
         ah_init("info,quinn=warn,airhand_link::direct=info", { level, msg in
@@ -70,10 +88,17 @@ enum Native {
     }
 
     static func ctlAck(_ h: Int64, _ sid: UInt32, _ seq: UInt32) { ah_ctl_ack(h, sid, seq) }
+    static func ctlAckStream(_ h: Int64, _ sid: UInt32, _ stream: UInt8, _ seq: UInt32) { ah_ctl_ack_stream(h, sid, stream, seq) }
 
     static func ctlMic(_ h: Int64, _ sid: UInt32, _ packet: Data) {
         packet.withUnsafeBytes { b in
             ah_ctl_mic(h, sid, b.bindMemory(to: UInt8.self).baseAddress, b.count)
+        }
+    }
+
+    static func ctlOfferFiles(_ h: Int64, _ sid: UInt32, _ metaJson: String, _ fds: [Int32]) -> String {
+        fds.withUnsafeBufferPointer { b in
+            take(ah_ctl_offer_files(h, sid, metaJson, b.baseAddress, b.count)) ?? #"{"err":{"kind":"failed","detail":"null"}}"#
         }
     }
 
@@ -103,6 +128,11 @@ enum Native {
     static func hostStop(_ h: Int64) { ah_host_stop(h) }
     static func hostPollEvent(_ h: Int64, _ timeoutMs: Int32) -> String? { take(ah_host_poll_event(h, timeoutMs)) }
     @discardableResult static func hostCall(_ h: Int64, _ json: String) -> String? { take(ah_host_call(h, json)) }
+    @discardableResult static func hostOfferFiles(_ h: Int64, _ metaJson: String, _ fds: [Int32]) -> String? {
+        fds.withUnsafeBufferPointer { b in
+            take(ah_host_offer_files(h, metaJson, b.baseAddress, b.count))
+        }
+    }
     static func hostTick(_ h: Int64) -> String? { take(ah_host_tick(h)) }
     static func hostWaitWindow(_ h: Int64, _ timeoutMs: Int32) -> Bool { ah_host_wait_window(h, timeoutMs) }
 

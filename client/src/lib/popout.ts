@@ -38,6 +38,7 @@ export class Popout {
   onChange: (() => void) | null = null;
 
   private readonly abort = new AbortController();
+  private readyTimer: ReturnType<typeof setTimeout> | undefined;
   private closedTimer: ReturnType<typeof setInterval> | undefined;
   private fsTimer: ReturnType<typeof setTimeout> | undefined;
   private fsAt = -Infinity;
@@ -69,6 +70,7 @@ export class Popout {
   private waitReady(title: string) {
     const start = performance.now();
     const tick = () => {
+      this.readyTimer = undefined;
       if (this.closed) return;
       let ok = false;
       try {
@@ -81,9 +83,9 @@ export class Popout {
         this.close();
         return;
       }
-      setTimeout(tick, READY_POLL_MS);
+      this.readyTimer = setTimeout(tick, READY_POLL_MS);
     };
-    setTimeout(tick, 0);
+    this.readyTimer = setTimeout(tick, 0);
   }
 
   private build(title: string) {
@@ -230,7 +232,7 @@ export class Popout {
         if (this.closed || on === this.fullscreen || performance.now() - this.fsAt < FULLSCREEN_SETTLE_MS) return;
         if (on) this.applyFullscreenFlag(true);
         else void this.setFullscreen(false);
-      });
+      }).catch(() => {});
     }, FULLSCREEN_CHECK_MS);
   }
 
@@ -238,12 +240,25 @@ export class Popout {
     if (this.closed) return;
     this.closed = true;
     opened.delete(this);
+    clearTimeout(this.readyTimer);
+    this.readyTimer = undefined;
     clearInterval(this.closedTimer);
     clearTimeout(this.fsTimer);
     this.abort.abort();
+    if (this.doc) {
+      try {
+        (this.win.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard?.unlock?.();
+      } catch {
+      }
+    }
     if (!this.win.closed) {
-      if (api.popouts) void api.popouts.close(this.label).catch(() => this.win.close());
-      else this.win.close();
+      if (api.popouts) {
+        void api.popouts.close(this.label).catch(() => {
+          try { this.win.close(); } catch {}
+        });
+      } else {
+        try { this.win.close(); } catch {}
+      }
     }
     this.onClosed?.();
   }

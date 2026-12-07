@@ -445,14 +445,17 @@ pub fn apply_proxy(cfg: &ProxyConfig) {
     });
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_display(d: &DisplaySettings) {
     *DISPLAY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = d.sanitized();
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_keyboard(k: &KeyboardSettings) {
     *KEYBOARD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = k.sanitized();
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_security(sec: &StoredSecurityConfig) {
     *SECURITY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = sec.sanitized();
 }
@@ -1452,6 +1455,11 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
             .get("pairing_locked")
             .and_then(Item::as_bool)
             .unwrap_or(false);
+        s.pairing.failures = t
+            .get("pairing_failures")
+            .and_then(Item::as_integer)
+            .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+            .unwrap_or(0);
     }
     if let Some(arr) = doc.get("paired").and_then(Item::as_array_of_tables) {
         s.pairing.paired = arr
@@ -1497,6 +1505,11 @@ pub fn save_pairing_state(s: &PairingState) -> Result<()> {
         let t = host_table(doc)?;
         t["pairing"] = toml_edit::value(sealed);
         t["pairing_locked"] = toml_edit::value(s.locked);
+        if s.failures > 0 {
+            t["pairing_failures"] = toml_edit::value(i64::from(s.failures));
+        } else {
+            t.remove("pairing_failures");
+        }
         if code_changed || !t.contains_key("pairing_updated_at") {
             t["pairing_updated_at"] = toml_edit::value(i64::try_from(now).unwrap_or(i64::MAX));
             PAIRING_UPDATED_AT.store(now, std::sync::atomic::Ordering::Release);
@@ -2087,6 +2100,7 @@ pub fn clear_host_binding(server: Option<&str>) -> Result<()> {
     })
 }
 
+#[allow(dead_code)]
 pub fn current_server_fingerprint() -> Option<[u8; 32]> {
     let l = link();
     match &l.trust {
@@ -2193,6 +2207,9 @@ pub(crate) mod secret {
     use anyhow::{Result, bail};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use zeroize::Zeroizing;
+    #[cfg(windows)]
+    use zeroize::Zeroize;
 
     #[cfg(windows)]
     const ENTROPY: &[u8] = b"airhand control code secret v1";
@@ -2201,7 +2218,16 @@ pub(crate) mod secret {
     #[cfg(windows)]
     const DEVICE_UNLOCK_PIN_ENTROPY: &[u8] = b"airhand saved device unlock pin v1";
 
-    /// 端到端加密用到的密文：各用各的 DPAPI 熵，不能互相冒充
+    #[cfg(not(windows))]
+    const ENC_PREFIX: &str = "enc1:";
+    #[cfg(not(windows))]
+    const AAD_CONTROL_CODE: &[u8] = b"airhand:control-code:v1";
+    #[cfg(not(windows))]
+    const AAD_DEVICE_CODE: &[u8] = b"airhand:device-code:v1";
+    #[cfg(not(windows))]
+    const AAD_DEVICE_UNLOCK_PIN: &[u8] = b"airhand:device-unlock-pin:v1";
+
+    /// 端到端加密用到的密文：各用各的 DPAPI 熵 / AAD，不能互相冒充
     #[derive(Debug, Clone, Copy)]
     pub enum Kind {
         /// 本机作为被控端的身份密钥（Windows：SYSTEM 的 DPAPI）
@@ -2229,43 +2255,268 @@ pub(crate) mod secret {
         }
     }
 
-    /// 加密保存一段字节（Windows：DPAPI；macOS / Linux：文件只有本账户能读，只是 base64）
+    #[cfg(not(windows))]
+    fn kind_aad(kind: Kind) -> &'static [u8] {
+        match kind {
+            Kind::HostKey => b"airhand:host-key:v1",
+            Kind::Pairing => b"airhand:pairing:v1",
+            Kind::ControllerKey => b"airhand:controller-key:v1",
+            Kind::UserSession => b"airhand:user-session:v1",
+            Kind::HostBinding => b"airhand:host-binding:v1",
+            Kind::ProxyPassword => b"airhand:proxy-password:v1",
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn seal_with_key(key: &[u8; 32], aad_tag: &[u8], plain: &[u8]) -> Result<String> {
+        use rand::RngCore;
+        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        rand::rng().fill_bytes(&mut nonce_bytes);
+        let unbound = UnboundKey::new(&AES_256_GCM, key)
+            .map_err(|_| anyhow::anyhow!("invalid AEAD key length"))?;
+        let key = LessSafeKey::new(unbound);
+        let mut in_out = Zeroizing::new(plain.to_vec());
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(aad_tag),
+            &mut *in_out,
+        )
+        .map_err(|_| anyhow::anyhow!("AEAD seal failed"))?;
+        let mut combined = Zeroizing::new(Vec::with_capacity(NONCE_LEN + in_out.len()));
+        combined.extend_from_slice(&nonce_bytes);
+        combined.extend_from_slice(&in_out);
+        Ok(format!("{ENC_PREFIX}{}", STANDARD.encode(&*combined)))
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn open_with_key(
+        key: &[u8; 32],
+        aad_tag: &[u8],
+        text: &str,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+
+        let encoded = text
+            .trim()
+            .strip_prefix(ENC_PREFIX)
+            .ok_or_else(|| anyhow::anyhow!("secret missing enc1 prefix"))?;
+        let mut raw = Zeroizing::new(STANDARD.decode(encoded)?);
+        if raw.len() < NONCE_LEN {
+            bail!("encrypted secret is truncated");
+        }
+        let nonce_bytes: [u8; NONCE_LEN] = raw[..NONCE_LEN]
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid nonce"))?;
+        let unbound = UnboundKey::new(&AES_256_GCM, key)
+            .map_err(|_| anyhow::anyhow!("invalid AEAD key length"))?;
+        let key = LessSafeKey::new(unbound);
+        let plain_len = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(aad_tag),
+                &mut raw[NONCE_LEN..],
+            )
+            .map_err(|_| anyhow::anyhow!("secret decryption or integrity check failed"))?
+            .len();
+        Ok(Zeroizing::new(
+            raw[NONCE_LEN..NONCE_LEN + plain_len].to_vec(),
+        ))
+    }
+
+    #[cfg(all(not(windows), not(test), any(target_os = "macos", target_os = "linux")))]
+    fn encode_hex32(bytes: &[u8; 32]) -> Zeroizing<String> {
+        let mut s = Zeroizing::new(String::with_capacity(64));
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut *s, "{b:02x}");
+        }
+        s
+    }
+
+    #[cfg(all(not(windows), not(test)))]
+    fn load_or_create_os_master_key() -> Option<Zeroizing<[u8; 32]>> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            if let Ok(out) = Command::new("/usr/bin/security")
+                .args([
+                    "find-generic-password",
+                    "-s",
+                    super::BUNDLE_ID,
+                    "-a",
+                    "master-key",
+                    "-w",
+                ])
+                .stdin(Stdio::null())
+                .output()
+                && out.status.success()
+            {
+                let hex = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                if let Some(k) = airhand_link::secure::unhex32(&hex) {
+                    return Some(Zeroizing::new(k));
+                }
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            rand::RngCore::fill_bytes(&mut rand::rng(), &mut *key);
+            let hex = encode_hex32(&key);
+            let script = Zeroizing::new(format!(
+                "add-generic-password -U -s {} -a master-key -w {}\n",
+                super::BUNDLE_ID,
+                &*hex
+            ));
+            let Ok(mut child) = Command::new("/usr/bin/security")
+                .arg("-i")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                tracing::debug!("can't spawn /usr/bin/security for keychain master key");
+                return None;
+            };
+            if let Some(mut stdin) = child.stdin.take()
+                && stdin.write_all(script.as_bytes()).is_ok()
+            {
+                drop(stdin);
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return Some(key);
+                }
+            }
+            tracing::debug!("keychain master key storage failed; falling back to 0600 file");
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+            if let Ok(out) = Command::new("secret-tool")
+                .args(["lookup", "service", "airhand-plus", "account", "master-key"])
+                .stdin(Stdio::null())
+                .output()
+                && out.status.success()
+            {
+                let hex = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                if let Some(k) = airhand_link::secure::unhex32(&hex) {
+                    return Some(Zeroizing::new(k));
+                }
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            rand::RngCore::fill_bytes(&mut rand::rng(), &mut *key);
+            let hex = encode_hex32(&key);
+            let Ok(mut child) = Command::new("secret-tool")
+                .args([
+                    "store",
+                    "--label=AirhandPlusMasterKey",
+                    "service",
+                    "airhand-plus",
+                    "account",
+                    "master-key",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                tracing::debug!("secret-tool unavailable; falling back to 0600 file");
+                return None;
+            };
+            if let Some(mut stdin) = child.stdin.take()
+                && stdin.write_all(hex.as_bytes()).is_ok()
+            {
+                drop(stdin);
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return Some(key);
+                }
+            }
+            tracing::debug!("secret-tool store failed; falling back to 0600 file");
+            None
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        None
+    }
+
+    #[cfg(not(windows))]
+    fn os_master_key() -> Option<&'static Zeroizing<[u8; 32]>> {
+        static KEY: std::sync::OnceLock<Option<Zeroizing<[u8; 32]>>> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| {
+            #[cfg(test)]
+            {
+                None
+            }
+            #[cfg(not(test))]
+            {
+                load_or_create_os_master_key()
+            }
+        })
+        .as_ref()
+    }
+
+    /// 加密保存一段字节（Windows：DPAPI；macOS / Linux：钥匙串主密钥 AES-256-GCM，不可用时降级到仅本账户可读的 0600 文件 base64）
     pub fn seal_bytes(data: &[u8], kind: Kind) -> Result<String> {
         #[cfg(windows)]
         {
-            Ok(STANDARD.encode(dpapi(data, entropy(kind), true)?))
+            let protected = Zeroizing::new(dpapi(data, entropy(kind), true)?);
+            Ok(STANDARD.encode(&*protected))
         }
         #[cfg(not(windows))]
         {
-            let _ = kind;
+            if let Some(key) = os_master_key() {
+                return seal_with_key(key, kind_aad(kind), data);
+            }
             Ok(STANDARD.encode(data))
         }
     }
 
     pub fn open_bytes(text: &str, kind: Kind) -> Result<Vec<u8>> {
-        let raw = STANDARD.decode(text.trim())?;
+        let trimmed = text.trim();
+        #[cfg(not(windows))]
+        if trimmed.starts_with(ENC_PREFIX) {
+            let key = os_master_key()
+                .ok_or_else(|| anyhow::anyhow!("OS keyring unavailable to decrypt secret"))?;
+            return Ok(open_with_key(key, kind_aad(kind), trimmed)?.to_vec());
+        }
+        let raw = Zeroizing::new(STANDARD.decode(trimmed)?);
         #[cfg(windows)]
-        let raw = dpapi(&raw, entropy(kind), false)?;
+        let raw = Zeroizing::new(dpapi(&raw, entropy(kind), false)?);
         #[cfg(not(windows))]
         let _ = kind;
-        Ok(raw)
+        Ok(raw.to_vec())
     }
 
     pub fn seal(secret: &[u8; 16]) -> Result<String> {
         #[cfg(windows)]
         {
-            Ok(STANDARD.encode(dpapi(secret, ENTROPY, true)?))
+            let protected = Zeroizing::new(dpapi(secret, ENTROPY, true)?);
+            Ok(STANDARD.encode(&*protected))
         }
         #[cfg(not(windows))]
         {
+            if let Some(key) = os_master_key() {
+                return seal_with_key(key, AAD_CONTROL_CODE, secret);
+            }
             Ok(STANDARD.encode(secret))
         }
     }
 
     pub fn open(text: &str) -> Result<[u8; 16]> {
-        let raw = STANDARD.decode(text.trim())?;
+        let trimmed = text.trim();
+        #[cfg(not(windows))]
+        let raw = if trimmed.starts_with(ENC_PREFIX) {
+            let key = os_master_key()
+                .ok_or_else(|| anyhow::anyhow!("OS keyring unavailable to decrypt control secret"))?;
+            open_with_key(key, AAD_CONTROL_CODE, trimmed)?
+        } else {
+            Zeroizing::new(STANDARD.decode(trimmed)?)
+        };
         #[cfg(windows)]
-        let raw = dpapi(&raw, ENTROPY, false)?;
+        let raw = {
+            let decoded = Zeroizing::new(STANDARD.decode(trimmed)?);
+            Zeroizing::new(dpapi(&decoded, ENTROPY, false)?)
+        };
         match <[u8; 16]>::try_from(raw.as_slice()) {
             Ok(s) => Ok(s),
             Err(_) => bail!("the secret has the wrong length"),
@@ -2275,10 +2526,14 @@ pub(crate) mod secret {
     pub fn seal_device_code(code: &str) -> Result<String> {
         #[cfg(windows)]
         {
-            Ok(STANDARD.encode(dpapi(code.as_bytes(), DEVICE_ENTROPY, true)?))
+            let protected = Zeroizing::new(dpapi(code.as_bytes(), DEVICE_ENTROPY, true)?);
+            Ok(STANDARD.encode(&*protected))
         }
         #[cfg(not(windows))]
         {
+            if let Some(key) = os_master_key() {
+                return seal_with_key(key, AAD_DEVICE_CODE, code.as_bytes());
+            }
             Ok(code.to_string())
         }
     }
@@ -2286,27 +2541,36 @@ pub(crate) mod secret {
     pub fn open_device_code(text: &str) -> Result<String> {
         #[cfg(windows)]
         {
-            let raw = dpapi(&STANDARD.decode(text.trim())?, DEVICE_ENTROPY, false)?;
-            Ok(String::from_utf8(raw)?)
+            let decoded = Zeroizing::new(STANDARD.decode(text.trim())?);
+            let raw = Zeroizing::new(dpapi(&decoded, DEVICE_ENTROPY, false)?);
+            Ok(String::from_utf8(raw.to_vec())?)
         }
         #[cfg(not(windows))]
         {
+            let trimmed = text.trim();
+            if trimmed.starts_with(ENC_PREFIX) {
+                let key = os_master_key()
+                    .ok_or_else(|| anyhow::anyhow!("OS keyring unavailable to decrypt device code"))?;
+                let raw = open_with_key(key, AAD_DEVICE_CODE, trimmed)?;
+                return Ok(String::from_utf8(raw.to_vec())?);
+            }
             bail!("{text:?} isn't a control code")
         }
     }
 
-    /// "我的设备"里的自动解锁 PIN 写进文件之前（Windows：当前用户 DPAPI；macOS / Linux：原样，文件权限为 600）
+    /// "我的设备"里的自动解锁 PIN 写进文件之前（Windows：当前用户 DPAPI；macOS / Linux：钥匙串主密钥加密或 0600 原样）
     pub fn seal_device_unlock_pin(pin: &str) -> Result<String> {
         #[cfg(windows)]
         {
-            Ok(STANDARD.encode(dpapi(
-                pin.as_bytes(),
-                DEVICE_UNLOCK_PIN_ENTROPY,
-                true,
-            )?))
+            let protected =
+                Zeroizing::new(dpapi(pin.as_bytes(), DEVICE_UNLOCK_PIN_ENTROPY, true)?);
+            Ok(STANDARD.encode(&*protected))
         }
         #[cfg(not(windows))]
         {
+            if let Some(key) = os_master_key() {
+                return seal_with_key(key, AAD_DEVICE_UNLOCK_PIN, pin.as_bytes());
+            }
             Ok(pin.to_string())
         }
     }
@@ -2314,12 +2578,19 @@ pub(crate) mod secret {
     pub fn open_device_unlock_pin(text: &str) -> Result<String> {
         #[cfg(windows)]
         {
-            let raw = dpapi(&STANDARD.decode(text.trim())?, DEVICE_UNLOCK_PIN_ENTROPY, false)?;
-            Ok(String::from_utf8(raw)?)
+            let decoded = Zeroizing::new(STANDARD.decode(text.trim())?);
+            let raw = Zeroizing::new(dpapi(&decoded, DEVICE_UNLOCK_PIN_ENTROPY, false)?);
+            Ok(String::from_utf8(raw.to_vec())?)
         }
         #[cfg(not(windows))]
         {
-            let _ = text;
+            let trimmed = text.trim();
+            if trimmed.starts_with(ENC_PREFIX) {
+                let key = os_master_key()
+                    .ok_or_else(|| anyhow::anyhow!("OS keyring unavailable to decrypt unlock PIN"))?;
+                let raw = open_with_key(key, AAD_DEVICE_UNLOCK_PIN, trimmed)?;
+                return Ok(String::from_utf8(raw.to_vec())?);
+            }
             bail!("stored unlock PIN isn't valid digits")
         }
     }
@@ -2365,7 +2636,9 @@ pub(crate) mod secret {
                 )
                 .context("CryptUnprotectData (was config.toml copied from another computer?)")?;
             }
-            let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+            let slice = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
+            let bytes = slice.to_vec();
+            slice.zeroize();
             LocalFree(Some(HLOCAL(out.pbData.cast())));
             Ok(bytes)
         }
@@ -2682,6 +2955,7 @@ mod tests {
         let state = PairingState {
             code: "482913".into(),
             locked: true,
+            failures: 0,
             paired: paired.clone(),
         };
         assert_eq!(s.pairing, state);
@@ -2695,6 +2969,7 @@ mod tests {
         let next = PairingState {
             code: "731205".into(),
             locked: false,
+            failures: 0,
             paired: Vec::new(),
         };
         let sealed = secret::seal_bytes(next.code.as_bytes(), secret::Kind::Pairing).unwrap();
@@ -3347,8 +3622,8 @@ mod tests {
         let raw = std::fs::read_to_string(&file).unwrap();
         let parsed = parse(&raw).unwrap();
         assert_eq!(parsed.display, disp_clean);
-        assert_eq!(parsed.keyboard.passthrough.alt_tab, false);
-        assert_eq!(parsed.keyboard.passthrough.console_tab_switch, true);
+        assert!(!parsed.keyboard.passthrough.alt_tab);
+        assert!(parsed.keyboard.passthrough.console_tab_switch);
         assert_eq!(parsed.keyboard.mac.remote_ctrl, "meta");
         assert_eq!(parsed.keyboard.custom_hotkeys.len(), 1);
         assert_eq!(parsed.security, sec_clean);
@@ -3403,5 +3678,43 @@ mod tests {
         assert_eq!(cleared.gpu, crate::host::gpu::GpuPreference::Auto);
         let regen_auto = regenerate(Some(&doc.to_string())).unwrap();
         assert!(regen_auto.get("gpu").is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn enc1_roundtrip_and_domain_separation_and_legacy_compat() {
+        let key = [0x42u8; 32];
+        let other_key = [0x99u8; 32];
+        let payload = b"secret-session-token-1234";
+        let sealed = secret::seal_with_key(&key, b"airhand:user-session:v1", payload).unwrap();
+        assert!(sealed.starts_with("enc1:"));
+
+        let opened = secret::open_with_key(&key, b"airhand:user-session:v1", &sealed).unwrap();
+        assert_eq!(opened.as_slice(), payload);
+
+        // Domain separation rejects wrong AAD
+        assert!(secret::open_with_key(&key, b"airhand:proxy-password:v1", &sealed).is_err());
+        // Wrong key rejects
+        assert!(secret::open_with_key(&other_key, b"airhand:user-session:v1", &sealed).is_err());
+
+        // Tampered ciphertext rejects
+        use base64::Engine;
+        let mut bytes = base64::engine::general_purpose::STANDARD
+            .decode(sealed.strip_prefix("enc1:").unwrap())
+            .unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        let tampered = format!(
+            "enc1:{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        );
+        assert!(secret::open_with_key(&key, b"airhand:user-session:v1", &tampered).is_err());
+
+        // Legacy unprefixed base64 remains readable via open_bytes when not prefixed with enc1:
+        let legacy = base64::engine::general_purpose::STANDARD.encode(b"legacy-key");
+        assert_eq!(
+            secret::open_bytes(&legacy, secret::Kind::HostKey).unwrap(),
+            b"legacy-key"
+        );
     }
 }

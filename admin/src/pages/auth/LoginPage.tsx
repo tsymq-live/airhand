@@ -200,7 +200,7 @@ export function LoginPage({
             </div>
             <button type="submit" className="btn btn-primary btn-full" disabled={submitting}>{submitting ? t.common.loading : t.auth.loginSubmit}</button>
           </form>
-          <OAuthButtons oauth={health.oauth} ticketId={ticketId} redirect={ticketId ? "/manage/login?approved=1" : redirectTo} />
+          <OAuthButtons oauth={health.oauth} ticketId={ticketId} redirect={ticketId ? `/manage/login?ticketId=${encodeURIComponent(ticketId)}` : redirectTo} />
           {health.registrationMode !== "admin_only" ? (
             <div style={{ marginTop: "18px", textAlign: "center" }}>
               <a href={registerHref} className="small" onClick={(e) => { e.preventDefault(); navigate(registerHref); }}>{t.auth.goToRegister}</a>
