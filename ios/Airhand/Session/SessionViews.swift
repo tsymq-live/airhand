@@ -21,7 +21,7 @@ struct SessionOverlay: View {
                     spinner(L.t("session_reconnecting"))
                     button(L.t("disconnect"), close)
                 case .waitingHost:
-                    DeviceIcon(os: session.os, size: 64).opacity(0.7)
+                    DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 64, badgeRing: Color(hex: 0x101412)).opacity(0.85)
                     Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
                     Text(L.t("session_waiting_host_detail")).font(.subheadline).foregroundStyle(Theme.sub)
                     HStack(spacing: 12) {

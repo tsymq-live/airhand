@@ -57,6 +57,11 @@
   --mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Roboto Mono", ui-monospace, Menlo, Consolas, monospace;
   --titlebar-h: 44px;
   --toolbar-h: 50px;
+  --device-icon-bg: #eef2f5;
+  --device-icon-border: #dce3e8;
+  --device-icon-fg: #3c454e;
+  --device-icon-screen: #ffffff;
+  --device-badge-ring: #ffffff;
   color-scheme: light;
   font-family: "Google Sans Text", "Google Sans", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI Variable Text", "Roboto", system-ui, -apple-system, sans-serif;
   font-size: 14px;
@@ -427,12 +432,13 @@ html.os-linux .app:not(.immersive)::after {
   transition: background 0.12s var(--ease-std);
 }
 .dl-tr:hover { background: #f8fafb; }
+.dl-tr:hover .dl-os-icon { --device-badge-ring: #f8fafb; }
 .dl-tr.is-offline .dl-name-text { color: #3c4043; }
 .dl-td { min-width: 0; display: flex; align-items: center; }
 .dl-col-name { gap: 14px; }
 .dl-os-icon {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   display: grid;
   place-items: center;

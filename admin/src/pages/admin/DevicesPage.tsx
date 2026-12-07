@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { Drawer } from "../../components/Drawer";
 import { FilterBar } from "../../components/FilterBar";
-import { IconEye, IconPower, IconRefresh, IconTrash, IconUnlink } from "../../components/Icons";
+import { DeviceOsIcon, IconEye, IconPower, IconRefresh, IconTrash, IconUnlink } from "../../components/Icons";
 import { ConfirmModal } from "../../components/Modal";
 import { Pagination } from "../../components/Pagination";
 import { useToast } from "../../components/Toast";
@@ -212,8 +212,13 @@ export function DevicesPage() {
                           </td>
                           <td className="mono small">@{d.ownerUsername}</td>
                           <td>
-                            <button type="button" className="link-btn" onClick={() => openDetail(d.code)}>{d.alias || d.hostname}</button>
-                            {d.alias && d.alias !== d.hostname ? <div className="small muted">{d.hostname}</div> : null}
+                            <div className="device-cell">
+                              <DeviceOsIcon os={d.os} hostname={d.hostname} name={d.alias} size={30} />
+                              <div>
+                                <button type="button" className="link-btn" onClick={() => openDetail(d.code)}>{d.alias || d.hostname}</button>
+                                {d.alias && d.alias !== d.hostname ? <div className="small muted">{d.hostname}</div> : null}
+                              </div>
+                            </div>
                           </td>
                           <td><button type="button" className="link-btn mono num" onClick={() => openDetail(d.code)}>{formatControlCode(d.code)}</button></td>
                           <td className="small">{d.os || "—"}</td>
@@ -246,7 +251,12 @@ export function DevicesPage() {
                   {onlineHosts.map((h) => (
                     <tr key={h.code}>
                       <td><button type="button" className="link-btn mono num" onClick={() => openDetail(h.code)}>{formatControlCode(h.code)}</button></td>
-                      <td><button type="button" className="link-btn" onClick={() => openDetail(h.code)}>{h.name || "—"}</button></td>
+                      <td>
+                        <div className="device-cell">
+                          <DeviceOsIcon os={h.os} hostname={h.name} size={30} />
+                          <button type="button" className="link-btn" onClick={() => openDetail(h.code)}>{h.name || "—"}</button>
+                        </div>
+                      </td>
                       <td className="small">{h.os || "—"}</td>
                       <td>{h.username ? <span className="mono small">@{h.username}</span> : <span className="badge badge-neutral">{t.adminDevices.guestHost}</span>}</td>
                       <td className="num">{h.activeSessions}</td>
@@ -307,7 +317,19 @@ export function DevicesPage() {
                   { label: t.adminDevices.colCode, value: formatControlCode(detailCode), cls: "mono num" },
                   { label: t.adminDevices.colStatus, value: <OnlineBadge online={Boolean(detailData.onlineHost)} onlineText={t.adminDevices.hostOnline} offlineText={t.adminDevices.hostOffline} /> },
                   { label: t.adminDevices.colDevice, value: detailData.onlineHost?.name || detailData.boundDevice?.alias || detailData.boundDevice?.hostname || "—" },
-                  { label: t.adminDevices.colOs, value: detailData.onlineHost?.os || detailData.boundDevice?.os || "—" },
+                  {
+                    label: t.adminDevices.colOs,
+                    value: (() => {
+                      const osStr = detailData.onlineHost?.os || detailData.boundDevice?.os || "";
+                      const hostStr = detailData.onlineHost?.name || detailData.boundDevice?.hostname || "";
+                      return (
+                        <span className="os-cell">
+                          <DeviceOsIcon os={osStr} hostname={hostStr} name={detailData.boundDevice?.alias} size={24} badgeRing="var(--surface-2)" />
+                          <span>{osStr || "—"}</span>
+                        </span>
+                      );
+                    })(),
+                  },
                   {
                     label: t.adminDevices.colOwner, cls: "mono",
                     value: detailData.boundDevice ? `@${detailData.boundDevice.ownerUsername}` : detailData.onlineHost?.username ? `@${detailData.onlineHost.username}` : t.adminDevices.guestHost,

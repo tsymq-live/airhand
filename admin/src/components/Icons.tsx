@@ -1,4 +1,5 @@
 import type { ReactNode, SVGProps } from "react";
+import { resolveDeviceIcon, type DeviceForm, type OsBrand } from "../lib/device-icon";
 
 type IconProps = SVGProps<SVGSVGElement>;
 type BrandProps = IconProps & { size?: number };
@@ -196,6 +197,169 @@ export function IconWeChat({ size = 16, ...rest }: BrandProps) {
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" {...rest}>
       <path fill="#07C160" d="M9.5 3C5.36 3 2 5.83 2 9.32c0 1.98 1.08 3.74 2.78 4.91l-.71 2.14 2.47-1.24c.93.26 1.92.41 2.96.41.29 0 .58-.02.86-.04A6.14 6.14 0 0 1 10 13.7c0-3.22 3.13-5.84 7-5.84.29 0 .57.02.85.05C17.16 5.1 13.68 3 9.5 3Zm-2.6 4.8a.95.95 0 1 1 0-1.9.95.95 0 0 1 0 1.9Zm5.2 0a.95.95 0 1 1 0-1.9.95.95 0 0 1 0 1.9Z" />
       <path fill="#07C160" d="M17 9.1c-3.31 0-6 2.25-6 5.03 0 2.78 2.69 5.03 6 5.03.75 0 1.48-.12 2.15-.33l1.95.98-.55-1.69C22.02 17.17 23 15.74 23 14.13c0-2.78-2.69-5.03-6-5.03Zm-2 3.95a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Zm4 0a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z" />
+    </svg>
+  );
+}
+
+const BADGE_BG: Record<Exclude<OsBrand, "none">, string> = {
+  windows: "#0078D4",
+  apple: "#1F2937",
+  android: "#29B45F",
+  ubuntu: "#E95420",
+  linux: "#FCD34D",
+  harmony: "#0A59F7",
+};
+
+function DeviceFormGlyph({ form }: { form: DeviceForm }) {
+  const fg = "var(--device-icon-fg, #3c454e)";
+  const screen = "var(--device-icon-screen, #ffffff)";
+  switch (form) {
+    case "laptop":
+      return (
+        <>
+          <rect x="7.5" y="8.5" width="15" height="10" rx="1.6" fill={screen} stroke={fg} strokeWidth="1.7" />
+          <path d="M5.5 21h19" stroke={fg} strokeWidth="1.9" strokeLinecap="round" />
+        </>
+      );
+    case "phone":
+      return (
+        <>
+          <rect x="10" y="6" width="10" height="18" rx="2.4" fill={screen} stroke={fg} strokeWidth="1.7" />
+          <path d="M13.5 8.6h3M13.5 21.4h3" stroke={fg} strokeWidth="1.3" strokeLinecap="round" />
+        </>
+      );
+    case "tablet":
+      return (
+        <>
+          <rect x="7.2" y="7" width="15.6" height="16" rx="2.2" fill={screen} stroke={fg} strokeWidth="1.7" />
+          <circle cx="15" cy="9.4" r="0.7" fill={fg} />
+          <path d="M13 20.6h4" stroke={fg} strokeWidth="1.2" strokeLinecap="round" />
+        </>
+      );
+    case "tv":
+      return (
+        <>
+          <rect x="5.8" y="8" width="18.4" height="11.5" rx="1.8" fill={screen} stroke={fg} strokeWidth="1.7" />
+          <path d="M11.5 19.5l-2 2.8M18.5 19.5l2 2.8" stroke={fg} strokeWidth="1.6" strokeLinecap="round" />
+        </>
+      );
+    case "server":
+      return (
+        <>
+          <rect x="6.8" y="7.5" width="16.4" height="6.2" rx="1.6" fill={screen} stroke={fg} strokeWidth="1.6" />
+          <rect x="6.8" y="16.3" width="16.4" height="6.2" rx="1.6" fill={screen} stroke={fg} strokeWidth="1.6" />
+          <circle cx="9.8" cy="10.6" r="0.9" fill={fg} />
+          <circle cx="9.8" cy="19.4" r="0.9" fill={fg} />
+          <path d="M13.2 10.6h7M13.2 19.4h7" stroke={fg} strokeWidth="1.5" strokeLinecap="round" />
+        </>
+      );
+    default:
+      return (
+        <>
+          <rect x="6.5" y="7.5" width="17" height="11.5" rx="2" fill={screen} stroke={fg} strokeWidth="1.7" />
+          <path d="M15 19v3M11 22h8" stroke={fg} strokeWidth="1.7" strokeLinecap="round" />
+        </>
+      );
+  }
+}
+
+function OsBrandGlyph({ brand }: { brand: Exclude<OsBrand, "none"> }) {
+  switch (brand) {
+    case "windows":
+      return (
+        <path
+          fill="#ffffff"
+          d="M-3.5 -3.3l3.2-.45v3.35h-3.2V-3.3zm3.8-.55L3.6 -4.4v3.8H.3v-3.25zM-3.5 .35h3.2v3.35l-3.2-.45V.35zm3.8 0H3.6v3.8L.3 3.65V.35z"
+        />
+      );
+    case "apple":
+      return (
+        <g transform="scale(0.36) translate(-12, -12.5)">
+          <path
+            fill="#ffffff"
+            d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"
+          />
+        </g>
+      );
+    case "android":
+      return (
+        <>
+          <path d="M-2.1 -1.2l-1 -1.55M2.1 -1.2l1 -1.55" stroke="#ffffff" strokeWidth="0.95" strokeLinecap="round" />
+          <path fill="#ffffff" d="M-3.8 2.4a3.8 3.6 0 0 1 7.6 0Z" />
+          <circle cx="-1.5" cy="0.9" r="0.55" fill="#29B45F" />
+          <circle cx="1.5" cy="0.9" r="0.55" fill="#29B45F" />
+        </>
+      );
+    case "ubuntu":
+      return (
+        <>
+          <circle cx="0" cy="0" r="2.75" fill="none" stroke="#ffffff" strokeWidth="1.25" />
+          <circle cx="-3.1" cy="0" r="1.15" fill="#ffffff" stroke="#E95420" strokeWidth="0.65" />
+          <circle cx="1.55" cy="-2.68" r="1.15" fill="#ffffff" stroke="#E95420" strokeWidth="0.65" />
+          <circle cx="1.55" cy="2.68" r="1.15" fill="#ffffff" stroke="#E95420" strokeWidth="0.65" />
+        </>
+      );
+    case "linux":
+      return (
+        <>
+          <ellipse cx="0" cy="1.1" rx="3.1" ry="3.4" fill="#18181B" />
+          <ellipse cx="0" cy="1.6" rx="1.9" ry="2.3" fill="#ffffff" />
+          <circle cx="0" cy="-1.9" r="2.1" fill="#18181B" />
+          <circle cx="-0.8" cy="-2.1" r="0.55" fill="#ffffff" />
+          <circle cx="0.8" cy="-2.1" r="0.55" fill="#ffffff" />
+          <circle cx="-0.75" cy="-2.1" r="0.25" fill="#18181B" />
+          <circle cx="0.75" cy="-2.1" r="0.25" fill="#18181B" />
+          <path d="M-0.9 -1.1c.6-.35 1.2-.35 1.8 0l-.9 .95-.9-.95z" fill="#EA580C" />
+          <ellipse cx="-1.5" cy="4.2" rx="1.1" ry="0.55" fill="#EA580C" />
+          <ellipse cx="1.5" cy="4.2" rx="1.1" ry="0.55" fill="#EA580C" />
+        </>
+      );
+    case "harmony":
+      return (
+        <>
+          <circle cx="0" cy="-0.45" r="2.7" fill="none" stroke="#ffffff" strokeWidth="1.3" />
+          <path d="M-2.2 3.55h4.4" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" />
+        </>
+      );
+  }
+}
+
+export function DeviceOsIcon({
+  os,
+  hostname,
+  name,
+  size = 32,
+  badgeRing = "var(--device-badge-ring, var(--surface))",
+}: {
+  os?: string | null;
+  hostname?: string | null;
+  name?: string | null;
+  size?: number;
+  badgeRing?: string;
+}) {
+  const { form, brand } = resolveDeviceIcon(os, hostname, name);
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" style={{ flexShrink: 0 }} aria-hidden="true">
+      <rect
+        x="1.5"
+        y="1.5"
+        width="27"
+        height="27"
+        rx="7.5"
+        fill="var(--device-icon-bg, #eef2f5)"
+        stroke="var(--device-icon-border, #dce3e8)"
+        strokeWidth="1"
+      />
+      <DeviceFormGlyph form={form} />
+      {brand !== "none" && (
+        <>
+          <circle cx="23.2" cy="23.2" r="8.2" fill={badgeRing} />
+          <circle cx="23.2" cy="23.2" r="6.8" fill={BADGE_BG[brand]} />
+          <g transform="translate(23.2, 23.2)">
+            <OsBrandGlyph brand={brand} />
+          </g>
+        </>
+      )}
     </svg>
   );
 }

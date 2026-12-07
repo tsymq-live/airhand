@@ -166,10 +166,13 @@ enum OsKind: String {
 
     static func of(_ os: String?) -> OsKind {
         let s = (os ?? "").lowercased()
-        if s.hasPrefix("android") { return .android }
-        if s.hasPrefix("ios") || s.hasPrefix("ipados") || s.contains("iphone") || s.contains("ipad") { return .ios }
+        if s.contains("android") { return .android }
+        if s.hasPrefix("ios") || s.hasPrefix("ipados") || s.contains("iphone") || s.contains("ipad")
+            || s.range(of: #"\bios\b|\bios\d"#, options: .regularExpression) != nil {
+            return .ios
+        }
         if s.contains("windows") { return .windows }
-        if s.contains("mac") || s.contains("os x") { return .mac }
+        if s.contains("mac") || s.contains("os x") || s.contains("darwin") { return .mac }
         return s.trimmingCharacters(in: .whitespaces).isEmpty ? .unknown : .linux
     }
 
@@ -180,10 +183,161 @@ enum OsKind: String {
         case .windows: return "pc"
         case .mac: return "laptopcomputer"
         case .linux: return "desktopcomputer"
-        case .android: return "smartphone"
+        case .android: return "iphone"
         case .ios: return "iphone"
         case .unknown: return "display"
         }
+    }
+}
+
+enum DeviceForm: String, Equatable, CaseIterable {
+    case desktop, laptop, phone, tablet, tv, server
+
+    var symbol: String {
+        switch self {
+        case .desktop: return "desktopcomputer"
+        case .laptop: return "laptopcomputer"
+        case .phone: return "iphone"
+        case .tablet: return "ipad"
+        case .tv: return "tv"
+        case .server: return "server.rack"
+        }
+    }
+}
+
+enum OsBrand: String, Equatable, CaseIterable {
+    case windows, apple, android, ubuntu, linux, harmony, none
+}
+
+struct DeviceIconSpec: Equatable {
+    let form: DeviceForm
+    let brand: OsBrand
+
+    private static let osAndroid = try! NSRegularExpression(pattern: #"android"#)
+    private static let osHarmony = try! NSRegularExpression(pattern: #"harmonyos|openharmony|鸿蒙"#)
+    private static let osIos = try! NSRegularExpression(pattern: #"ipados|iphone|ipad|\bios\b|\bios\d"#)
+    private static let osWindows = try! NSRegularExpression(pattern: #"windows|\bwin(?:10|11|7|8|xp|nt|32|64)\b"#)
+    private static let osMacos = try! NSRegularExpression(pattern: #"macos|mac\s*os|\bos\s*x\b|darwin"#)
+    private static let osUbuntu = try! NSRegularExpression(pattern: #"ubuntu"#)
+    private static let osLinux = try! NSRegularExpression(
+        pattern: #"linux|debian|fedora|arch|centos|rhel|red\s*hat|rocky|alma|alpine|opensuse|suse|manjaro|mint|kali|pop!?_?os|gentoo|nixos|deepin|uos|kylin|elementary|zorin|raspbian|armbian|openwrt|freebsd|unix"#
+    )
+
+    private static let hintAndroid = try! NSRegularExpression(
+        pattern: #"\bandroid\b|\bpixel\b|\bredmi\b|\bxiaomi\b|\bhuawei\b|\boppo\b|\bvivo\b|\boneplus\b|\brealme\b|\bhonor\b|\bmeizu\b|\biqoo\b|galaxy\s*(?:s|a|z|note|fold|flip|tab)|小米|红米|华为|荣耀|魅族|一加"#
+    )
+    private static let hintHarmony = try! NSRegularExpression(pattern: #"harmonyos|openharmony|鸿蒙"#)
+    private static let hintApple = try! NSRegularExpression(pattern: #"iphone|ipad|ipados|\bios\b|macbook|\bimac\b|\bmac\s*(?:mini|studio|pro)\b|\bmacos\b"#)
+    private static let hintWindows = try! NSRegularExpression(pattern: #"\bwindows\b|\bwin(?:10|11)\b|\bsurface\b"#)
+    private static let hintUbuntu = try! NSRegularExpression(pattern: #"\bubuntu\b"#)
+    private static let hintLinux = try! NSRegularExpression(pattern: #"\blinux\b|\bdebian\b|\bfedora\b|\barchlinux\b|\bcentos\b|\bmanjaro\b|\bnixos\b|\bpve\b|\bproxmox\b|\braspberry\b"#)
+
+    private static let tvHint = try! NSRegularExpression(
+        pattern: #"\btv\b|television|google\s*tv|apple\s*tv|smart\s*tv|fire\s*tv|chromecast|shield|mi\s*box|智慧屏|电视|机顶盒|盒子"#
+    )
+    private static let tabletHint = try! NSRegularExpression(pattern: #"ipad|ipados|\btablet\b|matepad|galaxy\s*tab|mi\s*pad|\bpad\b|\btab\b|平板"#)
+    private static let serverOs = try! NSRegularExpression(pattern: #"server|\bnas\b|truenas|unraid|synology|proxmox|esxi|openwrt|fnos"#)
+    private static let serverHint = try! NSRegularExpression(pattern: #"\bnas\b|\bserver\b|\bsrv\b|\brack\b|\bpve\b|proxmox|synology|truenas|unraid|qnap|群晖|威联通|飞牛|节点|服务器"#)
+    private static let laptopHint = try! NSRegularExpression(
+        pattern: #"macbook|laptop|notebook|thinkpad|ideapad|thinkbook|zenbook|vivobook|zephyrus|matebook|magicbook|redmibook|xiaomibook|surface\s*(?:laptop|book)|xps\s*1[34567]|elitebook|probook|spectre|envy|latitude|\bgram\b|ultrabook|笔记本|轻薄本|游戏本"#
+    )
+    private static let phoneHint = try! NSRegularExpression(pattern: #"iphone|\bphone\b|\bandroid\b|\bpixel\b|手机"#)
+    private static let androidTabletOs = try! NSRegularExpression(pattern: #"tablet|\bpad\b"#)
+    private static let ipadOs = try! NSRegularExpression(pattern: #"ipados|ipad"#)
+    private static let iosOrIphoneOs = try! NSRegularExpression(pattern: #"\bios\b|\bios\d|iphone"#)
+
+    private static func matches(_ re: NSRegularExpression, _ text: String) -> Bool {
+        re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    static func resolve(os: String?, hostname: String? = nil, name: String? = nil, fallbackPlatform: OsKind = .unknown) -> DeviceIconSpec {
+        let osLower = (os ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hintText = "\(hostname ?? "") \(name ?? "")".lowercased()
+
+        var osIsDesktop = false
+        var brand: OsBrand
+        if matches(osAndroid, osLower) {
+            brand = .android
+        } else if matches(osHarmony, osLower) {
+            brand = .harmony
+        } else if matches(osIos, osLower) {
+            brand = .apple
+        } else if matches(osWindows, osLower) {
+            osIsDesktop = true
+            brand = .windows
+        } else if matches(osMacos, osLower) {
+            osIsDesktop = true
+            brand = .apple
+        } else if matches(osUbuntu, osLower) {
+            osIsDesktop = true
+            brand = .ubuntu
+        } else if matches(osLinux, osLower) {
+            osIsDesktop = true
+            brand = .linux
+        } else if matches(hintAndroid, hintText) {
+            brand = .android
+        } else if matches(hintHarmony, hintText) {
+            brand = .harmony
+        } else if matches(hintApple, hintText) {
+            brand = .apple
+        } else if matches(hintWindows, hintText) {
+            brand = .windows
+        } else if matches(hintUbuntu, hintText) {
+            brand = .ubuntu
+        } else if matches(hintLinux, hintText) {
+            brand = .linux
+        } else {
+            switch fallbackPlatform {
+            case .windows: brand = .windows
+            case .mac, .ios: brand = .apple
+            case .android: brand = .android
+            case .linux: brand = .linux
+            case .unknown: brand = .none
+            }
+        }
+
+        let form: DeviceForm
+        if matches(ipadOs, osLower) {
+            form = .tablet
+        } else if matches(osAndroid, osLower) {
+            if matches(tvHint, osLower) || matches(tvHint, hintText) {
+                form = .tv
+            } else if matches(androidTabletOs, osLower) || matches(tabletHint, hintText) {
+                form = .tablet
+            } else {
+                form = .phone
+            }
+        } else if matches(iosOrIphoneOs, osLower) {
+            form = hintText.contains("ipad") ? .tablet : .phone
+        } else if matches(osHarmony, osLower) {
+            if matches(tabletHint, osLower) || matches(tabletHint, hintText) {
+                form = .tablet
+            } else if matches(tvHint, osLower) || matches(tvHint, hintText) {
+                form = .tv
+            } else {
+                form = .phone
+            }
+        } else if matches(serverOs, osLower) || matches(serverHint, hintText) {
+            form = .server
+        } else if matches(laptopHint, hintText) {
+            form = .laptop
+        } else if !osIsDesktop {
+            if matches(tvHint, hintText) {
+                form = .tv
+            } else if matches(tabletHint, hintText) {
+                form = .tablet
+            } else if matches(phoneHint, hintText) {
+                form = .phone
+            } else if fallbackPlatform == .android || fallbackPlatform == .ios {
+                form = .phone
+            } else {
+                form = .desktop
+            }
+        } else {
+            form = .desktop
+        }
+
+        return DeviceIconSpec(form: form, brand: brand)
     }
 }
 

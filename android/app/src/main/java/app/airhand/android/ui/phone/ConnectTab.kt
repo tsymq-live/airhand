@@ -637,6 +637,7 @@ private fun LazyListScope.cloudConnectSection(
                 title = d.label,
                 code = d.code,
                 os = d.displayOs,
+                hostname = d.liveName?.takeIf { it.isNotBlank() } ?: d.hostName,
                 subtitle = buildString {
                     append(Code.format(d.code))
                     append(" · ")
@@ -684,6 +685,7 @@ private fun LazyListScope.cloudConnectSection(
                 title = d.label,
                 code = d.code,
                 os = d.hostOs,
+                hostname = d.hostName,
                 subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
                 online = null,
                 connecting = connecting,
@@ -747,6 +749,7 @@ private fun CloudDeviceRow(
     title: String,
     code: String,
     os: String,
+    hostname: String? = null,
     subtitle: String,
     online: Boolean?,
     connecting: Boolean,
@@ -781,7 +784,7 @@ private fun CloudDeviceRow(
             Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OsAvatar(os)
+            OsAvatar(os, hostname = hostname, name = title)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -912,7 +915,7 @@ internal fun ActiveSessionCard(
                 Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OsAvatar(os, 40.dp, tint = Color.White)
+                OsAvatar(os, 40.dp, tint = Color.White, name = name, badgeRing = Brand.c1)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -1066,7 +1069,7 @@ private fun DeviceRow(
             Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OsAvatar(d.hostOs)
+            OsAvatar(d.hostOs, hostname = d.hostName, name = d.alias)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
