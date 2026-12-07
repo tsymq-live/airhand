@@ -80,7 +80,7 @@ export function AppLockOverlay() {
           <input
             ref={inputRef}
             type={show ? "text" : "password"}
-            className="input app-lock-input"
+            className={`input app-lock-input${error || cooldownSecs > 0 ? " invalid" : ""}`}
             placeholder={t("appLock.placeholder")}
             value={password}
             disabled={busy || cooldownSecs > 0}
@@ -108,7 +108,7 @@ export function AppLockOverlay() {
 
         <button
           type="submit"
-          className="btn primary app-lock-submit"
+          className="primary-btn app-lock-submit"
           disabled={busy || cooldownSecs > 0 || password.length === 0}
         >
           {t("appLock.unlock")}

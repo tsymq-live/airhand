@@ -1648,10 +1648,13 @@ async fn settings_set_lock_password(
     #[cfg(windows)]
     if state.service_mode {
         let mut next = config::security_config();
+        let had_password = next.app_lock_password_hash.is_some();
         next.app_lock_password_hash = next_hash.clone();
         if next.app_lock_password_hash.is_none() {
             next.app_lock_enabled = false;
             next.app_lock_on_open = false;
+        } else if !had_password {
+            next.app_lock_enabled = true;
         }
         let clean = next.sanitized();
         send_to_service(

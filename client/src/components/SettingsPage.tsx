@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
 import { bindCurrentHost, fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError, unbindCurrentHost } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
@@ -9,7 +9,7 @@ import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
-import { IconCpu, IconGlobe, IconInfo, IconKeyboard, IconLink, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
+import { IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLink, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 const MOD_ONLY_CODES = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
@@ -30,6 +30,53 @@ function SwitchRow({ label, hint, checked, disabled, extra, id, onChange }: {
     <div className="am-row am-stack">
       <div className="am-row-line">{labelEl}{control}</div>
       <div className="am-hint">{hint}</div>
+    </div>
+  );
+}
+
+function SettingsPasswordInput({
+  value,
+  placeholder,
+  disabled,
+  invalid,
+  autoComplete,
+  withIcon = false,
+  inputRef,
+  onChange,
+}: {
+  value: string;
+  placeholder: string;
+  disabled?: boolean;
+  invalid?: boolean;
+  autoComplete?: string;
+  withIcon?: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  onChange: (value: string) => void;
+}) {
+  const t = useT();
+  const [show, setShow] = useState(false);
+  return (
+    <div className={`input-wrap${withIcon ? " has-icon" : ""}`}>
+      {withIcon && <IconLock size={15} className="input-leading-icon" />}
+      <input
+        ref={inputRef}
+        type={show ? "text" : "password"}
+        className={`input${invalid ? " invalid" : ""}`}
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        autoComplete={autoComplete}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <button
+        type="button"
+        className="input-eye-btn"
+        disabled={disabled}
+        aria-label={t(show ? "appLock.hidePassword" : "appLock.showPassword")}
+        onClick={() => setShow((v) => !v)}
+      >
+        {show ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+      </button>
     </div>
   );
 }
@@ -572,34 +619,128 @@ function SecuritySettingsTab() {
   const [error, setError] = useState<string | null>(null);
   const [showPairing, setShowPairing] = useState(false);
   const [pwFormOpen, setPwFormOpen] = useState(false);
+  const [pendingEnableLock, setPendingEnableLock] = useState(false);
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
   const [pwMessage, setPwMessage] = useState<string | null>(null);
+  const [pwErrorField, setPwErrorField] = useState<"cur" | "new" | "confirm" | null>(null);
+  const curPwRef = useRef<HTMLInputElement>(null);
+  const newPwRef = useRef<HTMLInputElement>(null);
+  const hasLockPassword = Boolean(sec?.hasLockPassword);
+
+  useEffect(() => {
+    if (hasLockPassword) setPendingEnableLock(false);
+  }, [hasLockPassword]);
+
+  useEffect(() => {
+    if (!pwFormOpen) return;
+    const id = requestAnimationFrame(() => {
+      (hasLockPassword ? curPwRef.current : newPwRef.current)?.focus();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [pwFormOpen, hasLockPassword]);
 
   if (!sec) return <section className="settings-card"><div className="am-group"><div className="am-row"><span className="muted small">{t("common.loading")}</span></div></div></section>;
 
-  const runBusy = async (fn: () => Promise<unknown>, onErr = setError) => {
+  const runBusy = async (fn: () => Promise<unknown>, onErr: (msg: string) => void = setError) => {
     setBusy(true); setError(null);
     try { await fn(); } catch (err) { onErr(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
   };
   const updateSec = (partial: Partial<SecuritySettingsPatch>) => void runBusy(() => saveSecuritySettings(secPatchOf(sec, partial)));
   const triggerHost = (action: HostSettingsAction) => void runBusy(() => runHostSettingsAction(action));
-  const clearPwInputs = () => { setCurPw(""); setNewPw(""); setConfirmPw(""); setPwFormOpen(false); };
-
-  const saveLockPassword = () => {
+  const closePwForm = () => {
+    setCurPw("");
+    setNewPw("");
+    setConfirmPw("");
     setPwMessage(null);
-    if ([...newPw].length < 4) return setPwMessage(t("settings.security.pwTooShort"));
-    if (newPw !== confirmPw) return setPwMessage(t("settings.security.pwMismatch"));
+    setPwErrorField(null);
+    setPwFormOpen(false);
+    setPendingEnableLock(false);
+  };
+  const localizeLockPwError = (raw: string): string => {
+    const rateMatch = raw.match(/too many failed attempts.*?(\d+)\s*s/i);
+    if (rateMatch) return t("appLock.rateLimited", { secs: Number(rateMatch[1]) });
+    if (/current app lock password is incorrect/i.test(raw)) {
+      setPwErrorField("cur");
+      return t("settings.security.curPwIncorrect");
+    }
+    if (/at least 4 characters/i.test(raw)) {
+      setPwErrorField("new");
+      return t("settings.security.pwTooShort");
+    }
+    return raw;
+  };
+  const handleToggleAppLock = (nextEnabled: boolean) => {
+    if (nextEnabled) {
+      if (!sec.hasLockPassword) {
+        setPendingEnableLock(true);
+        setPwFormOpen(true);
+        setPwMessage(null);
+        setPwErrorField(null);
+      } else {
+        updateSec({ appLockEnabled: true });
+      }
+    } else if (pendingEnableLock) {
+      closePwForm();
+    } else {
+      updateSec({ appLockEnabled: false });
+    }
+  };
+  const saveLockPassword = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy) return;
+    setPwMessage(null);
+    setPwErrorField(null);
+    if (sec.hasLockPassword && !curPw) {
+      setPwErrorField("cur");
+      setPwMessage(t("settings.security.curPwRequired"));
+      curPwRef.current?.focus();
+      return;
+    }
+    if ([...newPw].length < 4) {
+      setPwErrorField("new");
+      setPwMessage(t("settings.security.pwTooShort"));
+      newPwRef.current?.focus();
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwErrorField("confirm");
+      setPwMessage(t("settings.security.pwMismatch"));
+      return;
+    }
     void runBusy(async () => {
       const hadPw = sec.hasLockPassword;
+      const shouldEnable = !hadPw || pendingEnableLock;
       const updated = await setAppLockPassword(hadPw ? curPw : null, newPw);
-      if (!hadPw && !updated.appLockEnabled && updated.hasLockPassword) await saveSecuritySettings(secPatchOf(updated, { appLockEnabled: true }));
-      clearPwInputs();
-    }, setPwMessage);
+      if (shouldEnable && !updated.appLockEnabled && updated.hasLockPassword) {
+        await saveSecuritySettings(secPatchOf(updated, { appLockEnabled: true }));
+      }
+      closePwForm();
+    }, (msg) => setPwMessage(localizeLockPwError(msg)));
+  };
+  const clearLockPassword = () => {
+    if (busy) return;
+    setPwMessage(null);
+    setPwErrorField(null);
+    if (!curPw) {
+      setPwErrorField("cur");
+      setPwMessage(t("settings.security.curPwRequired"));
+      curPwRef.current?.focus();
+      return;
+    }
+    void runBusy(async () => {
+      await setAppLockPassword(curPw, null);
+      closePwForm();
+    }, (msg) => setPwMessage(localizeLockPwError(msg)));
   };
 
   const formattedCode = host?.code ? fmtCode(String(host.code).padStart(6, "0")) : "—";
+  const lockSwitchChecked = sec.appLockEnabled || pendingEnableLock;
+  const lockActive = sec.appLockEnabled && sec.hasLockPassword;
+  const lockHint = !sec.hasLockPassword
+    ? t(pendingEnableLock ? "settings.security.appLockSetupHint" : "settings.security.appLockNeedPassword")
+    : t("settings.security.appLockEnabledHint");
 
   return (
     <>
@@ -694,38 +835,151 @@ function SecuritySettingsTab() {
         <div className="am-group">
           <SwitchRow
             label={<><IconLock size={14} /><span>{t("settings.security.appLockEnabled")}</span></>}
-            hint={t(sec.hasLockPassword ? "settings.security.appLockEnabledHint" : "settings.security.appLockNeedPassword")}
-            checked={sec.appLockEnabled} disabled={busy || !sec.hasLockPassword} onChange={(v) => updateSec({ appLockEnabled: v })}
-            extra={sec.hasLockPassword ? <button type="button" className="chip-btn" onClick={lockApp}>{t("settings.security.lockNow")}</button> : undefined}
+            hint={lockHint}
+            checked={lockSwitchChecked}
+            disabled={busy}
+            onChange={handleToggleAppLock}
+            extra={lockActive ? <button type="button" className="chip-btn" disabled={busy} onClick={lockApp}>{t("settings.security.lockNow")}</button> : undefined}
           />
-          <div className="am-row">
-            <span className="am-label">{t("settings.security.autoLockMinutes")}</span>
-            <select className="settings-select" value={sec.autoLockMinutes} disabled={busy || !sec.appLockEnabled} onChange={(e) => updateSec({ autoLockMinutes: Number(e.target.value) })}>
-              {AUTO_LOCK_OPTIONS.map((m) => <option key={m} value={m}>{m === 0 ? t("settings.security.autoLockNever") : t("settings.security.autoLockEvery", { n: m })}</option>)}
-            </select>
-          </div>
-          <SwitchRow label={t("settings.security.appLockOnOpen")} checked={sec.appLockOnOpen} disabled={busy || !sec.appLockEnabled || !sec.hasLockPassword} onChange={(v) => updateSec({ appLockOnOpen: v })} />
-          <div className="am-row am-stack">
-            <div className="am-row-line">
-              <span className="am-label">{t(sec.hasLockPassword ? "settings.security.pwConfigured" : "settings.security.pwNotSet")}</span>
-              <button type="button" className="chip-btn accent" onClick={() => { setPwFormOpen((v) => !v); setPwMessage(null); }}>
-                {t(sec.hasLockPassword ? "settings.security.changePw" : "settings.security.setPw")}
-              </button>
-            </div>
-            {pwFormOpen && (
-              <div className="settings-pw-form">
-                {sec.hasLockPassword && <input type="password" className="input" placeholder={t("settings.security.curPwPlaceholder")} value={curPw} onChange={(e) => setCurPw(e.target.value)} />}
-                <input type="password" className="input" placeholder={t("settings.security.newPwPlaceholder")} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
-                <input type="password" className="input" placeholder={t("settings.security.confirmPwPlaceholder")} value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} />
-                {pwMessage && <span className="sp-invalid">{pwMessage}</span>}
+          {!sec.hasLockPassword && pwFormOpen && (
+            <div className="am-row am-stack">
+              <form
+                className="settings-pw-form"
+                onSubmit={saveLockPassword}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    closePwForm();
+                  }
+                }}
+              >
+                <SettingsPasswordInput
+                  withIcon
+                  inputRef={newPwRef}
+                  placeholder={t("settings.security.newPwPlaceholder")}
+                  value={newPw}
+                  disabled={busy}
+                  invalid={pwErrorField === "new"}
+                  autoComplete="new-password"
+                  onChange={(v) => {
+                    setNewPw(v);
+                    if (pwMessage) setPwMessage(null);
+                    if (pwErrorField === "new" || pwErrorField === "confirm") setPwErrorField(null);
+                  }}
+                />
+                <SettingsPasswordInput
+                  withIcon
+                  placeholder={t("settings.security.confirmPwPlaceholder")}
+                  value={confirmPw}
+                  disabled={busy}
+                  invalid={pwErrorField === "confirm"}
+                  autoComplete="new-password"
+                  onChange={(v) => {
+                    setConfirmPw(v);
+                    if (pwMessage) setPwMessage(null);
+                    if (pwErrorField === "confirm") setPwErrorField(null);
+                  }}
+                />
+                {pwMessage && <span className="sp-invalid" role="alert">{pwMessage}</span>}
                 <div className="settings-pw-actions">
-                  <button type="button" className="chip-btn accent" disabled={busy} onClick={saveLockPassword}>{t("settings.security.savePw")}</button>
-                  {sec.hasLockPassword && <button type="button" className="chip-btn" disabled={busy} onClick={() => { setPwMessage(null); void runBusy(async () => { await setAppLockPassword(curPw, null); clearPwInputs(); }, setPwMessage); }}>{t("settings.security.clearPw")}</button>}
-                  <button type="button" className="chip-btn" onClick={() => setPwFormOpen(false)}>{t("common.cancel")}</button>
+                  <button type="submit" className="chip-btn accent" disabled={busy}>{t("settings.security.saveAndEnablePw")}</button>
+                  <button type="button" className="chip-btn" disabled={busy} onClick={closePwForm}>{t("common.cancel")}</button>
                 </div>
+              </form>
+            </div>
+          )}
+          {lockActive && (
+            <>
+              <div className="am-row">
+                <span className="am-label">{t("settings.security.autoLockMinutes")}</span>
+                <select className="settings-select" value={sec.autoLockMinutes} disabled={busy} onChange={(e) => updateSec({ autoLockMinutes: Number(e.target.value) })}>
+                  {AUTO_LOCK_OPTIONS.map((m) => <option key={m} value={m}>{m === 0 ? t("settings.security.autoLockNever") : t("settings.security.autoLockEvery", { n: m })}</option>)}
+                </select>
               </div>
-            )}
-          </div>
+              <SwitchRow label={t("settings.security.appLockOnOpen")} checked={sec.appLockOnOpen} disabled={busy} onChange={(v) => updateSec({ appLockOnOpen: v })} />
+            </>
+          )}
+          {sec.hasLockPassword && (
+            <div className="am-row am-stack">
+              <div className="am-row-line">
+                <span className="am-label">{t("settings.security.pwConfigured")}</span>
+                {!pwFormOpen && (
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setPwFormOpen(true);
+                      setPwMessage(null);
+                      setPwErrorField(null);
+                    }}
+                  >
+                    {t("settings.security.changePw")}
+                  </button>
+                )}
+              </div>
+              {pwFormOpen && (
+                <form
+                  className="settings-pw-form"
+                  onSubmit={saveLockPassword}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.stopPropagation();
+                      closePwForm();
+                    }
+                  }}
+                >
+                  <SettingsPasswordInput
+                    withIcon
+                    inputRef={curPwRef}
+                    placeholder={t("settings.security.curPwPlaceholder")}
+                    value={curPw}
+                    disabled={busy}
+                    invalid={pwErrorField === "cur"}
+                    autoComplete="current-password"
+                    onChange={(v) => {
+                      setCurPw(v);
+                      if (pwMessage) setPwMessage(null);
+                      if (pwErrorField === "cur") setPwErrorField(null);
+                    }}
+                  />
+                  <SettingsPasswordInput
+                    withIcon
+                    inputRef={newPwRef}
+                    placeholder={t("settings.security.newPwPlaceholder")}
+                    value={newPw}
+                    disabled={busy}
+                    invalid={pwErrorField === "new"}
+                    autoComplete="new-password"
+                    onChange={(v) => {
+                      setNewPw(v);
+                      if (pwMessage) setPwMessage(null);
+                      if (pwErrorField === "new" || pwErrorField === "confirm") setPwErrorField(null);
+                    }}
+                  />
+                  <SettingsPasswordInput
+                    withIcon
+                    placeholder={t("settings.security.confirmPwPlaceholder")}
+                    value={confirmPw}
+                    disabled={busy}
+                    invalid={pwErrorField === "confirm"}
+                    autoComplete="new-password"
+                    onChange={(v) => {
+                      setConfirmPw(v);
+                      if (pwMessage) setPwMessage(null);
+                      if (pwErrorField === "confirm") setPwErrorField(null);
+                    }}
+                  />
+                  {pwMessage && <span className="sp-invalid" role="alert">{pwMessage}</span>}
+                  <div className="settings-pw-actions">
+                    <button type="submit" className="chip-btn accent" disabled={busy}>{t("settings.security.savePw")}</button>
+                    <button type="button" className="chip-btn danger" disabled={busy} onClick={clearLockPassword}>{t("settings.security.clearPw")}</button>
+                    <button type="button" className="chip-btn" disabled={busy} onClick={closePwForm}>{t("common.cancel")}</button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </section>
     </>
@@ -735,7 +989,7 @@ function SecuritySettingsTab() {
 function ProxySettingsTab() {
   const t = useT();
   const remoteProxy = useStore((s) => s.settings?.proxy ?? null);
-  const [mode, setMode] = useState<ProxyMode>(remoteProxy?.mode ?? "system");
+  const [mode, setMode] = useState<ProxyMode>(remoteProxy?.mode ?? "none");
   const [host, setHost] = useState(remoteProxy?.host ?? "");
   const [port, setPort] = useState(remoteProxy?.port ? String(remoteProxy.port) : "");
   const [username, setUsername] = useState(remoteProxy?.username ?? "");
@@ -809,12 +1063,19 @@ function ProxySettingsTab() {
           <>
             <div className="am-row am-stack">
               <div className="settings-field-grid">
-                <label className="settings-field"><span className="muted small">{t("settings.proxy.host")}</span><input type="text" className="input" placeholder="127.0.0.1" value={host} onChange={(e) => setHost(e.target.value)} /></label>
+                <label className="settings-field"><span className="muted small">{t("settings.proxy.host")}</span><input type="text" className="input" autoComplete="off" spellCheck={false} placeholder="127.0.0.1" value={host} onChange={(e) => setHost(e.target.value)} /></label>
                 <label className="settings-field"><span className="muted small">{t("settings.proxy.port")}</span><input type="number" min={1} max={65535} className="input" placeholder={mode === "socks5" ? "1080" : "8080"} value={port} onChange={(e) => setPort(e.target.value)} /></label>
                 <label className="settings-field"><span className="muted small">{t("settings.proxy.username")}</span><input type="text" className="input" placeholder={t("settings.proxy.optional")} value={username} onChange={(e) => setUsername(e.target.value)} /></label>
                 <label className="settings-field">
                   <span className="muted small">{t("settings.proxy.password")}</span>
-                  <input type="password" className="input" placeholder={remoteProxy?.hasPassword && !clearPassword ? t("settings.proxy.passwordSaved") : t("settings.proxy.optional")} value={password} onChange={(e) => { setPassword(e.target.value); if (clearPassword) setClearPassword(false); }} />
+                  <SettingsPasswordInput
+                    withIcon={false}
+                    disabled={busy}
+                    autoComplete="new-password"
+                    placeholder={remoteProxy?.hasPassword && !clearPassword ? t("settings.proxy.passwordSaved") : t("settings.proxy.optional")}
+                    value={password}
+                    onChange={(v) => { setPassword(v); if (clearPassword) setClearPassword(false); }}
+                  />
                 </label>
               </div>
               {remoteProxy?.hasPassword && !clearPassword && (
@@ -823,7 +1084,7 @@ function ProxySettingsTab() {
             </div>
             <div className="am-row am-stack">
               <span className="am-label">{t("settings.proxy.noProxy")}</span>
-              <input type="text" className="input" placeholder="localhost,127.0.0.1,::1,*.local" value={noProxy} onChange={(e) => setNoProxy(e.target.value)} />
+              <input type="text" className="input" autoComplete="off" spellCheck={false} placeholder="localhost,127.0.0.1,::1,*.local" value={noProxy} onChange={(e) => setNoProxy(e.target.value)} />
               <div className="am-hint">{t("settings.proxy.noProxyHint")}</div>
             </div>
           </>
