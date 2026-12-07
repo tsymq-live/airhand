@@ -2368,6 +2368,10 @@ pub fn run() {
             if tray::available() {
                 tray::create(&handle)?;
             }
+            #[cfg(target_os = "macos")]
+            if let Err(e) = tray::refresh_app_menu(&handle) {
+                warn!("can't set macOS app menu: {e}");
+            }
             #[cfg(target_os = "linux")]
             exit_on_signals(handle.clone());
             #[cfg(windows)]
@@ -2462,7 +2466,17 @@ pub fn run() {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
                     let cur = i18n::current();
-                    if lang.replace(cur) != Some(cur) {
+                    let prev_lang = lang.replace(cur);
+                    if prev_lang != Some(cur) {
+                        #[cfg(target_os = "macos")]
+                        if prev_lang.is_some() {
+                            let h = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Err(e) = tray::refresh_app_menu(&h) {
+                                    warn!("can't refresh macOS app menu: {e}");
+                                }
+                            });
+                        }
                         if let Some(w) = handle.get_webview_window(CONSOLE) {
                             let _ = w.set_title(&console_title());
                         }
