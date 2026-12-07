@@ -82,23 +82,38 @@ export function AuthShell({
   onToggleTheme,
   title,
   subtitle,
+  navigate,
   children,
 }: {
   theme: ThemeMode;
   onToggleTheme: () => void;
   title: string;
   subtitle: string;
+  navigate?: (to: string, opts?: { replace?: boolean }) => void;
   children: ReactNode;
 }) {
   const { lang, setLang, t } = useI18n();
+  const goHome = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!navigate) return;
+    e.preventDefault();
+    navigate("/");
+  };
   return (
     <div className="auth-page">
       <div className="auth-topbar">
-        <div className="mobile-brand">
+        <a
+          href="/"
+          className="mobile-brand"
+          style={{ color: "inherit", textDecoration: "none" }}
+          onClick={goHome}
+        >
           <img src="/icon.png" alt="" className="brand-logo" draggable={false} />
           <span>{t.common.appName}</span>
-        </div>
+        </a>
         <div style={{ display: "flex", gap: "8px" }}>
+          <a href="/" className="btn btn-ghost btn-sm" onClick={goHome}>
+            <span>{t.common.backToHome}</span>
+          </a>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onToggleTheme}>
             {theme === "dark" ? <IconSun /> : <IconMoon />}
             <span>{theme === "dark" ? t.common.lightTheme : t.common.darkTheme}</span>

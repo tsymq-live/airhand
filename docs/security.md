@@ -25,7 +25,7 @@ Sessions layer E2EE over relay TLS (`crates/airhand-proto/src/handshake.rs`):
 
 ## Account authentication and E2EE isolation
 
-- Control plane (**TCP 8443**) hashes passwords with **Argon2id**, stores bearer (`ahs_*`), device binding (`ahd_*`), and exchange tickets as **SHA-256 hashes** in `airhand.db`, and uses cert pinning/TOFU or OS CA roots.
+- Control plane (**TCP 8091**) hashes passwords with **Argon2id**, stores bearer (`ahs_*`), device binding (`ahd_*`), and exchange tickets as **SHA-256 hashes** in `airhand.db`, and uses cert pinning/TOFU or OS CA roots.
 - OAuth (Google/GitHub/WeChat) uses `state` + PKCE (`S256`) and single-use `POST /api/auth/ticket/exchange`.
 - Account sign-in never uploads E2EE private keys (`config.toml` / mobile private storage / `controller-key.txt`); guest relay throttling operates purely on ciphertext forwarding.
 

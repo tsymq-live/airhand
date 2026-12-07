@@ -81,4 +81,4 @@ export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹>
 cargo build --release -p airhand-server
 ```
 
-`airhand-server` 从 `AIRHAND_HTTP_ROOT` 或按序探测 `./admin`、`/usr/share/airhand/admin`、`admin/dist` 提供静态资源；根目录 `Dockerfile` 打包上述产物并暴露 `4433/udp` 与 `8443/tcp`。
+`airhand-server` 从 `AIRHAND_HTTP_ROOT` 或按序探测 `./admin`、`/usr/share/airhand/admin`、`admin/dist` 提供静态资源；根目录 `Dockerfile` 打包上述产物并暴露 `4433/udp` 与 `8091/tcp`。

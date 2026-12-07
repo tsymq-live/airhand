@@ -730,7 +730,10 @@ final class AccountManager {
     }
 
     func oauthUrl(_ provider: String, start: BrowserLoginStart) -> String {
-        let baseRaw = start.resolvedApiUrl ?? apiUrl ?? start.loginUrl.components(separatedBy: "/login").first ?? ""
+        let fallbackBase = start.loginUrl.contains("/manage/login")
+            ? start.loginUrl.components(separatedBy: "/manage/login").first
+            : start.loginUrl.components(separatedBy: "/login").first
+        let baseRaw = start.resolvedApiUrl ?? apiUrl ?? fallbackBase ?? ""
         let base = baseRaw.hasSuffix("/") ? String(baseRaw.dropLast()) : baseRaw
         let t = start.ticketId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.ticketId
         let s = start.pollSecret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? start.pollSecret

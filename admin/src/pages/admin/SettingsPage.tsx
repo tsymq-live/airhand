@@ -284,7 +284,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="set-public-url">{t.settings.publicApiUrl}</label>
-                    <input id="set-public-url" className="input mono" value={publicApiUrl} onChange={(e) => setPublicApiUrl(e.target.value)} placeholder="https://relay.example.com:8443" />
+                    <input id="set-public-url" className="input mono" value={publicApiUrl} onChange={(e) => setPublicApiUrl(e.target.value)} placeholder="https://relay.example.com:8091" />
                     <span className="field-hint">{t.settings.publicApiUrlHint}</span>
                   </div>
                 </div>
@@ -347,7 +347,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
                   <div style={{ display: "flex", alignItems: "center", gap: "8px" }}><IconMail /><h2 className="card-title">{t.settings.emailSectionTitle}</h2></div>
                   <p className="small muted" style={{ margin: "4px 0 0" }}>{t.settings.emailSectionDesc}</p>
                 </div>
-                {navigate ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate("/admin/logs?tab=email")}>{t.settings.viewEmailLogs}</button> : null}
+                {navigate ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate("/manage/admin/logs?tab=email")}>{t.settings.viewEmailLogs}</button> : null}
               </div>
 
               <div className="form-stack">

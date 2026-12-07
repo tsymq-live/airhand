@@ -856,7 +856,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
     }
 
     fun oauthUrl(provider: String, start: BrowserLoginStart): String {
-        val base = (start.resolvedApiUrl ?: _state.value.apiUrl ?: start.loginUrl.substringBefore("/login")).trimEnd('/')
+        val base = (start.resolvedApiUrl ?: _state.value.apiUrl ?: start.loginUrl.substringBefore("/manage/login").substringBefore("/login")).trimEnd('/')
         val encodedTicket = java.net.URLEncoder.encode(start.ticketId, "UTF-8")
         val encodedSecret = java.net.URLEncoder.encode(start.pollSecret, "UTF-8")
         return "$base/api/auth/oauth/$provider/start?ticket=$encodedTicket&poll_secret=$encodedSecret"

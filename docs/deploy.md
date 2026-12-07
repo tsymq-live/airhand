@@ -4,16 +4,17 @@
 
 ## Relay server
 
-Listens on **UDP 4433** (QUIC signaling/relay) and **TCP 8443** (dual HTTP/HTTPS account API + `admin/` SPA, mapped to host `TCP 8091` by `docker-compose.yml`). Generates self-signed cert/key and `airhand.db` in `data/` on first run — **keep `data/`** (holds cert fingerprint identity, fixed/retired control codes, and account/node tables). Open `https://<host>:8091` (or `http://`) to finish `/setup`. Upgrade server, `web/`, and clients together (signaling v12 / [frame streams](architecture.md#frame-streams-and-reference-invalidation)); back up `data/` before upgrading as DB migrations prevent downgrade.
+Listens on **UDP 4433** (QUIC signaling/relay) and **TCP 8091** (dual HTTP/HTTPS serving the official website at `/`, account API at `/api/*`, and `admin/` SPA at `/manage`, mapped 1:1 to host `TCP 8091` by `docker-compose.yml`). Generates self-signed cert/key and `airhand.db` in `data/` on first run — **keep `data/`** (holds cert fingerprint identity, fixed/retired control codes, and account/node tables). Open `https://<host>:8091` (or `http://`) for the website, and `/manage` (`/manage/setup`) to finish initial setup. Upgrade server, `web/`, and clients together (signaling v12 / [frame streams](architecture.md#frame-streams-and-reference-invalidation)); back up `data/` before upgrading as DB migrations prevent downgrade.
 
 | Variable | Default | Description |
 |---|---|---|
 | `AIRHAND_LISTEN` | `0.0.0.0:4433` | QUIC UDP listen address |
 | `AIRHAND_PORT` | `4433` | Compose published UDP port |
-| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8443` | Dual HTTP/HTTPS control plane & admin UI (`off`/`disabled`/`none` disables) |
+| `AIRHAND_HTTP_LISTEN` | `0.0.0.0:8091` | Dual HTTP/HTTPS website, control plane & admin UI (`off`/`disabled`/`none` disables) |
 | `AIRHAND_HTTP_PORT` | `8091` | Compose published TCP port (update `AIRHAND_API_URL` if changed) |
-| `AIRHAND_HTTP_ROOT` | auto-probed | Admin static root (`./admin`, `/usr/share/airhand/admin`, `admin/dist`) |
+| `AIRHAND_HTTP_ROOT` | auto-probed | Website & admin static root (`./admin`, `/usr/share/airhand/admin`, `admin/dist`) |
 | `AIRHAND_API_URL` | empty | Public control-plane URL sent in `ServerHello` & used for OAuth callbacks |
+| `AIRHAND_GITHUB_REPO` | `tsymq-live/airhand` | GitHub repository queried by `GET /api/releases/latest` for homepage client downloads (`off`/`disabled`/`none` disables upstream fetch) |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem`, `data/key.pem` (`/data/...` in Docker) | Auto-generated TLS cert/key |
 | `AIRHAND_HTTP_CERT` / `AIRHAND_HTTP_KEY` | reuses `AIRHAND_CERT`/`KEY` | Optional separate HTTPS cert/key |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs for generated cert |
@@ -36,7 +37,7 @@ echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/s
 
 ## Web console (Docker)
 
-Runs the controller in Docker and exposes the React console on one HTTP+HTTPS port (`8090` host → `8080` container):
+Runs the controller in Docker and exposes the React console on one HTTP+HTTPS port (`8090` host → `8090` container):
 
 ```bash
 cd web
@@ -63,8 +64,8 @@ Access via `http://localhost:8090` locally or `https://<host>:8090` remotely (We
 - Each tab is a separate session; browser confirms closing active sessions and auto-reconnects on transient drops.
 - Frame ACKs wait for browser receipt, so latency reflects relay-to-host + service-to-browser RTT (deploy near browsers).
 - Clipboard: Chrome/Edge prompt once for `readText`; Firefox syncs remote→local only. Fullscreen Chrome/Edge lock system shortcuts (`Win`, `Alt+Tab`).
-- Reverse proxy: proxy HTTP to `:8080`, forward WebSockets (`/ws`), and preserve `Host` (or `X-Forwarded-Host`). Sub-paths work.
-- Image (`ghcr.io/tsymq-live/airhand-plus-web`, ~30 MB, distroless/root) needs outbound UDP (`4433`), outbound TCP (`8091` or `AIRHAND_API_URL` if accounts used), and inbound `8080/tcp`.
+- Reverse proxy: proxy HTTP to `:8090`, forward WebSockets (`/ws`), and preserve `Host` (or `X-Forwarded-Host`). Sub-paths work.
+- Image (`ghcr.io/tsymq-live/airhand-plus-web`, ~30 MB, distroless/root) needs outbound UDP (`4433`), outbound TCP (`8091` or `AIRHAND_API_URL` if accounts used), and inbound `8090/tcp`.
 
 ## Images and upgrades
 
@@ -73,4 +74,4 @@ Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/ai
 - **Upgrade** (back up relay `data/` first): `docker compose pull && docker compose up -d`
 - **Pin version**: set `AIRHAND_VERSION=0.4.2` in `.env` (`web/.env` for web console)
 - **Build from source**: `docker compose up -d --build`
-- **Direct Docker run**: `docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8443:8443/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`
+- **Direct Docker run**: `docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8091:8091/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

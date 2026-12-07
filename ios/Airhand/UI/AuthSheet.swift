@@ -40,7 +40,11 @@ struct AuthSheet: View {
     private var regMode: String { AccountManager.normalizedRegistrationMode(acct.serverInfo?.registrationMode) }
     private var verifyEmailOnRegister: Bool { acct.serverInfo?.email.verifyOnRegister == true }
     private var passwordResetEnabled: Bool { acct.serverInfo?.email.passwordResetEnabled == true }
-    private var portalUrl: String? { acct.apiUrl ?? acct.serverInfo?.publicApiUrl }
+    private var portalUrl: String? {
+        guard var base = acct.apiUrl ?? acct.serverInfo?.publicApiUrl else { return nil }
+        while base.hasSuffix("/") { base.removeLast() }
+        return "\(base)/manage"
+    }
     private var langTag: String { L.zh ? "zh" : "en" }
 
     var body: some View {

@@ -32,7 +32,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
   const isDisabled = health.registrationMode === "admin_only";
   const needsInvite = health.registrationMode === "invite";
   const verifyEmail = Boolean(health.email?.verifyOnRegister);
-  const loginHref = ticketId ? `/login?ticketId=${encodeURIComponent(ticketId)}` : "/login";
+  const loginHref = ticketId ? `/manage/login?ticketId=${encodeURIComponent(ticketId)}` : "/manage/login";
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -63,7 +63,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
   };
 
   return (
-    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.registerTitle} subtitle={t.auth.registerSubtitle}>
+    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.registerTitle} subtitle={t.auth.registerSubtitle} navigate={navigate}>
       {approved ? (
         <AuthBanner kind="good" title={t.auth.desktopApprovedTitle} desc={t.auth.desktopApprovedDesc} />
       ) : isDisabled ? (
@@ -123,7 +123,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
               {submitting ? t.common.loading : t.auth.registerSubmit}
             </button>
           </form>
-          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={needsInvite ? inviteCode.trim() || undefined : undefined} redirect={ticketId ? "/login?approved=1" : undefined} />
+          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={needsInvite ? inviteCode.trim() || undefined : undefined} redirect={ticketId ? "/manage/login?approved=1" : undefined} />
           <div style={{ marginTop: "18px", textAlign: "center" }}>
             <a href={loginHref} className="small" onClick={(e) => { e.preventDefault(); navigate(loginHref); }}>{t.auth.goToLogin}</a>
           </div>

@@ -25,7 +25,7 @@ Airhand Plus 将**被控端**与**控制端**合二为一，通过自建**中转
 
 - **Windows 服务与虚拟屏**：SYSTEM 服务支持 UAC/锁屏/登录界面；内置 MttVDD 支持熄屏被控、按需创建**自定义虚拟显示器**（最多 4 路，`640×480`–`7680×4320`）及一键**防窥模式**（物理屏黑屏、屏蔽本机键鼠、退出前自动锁屏）。
 - **macOS 被控端**：ScreenCaptureKit + VideoToolbox、接电源合盖虚拟屏、可选暂停 AWDL 消除 Wi-Fi 周期卡顿、三层防窥遮挡。
-- **多节点中继、账号与管理后台**：`airhand-server` 支持 `full` / `control` / 无状态 `relay` 模式；内置 HTTP/HTTPS 控制面（`TCP 8443`，Docker 宿主 `8091`）提供账号注册登录（开放/邀请/仅管理员、Google/GitHub/微信 OAuth、邮箱验证码）、主机绑定（支持同账号免配对）、云端分组、游客限速与翡翠绿主题管理后台。
+- **多节点中继、账号与管理后台**：`airhand-server` 支持 `full` / `control` / 无状态 `relay` 模式；内置 HTTP/HTTPS 控制面（`TCP 8091`）在根路径 `/` 提供软件官网，并在 `/manage` 提供账号注册登录（开放/邀请/仅管理员、Google/GitHub/微信 OAuth、邮箱验证码）、主机绑定（支持同账号免配对）、云端分组、游客限速与翡翠绿主题管理后台。
 - **控制台与网页控制台**：多标签与多屏总览 React 界面（`client/`），支持独立窗口弹出、单设备偏好云同步、四级可静音提示，以及容器化**网页控制台**（`TCP 8090`，按浏览器隔离会话）。
 - **远程终端**：从电脑或手机直接打开被控端当前登录用户的命令行（`claude`、`codex` 等），不传画面、断线保留 30 分钟。
 - **声音、麦克风与手柄**：48 kHz Opus 系统声音（RED 冗余 + 自适应抖动缓冲 + 可选音画同步）；控制端麦克风（`Airhand Plus Microphone`，通过 `airhand-dock`/usbip-win2、Core Audio tap 或 PipeWire）；有线 Xbox 360 手柄与震动回传（含手机端屏幕手柄）。
@@ -53,7 +53,7 @@ flowchart LR
     relay["中转与信令 (airhand-server · UDP 4433)"]
     edge["边缘节点 (--mode relay · UDP 4433)"]
     ctrl["控制端 (桌面/网页/Android/iOS)"]
-    dash["账号 API 与管理后台 (TCP 8091→8443)"]
+    dash["软件官网、账号 API 与管理后台 (TCP 8091)"]
     host <-->|"QUIC"| relay
     relay <-->|"QUIC"| ctrl
     host <-. "QUIC + Ed25519 票据" .-> edge
@@ -67,7 +67,7 @@ flowchart LR
 
 ## 快速开始
 
-准备：开放 **UDP 4433**（启用账号/管理后台需开放 **TCP 8091**）的 Docker 宿主机；构建客户端需 Rust、Node.js 20+ 与 CMake（[依赖](docs/building.zh-CN.md#依赖)）。
+准备：开放 **UDP 4433**（启用官网/账号/管理后台需开放 **TCP 8091**）的 Docker 宿主机；构建客户端需 Rust、Node.js 20+ 与 CMake（[依赖](docs/building.zh-CN.md#依赖)）。
 
 ### 1. 部署中转服务器
 
@@ -77,7 +77,7 @@ docker compose up -d
 docker compose logs airhand-plus | grep fingerprint
 ```
 
-请保留 `data/`（含证书与 `airhand.db`）。打开 `https://<服务器>:8091`（或 `http://`）初始化管理员账号；多节点可通过 `AIRHAND_MODE=full|control|relay` 配置，详见[部署](docs/deploy.zh-CN.md#中转服务器)。
+请保留 `data/`（含证书与 `airhand.db`）。打开 `https://<服务器>:8091`（或 `http://`）查看软件官网，访问 `/manage`（`/manage/setup`）初始化管理员账号；多节点可通过 `AIRHAND_MODE=full|control|relay` 配置，详见[部署](docs/deploy.zh-CN.md#中转服务器)。
 
 ### 2. 构建客户端
 
@@ -108,7 +108,7 @@ cd web && AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docke
 | 文档 | 内容 |
 |---|---|
 | [使用指南](docs/usage.zh-CN.md) | 托盘与控制台、Windows 安装/虚拟屏、`config.toml`、卸载、外设、终端 |
-| [部署](docs/deploy.zh-CN.md) | 中转配置（UDP 4433 / TCP 8091/8443）、网页控制台、镜像升级 |
+| [部署](docs/deploy.zh-CN.md) | 中转配置（UDP 4433 / TCP 8091）、网页控制台（TCP 8090）、镜像升级 |
 | [Android](docs/android.zh-CN.md) | 手机/平板/电视、手势、游戏按键、共享屏幕、存储 |
 | [iOS](docs/ios.zh-CN.md) | iPhone/iPad 操作、屏幕广播扩展、构建与测试 |
 | [构建](docs/building.zh-CN.md) | 各平台依赖、编译选项、签名、服务端/管理后台构建 |
@@ -128,7 +128,7 @@ cd web && AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docke
 |---|---|
 | `crates/` | `airhand-proto`（协议）、`airhand-link`（链路/加密/主机/控制台）、`airhand-mobile`（手机核心）、`airhand-dock`（虚拟 USB 手柄/麦） |
 | `server/` | 中转与控制面服务器（`full`/`control`/`relay`） |
-| `admin/` | 账号与管理后台 SPA（托管于 TCP 8443 / 8091） |
+| `admin/` | 官网（`/`）与账号/管理后台 SPA（`/manage`，托管于 TCP 8091） |
 | `web/` | 网页控制台服务 |
 | `client/` | Tauri (Rust) + React 桌面客户端 |
 | `android/` | Kotlin/Compose 应用与 JNI 包装 |

@@ -187,7 +187,7 @@ fun AuthDialog(
     val regMode = AccountAuthRules.normalizeRegistrationMode(acct.serverInfo?.registrationMode)
     val verifyEmailOnRegister = acct.serverInfo?.email?.verifyOnRegister == true
     val passwordResetEnabled = acct.serverInfo?.email?.passwordResetEnabled == true
-    val portalUrl = acct.apiUrl ?: acct.serverInfo?.publicApiUrl
+    val portalUrl = (acct.apiUrl ?: acct.serverInfo?.publicApiUrl)?.trimEnd('/')?.let { "$it/manage" }
 
     fun resetEmailState() {
         emailCode = ""

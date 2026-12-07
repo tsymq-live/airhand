@@ -2,6 +2,7 @@ mod admin;
 mod auth;
 mod devices;
 mod nodes;
+mod releases;
 pub mod tls_dual;
 
 #[cfg(test)]
@@ -49,6 +50,7 @@ pub struct HttpState {
     pub auth_limiter: Arc<AuthRateLimiter>,
     pub email_limiter: Arc<EmailSendRateLimiter>,
     pub http_client: reqwest::Client,
+    pub release_cache: Arc<tokio::sync::RwLock<Option<releases::CachedRelease>>>,
 }
 
 impl HttpState {
@@ -63,6 +65,7 @@ impl HttpState {
             auth_limiter: Arc::new(AuthRateLimiter::default()),
             email_limiter: Arc::new(EmailSendRateLimiter::default()),
             http_client: crate::oauth::build_http_client()?,
+            release_cache: Arc::new(tokio::sync::RwLock::new(None)),
         })
     }
 
@@ -396,6 +399,7 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
     let path = req.uri().path();
     let is_api = path.starts_with("/api/");
     let is_immutable = !is_api && path.contains("/assets/");
+    let is_public_media = !is_api && (path == "/icon.png" || path.starts_with("/screenshots/"));
     let mut resp = next.run(req).await;
     if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
         return resp;
@@ -424,6 +428,8 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
             "no-store"
         } else if is_immutable {
             "public, max-age=31536000, immutable"
+        } else if is_public_media {
+            "public, max-age=86400"
         } else {
             "no-cache"
         }),
@@ -468,10 +474,11 @@ async fn index_placeholder(
     <h1>Airhand Plus Account &amp; Relay Control Plane</h1>
     <p>Server API backend is running (Signal protocol v{sig_ver}, registration mode: <code>{mode}</code>).</p>
     {setup_hint}
-    <p>Build <code>admin/</code> or set <code>AIRHAND_HTTP_ROOT</code> to serve the Web Admin &amp; Account Portal UI.</p>
+    <p>Build <code>admin/</code> or set <code>AIRHAND_HTTP_ROOT</code> to serve the official homepage at <code>/</code> and the Web Admin &amp; Account Portal at <code>/manage</code>.</p>
     <ul>
       <li><a href="/api/health">GET /api/health</a></li>
       <li><a href="/api/setup/status">GET /api/setup/status</a></li>
+      <li><a href="/api/releases/latest">GET /api/releases/latest</a></li>
     </ul>
   </div>
 </body>
@@ -491,6 +498,7 @@ pub fn router(state: HttpState) -> Router {
 pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Router {
     let base = Router::new()
         .route("/api/health", get(auth::health))
+        .route("/api/releases/latest", get(releases::latest))
         .route("/api/setup/status", get(auth::setup_status))
         .route("/api/setup", post(auth::complete_setup))
         .route("/api/auth/register", post(auth::register))

@@ -124,15 +124,15 @@ export function LoginPage({
     try { await onSignOut(); } finally { setSwitchingAccount(false); }
   };
 
-  const registerHref = ticketId ? `/register?ticketId=${encodeURIComponent(ticketId)}` : "/register";
+  const registerHref = ticketId ? `/manage/register?ticketId=${encodeURIComponent(ticketId)}` : "/manage/register";
 
   return (
-    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.loginTitle} subtitle={t.auth.loginSubtitle}>
+    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.loginTitle} subtitle={t.auth.loginSubtitle} navigate={navigate}>
       {approved ? (
         <div className="form-stack">
           <AuthBanner kind="good" title={t.auth.desktopApprovedTitle} desc={t.auth.desktopApprovedDesc} />
           {currentUser ? (
-            <button type="button" className="btn btn-secondary btn-full" onClick={() => navigate(currentUser.role === "admin" ? "/admin" : "/account/devices", { replace: true })}>
+            <button type="button" className="btn btn-secondary btn-full" onClick={() => navigate(currentUser.role === "admin" ? "/manage/admin" : "/manage/account/devices", { replace: true })}>
               {currentUser.role === "admin" ? t.nav.overview : t.nav.myDevices}
             </button>
           ) : null}
@@ -193,14 +193,14 @@ export function LoginPage({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                 <label className="field-label" htmlFor="login-password">{t.auth.password}</label>
                 {health.email?.passwordResetEnabled ? (
-                  <a href="/forgot-password" className="small" onClick={(e) => { e.preventDefault(); navigate("/forgot-password"); }}>{t.auth.forgotPassword}</a>
+                  <a href="/manage/forgot-password" className="small" onClick={(e) => { e.preventDefault(); navigate("/manage/forgot-password"); }}>{t.auth.forgotPassword}</a>
                 ) : null}
               </div>
               <input id="login-password" type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
             </div>
             <button type="submit" className="btn btn-primary btn-full" disabled={submitting}>{submitting ? t.common.loading : t.auth.loginSubmit}</button>
           </form>
-          <OAuthButtons oauth={health.oauth} ticketId={ticketId} redirect={ticketId ? "/login?approved=1" : redirectTo} />
+          <OAuthButtons oauth={health.oauth} ticketId={ticketId} redirect={ticketId ? "/manage/login?approved=1" : redirectTo} />
           {health.registrationMode !== "admin_only" ? (
             <div style={{ marginTop: "18px", textAlign: "center" }}>
               <a href={registerHref} className="small" onClick={(e) => { e.preventDefault(); navigate(registerHref); }}>{t.auth.goToRegister}</a>

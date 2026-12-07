@@ -7,7 +7,7 @@
 ```mermaid
 flowchart LR
     host["<b>Host</b> (Win/Mac/Linux/Android/iOS)<br>DXGI/SCK/X11/MediaProjection + GPU/OpenH264 + Opus + Input"]
-    relay["<b>airhand-server</b><br>QUIC signaling/relay (UDP 4433) + HTTP/HTTPS & admin/ (TCP 8443)"]
+    relay["<b>airhand-server</b><br>QUIC signaling/relay (UDP 4433) + HTTP/HTTPS & admin/ (TCP 8091)"]
     ctrl["<b>Controller</b> (Desktop/Web/Android/iOS)<br>WebCodecs/MediaCodec/VideoToolbox + local cursor + jitter audio"]
     host <-->|"QUIC + TLS 1.3"| relay
     relay <-->|"QUIC + TLS 1.3"| ctrl
@@ -15,7 +15,7 @@ flowchart LR
     host <-. "Direct hole-punched QUIC" .-> ctrl
 ```
 
-- **Signaling (v12)**: Bidirectional QUIC stream #0 exchanges `ClientHello`/`ServerHello` (carrying optional `auth_token`, returning `api_url`, `registration_mode`, guest throttling, and multi-node discovery/tickets). `ClientMsg::Connect` bundles `init` (and `same_account` check), forwarded in `ServerMsg::Incoming` so the host answers in 1 RTT. Long-lived connections push `DeviceStatus`, `DeviceUnbound`, and honor `RefreshAuth`. TCP `8443` serves `/api/*` + embedded `admin/` SPA backed by `airhand.db`.
+- **Signaling (v12)**: Bidirectional QUIC stream #0 exchanges `ClientHello`/`ServerHello` (carrying optional `auth_token`, returning `api_url`, `registration_mode`, guest throttling, and multi-node discovery/tickets). `ClientMsg::Connect` bundles `init` (and `same_account` check), forwarded in `ServerMsg::Incoming` so the host answers in 1 RTT. Long-lived connections push `DeviceStatus`, `DeviceUnbound`, and honor `RefreshAuth`. TCP `8091` serves the official homepage at `/`, `/api/*`, and the embedded `admin/` SPA at `/manage` backed by `airhand.db`.
 - **Session lanes**: Unidirectional streams start with `session_id (u64 LE) | lane (u8)`: Control (`0`, persistent), Bulk (`1`, persistent), Video (`2–5`, one stream per frame), Files (`6`, one stream per fetch). Relay prioritizes by lane and throttles guest sessions if configured without reading ciphertext. Ending either Control stream terminates the session (`crates/airhand-proto/src/stream.rs`).
 - **E2EE & datagrams**: After Noise handshake, all frames/datagrams are AES-256-GCM sealed. Control/bulk enforce sequential counters; video/audio accept out-of-order packets within a replay window. QUIC datagrams (`session_id | kind | ciphertext`) carry audio (with RED copies of 2 prior packets), pings/pongs, ACKs, and probes (`crates/airhand-proto/src/datagram.rs`).
 - **Shared cores & UI parity**: `airhand_link::host` drives desktop/Android/iOS hosts via `host::Platform` (`host::serve`, `host::Outbox`, `host::pairing`, `InputClock` 2 s stale-input guard). Desktop/web consoles speak JSON/binary over WebSocket (`crates/airhand-link/src/console.rs`); mobile uses `airhand-mobile` (JNI / C ABI). `crates/airhand-link/tests/protocol.json` validates cross-language parity.

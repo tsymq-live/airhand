@@ -42,13 +42,13 @@ RUN apt-get update \
 COPY ${SERVER_BIN} /usr/local/bin/airhand-server
 COPY --from=ui /ui/dist /usr/share/airhand/admin
 ENV AIRHAND_LISTEN=0.0.0.0:4433 \
-    AIRHAND_HTTP_LISTEN=0.0.0.0:8443 \
+    AIRHAND_HTTP_LISTEN=0.0.0.0:8091 \
     AIRHAND_HTTP_ROOT=/usr/share/airhand/admin \
     AIRHAND_CERT=/data/cert.pem \
     AIRHAND_KEY=/data/key.pem \
     RUST_LOG=info
 VOLUME ["/data"]
-EXPOSE 4433/udp 8443/tcp
+EXPOSE 4433/udp 8091/tcp
 ENTRYPOINT ["/usr/local/bin/airhand-server"]
 
 # ── 运行（debian:bookworm-slim，以 root 运行）──────────────
@@ -60,11 +60,11 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifi
 COPY --from=builder /airhand-server /usr/local/bin/airhand-server
 COPY --from=ui /ui/dist /usr/share/airhand/admin
 ENV AIRHAND_LISTEN=0.0.0.0:4433 \
-    AIRHAND_HTTP_LISTEN=0.0.0.0:8443 \
+    AIRHAND_HTTP_LISTEN=0.0.0.0:8091 \
     AIRHAND_HTTP_ROOT=/usr/share/airhand/admin \
     AIRHAND_CERT=/data/cert.pem \
     AIRHAND_KEY=/data/key.pem \
     RUST_LOG=info
 VOLUME ["/data"]
-EXPOSE 4433/udp 8443/tcp
+EXPOSE 4433/udp 8091/tcp
 ENTRYPOINT ["/usr/local/bin/airhand-server"]

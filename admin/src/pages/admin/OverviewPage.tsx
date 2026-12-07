@@ -54,11 +54,11 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
   const serverMode = data?.serverMode ?? health.serverMode ?? "full";
 
   const kpis = data ? [
-    { to: "/admin/devices", label: t.overview.kpiOnlineHosts, icon: <IconDevices />, val: data.onlineHostCount, sub: `${t.overview.fixedCodes}: ${data.stats.fixed} / ${data.stats.retired}` },
-    { to: "/admin/sessions", label: t.overview.kpiActiveSessions, icon: <IconSessions />, val: data.activeSessionCount, sub: t.overview.kpiStartingSuffix.replace("{n}", String(data.stats.starting)) },
-    { to: "/admin/users", label: t.overview.kpiRegisteredUsers, icon: <IconUsers />, val: data.userCount, sub: <>{t.overview.registrationMode}: <span className="badge badge-neutral">{data.settings.registrationMode}</span></> },
-    { to: "/admin/devices", label: t.overview.kpiBoundDevices, icon: <IconDatabase />, val: data.boundDeviceCount, sub: `${t.overview.kpiRelayTraffic}${formatBytes(data.relayTotalBytes)} / ${formatBytes(data.relayedFileBytes)}`, subNum: true },
-    { to: "/admin/nodes", label: t.overview.kpiRelayNodes, icon: <IconNodes />, val: `${nodesSummary.online} / ${nodesSummary.total}`, sub: t.overview.kpiNodesSummary.replace("{online}", String(nodesSummary.online)).replace("{draining}", String(nodesSummary.draining)).replace("{offline}", String(nodesSummary.offline)) },
+    { to: "/manage/admin/devices", label: t.overview.kpiOnlineHosts, icon: <IconDevices />, val: data.onlineHostCount, sub: `${t.overview.fixedCodes}: ${data.stats.fixed} / ${data.stats.retired}` },
+    { to: "/manage/admin/sessions", label: t.overview.kpiActiveSessions, icon: <IconSessions />, val: data.activeSessionCount, sub: t.overview.kpiStartingSuffix.replace("{n}", String(data.stats.starting)) },
+    { to: "/manage/admin/users", label: t.overview.kpiRegisteredUsers, icon: <IconUsers />, val: data.userCount, sub: <>{t.overview.registrationMode}: <span className="badge badge-neutral">{data.settings.registrationMode}</span></> },
+    { to: "/manage/admin/devices", label: t.overview.kpiBoundDevices, icon: <IconDatabase />, val: data.boundDeviceCount, sub: `${t.overview.kpiRelayTraffic}${formatBytes(data.relayTotalBytes)} / ${formatBytes(data.relayedFileBytes)}`, subNum: true },
+    { to: "/manage/admin/nodes", label: t.overview.kpiRelayNodes, icon: <IconNodes />, val: `${nodesSummary.online} / ${nodesSummary.total}`, sub: t.overview.kpiNodesSummary.replace("{online}", String(nodesSummary.online)).replace("{draining}", String(nodesSummary.draining)).replace("{offline}", String(nodesSummary.offline)) },
   ] : [];
 
   const serverRows: Array<[string, string, string?]> = data ? [

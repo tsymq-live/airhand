@@ -10,9 +10,10 @@ interface SetupPageProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onSetupComplete: (user: UserRecord) => void;
+  navigate?: (to: string, opts?: { replace?: boolean }) => void;
 }
 
-export function SetupPage({ theme, onToggleTheme, onSetupComplete }: SetupPageProps) {
+export function SetupPage({ theme, onToggleTheme, onSetupComplete, navigate }: SetupPageProps) {
   const { t } = useI18n();
   const { toast } = useToast();
   const [username, setUsername] = useState("");
@@ -43,7 +44,7 @@ export function SetupPage({ theme, onToggleTheme, onSetupComplete }: SetupPagePr
   };
 
   return (
-    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.setupTitle} subtitle={t.auth.setupSubtitle}>
+    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.setupTitle} subtitle={t.auth.setupSubtitle} navigate={navigate}>
       <form className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
         {error ? <div className="alert alert-danger">{error}</div> : null}
         <div className="field">

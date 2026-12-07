@@ -42,16 +42,16 @@ export function ForgotPasswordPage({ health, theme, onToggleTheme, navigate }: F
   };
 
   return (
-    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.forgotTitle} subtitle={t.auth.forgotSubtitle}>
+    <AuthShell theme={theme} onToggleTheme={onToggleTheme} title={t.auth.forgotTitle} subtitle={t.auth.forgotSubtitle} navigate={navigate}>
       {!health.email?.passwordResetEnabled ? (
         <div className="form-stack">
           <div className="alert alert-warn">{t.auth.forgotDisabled}</div>
-          <button type="button" className="btn btn-secondary btn-full" onClick={() => navigate("/login")}>{t.auth.backToLogin}</button>
+          <button type="button" className="btn btn-secondary btn-full" onClick={() => navigate("/manage/login")}>{t.auth.backToLogin}</button>
         </div>
       ) : done ? (
         <div className="form-stack">
           <div className="alert alert-good">{t.auth.forgotSuccess}</div>
-          <button type="button" className="btn btn-primary btn-full" onClick={() => navigate("/login", { replace: true })}>{t.auth.backToLogin}</button>
+          <button type="button" className="btn btn-primary btn-full" onClick={() => navigate("/manage/login", { replace: true })}>{t.auth.backToLogin}</button>
         </div>
       ) : (
         <form className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
@@ -81,7 +81,7 @@ export function ForgotPasswordPage({ health, theme, onToggleTheme, navigate }: F
             {submitting ? t.common.loading : t.auth.forgotSubmit}
           </button>
           <div style={{ marginTop: "6px", textAlign: "center" }}>
-            <a href="/login" className="small" onClick={(e) => { e.preventDefault(); navigate("/login"); }}>{t.auth.backToLogin}</a>
+            <a href="/manage/login" className="small" onClick={(e) => { e.preventDefault(); navigate("/manage/login"); }}>{t.auth.backToLogin}</a>
           </div>
         </form>
       )}
