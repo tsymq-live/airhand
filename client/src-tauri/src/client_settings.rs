@@ -481,8 +481,8 @@ pub struct LockVerifyResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProxyMode {
-    None,
     #[default]
+    None,
     System,
     Http,
     Https,
@@ -543,7 +543,7 @@ impl std::fmt::Debug for ProxyConfig {
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
-            mode: ProxyMode::System,
+            mode: ProxyMode::None,
             host: String::new(),
             port: 0,
             username: String::new(),
@@ -1243,5 +1243,14 @@ mod tests {
         .sanitized();
         assert_eq!(kb.mac.remote_ctrl, "meta");
         assert_eq!(kb.mac.remote_meta, "ctrl");
+    }
+
+    #[test]
+    fn proxy_defaults_to_direct() {
+        assert_eq!(ProxyMode::default(), ProxyMode::None);
+        let def = ProxyConfig::default();
+        assert_eq!(def.mode, ProxyMode::None);
+        assert!(def.to_ureq_proxy("https://api.github.com").unwrap().is_none());
+        assert!(def.to_socks5_for_link("relay.example.com:4433").is_none());
     }
 }

@@ -140,6 +140,8 @@ function settingsHarness() {
             onChangedCb = null;
           };
         },
+        setSecurity: (patch: any) => setSecurityImpl(patch),
+        setLockPassword: (cur: string | null, next: string | null) => setLockPasswordImpl(cur, next),
         hostAction: (action: string, value?: boolean) => {
           hostActionCalls.push({ action, value });
           return hostActionImpl(action, value);
@@ -149,8 +151,22 @@ function settingsHarness() {
     toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
   };
 
+  let setSecurityImpl: (patch: any) => Promise<any> = async (patch) => mkSnapshot({}, patch).security;
+  let setLockPasswordImpl: (cur: string | null, next: string | null) => Promise<any> = async (_cur, next) =>
+    mkSnapshot({}, {
+      hasLockPassword: next !== null,
+      appLockEnabled: next !== null,
+    }).security;
+
   loadLib("store.ts", sandbox, ["store", "emptyDraft", "isDesktop"]);
-  loadLib("actions.ts", sandbox, ["initSettings", "refreshSettings", "runHostSettingsAction"]);
+  loadLib("actions.ts", sandbox, [
+    "initSettings",
+    "refreshSettings",
+    "runHostSettingsAction",
+    "lockApp",
+    "saveSecuritySettings",
+    "setAppLockPassword",
+  ]);
 
   return {
     sandbox,
@@ -161,6 +177,12 @@ function settingsHarness() {
     },
     setHostActionImpl: (fn: (action: string, value?: boolean) => Promise<any>) => {
       hostActionImpl = fn;
+    },
+    setSecurityImpl: (fn: (patch: any) => Promise<any>) => {
+      setSecurityImpl = fn;
+    },
+    setLockPasswordImpl: (fn: (cur: string | null, next: string | null) => Promise<any>) => {
+      setLockPasswordImpl = fn;
     },
   };
 }
@@ -647,5 +669,63 @@ test("cancelConnect 取消正在进行的连接（云端设备刷新阶段与 se
     assert.equal(h.sandbox.store.get().sessions.length, 0);
     assert.equal(h.sandbox.store.get().draft.busy, false);
   }
+});
+
+test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性", async () => {
+  const h = settingsHarness();
+  h.setGetImpl(async () => mkSnapshot({}, { hasLockPassword: true, appLockEnabled: false }));
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  // 1. 有密码但未启用时，lockApp() 不会锁屏
+  h.sandbox.lockApp();
+  assert.equal(h.sandbox.store.get().appLocked, false);
+
+  // 2. 启用后，lockApp() 会锁屏
+  h.setSecurityImpl(async (patch) => ({ ...mkSnapshot({}, patch).security, hasLockPassword: true }));
+  await h.sandbox.saveSecuritySettings({
+    allowRemoteControl: true,
+    pairingRefresh: "never",
+    allowClipboardSync: true,
+    dndEnabled: false,
+    dndStart: "23:00",
+    dndEnd: "07:00",
+    appLockEnabled: true,
+    autoLockMinutes: 0,
+    appLockOnOpen: false,
+    lockOnEnd: false,
+    remoteTerminal: true,
+    privacyMode: false,
+  });
+  h.sandbox.lockApp();
+  assert.equal(h.sandbox.store.get().appLocked, true);
+
+  // 3. saveSecuritySettings 关闭 appLockEnabled 时会清理 appLocked
+  await h.sandbox.saveSecuritySettings({
+    allowRemoteControl: true,
+    pairingRefresh: "never",
+    allowClipboardSync: true,
+    dndEnabled: false,
+    dndStart: "23:00",
+    dndEnd: "07:00",
+    appLockEnabled: false,
+    autoLockMinutes: 0,
+    appLockOnOpen: false,
+    lockOnEnd: false,
+    remoteTerminal: true,
+    privacyMode: false,
+  });
+  assert.equal(h.sandbox.store.get().appLocked, false);
+
+  // 4. 首次设置密码自动启用后锁定，再清除密码会清理 appLocked
+  await h.sandbox.setAppLockPassword(null, "1234");
+  assert.equal(h.sandbox.store.get().settings.security.appLockEnabled, true);
+  h.sandbox.lockApp();
+  assert.equal(h.sandbox.store.get().appLocked, true);
+  await h.sandbox.setAppLockPassword("1234", null);
+  assert.equal(h.sandbox.store.get().settings.security.hasLockPassword, false);
+  assert.equal(h.sandbox.store.get().appLocked, false);
+
+  unlisten();
 });
 

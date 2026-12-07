@@ -373,10 +373,11 @@ class WebConsole extends ConsoleLink implements Backend {
           );
         }
       }
+      const hadPassword = cur.appLockPasswordHash !== null;
       const nextHash = newPassword === null ? null : await hashWebLockPassword(newPassword);
       const next: StoredWebSecurity = {
         ...cur,
-        appLockEnabled: nextHash ? cur.appLockEnabled : false,
+        appLockEnabled: nextHash ? (hadPassword ? cur.appLockEnabled : true) : false,
         appLockOnOpen: nextHash ? cur.appLockOnOpen : false,
         appLockPasswordHash: nextHash,
       };

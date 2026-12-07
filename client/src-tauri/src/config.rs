@@ -1767,14 +1767,23 @@ pub fn save_security(sec: &StoredSecurityConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn save_lock_password_hash(hash: Option<&str>) -> Result<StoredSecurityConfig> {
-    let mut next = security_config();
+fn apply_lock_password_hash(
+    mut next: StoredSecurityConfig,
+    hash: Option<&str>,
+) -> StoredSecurityConfig {
+    let had_password = next.app_lock_password_hash.is_some();
     next.app_lock_password_hash = hash.map(str::to_string);
     if next.app_lock_password_hash.is_none() {
         next.app_lock_enabled = false;
         next.app_lock_on_open = false;
+    } else if !had_password {
+        next.app_lock_enabled = true;
     }
-    let clean = next.sanitized();
+    next.sanitized()
+}
+
+pub fn save_lock_password_hash(hash: Option<&str>) -> Result<StoredSecurityConfig> {
+    let clean = apply_lock_password_hash(security_config(), hash);
     save_security(&clean)?;
     Ok(clean)
 }
@@ -3226,7 +3235,39 @@ mod tests {
         }
         let _guard = Guard(dir);
 
-        let mut doc: DocumentMut = template().parse().unwrap();
+        let tpl = template();
+        assert_eq!(parse(&tpl).unwrap().proxy.mode, ProxyMode::None);
+
+        let initial_sec = apply_lock_password_hash(StoredSecurityConfig::default(), Some("hash-1"));
+        assert!(initial_sec.app_lock_enabled);
+        assert!(!initial_sec.app_lock_on_open);
+        assert_eq!(initial_sec.app_lock_password_hash.as_deref(), Some("hash-1"));
+
+        let disabled_keep = apply_lock_password_hash(
+            StoredSecurityConfig {
+                app_lock_enabled: false,
+                app_lock_password_hash: Some("hash-1".into()),
+                ..Default::default()
+            },
+            Some("hash-2"),
+        );
+        assert!(!disabled_keep.app_lock_enabled);
+        assert_eq!(disabled_keep.app_lock_password_hash.as_deref(), Some("hash-2"));
+
+        let cleared_sec = apply_lock_password_hash(
+            StoredSecurityConfig {
+                app_lock_enabled: true,
+                app_lock_on_open: true,
+                app_lock_password_hash: Some("hash-2".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(!cleared_sec.app_lock_enabled);
+        assert!(!cleared_sec.app_lock_on_open);
+        assert_eq!(cleared_sec.app_lock_password_hash, None);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
 
         let disp = DisplaySettings {
             enhance: "high".into(),

@@ -1014,6 +1014,7 @@ export async function saveSecuritySettings(patch: SecuritySettingsPatch): Promis
   if (!api.settings?.setSecurity) return null;
   const saved = patchSettingsSlice("security", await api.settings.setSecurity(patch));
   disableClipboardSyncIfDisallowed(saved);
+  if (!saved.hasLockPassword || !saved.appLockEnabled) store.setAppLocked(false);
   return saved;
 }
 
@@ -1035,7 +1036,8 @@ export async function verifyAppLockPassword(password: string): Promise<LockVerif
 }
 
 export function lockApp() {
-  if (store.get().settings?.security?.hasLockPassword) store.setAppLocked(true);
+  const sec = store.get().settings?.security;
+  if (sec?.appLockEnabled && sec.hasLockPassword) store.setAppLocked(true);
 }
 
 export async function saveProxySettings(input: ProxySettingsInput): Promise<ProxySettingsView | null> {
