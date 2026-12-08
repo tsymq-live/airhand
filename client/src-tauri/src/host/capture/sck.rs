@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -20,7 +21,9 @@ use objc2_core_video::{
     CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use objc2_screen_capture_kit::{SCFrameStatus, SCStreamConfiguration, SCStreamOutputType};
+use objc2_screen_capture_kit::{
+    SCCaptureDynamicRange, SCFrameStatus, SCStreamConfiguration, SCStreamOutputType,
+};
 
 use super::{CaptureUpdate, Capturer, Frame, FramePool};
 use crate::host::macos::{self, Display};
@@ -30,7 +33,7 @@ use crate::host::{power, virtual_display};
 const LAYOUT_CHECK: Duration = Duration::from_secs(2);
 const STATE_CHECK: Duration = Duration::from_millis(500);
 const CURSOR_POLL: Duration = Duration::from_millis(50);
-const QUEUE_DEPTH: isize = 7;
+const QUEUE_DEPTH: isize = 4;
 
 #[derive(Clone)]
 pub struct GpuFrame {
@@ -58,6 +61,9 @@ impl GpuFrame {
     }
 
     pub(super) fn read_pixels(&self, out: &mut [u8]) -> Result<()> {
+        thread_local! {
+            static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
         let pb = &*self.buffer;
         let ro = CVPixelBufferLockFlags::ReadOnly;
         if unsafe { CVPixelBufferLockBaseAddress(pb, ro) } != 0 {
@@ -82,7 +88,9 @@ impl GpuFrame {
             })
         };
         match (plane(0), plane(1)) {
-            (Some(y), Some(uv)) => super::nv12_to_bgra(self.size(), y, uv, &mut Vec::new(), out),
+            (Some(y), Some(uv)) => {
+                SCRATCH.with(|s| super::nv12_to_bgra(self.size(), y, uv, &mut s.borrow_mut(), out))
+            }
             _ => Err(anyhow!("the frame has no pixel data")),
         }
     }
@@ -108,6 +116,7 @@ pub struct SckCapturer {
     stream: sck::Stream,
     inbox: Arc<Inbox>,
     fps: u8,
+    max_short: u16,
     first: bool,
     cursor: CursorReader,
     layout_checked: Instant,
@@ -151,6 +160,9 @@ impl SckCapturer {
             c.setQueueDepth(QUEUE_DEPTH);
             if objc2::available!(macos = 14.0) {
                 c.setPreservesAspectRatio(false);
+            }
+            if objc2::available!(macos = 15.0) {
+                c.setCaptureDynamicRange(SCCaptureDynamicRange::SDR);
             }
             c.setColorSpaceName(kCGColorSpaceSRGB);
             c.setShowsCursor(shows_cursor);
@@ -200,6 +212,7 @@ impl SckCapturer {
             stream,
             inbox,
             fps,
+            max_short,
             first: true,
             cursor: CursorReader::default(),
             layout_checked: Instant::now(),
@@ -305,6 +318,35 @@ impl Capturer for SckCapturer {
         if fps != self.fps {
             self.fps = fps;
             unsafe { self.config.setMinimumFrameInterval(frame_interval(fps)) };
+            self.stream.update(&self.config);
+        }
+    }
+
+    fn set_max_short(&mut self, max_short: u16) {
+        if max_short == self.max_short {
+            return;
+        }
+        let prev = crate::host::encoder::target_size(
+            self.display.width,
+            self.display.height,
+            self.max_short,
+        );
+        self.max_short = max_short;
+        let next =
+            crate::host::encoder::target_size(self.display.width, self.display.height, max_short);
+        if next != prev {
+            unsafe {
+                self.config.setWidth(next.0 as usize);
+                self.config.setHeight(next.1 as usize);
+            }
+            self.stream.update(&self.config);
+        }
+    }
+
+    fn set_shows_cursor(&mut self, shows_cursor: bool) {
+        if shows_cursor != self.shows_cursor {
+            self.shows_cursor = shows_cursor;
+            unsafe { self.config.setShowsCursor(shows_cursor) };
             self.stream.update(&self.config);
         }
     }

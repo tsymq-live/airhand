@@ -188,8 +188,9 @@ objc2-service-management = { version = "0.3", default-features = false, features
   "std", "SMAppService", "objc2", "objc2-foundation",
 ] }
 objc2-video-toolbox = { version = "0.3", default-features = false, features = [
-  "std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession",
-  "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
+  "std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTErrors",
+  "VTPixelTransferProperties", "VTPixelTransferSession", "VTSession", "VTVideoEncoderList",
+  "objc2-core-media", "objc2-core-video",
 ] }
 
 [dev-dependencies]

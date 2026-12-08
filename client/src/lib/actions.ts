@@ -7,6 +7,7 @@ import {
   type BrowserLoginPoll,
   type CloudDevicesSnapshot,
   type CloudSavedDevice,
+  type Codec,
   type ConfirmPasswordResetInput,
   type HostSettingsAction,
   type LockVerifyResult,

@@ -380,24 +380,45 @@ trait Capturer {
     ) -> anyhow::Result<CaptureUpdate>;
 
     fn set_fps(&mut self, _fps: u8) {}
+
+    fn set_max_short(&mut self, _max_short: u16) {}
+
+    fn set_shows_cursor(&mut self, _shows_cursor: bool) {}
 }
 
-type Key = (u8, u16, bool);
+type Key = (u8, bool);
 
 #[derive(Clone, Copy)]
 struct Want {
     fps: u8,
+    max_short: u16,
     draw: bool,
 }
 
+fn combine_max_short(values: impl IntoIterator<Item = u16>) -> u16 {
+    let mut best: Option<u16> = None;
+    for v in values {
+        if v == 0 {
+            return 0;
+        }
+        best = Some(best.map_or(v, |prev| prev.max(v)));
+    }
+    best.unwrap_or(0)
+}
+
 struct CaptureShared {
-    key: Key,
+    index: u8,
+    key_draw: AtomicBool,
     slot: FrameSlot,
     stop: AtomicBool,
     subs: Mutex<HashMap<u64, Want>>,
 }
 
 impl CaptureShared {
+    fn hub_key(&self) -> Key {
+        (self.index, self.key_draw.load(Ordering::Acquire))
+    }
+
     fn max_fps(&self) -> u8 {
         self.subs
             .lock()
@@ -407,6 +428,10 @@ impl CaptureShared {
             .max()
             .unwrap_or(30)
             .max(1)
+    }
+
+    fn desired_max_short(&self) -> u16 {
+        combine_max_short(self.subs.lock().unwrap().values().map(|w| w.max_short))
     }
 
     fn wants_drawn(&self) -> bool {
@@ -429,6 +454,56 @@ impl Subscription {
             w.fps = fps;
         }
     }
+
+    pub fn set_max_short(&self, max_short: u16) {
+        if let Some(w) = self.shared.subs.lock().unwrap().get_mut(&self.id) {
+            w.max_short = max_short;
+        }
+    }
+
+    pub fn try_set_draw(&self, draw: bool) -> bool {
+        if !cfg!(target_os = "macos") {
+            if let Some(w) = self.shared.subs.lock().unwrap().get_mut(&self.id) {
+                w.draw = draw;
+                return true;
+            }
+            return false;
+        }
+        let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
+        let mut subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner());
+        let old_draw = self.shared.key_draw.load(Ordering::Acquire);
+        if old_draw == draw {
+            if let Some(w) = subs.get_mut(&self.id) {
+                w.draw = draw;
+                return true;
+            }
+            return false;
+        }
+        if subs.len() != 1 || !subs.contains_key(&self.id) {
+            return false;
+        }
+        let new_key = (self.shared.index, draw);
+        if hub
+            .get(&new_key)
+            .and_then(Weak::upgrade)
+            .is_some_and(|s| !s.stop.load(Ordering::Acquire))
+        {
+            return false;
+        }
+        let old_key = (self.shared.index, old_draw);
+        if hub
+            .get(&old_key)
+            .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.shared)))
+        {
+            hub.remove(&old_key);
+        }
+        self.shared.key_draw.store(draw, Ordering::Release);
+        hub.insert(new_key, Arc::downgrade(&self.shared));
+        if let Some(w) = subs.get_mut(&self.id) {
+            w.draw = draw;
+        }
+        true
+    }
 }
 
 impl Drop for Subscription {
@@ -438,11 +513,12 @@ impl Drop for Subscription {
         subs.remove(&self.id);
         if subs.is_empty() {
             self.shared.stop.store(true, Ordering::Release);
+            let key = self.shared.hub_key();
             if hub
-                .get(&self.shared.key)
+                .get(&key)
                 .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.shared)))
             {
-                hub.remove(&self.shared.key);
+                hub.remove(&key);
             }
         }
     }
@@ -453,12 +529,13 @@ static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 
 pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription {
-    let key = if cfg!(target_os = "macos") {
-        (index, max_short, draw)
-    } else {
-        (index, 0, false)
+    let key_draw = cfg!(target_os = "macos") && draw;
+    let key = (index, key_draw);
+    let want = Want {
+        fps,
+        max_short,
+        draw,
     };
-    let want = Want { fps, draw };
     let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
     let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
     if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
@@ -472,7 +549,8 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
         return Subscription { shared, id };
     }
     let shared = Arc::new(CaptureShared {
-        key,
+        index,
+        key_draw: AtomicBool::new(key_draw),
         slot: FrameSlot::new(),
         stop: AtomicBool::new(false),
         subs: Mutex::new(HashMap::from([(id, want)])),
@@ -488,11 +566,12 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
         shared
             .slot
             .set_error(Some(format!("can't spawn capture thread: {e}")));
+        let hub_key = shared.hub_key();
         if hub
-            .get(&key)
+            .get(&hub_key)
             .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&shared)))
         {
-            hub.remove(&key);
+            hub.remove(&hub_key);
         }
     }
     Subscription { shared, id }
@@ -508,8 +587,15 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         }
     }
     let _stop = StopOnExit(&shared.stop);
-    let (index, max_short, system_cursor) = shared.key;
-    info!(screen = index, max_short, system_cursor, "capture started");
+    let index = shared.index;
+    let mut max_short = shared.desired_max_short();
+    let mut shows_cursor = cfg!(target_os = "macos") && shared.wants_drawn();
+    info!(
+        screen = index,
+        max_short,
+        system_cursor = shows_cursor,
+        "capture started"
+    );
     raise_priority();
     #[cfg(windows)]
     unsafe {
@@ -526,39 +612,58 @@ fn capture_loop(shared: Arc<CaptureShared>) {
     while !shared.stop.load(Ordering::Acquire) {
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match open(index, shared.max_fps(), max_short, system_cursor) {
-                Ok(c) => {
-                    failures = 0;
-                    fps = shared.max_fps();
-                    pacer.set_fps(fps);
-                    cap.insert(c)
-                }
-                Err(e) => {
-                    failures += 1;
-                    if failures == 1 || failures.is_multiple_of(20) {
-                        warn!(screen = index, "can't open capture: {e:#}");
+            None => {
+                let open_fps = shared.max_fps();
+                let open_short = shared.desired_max_short();
+                let open_cursor = cfg!(target_os = "macos") && shared.wants_drawn();
+                match open(index, open_fps, open_short, open_cursor) {
+                    Ok(c) => {
+                        failures = 0;
+                        fps = shared.max_fps();
+                        max_short = shared.desired_max_short();
+                        shows_cursor = cfg!(target_os = "macos") && shared.wants_drawn();
+                        pacer.set_fps(fps);
+                        cap.insert(c)
                     }
-                    let permission = super::missing_permission(&e);
-                    if permission || failures >= REPORT_AFTER {
-                        shared
-                            .slot
-                            .set_error((!permission).then(|| wire_detail(&e)));
-                    }
-                    for _ in 0..5 {
-                        if shared.stop.load(Ordering::Acquire) {
-                            break;
+                    Err(e) => {
+                        failures += 1;
+                        if failures == 1 || failures.is_multiple_of(20) {
+                            warn!(screen = index, "can't open capture: {e:#}");
                         }
-                        std::thread::sleep(Duration::from_millis(50));
+                        let permission = super::missing_permission(&e);
+                        if permission || failures >= REPORT_AFTER {
+                            shared
+                                .slot
+                                .set_error((!permission).then(|| wire_detail(&e)));
+                        }
+                        for _ in 0..5 {
+                            if shared.stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        continue;
                     }
-                    continue;
                 }
-            },
+            }
         };
         let max_fps = shared.max_fps();
         if max_fps != fps {
             fps = max_fps;
             c.set_fps(fps);
             pacer.set_fps(fps);
+        }
+        let desired_short = shared.desired_max_short();
+        if desired_short != max_short {
+            max_short = desired_short;
+            c.set_max_short(max_short);
+        }
+        if cfg!(target_os = "macos") {
+            let desired_cursor = shared.wants_drawn();
+            if desired_cursor != shows_cursor {
+                shows_cursor = desired_cursor;
+                c.set_shows_cursor(shows_cursor);
+            }
         }
         let wait = pacer.wait(Instant::now());
         if !wait.is_zero() {
@@ -778,5 +883,14 @@ mod tests {
             let e = Err::<(), _>(w).context("AcquireNextFrame").unwrap_err();
             assert_eq!(super::wire_detail(&e), "AcquireNextFrame: 0x887A0026");
         }
+    }
+
+    #[test]
+    fn combine_max_short_semantics() {
+        assert_eq!(super::combine_max_short([]), 0);
+        assert_eq!(super::combine_max_short([720]), 720);
+        assert_eq!(super::combine_max_short([720, 1080, 900]), 1080);
+        assert_eq!(super::combine_max_short([720, 0, 1080]), 0);
+        assert_eq!(super::combine_max_short([0]), 0);
     }
 }

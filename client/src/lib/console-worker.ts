@@ -2,7 +2,7 @@ import { AckCoalescer, ackMessage } from "./ack";
 import type { Codec } from "./api";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
-import { applyDecoderProfiles, supportedDecoders, type DecoderProfiles } from "./codec";
+import { applyDecoderProfiles, type DecoderProfiles } from "./codec";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
@@ -57,10 +57,6 @@ const MAX_BUFFERED = 2 * 1024 * 1024;
 const MAX_BUFFERED_FILES = 512 * 1024;
 const KEYFRAME_GAP_MS = 500;
 const STATS_MS = 1000;
-
-if (typeof VideoDecoder !== "undefined" && typeof supportedDecoders === "function") {
-  void supportedDecoders();
-}
 
 interface Chan {
   ch: number;

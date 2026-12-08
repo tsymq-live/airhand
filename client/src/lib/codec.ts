@@ -17,6 +17,7 @@ export interface DecoderProfile {
   codec: string;
   optimizeForLatency: boolean;
   format?: "annexb" | "hvcc";
+  hardwareAcceleration?: HardwareAcceleration;
 }
 
 export type DecoderProfiles = Partial<Record<Codec, DecoderProfile>>;
@@ -54,7 +55,10 @@ const PROBE_HVCC_H265: ProbeCandidate[] = [
 ];
 
 const PROBE_CANDIDATES: Record<Codec, ProbeCandidate[]> = {
-  h264: [{ codec: "avc1.640033", hw: "no-preference", latency: true }],
+  h264: [
+    { codec: "avc1.640033", hw: "prefer-hardware", latency: true },
+    { codec: "avc1.640033", hw: "no-preference", latency: true },
+  ],
   h265: PROBE_ANNEXB_H265,
   av1: [
     { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: true },
@@ -440,10 +444,28 @@ function minimalProbeHvcc(levelIdc: number): Uint8Array {
 }
 
 const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
-const isWebKitGtk = /Linux/.test(ua) && /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+
+export function isWebKitGtkUa(uaRaw: string): boolean {
+  return /Linux/.test(uaRaw) && /AppleWebKit/.test(uaRaw) && !/Chrome|Chromium|Edg\//.test(uaRaw);
+}
+
+export function isAppleWebKitUa(uaRaw: string): boolean {
+  return (
+    /(Macintosh|iPhone|iPad|iPod)/.test(uaRaw) &&
+    /AppleWebKit/.test(uaRaw) &&
+    !/Chrome|Chromium|Edg\/|OPR\/|Firefox\//.test(uaRaw)
+  );
+}
+
+export function prefersHvccFirst(uaRaw = ua): boolean {
+  return isWebKitGtkUa(uaRaw) || isAppleWebKitUa(uaRaw);
+}
+
+const isWebKitGtk = isWebKitGtkUa(ua);
 let needsAvc = isWebKitGtk;
 let needsHvcc = isWebKitGtk;
 let hevcNoLatency = false;
+let noHwPref = new Set<Codec>();
 let hevcStatus = "unprobed";
 
 export function h264NeedsAvc(): boolean {
@@ -471,6 +493,18 @@ export function h265NoLatency(): boolean {
 export function markH265NoLatency() {
   if (!hevcNoLatency) console.info("Disabling optimizeForLatency for H.265 decoder");
   hevcNoLatency = true;
+}
+
+export function decoderHardwareAcceleration(codec: Codec): HardwareAcceleration {
+  if (noHwPref.has(codec)) return "no-preference";
+  return matchedProfile[codec]?.hardwareAcceleration ?? "no-preference";
+}
+
+export function markDecoderNoHwPref(codec: Codec) {
+  if (!noHwPref.has(codec)) {
+    console.info(`Hardware-only preference failed for ${codec}, falling back to no-preference`);
+  }
+  noHwPref.add(codec);
 }
 
 export function decoderFormat(codec: Codec): "annexb" | "hvcc" {
@@ -580,6 +614,7 @@ export function resetDecoderProbeForTest() {
   needsAvc = isWebKitGtk;
   needsHvcc = isWebKitGtk;
   hevcNoLatency = false;
+  noHwPref = new Set();
   hevcStatus = "unprobed";
   webCodecsDecoders = new Set();
   probeFinished = false;
@@ -588,13 +623,14 @@ export function resetDecoderProbeForTest() {
   failedNativeDecoders = new Set();
 }
 
-export function supportedDecoders(): Promise<Codec[]> {
+export function supportedDecoders(uaRaw = ua): Promise<Codec[]> {
   probeCache ??= (async () => {
     const probed = new Set<Codec>();
+    const hvccFirst = prefersHvccFirst(uaRaw);
     for (const c of ["h264", "h265", "av1"] as Codec[]) {
       const candidates =
         c === "h265"
-          ? isWebKitGtk
+          ? hvccFirst
             ? [...PROBE_HVCC_H265, ...PROBE_ANNEXB_H265]
             : [...PROBE_ANNEXB_H265, ...PROBE_HVCC_H265]
           : PROBE_CANDIDATES[c];
@@ -609,10 +645,12 @@ export function supportedDecoders(): Promise<Codec[]> {
             ...(cand.format === "hvcc" ? { description: minimalProbeHvcc(cand.level ?? 153) } : {}),
           });
           if (r.supported) {
-            matchedProfile[c] ??=
-              cand.format === "hvcc"
-                ? { codec: cand.codec, optimizeForLatency: cand.latency, format: "hvcc" }
-                : { codec: cand.codec, optimizeForLatency: cand.latency };
+            matchedProfile[c] ??= {
+              codec: cand.codec,
+              optimizeForLatency: cand.latency,
+              ...(cand.format === "hvcc" ? { format: "hvcc" } : {}),
+              ...(cand.hw !== "no-preference" ? { hardwareAcceleration: cand.hw } : {}),
+            };
             if (c === "h265") {
               const prof = matchedProfile.h265;
               if (prof?.format === "hvcc") needsHvcc = true;
