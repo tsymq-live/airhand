@@ -8,6 +8,7 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.VirtualDisplayRes
 import app.airhand.android.core.optStringOrNull
@@ -193,6 +194,7 @@ data class Settings(
     val floatingBall: Boolean = false,
     val virtualScrollbar: Boolean = true,
     val virtualMouseButtons: Boolean = true,
+    val matchPhoneScreen: PhoneScreenMode = PhoneScreenMode.OFF,
 ) {
     val learnedFp: String?
         get() {
@@ -258,6 +260,7 @@ data class Settings(
         .put("floatingBall", floatingBall)
         .put("virtualScrollbar", virtualScrollbar)
         .put("virtualMouseButtons", virtualMouseButtons)
+        .put("matchPhoneScreen", matchPhoneScreen.wire)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -324,6 +327,7 @@ data class Settings(
                 floatingBall = o.optBoolean("floatingBall", d.floatingBall),
                 virtualScrollbar = o.optBoolean("virtualScrollbar", d.virtualScrollbar),
                 virtualMouseButtons = o.optBoolean("virtualMouseButtons", d.virtualMouseButtons),
+                matchPhoneScreen = PhoneScreenMode.fromWire(o.opt("matchPhoneScreen")),
             )
         }
     }
@@ -392,6 +396,7 @@ data class DevicePrefs(
     val virtualDisplay: Boolean? = null,
     val virtualWidth: Int? = null,
     val virtualHeight: Int? = null,
+    val virtualMatchScreen: PhoneScreenMode? = null,
     val audio: Boolean? = null,
     val avSync: Boolean? = null,
     val clipboardSync: Boolean? = null,
@@ -408,6 +413,7 @@ data class DevicePrefs(
         privacy == null &&
             virtualDisplay == null &&
             VirtualDisplayRes.sanitize(virtualWidth, virtualHeight) == null &&
+            virtualMatchScreen == null &&
             audio == null &&
             avSync == null &&
             clipboardSync == null &&
@@ -426,6 +432,7 @@ data class DevicePrefs(
             put("virtualWidth", w)
             put("virtualHeight", h)
         }
+        virtualMatchScreen?.let { put("virtualMatchScreen", it.wire) }
         audio?.let { put("audio", it) }
         avSync?.let { put("avSync", it) }
         clipboardSync?.let { put("clipboardSync", it) }
@@ -457,6 +464,7 @@ data class DevicePrefs(
                 optRoundedInt(o, "virtualWidth"),
                 optRoundedInt(o, "virtualHeight"),
             )
+            val virtualMatchScreen = PhoneScreenMode.fromWireNullable(o.opt("virtualMatchScreen"))
             val audio = o.opt("audio") as? Boolean
             val avSync = o.opt("avSync") as? Boolean
             val clipboardSync = o.opt("clipboardSync") as? Boolean
@@ -478,6 +486,7 @@ data class DevicePrefs(
                 virtualDisplay = virtualDisplay,
                 virtualWidth = virtualRes?.first,
                 virtualHeight = virtualRes?.second,
+                virtualMatchScreen = virtualMatchScreen,
                 audio = audio,
                 avSync = avSync,
                 clipboardSync = clipboardSync,
@@ -508,6 +517,7 @@ data class DevicePrefs(
                 virtualDisplay = primary.virtualDisplay ?: secondary.virtualDisplay,
                 virtualWidth = mergedRes?.first,
                 virtualHeight = mergedRes?.second,
+                virtualMatchScreen = primary.virtualMatchScreen ?: secondary.virtualMatchScreen,
                 audio = primary.audio ?: secondary.audio,
                 avSync = primary.avSync ?: secondary.avSync,
                 clipboardSync = primary.clipboardSync ?: secondary.clipboardSync,
@@ -534,6 +544,7 @@ data class DevicePrefs(
                 out.remove("virtualWidth")
                 out.remove("virtualHeight")
             }
+            next.virtualMatchScreen?.let { out.put("virtualMatchScreen", it.wire) }
             next.audio?.let { out.put("audio", it) }
             next.avSync?.let { out.put("avSync", it) }
             next.clipboardSync?.let { out.put("clipboardSync", it) }

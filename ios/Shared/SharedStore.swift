@@ -77,6 +77,7 @@ struct AppSettings: Codable, Equatable {
     var virtualScrollbar: Bool = true
     var virtualMouseButtons: Bool = true
     var autoRotate: Bool = false
+    var matchPhoneScreen: PhoneScreenMode = .off
 
     init() {}
 
@@ -120,6 +121,13 @@ struct AppSettings: Codable, Equatable {
         virtualScrollbar = (try? c.decode(Bool.self, forKey: .virtualScrollbar)) ?? d.virtualScrollbar
         virtualMouseButtons = (try? c.decode(Bool.self, forKey: .virtualMouseButtons)) ?? d.virtualMouseButtons
         autoRotate = (try? c.decode(Bool.self, forKey: .autoRotate)) ?? d.autoRotate
+        if let mode = try? c.decode(PhoneScreenMode.self, forKey: .matchPhoneScreen) {
+            matchPhoneScreen = mode
+        } else if let legacy = try? c.decode(Bool.self, forKey: .matchPhoneScreen) {
+            matchPhoneScreen = legacy ? .landscape : .off
+        } else {
+            matchPhoneScreen = d.matchPhoneScreen
+        }
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

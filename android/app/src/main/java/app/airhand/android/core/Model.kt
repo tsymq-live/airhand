@@ -348,6 +348,30 @@ data class VirtualDisplayConfig(
         .put("height", height)
 }
 
+enum class PhoneScreenMode(val wire: String) {
+    OFF("off"),
+    LANDSCAPE("landscape"),
+    PORTRAIT("portrait");
+
+    val enabled: Boolean get() = this != OFF
+    val landscape: Boolean get() = this == LANDSCAPE
+
+    companion object {
+        fun fromWire(value: Any?): PhoneScreenMode = fromWireNullable(value) ?: OFF
+
+        fun fromWireNullable(value: Any?): PhoneScreenMode? = when (value) {
+            is String -> when (value.trim().lowercase()) {
+                "off" -> OFF
+                "landscape" -> LANDSCAPE
+                "portrait" -> PORTRAIT
+                else -> null
+            }
+            is Boolean -> if (value) LANDSCAPE else OFF
+            else -> null
+        }
+    }
+}
+
 object VirtualDisplayRes {
     const val MIN_WIDTH = 640
     const val MAX_WIDTH = 7680
@@ -374,6 +398,29 @@ object VirtualDisplayRes {
     }
 
     fun clamp(width: Int, height: Int): Pair<Int, Int> = sanitize(width, height) ?: (0 to 0)
+
+    fun orient(width: Int, height: Int, landscape: Boolean): Pair<Int, Int> {
+        val longSide = maxOf(width, height)
+        val shortSide = minOf(width, height)
+        return if (landscape) longSide to shortSide else shortSide to longSide
+    }
+
+    fun fitScreen(width: Int, height: Int): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0) return null
+        var w = width.toDouble()
+        var h = height.toDouble()
+        if (w < MIN_WIDTH || h < MIN_HEIGHT) {
+            val up = maxOf(MIN_WIDTH / w, MIN_HEIGHT / h)
+            w *= up
+            h *= up
+        }
+        if (w > MAX_WIDTH || h > MAX_HEIGHT) {
+            val down = minOf(MAX_WIDTH / w, MAX_HEIGHT / h)
+            w *= down
+            h *= down
+        }
+        return sanitize(kotlin.math.round(w).toInt(), kotlin.math.round(h).toInt())
+    }
 }
 
 enum class GamepadSupport(val wire: String) {

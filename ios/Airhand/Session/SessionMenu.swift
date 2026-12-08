@@ -430,31 +430,25 @@ struct VirtualDisplayPage: View {
                 if s.usable {
                     Section {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
-                            ForEach(Array(VirtualDisplayRes.presets.enumerated()), id: \.offset) { _, p in
-                                let selected = session.virtualWidth == p.width && session.virtualHeight == p.height
-                                Button {
-                                    wInput = p.width > 0 ? String(p.width) : ""
-                                    hInput = p.height > 0 ? String(p.height) : ""
-                                    if s.active {
-                                        session.setVirtualDisplay(true, width: p.width, height: p.height)
-                                    } else {
-                                        session.setVirtualResolution(width: p.width, height: p.height)
-                                    }
-                                } label: {
-                                    Text(p.width == 0 ? L.t("virtual_auto") : "\(p.width)×\(p.height)")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(selected ? .white : Theme.text)
-                                        .frame(maxWidth: .infinity, minHeight: 34)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .fill(selected ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.bg))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .stroke(selected ? Theme.c3 : Theme.stroke)
-                                        )
-                                }
-                                .buttonStyle(.borderless)
+                            if let auto = VirtualDisplayRes.presets.first {
+                                presetButton(
+                                    width: auto.width,
+                                    height: auto.height,
+                                    label: L.t("virtual_auto"),
+                                    selected: !session.matchScreenMode.enabled && session.virtualWidth == auto.width && session.virtualHeight == auto.height,
+                                    active: s.active
+                                )
+                            }
+                            phonePresetButton(.landscape, active: s.active)
+                            phonePresetButton(.portrait, active: s.active)
+                            ForEach(Array(VirtualDisplayRes.presets.dropFirst().enumerated()), id: \.offset) { _, p in
+                                presetButton(
+                                    width: p.width,
+                                    height: p.height,
+                                    label: "\(p.width)×\(p.height)",
+                                    selected: !session.matchScreenMode.enabled && session.virtualWidth == p.width && session.virtualHeight == p.height,
+                                    active: s.active
+                                )
                             }
                         }
                         .padding(.vertical, 4)
@@ -492,11 +486,80 @@ struct VirtualDisplayPage: View {
         .onChange(of: session.virtualHeight) { _, _ in
             syncInputs()
         }
+        .onChange(of: session.matchScreenMode) { _, _ in
+            syncInputs()
+        }
+    }
+
+    private func presetButton(width: Int, height: Int, label: String, selected: Bool, active: Bool) -> some View {
+        Button {
+            wInput = width > 0 ? String(width) : ""
+            hInput = height > 0 ? String(height) : ""
+            if active {
+                session.setVirtualDisplay(true, width: width, height: height)
+            } else {
+                session.setVirtualResolution(width: width, height: height)
+            }
+        } label: {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(selected ? .white : Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(selected ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.bg))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(selected ? Theme.c3 : Theme.stroke)
+                )
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func phonePresetButton(_ mode: PhoneScreenMode, active: Bool) -> some View {
+        let selected = session.matchScreenMode == mode
+        let res = session.resolution(for: mode)
+        let title = L.t(mode == .landscape ? "virtual_phone_landscape" : "virtual_phone_portrait")
+        return Button {
+            wInput = ""
+            hInput = ""
+            session.setMatchScreenMode(mode, activate: active)
+        } label: {
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let res {
+                    Text("\(res.width)×\(res.height)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(selected ? .white.opacity(0.85) : Theme.sub)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(selected ? .white : Theme.text)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.bg))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(selected ? Theme.c3 : Theme.stroke)
+            )
+        }
+        .buttonStyle(.borderless)
     }
 
     private func syncInputs() {
-        wInput = session.virtualWidth > 0 ? String(session.virtualWidth) : ""
-        hInput = session.virtualHeight > 0 ? String(session.virtualHeight) : ""
+        if session.matchScreenMode.enabled {
+            wInput = ""
+            hInput = ""
+        } else {
+            wInput = session.virtualWidth > 0 ? String(session.virtualWidth) : ""
+            hInput = session.virtualHeight > 0 ? String(session.virtualHeight) : ""
+        }
     }
 
     private func applyCustom() {

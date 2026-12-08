@@ -461,5 +461,51 @@ final class SecurityAndTrustTests: XCTestCase {
         XCTAssertFalse(url.contains("poll_secret"))
         XCTAssertFalse(url.contains("pollSecret"))
     }
+
+    func testMatchPhoneScreenSettingAndResolutionHelpers() throws {
+        var settings = AppSettings()
+        XCTAssertEqual(settings.matchPhoneScreen, .off)
+        let missingField = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(missingField.matchPhoneScreen, .off)
+
+        let legacyTrue = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"matchPhoneScreen":true}"#.utf8))
+        XCTAssertEqual(legacyTrue.matchPhoneScreen, .landscape)
+        let legacyFalse = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"matchPhoneScreen":false}"#.utf8))
+        XCTAssertEqual(legacyFalse.matchPhoneScreen, .off)
+
+        for mode in [PhoneScreenMode.landscape, .portrait] {
+            settings.matchPhoneScreen = mode
+            let encoded = try JSONEncoder().encode(settings)
+            let decoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+            XCTAssertEqual(decoded.matchPhoneScreen, mode)
+        }
+
+        let landscape = VirtualDisplayRes.orient(width: 1179, height: 2556, landscape: true)
+        XCTAssertEqual(landscape.width, 2556)
+        XCTAssertEqual(landscape.height, 1179)
+
+        let portrait = VirtualDisplayRes.orient(width: 2556, height: 1179, landscape: false)
+        XCTAssertEqual(portrait.width, 1179)
+        XCTAssertEqual(portrait.height, 2556)
+
+        XCTAssertEqual(VirtualDisplayRes.fitScreen(width: 1080, height: 2400), ScreenResolution(width: 1080, height: 2400))
+        XCTAssertEqual(VirtualDisplayRes.fitScreen(width: 2400, height: 1080), ScreenResolution(width: 2400, height: 1080))
+
+        if let odd = VirtualDisplayRes.fitScreen(width: 2555, height: 1179) {
+            XCTAssertEqual(odd.width % 2, 0)
+            XCTAssertEqual(odd.height % 2, 0)
+            XCTAssertTrue((640...7680).contains(odd.width) && (480...4320).contains(odd.height))
+        } else {
+            XCTFail("Expected fitted resolution")
+        }
+
+        if let huge = VirtualDisplayRes.fitScreen(width: 3000, height: 6000) {
+            XCTAssertEqual(huge.width % 2, 0)
+            XCTAssertEqual(huge.height % 2, 0)
+            XCTAssertTrue((640...7680).contains(huge.width) && (480...4320).contains(huge.height))
+        } else {
+            XCTFail("Expected fitted resolution for tall input")
+        }
+    }
 }
 

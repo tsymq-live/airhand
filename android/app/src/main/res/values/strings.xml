@@ -359,6 +359,13 @@
     <string name="virtual_height">Height</string>
     <string name="virtual_apply">Apply</string>
     <string name="virtual_res_hint">640×480 to 7680×4320 (even pixels)</string>
+    <string name="virtual_phone_landscape">Phone landscape</string>
+    <string name="virtual_phone_portrait">Phone portrait</string>
+    <string name="match_phone_screen">Match phone screen</string>
+    <string name="match_phone_screen_off">Off</string>
+    <string name="match_phone_screen_off_desc">Do not enable automatically; use per-device virtual display settings</string>
+    <string name="match_phone_screen_landscape_desc">Start desktop sessions with a landscape phone-resolution virtual display</string>
+    <string name="match_phone_screen_portrait_desc">Start desktop sessions with a portrait phone-resolution virtual display</string>
     <string name="privacy_toggle">Privacy mode</string>
     <string name="privacy_off">Uses virtual display to blank remote monitors and lock input; restores after disconnect</string>
     <string name="privacy_off_mac">Uses virtual display to blank remote Mac and lock input; restores after disconnect</string>

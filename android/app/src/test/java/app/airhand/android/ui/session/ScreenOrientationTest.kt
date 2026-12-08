@@ -64,5 +64,12 @@ class ScreenOrientationTest {
         o.clearChoice()
         assertNull(o.chosen)
         assertFalse(o.landscape)
+
+        o.set(true)
+        assertEquals(true, o.chosen)
+        assertTrue(o.landscape)
+        o.set(false)
+        assertEquals(false, o.chosen)
+        assertFalse(o.landscape)
     }
 }

@@ -146,6 +146,39 @@ final class DevicePrefsTests: XCTestCase {
         XCTAssertEqual(decoded, dev)
     }
 
+    func testVirtualMatchScreenPrefPreservesDesktopSettings() throws {
+        var empty = DevicePrefs()
+        XCTAssertNil(empty.virtualMatchScreen)
+        XCTAssertTrue(empty.isEmpty)
+        empty.virtualMatchScreen = .portrait
+        XCTAssertFalse(empty.isEmpty)
+
+        let parsed = try XCTUnwrap(DevicePrefs.parse(empty.json))
+        XCTAssertEqual(parsed.virtualMatchScreen, .portrait)
+        XCTAssertNil(parsed.virtualDisplay)
+        XCTAssertNil(parsed.virtualWidth)
+        XCTAssertNil(parsed.virtualHeight)
+
+        let legacyBool = try XCTUnwrap(DevicePrefs.parse(["virtualMatchScreen": true]))
+        XCTAssertEqual(legacyBool.virtualMatchScreen, .landscape)
+
+        let desktop = DevicePrefs(virtualDisplay: true, virtualWidth: 2560, virtualHeight: 1440, updatedAt: 100)
+        let merged = try XCTUnwrap(DevicePrefs.merge(local: desktop, cloud: DevicePrefs(virtualMatchScreen: .landscape, updatedAt: 200)))
+        XCTAssertEqual(merged.virtualDisplay, true)
+        XCTAssertEqual(merged.virtualWidth, 2560)
+        XCTAssertEqual(merged.virtualHeight, 1440)
+        XCTAssertEqual(merged.virtualMatchScreen, .landscape)
+
+        let patched = DevicePrefs.patchCloudJson(
+            existing: desktop.json,
+            next: DevicePrefs(virtualMatchScreen: .off, updatedAt: 300)
+        )
+        XCTAssertEqual(patched.optBool("virtualDisplay"), true)
+        XCTAssertEqual(patched.int("virtualWidth"), 2560)
+        XCTAssertEqual(patched.int("virtualHeight"), 1440)
+        XCTAssertEqual(patched.str("virtualMatchScreen"), "off")
+    }
+
     func testLocalDeviceIdentityMatchesByIdKeyAndCode() {
         let local = LocalDeviceIdentity(deviceId: "dev-self", code: "482913", hostKey: "AA11BB22")
 

@@ -160,6 +160,10 @@ struct ScreenOrientation {
         chosen = !(currentLandscape ?? landscape)
     }
 
+    mutating func set(landscape: Bool) {
+        chosen = landscape
+    }
+
     mutating func clearChoice() {
         chosen = nil
     }
@@ -220,6 +224,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var orientation: ScreenOrientation
     private var autoRotate: Bool
     private var appliedOrientationMask: UIInterfaceOrientationMask?
+    private var lastReportedBoundsSize: CGSize = .zero
+    private var lastLinkedScreenMode: PhoneScreenMode = .off
     private var shownFrames = false
     private var gamepads: Gamepads!
     private var onScreen = false
@@ -231,6 +237,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         self.app = app
         self.session = session
         self.orientation = ScreenOrientation(initialOs: session.os)
+        let initialLinked = session.linkedScreenMode
+        self.lastLinkedScreenMode = initialLinked
+        if initialLinked.enabled {
+            self.orientation.set(landscape: initialLinked.landscape)
+        }
         self.autoRotate = app.settings.autoRotate
         ui.mode = session.preferredTouchMode
         super.init(nibName: nil, bundle: nil)
@@ -524,6 +535,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.mouseLock
         _ = session.hostOs
         _ = session.hello
+        _ = session.linkedScreenMode
         _ = app.settings.autoRotate
         _ = app.settings.navKeys
         _ = app.settings.floatingBall
@@ -685,6 +697,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             container.frame = CGRect(x: b.width - dw, y: 0, width: dw, height: b.height)
         }
         layoutVideo()
+        if b.width > 0 && b.height > 0 && b.size != lastReportedBoundsSize {
+            lastReportedBoundsSize = b.size
+            if let sz = ScreenMetrics.sessionSizePx(for: view) {
+                session.updateScreenSize(width: sz.width, height: sz.height)
+            }
+        }
     }
 
     private func availableRect() -> CGRect {
@@ -738,6 +756,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             orientation.clearChoice()
         }
         orientation.remoteOs(session.os)
+        let linked = session.linkedScreenMode
+        if linked != lastLinkedScreenMode {
+            lastLinkedScreenMode = linked
+            if linked.enabled {
+                orientation.set(landscape: linked.landscape)
+            } else {
+                orientation.clearChoice()
+            }
+        } else if linked.enabled {
+            orientation.set(landscape: linked.landscape)
+        }
         applyOrientation()
     }
 
@@ -766,6 +795,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         orientation.toggle(currentLandscape: currentLandscape)
         applyOrientation()
+        if session.linkedScreenMode.enabled {
+            let nextMode: PhoneScreenMode = orientation.landscape ? .landscape : .portrait
+            lastLinkedScreenMode = nextMode
+            session.setMatchScreenMode(nextMode, activate: true)
+        }
     }
 
     private func updateMode() {
