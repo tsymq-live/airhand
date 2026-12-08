@@ -3,6 +3,8 @@ import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
+  ROW_INTERACTIVE_SELECTOR,
+  canQuickConnectFromRowEvent,
   deviceTitle,
   forgetDevice,
   isLocalDevice,
@@ -231,3 +233,43 @@ test("remember 按 hostKey（忽略大小写）去重并保留别名、解锁 PI
   assert.equal(studio.unlockPin, "258099");
   assert.deepEqual(studio.prefs, { privacy: true });
 });
+
+test("canQuickConnectFromRowEvent 仅在可连接、非编辑、非展开菜单且非交互子元素上允许双击连接", () => {
+  const mkNode = (matched: boolean) => ({
+    closest(selector: string) {
+      assert.equal(selector, ROW_INTERACTIVE_SELECTOR);
+      return matched ? {} : null;
+    },
+  });
+  const ok = { canConnect: true, editing: false, menuOpen: false };
+
+  // 可连接行本身或非交互子元素、文本节点允许双击连接
+  assert.equal(canQuickConnectFromRowEvent(mkNode(false) as unknown as EventTarget, ok), true);
+  assert.equal(
+    canQuickConnectFromRowEvent({ parentElement: mkNode(false) } as unknown as EventTarget, ok),
+    true,
+  );
+  assert.equal(canQuickConnectFromRowEvent(null, ok), true);
+
+  // 不可连接 / 重命名中 / 菜单打开时一律禁止
+  assert.equal(
+    canQuickConnectFromRowEvent(mkNode(false) as unknown as EventTarget, { ...ok, canConnect: false }),
+    false,
+  );
+  assert.equal(
+    canQuickConnectFromRowEvent(mkNode(false) as unknown as EventTarget, { ...ok, editing: true }),
+    false,
+  );
+  assert.equal(
+    canQuickConnectFromRowEvent(mkNode(false) as unknown as EventTarget, { ...ok, menuOpen: true }),
+    false,
+  );
+
+  // 点在按钮、输入框、菜单锚点、弹窗或其内部文本节点上不触发整行双击
+  assert.equal(canQuickConnectFromRowEvent(mkNode(true) as unknown as EventTarget, ok), false);
+  assert.equal(
+    canQuickConnectFromRowEvent({ parentElement: mkNode(true) } as unknown as EventTarget, ok),
+    false,
+  );
+});
+
