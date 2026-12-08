@@ -33,5 +33,9 @@ export function stricter(a: number, b: number): number {
 export function fitSize(fw: number, fh: number, vw: number, vh: number): { w: number; h: number; exact: boolean } {
   const s = Math.min(vw / fw, vh / fh);
   if (s >= 1 && s < SNAP) return { w: fw, h: fh, exact: true };
-  return { w: Math.max(1, Math.floor(fw * s)), h: Math.max(1, Math.floor(fh * s)), exact: false };
+  return {
+    w: Math.min(vw, Math.max(1, Math.round(fw * s))),
+    h: Math.min(vh, Math.max(1, Math.round(fh * s))),
+    exact: false,
+  };
 }

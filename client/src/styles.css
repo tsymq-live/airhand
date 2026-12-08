@@ -56,7 +56,7 @@
   --ease-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
   --mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Roboto Mono", ui-monospace, Menlo, Consolas, monospace;
   --titlebar-h: 44px;
-  --toolbar-h: 50px;
+  --toolbar-h: 48px;
   --device-icon-bg: #eef2f5;
   --device-icon-border: #dce3e8;
   --device-icon-fg: #3c454e;
