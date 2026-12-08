@@ -253,17 +253,21 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 gpu_failures = 0;
             }
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
-            if resized || settings.draw_cursor != draw {
-                info!(
-                    max_short = settings.max_short,
-                    draw = settings.draw_cursor,
-                    "switching the capture"
-                );
-                if resized {
-                    ctrl.force_key.store(true, Ordering::Release);
-                }
+            if resized {
+                sub.set_max_short(settings.max_short);
+                ctrl.force_key.store(true, Ordering::Release);
+                refine_left = 0;
+            }
+            if settings.draw_cursor != draw {
                 draw = settings.draw_cursor;
-                sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+                if !sub.try_set_draw(draw) {
+                    info!(
+                        max_short = settings.max_short,
+                        draw,
+                        "switching the capture"
+                    );
+                    sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+                }
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
                 refine_left = 0;
@@ -274,6 +278,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 .set_target(settings.bitrate_kbps, settings.adaptive);
             if let Some(e) = &mut enc {
                 e.set_bitrate(ctrl.flow.bitrate_kbps());
+                e.set_fps(settings.fps);
                 if let Some(f) = &last_frame
                     && !e.compatible(f, &settings)
                 {

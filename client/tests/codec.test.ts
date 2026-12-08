@@ -10,6 +10,7 @@ import {
   codecString,
   codecUsable,
   decoderFormat,
+  decoderHardwareAcceleration,
   decoderOptimizeForLatency,
   disableNativeDecoder,
   ebspToRbsp,
@@ -17,10 +18,14 @@ import {
   hevcCodecStringFromSps,
   hevcProbeStatus,
   hvcC,
+  isAppleWebKitUa,
+  isWebKitGtkUa,
+  markDecoderNoHwPref,
   matchedDecoderProfiles,
   nativeDecodeCodecs,
   needsWindowsHevcExtension,
   parseHevcSps,
+  prefersHvccFirst,
   registerNativeDecoders,
   resetDecoderProbeForTest,
   splitAnnexB,
@@ -119,7 +124,11 @@ test("supportedDecoders 覆盖 L120 与 hev1.1.6.L153.B0 候选，且可通过 m
     const out = await supportedDecoders();
     assert.deepEqual(out, ["h264", "h265"]);
     const synced = matchedDecoderProfiles();
-    assert.deepEqual(synced.h265, { codec: "hev1.1.6.L153.B0", optimizeForLatency: false });
+    assert.deepEqual(synced.h265, {
+      codec: "hev1.1.6.L153.B0",
+      optimizeForLatency: false,
+      hardwareAcceleration: "prefer-hardware",
+    });
 
     resetDecoderProbeForTest();
     assert.equal(codecString("h265", new Uint8Array(0)), "hvc1.1.6.L153.B0");
@@ -227,6 +236,7 @@ test("supportedDecoders 在 Annex-B 全部不支持时回退到 HVCC 探测候�
       codec: "hvc1.1.6.L123.B0",
       optimizeForLatency: false,
       format: "hvcc",
+      hardwareAcceleration: "prefer-hardware",
     });
     assert.equal(hevcProbeStatus(), "supported:hvc1.1.6.L123.B0/hvcc/std");
   } finally {
@@ -293,3 +303,69 @@ test("原生 D3D11VA 解码器注册与 WebCodecs 混合优先级及失败禁用
     (globalThis as any).VideoDecoder = prev;
   }
 });
+
+test("macOS WKWebView / Safari UA 优先按 HVCC 探测 H.265，Chrome on macOS 保持 Annex-B 优先，且记录 prefer-hardware", async () => {
+  const macWkWebViewUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  const macSafariUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
+  const macChromeUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const linuxWebKitUa =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
+  assert.equal(isAppleWebKitUa(macWkWebViewUa), true);
+  assert.equal(isAppleWebKitUa(macSafariUa), true);
+  assert.equal(isAppleWebKitUa(macChromeUa), false);
+  assert.equal(isAppleWebKitUa(linuxWebKitUa), false);
+  assert.equal(isWebKitGtkUa(linuxWebKitUa), true);
+  assert.equal(prefersHvccFirst(macWkWebViewUa), true);
+  assert.equal(prefersHvccFirst(macSafariUa), true);
+  assert.equal(prefersHvccFirst(macChromeUa), false);
+  assert.equal(prefersHvccFirst(linuxWebKitUa), true);
+
+  const prev = (globalThis as any).VideoDecoder;
+  const hevcOrder: { hasDesc: boolean; codec: string; hw: string }[] = [];
+  (globalThis as any).VideoDecoder = {
+    async isConfigSupported(cfg: any) {
+      if (cfg.codec.startsWith("hvc1.") || cfg.codec.startsWith("hev1.")) {
+        hevcOrder.push({
+          hasDesc: cfg.description instanceof Uint8Array,
+          codec: cfg.codec,
+          hw: cfg.hardwareAcceleration,
+        });
+      }
+      return { supported: cfg.codec.startsWith("avc1.") || cfg.codec.startsWith("hvc1.") || cfg.codec.startsWith("av01.") };
+    },
+  };
+  try {
+    resetDecoderProbeForTest();
+    const out = await supportedDecoders(macWkWebViewUa);
+    assert.deepEqual(out, ["h264", "h265", "av1"]);
+    assert.equal(hevcOrder[0].hasDesc, true);
+    assert.equal(decoderFormat("h265"), "hvcc");
+    assert.equal(decoderHardwareAcceleration("h264"), "prefer-hardware");
+    assert.equal(decoderHardwareAcceleration("h265"), "prefer-hardware");
+    assert.equal(decoderHardwareAcceleration("av1"), "prefer-hardware");
+    assert.deepEqual(matchedDecoderProfiles().h265, {
+      codec: "hvc1.1.6.L153.B0",
+      optimizeForLatency: true,
+      format: "hvcc",
+      hardwareAcceleration: "prefer-hardware",
+    });
+
+    markDecoderNoHwPref("h265");
+    assert.equal(decoderHardwareAcceleration("h265"), "no-preference");
+    assert.equal(decoderHardwareAcceleration("av1"), "prefer-hardware");
+
+    hevcOrder.length = 0;
+    resetDecoderProbeForTest();
+    await supportedDecoders(macChromeUa);
+    assert.equal(hevcOrder[0].hasDesc, false);
+    assert.equal(decoderFormat("h265"), "annexb");
+  } finally {
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = prev;
+  }
+});
+

@@ -1,7 +1,7 @@
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
 use anyhow::{Result, anyhow, bail};
@@ -23,24 +23,44 @@ use objc2_core_video::{
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTCopySupportedPropertyDictionaryForEncoder, VTEncodeInfoFlags,
-    VTSessionSetProperty, kVTCompressionPropertyKey_AllowFrameReordering,
+    VTPixelTransferSession, VTSessionSetProperty, kVTCompressionPropertyKey_AllowFrameReordering,
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_ColorPrimaries,
     kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
-    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
-    kVTCompressionPropertyKey_YCbCrMatrix, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
+    kVTCompressionPropertyKey_H264EntropyMode, kVTCompressionPropertyKey_MaxFrameDelayCount,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTH264EntropyMode_CABAC,
+    kVTPixelTransferPropertyKey_DestinationColorPrimaries,
+    kVTPixelTransferPropertyKey_DestinationTransferFunction,
+    kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kVTPixelTransferPropertyKey_RealTime,
+    kVTPixelTransferPropertyKey_ScalingMode, kVTProfileLevel_H264_High_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTScalingMode_Normal,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
     kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID,
 };
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
-use super::{EncodedFrame, VideoEncoder, annexb_nal_types};
+use super::{EncodedFrame, VideoEncoder};
 use crate::host::capture::GpuFrame;
 use crate::host::gpu::{ResolvedMacosGpu, resolved_macos_target};
 
-const START_CODE: [u8; 4] = [0, 0, 0, 1];
+fn nv12_source_attrs(w: u32, h: u32) -> CFRetained<CFDictionary> {
+    let nv12 = CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32);
+    let (width, height) = (CFNumber::new_i32(w as i32), CFNumber::new_i32(h as i32));
+    let iosurface = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
+    opaque(CFDictionary::<CFString, CFType>::from_slices(
+        &[
+            unsafe { kCVPixelBufferPixelFormatTypeKey },
+            unsafe { kCVPixelBufferWidthKey },
+            unsafe { kCVPixelBufferHeightKey },
+            unsafe { kCVPixelBufferIOSurfacePropertiesKey },
+        ],
+        &[&nv12, &width, &height, &iosurface],
+    ))
+}
 
 fn codec_type(c: Codec) -> CMVideoCodecType {
     match c {
@@ -73,6 +93,8 @@ fn opaque(d: CFRetained<CFDictionary<CFString, CFType>>) -> CFRetained<CFDiction
     unsafe { CFRetained::cast_unchecked(d) }
 }
 
+const ENCODE_WAIT: Duration = Duration::from_millis(150);
+
 pub fn has_hardware(codec: Codec) -> bool {
     if codec == Codec::AV1 {
         return false;
@@ -99,42 +121,161 @@ pub fn has_hardware(codec: Codec) -> bool {
         let _ = NonNull::new(id.cast_mut()).map(|p| CFRetained::from_raw(p));
         let _ = NonNull::new(props.cast_mut()).map(|p| CFRetained::from_raw(p));
     }
-    status == 0
+    if status != 0 {
+        return false;
+    }
+    let mut ptr: *mut VTCompressionSession = std::ptr::null_mut();
+    let status = unsafe {
+        VTCompressionSession::create(
+            None,
+            1280,
+            720,
+            codec_type(codec),
+            Some(&spec),
+            None,
+            None,
+            None,
+            std::ptr::null_mut(),
+            NonNull::from(&mut ptr),
+        )
+    };
+    let Some(session) = (status == 0)
+        .then(|| NonNull::new(ptr).map(|p| unsafe { CFRetained::from_raw(p) }))
+        .flatten()
+    else {
+        return false;
+    };
+    let prep = unsafe { session.prepare_to_encode_frames() };
+    unsafe { session.invalidate() };
+    prep == 0
 }
 
-type Output = Option<Result<Option<EncodedFrame>, String>>;
+struct OutputSlot {
+    expected_token: usize,
+    ready: Option<(usize, Result<Option<EncodedFrame>, String>)>,
+}
+
+struct CallbackState {
+    codec: Codec,
+    slot: Mutex<OutputSlot>,
+    cv: Condvar,
+}
 
 unsafe extern "C-unwind" fn on_output(
     refcon: *mut c_void,
-    _frame: *mut c_void,
+    frame_refcon: *mut c_void,
     status: i32,
-    _flags: VTEncodeInfoFlags,
+    flags: VTEncodeInfoFlags,
     sample: *mut CMSampleBuffer,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if refcon.is_null() {
             return;
         }
-        let slot = unsafe { &*(refcon as *const (Mutex<Output>, Codec)) };
+        let state = unsafe { &*(refcon as *const CallbackState) };
+        let token = frame_refcon as usize;
         let r = if status != 0 {
             Err(format!("encoding failed: OSStatus {status}"))
+        } else if flags.contains(VTEncodeInfoFlags::FrameDropped) {
+            Ok(None)
         } else {
             match unsafe { sample.as_ref() } {
                 None => Ok(None),
-                Some(sb) => to_annexb(sb, slot.1).map(Some),
+                Some(sb) => to_annexb(sb, state.codec).map(Some),
             }
         };
-        *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        let mut slot = state.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.expected_token == 0 || token == 0 || token >= slot.expected_token {
+            slot.ready = Some((token, r));
+            state.cv.notify_all();
+        }
     }));
+}
+
+struct GpuScaler {
+    session: CFRetained<VTPixelTransferSession>,
+    pool: CFRetained<CVPixelBufferPool>,
+}
+
+impl GpuScaler {
+    fn new(w: u32, h: u32) -> Result<Self> {
+        let mut ptr: *mut VTPixelTransferSession = std::ptr::null_mut();
+        let status = unsafe { VTPixelTransferSession::create(None, NonNull::from(&mut ptr)) };
+        let session = match (status, NonNull::new(ptr)) {
+            (0, Some(p)) => unsafe { CFRetained::from_raw(p) },
+            _ => bail!("VTPixelTransferSessionCreate({w}x{h}) failed (OSStatus {status})"),
+        };
+        let set_opt = |key: &CFString, val: &CFType| {
+            let st = unsafe { VTSessionSetProperty(&session, key, Some(val)) };
+            if st != 0 {
+                tracing::debug!(w, h, "VTPixelTransfer property ignored: OSStatus {st}");
+            }
+        };
+        unsafe {
+            set_opt(kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Normal);
+            set_opt(kVTPixelTransferPropertyKey_RealTime, CFBoolean::new(true));
+            set_opt(
+                kVTPixelTransferPropertyKey_DestinationColorPrimaries,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+            );
+            set_opt(
+                kVTPixelTransferPropertyKey_DestinationTransferFunction,
+                kCVImageBufferTransferFunction_ITU_R_709_2,
+            );
+            set_opt(
+                kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
+                kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            );
+        }
+        let attrs = nv12_source_attrs(w, h);
+        let mut pool_ptr: *mut CVPixelBufferPool = std::ptr::null_mut();
+        let ret = unsafe {
+            CVPixelBufferPool::create(None, None, Some(&attrs), NonNull::from(&mut pool_ptr))
+        };
+        let pool = match (ret, NonNull::new(pool_ptr)) {
+            (0, Some(p)) => unsafe { CFRetained::from_raw(p) },
+            _ => {
+                unsafe { session.invalidate() };
+                bail!("CVPixelBufferPoolCreate({w}x{h}) failed (CVReturn {ret})");
+            }
+        };
+        Ok(Self { session, pool })
+    }
+
+    fn scale(&self, src: &CVPixelBuffer) -> Result<CFRetained<CVPixelBuffer>> {
+        let mut dst_ptr: *mut CVPixelBuffer = std::ptr::null_mut();
+        let ret = unsafe {
+            CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut dst_ptr))
+        };
+        let dst = match (ret, NonNull::new(dst_ptr)) {
+            (0, Some(p)) => unsafe { CFRetained::from_raw(p) },
+            _ => bail!("CVPixelBufferPoolCreatePixelBuffer failed (CVReturn {ret})"),
+        };
+        let status = unsafe { self.session.transfer_image(src, &dst) };
+        if status != 0 {
+            bail!("VTPixelTransferSessionTransferImage: OSStatus {status}");
+        }
+        Ok(dst)
+    }
+}
+
+impl Drop for GpuScaler {
+    fn drop(&mut self) {
+        unsafe { self.session.invalidate() };
+    }
 }
 
 pub struct VtEncoder {
     session: CFRetained<VTCompressionSession>,
-    out: Box<(Mutex<Output>, Codec)>,
+    out: Box<CallbackState>,
+    scaler: Option<GpuScaler>,
     info: EncoderInfo,
     kbps: u32,
+    fps: u8,
     epoch: Instant,
     last_pts: i64,
+    next_token: usize,
+    use_async_wait: bool,
     uv_scratch: Vec<u8>,
     gpu: bool,
 }
@@ -158,21 +299,32 @@ impl VtEncoder {
             ResolvedMacosGpu::Auto => None,
             ResolvedMacosGpu::RegistryId(id) => Some(id),
         };
-        let out = Box::new((Mutex::new(None), codec));
-        let source = {
-            let nv12 = CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32);
-            let (width, height) = (CFNumber::new_i32(w as i32), CFNumber::new_i32(h as i32));
-            let iosurface = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
-            opaque(CFDictionary::<CFString, CFType>::from_slices(
-                &[
-                    unsafe { kCVPixelBufferPixelFormatTypeKey },
-                    unsafe { kCVPixelBufferWidthKey },
-                    unsafe { kCVPixelBufferHeightKey },
-                    unsafe { kCVPixelBufferIOSurfacePropertiesKey },
-                ],
-                &[&nv12, &width, &height, &iosurface],
-            ))
+        let out = Box::new(CallbackState {
+            codec,
+            slot: Mutex::new(OutputSlot {
+                expected_token: 0,
+                ready: None,
+            }),
+            cv: Condvar::new(),
+        });
+        let mut scaler = None;
+        let use_gpu = match gpu {
+            Some(g) if g.size() == (w, h) => true,
+            Some(g) => match GpuScaler::new(w, h) {
+                Ok(s) => {
+                    let (sw, sh) = g.size();
+                    tracing::debug!(src_w = sw, src_h = sh, w, h, "VideoToolbox GPU scaler active");
+                    scaler = Some(s);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("can't create VideoToolbox GPU scaler, using CPU path: {e:#}");
+                    false
+                }
+            },
+            None => false,
         };
+        let source_attrs = (!use_gpu).then(|| nv12_source_attrs(w, h));
         let mut session = None;
         let mut low_latency = true;
         for attempt in [low_latency, false] {
@@ -185,7 +337,7 @@ impl VtEncoder {
                     h as i32,
                     codec_type(codec),
                     Some(&spec),
-                    Some(&source),
+                    source_attrs.as_deref(),
                     None,
                     Some(on_output),
                     (&raw const *out).cast_mut().cast(),
@@ -212,6 +364,7 @@ impl VtEncoder {
         let mut me = Self {
             session,
             out,
+            scaler,
             info: EncoderInfo {
                 codec,
                 name: format!(
@@ -228,10 +381,13 @@ impl VtEncoder {
                 stream: 0,
             },
             kbps: 0,
+            fps: fps.max(1),
             epoch: Instant::now(),
             last_pts: -1,
+            next_token: 0,
+            use_async_wait: false,
             uv_scratch: Vec::new(),
-            gpu: gpu.is_some_and(|g| g.size() == (w, h)),
+            gpu: use_gpu,
         };
         let yes: &CFType = CFBoolean::new(true);
         let no: &CFType = CFBoolean::new(false);
@@ -249,7 +405,25 @@ impl VtEncoder {
         unsafe {
             me.set(kVTCompressionPropertyKey_RealTime, yes)?;
             me.set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
+            let max_frame_delay_zero = match me.set(
+                kVTCompressionPropertyKey_MaxFrameDelayCount,
+                &CFNumber::new_i32(0),
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::debug!(?codec, "optional VideoToolbox property ignored: {e}");
+                    false
+                }
+            };
+            me.use_async_wait = low_latency || max_frame_delay_zero;
+            set_opt(
+                kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                yes,
+            );
             set_opt(kVTCompressionPropertyKey_ProfileLevel, profile);
+            if codec != Codec::H265 {
+                set_opt(kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
+            }
             set_opt(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num);
             if me
                 .set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &gop)
@@ -278,7 +452,12 @@ impl VtEncoder {
         if status != 0 {
             bail!("VideoToolbox can't prepare the encoder (OSStatus {status})");
         }
-        tracing::debug!(?codec, low_latency, "VideoToolbox session created");
+        tracing::debug!(
+            ?codec,
+            low_latency,
+            use_async_wait = me.use_async_wait,
+            "VideoToolbox session created"
+        );
         Ok(me)
     }
 
@@ -399,6 +578,28 @@ impl VideoEncoder for VtEncoder {
         }
     }
 
+    fn set_fps(&mut self, fps: u8) -> bool {
+        let fps = fps.max(1);
+        if fps == self.fps {
+            return true;
+        }
+        match unsafe {
+            self.set(
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                &CFNumber::new_i32(fps as i32),
+            )
+        } {
+            Ok(()) => {
+                self.fps = fps;
+                true
+            }
+            Err(e) => {
+                tracing::debug!(fps, "can't update VideoToolbox ExpectedFrameRate: {e:#}");
+                false
+            }
+        }
+    }
+
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
         let pb = self.pixel_buffer(bgra)?;
         self.submit(&pb, force_key)
@@ -410,10 +611,18 @@ impl VideoEncoder for VtEncoder {
 
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
         let (w, h) = (self.info.width, self.info.height);
-        if frame.size() != (w, h) {
-            bail!("the frame is {:?}, the encoder {w}x{h}", frame.size());
+        if frame.size() == (w, h) {
+            return self.submit(frame.pixel_buffer(), force_key);
         }
-        self.submit(frame.pixel_buffer(), force_key)
+        if self.scaler.is_none() {
+            self.scaler = Some(GpuScaler::new(w, h)?);
+        }
+        let scaled = self
+            .scaler
+            .as_ref()
+            .unwrap()
+            .scale(frame.pixel_buffer())?;
+        self.submit(&scaled, force_key)
     }
 }
 
@@ -421,6 +630,8 @@ impl VtEncoder {
     fn submit(&mut self, pb: &CVPixelBuffer, force_key: bool) -> Result<Option<EncodedFrame>> {
         let pts = (self.epoch.elapsed().as_micros() as i64).max(self.last_pts + 1);
         self.last_pts = pts;
+        let cm_pts = unsafe { CMTime::new(pts, 1_000_000) };
+        let duration = unsafe { CMTime::new(1, self.fps.max(1) as i32) };
         let props = force_key.then(|| {
             let yes: &CFType = CFBoolean::new(true);
             opaque(CFDictionary::<CFString, CFType>::from_slices(
@@ -428,27 +639,64 @@ impl VtEncoder {
                 &[yes],
             ))
         });
-        *self.out.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.next_token = self.next_token.wrapping_add(1).max(1);
+        let token = self.next_token;
+        {
+            let mut slot = self.out.slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.expected_token = token;
+            slot.ready = None;
+        }
+        let mut info_flags = VTEncodeInfoFlags::empty();
         let status = unsafe {
             self.session.encode_frame(
                 pb,
-                CMTime::new(pts, 1_000_000),
-                kCMTimeInvalid,
+                cm_pts,
+                duration,
                 props.as_deref(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
+                token as *mut c_void,
+                &mut info_flags,
             )
         };
         if status != 0 {
+            let mut slot = self.out.slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.expected_token = 0;
+            slot.ready = None;
             bail!("VTCompressionSessionEncodeFrame: OSStatus {status}");
         }
-        let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
-        if status != 0 {
-            bail!("VTCompressionSessionCompleteFrames: OSStatus {status}");
+        if info_flags.contains(VTEncodeInfoFlags::FrameDropped) {
+            let mut slot = self.out.slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.expected_token = 0;
+            slot.ready = None;
+            return Ok(None);
         }
-        match self.out.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            Some(Ok(f)) => Ok(f),
-            Some(Err(e)) => Err(anyhow!(e)),
+        let mut result = {
+            let mut slot = self.out.slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.ready.is_none() && self.use_async_wait {
+                (slot, _) = self
+                    .out
+                    .cv
+                    .wait_timeout_while(slot, ENCODE_WAIT, |s| s.ready.is_none())
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            let taken = slot.ready.take();
+            if taken.is_some() {
+                slot.expected_token = 0;
+            }
+            taken
+        };
+        if result.is_none() {
+            let status = unsafe { self.session.complete_frames(cm_pts) };
+            let mut slot = self.out.slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.expected_token = 0;
+            if status != 0 {
+                slot.ready = None;
+                bail!("VTCompressionSessionCompleteFrames: OSStatus {status}");
+            }
+            result = slot.ready.take();
+        }
+        match result {
+            Some((_, Ok(f))) => Ok(f),
+            Some((_, Err(e))) => Err(anyhow!(e)),
             None => Ok(None),
         }
     }
@@ -465,104 +713,123 @@ impl Drop for VtEncoder {
 
 fn to_annexb(sb: &CMSampleBuffer, codec: Codec) -> Result<EncodedFrame, String> {
     let desc = unsafe { sb.format_description() };
-    let (params, nal_len) = match &desc {
-        Some(d) => parameter_sets(d, codec),
-        None => (Vec::new(), 4),
+    let (param_count, nal_len) = match desc.as_deref() {
+        Some(d) => param_set_header(d, codec),
+        None => (0, 4),
     };
     let block = unsafe { sb.data_buffer() }.ok_or("the encoded frame has no data")?;
     let len = unsafe { block.data_length() };
-    let mut raw = vec![0u8; len];
-    if len > 0 {
+    let mut owned = Vec::new();
+    let raw: &[u8] = if len == 0 {
+        &[]
+    } else {
+        let mut len_at_offset = 0usize;
+        let mut total_len = 0usize;
+        let mut ptr: *mut c_char = std::ptr::null_mut();
         let status = unsafe {
-            block.copy_data_bytes(0, len, NonNull::new_unchecked(raw.as_mut_ptr().cast()))
+            block.data_pointer(0, &mut len_at_offset, &mut total_len, &mut ptr)
         };
-        if status != 0 {
-            return Err(format!("CMBlockBufferCopyDataBytes: OSStatus {status}"));
+        if status == 0 && !ptr.is_null() && len_at_offset >= len && total_len >= len {
+            unsafe { std::slice::from_raw_parts(ptr.cast::<u8>().cast_const(), len) }
+        } else {
+            owned.resize(len, 0);
+            let status = unsafe {
+                block.copy_data_bytes(0, len, NonNull::new_unchecked(owned.as_mut_ptr().cast()))
+            };
+            if status != 0 {
+                return Err(format!("CMBlockBufferCopyDataBytes: OSStatus {status}"));
+            }
+            &owned
         }
-    }
-    let body = length_prefixed_to_annexb(&raw, nal_len)?;
-    let hevc = codec == Codec::H265;
-    let key =
-        annexb_nal_types(&body, hevc).any(|t| if hevc { (16..=23).contains(&t) } else { t == 5 });
-    let mut data = Vec::with_capacity(body.len() + if key { 256 } else { 0 });
-    if key {
-        for p in &params {
-            data.extend_from_slice(&START_CODE);
-            data.extend_from_slice(p);
+    };
+    let scan = super::scan_length_prefixed_nals(raw, nal_len, codec == Codec::H265)?;
+    let params = if scan.key && !scan.has_param_sets && param_count > 0 {
+        match desc.as_deref() {
+            Some(d) => collect_parameter_sets(d, codec, param_count),
+            None => Vec::new(),
         }
-    }
-    data.extend_from_slice(&body);
+    } else {
+        Vec::new()
+    };
+    let data = super::write_length_prefixed_as_annexb(raw, nal_len, scan.annexb_len, &params)?;
     Ok(EncodedFrame {
         data,
-        key,
+        key: scan.key,
         ltr: None,
     })
 }
 
-fn parameter_sets(desc: &CMFormatDescription, codec: Codec) -> (Vec<Vec<u8>>, usize) {
-    let get = |i: usize,
-               ptr: &mut *const u8,
-               size: &mut usize,
-               count: &mut usize,
-               nal: &mut i32| unsafe {
+fn get_param_set_at(
+    desc: &CMFormatDescription,
+    codec: Codec,
+    i: usize,
+    ptr: &mut *const u8,
+    size: &mut usize,
+    count: &mut usize,
+    nal: &mut i32,
+) -> i32 {
+    unsafe {
         match codec {
-            Codec::H265 => {
-                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(desc, i, ptr, size, count, nal)
+            Codec::H265 => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                desc, i, ptr, size, count, nal,
+            ),
+            _ => {
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, i, ptr, size, count, nal)
             }
-            _ => CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, i, ptr, size, count, nal),
-        }
-    };
-    let (mut ptr, mut size, mut count, mut nal) = (std::ptr::null(), 0usize, 0usize, 4i32);
-    if get(0, &mut ptr, &mut size, &mut count, &mut nal) != 0 {
-        return (Vec::new(), 4);
-    }
-    let mut sets = Vec::with_capacity(count);
-    for i in 0..count {
-        if get(i, &mut ptr, &mut size, &mut 0, &mut 0) == 0 && !ptr.is_null() {
-            sets.push(unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec());
         }
     }
-    (sets, nal.clamp(1, 4) as usize)
 }
 
-fn length_prefixed_to_annexb(raw: &[u8], nal_len: usize) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(raw.len() + 16);
-    let mut off = 0;
-    while off + nal_len <= raw.len() {
-        let size = raw[off..off + nal_len]
-            .iter()
-            .fold(0usize, |n, &b| (n << 8) | b as usize);
-        off += nal_len;
-        if size == 0 {
-            continue;
-        }
-        let end = off
-            .checked_add(size)
-            .filter(|&e| e <= raw.len())
-            .ok_or("truncated NAL unit in the encoder output")?;
-        out.extend_from_slice(&START_CODE);
-        out.extend_from_slice(&raw[off..end]);
-        off = end;
+fn param_set_header(desc: &CMFormatDescription, codec: Codec) -> (usize, usize) {
+    let (mut ptr, mut size, mut count, mut nal) = (std::ptr::null(), 0usize, 0usize, 4i32);
+    if get_param_set_at(desc, codec, 0, &mut ptr, &mut size, &mut count, &mut nal) != 0 {
+        return (0, 4);
     }
-    Ok(out)
+    (count, nal.clamp(1, 4) as usize)
+}
+
+fn collect_parameter_sets<'a>(
+    desc: &'a CMFormatDescription,
+    codec: Codec,
+    count: usize,
+) -> Vec<&'a [u8]> {
+    let mut sets = Vec::with_capacity(count);
+    let (mut ptr, mut size) = (std::ptr::null(), 0usize);
+    for i in 0..count {
+        if get_param_set_at(desc, codec, i, &mut ptr, &mut size, &mut 0, &mut 0) == 0
+            && !ptr.is_null()
+            && size > 0
+        {
+            sets.push(unsafe { std::slice::from_raw_parts(ptr, size) });
+        }
+    }
+    sets
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        annexb_nal_types, scan_length_prefixed_nals, write_length_prefixed_as_annexb,
+    };
     use super::*;
+
+    const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
     #[test]
     fn avcc_to_annexb() {
         let raw = [0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 1, 0x41];
+        let scan = scan_length_prefixed_nals(&raw, 4, false).unwrap();
         assert_eq!(
-            length_prefixed_to_annexb(&raw, 4).unwrap(),
+            write_length_prefixed_as_annexb(&raw, 4, scan.annexb_len, &[]).unwrap(),
             vec![0, 0, 0, 1, 0x65, 0xaa, 0, 0, 0, 1, 0x41]
         );
+        let raw2 = [0, 2, 0x65, 0xaa];
+        let scan2 = scan_length_prefixed_nals(&raw2, 2, false).unwrap();
         assert_eq!(
-            length_prefixed_to_annexb(&[0, 2, 0x65, 0xaa], 2).unwrap(),
+            write_length_prefixed_as_annexb(&raw2, 2, scan2.annexb_len, &[]).unwrap(),
             vec![0, 0, 0, 1, 0x65, 0xaa]
         );
-        assert!(length_prefixed_to_annexb(&[0, 0, 0, 9, 0x65], 4).is_err());
+        assert!(scan_length_prefixed_nals(&[0, 0, 0, 9, 0x65], 4, false).is_err());
     }
 
     #[test]

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyDecoderProfiles, resetDecoderProbeForTest } from "../src/lib/codec.ts";
+import {
+  applyDecoderProfiles,
+  decoderFormat,
+  decoderHardwareAcceleration,
+  decoderOptimizeForLatency,
+  resetDecoderProbeForTest,
+} from "../src/lib/codec.ts";
 import * as media from "../src/lib/media.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
 
@@ -358,7 +364,7 @@ test("同步的解码器探测 profile 会直接用于 VideoPlayer.configure，�
   }
 });
 
-test("H.265 解码依次降级：关闭 optimizeForLatency -> 切换 HVCC+hvcC；仅全部失败才报 unsupported", async () => {
+test("H.265 解码依次降级：先保留低延迟切换 HVCC+hvcC -> 再关闭 optimizeForLatency；仅全部失败才报 unsupported", async () => {
   const previous = (globalThis as any).VideoDecoder;
   const chunks = (globalThis as any).EncodedVideoChunk;
   const configs: any[] = [];
@@ -415,8 +421,8 @@ test("H.265 解码依次降级：关闭 optimizeForLatency -> 切换 HVCC+hvcC�
     assert.equal(configs.length, 3);
     assert.equal(configs[0].optimizeForLatency, true);
     assert.equal(configs[0].description, undefined);
-    assert.equal("optimizeForLatency" in configs[1], false);
-    assert.equal(configs[1].description, undefined);
+    assert.equal(configs[1].optimizeForLatency, true);
+    assert.ok(configs[1].description instanceof Uint8Array);
     assert.equal("optimizeForLatency" in configs[2], false);
     assert.ok(configs[2].description instanceof Uint8Array);
     assert.equal(configs[2].codec, "hvc1.1.6.L123.B0");
@@ -427,6 +433,8 @@ test("H.265 解码依次降级：关闭 optimizeForLatency -> 切换 HVCC+hvcC�
       timestamp: 1000, displayWidth: 1280, displayHeight: 720, close() {},
     });
     assert.deepEqual(recovered, ["h265"]);
+    assert.equal(decoderFormat("h265"), "hvcc");
+    assert.equal(decoderOptimizeForLatency("h265"), false);
 
     player.push({ seq: 2, key: false, codec: "h265", width: 1280, height: 720, captureUs: 16000 }, new Uint8Array([0, 0, 1, ...delta]));
     assert.deepEqual(decodedPayloads[1], { type: "delta", data: [0, 0, 0, delta.length, ...delta] });
@@ -453,6 +461,225 @@ test("H.265 解码依次降级：关闭 optimizeForLatency -> 切换 HVCC+hvcC�
     failPlayer.push({ seq: 3, key: true, codec: "h265", width: 1280, height: 720, captureUs: 0 }, keyBytes);
     assert.deepEqual(unsupported, ["h265"]);
     failPlayer.dispose();
+  } finally {
+    player.dispose();
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("H.265 优先尝试保留 optimizeForLatency 的 HVCC 回退（WKWebView 场景不误关低延迟）", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const configs: any[] = [];
+  const decoders: any[] = [];
+  const recovered: string[] = [];
+
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure(cfg: any) {
+      configs.push(cfg);
+      if (!cfg.description) throw new Error("needs hvcC");
+      this.state = "configured";
+    }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+
+  const vps = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x99];
+  const sps = [0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xa4, 0x98];
+  const pps = [0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40];
+  const idr = [0x26, 0x01, 0xaf, 0x08];
+  const keyBytes = new Uint8Array([
+    0, 0, 0, 1, ...vps,
+    0, 0, 0, 1, ...sps,
+    0, 0, 0, 1, ...pps,
+    0, 0, 0, 1, ...idr,
+  ]);
+
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { enabled: false, onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported() { assert.fail("should recover via HVCC+ll"); },
+    recovered(c) { recovered.push(c); },
+    resized() {},
+  });
+
+  try {
+    resetDecoderProbeForTest();
+    player.push({ seq: 1, key: true, codec: "h265", width: 1280, height: 720, captureUs: 0 }, keyBytes);
+    assert.equal(configs.length, 2);
+    assert.equal(configs[0].optimizeForLatency, true);
+    assert.equal(configs[0].description, undefined);
+    assert.equal(configs[1].optimizeForLatency, true);
+    assert.ok(configs[1].description instanceof Uint8Array);
+    assert.equal(player.debugStats().decoderCodec, "hvc1.1.6.L123.B0/hvcc/ll");
+
+    decoders.at(-1).callbacks.output({
+      timestamp: 1000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    assert.deepEqual(recovered, ["h265"]);
+    assert.equal(decoderFormat("h265"), "hvcc");
+    assert.equal(decoderOptimizeForLatency("h265"), true);
+  } finally {
+    player.dispose();
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("H.265 在 HVCC 拒绝时仍可通过 annexbStd 回退到 Annex-B + 关闭 optimizeForLatency", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const configs: any[] = [];
+  const decoders: any[] = [];
+
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure(cfg: any) {
+      configs.push(cfg);
+      if (cfg.optimizeForLatency || cfg.description) throw new Error("only annexb std");
+      this.state = "configured";
+    }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+
+  const vps = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x99];
+  const sps = [0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xa4, 0x98];
+  const pps = [0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40];
+  const idr = [0x26, 0x01, 0xaf, 0x08];
+  const keyBytes = new Uint8Array([
+    0, 0, 0, 1, ...vps,
+    0, 0, 0, 1, ...sps,
+    0, 0, 0, 1, ...pps,
+    0, 0, 0, 1, ...idr,
+  ]);
+
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { enabled: false, onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported() { assert.fail("should recover via annexbStd"); },
+    recovered() {},
+    resized() {},
+  });
+
+  try {
+    resetDecoderProbeForTest();
+    player.push({ seq: 1, key: true, codec: "h265", width: 1280, height: 720, captureUs: 0 }, keyBytes);
+    assert.equal(configs.length, 4);
+    assert.equal(configs[0].optimizeForLatency, true);
+    assert.equal(configs[0].description, undefined);
+    assert.equal(configs[1].optimizeForLatency, true);
+    assert.ok(configs[1].description instanceof Uint8Array);
+    assert.equal("optimizeForLatency" in configs[2], false);
+    assert.ok(configs[2].description instanceof Uint8Array);
+    assert.equal("optimizeForLatency" in configs[3], false);
+    assert.equal(configs[3].description, undefined);
+
+    decoders.at(-1).callbacks.output({
+      timestamp: 1000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    assert.equal(decoderFormat("h265"), "annexb");
+    assert.equal(decoderOptimizeForLatency("h265"), false);
+  } finally {
+    player.dispose();
+    resetDecoderProbeForTest();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("H.265 与 AV1 将 prefer-hardware 透传给 configure，并在硬解失败后回退到 no-preference", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const configs: any[] = [];
+  const decoders: any[] = [];
+
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure(cfg: any) {
+      configs.push(cfg);
+      if (cfg.hardwareAcceleration === "prefer-hardware") throw new Error("hw busy");
+      this.state = "configured";
+    }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+
+  const vps = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x99];
+  const sps = [0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xa4, 0x98];
+  const pps = [0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40];
+  const idr = [0x26, 0x01, 0xaf, 0x08];
+  const keyBytes = new Uint8Array([
+    0, 0, 0, 1, ...vps,
+    0, 0, 0, 1, ...sps,
+    0, 0, 0, 1, ...pps,
+    0, 0, 0, 1, ...idr,
+  ]);
+
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { enabled: false, onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported(c) { assert.fail(`unexpected unsupported(${c})`); },
+    recovered() {},
+    resized() {},
+  });
+
+  try {
+    resetDecoderProbeForTest();
+    applyDecoderProfiles({
+      h265: {
+        codec: "hvc1.1.6.L153.B0",
+        optimizeForLatency: true,
+        format: "hvcc",
+        hardwareAcceleration: "prefer-hardware",
+      },
+      av1: {
+        codec: "av01.0.13M.08",
+        optimizeForLatency: true,
+        hardwareAcceleration: "prefer-hardware",
+      },
+    });
+    assert.equal(decoderHardwareAcceleration("h265"), "prefer-hardware");
+    assert.equal(decoderHardwareAcceleration("av1"), "prefer-hardware");
+
+    // H.265 tries prefer-hardware (ll -> std), then drops to no-preference
+    player.push({ seq: 1, key: true, codec: "h265", width: 1280, height: 720, captureUs: 0 }, keyBytes);
+    assert.equal(configs[0].hardwareAcceleration, "prefer-hardware");
+    assert.equal(configs.at(-1).hardwareAcceleration, "no-preference");
+    assert.ok(configs.at(-1).description instanceof Uint8Array);
+    decoders.at(-1).callbacks.output({
+      timestamp: 1000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    assert.equal(decoderHardwareAcceleration("h265"), "no-preference");
+
+    // AV1 passes prefer-hardware, then immediately retries lastKey with no-preference
+    const av1Idx = configs.length;
+    player.push({ seq: 2, key: true, codec: "av1", width: 1280, height: 720, captureUs: 16000 }, new Uint8Array(4));
+    assert.equal(configs[av1Idx].hardwareAcceleration, "prefer-hardware");
+    assert.equal(configs[av1Idx + 1].hardwareAcceleration, "no-preference");
+    assert.equal(decoderHardwareAcceleration("av1"), "no-preference");
   } finally {
     player.dispose();
     resetDecoderProbeForTest();

@@ -882,30 +882,26 @@ pub fn list_gpus() -> Vec<GpuInfo> {
     platform::list_gpus()
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::*;
-    use std::collections::HashSet;
-    use std::ptr::NonNull;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolvedMacosGpu {
+    Auto,
+    Software,
+    RegistryId(u64),
+}
 
-    use objc2_core_foundation::{
-        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
-    };
-    use objc2_video_toolbox::{
-        VTCopyVideoEncoderList, kVTVideoEncoderList_DisplayName,
-        kVTVideoEncoderList_EncoderName, kVTVideoEncoderList_GPURegistryID,
-        kVTVideoEncoderList_IsHardwareAccelerated,
-    };
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacosEncoderEntry {
+    reg_id: Option<u64>,
+    raw_name: String,
+}
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum ResolvedMacosGpu {
-        Auto,
-        Software,
-        RegistryId(u64),
-    }
-
-    fn clean_encoder_gpu_name(raw: &str, reg_id: u64) -> String {
-        let mut s = raw.trim().to_string();
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn clean_macos_encoder_name(raw: &str, reg_id: Option<u64>) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        let mut stripped = false;
         for suffix in [
             " (HW)",
             " (Hardware)",
@@ -918,29 +914,134 @@ mod platform {
         ] {
             if let Some(prefix) = s.strip_suffix(suffix) {
                 s = prefix.trim().to_string();
+                stripped = true;
+                break;
             }
         }
-        if s.is_empty() {
-            format!("GPU 0x{reg_id:x}")
-        } else {
-            s
+        if !stripped {
+            break;
+        }
+    }
+    match reg_id {
+        None => {
+            if s.is_empty() || s.eq_ignore_ascii_case("apple") {
+                "Apple Media Engine".into()
+            } else {
+                s
+            }
+        }
+        Some(id) => {
+            if s.is_empty() {
+                format!("GPU 0x{id:x}")
+            } else {
+                s
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn infer_macos_vendor(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("apple") {
+        "Apple".into()
+    } else if lower.contains("amd") || lower.contains("radeon") {
+        "AMD".into()
+    } else if lower.contains("intel") {
+        "Intel".into()
+    } else if lower.contains("nvidia") {
+        "NVIDIA".into()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn build_macos_gpu_list(entries: &[MacosEncoderEntry]) -> Vec<GpuInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut default_entry: Option<&MacosEncoderEntry> = None;
+
+    for entry in entries {
+        let reg_id = entry.reg_id.filter(|&id| id > 0);
+        if let Some(reg_id) = reg_id {
+            if !seen.insert(reg_id) {
+                continue;
+            }
+            let name = clean_macos_encoder_name(&entry.raw_name, Some(reg_id));
+            let vendor = infer_macos_vendor(&name);
+            out.push(GpuInfo {
+                id: format!("vt:{reg_id:x}"),
+                name,
+                vendor,
+                backend: "VideoToolbox".into(),
+                detail: None,
+                has_display: false,
+                has_encoder: true,
+            });
+        } else if default_entry.is_none() {
+            default_entry = Some(entry);
         }
     }
 
-    fn infer_vendor(name: &str) -> String {
-        let lower = name.to_ascii_lowercase();
-        if lower.contains("apple") {
-            "Apple".into()
-        } else if lower.contains("amd") || lower.contains("radeon") {
-            "AMD".into()
-        } else if lower.contains("intel") {
-            "Intel".into()
-        } else if lower.contains("nvidia") {
-            "NVIDIA".into()
-        } else {
-            String::new()
+    if out.is_empty()
+        && let Some(entry) = default_entry
+    {
+        let name = clean_macos_encoder_name(&entry.raw_name, None);
+        let vendor = infer_macos_vendor(&name);
+        out.push(GpuInfo {
+            id: "vt:default".into(),
+            name,
+            vendor,
+            backend: "VideoToolbox".into(),
+            detail: None,
+            has_display: false,
+            has_encoder: true,
+        });
+    }
+
+    disambiguate_names(&mut out);
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_macos_preference_with(pref: &GpuPreference, gpus: &[GpuInfo]) -> ResolvedMacosGpu {
+    match pref {
+        GpuPreference::Auto => ResolvedMacosGpu::Auto,
+        GpuPreference::Software => ResolvedMacosGpu::Software,
+        GpuPreference::Device { id } => {
+            if id == "vt:default" && gpus.iter().any(|g| g.id == "vt:default") {
+                return ResolvedMacosGpu::Auto;
+            }
+            if let Some(hex) = id.strip_prefix("vt:")
+                && let Ok(reg_id) = u64::from_str_radix(hex, 16)
+                && gpus.iter().any(|g| g.id == *id)
+            {
+                return ResolvedMacosGpu::RegistryId(reg_id);
+            }
+            warn!(
+                gpu = %id,
+                "selected GPU not found, falling back to automatic selection"
+            );
+            ResolvedMacosGpu::Auto
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::{
+        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+    };
+    use objc2_video_toolbox::{
+        VTCopyVideoEncoderList, kVTVideoEncoderList_DisplayName,
+        kVTVideoEncoderList_EncoderName, kVTVideoEncoderList_GPURegistryID,
+        kVTVideoEncoderList_IsHardwareAccelerated,
+    };
 
     pub fn list_gpus() -> Vec<GpuInfo> {
         let mut ptr: *const CFArray = std::ptr::null();
@@ -951,8 +1052,7 @@ mod platform {
         let arr: CFRetained<CFArray<CFType>> =
             unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(p)) };
 
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
+        let mut entries = Vec::new();
         for i in 0..arr.len() {
             let Some(item) = arr.get(i) else {
                 continue;
@@ -968,63 +1068,26 @@ mod platform {
             if !hw {
                 continue;
             }
-            let Some(reg_id) = dict
+            let reg_id = dict
                 .get(unsafe { kVTVideoEncoderList_GPURegistryID })
                 .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
                 .filter(|&id| id > 0)
-                .map(|id| id as u64)
-            else {
-                continue;
-            };
-            if !seen.insert(reg_id) {
-                continue;
-            }
+                .map(|id| id as u64);
             let raw_name = dict
                 .get(unsafe { kVTVideoEncoderList_DisplayName })
                 .or_else(|| dict.get(unsafe { kVTVideoEncoderList_EncoderName }))
                 .and_then(|v| v.downcast_ref::<CFString>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            let name = clean_encoder_gpu_name(&raw_name, reg_id);
-            let vendor = infer_vendor(&name);
-            out.push(GpuInfo {
-                id: format!("vt:{reg_id:x}"),
-                name,
-                vendor,
-                backend: "VideoToolbox".into(),
-                detail: None,
-                has_display: false,
-                has_encoder: true,
-            });
+            entries.push(MacosEncoderEntry { reg_id, raw_name });
         }
 
-        disambiguate_names(&mut out);
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        out
+        build_macos_gpu_list(&entries)
     }
 
     pub(crate) fn resolved_target() -> ResolvedMacosGpu {
-        match current_preference() {
-            GpuPreference::Auto => ResolvedMacosGpu::Auto,
-            GpuPreference::Software => ResolvedMacosGpu::Software,
-            GpuPreference::Device { id } => {
-                if let Some(hex) = id.strip_prefix("vt:")
-                    && let Ok(reg_id) = u64::from_str_radix(hex, 16)
-                    && list_gpus().iter().any(|g| g.id == id)
-                {
-                    return ResolvedMacosGpu::RegistryId(reg_id);
-                }
-                warn!(
-                    gpu = %id,
-                    "selected GPU not found, falling back to automatic selection"
-                );
-                ResolvedMacosGpu::Auto
-            }
-        }
+        resolve_macos_preference_with(&current_preference(), &list_gpus())
     }
 }
-
-#[cfg(target_os = "macos")]
-pub(crate) use platform::ResolvedMacosGpu;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn resolved_macos_target() -> ResolvedMacosGpu {
@@ -1202,6 +1265,88 @@ Device Minor: \t 1
         assert_eq!(
             parse_nvidia_proc_info(nv_proc),
             (Some("NVIDIA GeForce RTX 4070".to_string()), Some(1))
+        );
+    }
+
+    #[test]
+    fn macos_gpu_list_and_preference_resolution() {
+        let apple_silicon = build_macos_gpu_list(&[
+            MacosEncoderEntry {
+                reg_id: None,
+                raw_name: "Apple H.264 (HW)".into(),
+            },
+            MacosEncoderEntry {
+                reg_id: Some(0),
+                raw_name: "Apple HEVC (Hardware)".into(),
+            },
+        ]);
+        assert_eq!(apple_silicon.len(), 1);
+        assert_eq!(apple_silicon[0].id, "vt:default");
+        assert_eq!(apple_silicon[0].name, "Apple Media Engine");
+        assert_eq!(apple_silicon[0].vendor, "Apple");
+        assert_eq!(apple_silicon[0].backend, "VideoToolbox");
+        assert!(apple_silicon[0].has_encoder);
+
+        let multi_gpu = build_macos_gpu_list(&[
+            MacosEncoderEntry {
+                reg_id: None,
+                raw_name: "Apple H.264".into(),
+            },
+            MacosEncoderEntry {
+                reg_id: Some(0x1000_002b),
+                raw_name: "AMD Radeon Pro 5500M HEVC".into(),
+            },
+            MacosEncoderEntry {
+                reg_id: Some(0x1000_001a),
+                raw_name: "Intel UHD Graphics 630 H.264 (HW)".into(),
+            },
+            MacosEncoderEntry {
+                reg_id: Some(0x1000_002b),
+                raw_name: "AMD Radeon Pro 5500M H.264".into(),
+            },
+        ]);
+        assert_eq!(multi_gpu.len(), 2);
+        assert_eq!(multi_gpu[0].id, "vt:1000001a");
+        assert_eq!(multi_gpu[0].name, "Intel UHD Graphics 630");
+        assert_eq!(multi_gpu[0].vendor, "Intel");
+        assert_eq!(multi_gpu[1].id, "vt:1000002b");
+        assert_eq!(multi_gpu[1].name, "AMD Radeon Pro 5500M");
+        assert_eq!(multi_gpu[1].vendor, "AMD");
+
+        assert_eq!(
+            resolve_macos_preference_with(&GpuPreference::Auto, &apple_silicon),
+            ResolvedMacosGpu::Auto
+        );
+        assert_eq!(
+            resolve_macos_preference_with(&GpuPreference::Software, &apple_silicon),
+            ResolvedMacosGpu::Software
+        );
+        assert_eq!(
+            resolve_macos_preference_with(
+                &GpuPreference::Device {
+                    id: "vt:default".into()
+                },
+                &apple_silicon
+            ),
+            ResolvedMacosGpu::Auto
+        );
+        assert_eq!(
+            resolve_macos_preference_with(
+                &GpuPreference::Device {
+                    id: "vt:1000002b".into()
+                },
+                &multi_gpu
+            ),
+            ResolvedMacosGpu::RegistryId(0x1000_002b)
+        );
+        assert_eq!(
+            resolve_macos_preference_with(
+                &GpuPreference::Device {
+                    id: "vt:deadbeef".into()
+                },
+                &multi_gpu
+            ),
+            ResolvedMacosGpu::Auto
         );
     }
 }

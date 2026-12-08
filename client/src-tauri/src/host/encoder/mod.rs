@@ -102,6 +102,9 @@ pub use airhand_link::refs::LtrReport;
 pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
     fn set_bitrate(&mut self, kbps: u32);
+    fn set_fps(&mut self, _fps: u8) -> bool {
+        false
+    }
     fn ltr_slots(&self) -> u8 {
         0
     }
@@ -749,6 +752,18 @@ impl Encoder {
         self.inner.set_bitrate(kbps);
     }
 
+    pub fn set_fps(&mut self, fps: u8) -> bool {
+        if self.fps == fps {
+            return true;
+        }
+        if self.inner.set_fps(fps.max(1)) {
+            self.fps = fps;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn ltr_slots(&self) -> u8 {
         self.inner.ltr_slots()
     }
@@ -817,6 +832,113 @@ pub(crate) fn annexb_nal_types(data: &[u8], hevc: bool) -> impl Iterator<Item = 
         }
         None
     })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LengthPrefixedScan {
+    pub annexb_len: usize,
+    pub key: bool,
+    pub has_param_sets: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn scan_length_prefixed_nals(
+    raw: &[u8],
+    nal_len: usize,
+    hevc: bool,
+) -> Result<LengthPrefixedScan, String> {
+    if !(1..=4).contains(&nal_len) {
+        return Err(format!("invalid NAL length size: {nal_len}"));
+    }
+    let mut off = 0usize;
+    let mut annexb_len = 0usize;
+    let mut key = false;
+    let (mut has_vps, mut has_sps, mut has_pps) = (false, false, false);
+    while off + nal_len <= raw.len() {
+        let size = raw[off..off + nal_len]
+            .iter()
+            .fold(0usize, |n, &b| (n << 8) | b as usize);
+        off += nal_len;
+        if size == 0 {
+            continue;
+        }
+        let end = off
+            .checked_add(size)
+            .filter(|&e| e <= raw.len())
+            .ok_or("truncated NAL unit in the encoder output")?;
+        let hdr = raw[off];
+        if hevc {
+            let t = (hdr >> 1) & 0x3f;
+            key |= (16..=21).contains(&t);
+            has_vps |= t == 32;
+            has_sps |= t == 33;
+            has_pps |= t == 34;
+        } else {
+            let t = hdr & 0x1f;
+            key |= t == 5;
+            has_sps |= t == 7;
+            has_pps |= t == 8;
+        }
+        annexb_len = annexb_len
+            .checked_add(4 + size)
+            .ok_or("Annex-B output size overflow")?;
+        off = end;
+    }
+    let has_param_sets = if hevc {
+        has_vps && has_sps && has_pps
+    } else {
+        has_sps && has_pps
+    };
+    Ok(LengthPrefixedScan {
+        annexb_len,
+        key,
+        has_param_sets,
+    })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn write_length_prefixed_as_annexb(
+    raw: &[u8],
+    nal_len: usize,
+    annexb_len: usize,
+    prepend_params: &[&[u8]],
+) -> Result<Vec<u8>, String> {
+    const START_CODE: [u8; 4] = [0, 0, 0, 1];
+    if !(1..=4).contains(&nal_len) {
+        return Err(format!("invalid NAL length size: {nal_len}"));
+    }
+    let params_len: usize = prepend_params
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| 4 + p.len())
+        .sum();
+    let mut out = Vec::with_capacity(params_len.saturating_add(annexb_len));
+    for p in prepend_params {
+        if p.is_empty() {
+            continue;
+        }
+        out.extend_from_slice(&START_CODE);
+        out.extend_from_slice(p);
+    }
+    let mut off = 0usize;
+    while off + nal_len <= raw.len() {
+        let size = raw[off..off + nal_len]
+            .iter()
+            .fold(0usize, |n, &b| (n << 8) | b as usize);
+        off += nal_len;
+        if size == 0 {
+            continue;
+        }
+        let end = off
+            .checked_add(size)
+            .filter(|&e| e <= raw.len())
+            .ok_or("truncated NAL unit in the encoder output")?;
+        out.extend_from_slice(&START_CODE);
+        out.extend_from_slice(&raw[off..end]);
+        off = end;
+    }
+    Ok(out)
 }
 
 #[cfg_attr(
@@ -1371,5 +1493,155 @@ mod tests {
         if let Some(diag) = DIAGNOSTICS.get() {
             diag.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
+    }
+
+    #[test]
+    fn length_prefixed_scan_and_annexb_writer() {
+        // H.264 IDR without inline param sets -> key = true, has_param_sets = false
+        let h264_idr = [0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 1, 0x41];
+        let scan = scan_length_prefixed_nals(&h264_idr, 4, false).unwrap();
+        assert_eq!(
+            scan,
+            LengthPrefixedScan {
+                annexb_len: 11,
+                key: true,
+                has_param_sets: false,
+            }
+        );
+        let with_params = write_length_prefixed_as_annexb(
+            &h264_idr,
+            4,
+            scan.annexb_len,
+            &[&[0x67, 0x42], &[0x68, 0xce]],
+        )
+        .unwrap();
+        assert_eq!(
+            with_params,
+            vec![
+                0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0xaa, 0, 0, 0, 1,
+                0x41
+            ]
+        );
+
+        // H.264 keyframe already containing inline SPS+PPS -> has_param_sets = true
+        let h264_inline = [
+            0, 0, 0, 2, 0x67, 0x42, 0, 0, 0, 2, 0x68, 0xce, 0, 0, 0, 2, 0x65, 0x88,
+        ];
+        let inline_scan = scan_length_prefixed_nals(&h264_inline, 4, false).unwrap();
+        assert!(inline_scan.key && inline_scan.has_param_sets);
+
+        // H.264 P-frame (2-byte NAL length) -> key = false
+        let p_2byte = [0, 2, 0x41, 0x9a];
+        let p_scan = scan_length_prefixed_nals(&p_2byte, 2, false).unwrap();
+        assert!(!p_scan.key && !p_scan.has_param_sets);
+        assert_eq!(
+            write_length_prefixed_as_annexb(&p_2byte, 2, p_scan.annexb_len, &[]).unwrap(),
+            vec![0, 0, 0, 1, 0x41, 0x9a]
+        );
+
+        // H.265 IDR (NAL type 19 -> header byte 0x26), without and with inline VPS/SPS/PPS
+        let hevc_idr = [0, 0, 0, 2, 0x26, 0x01];
+        let hevc_scan = scan_length_prefixed_nals(&hevc_idr, 4, true).unwrap();
+        assert!(hevc_scan.key && !hevc_scan.has_param_sets);
+
+        let hevc_inline = [
+            0, 0, 0, 2, 0x40, 0x01, // VPS (32)
+            0, 0, 0, 2, 0x42, 0x01, // SPS (33)
+            0, 0, 0, 2, 0x44, 0x01, // PPS (34)
+            0, 0, 0, 2, 0x26, 0x01, // IDR_W_RADL (19)
+        ];
+        let hevc_inline_scan = scan_length_prefixed_nals(&hevc_inline, 4, true).unwrap();
+        assert!(hevc_inline_scan.key && hevc_inline_scan.has_param_sets);
+
+        // H.265 reserved IRAP NAL types 22 (0x2c) and 23 (0x2e) must NOT be classified as keyframes
+        let hevc_reserved_22 = [0, 0, 0, 2, 22 << 1, 0x01];
+        assert!(
+            !scan_length_prefixed_nals(&hevc_reserved_22, 4, true)
+                .unwrap()
+                .key
+        );
+        let hevc_reserved_23 = [0, 0, 0, 2, 23 << 1, 0x01];
+        assert!(
+            !scan_length_prefixed_nals(&hevc_reserved_23, 4, true)
+                .unwrap()
+                .key
+        );
+
+        // Error handling: invalid nal_len and truncated NAL unit
+        assert!(scan_length_prefixed_nals(&h264_idr, 0, false).is_err());
+        assert!(scan_length_prefixed_nals(&h264_idr, 5, false).is_err());
+        assert!(scan_length_prefixed_nals(&[0, 0, 0, 9, 0x65], 4, false).is_err());
+        assert!(write_length_prefixed_as_annexb(&[0, 0, 0, 9, 0x65], 4, 13, &[]).is_err());
+    }
+
+    #[test]
+    fn encoder_hot_set_fps_updates_compatibility() {
+        struct MockEncoder {
+            info: EncoderInfo,
+            allow_fps: bool,
+            last_fps: Option<u8>,
+        }
+        impl VideoEncoder for MockEncoder {
+            fn info(&self) -> &EncoderInfo {
+                &self.info
+            }
+            fn set_bitrate(&mut self, _kbps: u32) {}
+            fn set_fps(&mut self, fps: u8) -> bool {
+                if self.allow_fps {
+                    self.last_fps = Some(fps);
+                    true
+                } else {
+                    false
+                }
+            }
+            fn encode(&mut self, _bgra: &[u8], _force_key: bool) -> Result<Option<EncodedFrame>> {
+                Ok(None)
+            }
+        }
+
+        let make_enc = |allow_fps: bool| Encoder {
+            inner: Box::new(MockEncoder {
+                info: EncoderInfo {
+                    codec: Codec::H264,
+                    name: "Mock".into(),
+                    hardware: true,
+                    width: 64,
+                    height: 64,
+                    stream: 0,
+                },
+                allow_fps,
+                last_fps: None,
+            }),
+            resizers: Vec::new(),
+            scaled: Vec::new(),
+            src_w: 64,
+            src_h: 64,
+            fps: 30,
+            max_short: 0,
+            codec: Codec::H264,
+            source: None,
+            gpu: false,
+            gpu_gen: crate::host::gpu::generation(),
+        };
+        let frame = Frame::from_pixels(64, 64, vec![0; 64 * 64 * 4], Instant::now());
+        let s60 = QualitySettings {
+            fps: 60,
+            bitrate_kbps: 4000,
+            max_short: 0,
+            adaptive: true,
+            codec: Codec::H264,
+            draw_cursor: false,
+        };
+
+        let mut hot = make_enc(true);
+        assert!(!hot.compatible(&frame, &s60));
+        assert!(hot.set_fps(60));
+        assert!(hot.compatible(&frame, &s60));
+        assert!(hot.set_fps(60));
+
+        let mut rigid = make_enc(false);
+        assert!(!rigid.compatible(&frame, &s60));
+        assert!(!rigid.set_fps(60));
+        assert!(!rigid.compatible(&frame, &s60));
     }
 }
