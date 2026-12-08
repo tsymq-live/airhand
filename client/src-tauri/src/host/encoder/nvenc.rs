@@ -527,18 +527,22 @@ impl NvencEncoder {
             .nv_enc_map_input_resource
             .ok_or_else(|| anyhow!("missing nvEncMapInputResource"))?;
         let unmap_fn = self
+            .lib
             .fns
             .nv_enc_unmap_input_resource
             .ok_or_else(|| anyhow!("missing nvEncUnmapInputResource"))?;
         let encode_fn = self
+            .lib
             .fns
             .nv_enc_encode_picture
             .ok_or_else(|| anyhow!("missing nvEncEncodePicture"))?;
         let lock_fn = self
+            .lib
             .fns
             .nv_enc_lock_bitstream
             .ok_or_else(|| anyhow!("missing nvEncLockBitstream"))?;
         let unlock_fn = self
+            .lib
             .fns
             .nv_enc_unlock_bitstream
             .ok_or_else(|| anyhow!("missing nvEncUnlockBitstream"))?;
