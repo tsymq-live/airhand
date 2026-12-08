@@ -6,6 +6,8 @@ use crate::cbor::open_enum;
 use crate::framing::PREFIX;
 use crate::handshake::SEAL_OVERHEAD;
 
+pub const MAX_CLIPBOARD_PNG: usize = 32 * 1024 * 1024;
+
 pub const CHUNK: usize = 256 * 1024;
 
 pub const WINDOW: u64 = 2 * 1024 * 1024;
@@ -92,6 +94,8 @@ pub enum FileMsg {
         clip: u32,
         #[n(1)]
         items: Vec<FileEntry>,
+        #[cbor(n(2), default, skip_if = "crate::session::is_false")]
+        png: bool,
     },
     #[n(1)]
     Ready {
@@ -284,6 +288,7 @@ mod tests {
             FileMsg::Offer {
                 clip: 3,
                 items: vec![entry.clone()],
+                png: false,
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
@@ -329,6 +334,52 @@ mod tests {
                 _ => assert_eq!(lane, SessionLane::Control),
             }
         }
+    }
+
+    #[test]
+    fn bitmap_offers_are_compatible_with_file_only_peers() {
+        #[derive(Encode, Decode)]
+        enum Old {
+            #[n(0)]
+            Offer {
+                #[n(0)]
+                clip: u32,
+                #[n(1)]
+                items: Vec<FileEntry>,
+            },
+        }
+        let items = vec![FileEntry {
+            path: vec!["clipboard.png".into()],
+            kind: FileKind::File,
+            size: 80,
+            mtime: None,
+            target: None,
+        }];
+        let new = FileMsg::Offer {
+            clip: 5,
+            items: items.clone(),
+            png: true,
+        };
+        let wire = minicbor::to_vec(&new).unwrap();
+        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
+        let Old::Offer {
+            clip,
+            items: old_items,
+        } = minicbor::decode(&wire).unwrap();
+        assert_eq!((clip, &old_items), (5, &items));
+        let wire = minicbor::to_vec(Old::Offer {
+            clip,
+            items: old_items,
+        })
+        .unwrap();
+        assert_eq!(
+            minicbor::decode::<FileMsg>(&wire).unwrap(),
+            FileMsg::Offer {
+                clip,
+                items,
+                png: false
+            }
+        );
     }
 
     #[test]

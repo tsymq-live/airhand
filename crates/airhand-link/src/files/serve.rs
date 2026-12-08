@@ -75,7 +75,7 @@ pub(super) struct Request {
     pub until: u64,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>) -> Option<u32> {
+pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
     let budget = airhand_proto::MAX_BULK_MSG / 2;
@@ -103,7 +103,7 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>) -> Option<u
     };
     debug!(clip, items = items.len(), "offering clipboard files");
     inner.pending.send_replace(Some(clip));
-    inner.send(FileMsg::Offer { clip, items });
+    inner.send(FileMsg::Offer { clip, items, png });
     Some(clip)
 }
 

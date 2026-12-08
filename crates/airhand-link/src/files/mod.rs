@@ -1,4 +1,5 @@
 mod fetch;
+mod image;
 mod local;
 mod serve;
 
@@ -57,6 +58,7 @@ pub(crate) struct Inner {
     rt: tokio::runtime::Handle,
     local: Mutex<serve::Local>,
     remote: Mutex<fetch::Remote>,
+    remote_rev: watch::Sender<u64>,
     pending: watch::Sender<Option<u32>>,
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
     closed: watch::Sender<bool>,
@@ -86,6 +88,7 @@ impl Files {
             rt: tokio::runtime::Handle::current(),
             local: Mutex::default(),
             remote: Mutex::default(),
+            remote_rev: watch::Sender::new(0),
             pending: watch::Sender::new(None),
             notices: Mutex::default(),
             closed: watch::Sender::new(false),
@@ -106,7 +109,12 @@ impl Files {
     }
 
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider)
+        serve::offer(&self.0, provider, false)
+    }
+
+    pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
+        let image = image::Png::new(png)?;
+        serve::offer(&self.0, Arc::new(image), true)
     }
 
     pub fn withdraw(&self) {
@@ -133,7 +141,9 @@ impl Files {
             return None;
         }
         match msg {
-            FileMsg::Offer { clip, items } => return Some(fetch::offered(&self.0, clip, items)),
+            FileMsg::Offer { clip, items, png } => {
+                return Some(fetch::offered(&self.0, clip, items, png));
+            }
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {
                     let done = *p == Some(clip);
@@ -185,6 +195,7 @@ impl Files {
 
     pub fn close(&self) {
         self.0.closed.send_replace(true);
+        self.0.bump_remote_rev();
         self.0.outbound.lock().unwrap().clear();
         self.0.outbound_wake.notify_one();
         self.0.sender_task.lock().unwrap().take();
@@ -266,6 +277,10 @@ impl Inner {
                 error,
             });
         }
+    }
+
+    fn bump_remote_rev(&self) {
+        self.remote_rev.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn is_closed(&self) -> bool {

@@ -556,18 +556,20 @@ pub(super) async fn run(
     };
     type ClipApplyState = (
         Arc<std::sync::Mutex<Box<dyn ClipboardSync>>>,
+        Arc<AtomicBool>,
         Arc<std::sync::Mutex<Option<ClipApply>>>,
         Arc<tokio::sync::Notify>,
     );
-    let apply_state: Option<ClipApplyState> = local_clip.as_ref().map(|(clip, _)| {
+    let apply_state: Option<ClipApplyState> = local_clip.as_ref().map(|(clip, enabled)| {
         (
             clip.clone(),
+            enabled.clone(),
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(tokio::sync::Notify::new()),
         )
     });
     let apply_slot = match (&local_clip, &apply_state) {
-        (Some((_, enabled)), Some((_, queue, notify))) => {
+        (Some((_, enabled)), Some((_, _, queue, notify))) => {
             Some((enabled.clone(), queue.clone(), notify.clone()))
         }
         _ => None,
@@ -1035,7 +1037,7 @@ pub(super) async fn run(
     let repeater = async move { feedback.run_repeats().await };
 
     let clip_applier = async move {
-        let Some((clip, queue, notify)) = apply_state else {
+        let Some((clip, enabled, queue, notify)) = apply_state else {
             return std::future::pending::<()>().await;
         };
         loop {
@@ -1044,6 +1046,12 @@ pub(super) async fn run(
             notified.as_mut().enable();
             let job = queue.lock().unwrap().take();
             if let Some(job) = job {
+                if !enabled.load(Ordering::Relaxed) {
+                    if let ClipApply::Files(offer) = job {
+                        offer.ready();
+                    }
+                    continue;
+                }
                 let clip = clip.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     let c = clip.lock().unwrap();
@@ -1093,6 +1101,9 @@ pub(super) async fn run(
                 Clip::Text(text) => {
                     files_out.withdraw();
                     send_clipboard(&bulk_tx, text);
+                }
+                Clip::Image { png, .. } => {
+                    files_out.offer_image(png);
                 }
                 Clip::Files(paths) => {
                     let local = tokio::task::spawn_blocking(move || LocalFs::new(&paths)).await;

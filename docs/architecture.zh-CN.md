@@ -104,7 +104,7 @@ Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 编 48 k
 
 ## 剪贴板里的文件
 
-延迟按需传输（`airhand_proto::files`、`airhand_link::files`）：公告 `Offer`（大块流，保留最近 2 次；`Ready` 放行粘贴键）→ 分页 `List`/`Listing`（1000 项/页）→ `SessionLane::File` 上按偏移 `Fetch`（每取用独立派生 AES 密钥，2 MiB `WINDOW` 额度，4 并发取 / 8 服务 / 16 中转流，优先级 0）。受直连或服务端 `AIRHAND_MAX_FILE_SIZE`（`RELAY_LIMIT`）限制；`O_NOFOLLOW` 校验符号链接（仅 Linux FUSE 重建安全的相对链接），文件名按系统清洗（Windows 限 259 字符）。各端适配：Windows 托盘 OLE 虚拟文件（`clipfiles/windows.rs`）、Linux 只读 FUSE（`$XDG_RUNTIME_DIR/airhand-plus-clip/<pid>`）、macOS 菜单接收与原子重命名、Android `ClipFilesProvider`/下载、网页下载或内存打包 ZIP（≤1 GiB）。
+延迟按需传输（`airhand_proto::files`、`airhand_link::files`）：公告 `Offer`（大块流，保留最近 2 次；`Ready` 放行粘贴键）→ 分页 `List`/`Listing`（1000 项/页）→ `SessionLane::File` 上按偏移 `Fetch`（每取用独立派生 AES 密钥，2 MiB `WINDOW` 额度，4 并发取 / 8 服务 / 16 中转流，优先级 0）。受直连或服务端 `AIRHAND_MAX_FILE_SIZE`（`RELAY_LIMIT`）限制；`O_NOFOLLOW` 校验符号链接（仅 Linux FUSE 重建安全的相对链接），文件名按系统清洗（Windows 限 259 字符）。截图与复制位图通过带 `png: true` 标记的 `FileMsg::Offer` 在内存中提供无损 RGBA8 `clipboard.png`（`MAX_CLIPBOARD_PNG` = 32 MiB，单边 ≤16,384 px，RGBA ≤64 MiB），桌面端自动取回并写入系统剪贴板，网页/手机/仅支持文件的旧端按普通 `clipboard.png` 接收。各端适配：Windows 托盘 OLE 虚拟文件（`clipfiles/windows.rs`）、Linux 只读 FUSE（`$XDG_RUNTIME_DIR/airhand-plus-clip/<pid>`）、macOS 菜单接收与原子重命名、Android `ClipFilesProvider`/下载、网页下载或内存打包 ZIP（≤1 GiB）。
 
 ## 磁盘上的文件
 
