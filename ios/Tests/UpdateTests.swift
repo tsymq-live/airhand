@@ -145,6 +145,13 @@ final class UpdateTests: XCTestCase {
         o.clearChoice()
         XCTAssertNil(o.chosen)
         XCTAssertFalse(o.landscape)
+
+        o.set(landscape: true)
+        XCTAssertEqual(o.chosen, true)
+        XCTAssertTrue(o.landscape)
+        o.set(landscape: false)
+        XCTAssertEqual(o.chosen, false)
+        XCTAssertFalse(o.landscape)
     }
 
     func testVirtualScrollMathAndMouseRelease() {

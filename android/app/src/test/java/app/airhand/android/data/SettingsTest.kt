@@ -1,5 +1,6 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.PhoneScreenMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,13 +45,19 @@ class SettingsTest {
         val def = Settings()
         assertFalse(def.showStats)
         assertFalse(def.autoRotate)
+        assertEquals(PhoneScreenMode.OFF, def.matchPhoneScreen)
         assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
         assertFalse(parsedEmpty.autoRotate)
+        assertEquals(PhoneScreenMode.OFF, parsedEmpty.matchPhoneScreen)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = true, doubleTapKeyboard = true)
-        assertEquals(custom, Settings.parse(custom.toJson()))
+        val customLand = Settings(showStats = true, autoRotate = true, matchPhoneScreen = PhoneScreenMode.LANDSCAPE, doubleTapKeyboard = true)
+        assertEquals(customLand, Settings.parse(customLand.toJson()))
+        val customPort = Settings(matchPhoneScreen = PhoneScreenMode.PORTRAIT)
+        assertEquals(customPort, Settings.parse(customPort.toJson()))
+        assertEquals(PhoneScreenMode.LANDSCAPE, Settings.parse(JSONObject().put("matchPhoneScreen", true)).matchPhoneScreen)
+        assertEquals(PhoneScreenMode.OFF, Settings.parse(JSONObject().put("matchPhoneScreen", false)).matchPhoneScreen)
     }
 
     @Test

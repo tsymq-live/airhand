@@ -380,6 +380,35 @@ struct VirtualDisplayConfig: Equatable {
     }
 }
 
+enum PhoneScreenMode: String, Codable, CaseIterable, Equatable {
+    case off
+    case landscape
+    case portrait
+
+    var enabled: Bool { self != .off }
+    var landscape: Bool { self == .landscape }
+
+    static func fromWire(_ raw: Any?) -> PhoneScreenMode? {
+        if let s = raw as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "off": return .off
+            case "landscape": return .landscape
+            case "portrait": return .portrait
+            default: return nil
+            }
+        }
+        if let b = raw as? Bool {
+            return b ? .landscape : .off
+        }
+        return nil
+    }
+}
+
+struct ScreenResolution: Equatable {
+    var width: Int
+    var height: Int
+}
+
 enum VirtualDisplayRes {
     static let minWidth = 640
     static let maxWidth = 7680
@@ -407,6 +436,32 @@ enum VirtualDisplayRes {
 
     static func clamp(width: Int, height: Int) -> (width: Int, height: Int) {
         sanitize(width: width, height: height) ?? (0, 0)
+    }
+
+    static func orient(width: Int, height: Int, landscape: Bool) -> ScreenResolution {
+        let longSide = max(width, height)
+        let shortSide = min(width, height)
+        return landscape
+            ? ScreenResolution(width: longSide, height: shortSide)
+            : ScreenResolution(width: shortSide, height: longSide)
+    }
+
+    static func fitScreen(width: Int, height: Int) -> ScreenResolution? {
+        guard width > 0, height > 0 else { return nil }
+        var w = Double(width)
+        var h = Double(height)
+        if w < Double(minWidth) || h < Double(minHeight) {
+            let up = max(Double(minWidth) / w, Double(minHeight) / h)
+            w *= up
+            h *= up
+        }
+        if w > Double(maxWidth) || h > Double(maxHeight) {
+            let down = min(Double(maxWidth) / w, Double(maxHeight) / h)
+            w *= down
+            h *= down
+        }
+        guard let s = sanitize(width: Int(w.rounded()), height: Int(h.rounded())) else { return nil }
+        return ScreenResolution(width: s.width, height: s.height)
     }
 }
 

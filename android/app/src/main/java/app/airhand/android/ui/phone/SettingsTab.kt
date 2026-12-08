@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
@@ -98,6 +99,7 @@ import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
+import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.Preset
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
@@ -389,6 +391,12 @@ fun SettingsTab(
                             Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                                 app.updateSettings { it.copy(autoRotate = v) }
                             }
+                            SettingsDivider()
+                            Item(
+                                Icons.Outlined.AspectRatio,
+                                stringResource(R.string.match_phone_screen),
+                                phoneScreenModeName(s.matchPhoneScreen),
+                            ) { dialog = "matchPhoneScreen" }
                         }
                     }
                     SettingsCategory.AUDIO -> {
@@ -600,6 +608,14 @@ fun SettingsTab(
             label = { p -> ChoiceLabel(presetName(p), presetDesc(p)) },
             onDismiss = { dialog = null },
             onSelect = { p -> dialog = null; app.updateSettings { it.copy(preset = p.id) } },
+        )
+        "matchPhoneScreen" -> ChoiceDialog(
+            title = stringResource(R.string.match_phone_screen),
+            options = PhoneScreenMode.entries,
+            selected = s.matchPhoneScreen,
+            label = { m -> ChoiceLabel(phoneScreenModeName(m), phoneScreenModeDesc(m)) },
+            onDismiss = { dialog = null },
+            onSelect = { m -> dialog = null; app.updateSettings { it.copy(matchPhoneScreen = m) } },
         )
         "mode" -> ChoiceDialog(
             title = stringResource(R.string.touch_mode),
@@ -1151,6 +1167,24 @@ fun wheelModeDesc(m: WheelMode): String = stringResource(
     when (m) {
         WheelMode.ADAPTIVE -> R.string.wheel_mode_adaptive_desc
         WheelMode.LINEAR -> R.string.wheel_mode_linear_desc
+    },
+)
+
+@Composable
+fun phoneScreenModeName(m: PhoneScreenMode): String = stringResource(
+    when (m) {
+        PhoneScreenMode.OFF -> R.string.match_phone_screen_off
+        PhoneScreenMode.LANDSCAPE -> R.string.virtual_phone_landscape
+        PhoneScreenMode.PORTRAIT -> R.string.virtual_phone_portrait
+    },
+)
+
+@Composable
+fun phoneScreenModeDesc(m: PhoneScreenMode): String = stringResource(
+    when (m) {
+        PhoneScreenMode.OFF -> R.string.match_phone_screen_off_desc
+        PhoneScreenMode.LANDSCAPE -> R.string.match_phone_screen_landscape_desc
+        PhoneScreenMode.PORTRAIT -> R.string.match_phone_screen_portrait_desc
     },
 )
 

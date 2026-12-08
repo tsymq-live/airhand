@@ -19,6 +19,10 @@ class ScreenOrientation(initialOs: OsKind = OsKind.UNKNOWN) {
         chosen = !currentLandscape
     }
 
+    fun set(landscape: Boolean) {
+        chosen = landscape
+    }
+
     fun clearChoice() {
         chosen = null
     }

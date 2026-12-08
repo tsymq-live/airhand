@@ -121,6 +121,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
@@ -1573,13 +1574,20 @@ private fun VirtualDisplaySection(session: RemoteSession) {
     val vdH by session.virtualDisplayHeight.collectAsState()
     val prefW by session.virtualWidth.collectAsState()
     val prefH by session.virtualHeight.collectAsState()
+    val matchMode by session.matchScreenMode.collectAsState()
+    val screenSize by session.screenSizePx.collectAsState()
     val s = state ?: return
 
-    var wInput by remember { mutableStateOf(if (prefW > 0) prefW.toString() else "") }
-    var hInput by remember { mutableStateOf(if (prefH > 0) prefH.toString() else "") }
-    LaunchedEffect(prefW, prefH) {
-        wInput = if (prefW > 0) prefW.toString() else ""
-        hInput = if (prefH > 0) prefH.toString() else ""
+    var wInput by remember { mutableStateOf(if (!matchMode.enabled && prefW > 0) prefW.toString() else "") }
+    var hInput by remember { mutableStateOf(if (!matchMode.enabled && prefH > 0) prefH.toString() else "") }
+    LaunchedEffect(prefW, prefH, matchMode) {
+        if (matchMode.enabled) {
+            wInput = ""
+            hInput = ""
+        } else {
+            wInput = if (prefW > 0) prefW.toString() else ""
+            hInput = if (prefH > 0) prefH.toString() else ""
+        }
     }
 
     val hint = when (s) {
@@ -1623,18 +1631,46 @@ private fun VirtualDisplaySection(session: RemoteSession) {
             }
             Spacer(Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VirtualDisplayRes.PRESETS.forEach { (w, h) ->
-                    val selected = prefW == w && prefH == h
+                val (autoW, autoH) = VirtualDisplayRes.PRESETS.first()
+                FilterChip(
+                    selected = !matchMode.enabled && prefW == autoW && prefH == autoH,
+                    onClick = {
+                        wInput = ""
+                        hInput = ""
+                        if (s.active) session.setVirtualDisplay(true, autoW, autoH) else session.setVirtualResolution(autoW, autoH)
+                    },
+                    label = { Text(stringResource(R.string.virtual_auto)) },
+                )
+                listOf(PhoneScreenMode.LANDSCAPE, PhoneScreenMode.PORTRAIT).forEach { mode ->
+                    val label = stringResource(
+                        if (mode == PhoneScreenMode.LANDSCAPE) R.string.virtual_phone_landscape else R.string.virtual_phone_portrait,
+                    )
+                    val res = screenSize?.let {
+                        val (ow, oh) = VirtualDisplayRes.orient(it.first, it.second, mode.landscape)
+                        VirtualDisplayRes.fitScreen(ow, oh)
+                    }
+                    FilterChip(
+                        selected = matchMode == mode,
+                        onClick = {
+                            wInput = ""
+                            hInput = ""
+                            session.setMatchScreenMode(mode, activate = s.active)
+                        },
+                        label = {
+                            Text(res?.let { "$label ${it.first}×${it.second}" } ?: label)
+                        },
+                    )
+                }
+                VirtualDisplayRes.PRESETS.drop(1).forEach { (w, h) ->
+                    val selected = !matchMode.enabled && prefW == w && prefH == h
                     FilterChip(
                         selected = selected,
                         onClick = {
-                            wInput = if (w > 0) w.toString() else ""
-                            hInput = if (h > 0) h.toString() else ""
+                            wInput = w.toString()
+                            hInput = h.toString()
                             if (s.active) session.setVirtualDisplay(true, w, h) else session.setVirtualResolution(w, h)
                         },
-                        label = {
-                            Text(if (w == 0) stringResource(R.string.virtual_auto) else "${w}×${h}")
-                        },
+                        label = { Text("${w}×${h}") },
                     )
                 }
             }

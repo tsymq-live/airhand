@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -62,6 +63,8 @@ import app.airhand.android.controller.PadState
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PhoneScreenMode
+import app.airhand.android.core.ScreenMetrics
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +80,9 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
     private var autoRotate = false
+    private var lastLinkedScreenMode: PhoneScreenMode = PhoneScreenMode.OFF
+    private var lastDecorSize: Pair<Int, Int>? = null
+    private var decorLayoutListener: View.OnLayoutChangeListener? = null
 
     private var gamepads: Gamepads? = null
 
@@ -120,13 +126,31 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         } else {
             autoRotate = app.settings.value.autoRotate
             orientation.remoteOs(s.os)
+            lastLinkedScreenMode = s.linkedScreenMode.value
+            if (lastLinkedScreenMode.enabled) {
+                orientation.set(lastLinkedScreenMode.landscape)
+            }
             applyOrientation()
+            reportScreenSize()
+            val listener = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                val size = (right - left) to (bottom - top)
+                if (size.first > 0 && size.second > 0 && size != lastDecorSize) {
+                    lastDecorSize = size
+                    reportScreenSize()
+                }
+            }
+            decorLayoutListener = listener
+            window.decorView.addOnLayoutChangeListener(listener)
             lifecycleScope.launch {
                 app.settings.flow.collect { st ->
                     if (autoRotate != st.autoRotate) {
                         autoRotate = st.autoRotate
                         orientation.clearChoice()
+                        if (s.linkedScreenMode.value.enabled) {
+                            orientation.set(s.linkedScreenMode.value.landscape)
+                        }
                         applyOrientation()
+                        reportScreenSize()
                     }
                 }
             }
@@ -136,7 +160,23 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 }.distinctUntilChanged().collect { os ->
                     val prev = orientation.landscape
                     orientation.remoteOs(os)
-                    if (!autoRotate && orientation.landscape != prev) applyOrientation()
+                    if (!autoRotate && !s.linkedScreenMode.value.enabled && orientation.landscape != prev) {
+                        applyOrientation()
+                        reportScreenSize()
+                    }
+                }
+            }
+            lifecycleScope.launch {
+                s.linkedScreenMode.collect { mode ->
+                    if (mode != lastLinkedScreenMode) {
+                        lastLinkedScreenMode = mode
+                        if (mode.enabled) {
+                            orientation.set(mode.landscape)
+                        } else {
+                            orientation.clearChoice()
+                        }
+                        applyOrientation()
+                    }
                 }
             }
         }
@@ -215,6 +255,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         super.onConfigurationChanged(newConfig)
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+            reportScreenSize()
         }
     }
 
@@ -226,6 +267,19 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         orientation.toggle(currentLandscape)
         applyOrientation()
+        val s = session
+        if (s != null && s.linkedScreenMode.value.enabled) {
+            val nextMode = if (orientation.landscape) PhoneScreenMode.LANDSCAPE else PhoneScreenMode.PORTRAIT
+            lastLinkedScreenMode = nextMode
+            s.setMatchScreenMode(nextMode, activate = true)
+        }
+    }
+
+    private fun reportScreenSize() {
+        val s = session ?: return
+        if (AirhandApp.isTv(this) || s.viewOnly) return
+        val (w, h) = ScreenMetrics.windowSizePx(this) ?: return
+        s.updateScreenSize(w, h)
     }
 
     fun exit() {
@@ -252,6 +306,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onDestroy() {
         val s = session
+        decorLayoutListener?.let {
+            window.decorView.removeOnLayoutChangeListener(it)
+            decorLayoutListener = null
+        }
         gamepads?.release()
         if (s != null && s.onRumble != null) {
             s.onRumble = null

@@ -6,6 +6,7 @@ struct DevicePrefs: Codable, Equatable {
     var virtualDisplay: Bool? = nil
     var virtualWidth: Int? = nil
     var virtualHeight: Int? = nil
+    var virtualMatchScreen: PhoneScreenMode? = nil
     var audio: Bool? = nil
     var avSync: Bool? = nil
     var mic: Bool? = nil
@@ -22,6 +23,7 @@ struct DevicePrefs: Codable, Equatable {
         privacy == nil &&
             virtualDisplay == nil &&
             VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) == nil &&
+            virtualMatchScreen == nil &&
             audio == nil &&
             avSync == nil &&
             mic == nil &&
@@ -42,6 +44,7 @@ struct DevicePrefs: Codable, Equatable {
             o["virtualWidth"] = vr.width
             o["virtualHeight"] = vr.height
         }
+        if let virtualMatchScreen { o["virtualMatchScreen"] = virtualMatchScreen.rawValue }
         if let audio { o["audio"] = audio }
         if let avSync { o["avSync"] = avSync }
         if let mic { o["mic"] = mic }
@@ -87,6 +90,7 @@ struct DevicePrefs: Codable, Equatable {
             virtualDisplay: o.optBool("virtualDisplay"),
             virtualWidth: virtualRes?.width,
             virtualHeight: virtualRes?.height,
+            virtualMatchScreen: PhoneScreenMode.fromWire(o["virtualMatchScreen"]),
             audio: o.optBool("audio"),
             avSync: o.optBool("avSync"),
             mic: o.optBool("mic"),
@@ -119,6 +123,7 @@ struct DevicePrefs: Codable, Equatable {
             virtualDisplay: primary.virtualDisplay ?? secondary.virtualDisplay,
             virtualWidth: mergedRes?.width,
             virtualHeight: mergedRes?.height,
+            virtualMatchScreen: primary.virtualMatchScreen ?? secondary.virtualMatchScreen,
             audio: primary.audio ?? secondary.audio,
             avSync: primary.avSync ?? secondary.avSync,
             mic: primary.mic ?? secondary.mic,
@@ -145,6 +150,7 @@ struct DevicePrefs: Codable, Equatable {
             out.removeValue(forKey: "virtualWidth")
             out.removeValue(forKey: "virtualHeight")
         }
+        if let virtualMatchScreen = next.virtualMatchScreen { out["virtualMatchScreen"] = virtualMatchScreen.rawValue }
         if let audio = next.audio { out["audio"] = audio }
         if let avSync = next.avSync { out["avSync"] = avSync }
         if let mic = next.mic { out["mic"] = mic }

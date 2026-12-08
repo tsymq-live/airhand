@@ -1,6 +1,7 @@
 package app.airhand.android.data
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.Quality
 import app.airhand.android.core.VirtualDisplayRes
 import org.json.JSONObject
@@ -126,6 +127,62 @@ class SavedDeviceTest {
         assertFalse(patchedAuto.has("virtualWidth"))
         assertFalse(patchedAuto.has("virtualHeight"))
         assertFalse(patchedAuto.getBoolean("clipboardSync"))
+    }
+
+    @Test
+    fun virtualMatchScreenPrefDoesNotOverwriteDesktopVirtualDisplayPrefs() {
+        val def = DevicePrefs()
+        assertNull(def.virtualMatchScreen)
+        assertTrue(def.isEmpty())
+
+        val pref = DevicePrefs(virtualMatchScreen = PhoneScreenMode.PORTRAIT, updatedAt = 500L)
+        assertFalse(pref.isEmpty())
+        val roundtrip = DevicePrefs.parse(pref.toJson())!!
+        assertEquals(PhoneScreenMode.PORTRAIT, roundtrip.virtualMatchScreen)
+        assertNull(roundtrip.virtualDisplay)
+        assertNull(roundtrip.virtualWidth)
+        assertNull(roundtrip.virtualHeight)
+
+        val legacyBool = DevicePrefs.parse(JSONObject().put("virtualMatchScreen", true))!!
+        assertEquals(PhoneScreenMode.LANDSCAPE, legacyBool.virtualMatchScreen)
+
+        val desktop = DevicePrefs(
+            virtualDisplay = true,
+            virtualWidth = 2560,
+            virtualHeight = 1440,
+            updatedAt = 100L,
+        )
+        val merged = DevicePrefs.merge(desktop, DevicePrefs(virtualMatchScreen = PhoneScreenMode.LANDSCAPE, updatedAt = 200L))!!
+        assertEquals(true, merged.virtualDisplay)
+        assertEquals(2560, merged.virtualWidth)
+        assertEquals(1440, merged.virtualHeight)
+        assertEquals(PhoneScreenMode.LANDSCAPE, merged.virtualMatchScreen)
+
+        val patched = DevicePrefs.patchCloudJson(
+            desktop.toJson(),
+            DevicePrefs(virtualMatchScreen = PhoneScreenMode.OFF, updatedAt = 300L),
+        )
+        assertTrue(patched.getBoolean("virtualDisplay"))
+        assertEquals(2560, patched.getInt("virtualWidth"))
+        assertEquals(1440, patched.getInt("virtualHeight"))
+        assertEquals("off", patched.getString("virtualMatchScreen"))
+    }
+
+    @Test
+    fun virtualDisplayScreenResolutionOrientAndFitScreen() {
+        assertEquals(2400 to 1080, app.airhand.android.core.VirtualDisplayRes.orient(1080, 2400, landscape = true))
+        assertEquals(1080 to 2400, app.airhand.android.core.VirtualDisplayRes.orient(2400, 1080, landscape = false))
+        assertEquals(1080 to 2400, app.airhand.android.core.VirtualDisplayRes.fitScreen(1080, 2400))
+        assertEquals(2400 to 1080, app.airhand.android.core.VirtualDisplayRes.fitScreen(2400, 1080))
+        val odd = app.airhand.android.core.VirtualDisplayRes.fitScreen(2555, 1179)!!
+        assertTrue(odd.first % 2 == 0 && odd.second % 2 == 0)
+        assertTrue(odd.first in 640..7680 && odd.second in 480..4320)
+        val huge = app.airhand.android.core.VirtualDisplayRes.fitScreen(3000, 6000)!!
+        assertTrue(huge.first % 2 == 0 && huge.second % 2 == 0)
+        assertTrue(huge.first in 640..7680 && huge.second in 480..4320)
+        val tiny = app.airhand.android.core.VirtualDisplayRes.fitScreen(320, 480)!!
+        assertTrue(tiny.first % 2 == 0 && tiny.second % 2 == 0)
+        assertTrue(tiny.first in 640..7680 && tiny.second in 480..4320)
     }
 
     @Test

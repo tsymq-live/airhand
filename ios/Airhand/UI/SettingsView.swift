@@ -106,6 +106,16 @@ struct SettingsView: View {
                     if UIDevice.current.userInterfaceIdiom == .phone {
                         Toggle(isOn: $app.settings.autoRotate) { labeled("auto_rotate", "auto_rotate_desc", icon: "rotate.right") }
                     }
+                    Picker(selection: $app.settings.matchPhoneScreen) {
+                        Text(L.t("match_phone_screen_off")).tag(PhoneScreenMode.off)
+                        Text(L.t("virtual_phone_landscape")).tag(PhoneScreenMode.landscape)
+                        Text(L.t("virtual_phone_portrait")).tag(PhoneScreenMode.portrait)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "aspectratio", tint: Theme.accent, size: 28)
+                            Text(L.t("match_phone_screen"))
+                        }
+                    }
                     Button { showTips = true } label: {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemName: "hand.draw", tint: Theme.accent, size: 28)

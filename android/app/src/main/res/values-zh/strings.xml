@@ -352,6 +352,13 @@
     <string name="virtual_height">高</string>
     <string name="virtual_apply">应用</string>
     <string name="virtual_res_hint">范围 640×480 ～ 7680×4320（自动偶数对齐）</string>
+    <string name="virtual_phone_landscape">手机横屏</string>
+    <string name="virtual_phone_portrait">手机竖屏</string>
+    <string name="match_phone_screen">适配手机屏幕</string>
+    <string name="match_phone_screen_off">关闭</string>
+    <string name="match_phone_screen_off_desc">不自动开启，按设备虚拟屏设置</string>
+    <string name="match_phone_screen_landscape_desc">连接桌面主机时默认开启手机横屏分辨率虚拟屏并横屏显示</string>
+    <string name="match_phone_screen_portrait_desc">连接桌面主机时默认开启手机竖屏分辨率虚拟屏并竖屏显示</string>
     <string name="privacy_toggle">防窥模式</string>
     <string name="privacy_off">开启虚拟屏并黑屏锁定对方电脑键鼠，断开后自动恢复</string>
     <string name="privacy_off_mac">开启虚拟屏、黑屏对方 Mac 并屏蔽键鼠触控板，断开后自动恢复</string>
