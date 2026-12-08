@@ -682,6 +682,81 @@ pub fn pinned_tls_config(expected: [u8; 32]) -> Arc<ClientConfig> {
     )
 }
 
+#[derive(Debug)]
+pub struct PinnedOrFallbackVerifier {
+    expected: [u8; 32],
+    fallback: Arc<dyn ServerCertVerifier>,
+    algs: WebPkiSupportedAlgorithms,
+}
+
+impl PinnedOrFallbackVerifier {
+    pub fn new(expected: [u8; 32], fallback: Arc<dyn ServerCertVerifier>) -> Self {
+        Self {
+            expected,
+            fallback,
+            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }
+    }
+}
+
+impl ServerCertVerifier for PinnedOrFallbackVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        if digest == self.expected {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            self.fallback
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+}
+
+pub fn pinned_or_fallback_tls_config(
+    expected: [u8; 32],
+    fallback: Arc<dyn ServerCertVerifier>,
+) -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Arc::new(
+        ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(ALL_VERSIONS)
+            .expect("all TLS versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedOrFallbackVerifier::new(
+                expected, fallback,
+            )))
+            .with_no_client_auth(),
+    )
+}
+
 pub type SeenCertHash = Arc<Mutex<Option<[u8; 32]>>>;
 
 #[derive(Debug)]
@@ -943,5 +1018,76 @@ mod tests {
         };
         let encoded = serde_json::to_value(&upsert).unwrap();
         assert_eq!(encoded["preferredNodeId"], "edge-4");
+    }
+
+    #[test]
+    fn pinned_or_fallback_verifier_accepts_pin_or_valid_ca_and_rejects_untrusted() {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+
+        let mut leaf_params = rcgen::CertificateParams::new(vec!["api.example.com".to_string()]).unwrap();
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
+
+        let pinned_self =
+            rcgen::generate_simple_self_signed(vec!["relay.internal".to_string()]).unwrap();
+        let pinned_der = CertificateDer::from(pinned_self.cert.der().to_vec());
+        let expected: [u8; 32] = Sha256::digest(pinned_der.as_ref()).into();
+
+        let untrusted_self =
+            rcgen::generate_simple_self_signed(vec!["api.example.com".to_string()]).unwrap();
+        let untrusted_der = CertificateDer::from(untrusted_self.cert.der().to_vec());
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let fallback = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider,
+        )
+        .build()
+        .unwrap();
+
+        let verifier = PinnedOrFallbackVerifier::new(expected, fallback);
+        let api_name = ServerName::try_from("api.example.com").unwrap();
+        let wrong_name = ServerName::try_from("other.example.com").unwrap();
+        let now = UnixTime::now();
+
+        // 1. Pinned self-signed cert (not signed by CA, wrong SAN) -> accepted via pin
+        assert!(
+            verifier
+                .verify_server_cert(&pinned_der, &[], &api_name, &[], now)
+                .is_ok()
+        );
+
+        // 2. CA-signed leaf cert for matching ServerName -> accepted via fallback
+        let leaf_der = leaf.der().clone();
+        assert!(
+            verifier
+                .verify_server_cert(&leaf_der, &[], &api_name, &[], now)
+                .is_ok()
+        );
+
+        // 3. CA-signed leaf cert for wrong ServerName -> rejected
+        assert!(
+            verifier
+                .verify_server_cert(&leaf_der, &[], &wrong_name, &[], now)
+                .is_err()
+        );
+
+        // 4. Unpinned self-signed cert -> rejected
+        assert!(
+            verifier
+                .verify_server_cert(&untrusted_der, &[], &api_name, &[], now)
+                .is_err()
+        );
     }
 }
