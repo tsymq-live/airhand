@@ -13,7 +13,7 @@ use airhand_link::account::{
     DeviceWrapper as SharedDeviceWrapper, GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse,
     PollTicketResponse, SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse,
     TlsTrust, candidate_api_urls, error_from_status, looks_like_api_response, normalize_api_base,
-    pinned_tls_config, tofu_tls_config, url_matches_relay_host,
+    pinned_or_fallback_tls_config, tofu_tls_config, url_matches_relay_host,
     validate_path_segment as check_path_segment,
 };
 use airhand_link::net::Trust;
@@ -27,6 +27,8 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::ServerName;
 use rustls::{ALL_VERSIONS, ClientConfig, RootCertStore};
 use serde::de::DeserializeOwned;
@@ -65,6 +67,16 @@ pub struct BrowserLoginStart {
     pub login_url: String,
 }
 
+static WEBPKI_VERIFIER: LazyLock<Arc<dyn ServerCertVerifier>> = LazyLock::new(|| {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let roots = Arc::new(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ));
+    WebPkiServerVerifier::builder_with_provider(roots, provider)
+        .build()
+        .expect("webpki verifier") as Arc<dyn ServerCertVerifier>
+});
+
 static WEBPKI_TLS_CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -90,7 +102,7 @@ fn cached_pinned_tls_config(fp: [u8; 32]) -> Arc<ClientConfig> {
     {
         cache.remove(&evict);
     }
-    let cfg = pinned_tls_config(fp);
+    let cfg = pinned_or_fallback_tls_config(fp, Arc::clone(&WEBPKI_VERIFIER));
     cache.insert(fp, Arc::clone(&cfg));
     cfg
 }
@@ -2741,6 +2753,124 @@ mod tests {
         }
         assert_eq!(store2.load("other.example.com:4433"), None);
         srv_task.abort();
+    }
+
+    #[tokio::test]
+    async fn pinned_or_fallback_tls_config_accepts_ca_signed_https_and_rejects_untrusted_self_signed() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::TlsAcceptor;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Build test CA and CA-signed leaf cert for 127.0.0.1
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
+
+        // Self-signed cert (not signed by the test CA)
+        let self_signed =
+            rcgen::generate_simple_self_signed(vec!["airhand".to_string()]).unwrap();
+        let self_der = CertificateDer::from(self_signed.cert.der().to_vec());
+        let self_fp: [u8; 32] = Sha256::digest(self_der.as_ref()).into();
+
+        // Untrusted self-signed cert
+        let untrusted =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let untrusted_der = CertificateDer::from(untrusted.cert.der().to_vec());
+
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let fallback = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .expect("test webpki verifier") as Arc<dyn ServerCertVerifier>;
+
+        async fn spawn_tls_server(
+            provider: Arc<rustls::crypto::CryptoProvider>,
+            cert: CertificateDer<'static>,
+            key: PrivatePkcs8KeyDer<'static>,
+        ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let srv_cfg = Arc::new(
+                rustls::ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(vec![cert], key.into())
+                    .unwrap(),
+            );
+            let acceptor = TlsAcceptor::from(srv_cfg);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                if let Ok((sock, _)) = listener.accept().await
+                    && let Ok(mut tls) = acceptor.accept(sock).await
+                {
+                    let mut buf = [0u8; 64];
+                    let _ = tls.read(&mut buf).await;
+                    let _ = tls.write_all(b"ok").await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+            (addr, task)
+        }
+
+        async fn connect_tls(addr: SocketAddr, cfg: Arc<ClientConfig>) -> std::io::Result<()> {
+            let tcp = TcpStream::connect(addr).await?;
+            let sni = ServerName::try_from("127.0.0.1".to_string()).unwrap();
+            let mut tls = TlsConnector::from(cfg).connect(sni, tcp).await?;
+            tls.write_all(b"hi").await?;
+            let mut buf = [0u8; 8];
+            let n = tls.read(&mut buf).await?;
+            assert_eq!(&buf[..n], b"ok");
+            Ok(())
+        }
+
+        let unrelated_fp = [0x42u8; 32];
+
+        // 1. CA-signed server cert (SAN 127.0.0.1) with unrelated pinned relay fp -> succeeds
+        let (ca_addr, ca_task) = spawn_tls_server(
+            provider.clone(),
+            leaf.der().clone(),
+            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
+        )
+        .await;
+        let cfg_ca = pinned_or_fallback_tls_config(unrelated_fp, Arc::clone(&fallback));
+        assert!(connect_tls(ca_addr, cfg_ca).await.is_ok());
+        let _ = ca_task.await;
+
+        // 2. Matching self-signed cert with its own pinned fp -> succeeds
+        let (self_addr, self_task) = spawn_tls_server(
+            provider.clone(),
+            self_der,
+            PrivatePkcs8KeyDer::from(self_signed.signing_key.serialize_der()),
+        )
+        .await;
+        let cfg_self = pinned_or_fallback_tls_config(self_fp, Arc::clone(&fallback));
+        assert!(connect_tls(self_addr, cfg_self).await.is_ok());
+        let _ = self_task.await;
+
+        // 3. Untrusted self-signed cert with mismatched fp -> handshake fails
+        let (bad_addr, bad_task) = spawn_tls_server(
+            provider,
+            untrusted_der,
+            PrivatePkcs8KeyDer::from(untrusted.signing_key.serialize_der()),
+        )
+        .await;
+        let cfg_bad = pinned_or_fallback_tls_config(unrelated_fp, fallback);
+        assert!(connect_tls(bad_addr, cfg_bad).await.is_err());
+        let _ = bad_task.await;
     }
 
     #[tokio::test]

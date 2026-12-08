@@ -247,6 +247,18 @@ fn is_ureq_tls_error(err: &UreqError) -> bool {
     }
 }
 
+fn is_ureq_cert_error(err: &UreqError) -> bool {
+    match err {
+        UreqError::Rustls(rustls::Error::InvalidCertificate(_)) => true,
+        UreqError::Io(e) => matches!(
+            e.get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::InvalidCertificate(_))
+        ),
+        _ => false,
+    }
+}
+
 struct PinnedRustlsConnector {
     config: Arc<ClientConfig>,
     target_host: String,
@@ -515,6 +527,34 @@ fn request_raw(
 ) -> Result<(u16, Vec<u8>), AccountError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let default_agent = Agent::new_with_config(base_config());
+    request_raw_with_agent(
+        &default_agent,
+        relay_server,
+        base_urls,
+        trust,
+        learned_fp,
+        method,
+        path,
+        token,
+        extra_header,
+        body,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_raw_with_agent(
+    default_agent: &Agent,
+    relay_server: &str,
+    base_urls: &[String],
+    trust: TlsTrust,
+    learned_fp: &mut Option<[u8; 32]>,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    extra_header: Option<(&str, &str)>,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, Vec<u8>), AccountError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let body_bytes = match body {
         Some(v) => Some(
             serde_json::to_vec(v).map_err(|e| AccountError::new("encode_error", e.to_string()))?,
@@ -535,7 +575,7 @@ fn request_raw(
 
         let res = if !is_https {
             call_once(
-                &default_agent,
+                default_agent,
                 &url,
                 &method,
                 token,
@@ -546,18 +586,31 @@ fn request_raw(
             match trust {
                 TlsTrust::Pinned(fp) => {
                     if url_matches_relay_host(&url, relay_server) {
-                        let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
-                        call_once(
-                            &custom,
+                        match call_once(
+                            default_agent,
                             &url,
                             &method,
                             token,
                             extra_header,
                             body_bytes.as_deref(),
-                        )
+                        ) {
+                            Ok(r) => Ok(r),
+                            Err(e) if is_ureq_cert_error(&e) => {
+                                let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
+                                call_once(
+                                    &custom,
+                                    &url,
+                                    &method,
+                                    token,
+                                    extra_header,
+                                    body_bytes.as_deref(),
+                                )
+                            }
+                            Err(e) => Err(e),
+                        }
                     } else {
                         call_once(
-                            &default_agent,
+                            default_agent,
                             &url,
                             &method,
                             token,
@@ -568,7 +621,7 @@ fn request_raw(
                 }
                 TlsTrust::FirstUse => {
                     match call_once(
-                        &default_agent,
+                        default_agent,
                         &url,
                         &method,
                         token,
@@ -576,7 +629,7 @@ fn request_raw(
                         body_bytes.as_deref(),
                     ) {
                         Ok(r) => Ok(r),
-                        Err(e) if is_ureq_tls_error(&e) => {
+                        Err(e) if is_ureq_cert_error(&e) => {
                             if !url_matches_relay_host(&url, relay_server) {
                                 Err(e)
                             } else {
@@ -2188,5 +2241,185 @@ mod tests {
         assert!(!log[0].contains("secret-password-value"));
         assert!(log[1].starts_with("POST /api/auth/login "));
         assert!(log[1].contains("secret-password-value"));
+    }
+
+    #[test]
+    fn pinned_relay_accepts_ca_signed_https_and_rejects_untrusted_self_signed() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Build test CA and CA-signed leaf cert for 127.0.0.1
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
+
+        let self_signed =
+            rcgen::generate_simple_self_signed(vec!["airhand".to_string()]).unwrap();
+        let self_der = CertificateDer::from(self_signed.cert.der().to_vec());
+        let self_fp: [u8; 32] = Sha256::digest(self_der.as_ref()).into();
+
+        struct StopGuard(
+            Arc<AtomicBool>,
+            std::net::SocketAddr,
+            Option<std::thread::JoinHandle<()>>,
+        );
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        fn spawn_https_server(
+            cert: CertificateDer<'static>,
+            key: PrivatePkcs8KeyDer<'static>,
+        ) -> (std::net::SocketAddr, StopGuard) {
+            let srv_cfg = Arc::new(
+                rustls::ServerConfig::builder()
+                    .with_no_client_auth()
+                    .with_single_cert(vec![cert], key.into())
+                    .unwrap(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let srv = std::thread::spawn(move || {
+                while !stop_srv.load(Ordering::Relaxed) {
+                    let Ok((sock, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_srv.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                        continue;
+                    };
+                    let mut stream = rustls::StreamOwned::new(conn, sock);
+                    let mut buf = [0u8; 2048];
+                    if stream.read(&mut buf).is_err() {
+                        continue;
+                    }
+                    let payload = serde_json::json!({
+                        "needsSetup": false,
+                        "registrationMode": "admin_only",
+                        "guestRelayKbps": 1000,
+                        "publicApiUrl": null,
+                        "oauth": { "google": false, "github": false, "wechat": false }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+            (addr, StopGuard(stop, addr, Some(srv)))
+        }
+
+        let ca_cert = ureq::tls::Certificate::from_der(ca.der().as_ref()).to_owned();
+        let test_agent = Agent::new_with_config(
+            Agent::config_builder()
+                .https_only(false)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(HTTP_TIMEOUT))
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca_cert]))
+                        .build(),
+                )
+                .build(),
+        );
+        let unrelated_fp = [0x42u8; 32];
+
+        // 1. CA-signed HTTPS server on same host as pinned relay -> succeeds with CA verifier
+        let (ca_addr, _ca_guard) = spawn_https_server(
+            leaf.der().clone(),
+            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
+        );
+        let ca_urls = vec![format!("https://{ca_addr}")];
+        let mut learned = None;
+        let ca_res = request_raw_with_agent(
+            &test_agent,
+            "127.0.0.1:4433",
+            &ca_urls,
+            TlsTrust::Pinned(unrelated_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        assert!(
+            matches!(ca_res, Ok((200, _))),
+            "expected CA-signed HTTPS request to succeed, got {ca_res:?}"
+        );
+        assert_eq!(learned, None);
+
+        // 2 & 3. Self-signed HTTPS server -> succeeds when pinned fp matches, fails with tls_error otherwise
+        let (self_addr, _self_guard) = spawn_https_server(
+            self_der,
+            PrivatePkcs8KeyDer::from(self_signed.signing_key.serialize_der()),
+        );
+        let self_urls = vec![format!("https://{self_addr}")];
+
+        let mut learned = None;
+        let self_ok = request_raw_with_agent(
+            &test_agent,
+            "127.0.0.1:4433",
+            &self_urls,
+            TlsTrust::Pinned(self_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        assert!(
+            matches!(self_ok, Ok((200, _))),
+            "expected matching self-signed HTTPS request to succeed via pin fallback, got {self_ok:?}"
+        );
+        assert_eq!(learned, None);
+
+        let mut learned = None;
+        let self_bad = request_raw_with_agent(
+            &test_agent,
+            "127.0.0.1:4433",
+            &self_urls,
+            TlsTrust::Pinned(unrelated_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+        );
+        match self_bad {
+            Err(err) => assert_eq!(err.code, "tls_error"),
+            Ok(_) => panic!("expected tls_error for untrusted self-signed cert"),
+        }
+        assert_eq!(learned, None);
     }
 }
