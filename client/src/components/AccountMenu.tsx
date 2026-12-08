@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   logoutAccount,
   openAccountPortal,
+  refreshAccountState,
   toAccountError,
 } from "../lib/actions";
 import { api } from "../lib/api";
@@ -17,6 +18,12 @@ export function AccountButton() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const anchor = useRef<HTMLDivElement>(null);
+
+  const signedIn = Boolean(account?.signedIn && account.user);
+  const user = account?.user ?? null;
+  const sub = account?.subscription ?? null;
+  const pendingTicket = Boolean(account?.pendingTicket && !signedIn);
+  const label = user ? user.displayName || user.username : t("account.signIn");
 
   useEffect(() => {
     if (!open) return;
@@ -34,12 +41,12 @@ export function AccountButton() {
     };
   }, [open]);
 
-  if (!api.account) return null;
+  useEffect(() => {
+    if (!open || !signedIn) return;
+    void refreshAccountState().catch(() => {});
+  }, [open, signedIn]);
 
-  const signedIn = Boolean(account?.signedIn && account.user);
-  const user = account?.user ?? null;
-  const pendingTicket = Boolean(account?.pendingTicket && !signedIn);
-  const label = user ? user.displayName || user.username : t("account.signIn");
+  if (!api.account) return null;
 
   const onLogout = async () => {
     if (busy) return;
@@ -100,6 +107,48 @@ export function AccountButton() {
               </div>
             </div>
           </div>
+
+          {sub && (
+            <div className="am-group account-plan-card">
+              <div className="account-plan-head">
+                <span className="account-plan-label">{t("account.planLabel")}</span>
+                <div className="account-plan-title-row">
+                  <span className="account-plan-name">{sub.planName}</span>
+                  {sub.planBadge ? (
+                    <span className="account-plan-badge">{sub.planBadge}</span>
+                  ) : null}
+                  {sub.adminExempt ? (
+                    <span className="account-plan-badge accent">{t("account.planAdminExempt")}</span>
+                  ) : sub.status === "expired" ? (
+                    <span className="account-plan-badge warn">{t("account.planExpired")}</span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="account-plan-quotas small muted">
+                <span>
+                  {t("account.planDevices", {
+                    used: sub.boundDevices,
+                    limit: sub.adminExempt || sub.maxOwnedDevices == null ? t("account.planUnlimited") : sub.maxOwnedDevices,
+                  })}
+                </span>
+                <span>
+                  {t("account.planSessions", {
+                    used: sub.activeSessions,
+                    limit: sub.adminExempt || sub.maxConcurrentSessions == null ? t("account.planUnlimited") : sub.maxConcurrentSessions,
+                  })}
+                </span>
+                {!sub.adminExempt && sub.maxRelayKbps != null && (
+                  <span>
+                    {t("account.planBandwidth", {
+                      rate: sub.maxRelayKbps >= 1024
+                        ? `${Number((sub.maxRelayKbps / 1024).toFixed(1))} Mbps`
+                        : `${sub.maxRelayKbps} kbps`,
+                    })}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {error && <div className="account-error">{error}</div>}
 

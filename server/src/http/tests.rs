@@ -2031,5 +2031,419 @@ async fn smtp_endpoint_change_clears_password_and_saved_device_preserves_group()
     assert!(matches!(too_long_resume, StoreError::BadRequest("invalid_resume_token", _)));
 }
 
+#[tokio::test]
+async fn subscription_plans_crud_and_delete_protections() {
+    let (app, _, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    assert_eq!(
+        create_user(
+            &app,
+            &admin_auth,
+            json!({ "username": "alice", "password": "password123" }),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let alice_auth = login_bearer(&app, "alice", "password123").await;
+    let alice_id = jget(&app, "/api/auth/me", Some(&alice_auth)).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
+    // Regular user cannot call admin plan routes
+    let (st, err) = jget(&app, "/api/admin/plans", Some(&alice_auth)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["error"], "admin_required");
 
+    // Seeded default plan is present
+    let (st, listed) = jget(&app, "/api/admin/plans", Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    let plans = listed["plans"].as_array().unwrap();
+    assert!(plans.iter().any(|p| p["id"] == "plan_default_free" && p["isDefault"] == true));
+
+    // Create Pro plan with structured quotas + customizable feature list
+    let (st, created) = jpost(
+        &app,
+        "/api/admin/plans",
+        json!({
+            "name": "Pro",
+            "slug": "pro",
+            "badge": "HOT",
+            "priceCents": 2900,
+            "currency": "CNY",
+            "billingPeriod": "monthly",
+            "maxOwnedDevices": 5,
+            "maxRelayKbps": 20480,
+            "fileLimitMode": "custom",
+            "fileLimitBytes": 104_857_600u64,
+            "maxConcurrentSessions": 3,
+            "features": [
+                { "label": "Bound Devices", "value": "5", "included": true },
+                { "label": "Dedicated SLA", "value": "", "included": false }
+            ],
+            "sortOrder": 20
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create plan failed: {created}");
+    let pro_id = created["plan"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["plan"]["maxOwnedDevices"], 5);
+    assert_eq!(created["plan"]["maxRelayKbps"], 20480);
+    assert_eq!(created["plan"]["features"].as_array().unwrap().len(), 2);
+
+    // Update plan
+    let (st, updated) = jpatch(
+        &app,
+        &format!("/api/admin/plans/{pro_id}"),
+        json!({
+            "name": "Pro Plus",
+            "maxConcurrentSessions": 4,
+            "features": [
+                { "label": "Dedicated SLA", "value": "99.9%", "included": true }
+            ]
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(updated["plan"]["name"], "Pro Plus");
+    assert_eq!(updated["plan"]["maxConcurrentSessions"], 4);
+    assert_eq!(updated["plan"]["features"][0]["label"], "Dedicated SLA");
+
+    // Default plan cannot be deleted
+    let (st, err) = jdel(&app, "/api/admin/plans/plan_default_free", Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "plan_is_default");
+
+    // Assign Pro Plus to alice -> cannot delete plan while assigned
+    let (st, _) = jput(
+        &app,
+        &format!("/api/admin/users/{alice_id}/subscription"),
+        json!({ "planId": pro_id }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, err) = jdel(&app, &format!("/api/admin/plans/{pro_id}"), Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["error"], "plan_in_use");
+
+    // Invite reference blocks plan deletion until invite is deleted
+    let (st, starter) = jpost(
+        &app,
+        "/api/admin/plans",
+        json!({ "name": "Starter", "slug": "starter", "billingPeriod": "monthly" }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let starter_id = starter["plan"]["id"].as_str().unwrap().to_string();
+    let (st, inv) = jpost(
+        &app,
+        "/api/admin/invites",
+        json!({ "maxUses": 2, "planId": starter_id, "planDurationDays": 7 }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let inv_code = inv["invite"]["code"].as_str().unwrap().to_string();
+    let (st, err) = jdel(&app, &format!("/api/admin/plans/{starter_id}"), Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["error"], "plan_in_use");
+
+    assert_eq!(
+        jdel(&app, &format!("/api/admin/invites/{inv_code}"), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        jdel(&app, &format!("/api/admin/plans/{starter_id}"), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+
+    // Promote Pro Plus to default
+    let (st, promoted) = jpost(
+        &app,
+        &format!("/api/admin/plans/{pro_id}/default"),
+        json!({}),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(promoted["plan"]["isDefault"], true);
+    assert_eq!(
+        jdel(&app, "/api/admin/plans/plan_default_free", Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn subscription_device_limit_admin_exemption_and_downgrade_retention() {
+    let (app, _, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    for uname in ["alice", "bob"] {
+        assert_eq!(
+            create_user(
+                &app,
+                &admin_auth,
+                json!({ "username": uname, "password": "password123" }),
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    let alice_auth = login_bearer(&app, "alice", "password123").await;
+    let bob_auth = login_bearer(&app, "bob", "password123").await;
+    let alice_id = jget(&app, "/api/auth/me", Some(&alice_auth)).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bob_id = jget(&app, "/api/auth/me", Some(&bob_auth)).await.1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Create 1-device plan and make it default, plus a 3-device plan
+    let (st, tiny) = jpost(
+        &app,
+        "/api/admin/plans",
+        json!({
+            "name": "Tiny",
+            "slug": "tiny",
+            "maxOwnedDevices": 1,
+            "isDefault": true
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let tiny_id = tiny["plan"]["id"].as_str().unwrap().to_string();
+
+    let (st, plus) = jpost(
+        &app,
+        "/api/admin/plans",
+        json!({
+            "name": "Plus3",
+            "slug": "plus3",
+            "maxOwnedDevices": 3
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let plus_id = plus["plan"]["id"].as_str().unwrap().to_string();
+
+    // Alice (using 1-device default plan): 1st bind OK, 2nd fails with device_limit_reached
+    assert_eq!(
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "a1", "os": "linux" }), Some(&alice_auth)).await.0,
+        StatusCode::CREATED
+    );
+    let (st, err) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({ "hostname": "a2", "os": "linux" }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["error"], "device_limit_reached");
+
+    // Admin is exempt even when default plan allows only 1 device
+    assert_eq!(
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm1", "os": "linux" }), Some(&admin_auth)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm2", "os": "macos" }), Some(&admin_auth)).await.0,
+        StatusCode::CREATED
+    );
+
+    // Bob binds 2 devices on Plus3, then is downgraded to Tiny: existing 2 stay bound, 3rd blocked
+    assert_eq!(
+        jput(&app, &format!("/api/admin/users/{bob_id}/subscription"), json!({ "planId": plus_id }), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "b1", "os": "windows" }), Some(&bob_auth)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "b2", "os": "windows" }), Some(&bob_auth)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        jput(&app, &format!("/api/admin/users/{bob_id}/subscription"), json!({ "planId": tiny_id }), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+    let (_, bob_devs) = jget(&app, "/api/devices", Some(&bob_auth)).await;
+    assert_eq!(bob_devs["ownedDevices"].as_array().unwrap().len(), 2);
+    let (_, bob_sub) = jget(&app, "/api/account/subscription", Some(&bob_auth)).await;
+    assert_eq!(bob_sub["subscription"]["usage"]["boundDevices"], 2);
+    assert_eq!(bob_sub["subscription"]["resolvedQuotas"]["maxOwnedDevices"], 1);
+    let (st, err) = jpost(
+        &app,
+        "/api/devices/bind",
+        json!({ "hostname": "b3", "os": "windows" }),
+        Some(&bob_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["error"], "device_limit_reached");
+    let _ = alice_id;
+}
+
+#[tokio::test]
+async fn subscription_invite_grants_and_user_lifecycle() {
+    let (app, _, _) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+
+    let (st, vip_res) = jpost(
+        &app,
+        "/api/admin/plans",
+        json!({
+            "name": "VIP",
+            "slug": "vip",
+            "badge": "VIP",
+            "priceCents": 9900,
+            "billingPeriod": "monthly",
+            "maxOwnedDevices": 20,
+            "maxRelayKbps": 51200
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let vip_id = vip_res["plan"]["id"].as_str().unwrap().to_string();
+
+    // 1. Invite mode grant (custom 14d override)
+    assert_eq!(
+        jput(&app, "/api/admin/settings", json!({ "registrationMode": "invite" }), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+    let (_, inv1) = jpost(
+        &app,
+        "/api/admin/invites",
+        json!({ "maxUses": 1, "planId": vip_id, "planDurationDays": 14, "note": "vip invite" }),
+        Some(&admin_auth),
+    )
+    .await;
+    let code1 = inv1["invite"]["code"].as_str().unwrap().to_string();
+    let (st, reg1) = jpost(
+        &app,
+        "/api/auth/register",
+        json!({ "username": "carol", "password": "password123", "inviteCode": code1 }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let carol_id = reg1["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg1["subscription"]["planId"], vip_id);
+    let carol_auth = format!("Bearer {}", reg1["sessionToken"].as_str().unwrap());
+    let (_, carol_me) = jget(&app, "/api/auth/me", Some(&carol_auth)).await;
+    assert_eq!(carol_me["subscription"]["planName"], "VIP");
+    let (_, carol_sub) = jget(&app, "/api/account/subscription", Some(&carol_auth)).await;
+    assert_eq!(carol_sub["subscription"]["status"], "active");
+    assert_eq!(carol_sub["subscription"]["events"][0]["action"], "invite_granted");
+
+    // 2. Open mode grant with optional invite vs without invite
+    assert_eq!(
+        jput(&app, "/api/admin/settings", json!({ "registrationMode": "open" }), Some(&admin_auth)).await.0,
+        StatusCode::OK
+    );
+    let (_, inv2) = jpost(
+        &app,
+        "/api/admin/invites",
+        json!({ "maxUses": 1, "planId": vip_id }),
+        Some(&admin_auth),
+    )
+    .await;
+    let code2 = inv2["invite"]["code"].as_str().unwrap().to_string();
+    let (st, reg2) = jpost(
+        &app,
+        "/api/auth/register",
+        json!({ "username": "dave", "password": "password123", "inviteCode": code2 }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let dave_id = reg2["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg2["subscription"]["planId"], vip_id);
+
+    let (st, reg3) = jpost(
+        &app,
+        "/api/auth/register",
+        json!({ "username": "eve", "password": "password123" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let eve_id = reg3["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg3["subscription"]["planId"], "plan_default_free");
+
+    // 3. Assign, Renew (extends expiry), Filter by planId, Batch assign, Overview, Revoke
+    let (st, assigned) = jput(
+        &app,
+        &format!("/api/admin/users/{eve_id}/subscription"),
+        json!({ "planId": vip_id, "mode": "assign", "durationDays": 10, "note": "manual grant" }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let exp1 = assigned["subscription"]["assignment"]["expiresAt"].as_i64().unwrap();
+
+    let (st, renewed) = jput(
+        &app,
+        &format!("/api/admin/users/{eve_id}/subscription"),
+        json!({ "planId": vip_id, "mode": "renew", "durationDays": 5, "note": "renew +5d" }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let exp2 = renewed["subscription"]["assignment"]["expiresAt"].as_i64().unwrap();
+    assert_eq!(exp2, exp1 + 5 * 86400);
+
+    // Filter users by planId
+    let (_, filtered) = jget(&app, &format!("/api/admin/users?planId={vip_id}"), Some(&admin_auth)).await;
+    let uids: Vec<&str> = filtered["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["id"].as_str().unwrap())
+        .collect();
+    assert!(uids.contains(&carol_id.as_str()));
+    assert!(uids.contains(&dave_id.as_str()));
+    assert!(uids.contains(&eve_id.as_str()));
+
+    // Overview includes planDistribution
+    let (_, overview) = jget(&app, "/api/admin/overview", Some(&admin_auth)).await;
+    let dist = overview["planDistribution"].as_array().unwrap();
+    let vip_dist = dist.iter().find(|d| d["planId"] == vip_id).unwrap();
+    assert_eq!(vip_dist["activeSubscribers"], 3);
+
+    // Batch revoke/assign and DELETE revoke back to default plan
+    let (st, batch_res) = jpost(
+        &app,
+        "/api/admin/users/batch",
+        json!({ "ids": [carol_id, dave_id], "action": "assign_plan", "planId": "plan_default_free", "permanent": true }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(batch_res["affected"], 2);
+
+    let (st, detail) = jget(&app, &format!("/api/admin/users/{eve_id}/detail"), Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["subscription"]["effectivePlan"]["id"], vip_id);
+
+    let (st, revoked) = jdel(
+        &app,
+        &format!("/api/admin/users/{eve_id}/subscription"),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(revoked["subscription"]["effectivePlan"]["id"], "plan_default_free");
+    assert_eq!(revoked["subscription"]["status"], "default");
+}

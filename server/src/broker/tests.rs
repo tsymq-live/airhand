@@ -3150,3 +3150,314 @@ async fn released_host_rejects_connect_and_resume_immediately() {
     );
     assert_eq!(waiter_count(&broker), 0);
 }
+
+#[tokio::test]
+async fn subscription_concurrent_session_limit_and_same_account_counts_once() {
+    use crate::subscriptions::{
+        AssignMode, AssignSubscriptionParams, CreatePlanParams, FileLimitMode,
+    };
+
+    let (broker, cfg) = start().await;
+    let (alice_id, alice_tok) = mk_user(&broker, "alice").await;
+    let (_, bob_tok) = mk_user(&broker, "bob").await;
+
+    let admin_user = broker
+        .store()
+        .admin_create_user("boss".into(), "password123".into(), None, None, Some("admin".into()))
+        .await
+        .unwrap();
+    let (admin_tok, _) = broker
+        .store()
+        .create_session(&admin_user.id, "desktop", "AdminBox", "127.0.0.1")
+        .await
+        .unwrap();
+
+    let single_plan = broker
+        .store()
+        .create_plan(CreatePlanParams {
+            slug: Some("single-session".into()),
+            name: "SingleSession".into(),
+            description: String::new(),
+            badge: "1S".into(),
+            price_cents: 0,
+            currency: "CNY".into(),
+            billing_period: Default::default(),
+            duration_days: None,
+            max_owned_devices: None,
+            max_relay_kbps: None,
+            file_limit_mode: FileLimitMode::Inherit,
+            file_limit_bytes: None,
+            max_concurrent_sessions: Some(1),
+            features: Vec::new(),
+            sort_order: 10,
+            enabled: true,
+            is_default: false,
+        })
+        .await
+        .unwrap();
+
+    broker
+        .store()
+        .assign_user_subscription(
+            &alice_id,
+            &admin_user.id,
+            "boss",
+            AssignSubscriptionParams {
+                plan_id: single_plan.id.clone(),
+                mode: AssignMode::Assign,
+                duration_days: None,
+                expires_at: None,
+                permanent: true,
+                note: String::new(),
+            },
+            0,
+        )
+        .await
+        .unwrap();
+
+    // Bind 2 hosts for alice and register both
+    let (h1_tok, _) = bind_dev(&broker, &alice_id, "h1", "linux", None).await;
+    let (h2_tok, _) = bind_dev(&broker, &alice_id, "h2", "linux", None).await;
+    let (mut host1, id1) = register(&with_token(&cfg, h1_tok), None).await;
+    let (mut host2, id2) = register(&with_token(&cfg, h2_tok), None).await;
+
+    // Same-account controller (alice) connecting to host1 (alice) counts as 1 active session
+    let mut alice_ctrl1 = connect_signal(&with_token(&cfg, alice_tok.clone()), Role::Controller, None)
+        .await
+        .unwrap();
+    let grant1 = ask(&mut alice_ctrl1, 1, id1.code, None).await.unwrap();
+    assert!(matches!(next(&mut host1).await, ServerMsg::Incoming { .. }));
+    assert_eq!(broker.active_session_count_for_user(&alice_id), 1);
+
+    // Second concurrent session for alice is rejected with SessionLimitReached (both same-account & cross-account bob->alice)
+    let mut alice_ctrl2 = connect_signal(&with_token(&cfg, alice_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ask(&mut alice_ctrl2, 2, id2.code, None).await.unwrap_err(),
+        ConnectError::SessionLimitReached
+    );
+
+    let mut bob_ctrl = connect_signal(&with_token(&cfg, bob_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ask(&mut bob_ctrl, 3, id2.code, None).await.unwrap_err(),
+        ConnectError::SessionLimitReached
+    );
+
+    // Admin user is exempt from even a 1-session default plan
+    broker
+        .store()
+        .set_default_plan(&single_plan.id)
+        .await
+        .unwrap();
+    let (ah1_tok, _) = bind_dev(&broker, &admin_user.id, "ah1", "linux", None).await;
+    let (ah2_tok, _) = bind_dev(&broker, &admin_user.id, "ah2", "linux", None).await;
+    let (mut ahost1, aid1) = register(&with_token(&cfg, ah1_tok), None).await;
+    let (mut ahost2, aid2) = register(&with_token(&cfg, ah2_tok), None).await;
+    let mut actrl1 = connect_signal(&with_token(&cfg, admin_tok.clone()), Role::Controller, None)
+        .await
+        .unwrap();
+    let mut actrl2 = connect_signal(&with_token(&cfg, admin_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    assert!(ask(&mut actrl1, 10, aid1.code, None).await.is_ok());
+    assert!(matches!(next(&mut ahost1).await, ServerMsg::Incoming { .. }));
+    assert!(ask(&mut actrl2, 11, aid2.code, None).await.is_ok());
+    assert!(matches!(next(&mut ahost2).await, ServerMsg::Incoming { .. }));
+    let _ = (grant1, &mut host2);
+}
+
+#[tokio::test]
+async fn subscription_bandwidth_throttle_and_cross_account_file_limit_overrides() {
+    use crate::settings::SettingsDefaults;
+    use crate::subscriptions::{
+        AssignMode, AssignSubscriptionParams, CreatePlanParams, FileLimitMode,
+    };
+    use airhand_proto::SessionHeader;
+
+    let defaults = SettingsDefaults {
+        file_limit_bytes: Some(100_000),
+        guest_relay_kbps: 160,
+        ..Default::default()
+    };
+    let (broker, cfg) = start_with_defaults(test_config(None), defaults).await;
+    let (alice_id, alice_tok) = mk_user(&broker, "alice").await;
+    let (bob_id, bob_tok) = mk_user(&broker, "bob").await;
+    let (carol_id, carol_tok) = mk_user(&broker, "carol").await;
+    let admin_user = broker
+        .store()
+        .admin_create_user("boss".into(), "password123".into(), None, None, Some("admin".into()))
+        .await
+        .unwrap();
+
+    let capped = broker
+        .store()
+        .create_plan(CreatePlanParams {
+            slug: Some("capped".into()),
+            name: "Capped".into(),
+            description: String::new(),
+            badge: "CAP".into(),
+            price_cents: 0,
+            currency: "CNY".into(),
+            billing_period: Default::default(),
+            duration_days: None,
+            max_owned_devices: None,
+            max_relay_kbps: Some(160),
+            file_limit_mode: FileLimitMode::Custom,
+            file_limit_bytes: Some(42_000),
+            max_concurrent_sessions: None,
+            features: Vec::new(),
+            sort_order: 1,
+            enabled: true,
+            is_default: false,
+        })
+        .await
+        .unwrap();
+
+    let generous = broker
+        .store()
+        .create_plan(CreatePlanParams {
+            slug: Some("generous".into()),
+            name: "Generous".into(),
+            description: String::new(),
+            badge: "GEN".into(),
+            price_cents: 0,
+            currency: "CNY".into(),
+            billing_period: Default::default(),
+            duration_days: None,
+            max_owned_devices: None,
+            max_relay_kbps: Some(1024),
+            file_limit_mode: FileLimitMode::Unlimited,
+            file_limit_bytes: None,
+            max_concurrent_sessions: None,
+            features: Vec::new(),
+            sort_order: 2,
+            enabled: true,
+            is_default: false,
+        })
+        .await
+        .unwrap();
+
+    let no_file = broker
+        .store()
+        .create_plan(CreatePlanParams {
+            slug: Some("nofile".into()),
+            name: "NoFile".into(),
+            description: String::new(),
+            badge: String::new(),
+            price_cents: 0,
+            currency: "CNY".into(),
+            billing_period: Default::default(),
+            duration_days: None,
+            max_owned_devices: None,
+            max_relay_kbps: None,
+            file_limit_mode: FileLimitMode::Disabled,
+            file_limit_bytes: None,
+            max_concurrent_sessions: None,
+            features: Vec::new(),
+            sort_order: 3,
+            enabled: true,
+            is_default: false,
+        })
+        .await
+        .unwrap();
+
+    for (uid, pid) in [
+        (&alice_id, &capped.id),
+        (&bob_id, &generous.id),
+        (&carol_id, &no_file.id),
+    ] {
+        broker
+            .store()
+            .assign_user_subscription(
+                uid,
+                &admin_user.id,
+                "boss",
+                AssignSubscriptionParams {
+                    plan_id: pid.clone(),
+                    mode: AssignMode::Assign,
+                    duration_days: None,
+                    expires_at: None,
+                    permanent: true,
+                    note: String::new(),
+                },
+                0,
+            )
+            .await
+            .unwrap();
+    }
+
+    // 1. Alice (capped 160 kbps, 42_000 file limit) connecting to guest host:
+    // throttled cleanly WITHOUT setting guest_throttled=true and NOT kicked by kick_guest_sessions
+    let (mut guest_host, guest_id) = register(&cfg, None).await;
+    let mut alice_ctrl = connect_signal(&with_token(&cfg, alice_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    let alice_grant = ask(&mut alice_ctrl, 1, guest_id.code, None).await.unwrap();
+    assert!(!alice_grant.guest_throttled);
+    assert_eq!(alice_grant.file_limit, Some(42_000));
+    assert!(matches!(next(&mut guest_host).await, ServerMsg::Incoming { file_limit: Some(42_000), .. }));
+
+    let snap = broker.active_sessions_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(!snap[0].guest_throttled);
+    assert_eq!(snap[0].throttle_kbps, Some(160));
+    assert_eq!(broker.kick_guest_sessions(), 0);
+    assert_eq!(broker.active_sessions_snapshot().len(), 1);
+
+    let video_tx = open_lane(&guest_host.conn, alice_grant.session_id, SessionLane::Video(0))
+        .await
+        .unwrap();
+    let video_rx = timeout(Duration::from_secs(2), alice_ctrl.conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    let started = Instant::now();
+    let payload = vec![0x77u8; 64 * 1024];
+    let send_task = tokio::spawn(async move {
+        let mut s = video_tx;
+        s.write_all(&payload).await.unwrap();
+        s.finish().unwrap();
+    });
+    let mut rx = video_rx;
+    let mut hdr = [0u8; SessionHeader::LEN];
+    rx.read_exact(&mut hdr).await.unwrap();
+    let got = timeout(Duration::from_secs(10), rx.read_to_end(128 * 1024))
+        .await
+        .unwrap()
+        .unwrap();
+    send_task.await.unwrap();
+    assert_eq!(got.len(), 64 * 1024);
+    assert!(
+        started.elapsed() >= Duration::from_millis(500),
+        "plan-throttled authenticated video should be throttled (took {:?})",
+        started.elapsed()
+    );
+
+    // 2. Cross-account: host owned by alice (capped 160 kbps / 42_000 B), ctrl is bob (generous 1024 kbps / Unlimited)
+    // Should resolve to more generous (1024 kbps / Unlimited file limit)
+    let (ah_tok, _) = bind_dev(&broker, &alice_id, "a-box", "linux", None).await;
+    let (mut alice_host, alice_host_id) = register(&with_token(&cfg, ah_tok), None).await;
+    let mut bob_ctrl = connect_signal(&with_token(&cfg, bob_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    let cross_grant = ask(&mut bob_ctrl, 2, alice_host_id.code, None).await.unwrap();
+    assert_eq!(cross_grant.file_limit, None);
+    assert!(matches!(next(&mut alice_host).await, ServerMsg::Incoming { file_limit: None, .. }));
+    let cross_snap = broker
+        .active_sessions_snapshot()
+        .into_iter()
+        .find(|s| s.host_code == alice_host_id.code)
+        .unwrap();
+    assert_eq!(cross_snap.throttle_kbps, Some(1024));
+
+    // 3. Carol (FileLimitMode::Disabled) overrides global 100_000 B with Some(0)
+    let mut carol_ctrl = connect_signal(&with_token(&cfg, carol_tok), Role::Controller, None)
+        .await
+        .unwrap();
+    let carol_grant = ask(&mut carol_ctrl, 3, guest_id.code, None).await.unwrap();
+    assert_eq!(carol_grant.file_limit, Some(0));
+    assert!(matches!(next(&mut guest_host).await, ServerMsg::Incoming { file_limit: Some(0), .. }));
+}

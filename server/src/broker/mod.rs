@@ -169,6 +169,7 @@ pub struct ActiveSessionSnapshot {
     pub controller_ip: String,
     pub same_account: bool,
     pub guest_throttled: bool,
+    pub throttle_kbps: Option<u64>,
     pub relay_node_id: Option<String>,
     pub relay_node_name: String,
     pub path_mode: &'static str,

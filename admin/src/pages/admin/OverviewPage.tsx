@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { BandwidthChart } from "../../components/BandwidthChart";
 import { IconDatabase, IconDevices, IconNodes, IconRefresh, IconSessions, IconUsers } from "../../components/Icons";
-import { CompositionDonutChart, ConnectionTrendChart, NodeLoadChart, OsDistributionChart, RecentConnectionsCard } from "../../components/OverviewCharts";
+import { CompositionDonutChart, ConnectionTrendChart, NodeLoadChart, OsDistributionChart, PlanDistributionChart, RecentConnectionsCard } from "../../components/OverviewCharts";
 import { CopyBox, PageHeader, SwitchRow } from "../../components/Ui";
 import { api, isAbortError } from "../../lib/api";
 import { formatBytes, formatUptime } from "../../lib/format";
@@ -143,6 +143,8 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
             <OsDistributionChart items={data.osDistribution} t={t.overview} />
             <NodeLoadChart nodes={data.nodeLoads} navigate={(to) => navigate(to)} t={t.overview} common={t.common} />
           </div>
+
+          <PlanDistributionChart items={data.planDistribution} navigate={(to) => navigate(to)} t={t.overview} />
 
           <div className="overview-grid-bottom">
             <RecentConnectionsCard logs={data.recentConnections} locale={locale} navigate={(to) => navigate(to)} t={t.overview} />

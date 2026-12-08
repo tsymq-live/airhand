@@ -44,7 +44,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
         username: username.trim(),
         password,
         displayName: displayName.trim() || undefined,
-        inviteCode: needsInvite ? inviteCode.trim() : undefined,
+        inviteCode: inviteCode.trim() || undefined,
         email: email.trim() || undefined,
         emailCode: verifyEmail ? emailCode.trim() || undefined : undefined,
         ticketId: ticketId ?? undefined,
@@ -77,12 +77,10 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
           {needsInvite ? <div className="alert alert-info" style={{ marginBottom: "14px" }}>{t.auth.inviteRequiredNotice}</div> : null}
           <form className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
             {error ? <div className="alert alert-danger">{error}</div> : null}
-            {needsInvite ? (
-              <div className="field">
-                <label className="field-label" htmlFor="reg-invite">{t.auth.inviteCode}</label>
-                <input id="reg-invite" className="input mono" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder={t.auth.invitePlaceholder} required />
-              </div>
-            ) : null}
+            <div className="field">
+              <label className="field-label" htmlFor="reg-invite">{needsInvite ? t.auth.inviteCode : t.auth.inviteCodeOptional}</label>
+              <input id="reg-invite" className="input mono" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder={t.auth.invitePlaceholder} required={needsInvite} />
+            </div>
             <div className="field">
               <label className="field-label" htmlFor="reg-username">{t.auth.username}</label>
               <input id="reg-username" className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required minLength={3} maxLength={32} />
@@ -123,7 +121,7 @@ export function RegisterPage({ health, initialInviteCode, ticketId, theme, onTog
               {submitting ? t.common.loading : t.auth.registerSubmit}
             </button>
           </form>
-          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={needsInvite ? inviteCode.trim() || undefined : undefined} redirect={ticketId ? `/manage/login?ticketId=${encodeURIComponent(ticketId)}` : undefined} />
+          <OAuthButtons oauth={health.oauth} ticketId={ticketId} inviteCode={inviteCode.trim() || undefined} redirect={ticketId ? `/manage/login?ticketId=${encodeURIComponent(ticketId)}` : undefined} />
           <div style={{ marginTop: "18px", textAlign: "center" }}>
             <a href={loginHref} className="small" onClick={(e) => { e.preventDefault(); navigate(loginHref); }}>{t.auth.goToLogin}</a>
           </div>

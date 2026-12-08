@@ -61,6 +61,7 @@ export type Problem =
   | { kind: "guestRelayDisabled" }
   | { kind: "remoteControlDisabled" }
   | { kind: "doNotDisturb" }
+  | { kind: "sessionLimitReached" }
   | { kind: "hostKeyChanged" }
   | { kind: "pairingRequired" }
   | { kind: "pairingFailed" }
@@ -648,6 +649,21 @@ export interface BoundAccount {
   username: string;
 }
 
+export interface AccountSubscription {
+  planId: string;
+  planName: string;
+  planBadge: string;
+  status: string;
+  expiresAt: number | null;
+  adminExempt: boolean;
+  maxOwnedDevices: number | null;
+  boundDevices: number;
+  maxRelayKbps: number | null;
+  fileLimitBytes: number | null;
+  maxConcurrentSessions: number | null;
+  activeSessions: number;
+}
+
 export interface AccountState {
   server: string;
   apiUrl: string | null;
@@ -656,6 +672,7 @@ export interface AccountState {
   user: AccountUser | null;
   hostBound: BoundAccount | null;
   pendingTicket: boolean;
+  subscription?: AccountSubscription | null;
 }
 
 export interface OAuthProviders {

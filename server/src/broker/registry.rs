@@ -120,6 +120,7 @@ enum Denied {
     Busy,
     GuestDisabled,
     NoRelay,
+    SessionLimitReached,
 }
 
 impl Denied {
@@ -139,6 +140,7 @@ impl Denied {
             Denied::Busy => "the host already has as many sessions as it allows",
             Denied::GuestDisabled => "server policy disables pure guest-to-guest relay connections",
             Denied::NoRelay => "no healthy relay node available to serve this session",
+            Denied::SessionLimitReached => "subscription concurrent session limit reached",
         }
     }
 
@@ -151,6 +153,7 @@ impl Denied {
             Denied::Busy => ConnectError::Busy,
             Denied::GuestDisabled => ConnectError::GuestRelayDisabled,
             Denied::NoRelay => ConnectError::NoRelayAvailable,
+            Denied::SessionLimitReached => ConnectError::SessionLimitReached,
         }
     }
 }
@@ -1004,21 +1007,43 @@ impl Broker {
             return Err(Denied::Busy);
         }
 
-        let file_limit = if both_guests {
-            self.settings.guest_file_limit()
+        let (file_limit, throttle_kbps, session_limits, throttle, control_throttle) = if both_guests
+        {
+            (
+                self.settings.guest_file_limit(),
+                Some(self.settings.guest_relay_kbps()),
+                Vec::new(),
+                Some(Arc::new(SessionThrottle::new(
+                    self.settings.guest_relay_kbps_atomic(),
+                ))),
+                Some(Arc::new(SessionThrottle::new_control(
+                    self.settings.guest_relay_kbps_atomic(),
+                ))),
+            )
         } else {
-            self.settings.file_limit()
+            let decision = crate::subscriptions::resolve_session_quotas(
+                host_uid,
+                ctrl_uid,
+                |uid| self.store.effective_quotas_sync(uid),
+            );
+            let (throttle, control_throttle) = match decision.throttle_kbps {
+                Some(kbps) => {
+                    let rate = Arc::new(AtomicU64::new(kbps));
+                    (
+                        Some(Arc::new(SessionThrottle::new(rate.clone()))),
+                        Some(Arc::new(SessionThrottle::new_control(rate))),
+                    )
+                }
+                None => (None, None),
+            };
+            (
+                decision.file_limit,
+                decision.throttle_kbps,
+                decision.session_limits,
+                throttle,
+                control_throttle,
+            )
         };
-        let throttle = both_guests.then(|| {
-            Arc::new(SessionThrottle::new(
-                self.settings.guest_relay_kbps_atomic(),
-            ))
-        });
-        let control_throttle = both_guests.then(|| {
-            Arc::new(SessionThrottle::new_control(
-                self.settings.guest_relay_kbps_atomic(),
-            ))
-        });
 
         let label = format!("{}@{} -> {code}", ctrl.name, ctrl.peer);
         let started_at_unix = now_secs();
@@ -1030,6 +1055,18 @@ impl Broker {
 
         let cand_session_id = {
             let sessions = self.sessions.lock();
+            for (uid, limit) in &session_limits {
+                let active = sessions
+                    .values()
+                    .filter(|s| {
+                        s.host_user_id.as_deref() == Some(uid.as_str())
+                            || s.ctrl_user_id.as_deref() == Some(uid.as_str())
+                    })
+                    .count();
+                if active >= *limit {
+                    return Err(Denied::SessionLimitReached);
+                }
+            }
             let mut rng = rand::rng();
             loop {
                 let candidate: u64 = rng.random();
@@ -1052,7 +1089,6 @@ impl Broker {
                 .and_then(|a| a.preferred_node_id.as_deref())
         });
 
-        let throttle_kbps = both_guests.then(|| self.settings.guest_relay_kbps());
         let sched = self
             .nodes
             .schedule_relays(

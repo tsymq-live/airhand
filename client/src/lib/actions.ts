@@ -1143,6 +1143,17 @@ export async function logoutAccount(): Promise<AccountState> {
 
 export async function openAccountPortal() { await api.account?.openPortal(); }
 
+export async function refreshAccountState(): Promise<AccountState | null> {
+  const accountBackend = api.account;
+  if (!accountBackend || !store.get().account?.signedIn) return null;
+  const gen = accountGen;
+  const st = await accountBackend.state(true);
+  if (gen !== accountGen) return st;
+  syncAccountGen(st);
+  store.setAccount(st);
+  return st;
+}
+
 async function updateOwnedField(id: string, patch: UpdateDevicePatch) {
   if (!api.account) return;
   const updated = await api.account.updateOwned(id, patch);

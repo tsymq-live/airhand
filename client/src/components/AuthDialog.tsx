@@ -36,6 +36,7 @@ const AUTH_ERROR_KEYS: Record<string, MsgKey> = {
   smtp_not_configured: "account.errSmtpNotConfigured",
   invalid_login_challenge: "account.errInvalidLoginChallenge",
   ambiguous_email: "account.errAmbiguousEmail",
+  device_limit_reached: "account.errDeviceLimitReached",
   network_error: "account.errNetwork",
   tls_error: "account.errNetwork",
   invalid_server: "account.errNetwork",

@@ -6,7 +6,7 @@ import { PageHeader, useCopyToast } from "../../components/Ui";
 import { api, isAbortError } from "../../lib/api";
 import { buildInviteUrl, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
-import type { InviteCodeView } from "../../lib/types";
+import type { AdminPlanView, InviteCodeView } from "../../lib/types";
 
 type ExpiryPreset = "never" | "1d" | "7d" | "30d";
 const EXPIRY_SECS: Record<ExpiryPreset, number | undefined> = { never: undefined, "1d": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
@@ -19,11 +19,14 @@ export function InvitesPage() {
   const handleCopy = useCopyToast();
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const [invites, setInvites] = useState<InviteCodeView[]>([]);
+  const [plans, setPlans] = useState<AdminPlanView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [maxUses, setMaxUses] = useState("1");
   const [expiry, setExpiry] = useState<ExpiryPreset>("7d");
+  const [planId, setPlanId] = useState("");
+  const [planDurationDays, setPlanDurationDays] = useState("");
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -38,9 +41,13 @@ export function InvitesPage() {
     const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.adminListInvites(ac.signal);
+      const [res, plansRes] = await Promise.all([
+        api.adminListInvites(ac.signal),
+        api.adminListPlans(ac.signal).catch(() => ({ plans: [] as AdminPlanView[] })),
+      ]);
       if (reqSeqRef.current !== seq) return;
       setInvites(res.invites);
+      setPlans(plansRes.plans);
       setError(null);
     } catch (err) {
       if (isAbortError(err) || reqSeqRef.current !== seq) return;
@@ -64,7 +71,16 @@ export function InvitesPage() {
     setModalError(null);
     setSaving(true);
     try {
-      await api.adminCreateInvite({ maxUses: Math.max(1, Number.parseInt(maxUses, 10) || 1), expiresInSecs: EXPIRY_SECS[expiry], note: note.trim() || undefined });
+      const parsedDays = planId && planDurationDays.trim()
+        ? Math.max(1, Number.parseInt(planDurationDays.trim(), 10) || 1)
+        : undefined;
+      await api.adminCreateInvite({
+        maxUses: Math.max(1, Number.parseInt(maxUses, 10) || 1),
+        expiresInSecs: EXPIRY_SECS[expiry],
+        note: note.trim() || undefined,
+        planId: planId || undefined,
+        planDurationDays: parsedDays,
+      });
       setCreateOpen(false);
       toast(t.invites.createdToast, "good");
       await load();
@@ -99,7 +115,19 @@ export function InvitesPage() {
     <div>
       <PageHeader title={t.invites.title} desc={t.invites.desc}>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}><IconRefresh /><span>{t.common.refresh}</span></button>
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => { setMaxUses("1"); setExpiry("7d"); setNote(""); setModalError(null); setCreateOpen(true); }}>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => {
+            setMaxUses("1");
+            setExpiry("7d");
+            setPlanId("");
+            setPlanDurationDays("");
+            setNote("");
+            setModalError(null);
+            setCreateOpen(true);
+          }}
+        >
           <IconPlus /><span>{t.invites.createBtn}</span>
         </button>
       </PageHeader>
@@ -111,7 +139,7 @@ export function InvitesPage() {
           <div className="table-wrap">
             <table className="table">
               <thead>
-                <tr><th>{t.invites.colCode}</th><th>{t.invites.colCreator}</th><th>{t.invites.colUsage}</th><th>{t.invites.colExpiry}</th><th>{t.invites.colStatus}</th><th>{t.invites.colNote}</th><th>{t.common.actions}</th></tr>
+                <tr><th>{t.invites.colCode}</th><th>{t.invites.colCreator}</th><th>{t.invites.colPlan}</th><th>{t.invites.colUsage}</th><th>{t.invites.colExpiry}</th><th>{t.invites.colStatus}</th><th>{t.invites.colNote}</th><th>{t.common.actions}</th></tr>
               </thead>
               <tbody>
                 {invites.map((inv) => (
@@ -123,6 +151,16 @@ export function InvitesPage() {
                       </div>
                     </td>
                     <td className="small muted">{inv.createdByUsername ? `@${inv.createdByUsername}` : t.common.none}</td>
+                    <td>
+                      {inv.planName ? (
+                        <span className="badge badge-teal">
+                          {inv.planName}
+                          {inv.planDurationDays ? ` (${inv.planDurationDays}d)` : ""}
+                        </span>
+                      ) : (
+                        <span className="small muted">—</span>
+                      )}
+                    </td>
                     <td className="num">{inv.usedCount} / {inv.maxUses}</td>
                     <td className="small muted num">{inv.expiresAt ? formatTimestamp(inv.expiresAt, locale) : t.invites.expiryNever}</td>
                     <td>{statusBadge(inv)}</td>
@@ -169,6 +207,41 @@ export function InvitesPage() {
                 <option value="30d">{t.invites.expiry30d}</option>
               </select>
             </div>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label className="field-label" htmlFor="inv-plan">{t.invites.grantPlan}</label>
+              <select
+                id="inv-plan"
+                className="select"
+                value={planId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPlanId(next);
+                  if (!next) setPlanDurationDays("");
+                }}
+              >
+                <option value="">{t.invites.grantPlanNone}</option>
+                {plans.filter((p) => p.enabled).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </div>
+            {planId ? (
+              <div className="field">
+                <label className="field-label" htmlFor="inv-plan-days">{t.invites.grantDurationDays}</label>
+                <input
+                  id="inv-plan-days"
+                  type="number"
+                  min={1}
+                  max={36500}
+                  className="input num"
+                  value={planDurationDays}
+                  onChange={(e) => setPlanDurationDays(e.target.value)}
+                />
+                <span className="field-hint">{t.invites.grantDurationHint}</span>
+              </div>
+            ) : <div />}
           </div>
           <div className="field">
             <label className="field-label" htmlFor="inv-note">{t.invites.note}</label>

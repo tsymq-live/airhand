@@ -3,7 +3,7 @@ import { calcUtilizationPct, formatBitrateBps, formatBytes, formatControlCode, f
 import type { LocaleMessages } from "../locales/zh";
 import type {
   ConnectionLogEntry, OverviewConnectionStats, OverviewNodeLoad,
-  OverviewOsItem, OverviewSessionBreakdown, OverviewTrendBucket,
+  OverviewOsItem, OverviewPlanItem, OverviewSessionBreakdown, OverviewTrendBucket,
 } from "../lib/types";
 
 type OverviewText = LocaleMessages["overview"];
@@ -401,6 +401,54 @@ export function RecentConnectionsCard({ logs, locale, navigate, t }: {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PlanDistributionChart({ items, navigate, t }: {
+  items?: OverviewPlanItem[];
+  navigate: (to: string) => void;
+  t: OverviewText;
+}) {
+  const rows = items ?? [];
+  const totalEffective = rows.reduce((sum, item) => sum + item.effectiveUsers, 0);
+  return (
+    <div className="card chart-card">
+      <div className="card-header">
+        <h2 className="card-title">{t.planDistTitle}</h2>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate("/manage/admin/plans")}>
+          {t.planDistManage}
+        </button>
+      </div>
+      {rows.length === 0 ? (
+        <div className="empty-state">{t.planDistEmpty}</div>
+      ) : (
+        <div className="form-stack" style={{ gap: "12px" }}>
+          {rows.map((row) => {
+            const pct = totalEffective > 0 ? Math.round((row.effectiveUsers / totalEffective) * 100) : 0;
+            return (
+              <div key={row.planId} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 600, fontSize: "13.5px" }}>{row.planName}</span>
+                    {row.badge ? <span className="badge badge-teal">{row.badge}</span> : null}
+                    {row.isDefault ? <span className="badge badge-accent">{t.planDistDefault}</span> : null}
+                  </div>
+                  <div className="small muted num" style={{ display: "flex", gap: "10px" }}>
+                    <span>{t.planDistEffective.replace("{n}", String(row.effectiveUsers))}</span>
+                    {row.activeSubscribers > 0 ? (
+                      <span>({t.planDistActive.replace("{n}", String(row.activeSubscribers))})</span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="quota-track" aria-hidden="true">
+                  <div className="quota-fill" style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use airhand_link::LinkConfig;
 pub use airhand_link::account::{
-    AccountError, AccountUser, DeviceGroup, LoginChallenge,
-    ServerAuthInfo, resolve_api_url,
+    AccountError, AccountSubscription, AccountUser, DeviceGroup, LoginChallenge, ServerAuthInfo,
+    resolve_api_url,
 };
 use airhand_link::account::{
     DeviceWrapper as SharedDeviceWrapper, GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse,
@@ -502,6 +502,7 @@ struct PendingTicket {
 struct WebSessionInner {
     token: Option<String>,
     user: Option<AccountUser>,
+    subscription: Option<AccountSubscription>,
     pending_ticket: Option<PendingTicket>,
     last_used: Instant,
     auth_gen: u64,
@@ -531,6 +532,7 @@ impl WebSession {
             inner: Mutex::new(WebSessionInner {
                 token: None,
                 user: None,
+                subscription: None,
                 pending_ticket: None,
                 last_used: Instant::now(),
                 auth_gen: 0,
@@ -582,6 +584,7 @@ impl WebSession {
             user: g.user.clone(),
             host_bound: None,
             pending_ticket: g.pending_ticket.is_some(),
+            subscription: g.subscription.clone(),
         }
     }
 
@@ -597,12 +600,13 @@ impl WebSession {
         g.token.as_ref().map(|t| (t.clone(), g.auth_gen))
     }
 
-    fn set_auth(&self, token: String, user: AccountUser) {
+    fn set_auth(&self, token: String, user: AccountUser, subscription: Option<AccountSubscription>) {
         {
             let mut g = self.inner.lock().unwrap();
             g.last_used = Instant::now();
             g.token = Some(token.clone());
             g.user = Some(user);
+            g.subscription = subscription;
             g.pending_ticket = None;
             g.auth_gen = g.auth_gen.wrapping_add(1);
             g.ticket_gen = g.ticket_gen.wrapping_add(1);
@@ -610,13 +614,20 @@ impl WebSession {
         self.auth_tx.send_replace(Some(token));
     }
 
-    fn update_user_if_gen(&self, expected_auth_gen: u64, expected_token: &str, user: AccountUser) -> bool {
+    fn update_user_if_gen(
+        &self,
+        expected_auth_gen: u64,
+        expected_token: &str,
+        user: AccountUser,
+        subscription: Option<AccountSubscription>,
+    ) -> bool {
         let mut g = self.inner.lock().unwrap();
         if g.auth_gen != expected_auth_gen || g.token.as_deref() != Some(expected_token) {
             return false;
         }
         g.last_used = Instant::now();
         g.user = Some(user);
+        g.subscription = subscription;
         true
     }
 
@@ -626,6 +637,7 @@ impl WebSession {
             g.last_used = Instant::now();
             g.token = None;
             g.user = None;
+            g.subscription = None;
             g.auth_gen = g.auth_gen.wrapping_add(1);
             if clear_ticket {
                 g.pending_ticket = None;
@@ -644,6 +656,7 @@ impl WebSession {
             g.last_used = Instant::now();
             g.token = None;
             g.user = None;
+            g.subscription = None;
             g.auth_gen = g.auth_gen.wrapping_add(1);
             if clear_ticket {
                 g.pending_ticket = None;
@@ -686,6 +699,7 @@ impl WebSession {
         expected_ticket_gen: u64,
         token: String,
         user: AccountUser,
+        subscription: Option<AccountSubscription>,
     ) -> bool {
         {
             let mut g = self.inner.lock().unwrap();
@@ -695,6 +709,7 @@ impl WebSession {
             g.last_used = Instant::now();
             g.token = Some(token.clone());
             g.user = Some(user);
+            g.subscription = subscription;
             g.pending_ticket = None;
             g.auth_gen = g.auth_gen.wrapping_add(1);
             g.ticket_gen = g.ticket_gen.wrapping_add(1);
@@ -811,6 +826,7 @@ impl AccountHub {
         old_sid: Option<&str>,
         token: String,
         user: AccountUser,
+        subscription: Option<AccountSubscription>,
     ) -> (String, Arc<WebSession>) {
         let mut pools = self.sessions.lock().unwrap();
         prune_pools(&mut pools, Instant::now());
@@ -818,7 +834,7 @@ impl AccountHub {
             .filter(|s| is_valid_sid(s))
             .and_then(|sid| pools.anon.remove(sid).or_else(|| pools.auth.remove(sid)))
             .unwrap_or_else(|| Arc::new(WebSession::new()));
-        session.set_auth(token, user);
+        session.set_auth(token, user, subscription);
         evict_idle(&mut pools.auth, MAX_AUTH_SESSIONS);
         let new_sid = loop {
             let candidate = generate_sid();
@@ -836,6 +852,7 @@ impl AccountHub {
         expected_ticket_gen: u64,
         token: String,
         user: AccountUser,
+        subscription: Option<AccountSubscription>,
     ) -> Option<(String, Arc<WebSession>)> {
         if !is_valid_sid(old_sid) {
             return None;
@@ -847,7 +864,7 @@ impl AccountHub {
             .get(old_sid)
             .or_else(|| pools.anon.get(old_sid))
             .cloned()?;
-        if !existing.approve_ticket_if_gen(expected_ticket_gen, token, user) {
+        if !existing.approve_ticket_if_gen(expected_ticket_gen, token, user, subscription) {
             return None;
         }
         pools.anon.remove(old_sid);
@@ -1222,7 +1239,7 @@ async fn get_state(
             .await
         {
             Ok(me) => {
-                let _ = session.update_user_if_gen(auth_gen, &token, me.user);
+                let _ = session.update_user_if_gen(auth_gen, &token, me.user, me.subscription);
             }
             Err(HttpCallError::Status {
                 status: 401 | 403, ..
@@ -1349,6 +1366,7 @@ async fn forward_auth_session(
         req_sid.map(|s| s.0.as_str()),
         resp.session_token,
         resp.user,
+        resp.subscription,
     );
     let secure = is_https_request(headers, req_conn, req_peer, app.trust_proxy);
     Ok(auth_session_response(app, &session, Some(new_sid), secure))
@@ -1389,6 +1407,7 @@ async fn post_login(
         req_sid.as_ref().map(|e| e.0.0.as_str()),
         resp.session_token,
         resp.user,
+        resp.subscription,
     );
     let secure = is_https_request(&headers, conn.as_ref(), peer, app.trust_proxy);
     Ok(auth_session_response(
@@ -1629,7 +1648,7 @@ async fn post_browser_poll(
                 };
                 let Some((new_sid, rotated)) =
                     app.account
-                        .promote_ticket_and_rotate(sid, ticket_gen, token, user)
+                        .promote_ticket_and_rotate(sid, ticket_gen, token, user, resp.subscription)
                 else {
                     return Err(AccountError::new(
                         "no_pending_ticket",
@@ -1999,6 +2018,7 @@ mod tests {
                 email_verified: false,
                 role: "user".into(),
             },
+            None,
         );
         assert_eq!(rx.borrow().as_deref(), Some("ahs_secret"));
 
@@ -2758,6 +2778,7 @@ mod tests {
                 email_verified: false,
                 role: "user".into(),
             },
+            None,
         );
         let app = Arc::new(App {
             link,
@@ -2941,13 +2962,13 @@ mod tests {
             role: "user".into(),
         };
 
-        sess.set_auth("tok1".into(), user1.clone());
+        sess.set_auth("tok1".into(), user1.clone(), None);
         let (tok1, gen1) = sess.token_with_gen().unwrap();
         assert_eq!(tok1, "tok1");
 
         // Re-login rotates auth_gen before stale refresh finishes.
-        sess.set_auth("tok2".into(), user2);
-        assert!(!sess.update_user_if_gen(gen1, "tok1", user1));
+        sess.set_auth("tok2".into(), user2, None);
+        assert!(!sess.update_user_if_gen(gen1, "tok1", user1, None));
         assert!(!sess.clear_auth_if_gen(gen1, false));
         assert_eq!(sess.token().as_deref(), Some("tok2"));
 
@@ -2958,14 +2979,19 @@ mod tests {
         }));
         let (_pt, tgen) = sess.pending_ticket_with_gen().unwrap();
         sess.set_pending_ticket(None);
-        assert!(!sess.approve_ticket_if_gen(tgen, "tok3".into(), AccountUser {
-            id: "u3".into(),
-            username: "carol".into(),
-            display_name: "Carol".into(),
-            email: String::new(),
-            email_verified: false,
-            role: "user".into(),
-        }));
+        assert!(!sess.approve_ticket_if_gen(
+            tgen,
+            "tok3".into(),
+            AccountUser {
+                id: "u3".into(),
+                username: "carol".into(),
+                display_name: "Carol".into(),
+                email: String::new(),
+                email_verified: false,
+                role: "user".into(),
+            },
+            None,
+        ));
         assert_eq!(sess.token().as_deref(), Some("tok2"));
     }
 }

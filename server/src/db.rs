@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -299,6 +299,99 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             CREATE INDEX IF NOT EXISTS connection_logs_session_id ON connection_logs (session_id);
             PRAGMA user_version = 9;
             COMMIT;",
+        )?;
+    }
+    if version < 10 {
+        db.execute_batch(
+            r#"BEGIN IMMEDIATE;
+            CREATE TABLE subscription_plans (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                badge TEXT NOT NULL DEFAULT '',
+                price_cents INTEGER NOT NULL DEFAULT 0,
+                currency TEXT NOT NULL DEFAULT 'CNY',
+                billing_period TEXT NOT NULL DEFAULT 'monthly',
+                duration_days INTEGER,
+                max_owned_devices INTEGER,
+                max_relay_kbps INTEGER,
+                file_limit_mode TEXT NOT NULL DEFAULT 'inherit',
+                file_limit_bytes INTEGER,
+                max_concurrent_sessions INTEGER,
+                features_json TEXT NOT NULL DEFAULT '[]',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX subscription_plans_sort ON subscription_plans (sort_order ASC, created_at ASC);
+
+            CREATE TABLE user_subscriptions (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                plan_id TEXT NOT NULL REFERENCES subscription_plans(id) ON DELETE RESTRICT,
+                status TEXT NOT NULL DEFAULT 'active',
+                started_at INTEGER NOT NULL,
+                expires_at INTEGER,
+                assigned_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX user_subscriptions_plan ON user_subscriptions (plan_id);
+            CREATE INDEX user_subscriptions_expires ON user_subscriptions (expires_at);
+
+            CREATE TABLE subscription_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                plan_id TEXT REFERENCES subscription_plans(id) ON DELETE SET NULL,
+                plan_name TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                previous_plan_id TEXT,
+                previous_plan_name TEXT NOT NULL DEFAULT '',
+                expires_at INTEGER,
+                actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                actor_username TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX subscription_events_user_created ON subscription_events (user_id, created_at DESC, id DESC);
+
+            ALTER TABLE invite_codes ADD COLUMN plan_id TEXT REFERENCES subscription_plans(id) ON DELETE SET NULL;
+            ALTER TABLE invite_codes ADD COLUMN plan_duration_days INTEGER;
+            CREATE INDEX invite_codes_plan ON invite_codes (plan_id);
+
+            INSERT INTO subscription_plans (
+                id, slug, name, description, badge, price_cents, currency,
+                billing_period, duration_days, max_owned_devices, max_relay_kbps,
+                file_limit_mode, file_limit_bytes, max_concurrent_sessions,
+                features_json, sort_order, enabled, is_default, created_at, updated_at
+            ) VALUES (
+                'plan_default_free',
+                'free',
+                '免费版',
+                '系统默认基础套餐，管理员可随时编辑配额与权益内容。',
+                '',
+                0,
+                'CNY',
+                'free',
+                NULL,
+                100,
+                NULL,
+                'inherit',
+                NULL,
+                NULL,
+                '[{"label":"端到端加密远程协助","value":"包含","included":true},{"label":"多平台桌面与移动端互联","value":"包含","included":true},{"label":"设备云端分组与同步","value":"最多 100 台","included":true}]',
+                0,
+                1,
+                1,
+                CAST(strftime('%s','now') AS INTEGER),
+                CAST(strftime('%s','now') AS INTEGER)
+            );
+
+            PRAGMA user_version = 10;
+            COMMIT;"#,
         )?;
     }
     Ok(())

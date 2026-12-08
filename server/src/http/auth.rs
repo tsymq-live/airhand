@@ -112,6 +112,7 @@ struct AuthSessionResponse {
     user: crate::store::UserRecord,
     session_token: String,
     session: crate::store::UserSessionView,
+    subscription: airhand_link::account::AccountSubscription,
 }
 
 #[derive(Serialize)]
@@ -168,11 +169,17 @@ pub async fn complete_setup(
         )
         .await;
 
+    let active_sessions = state.broker.active_session_count_for_user(&user.id);
+    let subscription = state
+        .store
+        .get_user_subscription_summary(&user.id, active_sessions)
+        .await?;
     let cookie = set_session_cookie_header(&token, ctx.https);
     let body = Json(AuthSessionResponse {
         user,
         session_token: token,
         session,
+        subscription,
     });
     Ok((StatusCode::CREATED, [(SET_COOKIE, cookie)], body).into_response())
 }
@@ -307,11 +314,17 @@ async fn issue_user_session_response(
         .create_session(&user.id, client_type, client_name, &ctx.ip.to_string())
         .await?;
 
+    let active_sessions = state.broker.active_session_count_for_user(&user.id);
+    let subscription = state
+        .store
+        .get_user_subscription_summary(&user.id, active_sessions)
+        .await?;
     let cookie = set_session_cookie_header(&token, ctx.https);
     let body = Json(AuthSessionResponse {
         user,
         session_token: token,
         session,
+        subscription,
     });
     Ok((status, [(SET_COOKIE, cookie)], body).into_response())
 }
@@ -891,7 +904,15 @@ pub async fn me(
     AuthUser(user): AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let record = state.store.get_user(&user.user_id).await?;
-    Ok(Json(serde_json::json!({ "user": record })))
+    let active_sessions = state.broker.active_session_count_for_user(&user.user_id);
+    let subscription = state
+        .store
+        .get_user_subscription_summary(&user.user_id, active_sessions)
+        .await?;
+    Ok(Json(serde_json::json!({
+        "user": record,
+        "subscription": subscription,
+    })))
 }
 
 #[derive(Deserialize, Default)]
@@ -953,11 +974,20 @@ pub async fn poll_ticket(
             "invalid poll secret",
         )),
         PollTicketResult::Pending => Ok(Json(serde_json::json!({ "status": "pending" }))),
-        PollTicketResult::Approved { token, user } => Ok(Json(serde_json::json!({
-            "status": "approved",
-            "token": token,
-            "user": user,
-        }))),
+        PollTicketResult::Approved { token, user } => {
+            let active_sessions = state.broker.active_session_count_for_user(&user.id);
+            let subscription = state
+                .store
+                .get_user_subscription_summary(&user.id, active_sessions)
+                .await
+                .ok();
+            Ok(Json(serde_json::json!({
+                "status": "approved",
+                "token": token,
+                "user": user,
+                "subscription": subscription,
+            })))
+        }
     }
 }
 

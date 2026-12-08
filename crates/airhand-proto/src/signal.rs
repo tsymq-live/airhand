@@ -502,6 +502,7 @@ open_enum! {
         Revoked = 4 => "revoked",
         GuestRelayDisabled = 5 => "guestRelayDisabled",
         NoRelayAvailable = 6 => "noRelayAvailable",
+        SessionLimitReached = 7 => "sessionLimitReached",
     }
 }
 

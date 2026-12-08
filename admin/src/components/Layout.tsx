@@ -11,6 +11,7 @@ import {
   IconMoon,
   IconNodes,
   IconOverview,
+  IconPlan,
   IconSecurity,
   IconSessions,
   IconSettings,
@@ -55,6 +56,7 @@ export function Layout({
     { path: "/manage/admin", label: t.nav.overview, icon: <IconOverview /> },
     { path: "/manage/admin/nodes", label: t.nav.nodes, icon: <IconNodes /> },
     { path: "/manage/admin/users", label: t.nav.users, icon: <IconUsers /> },
+    { path: "/manage/admin/plans", label: t.nav.plans, icon: <IconPlan /> },
     { path: "/manage/admin/invites", label: t.nav.invites, icon: <IconTicket /> },
     { path: "/manage/admin/devices", label: t.nav.devices, icon: <IconDevices /> },
     { path: "/manage/admin/sessions", label: t.nav.sessions, icon: <IconSessions /> },
@@ -64,6 +66,7 @@ export function Layout({
 
   const portalNav: NavItemDef[] = [
     { path: "/manage/account/devices", label: t.nav.myDevices, icon: <IconDevices /> },
+    { path: "/manage/account/subscription", label: t.nav.mySubscription, icon: <IconPlan /> },
     { path: "/manage/account/security", label: t.nav.accountSecurity, icon: <IconSecurity /> },
     { path: "/manage/account/connections", label: t.nav.myConnections, icon: <IconHistory /> },
   ];

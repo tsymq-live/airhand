@@ -1,13 +1,14 @@
 import type {
   ActiveSessionSnapshot, AdminAuditLogsQuery, AdminBoundDeviceView, AdminConnectionLogsQuery,
-  AdminDevicesQuery, AdminEmailLogsQuery, AdminHostDetail, AdminOverview, AdminRelayNode,
-  AdminSessionsQuery, AdminUserDetail, AdminUsersQuery, AdminUserView, AuditLogEntry,
-  AuthSessionResponse, BatchUsersAction, BatchUsersResult, ConnectionLogEntry, CreateNodePayload,
-  CreateNodeResponse, DeviceGroupRecord, DevicesResponse, EmailLogsResponse, HealthInfo,
-  InviteCodeView, LatestReleaseInfo, LoginResponse, MaskedSettings, NodeDetailResponse, NodesListResponse,
-  OAuthIdentityView, OAuthProviderName, OnlineHostSnapshot, OwnedDeviceView, PurgeLogsResult,
-  SavedDeviceRecord, SendEmailCodeResponse, SessionDebugResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
-  TestSmtpResponse, UpdateNodePayload, UserRecord, UserSessionView,
+  AdminDevicesQuery, AdminEmailLogsQuery, AdminHostDetail, AdminOverview, AdminPlanView, AdminRelayNode,
+  AdminSessionsQuery, AdminUserDetail, AdminUsersQuery, AdminUserView, AssignSubscriptionPayload,
+  AuditLogEntry, AuthSessionResponse, BatchUsersAction, BatchUsersResult, ConnectionLogEntry,
+  CreateNodePayload, CreateNodeResponse, CreatePlanPayload, DeviceGroupRecord, DevicesResponse,
+  EmailLogsResponse, HealthInfo, InviteCodeView, LatestReleaseInfo, LoginResponse, MaskedSettings,
+  NodeDetailResponse, NodesListResponse, OAuthIdentityView, OAuthProviderName, OnlineHostSnapshot,
+  OwnedDeviceView, PurgeLogsResult, SavedDeviceRecord, SendEmailCodeResponse, SessionDebugResponse,
+  SettingsUpdate, SmtpConfigUpdate, StorageStats, SubscriptionPlanRecord, TestSmtpResponse,
+  UpdateNodePayload, UpdatePlanPayload, UserRecord, UserSessionView, UserSubscriptionDetail,
 } from "./types.ts";
 
 export class ApiRequestError extends Error {
@@ -191,6 +192,8 @@ export const api = {
   revokeSession: (id: string) => request<{ ok: boolean }>("DELETE", `/api/account/sessions/${enc(id)}`),
   listUserConnections: (limit = 50, offset = 0, signal?: AbortSignal) =>
     request<{ logs: ConnectionLogEntry[] }>("GET", `/api/account/connections?limit=${limit}&offset=${offset}`, undefined, signal),
+  accountSubscription: (signal?: AbortSignal) =>
+    request<{ subscription: UserSubscriptionDetail }>("GET", "/api/account/subscription", undefined, signal),
 
   listDevices: (signal?: AbortSignal) => request<DevicesResponse>("GET", "/api/devices", undefined, signal),
   updateOwnedDevice: (id: string, d: { alias?: string; groupId?: string | null; prefs?: Record<string, unknown> }) =>
@@ -204,6 +207,11 @@ export const api = {
   deleteGroup: (id: string) => request<{ ok: boolean }>("DELETE", `/api/devices/groups/${enc(id)}`),
 
   adminOverview: (signal?: AbortSignal) => request<AdminOverview>("GET", "/api/admin/overview", undefined, signal),
+  adminListPlans: (signal?: AbortSignal) => request<{ plans: AdminPlanView[] }>("GET", "/api/admin/plans", undefined, signal),
+  adminCreatePlan: (d: CreatePlanPayload) => request<{ plan: SubscriptionPlanRecord }>("POST", "/api/admin/plans", d),
+  adminUpdatePlan: (id: string, d: UpdatePlanPayload) => request<{ plan: SubscriptionPlanRecord }>("PATCH", `/api/admin/plans/${enc(id)}`, d),
+  adminSetDefaultPlan: (id: string) => request<{ plan: SubscriptionPlanRecord }>("POST", `/api/admin/plans/${enc(id)}/default`, {}),
+  adminDeletePlan: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/plans/${enc(id)}`),
   adminListUsers: (params?: string | AdminUsersQuery, signal?: AbortSignal) =>
     request<{ users: AdminUserView[]; total: number }>("GET", `/api/admin/users${q(typeof params === "string" ? { q: params } : params)}`, undefined, signal),
   adminCreateUser: (d: { username: string; password: string; displayName?: string; email?: string; role?: "admin" | "user"; emailVerified?: boolean }) =>
@@ -212,11 +220,20 @@ export const api = {
     request<{ user: UserRecord }>("PATCH", `/api/admin/users/${enc(id)}`, d),
   adminDeleteUser: (id: string) => request<{ ok: boolean; deletedDevices: string[] }>("DELETE", `/api/admin/users/${enc(id)}`),
   adminUserDetail: (id: string, signal?: AbortSignal) => request<AdminUserDetail>("GET", `/api/admin/users/${enc(id)}/detail`, undefined, signal),
+  adminAssignUserSubscription: (userId: string, d: AssignSubscriptionPayload) =>
+    request<{ subscription: UserSubscriptionDetail }>("PUT", `/api/admin/users/${enc(userId)}/subscription`, d),
+  adminRevokeUserSubscription: (userId: string, note?: string) =>
+    request<{ subscription: UserSubscriptionDetail }>("DELETE", `/api/admin/users/${enc(userId)}/subscription`, note ? { note } : {}),
   adminRevokeUserSessions: (id: string) => request<{ ok: boolean; revoked: number; kickedActive: number }>("POST", `/api/admin/users/${enc(id)}/revoke-sessions`, {}),
   adminRevokeSingleUserSession: (userId: string, sessionId: string) => request<{ ok: boolean }>("DELETE", `/api/admin/users/${enc(userId)}/sessions/${enc(sessionId)}`),
-  adminBatchUsers: (ids: string[], action: BatchUsersAction) => request<BatchUsersResult>("POST", "/api/admin/users/batch", { ids, action }),
+  adminBatchUsers: (
+    ids: string[],
+    action: BatchUsersAction,
+    extra?: { planId?: string; durationDays?: number | null; expiresAt?: number | null; permanent?: boolean; note?: string },
+  ) => request<BatchUsersResult>("POST", "/api/admin/users/batch", { ids, action, ...(extra ?? {}) }),
   adminListInvites: (signal?: AbortSignal) => request<{ invites: InviteCodeView[] }>("GET", "/api/admin/invites", undefined, signal),
-  adminCreateInvite: (d: { maxUses?: number; expiresInSecs?: number; note?: string }) => request<{ invite: InviteCodeView }>("POST", "/api/admin/invites", d),
+  adminCreateInvite: (d: { maxUses?: number; expiresInSecs?: number; note?: string; planId?: string; planDurationDays?: number | null }) =>
+    request<{ invite: InviteCodeView }>("POST", "/api/admin/invites", d),
   adminDeleteInvite: (code: string) => request<{ ok: boolean }>("DELETE", `/api/admin/invites/${enc(code)}`),
   adminListDevices: (params?: AdminDevicesQuery, signal?: AbortSignal) =>
     request<{ boundDevices: AdminBoundDeviceView[]; boundTotal: number; onlineHosts: OnlineHostSnapshot[]; onlineTotal: number }>("GET", `/api/admin/devices${q(params)}`, undefined, signal),
