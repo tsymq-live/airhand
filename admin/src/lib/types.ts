@@ -45,6 +45,7 @@ export interface UserRecord {
 export interface AdminUserView extends UserRecord {
   deviceCount: number;
   oauthProviders: string[];
+  subscription?: UserSubscriptionBadge;
 }
 
 export interface UserSessionView {
@@ -83,6 +84,9 @@ export interface InviteCodeView {
   expiresAt: number | null;
   note: string;
   createdAt: number;
+  planId?: string | null;
+  planName?: string | null;
+  planDurationDays?: number | null;
 }
 
 export interface OwnedDeviceView {
@@ -174,6 +178,7 @@ export interface ActiveSessionSnapshot {
   controllerIp: string;
   sameAccount: boolean;
   guestThrottled: boolean;
+  throttleKbps?: number | null;
   relayNodeId?: string | null;
   relayNodeName?: string;
   pathMode: string;
@@ -340,6 +345,7 @@ export interface AdminOverview {
   connectionStats?: OverviewConnectionStats;
   sessionBreakdown?: OverviewSessionBreakdown;
   osDistribution?: OverviewOsItem[];
+  planDistribution?: OverviewPlanItem[];
   nodeLoads?: OverviewNodeLoad[];
   recentConnections?: ConnectionLogEntry[];
   storageStats?: StorageStats;
@@ -451,7 +457,7 @@ export interface ConnectionLogEntry {
 
 export type OwnedDeviceRecord = Omit<AdminBoundDeviceView, "online" | "activeSessions">;
 
-export type BatchUsersAction = "disable" | "enable" | "revoke_sessions";
+export type BatchUsersAction = "disable" | "enable" | "revoke_sessions" | "assign_plan";
 
 export interface BatchUsersResult {
   affected: number;
@@ -465,6 +471,7 @@ export interface AdminUserDetail {
   oauthIdentities: OAuthIdentityView[];
   recentConnections: ConnectionLogEntry[];
   recentAudits: AuditLogEntry[];
+  subscription?: UserSubscriptionDetail;
 }
 
 export interface AdminHostDetail {
@@ -492,6 +499,7 @@ export interface AdminUsersQuery {
   q?: string;
   role?: string;
   status?: string;
+  planId?: string;
   limit?: number;
   offset?: number;
 }
@@ -973,3 +981,159 @@ export interface LatestReleaseInfo {
   assets: ReleaseAssetInfo[];
 }
 
+export type BillingPeriod = "free" | "monthly" | "quarterly" | "yearly" | "lifetime" | "custom_days";
+export type FileLimitMode = "inherit" | "unlimited" | "disabled" | "custom";
+
+export interface PlanFeatureItem {
+  label: string;
+  value: string;
+  included: boolean;
+}
+
+export interface SubscriptionPlanRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  badge: string;
+  priceCents: number;
+  currency: string;
+  billingPeriod: BillingPeriod;
+  durationDays: number | null;
+  maxOwnedDevices: number | null;
+  maxRelayKbps: number | null;
+  fileLimitMode: FileLimitMode;
+  fileLimitBytes: number | null;
+  maxConcurrentSessions: number | null;
+  features: PlanFeatureItem[];
+  sortOrder: number;
+  enabled: boolean;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminPlanView extends SubscriptionPlanRecord {
+  activeSubscriberCount: number;
+  effectiveUserCount: number;
+}
+
+export interface UserSubscriptionBadge {
+  planId: string;
+  planName: string;
+  planBadge: string;
+  status: string;
+  expiresAt: number | null;
+  isDefault: boolean;
+  adminExempt: boolean;
+}
+
+export interface UserSubscriptionRecord {
+  userId: string;
+  planId: string;
+  planName: string;
+  status: string;
+  startedAt: number;
+  expiresAt: number | null;
+  assignedBy: string | null;
+  assignedByUsername: string | null;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SubscriptionEventEntry {
+  id: number;
+  createdAt: number;
+  userId: string;
+  planId: string | null;
+  planName: string;
+  action: string;
+  previousPlanId: string | null;
+  previousPlanName: string;
+  expiresAt: number | null;
+  actorUserId: string | null;
+  actorUsername: string;
+  note: string;
+}
+
+export interface ResolvedQuotas {
+  maxOwnedDevices: number | null;
+  maxRelayKbps: number | null;
+  fileLimitBytes: number | null;
+  maxConcurrentSessions: number | null;
+  adminExempt: boolean;
+}
+
+export interface SubscriptionUsage {
+  boundDevices: number;
+  activeSessions: number;
+}
+
+export interface UserSubscriptionDetail {
+  effectivePlan: SubscriptionPlanRecord;
+  assignment: UserSubscriptionRecord | null;
+  status: string;
+  adminExempt: boolean;
+  resolvedQuotas: ResolvedQuotas;
+  usage: SubscriptionUsage;
+  events: SubscriptionEventEntry[];
+}
+
+export interface OverviewPlanItem {
+  planId: string;
+  planName: string;
+  badge: string;
+  isDefault: boolean;
+  activeSubscribers: number;
+  effectiveUsers: number;
+}
+
+export interface CreatePlanPayload {
+  slug?: string;
+  name: string;
+  description?: string;
+  badge?: string;
+  priceCents?: number;
+  currency?: string;
+  billingPeriod?: BillingPeriod;
+  durationDays?: number | null;
+  maxOwnedDevices?: number | null;
+  maxRelayKbps?: number | null;
+  fileLimitMode?: FileLimitMode;
+  fileLimitBytes?: number | null;
+  maxConcurrentSessions?: number | null;
+  features?: PlanFeatureItem[];
+  sortOrder?: number;
+  enabled?: boolean;
+  isDefault?: boolean;
+}
+
+export interface UpdatePlanPayload {
+  slug?: string;
+  name?: string;
+  description?: string;
+  badge?: string;
+  priceCents?: number;
+  currency?: string;
+  billingPeriod?: BillingPeriod;
+  durationDays?: number | null;
+  maxOwnedDevices?: number | null;
+  maxRelayKbps?: number | null;
+  fileLimitMode?: FileLimitMode;
+  fileLimitBytes?: number | null;
+  maxConcurrentSessions?: number | null;
+  features?: PlanFeatureItem[];
+  sortOrder?: number;
+  enabled?: boolean;
+  isDefault?: boolean;
+}
+
+export interface AssignSubscriptionPayload {
+  planId: string;
+  mode?: "assign" | "renew";
+  durationDays?: number | null;
+  expiresAt?: number | null;
+  permanent?: boolean;
+  note?: string;
+}

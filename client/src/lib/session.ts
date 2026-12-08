@@ -101,7 +101,7 @@ const WAIT_CHECK_MS = 60_000;
 const NO_SERVER_RETRY_MS = 5_000;
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
-  "remoteControlDisabled", "doNotDisturb",
+  "remoteControlDisabled", "doNotDisturb", "sessionLimitReached",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);

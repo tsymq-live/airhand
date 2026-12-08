@@ -12,6 +12,7 @@ mod probe_mux;
 mod relay_node;
 mod settings;
 mod store;
+mod subscriptions;
 mod ticket;
 mod tls;
 

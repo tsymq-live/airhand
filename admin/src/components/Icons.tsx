@@ -172,6 +172,13 @@ export const IconMail = mk(
 );
 export const IconSend = mk(<path d="m22 2-7 20-4-9-9-4ZM22 2 11 13" />);
 export const IconActivity = mk(<path d="M22 12h-4l-3 9L9 3l-3 9H2" />);
+export const IconPlan = mk(
+  <>
+    <path d="M12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2Z" />
+  </>
+);
+export const IconArrowUp = mk(<path d="m18 15-6-6-6 6" />);
+export const IconArrowDown = mk(<path d="m6 9 6 6 6-6" />);
 
 export function IconGoogle({ size = 16, ...rest }: BrandProps) {
   return (

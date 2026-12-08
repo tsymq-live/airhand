@@ -143,6 +143,8 @@ pub async fn overview(
     let recent_connections = state.store.list_connection_logs(6, 0).await?;
     let storage_stats = state.store.storage_stats().await?;
 
+    let plan_distribution = state.store.overview_plan_distribution().await?;
+
     Ok(Json(serde_json::json!({
         "uptimeSecs": state.broker.uptime_secs(),
         "serverMode": state.broker.mode(),
@@ -173,6 +175,7 @@ pub async fn overview(
             "guest": guest_sessions,
         },
         "osDistribution": os_distribution,
+        "planDistribution": plan_distribution,
         "nodeLoads": node_loads,
         "recentConnections": recent_connections,
         "storageStats": storage_stats,
@@ -185,6 +188,8 @@ pub struct ListUsersQuery {
     q: Option<String>,
     role: Option<String>,
     status: Option<String>,
+    #[serde(alias = "planId")]
+    plan_id: Option<String>,
     limit: Option<String>,
     offset: Option<String>,
 }
@@ -198,6 +203,7 @@ pub async fn list_users(
         query: clean_opt(query.q),
         role: clean_opt(query.role).filter(|r| r != "all"),
         status: clean_opt(query.status).filter(|s| s != "all"),
+        plan_id: clean_opt(query.plan_id).filter(|p| p != "all"),
         limit: parse_opt::<usize>(query.limit.as_deref(), "limit")?,
         offset: parse_opt::<usize>(query.offset.as_deref(), "offset")?.unwrap_or(0),
     };
@@ -344,7 +350,11 @@ pub async fn user_detail(
     AdminUser(admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let detail = state.store.get_user_detail(&id, &admin.session_id).await?;
+    let active_sessions = state.broker.active_session_count_for_user(&id);
+    let detail = state
+        .store
+        .get_user_detail(&id, &admin.session_id, active_sessions)
+        .await?;
     let live = state.broker.online_device_lives();
     let bound_devices: Vec<AdminBoundDeviceView> = detail
         .bound_devices
@@ -365,6 +375,7 @@ pub async fn user_detail(
         "oauthIdentities": detail.oauth_identities,
         "recentConnections": detail.recent_connections,
         "recentAudits": detail.recent_audits,
+        "subscription": detail.subscription,
     })))
 }
 
@@ -427,9 +438,20 @@ pub async fn revoke_single_user_session(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BatchUsersRequest {
     ids: Vec<String>,
     action: String,
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    duration_days: Option<i64>,
+    #[serde(default)]
+    expires_at: Option<i64>,
+    #[serde(default)]
+    permanent: Option<bool>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 pub async fn batch_users(
@@ -442,10 +464,27 @@ pub async fn batch_users(
         "disable" => BatchUsersAction::Disable,
         "enable" => BatchUsersAction::Enable,
         "revoke_sessions" => BatchUsersAction::RevokeSessions,
+        "assign_plan" => {
+            let plan_id = req.plan_id.as_deref().map(str::trim).unwrap_or("");
+            if plan_id.is_empty() {
+                return Err(ApiError::bad_request(
+                    "invalid_plan",
+                    "planId is required for assign_plan",
+                ));
+            }
+            BatchUsersAction::AssignPlan(crate::subscriptions::AssignSubscriptionParams {
+                plan_id: plan_id.to_string(),
+                mode: crate::subscriptions::AssignMode::Assign,
+                duration_days: req.duration_days,
+                expires_at: req.expires_at,
+                permanent: req.permanent.unwrap_or(false),
+                note: req.note.unwrap_or_default(),
+            })
+        }
         _ => {
             return Err(ApiError::bad_request(
                 "invalid_action",
-                "action must be disable, enable, or revoke_sessions",
+                "action must be disable, enable, revoke_sessions, or assign_plan",
             ));
         }
     };
@@ -453,17 +492,20 @@ pub async fn batch_users(
         return Err(ApiError::bad_request("empty_ids", "ids must not be empty"));
     }
 
-    let result = state
-        .store
-        .admin_batch_users(&admin.user_id, req.ids, action)
-        .await?;
-
-    if matches!(
+    let is_disable = matches!(action, BatchUsersAction::Disable);
+    let kick_sessions = matches!(
         action,
         BatchUsersAction::Disable | BatchUsersAction::RevokeSessions
-    ) {
+    );
+
+    let result = state
+        .store
+        .admin_batch_users(&admin.user_id, &admin.username, req.ids, action)
+        .await?;
+
+    if kick_sessions {
         for uid in &result.affected_ids {
-            if action == BatchUsersAction::Disable {
+            if is_disable {
                 state.broker.unbind_user_devices(uid);
             }
             state.broker.disconnect_user(uid);
@@ -501,6 +543,8 @@ pub struct CreateInviteRequest {
     max_uses: Option<i64>,
     expires_in_secs: Option<i64>,
     note: Option<String>,
+    plan_id: Option<String>,
+    plan_duration_days: Option<i64>,
 }
 
 pub async fn create_invite(
@@ -518,6 +562,8 @@ pub async fn create_invite(
             max_uses,
             req.expires_in_secs,
             req.note.unwrap_or_default(),
+            req.plan_id,
+            req.plan_duration_days,
         )
         .await?;
 
@@ -527,7 +573,10 @@ pub async fn create_invite(
         &ctx,
         "admin_create_invite",
         invite.code.clone(),
-        format!("maxUses={}, note={}", invite.max_uses, invite.note),
+        format!(
+            "maxUses={}, planId={:?}, planDurationDays={:?}, note={}",
+            invite.max_uses, invite.plan_id, invite.plan_duration_days, invite.note
+        ),
     )
     .await;
 

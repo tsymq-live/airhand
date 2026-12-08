@@ -21,11 +21,13 @@ import { SiteShell } from "./pages/site/SiteShell";
 import { AccountSecurityPage } from "./pages/account/AccountSecurityPage";
 import { MyConnectionsPage } from "./pages/account/MyConnectionsPage";
 import { MyDevicesPage } from "./pages/account/MyDevicesPage";
+import { MySubscriptionPage } from "./pages/account/MySubscriptionPage";
 import { DevicesPage } from "./pages/admin/DevicesPage";
 import { InvitesPage } from "./pages/admin/InvitesPage";
 import { LogsPage } from "./pages/admin/LogsPage";
 import { NodesPage } from "./pages/admin/NodesPage";
 import { OverviewPage } from "./pages/admin/OverviewPage";
+import { PlansPage } from "./pages/admin/PlansPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { SettingsPage } from "./pages/admin/SettingsPage";
 import { UsersPage } from "./pages/admin/UsersPage";
@@ -278,12 +280,14 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       case "/manage/admin": return <OverviewPage health={health} navigate={navigate} />;
       case "/manage/admin/nodes": return <NodesPage />;
       case "/manage/admin/users": return <UsersPage currentUser={user} />;
+      case "/manage/admin/plans": return <PlansPage />;
       case "/manage/admin/invites": return <InvitesPage />;
       case "/manage/admin/devices": return <DevicesPage />;
       case "/manage/admin/sessions": return <SessionsPage />;
       case "/manage/admin/settings": return <SettingsPage onHealthRefresh={refreshHealth} navigate={navigate} />;
       case "/manage/admin/logs": return <LogsPage initialTab={initialLogTab} />;
       case "/manage/account/devices": return <MyDevicesPage />;
+      case "/manage/account/subscription": return <MySubscriptionPage />;
       case "/manage/account/security":
         return <AccountSecurityPage user={user} health={health} initialErrorCode={route.params.get("error")} onUserUpdated={setUser} />;
       case "/manage/account/connections": return <MyConnectionsPage />;

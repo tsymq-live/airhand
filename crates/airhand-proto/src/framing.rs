@@ -377,7 +377,8 @@ mod tests {
             ServerMsg::connect_result(8, Err(ConnectError::Busy)),
             ServerMsg::connect_result(9, Err(ConnectError::GuestRelayDisabled)),
             ServerMsg::connect_result(10, Err(ConnectError::NoRelayAvailable)),
-            ServerMsg::connect_result(11, Err(ConnectError::Unknown(77))),
+            ServerMsg::connect_result(11, Err(ConnectError::SessionLimitReached)),
+            ServerMsg::connect_result(12, Err(ConnectError::Unknown(77))),
             ServerMsg::Incoming {
                 session_id: 9,
                 peer: peer("10.0.0.7"),

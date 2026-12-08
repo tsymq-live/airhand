@@ -1,4 +1,34 @@
-import type { OAuthProviderName } from "./types.ts";
+import type { FileLimitMode, OAuthProviderName } from "./types.ts";
+
+export function formatPrice(priceCents: number, currency: string, freeLabel = "Free"): string {
+  if (!Number.isFinite(priceCents) || priceCents <= 0) return freeLabel;
+  const amount = priceCents / 100;
+  const numStr = Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(/0$/, "").replace(/\.$/, "");
+  const c = (currency || "CNY").trim().toUpperCase();
+  const sym = c === "CNY" ? "¥" : c === "USD" ? "$" : c === "EUR" ? "€" : c === "GBP" ? "£" : "";
+  return sym ? `${sym}${numStr}` : `${numStr} ${c}`;
+}
+
+export function formatKbps(kbps: number | null | undefined, unlimitedLabel = "Unlimited"): string {
+  if (kbps == null || !Number.isFinite(kbps)) return unlimitedLabel;
+  if (kbps >= 1024) {
+    const mbps = kbps / 1024;
+    const mStr = Number.isInteger(mbps) ? String(mbps) : mbps.toFixed(1).replace(/\.0$/, "");
+    return `${mStr} Mbps (${kbps} kbps)`;
+  }
+  return `${Math.round(kbps)} kbps`;
+}
+
+export function formatFileQuota(
+  mode: FileLimitMode,
+  bytes: number | null | undefined,
+  labels: { inherit: string; unlimited: string; disabled: string },
+): string {
+  if (mode === "inherit") return labels.inherit;
+  if (mode === "unlimited") return labels.unlimited;
+  if (mode === "disabled") return labels.disabled;
+  return formatBytes(bytes);
+}
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";

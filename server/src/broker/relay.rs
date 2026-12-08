@@ -639,6 +639,7 @@ impl Broker {
                     controller_ip: s.ctrl_ip.clone(),
                     same_account: s.same_account,
                     guest_throttled: s.guest_throttled,
+                    throttle_kbps: s.throttle_kbps,
                     relay_node_id,
                     relay_node_name,
                     path_mode: s.path_mode(),
@@ -652,6 +653,17 @@ impl Broker {
             .collect();
         out.sort_by_key(|s| s.started_at);
         out
+    }
+
+    pub fn active_session_count_for_user(&self, user_id: &str) -> usize {
+        self.sessions
+            .lock()
+            .values()
+            .filter(|s| {
+                s.host_user_id.as_deref() == Some(user_id)
+                    || s.ctrl_user_id.as_deref() == Some(user_id)
+            })
+            .count()
     }
 
     pub(super) fn session_counts(&self) -> (usize, usize) {

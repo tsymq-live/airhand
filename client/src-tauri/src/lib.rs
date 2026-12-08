@@ -3004,6 +3004,7 @@ mod tests {
             }),
             host_bound,
             pending_ticket: false,
+            subscription: None,
         }
     }
 

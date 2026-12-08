@@ -3,8 +3,8 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub use airhand_link::account::{
-    AccountError, AccountUser, DeviceGroup, HTTP_TIMEOUT, LoginChallenge, SendEmailCodeResult,
-    ServerAuthInfo, resolve_api_url,
+    AccountError, AccountSubscription, AccountUser, DeviceGroup, HTTP_TIMEOUT, LoginChallenge,
+    SendEmailCodeResult, ServerAuthInfo, resolve_api_url,
 };
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
@@ -520,6 +520,7 @@ struct AccountInner {
     server: String,
     advertised_api_url: Option<String>,
     session: Option<AccountAuth>,
+    subscription: Option<AccountSubscription>,
     host_bound: Option<BoundAccount>,
     pending_ticket: Option<PendingTicket>,
 }
@@ -544,6 +545,7 @@ impl AccountManager {
                 server,
                 advertised_api_url,
                 session,
+                subscription: None,
                 host_bound,
                 pending_ticket: None,
             }),
@@ -580,6 +582,7 @@ impl AccountManager {
             user,
             host_bound: g.host_bound.clone(),
             pending_ticket: g.pending_ticket.is_some(),
+            subscription: g.subscription.clone(),
         }
     }
 
@@ -604,6 +607,7 @@ impl AccountManager {
             g.server = server;
             g.advertised_api_url = advertised;
             g.session = session;
+            g.subscription = None;
             g.host_bound = host_bound;
             g.pending_ticket = None;
         }
@@ -746,7 +750,12 @@ impl AccountManager {
             .map_err(|e| AccountError::new("config_error", format!("{e:#}")))
     }
 
-    pub fn apply_session(&self, expected_server: &str, next: Option<AccountAuth>) {
+    pub fn apply_session(
+        &self,
+        expected_server: &str,
+        next: Option<AccountAuth>,
+        subscription: Option<AccountSubscription>,
+    ) {
         let token = {
             let mut g = self.inner.lock().unwrap();
             if g.server != expected_server {
@@ -759,6 +768,7 @@ impl AccountManager {
             }
             let tok = next.as_ref().map(|a| a.token.clone());
             g.session = next;
+            g.subscription = if tok.is_some() { subscription } else { None };
             if tok.is_some() {
                 g.pending_ticket = None;
             }
@@ -792,14 +802,14 @@ impl AccountManager {
                     role: me.user.role,
                 };
                 let entries = self.prepare_session_update(&server, Some(&updated))?;
-                self.apply_session(&server, Some(updated.clone()));
+                self.apply_session(&server, Some(updated.clone()), me.subscription);
                 Ok((self.state(), Some((server, Some(updated), entries))))
             }
             Err(HttpCallError::Status {
                 status: 401 | 403, ..
             }) => {
                 let entries = self.prepare_session_update(&server, None)?;
-                self.apply_session(&server, None);
+                self.apply_session(&server, None, None);
                 Ok((self.state(), Some((server, None, entries))))
             }
             Err(e) => Err(e.into()),
@@ -832,7 +842,7 @@ impl AccountManager {
             role: resp.user.role,
         };
         let entries = self.prepare_session_update(&server, Some(&auth))?;
-        self.apply_session(&server, Some(auth));
+        self.apply_session(&server, Some(auth), resp.subscription);
         Ok((self.state(), server, entries))
     }
 
@@ -1093,7 +1103,7 @@ impl AccountManager {
                         role: user.role,
                     };
                     let entries = self.prepare_session_update(&server, Some(&auth))?;
-                    self.apply_session(&server, Some(auth));
+                    self.apply_session(&server, Some(auth), resp.subscription);
                     return Ok((
                         BrowserLoginPoll {
                             status: "approved".into(),
@@ -1151,7 +1161,7 @@ impl AccountManager {
             );
         }
         let entries = self.prepare_session_update(&server, None)?;
-        self.apply_session(&server, None);
+        self.apply_session(&server, None, None);
         Ok((self.state(), server, entries))
     }
 

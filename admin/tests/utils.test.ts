@@ -13,6 +13,9 @@ import {
   formatBitrateBps,
   formatBytes,
   formatControlCode,
+  formatFileQuota,
+  formatKbps,
+  formatPrice,
   formatTimestamp,
   formatUptime,
   parseMiBInput,
@@ -420,4 +423,22 @@ wave5aTest("api onUnauthorized and strict JSON parsing handle 401 exemptions and
     unsub();
     globalThis.fetch = origFetch;
   }
+});
+
+test("subscription price, bandwidth, and file quota formatters handle all variants", () => {
+  assert.equal(formatPrice(0, "CNY", "免费"), "免费");
+  assert.equal(formatPrice(2900, "CNY", "Free"), "¥29");
+  assert.equal(formatPrice(1999, "USD", "Free"), "$19.99");
+  assert.equal(formatPrice(1550, "EUR", "Free"), "€15.5");
+  assert.equal(formatPrice(50000, "SEK", "Free"), "500 SEK");
+
+  assert.equal(formatKbps(null, "不限速"), "不限速");
+  assert.equal(formatKbps(512, "Unlimited"), "512 kbps");
+  assert.equal(formatKbps(10240, "Unlimited"), "10 Mbps (10240 kbps)");
+
+  const labels = { inherit: "Inherit", unlimited: "Unlimited", disabled: "Disabled" };
+  assert.equal(formatFileQuota("inherit", null, labels), "Inherit");
+  assert.equal(formatFileQuota("unlimited", null, labels), "Unlimited");
+  assert.equal(formatFileQuota("disabled", 0, labels), "Disabled");
+  assert.equal(formatFileQuota("custom", 50 * 1024 * 1024, labels), "50.0 MiB");
 });

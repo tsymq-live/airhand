@@ -23,7 +23,7 @@ const WAIT_CHECK_MS = 60_000;
 const MAX_RETRIES = 30;
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked", "guestRelayDisabled",
-  "remoteControlDisabled", "doNotDisturb",
+  "remoteControlDisabled", "doNotDisturb", "sessionLimitReached",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
   "terminalUnavailable",
 ]);

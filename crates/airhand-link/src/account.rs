@@ -117,6 +117,35 @@ pub struct ServerAuthInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountSubscription {
+    pub plan_id: String,
+    pub plan_name: String,
+    #[serde(default)]
+    pub plan_badge: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub admin_exempt: bool,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_owned_devices: Option<i64>,
+    #[serde(default)]
+    pub bound_devices: i64,
+    #[serde(default)]
+    pub max_relay_kbps: Option<u64>,
+    #[serde(default)]
+    pub file_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_concurrent_sessions: Option<i64>,
+    #[serde(default)]
+    pub active_sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountState<H> {
     pub server: String,
     pub api_url: Option<String>,
@@ -125,6 +154,8 @@ pub struct AccountState<H> {
     pub user: Option<AccountUser>,
     pub host_bound: Option<H>,
     pub pending_ticket: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<AccountSubscription>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +317,8 @@ pub struct ServerApiErrorBody {
 #[serde(rename_all = "camelCase")]
 pub struct MeResponse {
     pub user: AccountUser,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<AccountSubscription>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -293,6 +326,8 @@ pub struct MeResponse {
 pub struct LoginResponse {
     pub user: AccountUser,
     pub session_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<AccountSubscription>,
 }
 
 #[derive(Deserialize)]
@@ -309,6 +344,8 @@ pub struct PollTicketResponse {
     pub status: String,
     pub token: Option<String>,
     pub user: Option<AccountUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<AccountSubscription>,
 }
 
 #[derive(Deserialize, Serialize)]

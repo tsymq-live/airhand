@@ -1,4 +1,5 @@
 mod admin;
+mod subscriptions;
 mod auth;
 mod devices;
 mod nodes;
@@ -21,7 +22,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use tower_http::services::{ServeDir, ServeFile};
@@ -617,6 +618,10 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route("/api/account/sessions", get(auth::list_sessions))
         .route("/api/account/sessions/{id}", delete(auth::revoke_session))
         .route("/api/account/connections", get(auth::list_connections))
+        .route(
+            "/api/account/subscription",
+            get(subscriptions::account_subscription),
+        )
         .route("/api/devices", get(devices::list_devices))
         .route("/api/devices/bind", post(devices::bind_device))
         .route(
@@ -635,6 +640,18 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         )
         .route("/api/admin/overview", get(admin::overview))
         .route(
+            "/api/admin/plans",
+            get(subscriptions::list_plans).post(subscriptions::create_plan),
+        )
+        .route(
+            "/api/admin/plans/{id}",
+            patch(subscriptions::update_plan).delete(subscriptions::delete_plan),
+        )
+        .route(
+            "/api/admin/plans/{id}/default",
+            post(subscriptions::set_default_plan),
+        )
+        .route(
             "/api/admin/users",
             get(admin::list_users).post(admin::create_user),
         )
@@ -644,6 +661,11 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             patch(admin::update_user).delete(admin::delete_user),
         )
         .route("/api/admin/users/{id}/detail", get(admin::user_detail))
+        .route(
+            "/api/admin/users/{id}/subscription",
+            put(subscriptions::assign_user_subscription)
+                .delete(subscriptions::revoke_user_subscription),
+        )
         .route(
             "/api/admin/users/{id}/revoke-sessions",
             post(admin::revoke_user_sessions),

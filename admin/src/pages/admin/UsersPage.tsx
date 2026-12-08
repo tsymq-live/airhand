@@ -2,17 +2,17 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { BatchActionBar } from "../../components/BatchActionBar";
 import { Drawer } from "../../components/Drawer";
 import { FilterBar } from "../../components/FilterBar";
-import { IconEdit, IconEye, IconPlus, IconPower, IconRefresh, IconTrash } from "../../components/Icons";
+import { IconEdit, IconEye, IconPlan, IconPlus, IconPower, IconRefresh, IconTrash } from "../../components/Icons";
 import { ConfirmModal, Modal } from "../../components/Modal";
 import { Pagination } from "../../components/Pagination";
 import { useToast } from "../../components/Toast";
 import { KvGrid, OnlineBadge, PageHeader, SwitchRow, useSelection } from "../../components/Ui";
 import { api, isAbortError } from "../../lib/api";
-import { formatControlCode, formatTimestamp } from "../../lib/format";
+import { formatBytes, formatControlCode, formatKbps, formatTimestamp } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
-import type { AdminUserDetail, AdminUserView, BatchUsersAction, UserRecord } from "../../lib/types";
+import type { AdminPlanView, AdminUserDetail, AdminUserView, BatchUsersAction, UserRecord } from "../../lib/types";
 
-type DetailTab = "profile" | "devices" | "sessions" | "oauth" | "connections" | "audits";
+type DetailTab = "profile" | "subscription" | "devices" | "sessions" | "oauth" | "connections" | "audits";
 interface UserFormState {
   editing: AdminUserView | null;
   username: string; password: string; displayName: string;
@@ -38,14 +38,21 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
   const { selected: selectedIds, toggle: toggleSelect, toggleAll, clear: clearSel } = useSelection();
 
   const [users, setUsers] = useState<AdminUserView[]>([]);
+  const [plans, setPlans] = useState<AdminPlanView[]>([]);
   const [total, setTotal] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [planFilter, setPlanFilter] = useState("all");
   const [limit, setLimit] = useState(25);
   const [offset, setOffset] = useState(0);
   const [batchConfirm, setBatchConfirm] = useState<{ action: BatchUsersAction; ids: string[] } | null>(null);
+  const [batchAssignIds, setBatchAssignIds] = useState<string[] | null>(null);
+  const [batchPlanId, setBatchPlanId] = useState("");
+  const [batchDurationMode, setBatchDurationMode] = useState<"default" | "days" | "permanent">("default");
+  const [batchDays, setBatchDays] = useState("30");
+  const [batchNote, setBatchNote] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +67,13 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
 
+  const [subPlanId, setSubPlanId] = useState("");
+  const [subMode, setSubMode] = useState<"assign" | "renew">("assign");
+  const [subDurationMode, setSubDurationMode] = useState<"default" | "days" | "permanent">("default");
+  const [subDays, setSubDays] = useState("30");
+  const [subNote, setSubNote] = useState("");
+  const [subRevokeOpen, setSubRevokeOpen] = useState(false);
+
   const tRef = useRef(t);
   tRef.current = t;
   const listAbortRef = useRef<AbortController | null>(null);
@@ -72,6 +86,17 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
     detailAbortRef.current?.abort();
   }, []);
 
+  const loadPlans = useCallback(async () => {
+    try {
+      const res = await api.adminListPlans();
+      setPlans(res.plans);
+    } catch {
+      // Non-fatal: users list still works even if plans fail
+    }
+  }, []);
+
+  useEffect(() => { void loadPlans(); }, [loadPlans]);
+
   const load = useCallback(async () => {
     const seq = ++listSeqRef.current;
     listAbortRef.current?.abort();
@@ -83,6 +108,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
         q: appliedSearch || undefined,
         role: roleFilter === "all" ? undefined : roleFilter,
         status: statusFilter === "all" ? undefined : statusFilter,
+        planId: planFilter === "all" ? undefined : planFilter,
         limit, offset,
       }, ac.signal);
       if (seq !== listSeqRef.current) return;
@@ -102,7 +128,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
     } finally {
       if (seq === listSeqRef.current) setLoading(false);
     }
-  }, [appliedSearch, roleFilter, statusFilter, limit, offset]);
+  }, [appliedSearch, roleFilter, statusFilter, planFilter, limit, offset]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -116,6 +142,13 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
       const data = await api.adminUserDetail(userId, ac.signal);
       if (seq !== detailSeqRef.current) return;
       setDetailData(data);
+      if (data.subscription) {
+        setSubPlanId(data.subscription.effectivePlan.id);
+        setSubMode(data.subscription.assignment ? "renew" : "assign");
+        setSubDurationMode("default");
+        setSubDays("30");
+        setSubNote("");
+      }
       setDetailError(null);
     } catch (err) {
       if (isAbortError(err) || seq !== detailSeqRef.current) return;
@@ -150,6 +183,54 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
     await load();
     if (detailUserId && target.ids.includes(detailUserId)) void loadDetail(detailUserId);
   }); };
+
+  const handleBatchAssignSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!batchAssignIds || batchAssignIds.length === 0 || !batchPlanId) return;
+    setModalError(null);
+    void runBusy(async () => {
+      const res = await api.adminBatchUsers(batchAssignIds, "assign_plan", {
+        planId: batchPlanId,
+        permanent: batchDurationMode === "permanent",
+        durationDays: batchDurationMode === "days" ? Math.max(1, Number.parseInt(batchDays, 10) || 1) : undefined,
+        note: batchNote.trim() || undefined,
+      });
+      const updatedIds = [...batchAssignIds];
+      setBatchAssignIds(null);
+      toast(tRef.current.users.batchResultToast.replace("{affected}", String(res.affected)).replace("{skipped}", String(res.skipped)), "good");
+      await load();
+      void loadPlans();
+      if (detailUserId && updatedIds.includes(detailUserId)) void loadDetail(detailUserId);
+    }, true);
+  };
+
+  const handleAssignSub = (e: FormEvent) => {
+    e.preventDefault();
+    if (!detailData || !subPlanId) return;
+    void runBusy(async () => {
+      const targetId = detailData.user.id;
+      await api.adminAssignUserSubscription(targetId, {
+        planId: subPlanId,
+        mode: subMode,
+        permanent: subDurationMode === "permanent",
+        durationDays: subDurationMode === "days" ? Math.max(1, Number.parseInt(subDays, 10) || 1) : undefined,
+        note: subNote.trim() || undefined,
+      });
+      toast(tRef.current.users.subAssignedToast, "good");
+      await Promise.all([loadDetail(targetId), load(), loadPlans()]);
+    });
+  };
+
+  const handleRevokeSub = () => {
+    if (!detailData) return;
+    void runBusy(async () => {
+      const targetId = detailData.user.id;
+      await api.adminRevokeUserSubscription(targetId, subNote.trim() || undefined);
+      setSubRevokeOpen(false);
+      toast(tRef.current.users.subRevokedToast, "good");
+      await Promise.all([loadDetail(targetId), load(), loadPlans()]);
+    });
+  };
 
   const handleRevokeAll = () => { if (detailData) void runBusy(async () => {
     const res = await api.adminRevokeUserSessions(detailData.user.id);
@@ -239,7 +320,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
       <div className="card">
         <FilterBar
           onSubmit={() => { setOffset(0); setAppliedSearch(searchInput.trim()); }}
-          onReset={() => { setSearchInput(""); setAppliedSearch(""); setRoleFilter("all"); setStatusFilter("all"); setOffset(0); }}
+          onReset={() => { setSearchInput(""); setAppliedSearch(""); setRoleFilter("all"); setStatusFilter("all"); setPlanFilter("all"); setOffset(0); }}
         >
           <div className="search-box">
             <input className="input input-sm" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder={t.users.searchPlaceholder} aria-label={t.common.search} />
@@ -254,9 +335,30 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
             <option value="active">{t.users.statusActive}</option>
             <option value="disabled">{t.users.statusDisabled}</option>
           </select>
+          <select className="select select-sm" value={planFilter} aria-label={t.users.colPlan} onChange={(e) => { setPlanFilter(e.target.value); setOffset(0); }}>
+            <option value="all">{t.users.planAll}</option>
+            {plans.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
         </FilterBar>
 
         <BatchActionBar count={selectedIds.length} onClear={clearSel}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              const enabledPlans = plans.filter((p) => p.enabled);
+              setBatchPlanId(enabledPlans[0]?.id ?? plans[0]?.id ?? "");
+              setBatchDurationMode("default");
+              setBatchDays("30");
+              setBatchNote("");
+              setModalError(null);
+              setBatchAssignIds([...selectedIds]);
+            }}
+          >
+            <IconPlan /><span>{t.users.batchAssignPlan}</span>
+          </button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm({ action: "enable", ids: [...selectedIds] })}>{t.users.batchEnable}</button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBatchConfirm({ action: "revoke_sessions", ids: [...selectedIds] })}><IconPower /><span>{t.users.batchRevoke}</span></button>
           <button type="button" className="btn btn-danger btn-sm" onClick={() => setBatchConfirm({ action: "disable", ids: [...selectedIds] })}>{t.users.batchDisable}</button>
@@ -274,7 +376,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
                     <th className="table-check-col">
                       <input type="checkbox" className="table-check" checked={allSelected} onChange={() => toggleAll(users.map((u) => u.id), allSelected)} aria-label={t.common.selectAll} />
                     </th>
-                    <th>{t.users.colUser}</th><th>{t.users.colRole}</th><th>{t.users.colOAuth}</th>
+                    <th>{t.users.colUser}</th><th>{t.users.colRole}</th><th>{t.users.colPlan}</th><th>{t.users.colOAuth}</th>
                     <th>{t.users.colDevices}</th><th>{t.users.colStatus}</th><th>{t.users.colLastLogin}</th><th>{t.common.actions}</th>
                   </tr>
                 </thead>
@@ -292,6 +394,20 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
                         </div>
                       </td>
                       <td><span className={`badge ${u.role === "admin" ? "badge-accent" : "badge-neutral"}`}>{u.role === "admin" ? t.common.adminRole : t.common.userRole}</span></td>
+                      <td>
+                        {u.subscription ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <span className="badge badge-neutral">{u.subscription.planName}</span>
+                            {u.subscription.adminExempt ? (
+                              <span className="badge badge-accent">{t.users.planAdminExempt}</span>
+                            ) : u.subscription.status === "expired" ? (
+                              <span className="badge badge-warn">{t.users.planExpired}</span>
+                            ) : u.subscription.isDefault ? (
+                              <span className="badge badge-neutral">{t.users.planDefault}</span>
+                            ) : null}
+                          </div>
+                        ) : <span className="muted">—</span>}
+                      </td>
                       <td>
                         {u.oauthProviders.length === 0 ? <span className="muted">—</span>
                           : <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>{u.oauthProviders.map((p) => <span key={p} className="badge badge-neutral mono">{p}</span>)}</div>}
@@ -335,6 +451,7 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
               <div className="tabs" style={{ flexWrap: "wrap" }}>
                 {([
                   ["profile", t.users.tabProfile],
+                  ["subscription", t.users.tabSubscription],
                   ["devices", `${t.users.tabDevices} (${detailData.boundDevices.length})`],
                   ["sessions", `${t.users.tabSessions} (${detailData.sessions.length})`],
                   ["oauth", `${t.users.tabOAuth} (${detailData.oauthIdentities.length})`],
@@ -364,6 +481,162 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
                   { label: t.users.createdAt, value: formatTimestamp(detailData.user.createdAt, locale), cls: "num" },
                   { label: t.users.colLastLogin, value: detailData.user.lastLoginAt ? formatTimestamp(detailData.user.lastLoginAt, locale) : t.common.none, cls: "num" },
                 ]} />
+              ) : detailTab === "subscription" && detailData.subscription ? (
+                <div className="form-stack" style={{ gap: "16px" }}>
+                  <KvGrid items={[
+                    { label: t.users.subEffectivePlan, value: detailData.subscription.effectivePlan.name },
+                    {
+                      label: t.users.subStatusLabel,
+                      value: detailData.subscription.adminExempt
+                        ? t.users.planAdminExempt
+                        : detailData.subscription.status === "expired"
+                          ? t.users.planExpired
+                          : detailData.subscription.status === "default"
+                            ? t.users.planDefault
+                            : t.common.active,
+                    },
+                    {
+                      label: t.users.subExpiresAt,
+                      value: detailData.subscription.assignment && detailData.subscription.status === "active"
+                        ? (detailData.subscription.assignment.expiresAt
+                            ? formatTimestamp(detailData.subscription.assignment.expiresAt, locale)
+                            : t.users.subPermanent)
+                        : "—",
+                      cls: "num",
+                    },
+                    {
+                      label: t.plans.quotaDevices,
+                      value: `${detailData.subscription.usage.boundDevices} / ${detailData.subscription.adminExempt || detailData.subscription.resolvedQuotas.maxOwnedDevices == null ? t.common.unlimited : detailData.subscription.resolvedQuotas.maxOwnedDevices}`,
+                      cls: "num",
+                    },
+                    {
+                      label: t.plans.quotaSessions,
+                      value: `${detailData.subscription.usage.activeSessions} / ${detailData.subscription.adminExempt || detailData.subscription.resolvedQuotas.maxConcurrentSessions == null ? t.common.unlimited : detailData.subscription.resolvedQuotas.maxConcurrentSessions}`,
+                      cls: "num",
+                    },
+                    {
+                      label: t.plans.quotaBandwidth,
+                      value: detailData.subscription.adminExempt
+                        ? t.common.unlimited
+                        : formatKbps(detailData.subscription.resolvedQuotas.maxRelayKbps, t.common.unlimited),
+                      cls: "num",
+                    },
+                    {
+                      label: t.plans.quotaFileLimit,
+                      value: detailData.subscription.resolvedQuotas.fileLimitBytes == null
+                        ? t.common.unlimited
+                        : detailData.subscription.resolvedQuotas.fileLimitBytes === 0
+                          ? t.common.disabled
+                          : formatBytes(detailData.subscription.resolvedQuotas.fileLimitBytes),
+                      cls: "num",
+                    },
+                  ]} />
+
+                  <form className="card form-stack" style={{ padding: "14px" }} onSubmit={handleAssignSub}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                      <strong style={{ fontSize: "14px" }}>{t.users.subAssignTitle}</strong>
+                      {detailData.subscription.assignment ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={saving}
+                          onClick={() => setSubRevokeOpen(true)}
+                        >
+                          {t.users.subRevokeBtn}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="form-row">
+                      <div className="field">
+                        <label className="field-label" htmlFor="sub-plan-id">{t.users.subPlanLabel}</label>
+                        <select
+                          id="sub-plan-id"
+                          className="select"
+                          value={subPlanId}
+                          onChange={(e) => setSubPlanId(e.target.value)}
+                          required
+                        >
+                          {plans.filter((p) => p.enabled).map((p) => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="sub-mode">{t.users.subModeLabel}</label>
+                        <select
+                          id="sub-mode"
+                          className="select"
+                          value={subMode}
+                          onChange={(e) => setSubMode(e.target.value === "renew" ? "renew" : "assign")}
+                        >
+                          <option value="assign">{t.users.subModeAssign}</option>
+                          <option value="renew">{t.users.subModeRenew}</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="form-row">
+                      <div className="field">
+                        <label className="field-label" htmlFor="sub-dur-mode">{t.users.subDurationPreset}</label>
+                        <select
+                          id="sub-dur-mode"
+                          className="select"
+                          value={subDurationMode}
+                          onChange={(e) => setSubDurationMode(e.target.value as "default" | "days" | "permanent")}
+                        >
+                          <option value="default">{t.users.subDurationPlanDefault}</option>
+                          <option value="days">{t.users.subDurationCustomDays}</option>
+                          <option value="permanent">{t.users.subDurationPermanent}</option>
+                        </select>
+                      </div>
+                      {subDurationMode === "days" ? (
+                        <div className="field">
+                          <label className="field-label" htmlFor="sub-days">{t.users.subCustomDaysLabel}</label>
+                          <input
+                            id="sub-days"
+                            type="number"
+                            min={1}
+                            max={36500}
+                            className="input num"
+                            value={subDays}
+                            onChange={(e) => setSubDays(e.target.value)}
+                          />
+                        </div>
+                      ) : <div />}
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="sub-note">{t.users.subNoteLabel}</label>
+                      <input id="sub-note" className="input" value={subNote} onChange={(e) => setSubNote(e.target.value)} maxLength={200} />
+                    </div>
+                    <div>
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={saving || !subPlanId}>
+                        {saving ? t.common.saving : t.users.subAssignSubmit}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div>
+                    <div className="field-label" style={{ marginBottom: "8px" }}>{t.users.subHistoryTitle}</div>
+                    <DetailTable
+                      len={detailData.subscription.events.length}
+                      emptyText={t.users.subHistoryEmpty}
+                      headers={[t.mySubscription.colTime, t.mySubscription.colAction, t.mySubscription.colTransition, t.mySubscription.colExpiry, t.mySubscription.colActor, t.mySubscription.colNote]}
+                    >
+                      {detailData.subscription.events.map((ev) => (
+                        <tr key={ev.id}>
+                          <td className="small muted num">{formatTimestamp(ev.createdAt, locale)}</td>
+                          <td className="mono small">{ev.action}</td>
+                          <td>
+                            {ev.previousPlanName ? <span className="muted">{ev.previousPlanName} → </span> : null}
+                            <strong>{ev.planName || "—"}</strong>
+                          </td>
+                          <td className="small muted num">{ev.expiresAt ? formatTimestamp(ev.expiresAt, locale) : t.users.subPermanent}</td>
+                          <td className="small muted">{ev.actorUsername ? `@${ev.actorUsername}` : "—"}</td>
+                          <td className="small muted">{ev.note || "—"}</td>
+                        </tr>
+                      ))}
+                    </DetailTable>
+                  </div>
+                </div>
               ) : detailTab === "devices" ? (
                 <DetailTable len={detailData.boundDevices.length} emptyText={t.users.noDevices} headers={[t.adminDevices.colDevice, t.adminDevices.colCode, t.adminDevices.colOs, t.adminDevices.colStatus]}>
                   {detailData.boundDevices.map((d) => (
@@ -418,6 +691,63 @@ export function UsersPage({ currentUser }: { currentUser: UserRecord }) {
             </>
           ) : null}
       </Drawer>
+
+      <Modal
+        open={batchAssignIds !== null}
+        title={t.users.batchAssignPlanTitle}
+        onClose={() => { if (!saving) setBatchAssignIds(null); }}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setBatchAssignIds(null)}>{t.common.cancel}</button>
+            <button type="submit" form="batch-assign-plan-form" className="btn btn-primary" disabled={saving || !batchPlanId}>
+              {saving ? t.common.saving : t.users.batchAssignPlanSubmit}
+            </button>
+          </>
+        }
+      >
+        <form id="batch-assign-plan-form" className="form-stack" onSubmit={handleBatchAssignSubmit}>
+          {modalError ? <div className="alert alert-danger">{modalError}</div> : null}
+          <div className="small muted">{t.users.batchAssignPlanBody.replace("{n}", String(batchAssignIds?.length ?? 0))}</div>
+          <div className="field">
+            <label className="field-label" htmlFor="batch-plan-id">{t.users.subPlanLabel}</label>
+            <select id="batch-plan-id" className="select" value={batchPlanId} onChange={(e) => setBatchPlanId(e.target.value)} required>
+              {plans.filter((p) => p.enabled).map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label className="field-label" htmlFor="batch-dur-mode">{t.users.subDurationPreset}</label>
+              <select id="batch-dur-mode" className="select" value={batchDurationMode} onChange={(e) => setBatchDurationMode(e.target.value as "default" | "days" | "permanent")}>
+                <option value="default">{t.users.subDurationPlanDefault}</option>
+                <option value="days">{t.users.subDurationCustomDays}</option>
+                <option value="permanent">{t.users.subDurationPermanent}</option>
+              </select>
+            </div>
+            {batchDurationMode === "days" ? (
+              <div className="field">
+                <label className="field-label" htmlFor="batch-days">{t.users.subCustomDaysLabel}</label>
+                <input id="batch-days" type="number" min={1} max={36500} className="input num" value={batchDays} onChange={(e) => setBatchDays(e.target.value)} />
+              </div>
+            ) : <div />}
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="batch-note">{t.users.subNoteLabel}</label>
+            <input id="batch-note" className="input" value={batchNote} onChange={(e) => setBatchNote(e.target.value)} maxLength={200} />
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={subRevokeOpen}
+        title={t.users.subRevokeTitle}
+        body={t.users.subRevokeBody.replace("{name}", detailData ? detailData.user.displayName || detailData.user.username : "")}
+        confirmLabel={t.users.subRevokeBtn}
+        busy={saving}
+        onConfirm={handleRevokeSub}
+        onClose={() => setSubRevokeOpen(false)}
+      />
 
       <ConfirmModal
         open={batchConfirm !== null} title={t.users.batchConfirmTitle} body={batchConfirmBody}

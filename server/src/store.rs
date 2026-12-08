@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use airhand_link::account::AccountSubscription;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -17,9 +18,17 @@ use crate::auth::{
 use crate::db;
 use crate::oauth::{OAuthProfile, OAuthProvider};
 use crate::settings::{RuntimeSettings, Settings, SettingsDefaults};
+use crate::subscriptions::{
+    AdminPlanView, AssignMode, AssignSubscriptionParams, BillingPeriod, CachedUserSub,
+    CreatePlanParams, EffectiveQuotas, FileLimitMode, MAX_PLAN_DURATION_DAYS, OverviewPlanItem,
+    PlanFeatureItem, ResolvedQuotas, SubscriptionCache, SubscriptionEventEntry,
+    SubscriptionPlanRecord, SubscriptionUsage, UpdatePlanParams, UserSubscriptionBadge,
+    UserSubscriptionDetail, UserSubscriptionRecord, derive_slug_from_name,
+    normalize_currency, normalize_explicit_slug, normalize_features, normalize_plan_name,
+    validate_plan_fields,
+};
 use crate::ticket::TicketSigner;
 
-const MAX_OWNED_DEVICES_PER_USER: i64 = 100;
 const MAX_DEVICE_GROUPS_PER_USER: i64 = 100;
 const MAX_SAVED_DEVICES_PER_USER: i64 = 500;
 const MAX_RESUME_TOKEN_BYTES: usize = 256;
@@ -85,6 +94,7 @@ pub struct AdminUserView {
     pub user: UserRecord,
     pub device_count: i64,
     pub oauth_providers: Vec<String>,
+    pub subscription: UserSubscriptionBadge,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +141,9 @@ pub struct InviteCodeView {
     pub used_count: i64,
     pub expires_at: Option<i64>,
     pub note: String,
+    pub plan_id: Option<String>,
+    pub plan_name: Option<String>,
+    pub plan_duration_days: Option<i64>,
     pub created_at: i64,
 }
 
@@ -344,15 +357,17 @@ pub struct UserFilter {
     pub query: Option<String>,
     pub role: Option<String>,
     pub status: Option<String>,
+    pub plan_id: Option<String>,
     pub limit: Option<usize>,
     pub offset: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum BatchUsersAction {
     Disable,
     Enable,
     RevokeSessions,
+    AssignPlan(AssignSubscriptionParams),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -373,6 +388,7 @@ pub struct UserDetailData {
     pub oauth_identities: Vec<OAuthIdentityView>,
     pub recent_connections: Vec<ConnectionLogEntry>,
     pub recent_audits: Vec<AuditLogEntry>,
+    pub subscription: UserSubscriptionDetail,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -484,6 +500,7 @@ pub struct Store {
     db: Arc<Mutex<Connection>>,
     settings: Arc<RuntimeSettings>,
     ticket_signer: Arc<TicketSigner>,
+    sub_cache: Arc<RwLock<SubscriptionCache>>,
 }
 
 impl Store {
@@ -521,11 +538,13 @@ impl Store {
             )?;
         }
         let _ = conn.execute("UPDATE relay_nodes SET status = 'offline'", []);
+        let sub_cache = load_subscription_cache_tx(&conn).map_err(store_to_anyhow)?;
 
         Ok(Arc::new(Self {
             db: Arc::new(Mutex::new(conn)),
             settings: runtime,
             ticket_signer: Arc::new(ticket_signer),
+            sub_cache: Arc::new(RwLock::new(sub_cache)),
         }))
     }
 
@@ -535,6 +554,15 @@ impl Store {
 
     pub fn ticket_signer(&self) -> Arc<TicketSigner> {
         self.ticket_signer.clone()
+    }
+
+    pub fn effective_quotas_sync(&self, user_id: &str) -> EffectiveQuotas {
+        let global_file_limit = self.settings.file_limit();
+        let now = now_secs();
+        self.sub_cache
+            .read()
+            .unwrap()
+            .effective_quotas(user_id, global_file_limit, now)
     }
 
     async fn db_task<F, T>(&self, f: F) -> StoreResult<T>
@@ -573,6 +601,7 @@ impl Store {
             .await
             .map_err(|e| StoreError::Internal(e.into()))??;
 
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let admins: i64 =
@@ -596,6 +625,7 @@ impl Store {
                 false,
             )?;
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok(user)
         })
         .await
@@ -631,6 +661,8 @@ impl Store {
         insert_user(&tx, username, "", "", false, Some(&hash), "admin", false)
             .map_err(store_to_anyhow)?;
         tx.commit()?;
+        let next_cache = load_subscription_cache_tx(&conn).map_err(store_to_anyhow)?;
+        *self.sub_cache.write().unwrap() = next_cache;
         Ok(())
     }
 
@@ -739,6 +771,7 @@ impl Store {
             .map_err(|e| StoreError::Internal(e.into()))??;
 
         let settings = self.settings.clone();
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let mode = settings.registration_mode();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -761,10 +794,21 @@ impl Store {
             } else {
                 false
             };
-            if mode == crate::settings::RegistrationMode::Invite {
-                let code = invite_code.as_deref().unwrap_or("");
-                consume_invite(&tx, code)?;
-            }
+            let invite_grant = match mode {
+                crate::settings::RegistrationMode::Invite => {
+                    let code = invite_code.as_deref().unwrap_or("");
+                    Some((code.trim().to_string(), consume_invite(&tx, code)?))
+                }
+                crate::settings::RegistrationMode::Open => {
+                    let code = invite_code.as_deref().map(str::trim).unwrap_or("");
+                    if !code.is_empty() {
+                        Some((code.to_string(), consume_invite(&tx, code)?))
+                    } else {
+                        None
+                    }
+                }
+                crate::settings::RegistrationMode::AdminOnly => None,
+            };
             if !email_norm.is_empty() && email_in_use(&tx, &email_norm, None)? {
                 return Err(StoreError::Conflict(
                     "email_taken",
@@ -781,7 +825,11 @@ impl Store {
                 "user",
                 false,
             )?;
+            if let Some((code, (Some(plan_id), plan_days))) = invite_grant {
+                grant_invite_plan_tx(&tx, &user.id, &plan_id, plan_days, &code, now)?;
+            }
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok(user)
         })
         .await
@@ -1536,6 +1584,7 @@ impl Store {
         invite_code: Option<String>,
     ) -> StoreResult<UserRecord> {
         let settings = self.settings.clone();
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let provider = profile.provider.as_str();
@@ -1559,7 +1608,7 @@ impl Store {
                 return Ok(user);
             }
 
-            match settings.registration_mode() {
+            let invite_grant = match settings.registration_mode() {
                 crate::settings::RegistrationMode::AdminOnly => {
                     return Err(StoreError::Forbidden(
                         "registration_disabled",
@@ -1568,10 +1617,17 @@ impl Store {
                 }
                 crate::settings::RegistrationMode::Invite => {
                     let code = invite_code.as_deref().unwrap_or("");
-                    consume_invite(&tx, code)?;
+                    Some((code.trim().to_string(), consume_invite(&tx, code)?))
                 }
-                crate::settings::RegistrationMode::Open => {}
-            }
+                crate::settings::RegistrationMode::Open => {
+                    let code = invite_code.as_deref().map(str::trim).unwrap_or("");
+                    if !code.is_empty() {
+                        Some((code.to_string(), consume_invite(&tx, code)?))
+                    } else {
+                        None
+                    }
+                }
+            };
 
             let username = unique_oauth_username(&tx, profile.provider, &profile.username)?;
             let display_name = if !profile.username.trim().is_empty() {
@@ -1621,8 +1677,12 @@ impl Store {
                 "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
                 params![now, &user.id],
             )?;
+            if let Some((code, (Some(plan_id), plan_days))) = invite_grant {
+                grant_invite_plan_tx(&tx, &user.id, &plan_id, plan_days, &code, now)?;
+            }
             user.last_login_at = Some(now);
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok(user)
         })
         .await
@@ -1790,6 +1850,8 @@ impl Store {
         max_uses: i64,
         expires_in_secs: Option<i64>,
         note: String,
+        plan_id: Option<String>,
+        plan_duration_days: Option<i64>,
     ) -> StoreResult<InviteCodeView> {
         if max_uses <= 0 {
             return Err(StoreError::BadRequest(
@@ -1801,9 +1863,51 @@ impl Store {
         let note = note.trim().chars().take(128).collect::<String>();
         let now = now_secs();
         let expires_at = expires_in_secs.filter(|s| *s > 0).map(|s| now + s);
+        let plan_id = plan_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let plan_duration_days = if plan_id.is_some() {
+            if let Some(d) = plan_duration_days
+                && !(0..=MAX_PLAN_DURATION_DAYS).contains(&d)
+            {
+                return Err(StoreError::BadRequest(
+                    "invalid_plan",
+                    format!("planDurationDays must be between 0 and {MAX_PLAN_DURATION_DAYS}"),
+                ));
+            }
+            plan_duration_days
+        } else {
+            None
+        };
 
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let plan_name = if let Some(pid) = plan_id.as_deref() {
+                let row: Option<(String, i64)> = tx
+                    .query_row(
+                        "SELECT name, enabled FROM subscription_plans WHERE id = ?1",
+                        [pid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((name, enabled)) = row else {
+                    return Err(StoreError::NotFound(
+                        "plan_not_found",
+                        "subscription plan not found".into(),
+                    ));
+                };
+                if enabled == 0 {
+                    return Err(StoreError::BadRequest(
+                        "plan_disabled",
+                        "cannot attach a disabled subscription plan to an invite code".into(),
+                    ));
+                }
+                Some(name)
+            } else {
+                None
+            };
             let code = loop {
                 let candidate = generate_invite_code();
                 let exists: i64 = tx.query_row(
@@ -1816,9 +1920,9 @@ impl Store {
                 }
             };
             tx.execute(
-                "INSERT INTO invite_codes (code, created_by, max_uses, used_count, expires_at, note, created_at)
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
-                params![&code, &created_by, max_uses, expires_at, &note, now],
+                "INSERT INTO invite_codes (code, created_by, max_uses, used_count, expires_at, note, plan_id, plan_duration_days, created_at)
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8)",
+                params![&code, &created_by, max_uses, expires_at, &note, &plan_id, plan_duration_days, now],
             )?;
             let creator_name: Option<String> = tx
                 .query_row("SELECT username FROM users WHERE id = ?1", [&created_by], |r| r.get(0))
@@ -1832,6 +1936,9 @@ impl Store {
                 used_count: 0,
                 expires_at,
                 note,
+                plan_id,
+                plan_name,
+                plan_duration_days,
                 created_at: now,
             })
         })
@@ -1841,9 +1948,10 @@ impl Store {
     pub async fn list_invites(&self) -> StoreResult<Vec<InviteCodeView>> {
         self.db_task(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT i.code, i.created_by, u.username, i.max_uses, i.used_count, i.expires_at, i.note, i.created_at
+                "SELECT i.code, i.created_by, u.username, i.max_uses, i.used_count, i.expires_at, i.note, i.plan_id, sp.name, i.plan_duration_days, i.created_at
                  FROM invite_codes i
                  LEFT JOIN users u ON u.id = i.created_by
+                 LEFT JOIN subscription_plans sp ON sp.id = i.plan_id
                  ORDER BY i.created_at DESC",
             )?;
             let rows = stmt
@@ -1856,7 +1964,10 @@ impl Store {
                         used_count: r.get(4)?,
                         expires_at: r.get(5)?,
                         note: r.get(6)?,
-                        created_at: r.get(7)?,
+                        plan_id: r.get(7)?,
+                        plan_name: r.get(8)?,
+                        plan_duration_days: r.get(9)?,
+                        created_at: r.get(10)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1918,6 +2029,7 @@ impl Store {
             .await
             .map_err(|e| StoreError::Internal(e.into()))??;
 
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if !email.is_empty() && email_in_use(&tx, &email, None)? {
@@ -1937,6 +2049,7 @@ impl Store {
                 false,
             )?;
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok(user)
         })
         .await
@@ -1976,6 +2089,7 @@ impl Store {
             None => None,
         };
 
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur = get_user_by_id(&tx, &user_id)?
@@ -2044,6 +2158,7 @@ impl Store {
             }
             let updated = get_user_by_id(&tx, &user_id)?.expect("user exists");
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok((updated, final_disabled && !cur.disabled))
         })
         .await
@@ -2051,6 +2166,7 @@ impl Store {
 
     pub async fn admin_delete_user(&self, user_id: &str) -> StoreResult<Vec<String>> {
         let user_id = user_id.to_string();
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let cur = get_user_by_id(&tx, &user_id)?
@@ -2068,6 +2184,7 @@ impl Store {
             drop(stmt);
             tx.execute("DELETE FROM users WHERE id = ?1", [&user_id])?;
             tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
             Ok(device_ids)
         })
         .await
@@ -2264,10 +2381,14 @@ impl Store {
                         [&p.user_id],
                         |r| r.get(0),
                     )?;
-                    if count >= MAX_OWNED_DEVICES_PER_USER {
-                        return Err(StoreError::Conflict(
+                    let quotas = effective_quotas_tx(&tx, &p.user_id, None, now)?;
+                    if !quotas.admin_exempt
+                        && let Some(limit) = quotas.max_owned_devices
+                        && count >= limit
+                    {
+                        return Err(StoreError::Forbidden(
                             "device_limit_reached",
-                            "maximum number of bound devices reached".into(),
+                            format!("bound device limit ({limit}) reached"),
                         ));
                     }
                     let alias = explicit_alias.unwrap_or_else(|| hostname.clone());
@@ -3184,6 +3305,7 @@ impl Store {
         filter: UserFilter,
     ) -> StoreResult<(Vec<AdminUserView>, usize)> {
         self.db_task(move |conn| {
+            let now = now_secs();
             let mut w = SqlWhere::default();
             w.push_like_any(
                 &["u.username", "u.display_name", "u.email"],
@@ -3201,6 +3323,33 @@ impl Store {
                 Some("active") => w.push_raw("u.disabled = 0"),
                 Some("disabled") => w.push_raw("u.disabled != 0"),
                 _ => {}
+            }
+            if let Some(plan_id) = filter
+                .plan_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "all")
+            {
+                let default_plan_id: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM subscription_plans WHERE is_default = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if default_plan_id.as_deref() == Some(plan_id) {
+                    let p_idx = w.push_bind(plan_id.to_string());
+                    let t_idx = w.push_bind(now);
+                    w.push_raw(format!(
+                        "(EXISTS (SELECT 1 FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.user_id = u.id AND us.plan_id = ?{p_idx} AND us.status = 'active' AND sp.enabled = 1 AND (us.expires_at IS NULL OR us.expires_at > ?{t_idx})) OR NOT EXISTS (SELECT 1 FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.user_id = u.id AND us.status = 'active' AND sp.enabled = 1 AND (us.expires_at IS NULL OR us.expires_at > ?{t_idx})))"
+                    ));
+                } else {
+                    let p_idx = w.push_bind(plan_id.to_string());
+                    let t_idx = w.push_bind(now);
+                    w.push_raw(format!(
+                        "EXISTS (SELECT 1 FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.user_id = u.id AND us.plan_id = ?{p_idx} AND us.status = 'active' AND sp.enabled = 1 AND (us.expires_at IS NULL OR us.expires_at > ?{t_idx}))"
+                    ));
+                }
             }
 
             let where_sql = w.where_sql();
@@ -3234,10 +3383,12 @@ impl Store {
                 let oauth_providers = p_stmt
                     .query_map([&user.id], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
+                let subscription = resolve_user_badge_tx(conn, &user.id, &user.role, now)?;
                 users.push(AdminUserView {
                     user,
                     device_count,
                     oauth_providers,
+                    subscription,
                 });
             }
             Ok((users, total.max(0) as usize))
@@ -3249,9 +3400,11 @@ impl Store {
         &self,
         user_id: &str,
         viewer_session_id: &str,
+        active_sessions: usize,
     ) -> StoreResult<UserDetailData> {
         let user_id = user_id.to_string();
         let viewer_session_id = viewer_session_id.to_string();
+        let global_file_limit = self.settings.file_limit();
         let now = now_secs();
         self.db_task(move |conn| {
             let user = get_user_by_id(conn, &user_id)?
@@ -3357,17 +3510,23 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
+            let subscription =
+                build_user_subscription_detail_tx(conn, &user.id, global_file_limit, active_sessions, now)?;
+            let badge = subscription_badge_from_detail(&subscription);
+
             Ok(UserDetailData {
                 user: AdminUserView {
                     user,
                     device_count,
                     oauth_providers,
+                    subscription: badge,
                 },
                 bound_devices,
                 sessions,
                 oauth_identities,
                 recent_connections,
                 recent_audits,
+                subscription,
             })
         })
         .await
@@ -3376,10 +3535,12 @@ impl Store {
     pub async fn admin_batch_users(
         &self,
         actor_user_id: &str,
+        actor_username: &str,
         ids: Vec<String>,
         action: BatchUsersAction,
     ) -> StoreResult<BatchUsersResult> {
         let actor_user_id = actor_user_id.to_string();
+        let actor_username = actor_username.to_string();
         let mut seen = HashSet::with_capacity(ids.len());
         let mut unique_ids = Vec::with_capacity(ids.len());
         for id in ids {
@@ -3388,19 +3549,47 @@ impl Store {
                 unique_ids.push(id);
             }
         }
+        let sub_cache = self.sub_cache.clone();
         self.db_task(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let now = now_secs();
             let mut affected = 0usize;
             let mut skipped = 0usize;
             let mut affected_ids = Vec::new();
+            let mut reload_subs = false;
+
+            let batch_plan = match &action {
+                BatchUsersAction::AssignPlan(params) => {
+                    let plan = get_plan_tx(&tx, params.plan_id.trim())?.ok_or_else(|| {
+                        StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+                    })?;
+                    if !plan.enabled {
+                        return Err(StoreError::BadRequest(
+                            "plan_disabled",
+                            "cannot assign a disabled subscription plan".into(),
+                        ));
+                    }
+                    let exp = compute_assignment_expires_at(
+                        &plan,
+                        AssignMode::Assign,
+                        params.duration_days,
+                        params.expires_at,
+                        params.permanent,
+                        None,
+                        now,
+                    )?;
+                    let note: String = params.note.trim().chars().take(256).collect();
+                    Some((plan, exp, note))
+                }
+                _ => None,
+            };
 
             for id in unique_ids {
                 let Some(cur) = get_user_by_id(&tx, &id)? else {
                     skipped += 1;
                     continue;
                 };
-                match action {
+                match &action {
                     BatchUsersAction::Disable => {
                         if id == actor_user_id || cur.disabled {
                             skipped += 1;
@@ -3435,9 +3624,30 @@ impl Store {
                         affected += 1;
                         affected_ids.push(id);
                     }
+                    BatchUsersAction::AssignPlan(_) => {
+                        let (plan, exp, note) = batch_plan.as_ref().expect("batch plan checked");
+                        assign_subscription_with_plan_tx(
+                            &tx,
+                            &id,
+                            plan,
+                            *exp,
+                            AssignMode::Assign,
+                            "batch_assigned",
+                            Some(&actor_user_id),
+                            &actor_username,
+                            note,
+                            now,
+                        )?;
+                        reload_subs = true;
+                        affected += 1;
+                        affected_ids.push(id);
+                    }
                 }
             }
             tx.commit()?;
+            if reload_subs {
+                *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            }
             Ok(BatchUsersResult {
                 affected,
                 skipped,
@@ -4316,7 +4526,7 @@ fn get_oauth_identity(conn: &Connection, id: &str) -> StoreResult<OAuthIdentityV
     )?)
 }
 
-fn consume_invite(conn: &Connection, code: &str) -> StoreResult<()> {
+fn consume_invite(conn: &Connection, code: &str) -> StoreResult<(Option<String>, Option<i64>)> {
     let code = code.trim();
     if code.is_empty() {
         return Err(StoreError::BadRequest(
@@ -4324,14 +4534,14 @@ fn consume_invite(conn: &Connection, code: &str) -> StoreResult<()> {
             "an invite code is required to register".into(),
         ));
     }
-    let row: Option<(i64, i64, Option<i64>)> = conn
+    let row: Option<(i64, i64, Option<i64>, Option<String>, Option<i64>)> = conn
         .query_row(
-            "SELECT max_uses, used_count, expires_at FROM invite_codes WHERE code = ?1",
+            "SELECT max_uses, used_count, expires_at, plan_id, plan_duration_days FROM invite_codes WHERE code = ?1",
             [code],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((max_uses, used_count, expires_at)) = row else {
+    let Some((max_uses, used_count, expires_at, plan_id, plan_duration_days)) = row else {
         return Err(StoreError::BadRequest(
             "invalid_invite_code",
             "invalid invite code".into(),
@@ -4355,7 +4565,7 @@ fn consume_invite(conn: &Connection, code: &str) -> StoreResult<()> {
         "UPDATE invite_codes SET used_count = used_count + 1 WHERE code = ?1",
         [code],
     )?;
-    Ok(())
+    Ok((plan_id, plan_duration_days))
 }
 
 fn unique_oauth_username(
@@ -4894,6 +5104,1120 @@ impl Store {
         })
         .await
     }
+
+    pub async fn list_plans(&self) -> StoreResult<Vec<AdminPlanView>> {
+        let now = now_secs();
+        self.db_task(move |conn| {
+            let plans = list_plans_tx(conn)?;
+            let total_users: i64 =
+                conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+            let mut active_by_plan: HashMap<String, i64> = HashMap::new();
+            let mut stmt = conn.prepare(
+                "SELECT plan_id, COUNT(*) FROM user_subscriptions
+                 WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?1)
+                 GROUP BY plan_id",
+            )?;
+            let rows = stmt.query_map([now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (pid, cnt) = row?;
+                active_by_plan.insert(pid, cnt);
+            }
+            drop(stmt);
+
+            let active_non_default_enabled: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM user_subscriptions us
+                 JOIN subscription_plans sp ON sp.id = us.plan_id
+                 WHERE us.status = 'active' AND (us.expires_at IS NULL OR us.expires_at > ?1)
+                   AND sp.enabled = 1 AND sp.is_default = 0",
+                [now],
+                |r| r.get(0),
+            )?;
+
+            Ok(plans
+                .into_iter()
+                .map(|plan| {
+                    let active_subscriber_count =
+                        active_by_plan.get(&plan.id).copied().unwrap_or(0);
+                    let effective_user_count = if plan.is_default {
+                        (total_users - active_non_default_enabled).max(0)
+                    } else if plan.enabled {
+                        active_subscriber_count
+                    } else {
+                        0
+                    };
+                    AdminPlanView {
+                        plan,
+                        active_subscriber_count,
+                        effective_user_count,
+                    }
+                })
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn create_plan(
+        &self,
+        params: CreatePlanParams,
+    ) -> StoreResult<SubscriptionPlanRecord> {
+        let name = normalize_plan_name(&params.name)?;
+        let description: String = params.description.trim().chars().take(500).collect();
+        let badge: String = params.badge.trim().chars().take(32).collect();
+        let currency = normalize_currency(&params.currency)?;
+        let features = normalize_features(params.features)?;
+        let (duration_days, file_limit_bytes) = validate_plan_fields(
+            params.price_cents,
+            params.billing_period,
+            params.duration_days,
+            params.max_owned_devices,
+            params.max_relay_kbps,
+            params.file_limit_mode,
+            params.file_limit_bytes,
+            params.max_concurrent_sessions,
+        )?;
+        if params.is_default && !params.enabled {
+            return Err(StoreError::BadRequest(
+                "plan_is_default",
+                "default plan must be enabled".into(),
+            ));
+        }
+        let explicit_slug = params
+            .slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_explicit_slug)
+            .transpose()?;
+        let features_json = serde_json::to_string(&features)
+            .map_err(|e| StoreError::Internal(anyhow::anyhow!(e)))?;
+        let id = format!("plan_{}", Uuid::new_v4().simple());
+        let now = now_secs();
+        let sub_cache = self.sub_cache.clone();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let slug = match explicit_slug {
+                Some(s) => {
+                    let exists: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM subscription_plans WHERE slug = ?1 COLLATE NOCASE LIMIT 1",
+                            [&s],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if exists.is_some() {
+                        return Err(StoreError::Conflict(
+                            "plan_slug_taken",
+                            format!("plan slug '{s}' already exists"),
+                        ));
+                    }
+                    s
+                }
+                None => {
+                    let base = derive_slug_from_name(&name);
+                    let mut candidate = base.clone();
+                    loop {
+                        let exists: Option<String> = tx
+                            .query_row(
+                                "SELECT id FROM subscription_plans WHERE slug = ?1 COLLATE NOCASE LIMIT 1",
+                                [&candidate],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if exists.is_none() {
+                            break candidate;
+                        }
+                        let suffix = &Uuid::new_v4().simple().to_string()[..6];
+                        candidate = format!("{base}-{suffix}");
+                    }
+                }
+            };
+
+            if params.is_default {
+                tx.execute(
+                    "UPDATE subscription_plans SET is_default = 0 WHERE is_default != 0",
+                    [],
+                )?;
+            }
+
+            tx.execute(
+                "INSERT INTO subscription_plans (
+                    id, slug, name, description, badge, price_cents, currency,
+                    billing_period, duration_days, max_owned_devices, max_relay_kbps,
+                    file_limit_mode, file_limit_bytes, max_concurrent_sessions,
+                    features_json, sort_order, enabled, is_default, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                params![
+                    &id,
+                    &slug,
+                    &name,
+                    &description,
+                    &badge,
+                    params.price_cents,
+                    &currency,
+                    params.billing_period.as_str(),
+                    duration_days,
+                    params.max_owned_devices,
+                    params.max_relay_kbps.map(|v| v as i64),
+                    params.file_limit_mode.as_str(),
+                    file_limit_bytes.map(|v| v as i64),
+                    params.max_concurrent_sessions,
+                    &features_json,
+                    params.sort_order,
+                    i64::from(params.enabled),
+                    i64::from(params.is_default),
+                    now,
+                    now,
+                ],
+            )?;
+            let created = get_plan_tx(&tx, &id)?.expect("plan inserted");
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(created)
+        })
+        .await
+    }
+
+    pub async fn update_plan(
+        &self,
+        id: &str,
+        params: UpdatePlanParams,
+    ) -> StoreResult<SubscriptionPlanRecord> {
+        let id = id.trim().to_string();
+        let sub_cache = self.sub_cache.clone();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let cur = get_plan_tx(&tx, &id)?.ok_or_else(|| {
+                StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+            })?;
+
+            let final_name = match params.name {
+                Some(n) => normalize_plan_name(&n)?,
+                None => cur.name,
+            };
+            let final_slug = match params.slug {
+                Some(s) => {
+                    let norm = normalize_explicit_slug(&s)?;
+                    let conflict: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM subscription_plans WHERE slug = ?1 COLLATE NOCASE AND id != ?2 LIMIT 1",
+                            params![&norm, &id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if conflict.is_some() {
+                        return Err(StoreError::Conflict(
+                            "plan_slug_taken",
+                            format!("plan slug '{norm}' already exists"),
+                        ));
+                    }
+                    norm
+                }
+                None => cur.slug,
+            };
+            let final_desc: String = params
+                .description
+                .map(|s| s.trim().chars().take(500).collect())
+                .unwrap_or(cur.description);
+            let final_badge: String = params
+                .badge
+                .map(|s| s.trim().chars().take(32).collect())
+                .unwrap_or(cur.badge);
+            let final_price_cents = params.price_cents.unwrap_or(cur.price_cents);
+            let final_currency = match params.currency {
+                Some(c) => normalize_currency(&c)?,
+                None => cur.currency,
+            };
+            let final_period = params.billing_period.unwrap_or(cur.billing_period);
+            let raw_duration = params.duration_days.unwrap_or(cur.duration_days);
+            let final_max_devices = params.max_owned_devices.unwrap_or(cur.max_owned_devices);
+            let final_max_kbps = params.max_relay_kbps.unwrap_or(cur.max_relay_kbps);
+            let final_file_mode = params.file_limit_mode.unwrap_or(cur.file_limit_mode);
+            let raw_file_bytes = params.file_limit_bytes.unwrap_or(cur.file_limit_bytes);
+            let final_max_sessions = params
+                .max_concurrent_sessions
+                .unwrap_or(cur.max_concurrent_sessions);
+            let final_features = match params.features {
+                Some(items) => normalize_features(items)?,
+                None => cur.features,
+            };
+            let final_sort = params.sort_order.unwrap_or(cur.sort_order);
+
+            if cur.is_default && params.is_default == Some(false) {
+                return Err(StoreError::BadRequest(
+                    "plan_is_default",
+                    "cannot unset the default plan directly; set another plan as default instead"
+                        .into(),
+                ));
+            }
+            let final_is_default = params.is_default.unwrap_or(cur.is_default);
+            let final_enabled = match params.enabled {
+                Some(v) => v,
+                None if final_is_default && !cur.is_default => true,
+                None => cur.enabled,
+            };
+            if final_is_default && !final_enabled {
+                return Err(StoreError::BadRequest(
+                    "plan_is_default",
+                    "cannot disable the default subscription plan".into(),
+                ));
+            }
+
+            let (final_duration, final_file_bytes) = validate_plan_fields(
+                final_price_cents,
+                final_period,
+                raw_duration,
+                final_max_devices,
+                final_max_kbps,
+                final_file_mode,
+                raw_file_bytes,
+                final_max_sessions,
+            )?;
+
+            let features_json = serde_json::to_string(&final_features)
+                .map_err(|e| StoreError::Internal(anyhow::anyhow!(e)))?;
+            let now = now_secs();
+
+            if final_is_default && !cur.is_default {
+                tx.execute(
+                    "UPDATE subscription_plans SET is_default = 0 WHERE is_default != 0 AND id != ?1",
+                    [&id],
+                )?;
+            }
+
+            tx.execute(
+                "UPDATE subscription_plans SET
+                    slug = ?1, name = ?2, description = ?3, badge = ?4, price_cents = ?5, currency = ?6,
+                    billing_period = ?7, duration_days = ?8, max_owned_devices = ?9, max_relay_kbps = ?10,
+                    file_limit_mode = ?11, file_limit_bytes = ?12, max_concurrent_sessions = ?13,
+                    features_json = ?14, sort_order = ?15, enabled = ?16, is_default = ?17, updated_at = ?18
+                 WHERE id = ?19",
+                params![
+                    &final_slug,
+                    &final_name,
+                    &final_desc,
+                    &final_badge,
+                    final_price_cents,
+                    &final_currency,
+                    final_period.as_str(),
+                    final_duration,
+                    final_max_devices,
+                    final_max_kbps.map(|v| v as i64),
+                    final_file_mode.as_str(),
+                    final_file_bytes.map(|v| v as i64),
+                    final_max_sessions,
+                    &features_json,
+                    final_sort,
+                    i64::from(final_enabled),
+                    i64::from(final_is_default),
+                    now,
+                    &id,
+                ],
+            )?;
+            let updated = get_plan_tx(&tx, &id)?.expect("plan updated");
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn set_default_plan(&self, id: &str) -> StoreResult<SubscriptionPlanRecord> {
+        let id = id.trim().to_string();
+        let sub_cache = self.sub_cache.clone();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let cur = get_plan_tx(&tx, &id)?.ok_or_else(|| {
+                StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+            })?;
+            if !cur.enabled {
+                return Err(StoreError::BadRequest(
+                    "plan_disabled",
+                    "cannot set a disabled plan as default".into(),
+                ));
+            }
+            let now = now_secs();
+            tx.execute(
+                "UPDATE subscription_plans SET is_default = 0 WHERE is_default != 0 AND id != ?1",
+                [&id],
+            )?;
+            tx.execute(
+                "UPDATE subscription_plans SET is_default = 1, updated_at = ?1 WHERE id = ?2",
+                params![now, &id],
+            )?;
+            let updated = get_plan_tx(&tx, &id)?.expect("plan exists");
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn delete_plan(&self, id: &str) -> StoreResult<()> {
+        let id = id.trim().to_string();
+        let sub_cache = self.sub_cache.clone();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let cur = get_plan_tx(&tx, &id)?.ok_or_else(|| {
+                StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+            })?;
+            if cur.is_default {
+                return Err(StoreError::BadRequest(
+                    "plan_is_default",
+                    "cannot delete the default subscription plan".into(),
+                ));
+            }
+            let now = now_secs();
+            let active_subs: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM user_subscriptions
+                 WHERE plan_id = ?1 AND status = 'active' AND (expires_at IS NULL OR expires_at > ?2)",
+                params![&id, now],
+                |r| r.get(0),
+            )?;
+            if active_subs > 0 {
+                return Err(StoreError::Conflict(
+                    "plan_in_use",
+                    "cannot delete a plan with active subscribers".into(),
+                ));
+            }
+            let active_invites: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM invite_codes
+                 WHERE plan_id = ?1 AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?2)",
+                params![&id, now],
+                |r| r.get(0),
+            )?;
+            if active_invites > 0 {
+                return Err(StoreError::Conflict(
+                    "plan_in_use",
+                    "cannot delete a plan referenced by active invite codes".into(),
+                ));
+            }
+
+            tx.execute("DELETE FROM user_subscriptions WHERE plan_id = ?1", [&id])?;
+            tx.execute(
+                "UPDATE invite_codes SET plan_id = NULL, plan_duration_days = NULL WHERE plan_id = ?1",
+                [&id],
+            )?;
+            tx.execute("DELETE FROM subscription_plans WHERE id = ?1", [&id])?;
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn assign_user_subscription(
+        &self,
+        user_id: &str,
+        actor_user_id: &str,
+        actor_username: &str,
+        params: AssignSubscriptionParams,
+        active_sessions: usize,
+    ) -> StoreResult<UserSubscriptionDetail> {
+        let user_id = user_id.trim().to_string();
+        let actor_user_id = actor_user_id.to_string();
+        let actor_username = actor_username.to_string();
+        let global_file_limit = self.settings.file_limit();
+        let sub_cache = self.sub_cache.clone();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if get_user_by_id(&tx, &user_id)?.is_none() {
+                return Err(StoreError::NotFound(
+                    "user_not_found",
+                    "user not found".into(),
+                ));
+            }
+            let plan = get_plan_tx(&tx, params.plan_id.trim())?.ok_or_else(|| {
+                StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+            })?;
+            if !plan.enabled {
+                return Err(StoreError::BadRequest(
+                    "plan_disabled",
+                    "cannot assign a disabled subscription plan".into(),
+                ));
+            }
+            let now = now_secs();
+            let cur_sub: Option<(String, Option<i64>, String)> = tx
+                .query_row(
+                    "SELECT plan_id, expires_at, status FROM user_subscriptions WHERE user_id = ?1",
+                    [&user_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let cur_active_exp = cur_sub.and_then(|(pid, exp, st)| {
+                (pid == plan.id && st == "active" && exp.is_none_or(|e| e > now)).then_some(exp)
+            });
+
+            let expires_at = compute_assignment_expires_at(
+                &plan,
+                params.mode,
+                params.duration_days,
+                params.expires_at,
+                params.permanent,
+                cur_active_exp,
+                now,
+            )?;
+            let action = match params.mode {
+                AssignMode::Assign => "assigned",
+                AssignMode::Renew => "renewed",
+            };
+            let note: String = params.note.trim().chars().take(256).collect();
+            assign_subscription_with_plan_tx(
+                &tx,
+                &user_id,
+                &plan,
+                expires_at,
+                params.mode,
+                action,
+                Some(&actor_user_id),
+                &actor_username,
+                &note,
+                now,
+            )?;
+            let detail = build_user_subscription_detail_tx(
+                &tx,
+                &user_id,
+                global_file_limit,
+                active_sessions,
+                now,
+            )?;
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(detail)
+        })
+        .await
+    }
+
+    pub async fn revoke_user_subscription(
+        &self,
+        user_id: &str,
+        actor_user_id: &str,
+        actor_username: &str,
+        note: String,
+        active_sessions: usize,
+    ) -> StoreResult<UserSubscriptionDetail> {
+        let user_id = user_id.trim().to_string();
+        let actor_user_id = actor_user_id.to_string();
+        let actor_username = actor_username.to_string();
+        let note: String = note.trim().chars().take(256).collect();
+        let global_file_limit = self.settings.file_limit();
+        let sub_cache = self.sub_cache.clone();
+
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if get_user_by_id(&tx, &user_id)?.is_none() {
+                return Err(StoreError::NotFound(
+                    "user_not_found",
+                    "user not found".into(),
+                ));
+            }
+            let now = now_secs();
+            let prev: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT us.plan_id, COALESCE(sp.name, '')
+                     FROM user_subscriptions us
+                     LEFT JOIN subscription_plans sp ON sp.id = us.plan_id
+                     WHERE us.user_id = ?1",
+                    [&user_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((prev_pid, prev_pname)) = prev {
+                tx.execute("DELETE FROM user_subscriptions WHERE user_id = ?1", [&user_id])?;
+                let def = get_default_plan_tx(&tx)?;
+                tx.execute(
+                    "INSERT INTO subscription_events
+                     (created_at, user_id, plan_id, plan_name, action, previous_plan_id, previous_plan_name, expires_at, actor_user_id, actor_username, note)
+                     VALUES (?1, ?2, ?3, ?4, 'revoked', ?5, ?6, NULL, ?7, ?8, ?9)",
+                    params![
+                        now,
+                        &user_id,
+                        &def.id,
+                        &def.name,
+                        prev_pid,
+                        prev_pname,
+                        &actor_user_id,
+                        &actor_username,
+                        &note,
+                    ],
+                )?;
+            }
+            let detail = build_user_subscription_detail_tx(
+                &tx,
+                &user_id,
+                global_file_limit,
+                active_sessions,
+                now,
+            )?;
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(detail)
+        })
+        .await
+    }
+
+    pub async fn get_user_subscription_detail(
+        &self,
+        user_id: &str,
+        active_sessions: usize,
+    ) -> StoreResult<UserSubscriptionDetail> {
+        let user_id = user_id.to_string();
+        let global_file_limit = self.settings.file_limit();
+        let now = now_secs();
+        self.db_task(move |conn| {
+            build_user_subscription_detail_tx(
+                conn,
+                &user_id,
+                global_file_limit,
+                active_sessions,
+                now,
+            )
+        })
+        .await
+    }
+
+    pub async fn get_user_subscription_summary(
+        &self,
+        user_id: &str,
+        active_sessions: usize,
+    ) -> StoreResult<AccountSubscription> {
+        let detail = self
+            .get_user_subscription_detail(user_id, active_sessions)
+            .await?;
+        let expires_at = match detail.status.as_str() {
+            "active" | "expired" => detail.assignment.as_ref().and_then(|a| a.expires_at),
+            _ => None,
+        };
+        Ok(AccountSubscription {
+            plan_id: detail.effective_plan.id,
+            plan_name: detail.effective_plan.name,
+            plan_badge: detail.effective_plan.badge,
+            status: detail.status,
+            is_default: detail.effective_plan.is_default,
+            admin_exempt: detail.admin_exempt,
+            expires_at,
+            max_owned_devices: detail.resolved_quotas.max_owned_devices,
+            bound_devices: detail.usage.bound_devices,
+            max_relay_kbps: detail.resolved_quotas.max_relay_kbps,
+            file_limit_bytes: detail.resolved_quotas.file_limit_bytes,
+            max_concurrent_sessions: detail.resolved_quotas.max_concurrent_sessions,
+            active_sessions: detail.usage.active_sessions,
+        })
+    }
+
+    pub async fn overview_plan_distribution(&self) -> StoreResult<Vec<OverviewPlanItem>> {
+        let plans = self.list_plans().await?;
+        Ok(plans
+            .into_iter()
+            .filter(|v| v.plan.enabled || v.active_subscriber_count > 0)
+            .map(|v| OverviewPlanItem {
+                plan_id: v.plan.id,
+                plan_name: v.plan.name,
+                badge: v.plan.badge,
+                is_default: v.plan.is_default,
+                active_subscribers: v.active_subscriber_count,
+                effective_users: v.effective_user_count,
+            })
+            .collect())
+    }
+}
+
+const SUBSCRIPTION_PLAN_COLS: &str = "id, slug, name, description, badge, price_cents, currency, billing_period, duration_days, max_owned_devices, max_relay_kbps, file_limit_mode, file_limit_bytes, max_concurrent_sessions, features_json, sort_order, enabled, is_default, created_at, updated_at";
+
+fn map_plan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SubscriptionPlanRecord> {
+    let bp_raw: String = r.get(7)?;
+    let fm_raw: String = r.get(11)?;
+    let features_raw: String = r.get(14)?;
+    let features: Vec<PlanFeatureItem> = serde_json::from_str(&features_raw).unwrap_or_default();
+    Ok(SubscriptionPlanRecord {
+        id: r.get(0)?,
+        slug: r.get(1)?,
+        name: r.get(2)?,
+        description: r.get(3)?,
+        badge: r.get(4)?,
+        price_cents: r.get(5)?,
+        currency: r.get(6)?,
+        billing_period: BillingPeriod::parse(&bp_raw).unwrap_or(BillingPeriod::Monthly),
+        duration_days: r.get(8)?,
+        max_owned_devices: r.get(9)?,
+        max_relay_kbps: r.get::<_, Option<i64>>(10)?.and_then(|v| u64::try_from(v).ok()),
+        file_limit_mode: FileLimitMode::parse(&fm_raw).unwrap_or(FileLimitMode::Inherit),
+        file_limit_bytes: r.get::<_, Option<i64>>(12)?.and_then(|v| u64::try_from(v).ok()),
+        max_concurrent_sessions: r.get(13)?,
+        features,
+        sort_order: r.get(15)?,
+        enabled: r.get::<_, i64>(16)? != 0,
+        is_default: r.get::<_, i64>(17)? != 0,
+        created_at: r.get(18)?,
+        updated_at: r.get(19)?,
+    })
+}
+
+fn list_plans_tx(conn: &Connection) -> StoreResult<Vec<SubscriptionPlanRecord>> {
+    let sql = format!(
+        "SELECT {SUBSCRIPTION_PLAN_COLS} FROM subscription_plans ORDER BY sort_order ASC, created_at ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([], map_plan_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn get_plan_tx(conn: &Connection, id: &str) -> StoreResult<Option<SubscriptionPlanRecord>> {
+    let sql = format!("SELECT {SUBSCRIPTION_PLAN_COLS} FROM subscription_plans WHERE id = ?1");
+    Ok(conn.query_row(&sql, [id], map_plan_row).optional()?)
+}
+
+fn get_default_plan_tx(conn: &Connection) -> StoreResult<SubscriptionPlanRecord> {
+    let sql_def = format!(
+        "SELECT {SUBSCRIPTION_PLAN_COLS} FROM subscription_plans WHERE is_default = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1"
+    );
+    if let Some(p) = conn.query_row(&sql_def, [], map_plan_row).optional()? {
+        return Ok(p);
+    }
+    let sql_any = format!(
+        "SELECT {SUBSCRIPTION_PLAN_COLS} FROM subscription_plans ORDER BY sort_order ASC, created_at ASC LIMIT 1"
+    );
+    conn.query_row(&sql_any, [], map_plan_row)
+        .optional()?
+        .ok_or_else(|| {
+            StoreError::Internal(anyhow::anyhow!("no subscription plans exist in database"))
+        })
+}
+
+fn load_subscription_cache_tx(conn: &Connection) -> StoreResult<SubscriptionCache> {
+    let mut cache = SubscriptionCache::default();
+    for p in list_plans_tx(conn)? {
+        if p.is_default {
+            cache.default_plan_id = Some(p.id.clone());
+        }
+        cache.plans.insert(p.id.clone(), p);
+    }
+    if cache.default_plan_id.is_none() {
+        cache.default_plan_id = cache.plans.keys().next().cloned();
+    }
+    let mut sub_stmt =
+        conn.prepare("SELECT user_id, plan_id, expires_at FROM user_subscriptions WHERE status = 'active'")?;
+    let sub_rows = sub_stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            CachedUserSub {
+                plan_id: r.get(1)?,
+                expires_at: r.get(2)?,
+            },
+        ))
+    })?;
+    for row in sub_rows {
+        let (uid, sub) = row?;
+        cache.user_subs.insert(uid, sub);
+    }
+    let mut admin_stmt = conn.prepare("SELECT id FROM users WHERE role = 'admin'")?;
+    let admin_rows = admin_stmt.query_map([], |r| r.get::<_, String>(0))?;
+    for row in admin_rows {
+        cache.admin_user_ids.insert(row?);
+    }
+    Ok(cache)
+}
+
+fn effective_quotas_tx(
+    conn: &Connection,
+    user_id: &str,
+    global_file_limit: Option<u64>,
+    now: i64,
+) -> StoreResult<EffectiveQuotas> {
+    let role: String = conn
+        .query_row("SELECT role FROM users WHERE id = ?1", [user_id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound("user_not_found", "user not found".into()))?;
+    if role == "admin" {
+        return Ok(EffectiveQuotas {
+            admin_exempt: true,
+            max_owned_devices: None,
+            max_relay_kbps: None,
+            file_limit_bytes: global_file_limit,
+            max_concurrent_sessions: None,
+        });
+    }
+    let assigned: Option<(String, Option<i64>, String)> = conn
+        .query_row(
+            "SELECT plan_id, expires_at, status FROM user_subscriptions WHERE user_id = ?1",
+            [user_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let active_plan = assigned.and_then(|(pid, exp, st)| {
+        if st == "active" && exp.is_none_or(|e| e > now) {
+            get_plan_tx(conn, &pid).ok().flatten().filter(|p| p.enabled)
+        } else {
+            None
+        }
+    });
+    let plan = match active_plan {
+        Some(p) => p,
+        None => get_default_plan_tx(conn)?,
+    };
+    Ok(EffectiveQuotas {
+        admin_exempt: false,
+        max_owned_devices: plan.max_owned_devices,
+        max_relay_kbps: plan.max_relay_kbps,
+        file_limit_bytes: plan
+            .file_limit_mode
+            .resolve(plan.file_limit_bytes, global_file_limit),
+        max_concurrent_sessions: plan
+            .max_concurrent_sessions
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0),
+    })
+}
+
+fn get_user_assignment_tx(
+    conn: &Connection,
+    user_id: &str,
+) -> StoreResult<Option<UserSubscriptionRecord>> {
+    Ok(conn
+        .query_row(
+            "SELECT us.user_id, us.plan_id, COALESCE(sp.name, ''), us.status, us.started_at, us.expires_at,
+                    us.assigned_by, u.username, us.note, us.created_at, us.updated_at
+             FROM user_subscriptions us
+             LEFT JOIN subscription_plans sp ON sp.id = us.plan_id
+             LEFT JOIN users u ON u.id = us.assigned_by
+             WHERE us.user_id = ?1",
+            [user_id],
+            |r| {
+                Ok(UserSubscriptionRecord {
+                    user_id: r.get(0)?,
+                    plan_id: r.get(1)?,
+                    plan_name: r.get(2)?,
+                    status: r.get(3)?,
+                    started_at: r.get(4)?,
+                    expires_at: r.get(5)?,
+                    assigned_by: r.get(6)?,
+                    assigned_by_username: r.get(7)?,
+                    note: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn resolve_user_badge_tx(
+    conn: &Connection,
+    user_id: &str,
+    role: &str,
+    now: i64,
+) -> StoreResult<UserSubscriptionBadge> {
+    let admin_exempt = role == "admin";
+    let assignment = get_user_assignment_tx(conn, user_id)?;
+    let (effective_plan, status, expires_at) = match assignment {
+        Some(sub) => {
+            let active_plan = if sub.status == "active" && sub.expires_at.is_none_or(|e| e > now) {
+                get_plan_tx(conn, &sub.plan_id)?.filter(|p| p.enabled)
+            } else {
+                None
+            };
+            match active_plan {
+                Some(p) => (p, "active".to_string(), sub.expires_at),
+                None => (
+                    get_default_plan_tx(conn)?,
+                    "expired".to_string(),
+                    sub.expires_at,
+                ),
+            }
+        }
+        None => (get_default_plan_tx(conn)?, "default".to_string(), None),
+    };
+    Ok(UserSubscriptionBadge {
+        plan_id: effective_plan.id,
+        plan_name: effective_plan.name,
+        plan_badge: effective_plan.badge,
+        status,
+        expires_at,
+        is_default: effective_plan.is_default,
+        admin_exempt,
+    })
+}
+
+fn subscription_badge_from_detail(d: &UserSubscriptionDetail) -> UserSubscriptionBadge {
+    let expires_at = match d.status.as_str() {
+        "active" | "expired" => d.assignment.as_ref().and_then(|a| a.expires_at),
+        _ => None,
+    };
+    UserSubscriptionBadge {
+        plan_id: d.effective_plan.id.clone(),
+        plan_name: d.effective_plan.name.clone(),
+        plan_badge: d.effective_plan.badge.clone(),
+        status: d.status.clone(),
+        expires_at,
+        is_default: d.effective_plan.is_default,
+        admin_exempt: d.admin_exempt,
+    }
+}
+
+fn build_user_subscription_detail_tx(
+    conn: &Connection,
+    user_id: &str,
+    global_file_limit: Option<u64>,
+    active_sessions: usize,
+    now: i64,
+) -> StoreResult<UserSubscriptionDetail> {
+    let user = get_user_by_id(conn, user_id)?
+        .ok_or_else(|| StoreError::NotFound("user_not_found", "user not found".into()))?;
+    let admin_exempt = user.role == "admin";
+    let assignment = get_user_assignment_tx(conn, &user.id)?;
+
+    let (effective_plan, status) = match &assignment {
+        Some(sub) => {
+            let active_plan = if sub.status == "active" && sub.expires_at.is_none_or(|e| e > now) {
+                get_plan_tx(conn, &sub.plan_id)?.filter(|p| p.enabled)
+            } else {
+                None
+            };
+            match active_plan {
+                Some(p) => (p, "active".to_string()),
+                None => (get_default_plan_tx(conn)?, "expired".to_string()),
+            }
+        }
+        None => (get_default_plan_tx(conn)?, "default".to_string()),
+    };
+
+    let resolved_quotas = if admin_exempt {
+        ResolvedQuotas {
+            max_owned_devices: None,
+            max_relay_kbps: None,
+            file_limit_bytes: global_file_limit,
+            max_concurrent_sessions: None,
+            admin_exempt: true,
+        }
+    } else {
+        ResolvedQuotas {
+            max_owned_devices: effective_plan.max_owned_devices,
+            max_relay_kbps: effective_plan.max_relay_kbps,
+            file_limit_bytes: effective_plan
+                .file_limit_mode
+                .resolve(effective_plan.file_limit_bytes, global_file_limit),
+            max_concurrent_sessions: effective_plan.max_concurrent_sessions,
+            admin_exempt: false,
+        }
+    };
+
+    let bound_devices: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM account_devices WHERE user_id = ?1",
+        [&user.id],
+        |r| r.get(0),
+    )?;
+
+    let mut ev_stmt = conn.prepare(
+        "SELECT id, created_at, user_id, plan_id, plan_name, action, previous_plan_id, previous_plan_name, expires_at, actor_user_id, actor_username, note
+         FROM subscription_events
+         WHERE user_id = ?1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 50",
+    )?;
+    let events = ev_stmt
+        .query_map([&user.id], |r| {
+            Ok(SubscriptionEventEntry {
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                user_id: r.get(2)?,
+                plan_id: r.get(3)?,
+                plan_name: r.get(4)?,
+                action: r.get(5)?,
+                previous_plan_id: r.get(6)?,
+                previous_plan_name: r.get(7)?,
+                expires_at: r.get(8)?,
+                actor_user_id: r.get(9)?,
+                actor_username: r.get(10)?,
+                note: r.get(11)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok(UserSubscriptionDetail {
+        effective_plan,
+        assignment,
+        status,
+        admin_exempt,
+        resolved_quotas,
+        usage: SubscriptionUsage {
+            bound_devices,
+            active_sessions,
+        },
+        events,
+    })
+}
+
+fn compute_assignment_expires_at(
+    plan: &SubscriptionPlanRecord,
+    mode: AssignMode,
+    duration_days: Option<i64>,
+    explicit_expires_at: Option<i64>,
+    permanent: bool,
+    cur_active_same_plan_exp: Option<Option<i64>>,
+    now: i64,
+) -> StoreResult<Option<i64>> {
+    if permanent {
+        return Ok(None);
+    }
+    if let Some(ts) = explicit_expires_at {
+        if ts <= now {
+            return Err(StoreError::BadRequest(
+                "invalid_expiry",
+                "expiresAt must be in the future".into(),
+            ));
+        }
+        return Ok(Some(ts));
+    }
+    let days = match duration_days {
+        Some(d) => {
+            if !(1..=MAX_PLAN_DURATION_DAYS).contains(&d) {
+                return Err(StoreError::BadRequest(
+                    "invalid_plan",
+                    format!("durationDays must be between 1 and {MAX_PLAN_DURATION_DAYS}"),
+                ));
+            }
+            Some(d)
+        }
+        None => plan.billing_period.default_duration_days(plan.duration_days),
+    };
+    match (mode, days, cur_active_same_plan_exp) {
+        (_, None, _) => Ok(None),
+        (AssignMode::Renew, Some(_), Some(None)) => Ok(None),
+        (AssignMode::Renew, Some(d), Some(Some(cur_exp))) => {
+            Ok(Some(cur_exp.max(now).saturating_add(d * 86_400)))
+        }
+        (_, Some(d), _) => Ok(Some(now.saturating_add(d * 86_400))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assign_subscription_with_plan_tx(
+    conn: &Connection,
+    user_id: &str,
+    plan: &SubscriptionPlanRecord,
+    expires_at: Option<i64>,
+    mode: AssignMode,
+    action: &str,
+    actor_user_id: Option<&str>,
+    actor_username: &str,
+    note: &str,
+    now: i64,
+) -> StoreResult<()> {
+    let prev: Option<(String, String, i64, Option<i64>, String)> = conn
+        .query_row(
+            "SELECT us.plan_id, COALESCE(sp.name, ''), us.started_at, us.expires_at, us.status
+             FROM user_subscriptions us
+             LEFT JOIN subscription_plans sp ON sp.id = us.plan_id
+             WHERE us.user_id = ?1",
+            [user_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+
+    let (prev_plan_id, prev_plan_name, started_at, created_at) = match prev {
+        Some((pid, pname, old_started, old_exp, old_status)) => {
+            let keep_started = mode == AssignMode::Renew
+                && pid == plan.id
+                && old_status == "active"
+                && old_exp.is_none_or(|e| e > now);
+            (
+                Some(pid),
+                pname,
+                if keep_started { old_started } else { now },
+                old_started,
+            )
+        }
+        None => (None, String::new(), now, now),
+    };
+
+    conn.execute(
+        "INSERT INTO user_subscriptions (user_id, plan_id, status, started_at, expires_at, assigned_by, note, created_at, updated_at)
+         VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(user_id) DO UPDATE SET
+            plan_id = excluded.plan_id,
+            status = 'active',
+            started_at = excluded.started_at,
+            expires_at = excluded.expires_at,
+            assigned_by = excluded.assigned_by,
+            note = excluded.note,
+            updated_at = excluded.updated_at",
+        params![
+            user_id,
+            &plan.id,
+            started_at,
+            expires_at,
+            actor_user_id,
+            note,
+            created_at,
+            now,
+        ],
+    )?;
+
+    conn.execute(
+        "INSERT INTO subscription_events
+         (created_at, user_id, plan_id, plan_name, action, previous_plan_id, previous_plan_name, expires_at, actor_user_id, actor_username, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            now,
+            user_id,
+            &plan.id,
+            &plan.name,
+            action,
+            prev_plan_id,
+            prev_plan_name,
+            expires_at,
+            actor_user_id,
+            actor_username,
+            note,
+        ],
+    )?;
+    Ok(())
+}
+
+fn grant_invite_plan_tx(
+    conn: &Connection,
+    user_id: &str,
+    plan_id: &str,
+    plan_days: Option<i64>,
+    invite_code: &str,
+    now: i64,
+) -> StoreResult<()> {
+    let Some(plan) = get_plan_tx(conn, plan_id)? else {
+        return Ok(());
+    };
+    if !plan.enabled {
+        return Ok(());
+    }
+    let (permanent, duration_days) = match plan_days {
+        Some(0) => (true, None),
+        Some(d) if d > 0 => (false, Some(d)),
+        _ => (false, None),
+    };
+    let expires_at = compute_assignment_expires_at(
+        &plan,
+        AssignMode::Assign,
+        duration_days,
+        None,
+        permanent,
+        None,
+        now,
+    )?;
+    let note = format!("invite:{invite_code}");
+    assign_subscription_with_plan_tx(
+        conn,
+        user_id,
+        &plan,
+        expires_at,
+        AssignMode::Assign,
+        "invite_granted",
+        None,
+        "",
+        &note,
+        now,
+    )
 }
 
 #[derive(Default)]

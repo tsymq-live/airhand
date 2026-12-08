@@ -808,3 +808,39 @@ test("quit 在关闭窗口前销毁所有活动会话", async () => {
   assert.deepEqual(order, ["dispose:1", "dispose:2", "destroy"]);
 });
 
+test("refreshAccountState 拉取最新订阅摘要并更新 store", async () => {
+  const h = accountHarness({ signedIn: true });
+  const stop = h.sandbox.initAccount();
+  await tick();
+
+  h.sandbox.api.account.state = async (refresh?: boolean) => {
+    h.calls.push({ method: "state", args: [refresh] });
+    return mkAccountState({
+      subscription: {
+        planId: "vip",
+        planName: "VIP",
+        planBadge: "PRO",
+        status: "active",
+        expiresAt: null,
+        adminExempt: false,
+        maxOwnedDevices: 20,
+        boundDevices: 2,
+        maxRelayKbps: 20480,
+        fileLimitBytes: null,
+        maxConcurrentSessions: 5,
+        activeSessions: 1,
+      },
+    });
+  };
+
+  h.calls.length = 0;
+  const refreshed = await h.sandbox.refreshAccountState();
+  assert.deepEqual(
+    h.calls.filter((c) => c.method === "state"),
+    [{ method: "state", args: [true] }],
+  );
+  assert.equal(refreshed.subscription.planName, "VIP");
+  assert.equal(h.sandbox.store.get().account.subscription.boundDevices, 2);
+  assert.equal(h.sandbox.store.get().account.subscription.maxConcurrentSessions, 5);
+  stop();
+});
