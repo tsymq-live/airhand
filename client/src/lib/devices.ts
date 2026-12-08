@@ -164,3 +164,22 @@ export function isLocalDevice(
 
   return false;
 }
+
+export const ROW_INTERACTIVE_SELECTOR =
+  'button, input, a, select, textarea, [role="menu"], [role="menuitem"], .popover, .menu-anchor';
+
+export function canQuickConnectFromRowEvent(
+  target: EventTarget | null,
+  state: { canConnect: boolean; editing: boolean; menuOpen: boolean },
+): boolean {
+  if (!state.canConnect || state.editing || state.menuOpen) return false;
+  const el =
+    target && typeof (target as { closest?: unknown }).closest === "function"
+      ? (target as Element)
+      : ((target as { parentElement?: Element | null } | null)?.parentElement ?? null);
+  if (el && typeof el.closest === "function") {
+    return !el.closest(ROW_INTERACTIVE_SELECTOR);
+  }
+  return true;
+}
+

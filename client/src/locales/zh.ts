@@ -599,6 +599,8 @@ export default {
   "home.colActions": "操作",
   "home.connect": "连接",
   "home.switch": "切换",
+  "home.doubleClickConnect": "双击快速连接",
+  "home.doubleClickSwitch": "双击切换到会话",
   "home.more": "更多操作",
   "home.refresh": "刷新设备列表",
   "home.totalDevices": "共 {n} 台设备",

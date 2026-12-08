@@ -9,7 +9,7 @@ import {
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
-import { UNLOCK_PIN_MAX_LEN, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
+import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
@@ -473,6 +473,7 @@ function DeviceTableRow({
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !disabled && validCode && row.online !== false;
   const canTerminal = !disabled && validCode && row.online !== false;
+  const rowConnectHint = canConnect && !editing ? t(session ? "home.doubleClickSwitch" : "home.doubleClickConnect") : undefined;
 
   const statusKind = session
     ? (session.state === "live" ? "online" : session.state === "closed" ? "offline" : "busy")
@@ -485,7 +486,21 @@ function DeviceTableRow({
     : (row.os || (row.code ? fmtCode(row.code) : "—"));
 
   return (
-    <div className={`dl-tr ${row.online === false && !session ? "is-offline" : ""}`} role="row" onDoubleClick={() => canConnect && !editing && onConnect()}>
+    <div
+      className={`dl-tr ${row.online === false && !session ? "is-offline" : ""} ${canConnect && !editing ? "can-connect" : ""}`}
+      role="row"
+      tabIndex={canConnect && !editing ? 0 : undefined}
+      title={rowConnectHint}
+      onDoubleClick={(e) => {
+        if (canQuickConnectFromRowEvent(e.target, { canConnect, editing, menuOpen })) onConnect();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && e.target === e.currentTarget && canConnect && !editing && !menuOpen) {
+          e.preventDefault();
+          onConnect();
+        }
+      }}
+    >
       <div className="dl-td dl-col-name" role="cell">
         <span className="dl-os-icon"><DeviceOsIcon os={row.os} hostname={row.hostname} name={row.title} size={32} /></span>
         <div className="dl-name-wrap">
@@ -498,7 +513,7 @@ function DeviceTableRow({
             />
           ) : (
             <>
-              <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code)].filter(Boolean).join(" · ")}>{row.title}</span>
+              <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
               {row.local?.unlockPin && <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
               {row.code && <span className="dl-code-hint mono">{fmtCode(row.code)}</span>}
             </>

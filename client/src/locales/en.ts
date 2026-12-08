@@ -607,6 +607,8 @@ const en: Record<MsgKey, Msg> = {
   "home.colActions": "Actions",
   "home.connect": "Connect",
   "home.switch": "Open",
+  "home.doubleClickConnect": "Double-click to connect",
+  "home.doubleClickSwitch": "Double-click to open session",
   "home.more": "More actions",
   "home.refresh": "Refresh devices",
   "home.totalDevices": (p) => `${p.n} ${Number(p.n) === 1 ? "device" : "devices"}`,
