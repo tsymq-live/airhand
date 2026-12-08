@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio::sync::watch;
+use tracing::warn;
 use ureq::http::Method;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::unversioned::resolver::DefaultResolver;
@@ -61,27 +62,35 @@ pub struct BrowserLoginStart {
     pub expires_in_secs: u64,
 }
 
-fn is_ureq_tls_error(err: &UreqError) -> bool {
+fn rustls_error_of(err: &UreqError) -> Option<&rustls::Error> {
     match err {
-        UreqError::Tls(_) | UreqError::Rustls(_) => true,
-        UreqError::Io(e) => e
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-            .is_some(),
-        _ => false,
+        UreqError::Rustls(e) => Some(e),
+        UreqError::Io(e) => e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        _ => None,
     }
 }
 
+fn is_ureq_tls_error(err: &UreqError) -> bool {
+    matches!(err, UreqError::Tls(_) | UreqError::Rustls(_)) || rustls_error_of(err).is_some()
+}
+
 fn is_ureq_cert_error(err: &UreqError) -> bool {
-    match err {
-        UreqError::Rustls(rustls::Error::InvalidCertificate(_)) => true,
-        UreqError::Io(e) => matches!(
-            e.get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-            Some(rustls::Error::InvalidCertificate(_))
-        ),
-        _ => false,
-    }
+    matches!(
+        rustls_error_of(err),
+        Some(rustls::Error::InvalidCertificate(_))
+    )
+}
+
+fn is_ureq_ca_fallback_error(err: &UreqError) -> bool {
+    matches!(
+        rustls_error_of(err),
+        Some(
+            rustls::Error::InvalidCertificate(_)
+                | rustls::Error::FailedToGetCurrentTime
+                | rustls::Error::General(_)
+                | rustls::Error::Other(_)
+        )
+    )
 }
 
 struct PinnedRustlsConnector {
@@ -315,6 +324,49 @@ impl ApiClient {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn call_with_ca_roots(
+        url: &str,
+        method: &Method,
+        token: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+        body: Option<&[u8]>,
+        primary_roots: &RootCerts,
+        fallback_roots: Option<&RootCerts>,
+    ) -> Result<Result<ureq::http::Response<ureq::Body>, (UreqError, String)>, HttpCallError> {
+        let primary_agent = Self::build_default_agent_with_roots(url, primary_roots.clone())?;
+        match Self::call_once(&primary_agent, url, method, token, extra_header, body) {
+            Ok(resp) => Ok(Ok(resp)),
+            Err(primary_err) => {
+                let primary_msg = primary_err.to_string();
+                if let Some(fb_roots) = fallback_roots
+                    && is_ureq_ca_fallback_error(&primary_err)
+                {
+                    warn!(
+                        url = %url,
+                        error = %primary_err,
+                        "primary CA TLS verification failed, retrying with fallback CA roots"
+                    );
+                    let fb_agent = Self::build_default_agent_with_roots(url, fb_roots.clone())?;
+                    match Self::call_once(&fb_agent, url, method, token, extra_header, body) {
+                        Ok(resp) => Ok(Ok(resp)),
+                        Err(fallback_err) => {
+                            let fallback_msg = fallback_err.to_string();
+                            let detail = if primary_msg == fallback_msg {
+                                fallback_msg
+                            } else {
+                                format!("platform: {primary_msg}; webpki: {fallback_msg}")
+                            };
+                            Ok(Err((fallback_err, detail)))
+                        }
+                    }
+                } else {
+                    Ok(Err((primary_err, primary_msg)))
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn request_raw(
         &self,
         relay_server: &str,
@@ -327,7 +379,7 @@ impl ApiClient {
         extra_header: Option<(&str, &str)>,
         body: Option<&serde_json::Value>,
     ) -> Result<(u16, Vec<u8>), HttpCallError> {
-        self.request_raw_with_default_roots(
+        self.request_raw_with_roots(
             relay_server,
             base_urls,
             trust,
@@ -338,9 +390,11 @@ impl ApiClient {
             extra_header,
             body,
             RootCerts::PlatformVerifier,
+            Some(RootCerts::WebPki),
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     fn request_raw_with_default_roots(
         &self,
@@ -354,6 +408,36 @@ impl ApiClient {
         extra_header: Option<(&str, &str)>,
         body: Option<&serde_json::Value>,
         default_roots: RootCerts,
+    ) -> Result<(u16, Vec<u8>), HttpCallError> {
+        self.request_raw_with_roots(
+            relay_server,
+            base_urls,
+            trust,
+            learned_fp,
+            method,
+            path,
+            token,
+            extra_header,
+            body,
+            default_roots,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_raw_with_roots(
+        &self,
+        relay_server: &str,
+        base_urls: &[String],
+        trust: TlsTrust,
+        learned_fp: &mut Option<[u8; 32]>,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+        body: Option<&serde_json::Value>,
+        primary_roots: RootCerts,
+        fallback_roots: Option<RootCerts>,
     ) -> Result<(u16, Vec<u8>), HttpCallError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let body_bytes = match body {
@@ -385,134 +469,161 @@ impl ApiClient {
                 }
             }
             let matches_relay = url_matches_relay_host(&url, relay_server);
-            let res = match (trust, matches_relay) {
-                (TlsTrust::Pinned(fp), true) => {
-                    let default_agent =
-                        Self::build_default_agent_with_roots(&url, default_roots.clone())?;
-                    match Self::call_once(
-                        &default_agent,
-                        &url,
-                        &method,
-                        token,
-                        extra_header,
-                        body_bytes.as_deref(),
-                    ) {
-                        Ok(r) => Ok(r),
-                        Err(e) if is_ureq_cert_error(&e) => {
-                            let custom = Self::build_custom_agent(pinned_tls_config(fp), &url)?;
-                            Self::call_once(
-                                &custom,
-                                &url,
-                                &method,
-                                token,
-                                extra_header,
-                                body_bytes.as_deref(),
-                            )
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                (TlsTrust::Pinned(_), false) | (TlsTrust::FirstUse, false) => {
-                    let default_agent =
-                        Self::build_default_agent_with_roots(&url, default_roots.clone())?;
-                    Self::call_once(
-                        &default_agent,
-                        &url,
-                        &method,
-                        token,
-                        extra_header,
-                        body_bytes.as_deref(),
-                    )
-                }
-                (TlsTrust::FirstUse, true) => {
-                    let default_agent =
-                        Self::build_default_agent_with_roots(&url, default_roots.clone())?;
-                    match Self::call_once(
-                        &default_agent,
-                        &url,
-                        &method,
-                        token,
-                        extra_header,
-                        body_bytes.as_deref(),
-                    ) {
-                        Ok(r) => Ok(r),
-                        Err(e) if is_ureq_cert_error(&e) => {
-                            let health_url = format!("{}/api/health", base.trim_end_matches('/'));
-                            let (cfg, seen) = tofu_tls_config();
-                            let probe_agent = Self::build_custom_agent(cfg, &health_url)?;
-                            match Self::call_once(
-                                &probe_agent,
-                                &health_url,
-                                &Method::GET,
-                                None,
-                                None,
-                                None,
-                            ) {
-                                Ok(mut probe_resp) => {
-                                    let p_status = probe_resp.status().as_u16();
-                                    let p_bytes =
-                                        probe_resp.body_mut().read_to_vec().map_err(|io_e| {
-                                            HttpCallError::Other(AccountError::new(
-                                                "network_error",
-                                                io_e.to_string(),
-                                            ))
-                                        })?;
-                                    let p_parsed = if p_status >= 400 {
-                                        serde_json::from_slice::<ServerApiErrorBody>(&p_bytes).ok()
-                                    } else {
-                                        None
-                                    };
-                                    let fp_opt =
-                                        *seen.lock().unwrap_or_else(|x| x.into_inner());
-                                    let Some(fp) = fp_opt.filter(|_| {
-                                        looks_like_api_response(
-                                            p_status,
-                                            &p_bytes,
-                                            p_parsed.as_ref(),
-                                        )
-                                    }) else {
-                                        last_err = Some(AccountError::new(
-                                            "tls_error",
-                                            "untrusted server failed TOFU API probe",
-                                        ));
-                                        continue;
-                                    };
-                                    *learned_fp = Some(fp);
-                                    if method == Method::GET
-                                        && path == "/api/health"
-                                        && token.is_none()
-                                        && extra_header.is_none()
-                                        && body_bytes.is_none()
-                                    {
-                                        if p_status >= 400 {
-                                            return Err(HttpCallError::Status {
-                                                status: p_status,
-                                                err: error_from_status(
-                                                    p_status,
-                                                    p_parsed.as_ref(),
-                                                ),
-                                            });
-                                        }
-                                        return Ok((p_status, p_bytes));
+            let res: Result<ureq::http::Response<ureq::Body>, (UreqError, Option<String>)> =
+                match (trust, matches_relay) {
+                    (TlsTrust::Pinned(fp), true) => {
+                        match Self::call_with_ca_roots(
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                            &primary_roots,
+                            fallback_roots.as_ref(),
+                        )? {
+                            Ok(r) => Ok(r),
+                            Err((ca_err, ca_detail)) if is_ureq_cert_error(&ca_err) => {
+                                let custom =
+                                    Self::build_custom_agent(pinned_tls_config(fp), &url)?;
+                                match Self::call_once(
+                                    &custom,
+                                    &url,
+                                    &method,
+                                    token,
+                                    extra_header,
+                                    body_bytes.as_deref(),
+                                ) {
+                                    Ok(r) => Ok(r),
+                                    Err(pin_err) if is_ureq_tls_error(&pin_err) => {
+                                        warn!(
+                                            url = %url,
+                                            ca_error = %ca_detail,
+                                            pin_error = %pin_err,
+                                            "HTTPS TLS verification failed for both CA roots and pinned relay certificate"
+                                        );
+                                        let msg = format!("{pin_err} (CA: {ca_detail})");
+                                        Err((pin_err, Some(msg)))
                                     }
-                                    let pinned =
-                                        Self::build_custom_agent(pinned_tls_config(fp), &url)?;
-                                    Self::call_once(
-                                        &pinned,
-                                        &url,
-                                        &method,
-                                        token,
-                                        extra_header,
-                                        body_bytes.as_deref(),
-                                    )
+                                    Err(pin_err) => Err((pin_err, None)),
                                 }
-                                Err(pe) => Err(pe),
+                            }
+                            Err((ca_err, ca_detail)) => {
+                                let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
+                                Err((ca_err, msg))
                             }
                         }
-                        Err(e) => Err(e),
                     }
-                }
-            };
+                    (TlsTrust::Pinned(_), false) | (TlsTrust::FirstUse, false) => {
+                        Self::call_with_ca_roots(
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                            &primary_roots,
+                            fallback_roots.as_ref(),
+                        )?
+                        .map_err(|(ca_err, ca_detail)| {
+                            let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
+                            (ca_err, msg)
+                        })
+                    }
+                    (TlsTrust::FirstUse, true) => {
+                        match Self::call_with_ca_roots(
+                            &url,
+                            &method,
+                            token,
+                            extra_header,
+                            body_bytes.as_deref(),
+                            &primary_roots,
+                            fallback_roots.as_ref(),
+                        )? {
+                            Ok(r) => Ok(r),
+                            Err((ca_err, _ca_detail)) if is_ureq_cert_error(&ca_err) => {
+                                let health_url =
+                                    format!("{}/api/health", base.trim_end_matches('/'));
+                                let (cfg, seen) = tofu_tls_config();
+                                let probe_agent = Self::build_custom_agent(cfg, &health_url)?;
+                                match Self::call_once(
+                                    &probe_agent,
+                                    &health_url,
+                                    &Method::GET,
+                                    None,
+                                    None,
+                                    None,
+                                ) {
+                                    Ok(mut probe_resp) => {
+                                        let p_status = probe_resp.status().as_u16();
+                                        let p_bytes = probe_resp
+                                            .body_mut()
+                                            .read_to_vec()
+                                            .map_err(|io_e| {
+                                                HttpCallError::Other(AccountError::new(
+                                                    "network_error",
+                                                    io_e.to_string(),
+                                                ))
+                                            })?;
+                                        let p_parsed = if p_status >= 400 {
+                                            serde_json::from_slice::<ServerApiErrorBody>(&p_bytes)
+                                                .ok()
+                                        } else {
+                                            None
+                                        };
+                                        let fp_opt =
+                                            *seen.lock().unwrap_or_else(|x| x.into_inner());
+                                        let Some(fp) = fp_opt.filter(|_| {
+                                            looks_like_api_response(
+                                                p_status,
+                                                &p_bytes,
+                                                p_parsed.as_ref(),
+                                            )
+                                        }) else {
+                                            last_err = Some(AccountError::new(
+                                                "tls_error",
+                                                "untrusted server failed TOFU API probe",
+                                            ));
+                                            continue;
+                                        };
+                                        *learned_fp = Some(fp);
+                                        if method == Method::GET
+                                            && path == "/api/health"
+                                            && token.is_none()
+                                            && extra_header.is_none()
+                                            && body_bytes.is_none()
+                                        {
+                                            if p_status >= 400 {
+                                                return Err(HttpCallError::Status {
+                                                    status: p_status,
+                                                    err: error_from_status(
+                                                        p_status,
+                                                        p_parsed.as_ref(),
+                                                    ),
+                                                });
+                                            }
+                                            return Ok((p_status, p_bytes));
+                                        }
+                                        let pinned =
+                                            Self::build_custom_agent(pinned_tls_config(fp), &url)?;
+                                        Self::call_once(
+                                            &pinned,
+                                            &url,
+                                            &method,
+                                            token,
+                                            extra_header,
+                                            body_bytes.as_deref(),
+                                        )
+                                        .map_err(|e| (e, None))
+                                    }
+                                    Err(pe) => Err((pe, None)),
+                                }
+                            }
+                            Err((ca_err, ca_detail)) => {
+                                let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
+                                Err((ca_err, msg))
+                            }
+                        }
+                    }
+                };
             match res {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
@@ -532,10 +643,13 @@ impl ApiClient {
                     }
                     return Ok((status, bytes));
                 }
-                Err(e) if is_ureq_tls_error(&e) => {
-                    last_err = Some(AccountError::new("tls_error", e.to_string()));
+                Err((e, custom_msg)) if is_ureq_tls_error(&e) => {
+                    last_err = Some(AccountError::new(
+                        "tls_error",
+                        custom_msg.unwrap_or_else(|| e.to_string()),
+                    ));
                 }
-                Err(e) => {
+                Err((e, _)) => {
                     last_err = Some(AccountError::new("network_error", e.to_string()));
                 }
             }
@@ -1865,6 +1979,241 @@ mod tests {
             Err(HttpCallError::Other(err)) => assert_eq!(err.code, "tls_error"),
             other => panic!("expected tls_error, got {other:?}"),
         }
+        assert_eq!(learned, None);
+    }
+
+    #[test]
+    fn platform_ca_failure_falls_back_to_webpki_and_preserves_ca_error_on_pin_mismatch() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        fn build_test_ca() -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
+            let mut ca_params = rcgen::CertificateParams::default();
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            ca_params.key_usages = vec![
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::CrlSign,
+            ];
+            let ca_key = rcgen::KeyPair::generate().unwrap();
+            rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap()
+        }
+
+        let ca_platform = build_test_ca();
+        let ca_webpki = build_test_ca();
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca_webpki).unwrap();
+
+        let self_signed =
+            rcgen::generate_simple_self_signed(vec!["airhand".to_string()]).unwrap();
+        let self_der = CertificateDer::from(self_signed.cert.der().to_vec());
+        let self_fp: [u8; 32] = Sha256::digest(self_der.as_ref()).into();
+
+        struct StopGuard(
+            Arc<AtomicBool>,
+            std::net::SocketAddr,
+            Option<std::thread::JoinHandle<()>>,
+        );
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+                let _ = std::net::TcpStream::connect(self.1);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        fn spawn_https_server(
+            cert: CertificateDer<'static>,
+            key: PrivatePkcs8KeyDer<'static>,
+        ) -> (std::net::SocketAddr, StopGuard) {
+            let srv_cfg = Arc::new(
+                rustls::ServerConfig::builder()
+                    .with_no_client_auth()
+                    .with_single_cert(vec![cert], key.into())
+                    .unwrap(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let srv = std::thread::spawn(move || {
+                while !stop_srv.load(Ordering::Relaxed) {
+                    let Ok((sock, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_srv.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&srv_cfg)) else {
+                        continue;
+                    };
+                    let mut stream = rustls::StreamOwned::new(conn, sock);
+                    let mut buf = [0u8; 2048];
+                    if stream.read(&mut buf).is_err() {
+                        continue;
+                    }
+                    let payload = serde_json::json!({
+                        "needsSetup": false,
+                        "registrationMode": "admin_only",
+                        "guestRelayKbps": 1000,
+                        "publicApiUrl": null,
+                        "oauth": { "google": false, "github": false, "wechat": false }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+            (addr, StopGuard(stop, addr, Some(srv)))
+        }
+
+        let platform_cert = ureq::tls::Certificate::from_der(ca_platform.der().as_ref()).to_owned();
+        let webpki_cert = ureq::tls::Certificate::from_der(ca_webpki.der().as_ref()).to_owned();
+        let primary_roots = RootCerts::new_with_certs(&[platform_cert]);
+        let fallback_roots = RootCerts::new_with_certs(&[webpki_cert]);
+        let unrelated_fp = [0x42u8; 32];
+        let client = ApiClient::new();
+
+        let (ca_addr, _ca_guard) = spawn_https_server(
+            leaf.der().clone(),
+            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
+        );
+        let ca_urls = vec![format!("https://{ca_addr}")];
+
+        // 1. Pinned relay, same host, primary CA rejects while fallback CA validates -> succeeds
+        let mut learned = None;
+        let pinned_res = client.request_raw_with_roots(
+            "127.0.0.1:4433",
+            &ca_urls,
+            TlsTrust::Pinned(unrelated_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+            primary_roots.clone(),
+            Some(fallback_roots.clone()),
+        );
+        assert!(
+            matches!(pinned_res, Ok((200, _))),
+            "expected fallback CA roots to succeed for Pinned trust, got {pinned_res:?}"
+        );
+        assert_eq!(learned, None);
+
+        // 2. FirstUse, same host, primary CA rejects while fallback CA validates -> succeeds without TOFU
+        let mut learned = None;
+        let first_use_res = client.request_raw_with_roots(
+            "127.0.0.1:4433",
+            &ca_urls,
+            TlsTrust::FirstUse,
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+            primary_roots.clone(),
+            Some(fallback_roots.clone()),
+        );
+        assert!(
+            matches!(first_use_res, Ok((200, _))),
+            "expected fallback CA roots to succeed for FirstUse without TOFU, got {first_use_res:?}"
+        );
+        assert_eq!(learned, None);
+
+        // 3. Pinned relay, cross host -> fallback CA validates
+        let mut learned = None;
+        let cross_host_res = client.request_raw_with_roots(
+            "other.example.com:4433",
+            &ca_urls,
+            TlsTrust::Pinned(unrelated_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+            primary_roots.clone(),
+            Some(fallback_roots.clone()),
+        );
+        assert!(
+            matches!(cross_host_res, Ok((200, _))),
+            "expected fallback CA roots to succeed for cross-host API, got {cross_host_res:?}"
+        );
+        assert_eq!(learned, None);
+
+        let (self_addr, _self_guard) = spawn_https_server(
+            self_der,
+            PrivatePkcs8KeyDer::from(self_signed.signing_key.serialize_der()),
+        );
+        let self_urls = vec![format!("https://{self_addr}")];
+
+        // 4. Untrusted self-signed cert with mismatched pin -> fails with tls_error preserving CA detail
+        let mut learned = None;
+        let self_bad = client.request_raw_with_roots(
+            "127.0.0.1:4433",
+            &self_urls,
+            TlsTrust::Pinned(unrelated_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+            primary_roots.clone(),
+            Some(fallback_roots.clone()),
+        );
+        match self_bad {
+            Err(HttpCallError::Other(err)) => {
+                assert_eq!(err.code, "tls_error");
+                assert!(
+                    err.message.contains("server certificate fingerprint mismatch"),
+                    "unexpected error message: {}",
+                    err.message
+                );
+                assert!(
+                    err.message.contains("(CA:"),
+                    "expected preserved CA detail in error message: {}",
+                    err.message
+                );
+            }
+            other => panic!("expected tls_error, got {other:?}"),
+        }
+        assert_eq!(learned, None);
+
+        // 5. Matching self-signed cert with pinned fp -> succeeds via pin fallback
+        let mut learned = None;
+        let self_ok = client.request_raw_with_roots(
+            "127.0.0.1:4433",
+            &self_urls,
+            TlsTrust::Pinned(self_fp),
+            &mut learned,
+            Method::GET,
+            "/api/health",
+            None,
+            None,
+            None,
+            primary_roots,
+            Some(fallback_roots),
+        );
+        assert!(
+            matches!(self_ok, Ok((200, _))),
+            "expected matching self-signed HTTPS request to succeed via pin fallback, got {self_ok:?}"
+        );
         assert_eq!(learned, None);
     }
 }

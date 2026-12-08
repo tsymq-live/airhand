@@ -69,8 +69,9 @@ impl Target {
     }
 }
 
-pub(super) fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig};
+fn agent_with_roots(roots: ureq::tls::RootCerts) -> ureq::Agent {
+    use ureq::tls::TlsConfig;
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let proxy = crate::config::proxy_config()
         .to_ureq_proxy("https://api.github.com")
         .unwrap_or_else(|e| {
@@ -88,13 +89,50 @@ pub(super) fn agent() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(60)))
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(TlsConfig::builder().root_certs(roots).build())
         .build()
         .new_agent()
+}
+
+pub(super) fn agent() -> ureq::Agent {
+    agent_with_roots(ureq::tls::RootCerts::PlatformVerifier)
+}
+
+fn is_ca_fallback_error(err: &ureq::Error) -> bool {
+    let rustls_err = match err {
+        ureq::Error::Rustls(e) => Some(e),
+        ureq::Error::Io(e) => e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        _ => None,
+    };
+    matches!(
+        rustls_err,
+        Some(
+            rustls::Error::InvalidCertificate(_)
+                | rustls::Error::FailedToGetCurrentTime
+                | rustls::Error::General(_)
+                | rustls::Error::Other(_)
+        )
+    )
+}
+
+fn call_with_webpki_fallback(
+    primary: &ureq::Agent,
+    url: &str,
+    mut send: impl FnMut(&ureq::Agent) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    match send(primary) {
+        Ok(r) => Ok(r),
+        Err(err) if is_ca_fallback_error(&err) => {
+            warn!(
+                url = %url,
+                error = %err,
+                "updater platform CA verification failed, retrying with bundled WebPKI roots"
+            );
+            let fallback = agent_with_roots(ureq::tls::RootCerts::WebPki);
+            send(&fallback)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn describe(e: ureq::Error) -> String {
@@ -116,11 +154,12 @@ pub(super) fn releases(
         Channel::Stable => format!("https://api.github.com/repos/{repo}/releases/latest"),
         Channel::Prerelease => format!("https://api.github.com/repos/{repo}/releases?per_page=30"),
     };
-    let resp = agent
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call();
+    let resp = call_with_webpki_fallback(agent, &url, |a| {
+        a.get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .call()
+    });
     let mut resp = match resp {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
@@ -188,14 +227,16 @@ pub(super) fn download(
                 warn!("refusing update without signed SHA256SUMS.txt");
                 return Err(UpdateProblem::Corrupted);
             };
-            let mut r = agent.get(sums_url).call().map_err(net)?;
+            let mut r = call_with_webpki_fallback(agent, sums_url, |a| a.get(sums_url).call())
+                .map_err(net)?;
             let sums_bytes = r
                 .body_mut()
                 .with_config()
                 .limit(1 << 20)
                 .read_to_vec()
                 .map_err(net)?;
-            let mut sr = agent.get(sig_url).call().map_err(net)?;
+            let mut sr = call_with_webpki_fallback(agent, sig_url, |a| a.get(sig_url).call())
+                .map_err(net)?;
             let sig_bytes = sr
                 .body_mut()
                 .with_config()
@@ -220,7 +261,8 @@ pub(super) fn download(
         None => match (asset.sha256, &asset.sums) {
             (Some(h), _) => h,
             (None, Some(url)) => {
-                let mut r = agent.get(url).call().map_err(net)?;
+                let mut r =
+                    call_with_webpki_fallback(agent, url, |a| a.get(url).call()).map_err(net)?;
                 let text = r
                     .body_mut()
                     .with_config()
@@ -245,7 +287,8 @@ pub(super) fn download(
     let dir = new_download_dir().map_err(io)?;
     let mut guard = DirGuard(Some(dir));
     let path = guard.0.as_ref().unwrap().join(&asset.name);
-    let resp = agent.get(&asset.url).call().map_err(net)?;
+    let resp = call_with_webpki_fallback(agent, &asset.url, |a| a.get(&asset.url).call())
+        .map_err(net)?;
     let total = resp
         .body()
         .content_length()
