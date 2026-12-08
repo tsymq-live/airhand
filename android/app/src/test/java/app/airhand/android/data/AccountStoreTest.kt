@@ -295,4 +295,116 @@ class AccountStoreTest {
         assertFalse(url.contains("poll_secret"))
         assertFalse(url.contains("?ticket="))
     }
+
+    @Test
+    fun mergeUnifiedDevicesDeduplicatesFiltersSelfAndMatchesGroups() {
+        val selfOwned = OwnedDevice(
+            id = "own-self",
+            code = "100001",
+            hostName = "Pixel",
+            hostOs = "Android",
+            alias = null,
+            groupId = null,
+            hostKey = "AA11",
+            online = true,
+            activeSessions = 0,
+            liveName = null,
+            liveOs = null,
+            lastSeenAt = 1L,
+        )
+        val ownedMac = OwnedDevice(
+            id = "own-mac",
+            code = "200002",
+            hostName = "MacBook",
+            hostOs = "macOS",
+            alias = null,
+            groupId = "grp-work",
+            hostKey = "BB22",
+            online = true,
+            activeSessions = 0,
+            liveName = null,
+            liveOs = null,
+            lastSeenAt = 2L,
+        )
+        val savedDupByCode = CloudSavedDevice(
+            id = "sav-dup-code",
+            groupId = null,
+            code = "200002",
+            alias = "",
+            hostName = "DupCode",
+            hostOs = "macOS",
+            hostKey = "CC33",
+            resume = null,
+            updatedAt = 3L,
+        )
+        val savedDupByKey = CloudSavedDevice(
+            id = "sav-dup-key",
+            groupId = null,
+            code = "300003",
+            alias = "",
+            hostName = "DupKey",
+            hostOs = "macOS",
+            hostKey = "bb22",
+            resume = null,
+            updatedAt = 4L,
+        )
+        val savedUnique = CloudSavedDevice(
+            id = "sav-linux",
+            groupId = null,
+            code = "400004",
+            alias = "",
+            hostName = "Linux-Box",
+            hostOs = "Linux",
+            hostKey = "DD44",
+            resume = null,
+            updatedAt = 5L,
+        )
+        val localSelf = SavedDevice(code = "100001", hostName = "Self", hostOs = "Android", hostKey = "aa11")
+        val localDupCode = SavedDevice(code = "400004", hostName = "DupLocal", hostOs = "Linux", hostKey = "EE55")
+        val localDupKey = SavedDevice(code = "500005", hostName = "DupKeyLocal", hostOs = "macOS", hostKey = "dd44")
+        val localUnique = SavedDevice(code = "600006", hostName = "Win-PC", hostOs = "Windows", hostKey = "FF66")
+
+        val cloud = CloudSnapshot(
+            ownedDevices = listOf(selfOwned, ownedMac),
+            savedDevices = listOf(savedDupByCode, savedDupByKey, savedUnique),
+            groups = listOf(DeviceGroup("grp-work", "Work", 0, 1L)),
+        )
+        val localDevices = listOf(localSelf, localDupCode, localDupKey, localUnique)
+        val identity = LocalDeviceIdentity(deviceId = "own-self", code = "100001", hostKey = "aa11")
+
+        // Signed-in: Owned -> CloudSaved -> Local, deduplicated by code and case-insensitive hostKey, excluding self
+        val merged = mergeUnifiedDevices(
+            signedIn = true,
+            cloud = cloud,
+            localDevices = localDevices,
+            localIdentity = identity,
+        )
+        assertEquals(
+            listOf("owned-own-mac", "csaved-sav-linux", "local-600006"),
+            merged.map { it.key },
+        )
+
+        // Signed-out: ignores cloud devices and returns only non-self local devices
+        val signedOut = mergeUnifiedDevices(
+            signedIn = false,
+            cloud = cloud,
+            localDevices = localDevices,
+            localIdentity = identity,
+        )
+        assertEquals(
+            listOf("local-400004", "local-500005", "local-600006"),
+            signedOut.map { it.key },
+        )
+
+        // Group filtering: null = All, UNGROUPED_DEVICE_FILTER = ungrouped cloud + local, specific group = matching group
+        assertEquals(3, merged.count { it.matchesGroupFilter(null) })
+        assertEquals(
+            listOf("csaved-sav-linux", "local-600006"),
+            merged.filter { it.matchesGroupFilter(UNGROUPED_DEVICE_FILTER) }.map { it.key },
+        )
+        assertEquals(
+            listOf("owned-own-mac"),
+            merged.filter { it.matchesGroupFilter("grp-work") }.map { it.key },
+        )
+    }
 }

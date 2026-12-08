@@ -249,6 +249,98 @@ struct CloudSnapshot: Equatable {
     }
 }
 
+enum UnifiedDevice: Identifiable, Equatable {
+    static let ungroupedFilter = "__ungrouped__"
+
+    case owned(OwnedDevice)
+    case cloudSaved(CloudSavedDevice)
+    case local(SavedDevice)
+
+    var id: String {
+        switch self {
+        case .owned(let d): return "owned-\(d.id)"
+        case .cloudSaved(let d): return "csaved-\(d.id)"
+        case .local(let d): return "local-\(d.code)"
+        }
+    }
+
+    var code: String {
+        switch self {
+        case .owned(let d): return d.code
+        case .cloudSaved(let d): return d.code
+        case .local(let d): return d.code
+        }
+    }
+
+    var groupId: String? {
+        switch self {
+        case .owned(let d): return d.groupId
+        case .cloudSaved(let d): return d.groupId
+        case .local: return nil
+        }
+    }
+
+    func matchesGroupFilter(_ selectedGroup: String?) -> Bool {
+        switch selectedGroup {
+        case nil: return true
+        case Self.ungroupedFilter: return groupId == nil || groupId?.isEmpty == true
+        case let target?: return groupId == target
+        }
+    }
+
+    static func merge(
+        signedIn: Bool,
+        cloud: CloudSnapshot,
+        localDevices: [SavedDevice],
+        localIdentity: LocalDeviceIdentity
+    ) -> [UnifiedDevice] {
+        let normKey: (String?) -> String = { raw in
+            raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        }
+        var seenCodes = Set<String>()
+        var seenHostKeys = Set<String>()
+        var out: [UnifiedDevice] = []
+
+        if signedIn {
+            for d in cloud.ownedDevices {
+                let hk = normKey(d.hostKey)
+                if !d.code.isEmpty { seenCodes.insert(d.code) }
+                if !hk.isEmpty { seenHostKeys.insert(hk) }
+                if localIdentity.matches(deviceId: d.id, code: d.code, hostKey: d.hostKey) { continue }
+                out.append(.owned(d))
+            }
+            for d in cloud.savedDevices {
+                let hk = normKey(d.hostKey)
+                if localIdentity.matches(code: d.code, hostKey: d.hostKey) {
+                    if !d.code.isEmpty { seenCodes.insert(d.code) }
+                    if !hk.isEmpty { seenHostKeys.insert(hk) }
+                    continue
+                }
+                if (!d.code.isEmpty && seenCodes.contains(d.code)) || (!hk.isEmpty && seenHostKeys.contains(hk)) {
+                    continue
+                }
+                if !d.code.isEmpty { seenCodes.insert(d.code) }
+                if !hk.isEmpty { seenHostKeys.insert(hk) }
+                out.append(.cloudSaved(d))
+            }
+        }
+
+        for d in localDevices {
+            let hk = normKey(d.hostKey)
+            if localIdentity.matches(code: d.code, hostKey: d.hostKey)
+                || (!d.code.isEmpty && seenCodes.contains(d.code))
+                || (!hk.isEmpty && seenHostKeys.contains(hk)) {
+                continue
+            }
+            if !d.code.isEmpty { seenCodes.insert(d.code) }
+            if !hk.isEmpty { seenHostKeys.insert(hk) }
+            out.append(.local(d))
+        }
+
+        return out
+    }
+}
+
 struct AccountError: LocalizedError, Equatable {
     var code: String
     var message: String
