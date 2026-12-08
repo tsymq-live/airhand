@@ -365,8 +365,10 @@ mod unix_impl {
             if rc < 0 {
                 continue;
             }
-            let fmt = st.st_mode & libc::S_IFMT;
-            let (kind, size, target) = if fmt == libc::S_IFLNK {
+            #[allow(clippy::unnecessary_cast)]
+            let fmt = (st.st_mode as u32) & (libc::S_IFMT as u32);
+            #[allow(clippy::unnecessary_cast)]
+            let (kind, size, target) = if fmt == libc::S_IFLNK as u32 {
                 let mut lbuf = [0u8; 4096];
                 let n = unsafe {
                     libc::readlinkat(df, cname.as_ptr(), lbuf.as_mut_ptr().cast(), lbuf.len())
@@ -380,9 +382,9 @@ mod unix_impl {
                     None
                 };
                 (FileKind::Link, 0, target)
-            } else if fmt == libc::S_IFDIR {
+            } else if fmt == libc::S_IFDIR as u32 {
                 (FileKind::Dir, 0, None)
-            } else if fmt == libc::S_IFREG {
+            } else if fmt == libc::S_IFREG as u32 {
                 (FileKind::File, u64::try_from(st.st_size).unwrap_or(0), None)
             } else {
                 continue;
