@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, type Codec, type QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
+import { sliderStyle } from "../lib/slider";
 import { store, useSession, useStore } from "../lib/store";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
@@ -119,7 +120,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               max={100}
               step={0.5}
               value={toSlider(draftKbps)}
-              style={{ "--slider-pct": `${toSlider(draftKbps)}%` } as CSSProperties}
+              style={sliderStyle(toSlider(draftKbps), 0, 100)}
               aria-label={t("quality.bitrate")}
               onChange={(e) => {
                 const k = fromSlider(Number(e.target.value));
