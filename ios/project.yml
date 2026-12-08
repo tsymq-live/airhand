@@ -25,6 +25,21 @@ settings:
     AIRHAND_SERVER_FP: ""
     AIRHAND_UPDATE_REPO: ""
     APP_GROUP: group.app.airhandplus.ios
+  configs:
+    Release:
+      SWIFT_COMPILATION_MODE: incremental
+
+aggregateTargets:
+  AirhandRustCore:
+    targets: []
+    settings:
+      base:
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+    buildScripts:
+      - name: Rust core
+        script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" "$CONFIGURATION"'
+        basedOnDependencyAnalysis: false
 
 targets:
   Airhand:
@@ -34,15 +49,14 @@ targets:
     sources:
       - path: Airhand
       - path: Shared
-    preBuildScripts:
-      - name: Rust core
-        script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
-        basedOnDependencyAnalysis: false
     postCompileScripts:
       - name: Terminal page
         script: 'bash "$PROJECT_DIR/scripts/terminal-page.sh"'
         basedOnDependencyAnalysis: false
     dependencies:
+      - target: AirhandRustCore
+        embed: false
+        link: false
       - target: AirhandBroadcast
         embed: true
       - sdk: VideoToolbox.framework
@@ -94,11 +108,10 @@ targets:
     sources:
       - path: Broadcast
       - path: Shared
-    preBuildScripts:
-      - name: Rust core
-        script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
-        basedOnDependencyAnalysis: false
     dependencies:
+      - target: AirhandRustCore
+        embed: false
+        link: false
       - sdk: VideoToolbox.framework
       - sdk: ReplayKit.framework
       - sdk: AudioToolbox.framework

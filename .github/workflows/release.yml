@@ -489,11 +489,31 @@ jobs:
           shared-key: ios-native
           cache-on-failure: true
 
+      - name: Cache XcodeGen
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xcodegen
+          key: xcodegen-2.49.0-macos
+
       - name: Install XcodeGen
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+        run: |
+          if [ -x "$HOME/.cache/xcodegen/xcodegen/bin/xcodegen" ]; then
+            echo "$HOME/.cache/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+          elif ! command -v xcodegen >/dev/null 2>&1; then
+            mkdir -p "$HOME/.cache/xcodegen"
+            if curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip" \
+              && unzip -qo "$RUNNER_TEMP/xcodegen.zip" -d "$HOME/.cache/xcodegen" \
+              && [ -x "$HOME/.cache/xcodegen/xcodegen/bin/xcodegen" ]; then
+              rm -f "$RUNNER_TEMP/xcodegen.zip"
+              echo "$HOME/.cache/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+            else
+              rm -rf "$HOME/.cache/xcodegen" "$RUNNER_TEMP/xcodegen.zip"
+              brew install xcodegen
+            fi
+          fi
 
       - uses: actions/setup-node@v6
         with:
