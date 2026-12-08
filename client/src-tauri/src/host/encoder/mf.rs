@@ -123,7 +123,8 @@ pub(crate) fn encoder_luids() -> (HashSet<u64>, bool) {
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
-/// mfplat 这时一个硬件编码器也不列出来（只读注册表，不碰 Media Foundation）
+/// 这仅影响 Media Foundation（mfplat 这时一个硬件编码器也不列出来，只读注册表、不碰 Media Foundation）；
+/// 原生 NVENC / AMF 编码器不走 Media Foundation，不受该标记影响。
 pub fn windows_to_go() -> bool {
     use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
     let mut value = 0u32;

@@ -283,6 +283,36 @@ fn pci_vendor_name(vendor_id: u32) -> &'static str {
     }
 }
 
+/// Returns true when the Windows To Go flag (`PortableOperatingSystem != 0`)
+/// blocks hardware encoding for the active GPU configuration.
+/// Native NVENC and AMF bypass Media Foundation and remain unaffected; only
+/// Media Foundation-backed GPUs (e.g. Intel, Qualcomm, or NVIDIA/AMD without
+/// native NVENC/AMF DLLs) lose hardware encoding under Windows To Go.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_to_go_blocks_hw_encode(windows_to_go: bool, gpu: Option<&GpuStatus>) -> bool {
+    if !windows_to_go {
+        return false;
+    }
+    let Some(status) = gpu else {
+        return false;
+    };
+    let is_blocked_mf = |g: &GpuInfo| g.backend == "Media Foundation" && !g.has_encoder;
+    let auto_blocked =
+        || !status.gpus.iter().any(|g| g.has_encoder) && status.gpus.iter().any(is_blocked_mf);
+    match &status.preference {
+        GpuPreference::Software => false,
+        GpuPreference::Device { id } => {
+            if let Some(selected) = status.gpus.iter().find(|g| g.id == *id) {
+                is_blocked_mf(selected)
+            } else {
+                // Unknown/unplugged GPU falls back to Auto in resolved_target().
+                auto_blocked()
+            }
+        }
+        GpuPreference::Auto => auto_blocked(),
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -1348,5 +1378,193 @@ Device Minor: \t 1
             ),
             ResolvedMacosGpu::Auto
         );
+    }
+
+    #[test]
+    fn windows_to_go_warning_matches_active_backend() {
+        let mk_gpu =
+            |id: &str, name: &str, vendor: &str, backend: &str, has_encoder: bool| GpuInfo {
+                id: id.into(),
+                name: name.into(),
+                vendor: vendor.into(),
+                backend: backend.into(),
+                detail: None,
+                has_display: true,
+                has_encoder,
+            };
+        let status = |preference: GpuPreference, gpus: Vec<GpuInfo>| GpuStatus {
+            preference,
+            gpus,
+            env_override: false,
+        };
+
+        let intel_blocked = mk_gpu(
+            "dxgi:8086:46a6:0",
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel",
+            "Media Foundation",
+            false,
+        );
+        let intel_ok = mk_gpu(
+            "dxgi:8086:46a6:0",
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel",
+            "Media Foundation",
+            true,
+        );
+        let nvidia_nvenc = mk_gpu(
+            "dxgi:10de:2786:0",
+            "NVIDIA GeForce RTX 4060 Ti",
+            "NVIDIA",
+            "NVENC",
+            true,
+        );
+        let nvidia_mf_blocked = mk_gpu(
+            "dxgi:10de:2786:0",
+            "NVIDIA GeForce RTX 4060 Ti",
+            "NVIDIA",
+            "Media Foundation",
+            false,
+        );
+        let amd_amf = mk_gpu(
+            "dxgi:1002:744c:0",
+            "AMD Radeon RX 7900 XT",
+            "AMD",
+            "AMF",
+            true,
+        );
+
+        // Disabled Windows To Go flag never warns even with blocked Media Foundation GPU.
+        assert!(!windows_to_go_blocks_hw_encode(
+            false,
+            Some(&status(GpuPreference::Auto, vec![intel_blocked.clone()])),
+        ));
+
+        // Missing initial GPU probe avoids a false warning flash before probe completes.
+        assert!(!windows_to_go_blocks_hw_encode(true, None));
+
+        // Explicit software encoding preference never warns.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Software,
+                vec![intel_blocked.clone()],
+            )),
+        ));
+
+        // Single NVIDIA (native NVENC) is unaffected.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, vec![nvidia_nvenc.clone()])),
+        ));
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: nvidia_nvenc.id.clone(),
+                },
+                vec![nvidia_nvenc.clone()],
+            )),
+        ));
+
+        // Single AMD (native AMF) is unaffected.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, vec![amd_amf.clone()])),
+        ));
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: amd_amf.id.clone(),
+                },
+                vec![amd_amf.clone()],
+            )),
+        ));
+
+        // Dual Intel (blocked MF) + NVIDIA (NVENC): Auto falls back to NVENC; pinning Intel warns.
+        let dual_intel_nv = vec![intel_blocked.clone(), nvidia_nvenc.clone()];
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, dual_intel_nv.clone())),
+        ));
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: nvidia_nvenc.id.clone(),
+                },
+                dual_intel_nv.clone(),
+            )),
+        ));
+        assert!(windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: intel_blocked.id.clone(),
+                },
+                dual_intel_nv.clone(),
+            )),
+        ));
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: "dxgi:10de:9999:0".into(),
+                },
+                dual_intel_nv,
+            )),
+        ));
+
+        // Dual Intel (blocked MF) + AMD (AMF): Auto falls back to AMF.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Auto,
+                vec![intel_blocked.clone(), amd_amf],
+            )),
+        ));
+
+        // Single Intel (blocked MF): Auto, pinned Intel, and pinned unknown ID all warn.
+        assert!(windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, vec![intel_blocked.clone()])),
+        ));
+        assert!(windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: intel_blocked.id.clone(),
+                },
+                vec![intel_blocked.clone()],
+            )),
+        ));
+        assert!(windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(
+                GpuPreference::Device {
+                    id: "dxgi:8086:9999:0".into(),
+                },
+                vec![intel_blocked],
+            )),
+        ));
+
+        // Single NVIDIA missing native nvEncodeAPI64.dll (falls back to blocked MF) warns.
+        assert!(windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, vec![nvidia_mf_blocked])),
+        ));
+
+        // Intel GPU with available MF encoder does not warn.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, vec![intel_ok])),
+        ));
+
+        // Empty GPU list (e.g. headless/software VM) does not warn.
+        assert!(!windows_to_go_blocks_hw_encode(
+            true,
+            Some(&status(GpuPreference::Auto, Vec::new())),
+        ));
     }
 }
