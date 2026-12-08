@@ -81,6 +81,11 @@ impl crate::files::Peer for ControllerPeer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Clip {
     Text(String),
+    /// 图片本身：多个会话共用一次后台 PNG 编码与像素哈希（哈希只用来抑制本机回声，不发给对方）。
+    Image {
+        png: Bytes,
+        pixel_hash: u64,
+    },
     Files(Vec<std::path::PathBuf>),
 }
 
@@ -969,6 +974,10 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 if let Some(c) = &s.clipboard {
                     c.store(enabled, Ordering::Relaxed);
+                    if !enabled {
+                        // 不让正在取回的图片在关闭同步之后才写进本机剪贴板。
+                        s.files.remote_cleared();
+                    }
                 }
                 return Ok(());
             }

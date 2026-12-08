@@ -29,7 +29,7 @@ See [How it works → Video](docs/architecture.md#video).
 - **Multi-session console & web console**: Tabbed React UI (`client/`), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
 - **Remote terminal**: Lightweight PTY/ConPTY terminal (`claude`, `codex`, builds) running as the signed-in user from desktop or mobile, surviving 30-min drops.
 - **Audio, mic & gamepads**: 48 kHz Opus system audio (RED + adaptive jitter buffer + optional A/V sync); controller microphone (`Airhand Plus Microphone` via `airhand-dock`/usbip-win2, Core Audio tap, PipeWire); Xbox 360 gamepad forwarding with rumble (and mobile on-screen gamepad layouts).
-- **Tools & security**: E2EE (Noise IK/XX + AES-256-GCM), TLS 1.3 cert pinning/TOFU, fixed control codes, brute-force limits, bidirectional clipboard text & lazy file/folder transfer, system shortcuts, multi-display, auto-updates (GitHub Releases), EN/ZH UI, clean uninstall.
+- **Tools & security**: E2EE (Noise IK/XX + AES-256-GCM), TLS 1.3 cert pinning/TOFU, fixed control codes, brute-force limits, bidirectional clipboard text/screenshot/image sync & lazy file/folder transfer, system shortcuts, multi-display, auto-updates (GitHub Releases), EN/ZH UI, clean uninstall.
 
 ## Platforms
 

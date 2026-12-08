@@ -1,3 +1,7 @@
+//! 剪贴板双向同步（被控端与控制端共用）：文本、图片，以及复制的文件（只发清单，粘贴时才传，见 `airhand_link::files`）。
+
+mod image;
+
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -6,6 +10,7 @@ use std::time::{Duration, Instant};
 use airhand_link::controller::Clip;
 use airhand_link::files::RemoteOffer;
 use airhand_proto::session::MAX_CLIPBOARD_TEXT;
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 pub const POLL: Duration = airhand_link::controller::CLIPBOARD_POLL;
@@ -13,9 +18,9 @@ pub const POLL: Duration = airhand_link::controller::CLIPBOARD_POLL;
 const READ_BACKOFF: [u64; 5] = [20, 40, 60, 100, 150];
 const WRITE_BACKOFF: [u64; 7] = [20, 40, 60, 100, 150, 200, 250];
 
-fn changes_tx() -> &'static tokio::sync::watch::Sender<u64> {
-    static TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
-    TX.get_or_init(|| tokio::sync::watch::Sender::new(0))
+fn changes_tx() -> &'static watch::Sender<u64> {
+    static TX: OnceLock<watch::Sender<u64>> = OnceLock::new();
+    TX.get_or_init(|| watch::Sender::new(0))
 }
 
 fn wake_clipboard() {
@@ -67,22 +72,56 @@ pub fn set_text(text: &str) -> Result<(), arboard::Error> {
     with_clipboard(|c| c.set_text(text))
 }
 
-fn hash(s: &str) -> u64 {
+fn hash(value: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
+    value.hash(&mut h);
+    // 0 保留为“未同步”
     h.finish() | 1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CachedClip {
+    Clip(Clip),
+    EchoImage(u64),
 }
 
 fn hash_clip(c: &Clip) -> u64 {
     match c {
         Clip::Text(t) => hash(t),
-        Clip::Files(paths) => {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            "files".hash(&mut h);
-            paths.hash(&mut h);
-            h.finish() | 1
-        }
+        Clip::Image { pixel_hash, .. } => *pixel_hash,
+        Clip::Files(paths) => hash(("files", paths)),
     }
+}
+
+fn hash_cached(c: &CachedClip) -> u64 {
+    match c {
+        CachedClip::Clip(clip) => hash_clip(clip),
+        CachedClip::EchoImage(pixel_hash) => *pixel_hash,
+    }
+}
+
+fn echo_registry() -> &'static Mutex<Vec<Weak<AtomicU64>>> {
+    static REGISTRY: OnceLock<Mutex<Vec<Weak<AtomicU64>>>> = OnceLock::new();
+    REGISTRY.get_or_init(Mutex::default)
+}
+
+fn register_echo(echo: &Arc<AtomicU64>) {
+    let mut g = echo_registry().lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|w| w.strong_count() > 0);
+    g.push(Arc::downgrade(echo));
+}
+
+fn expect_echo_in(watchers: &mut Vec<Weak<AtomicU64>>, pixel_hash: u64) -> bool {
+    watchers.retain(|w| w.strong_count() > 0);
+    !watchers.is_empty()
+        && watchers
+            .iter()
+            .all(|w| w.upgrade().is_some_and(|e| e.load(Ordering::Acquire) == pixel_hash))
+}
+
+pub(super) fn all_expect_echo(pixel_hash: u64) -> bool {
+    let mut g = echo_registry().lock().unwrap_or_else(|e| e.into_inner());
+    expect_echo_in(&mut g, pixel_hash)
 }
 
 fn get_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
@@ -124,7 +163,36 @@ fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     }
 }
 
-fn read_clip() -> Result<Option<Clip>, arboard::Error> {
+/// 文件列表优先（即使是 PNG 文件也还是文件），再取位图，最后才取文本：有的软件给图片附带了文本网址。
+fn read_content() -> Result<Option<CachedClip>, arboard::Error> {
+    if let Some(files) = get_files()? {
+        return Ok(Some(CachedClip::Clip(Clip::Files(files))));
+    }
+    match with_clipboard(|c| c.get_image()) {
+        Ok(img) => {
+            if let Some(encoded) = image::encode_with(&img, all_expect_echo) {
+                return Ok(Some(match encoded {
+                    image::EncodedImage::Clip(clip) => CachedClip::Clip(clip),
+                    image::EncodedImage::EchoOnly(h) => CachedClip::EchoImage(h),
+                }));
+            }
+            debug!(
+                width = img.width,
+                height = img.height,
+                "skipping a clipboard image that could not be encoded within the limits"
+            );
+        }
+        Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => {}
+        Err(e) => return Err(e),
+    }
+    match get_text() {
+        Ok(t) => Ok(Some(CachedClip::Clip(Clip::Text(t)))),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_clip() -> Result<Option<CachedClip>, arboard::Error> {
     let mut backoffs = READ_BACKOFF.iter().copied();
     loop {
         if crate::clipfiles::is_ours() {
@@ -133,15 +201,7 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
         if writer().busy() {
             return Err(arboard::Error::ClipboardOccupied);
         }
-        let read = get_files().and_then(|files| match files {
-            Some(files) => Ok(Some(Clip::Files(files))),
-            None => match get_text() {
-                Ok(t) => Ok(Some(Clip::Text(t))),
-                Err(arboard::Error::ContentNotAvailable) => Ok(None),
-                Err(e) => Err(e),
-            },
-        });
-        match read {
+        match read_content() {
             Ok(c) => return Ok(c),
             Err(e) => match backoffs.next() {
                 Some(ms) => std::thread::sleep(Duration::from_millis(ms)),
@@ -153,8 +213,8 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
 
 fn read_snapshot(
     mut seq_fn: impl FnMut() -> u32,
-    mut read: impl FnMut() -> Result<Option<Clip>, arboard::Error>,
-) -> (u32, Result<Option<Clip>, arboard::Error>) {
+    mut read: impl FnMut() -> Result<Option<CachedClip>, arboard::Error>,
+) -> (u32, Result<Option<CachedClip>, arboard::Error>) {
     for _ in 0..3 {
         let before = seq_fn();
         let res = read();
@@ -189,12 +249,19 @@ fn retry_write(cancel: &dyn Fn() -> bool, mut attempt: impl FnMut() -> bool) -> 
     !cancel() && attempt()
 }
 
-fn write_text_until(t: &str, cancel: &dyn Fn() -> bool) -> bool {
-    retry_write(cancel, || set_text(t).is_ok())
+struct ClipboardWriter {
+    state: Mutex<Writes>,
+    changed: watch::Sender<()>,
 }
 
-#[derive(Default)]
-struct ClipboardWriter(Mutex<Writes>);
+impl Default for ClipboardWriter {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            changed: watch::Sender::new(()),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Writes {
@@ -202,35 +269,68 @@ struct Writes {
     pending: Option<Update>,
 }
 
+enum Write {
+    Text(String),
+    Image(Box<image::Incoming>),
+}
+
 struct Update {
-    text: String,
+    value: Write,
     synced: Weak<AtomicU64>,
     echo: Weak<AtomicU64>,
+    changed: watch::Receiver<()>,
+}
+
+impl Update {
+    fn write(&mut self) -> Option<u64> {
+        match &mut self.value {
+            Write::Text(t) => {
+                let cancel = || {
+                    self.changed.has_changed().unwrap_or(true) || self.synced.strong_count() == 0
+                };
+                retry_write(&cancel, || set_text(t).is_ok()).then(|| hash(t))
+            }
+            Write::Image(i) => i.write(&mut self.changed, &self.synced),
+        }
+    }
 }
 
 impl ClipboardWriter {
     fn busy(&self) -> bool {
-        self.0.lock().unwrap().running
+        self.state.lock().unwrap().running
     }
 
-    fn has_pending(&self) -> bool {
-        self.0.lock().unwrap().pending.is_some()
+    /// 文件的放置交给平台，之前尚未写入的文本 / 图片不应在它之后覆盖剪贴板。
+    fn supersede(&self) {
+        let old = {
+            let mut state = self.state.lock().unwrap();
+            self.changed.send_replace(());
+            state.pending.take()
+        };
+        drop(old);
     }
 
-    fn push(&self, text: String, synced: &Arc<AtomicU64>, echo: &Arc<AtomicU64>) -> bool {
-        let mut state = self.0.lock().unwrap();
-        state.pending = Some(Update {
-            text,
-            synced: Arc::downgrade(synced),
-            echo: Arc::downgrade(echo),
-        });
-        !std::mem::replace(&mut state.running, true)
+    /// true 表示调用方需要启动唯一的写任务。
+    fn push(&self, value: Write, synced: &Arc<AtomicU64>, echo: &Arc<AtomicU64>) -> bool {
+        let (first, old) = {
+            let mut state = self.state.lock().unwrap();
+            self.changed.send_replace(());
+            let old = state.pending.replace(Update {
+                value,
+                synced: Arc::downgrade(synced),
+                echo: Arc::downgrade(echo),
+                changed: self.changed.subscribe(),
+            });
+            (!std::mem::replace(&mut state.running, true), old)
+        };
+        drop(old);
+        first
     }
 
-    fn drain(&self, mut write: impl FnMut(&str, &dyn Fn() -> bool) -> bool) {
+    fn drain(&self, mut write: impl FnMut(&mut Update) -> Option<u64>) {
         loop {
-            let update = {
-                let mut state = self.0.lock().unwrap();
+            let mut update = {
+                let mut state = self.state.lock().unwrap();
                 match state.pending.take() {
                     Some(update) => update,
                     None => {
@@ -244,16 +344,16 @@ impl ClipboardWriter {
             if update.synced.strong_count() == 0 {
                 continue;
             }
-            let cancel = || self.has_pending() || update.synced.strong_count() == 0;
-            if write(&update.text, &cancel) {
+            if let Some(h) = write(&mut update) {
                 if let (Some(synced), Some(echo)) = (update.synced.upgrade(), update.echo.upgrade())
                 {
-                    let h = hash(&update.text);
                     synced.store(h, Ordering::Release);
                     echo.store(h, Ordering::Release);
                 }
-            } else if !cancel() {
-                warn!("writing the clipboard failed after retries");
+            } else if !update.changed.has_changed().unwrap_or(true)
+                && update.synced.strong_count() != 0
+            {
+                debug!("clipboard write skipped or failed");
             }
         }
     }
@@ -271,11 +371,11 @@ const FAILURES_TO_WARN: u32 = 10;
 #[derive(Default)]
 struct ClipboardReader(Mutex<Reads>);
 
-type ReadResult = Result<Option<Arc<Clip>>, arboard::Error>;
+type ReadResult = Result<Option<Arc<CachedClip>>, arboard::Error>;
 
 #[derive(Default)]
 struct Reads {
-    latest: Option<(u32, Option<Arc<Clip>>)>,
+    latest: Option<(u32, Option<Arc<CachedClip>>)>,
     pending: Option<Pending>,
     running: Arc<AtomicUsize>,
     failures: u32,
@@ -310,8 +410,8 @@ impl ClipboardReader {
         &self,
         seq: u32,
         now: Instant,
-        read: impl FnOnce() -> Result<Option<Clip>, arboard::Error> + Send + 'static,
-    ) -> Option<Option<Arc<Clip>>> {
+        read: impl FnOnce() -> Result<Option<CachedClip>, arboard::Error> + Send + 'static,
+    ) -> Option<Option<Arc<CachedClip>>> {
         self.poll_snapshot(seq, now, move || (seq, read()))
     }
 
@@ -319,8 +419,8 @@ impl ClipboardReader {
         &self,
         seq: u32,
         now: Instant,
-        read: impl FnOnce() -> (u32, Result<Option<Clip>, arboard::Error>) + Send + 'static,
-    ) -> Option<Option<Arc<Clip>>> {
+        read: impl FnOnce() -> (u32, Result<Option<CachedClip>, arboard::Error>) + Send + 'static,
+    ) -> Option<Option<Arc<CachedClip>>> {
         use tokio::sync::oneshot::error::TryRecvError;
 
         let mut guard = self.0.lock().unwrap();
@@ -398,8 +498,11 @@ impl ClipboardReader {
                 let ok = res.is_ok();
                 let clip = res.map(|clip| {
                     clip.filter(|c| match c {
-                        Clip::Text(t) => !t.is_empty() && t.len() <= MAX_CLIPBOARD_TEXT,
-                        Clip::Files(f) => !f.is_empty(),
+                        CachedClip::Clip(Clip::Text(t)) => {
+                            !t.is_empty() && t.len() <= MAX_CLIPBOARD_TEXT
+                        }
+                        CachedClip::Clip(Clip::Image { .. }) | CachedClip::EchoImage(_) => true,
+                        CachedClip::Clip(Clip::Files(f)) => !f.is_empty(),
                     })
                     .map(Arc::new)
                 });
@@ -434,10 +537,12 @@ impl ClipSync {
     pub fn new() -> Self {
         #[cfg(windows)]
         win_watch::start();
+        let echo = Arc::new(AtomicU64::new(0));
+        register_echo(&echo);
         Self {
             last_seq: sequence(),
             synced: Arc::new(AtomicU64::new(0)),
-            echo: Arc::new(AtomicU64::new(0)),
+            echo,
             applied: Mutex::new(None),
         }
     }
@@ -452,7 +557,7 @@ impl ClipSync {
         }
     }
 
-    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn changes(&self) -> watch::Receiver<u64> {
         #[cfg(windows)]
         win_watch::start();
         changes_tx().subscribe()
@@ -462,6 +567,7 @@ impl ClipSync {
         self.last_seq = sequence();
     }
 
+    /// 本机剪贴板有新内容（文本、图片或复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
         if writer().busy() {
             return None;
@@ -480,7 +586,7 @@ impl ClipSync {
         seq: u32,
         busy: bool,
         current_seq: impl FnOnce() -> u32,
-        clip: Option<Option<Arc<Clip>>>,
+        clip: Option<Option<Arc<CachedClip>>>,
     ) -> Option<Clip> {
         if busy || seq == self.last_seq {
             return None;
@@ -495,17 +601,27 @@ impl ClipSync {
             self.echo.store(0, Ordering::Release);
             return None;
         };
-        let h = hash_clip(&clip);
+        let h = hash_cached(&clip);
         self.synced.store(h, Ordering::Release);
         if self.echo.swap(0, Ordering::AcqRel) == h {
             return None;
         }
-        Some((*clip).clone())
+        match &*clip {
+            CachedClip::Clip(c) => Some(c.clone()),
+            CachedClip::EchoImage(_) => None,
+        }
     }
 
+    /// 只有带位图标记的公告才取回像素；普通文件仍由 [`crate::clipfiles`] 放置、粘贴时才传。
     pub fn apply_files(&self, offer: RemoteOffer) {
         self.synced.store(0, Ordering::Release);
         self.echo.store(0, Ordering::Release);
+        if let Some(file) = offer.image() {
+            self.withdraw_mac_files();
+            self.queue(Write::Image(Box::new(image::Incoming { offer, file })));
+            return;
+        }
+        writer().supersede();
         *self.applied.lock().unwrap() = Some(offer.clone());
         crate::clipfiles::apply(offer);
     }
@@ -514,17 +630,25 @@ impl ClipSync {
         if text.len() > MAX_CLIPBOARD_TEXT {
             return;
         }
+        self.withdraw_mac_files();
+        if !writer().busy() && self.synced.load(Ordering::Acquire) == hash(&text) {
+            return;
+        }
+        self.queue(Write::Text(text));
+    }
+
+    fn withdraw_mac_files(&self) {
         #[cfg(target_os = "macos")]
         if let Some(offer) = self.applied.lock().unwrap().take() {
             crate::clipfiles::withdraw(&offer);
         }
+    }
+
+    fn queue(&self, value: Write) {
         let writer = writer();
-        if !writer.busy() && self.synced.load(Ordering::Acquire) == hash(&text) {
-            return;
-        }
-        if writer.push(text, &self.synced, &self.echo) {
+        if writer.push(value, &self.synced, &self.echo) {
             let writer = writer.clone();
-            tokio::task::spawn_blocking(move || writer.drain(write_text_until));
+            tokio::task::spawn_blocking(move || writer.drain(Update::write));
         }
     }
 }
@@ -542,7 +666,7 @@ impl airhand_link::controller::ClipboardSync for ClipSync {
         ClipSync::apply_files(self, offer)
     }
 
-    fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+    fn changes(&self) -> Option<watch::Receiver<u64>> {
         Some(ClipSync::changes(self))
     }
 }
@@ -560,6 +684,10 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    fn cached_text(s: &str) -> CachedClip {
+        CachedClip::Clip(Clip::Text(s.into()))
+    }
+
     #[tokio::test]
     async fn stalled_clipboard_read_is_shared_and_never_blocks_polling() {
         let reader = ClipboardReader::default();
@@ -571,7 +699,7 @@ mod tests {
                 .poll(1, now, move || {
                     let _ = started.send(());
                     wait.recv().unwrap();
-                    Ok(Some(Clip::Text("old".into())))
+                    Ok(Some(cached_text("old")))
                 })
                 .is_none()
         );
@@ -587,7 +715,7 @@ mod tests {
         release.send(()).unwrap();
         let text = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Some(text) = reader.poll(2, now, || Ok(Some(Clip::Text("new".into())))) {
+                if let Some(text) = reader.poll(2, now, || Ok(Some(cached_text("new")))) {
                     break text;
                 }
                 tokio::task::yield_now().await;
@@ -595,7 +723,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let new = Clip::Text("new".into());
+        let new = cached_text("new");
         assert_eq!(text.as_deref(), Some(&new));
         assert_eq!(
             reader
@@ -611,11 +739,10 @@ mod tests {
         seq: u32,
         now: Instant,
         text: &'static str,
-    ) -> Option<Arc<Clip>> {
+    ) -> Option<Arc<CachedClip>> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Some(clip) = reader.poll(seq, now, move || Ok(Some(Clip::Text(text.into()))))
-                {
+                if let Some(clip) = reader.poll(seq, now, move || Ok(Some(cached_text(text)))) {
                     break clip;
                 }
                 tokio::task::yield_now().await;
@@ -634,7 +761,7 @@ mod tests {
             reader
                 .poll(1, start, move || {
                     let _ = wait.recv();
-                    Ok(Some(Clip::Text("late".into())))
+                    Ok(Some(cached_text("late")))
                 })
                 .is_none()
         );
@@ -648,7 +775,7 @@ mod tests {
         }
         release.send(()).unwrap();
         let got = poll_until(&reader, 1, start + READ_TIMEOUT * 10, "read again").await;
-        assert_eq!(got.as_deref(), Some(&Clip::Text("late".into())));
+        assert_eq!(got.as_deref(), Some(&cached_text("late")));
     }
 
     #[tokio::test]
@@ -660,7 +787,7 @@ mod tests {
             reader
                 .poll(1, start, move || {
                     let _ = wait.recv();
-                    Ok(Some(Clip::Text("stuck".into())))
+                    Ok(Some(cached_text("stuck")))
                 })
                 .is_none()
         );
@@ -671,7 +798,7 @@ mod tests {
         );
         assert_eq!(reader.0.lock().unwrap().pending.as_ref().unwrap().seq, 1);
         let got = poll_until(&reader, 2, start + READ_TIMEOUT, "new").await;
-        assert_eq!(got.as_deref(), Some(&Clip::Text("new".into())));
+        assert_eq!(got.as_deref(), Some(&cached_text("new")));
     }
 
     #[tokio::test]
@@ -700,7 +827,7 @@ mod tests {
         assert!(reader.0.lock().unwrap().pending.is_none());
         releases.pop().unwrap().send(()).unwrap();
         let got = poll_until(&reader, seq, late, "new").await;
-        assert_eq!(got.as_deref(), Some(&Clip::Text("new".into())));
+        assert_eq!(got.as_deref(), Some(&cached_text("new")));
     }
 
     #[test]
@@ -708,38 +835,70 @@ mod tests {
         let writer = Arc::new(ClipboardWriter::default());
         let synced = Arc::new(AtomicU64::new(0));
         let echo = Arc::new(AtomicU64::new(0));
-        assert!(writer.push("A".into(), &synced, &echo));
+        let text = |s: &str| Write::Text(s.to_owned());
+        assert!(writer.push(text("A"), &synced, &echo));
         let (started, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let w = writer.clone();
         let task = std::thread::spawn(move || {
             let mut written = Vec::new();
-            w.drain(|text, _cancel| {
-                if text == "A" {
+            w.drain(|update| {
+                let Write::Text(t) = &update.value else {
+                    panic!()
+                };
+                if t == "A" {
                     started.send(()).unwrap();
                     wait.recv().unwrap();
                 }
-                written.push(text.to_string());
-                true
+                written.push(t.to_string());
+                Some(hash(t))
             });
             written
         });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(writer.busy());
-        assert!(!writer.push("B".into(), &synced, &echo));
-        assert!(!writer.push("C".into(), &synced, &echo));
+        assert!(!writer.push(text("B"), &synced, &echo));
+        assert!(!writer.push(text("C"), &synced, &echo));
         release.send(()).unwrap();
         assert_eq!(task.join().unwrap(), ["A", "C"]);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
         assert_eq!(echo.load(Ordering::Acquire), hash("C"));
         assert!(!writer.busy());
-        assert!(writer.push("failed".into(), &synced, &echo));
-        writer.drain(|_, _| false);
+        assert!(writer.push(text("failed"), &synced, &echo));
+        writer.drain(|_| None);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
         assert_eq!(echo.load(Ordering::Acquire), hash("C"));
-        assert!(writer.push("cancelled".into(), &synced, &echo));
+        assert!(writer.push(text("cancelled"), &synced, &echo));
         drop(synced);
-        writer.drain(|_, _| panic!("a closed session must not write queued text"));
+        writer.drain(|_| panic!("a closed session must not write queued text"));
+    }
+
+    #[test]
+    fn supersede_cancels_pending_and_inflight_writes() {
+        let writer = Arc::new(ClipboardWriter::default());
+        let synced = Arc::new(AtomicU64::new(0));
+        let echo = Arc::new(AtomicU64::new(0));
+        assert!(writer.push(Write::Text("A".into()), &synced, &echo));
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let w = writer.clone();
+        let task = std::thread::spawn(move || {
+            let mut saw_change = false;
+            w.drain(|update| {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                saw_change = update.changed.has_changed().unwrap_or(false);
+                None
+            });
+            saw_change
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!writer.push(Write::Text("B".into()), &synced, &echo));
+        writer.supersede();
+        release.send(()).unwrap();
+        assert!(task.join().unwrap());
+        assert!(writer.state.lock().unwrap().pending.is_none());
+        assert!(!writer.busy());
     }
 
     #[tokio::test]
@@ -748,15 +907,15 @@ mod tests {
         let mut reads = ["stale", "fresh"].into_iter();
         let (snap_seq, snap_res) = read_snapshot(
             || seqs.next().unwrap_or(11),
-            || Ok(Some(Clip::Text(reads.next().unwrap().into()))),
+            || Ok(Some(cached_text(reads.next().unwrap()))),
         );
         assert_eq!(snap_seq, 11);
-        assert_eq!(snap_res.unwrap(), Some(Clip::Text("fresh".into())));
+        assert_eq!(snap_res.unwrap(), Some(cached_text("fresh")));
 
         let mut jumping = [1u32, 2, 3, 4, 5, 6, 7, 8].into_iter();
         let (torn_seq, _) = read_snapshot(
             || jumping.next().unwrap(),
-            || Ok(Some(Clip::Text("torn".into()))),
+            || Ok(Some(cached_text("torn"))),
         );
         assert_eq!(torn_seq, 7);
 
@@ -765,7 +924,7 @@ mod tests {
         let mut wake = changes_tx().subscribe();
         assert!(
             reader
-                .poll_snapshot(1, now, || (2, Ok(Some(Clip::Text("jumped".into())))))
+                .poll_snapshot(1, now, || (2, Ok(Some(cached_text("jumped")))))
                 .is_none()
         );
         let got = tokio::time::timeout(Duration::from_secs(2), async {
@@ -780,7 +939,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(got.as_deref(), Some(&Clip::Text("jumped".into())));
+        assert_eq!(got.as_deref(), Some(&cached_text("jumped")));
     }
 
     #[test]
@@ -807,16 +966,21 @@ mod tests {
         let mut sync = ClipSync::with_seq(1);
         let writer = ClipboardWriter::default();
 
-        assert!(writer.push("hello".into(), &sync.synced, &sync.echo));
-        writer.drain(|_, _| true);
+        assert!(writer.push(Write::Text("hello".into()), &sync.synced, &sync.echo));
+        writer.drain(|update| {
+            let Write::Text(t) = &update.value else {
+                panic!()
+            };
+            Some(hash(t))
+        });
         assert_eq!(sync.synced.load(Ordering::Acquire), hash("hello"));
         assert_eq!(sync.echo.load(Ordering::Acquire), hash("hello"));
 
-        let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
+        let clip = Some(Some(Arc::new(cached_text("hello"))));
         assert_eq!(sync.poll_with(2, false, || 2, clip), None);
         assert_eq!(sync.echo.load(Ordering::Acquire), 0);
 
-        let clip = Some(Some(Arc::new(Clip::Text("hello".into()))));
+        let clip = Some(Some(Arc::new(cached_text("hello"))));
         assert_eq!(
             sync.poll_with(3, false, || 3, clip),
             Some(Clip::Text("hello".into()))
@@ -826,10 +990,52 @@ mod tests {
         assert_eq!(sync.synced.load(Ordering::Acquire), 0);
         assert_eq!(sync.echo.load(Ordering::Acquire), 0);
 
-        assert!(writer.push("fail".into(), &sync.synced, &sync.echo));
-        writer.drain(|_, _| false);
+        assert!(writer.push(Write::Text("fail".into()), &sync.synced, &sync.echo));
+        writer.drain(|_| None);
         assert_eq!(sync.synced.load(Ordering::Acquire), 0);
         assert_eq!(sync.echo.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn echo_image_suppresses_echo_once_and_allows_local_recopy() {
+        let mut sync = ClipSync::with_seq(1);
+        let pixel_hash = 0x1234_5678_9abc_def1u64;
+        sync.synced.store(pixel_hash, Ordering::Release);
+        sync.echo.store(pixel_hash, Ordering::Release);
+
+        let echo_clip = Some(Some(Arc::new(CachedClip::EchoImage(pixel_hash))));
+        assert_eq!(sync.poll_with(2, false, || 2, echo_clip), None);
+        assert_eq!(sync.echo.load(Ordering::Acquire), 0);
+        assert_eq!(sync.synced.load(Ordering::Acquire), pixel_hash);
+
+        let img = Clip::Image {
+            png: bytes::Bytes::from_static(b"png"),
+            pixel_hash,
+        };
+        let recopy = Some(Some(Arc::new(CachedClip::Clip(img.clone()))));
+        assert_eq!(sync.poll_with(3, false, || 3, recopy), Some(img));
+    }
+
+    #[test]
+    fn multi_session_echo_registry_only_skips_when_all_live_sessions_expect_hash() {
+        let mut watchers = Vec::new();
+        assert!(!expect_echo_in(&mut watchers, 42));
+
+        let a = Arc::new(AtomicU64::new(42));
+        let b = Arc::new(AtomicU64::new(0));
+        watchers.push(Arc::downgrade(&a));
+        watchers.push(Arc::downgrade(&b));
+        assert!(!expect_echo_in(&mut watchers, 42));
+
+        b.store(42, Ordering::Release);
+        assert!(expect_echo_in(&mut watchers, 42));
+
+        drop(b);
+        assert!(expect_echo_in(&mut watchers, 42));
+        assert_eq!(watchers.len(), 1);
+
+        a.store(0, Ordering::Release);
+        assert!(!expect_echo_in(&mut watchers, 42));
     }
 }
 

@@ -66,6 +66,7 @@ pub struct RemoteOffer {
     inner: Arc<Inner>,
     clip: u32,
     items: Arc<Vec<FileEntry>>,
+    png: bool,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -83,7 +84,13 @@ impl PartialEq for RemoteOffer {
     }
 }
 
-pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
+pub(super) fn offered(
+    inner: &Arc<Inner>,
+    clip: u32,
+    items: Vec<FileEntry>,
+    png: bool,
+) -> RemoteOffer {
+    let png = png && items.len() == 1;
     let mut seen = HashSet::new();
     let items: Vec<_> = items
         .into_iter()
@@ -100,6 +107,7 @@ pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> R
     }
     r.cleared = false;
     drop(r);
+    inner.bump_remote_rev();
     debug!(
         clip,
         items = items.len(),
@@ -109,11 +117,15 @@ pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> R
         inner: inner.clone(),
         clip,
         items: Arc::new(items),
+        png,
     }
 }
 
 pub(super) fn cleared(inner: &Inner) {
-    inner.remote.lock().unwrap().cleared = true;
+    let was_cleared = std::mem::replace(&mut inner.remote.lock().unwrap().cleared, true);
+    if !was_cleared {
+        inner.bump_remote_rev();
+    }
 }
 
 pub(super) fn listing(
@@ -170,9 +182,28 @@ impl RemoteOffer {
         &self.items
     }
 
+    /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。
+    pub fn image(&self) -> Option<RemoteFile> {
+        use airhand_proto::files::{FileKind, MAX_CLIPBOARD_PNG};
+        let [file] = self.items() else { return None };
+        (self.png
+            && file.kind == FileKind::File
+            && (1..=MAX_CLIPBOARD_PNG as u64).contains(&file.size))
+        .then(|| self.open_inner(file.path.clone(), file.size, file.mtime, true))
+    }
+
     pub fn is_current(&self) -> bool {
         let r = self.inner.remote.lock().unwrap();
         !r.cleared && r.offers.back() == Some(&self.clip) && !self.inner.is_closed()
+    }
+
+    pub async fn wait_stale(&self) {
+        let mut rx = self.inner.remote_rev.subscribe();
+        while self.is_current() {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     pub fn runtime(&self) -> &tokio::runtime::Handle {
@@ -248,6 +279,16 @@ impl RemoteOffer {
     }
 
     pub fn open(&self, path: Vec<String>, size: u64, mtime: Option<u64>) -> RemoteFile {
+        self.open_inner(path, size, mtime, false)
+    }
+
+    fn open_inner(
+        &self,
+        path: Vec<String>,
+        size: u64,
+        mtime: Option<u64>,
+        is_image: bool,
+    ) -> RemoteFile {
         RemoteFile {
             inner: self.inner.clone(),
             clip: self.clip,
@@ -257,6 +298,7 @@ impl RemoteOffer {
             pos: 0,
             active: None,
             retries: 0,
+            is_image,
         }
     }
 }
@@ -270,6 +312,7 @@ pub struct RemoteFile {
     pos: u64,
     active: Option<Active>,
     retries: u8,
+    is_image: bool,
 }
 
 struct Active {
@@ -379,7 +422,9 @@ impl RemoteFile {
                 ?error,
                 "reading a clipboard file failed"
             );
-            self.inner.notice(self.name(), error);
+            if !(self.is_image && matches!(error, FileError::Expired | FileError::Closed)) {
+                self.inner.notice(self.name(), error);
+            }
             return Err(error);
         }
         self.retries += 1;

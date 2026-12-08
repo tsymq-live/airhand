@@ -100,7 +100,7 @@ Switch displays or enable **Show all displays at once** (up to 4 independent str
 
 ### Copying and pasting files
 
-With clipboard sync on, files/folders copy lazily on paste (`AIRHAND_MAX_FILE_SIZE` over relay; unlimited on [direct path](architecture.md#direct-path)). Web console uploads via `Ctrl+V`/drop and downloads via banner (folder picker on Chrome/Edge, ≤1 GiB in-memory ZIP elsewhere). Android receives via clipboard / **Save to Downloads** and sends via **Share**; macOS uses **Airhand Plus → Receive files to…**. See [Limitations](limitations.md).
+With clipboard sync on, desktop apps (Windows, macOS, Linux/X11) also sync screenshots and **Copy image** bitmaps automatically as lossless PNGs (`≤32 MiB` encoded, `≤16,384 px` per side, `≤64 MiB` RGBA; obeys `AIRHAND_MAX_FILE_SIZE` over relay; file-manager PNG copies stay ordinary files; web/mobile/file-only clients receive `clipboard.png`). Files/folders copy lazily on paste (`AIRHAND_MAX_FILE_SIZE` over relay; unlimited on [direct path](architecture.md#direct-path)). Web console uploads via `Ctrl+V`/drop and downloads via banner (folder picker on Chrome/Edge, ≤1 GiB in-memory ZIP elsewhere). Android receives via clipboard / **Save to Downloads** and sends via **Share**; macOS uses **Airhand Plus → Receive files to…**. See [Limitations](limitations.md).
 
 ### Microphone
 

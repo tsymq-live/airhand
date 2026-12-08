@@ -100,7 +100,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 复制粘贴文件
 
-开启剪贴板同步时按需传输文件/文件夹（经中转受 `AIRHAND_MAX_FILE_SIZE` 限制，[直连](architecture.zh-CN.md#直连)不限）。网页端按 `Ctrl+V`/拖放发送，点击顶部提示下载（非 FS API 浏览器限 ≤1 GiB ZIP）。Android 走剪贴板/保存到下载与系统分享；Mac 使用菜单栏**接收文件到…**。详见[已知限制](limitations.zh-CN.md)。
+开启剪贴板同步时，桌面端（Windows、macOS、Linux/X11）之间还会自动同步截图和**复制图片**位图（无损 PNG：编码后 ≤32 MiB、单边 ≤16,384 px、RGBA ≤64 MiB，经中转同受 `AIRHAND_MAX_FILE_SIZE` 约束；在文件管理器里复制 PNG 仍按普通文件传输；网页/手机/旧端按各自文件方式接收 `clipboard.png`）。文件/文件夹按需传输（经中转受 `AIRHAND_MAX_FILE_SIZE` 限制，[直连](architecture.zh-CN.md#直连)不限）。网页端按 `Ctrl+V`/拖放发送，点击顶部提示下载（非 FS API 浏览器限 ≤1 GiB ZIP）。Android 走剪贴板/保存到下载与系统分享；Mac 使用菜单栏**接收文件到…**。详见[已知限制](limitations.zh-CN.md)。
 
 ### 麦克风
 

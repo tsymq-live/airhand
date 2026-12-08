@@ -851,6 +851,9 @@ impl Platform for Desktop {
             Tick::Clipboard => {
                 if !crate::client_settings::allow_clipboard_sync() {
                     self.clip.skip_current();
+                    if let Some(f) = &self.files {
+                        f.remote_cleared();
+                    }
                     return Ok(());
                 }
                 match self.clip.poll() {
@@ -860,6 +863,11 @@ impl Platform for Desktop {
                         }
                         if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
                             warn!(session_id, "dropped a clipboard update: {e:#}");
+                        }
+                    }
+                    Some(Clip::Image { png, .. }) => {
+                        if let Some(f) = &self.files {
+                            f.offer_image(png);
                         }
                     }
                     Some(Clip::Files(paths)) => {
