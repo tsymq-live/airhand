@@ -369,7 +369,8 @@ pub fn cli() -> Option<i32> {
     }
 }
 
-/// Windows 被标记成了 Windows To Go，用不了硬件编码（见 `mf::windows_to_go`）
+/// Windows 被标记成了 Windows To Go 时 Media Foundation 硬件编码器不可用（见 `mf::windows_to_go`）；
+/// 原生 NVENC / AMF 不受影响，具体是否阻塞当前显卡的硬件编码由 `host::gpu::windows_to_go_blocks_hw_encode` 判定。
 #[cfg(windows)]
 pub fn windows_to_go() -> bool {
     mf::windows_to_go()

@@ -15,7 +15,7 @@
 ## Windows
 
 - Console session only (no RDP); no `Ctrl+Alt+Del` (`SendSAS` unimplemented).
-- `PortableOperatingSystem != 0` (Windows To Go flag in `HKLM\SYSTEM\CurrentControlSet\Control`) disables Media Foundation hardware encoders (software OpenH264 fallback); reset to `0` and reboot if not booting from USB.
+- `PortableOperatingSystem != 0` (Windows To Go flag in `HKLM\SYSTEM\CurrentControlSet\Control`) disables Media Foundation hardware encoders, causing Media Foundation-dependent GPUs (Intel, Qualcomm, NVIDIA AV1, or GPUs without native NVENC/AMF DLLs) to fall back to software OpenH264 when no native hardware encoder is available; native NVENC (NVIDIA H.264/H.265) and AMF (AMD H.264/H.265/AV1) are unaffected. Reset to `0` and reboot if not booting from USB.
 - Clipboard folders enforce a 259-char relative path cap and skip links; service file-list transfers require the tray process to be running (text and bitmaps sync without it). Debug builds run in the tray (no UAC/lock-screen access).
 - [Virtual display](usage.md#virtual-display) (MttVDD) requires all-users install on x64 (SignPath Foundation cert; blocked on Windows 11 ARM64, coexists with another `Root\MttVDD` like Sunshine via an isolated device instance and temporary `VDDPATH` lease, no HDR). Toggling VDD briefly pauses video and may rearrange windows.
 - Privacy mode cannot block local `Ctrl+Alt+Del`, lid/power sleep, or local speakers; Modern Standby on battery ends display/sleep power requests 5 min after sleep timeout.

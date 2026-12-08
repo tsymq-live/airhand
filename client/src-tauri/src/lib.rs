@@ -1790,7 +1790,10 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         None
     };
     #[cfg(windows)]
-    let windows_to_go = host::encoder::windows_to_go();
+    let windows_to_go = host::gpu::windows_to_go_blocks_hw_encode(
+        host::encoder::windows_to_go(),
+        st.host.gpu.as_ref(),
+    );
     #[cfg(not(windows))]
     let windows_to_go = false;
     #[cfg(windows)]

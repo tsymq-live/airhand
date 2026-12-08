@@ -15,7 +15,7 @@
 ## Windows
 
 - 仅控制物理控制台会话（不支持 RDP）；暂不支持发送 `Ctrl+Alt+Del`（需 `SendSAS`）。
-- 注册表 `HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem != 0`（Windows To Go 标记）会禁用 Media Foundation 硬编并回退 OpenH264，非 U 盘系统请改为 `0` 并重启。
+- 注册表 `HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem != 0`（Windows To Go 标记）会禁用 Media Foundation 硬编，使依赖 Media Foundation 的显卡（如 Intel、Qualcomm、NVIDIA AV1 或缺少原生 NVENC/AMF DLL 的显卡）在无可用原生硬编时回退 OpenH264；原生 NVENC（NVIDIA H.264/H.265）与 AMF（AMD H.264/H.265/AV1）不受影响，非 U 盘系统请改为 `0` 并重启。
 - 剪贴板文件夹路径上限 259 字符且跳过链接；系统服务下文件列表传输依赖托盘运行（文本和位图不依赖托盘）。调试版无 SYSTEM 权限（看不到 UAC/锁屏）。
 - [虚拟显示器](usage.zh-CN.md#虚拟显示器)（MttVDD）仅 x64 全用户安装可用（SignPath 签名，ARM64 不可用；与已装的 Sunshine 等 `Root\MttVDD` 实例共存时通过独立设备实例与临时切换 `VDDPATH` 协同工作；不支持 HDR），切换时画面短暂停顿。
 - 防窥挡不住本机 `Ctrl+Alt+Del`、合盖/电源键睡眠与本机扬声器；支持现代待机的机器用电池会在睡眠超时 5 分钟后终止电源请求。
