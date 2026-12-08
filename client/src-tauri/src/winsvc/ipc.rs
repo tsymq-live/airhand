@@ -112,6 +112,9 @@ pub enum ToAgent {
     SaveKeyboard {
         keyboard: crate::client_settings::KeyboardSettings,
     },
+    SaveGamepad {
+        gamepad: crate::client_settings::GamepadSettings,
+    },
     SaveSecurity {
         security: crate::client_settings::StoredSecurityConfig,
         lock_on_end: bool,
@@ -649,6 +652,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 warn!("can't save keyboard settings: {e:#}");
             }
         }
+        ToAgent::SaveGamepad { gamepad } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_gamepad(&gamepad)).await;
+            if let Ok(Err(e)) | Err(e) = r.map_err(|e| anyhow::anyhow!(e)) {
+                warn!("can't save gamepad settings: {e:#}");
+            }
+        }
         ToAgent::SaveSecurity {
             security,
             lock_on_end,
@@ -719,8 +729,11 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
         }
         ToAgent::RefreshDrivers => {
             let hub = hub.clone();
-            if let Err(e) =
-                tokio::task::spawn_blocking(move || crate::host::drivers::refresh(&hub)).await
+            if let Err(e) = tokio::task::spawn_blocking(move || {
+                crate::host::drivers::refresh(&hub);
+                crate::host::gamepad::probe();
+            })
+            .await
             {
                 warn!("can't refresh driver status: {e}");
             }

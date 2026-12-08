@@ -15,6 +15,7 @@ import type {
   ConnectOptions,
   DeviceGroup,
   DisplaySettings,
+  GamepadSettings,
   LockVerifyResult,
   LoginOutcome,
   OwnedDevice,
@@ -32,6 +33,7 @@ import type {
 } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
 import { ENHANCE_LEVELS } from "../enhance";
+import { sanitizeGamepadSettings } from "../gamepad";
 import { getLang } from "../i18n";
 import { defaultKeyboardSettings, sanitizeKeyboardSettings, type KeyboardSettings } from "../keyboard-settings";
 import { SCROLL_STYLES } from "../scroll-style";
@@ -47,6 +49,7 @@ const CLIPBOARD_POLL_MS = 1000;
 
 const WEB_DISPLAY_KEY = "airhand.display.v1";
 const WEB_KEYBOARD_KEY = "airhand.keyboard.v1";
+const WEB_GAMEPAD_KEY = "airhand.gamepad.v1";
 const WEB_SECURITY_KEY = "airhand.webSecurity.v1";
 const WEB_LOCK_MAX_FAILS = 5;
 const WEB_LOCK_COOLDOWN_MS = 30_000;
@@ -100,6 +103,10 @@ function loadWebDisplay(): DisplaySettings {
 
 function loadWebKeyboard(): KeyboardSettings {
   return sanitizeKeyboardSettings(readJsonStorage<KeyboardSettings>(WEB_KEYBOARD_KEY));
+}
+
+function loadWebGamepad(): GamepadSettings {
+  return sanitizeGamepadSettings(readJsonStorage<GamepadSettings>(WEB_GAMEPAD_KEY));
 }
 
 function loadWebSecurity(): StoredWebSecurity {
@@ -197,6 +204,7 @@ function buildWebSnapshot(): AllSettingsSnapshot {
   return {
     display: loadWebDisplay(),
     keyboard: loadWebKeyboard(),
+    gamepad: loadWebGamepad(),
     security: webSecurityView(sec),
     proxy: {
       mode: "none",
@@ -353,6 +361,12 @@ class WebConsole extends ConsoleLink implements Backend {
     setKeyboard: async (keyboard) => {
       const clean = sanitizeKeyboardSettings(keyboard ?? defaultKeyboardSettings());
       writeJsonStorage(WEB_KEYBOARD_KEY, clean);
+      this.notifySettings();
+      return clean;
+    },
+    setGamepad: async (gamepad) => {
+      const clean = sanitizeGamepadSettings(gamepad);
+      writeJsonStorage(WEB_GAMEPAD_KEY, clean);
       this.notifySettings();
       return clean;
     },

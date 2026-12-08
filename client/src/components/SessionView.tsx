@@ -445,18 +445,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {s.gamepadState !== null && pads.length > 0 && (
+          {s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
             <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "gamepad" ? "on" : ""}`} title={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")} onClick={() => toggleMenu("gamepad")}>
+              <button className={`tb-btn ${menu === "gamepad" ? "on" : ""}`} title={pads.length > 0 && s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")} onClick={() => toggleMenu("gamepad")}>
                 <IconController size={16} /><span>{t("session.gamepad")}</span>
-                {s.gamepadEnabled && s.gamepadState !== "ready" ? <span className="tb-dot warn" /> : s.gamepadSendable && <span className="tb-dot" />}
+                {pads.length > 0 && (s.gamepadEnabled && s.gamepadState !== "ready" ? <span className="tb-dot warn" /> : s.gamepadSendable && <span className="tb-dot" />)}
               </button>
               {menu === "gamepad" && (
                 <Dropdown onClose={closeMenu} className="audio-menu">
                   <MenuToggle checked={s.gamepadEnabled} onChange={(v) => s.setGamepadEnabled(v)} label={<>{t("gamepad.send")}<span className="muted small block">{gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}</span></>} />
                   <div className="dd-sep" />
-                  <div className="dd-foot muted small">{t("gamepad.pads")}</div>
-                  {pads.map((p) => <div key={p.pad} className="dd-foot small">{t("gamepad.pad", { n: p.pad + 1, name: p.name })}{!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}</div>)}
+                  {pads.length === 0 ? (
+                    <div className="dd-foot muted small">{t("gamepad.none")}</div>
+                  ) : (
+                    <>
+                      <div className="dd-foot muted small">{t("gamepad.pads")}</div>
+                      {pads.map((p) => <div key={p.pad} className="dd-foot small">{t("gamepad.pad", { n: p.pad + 1, name: p.name })}{!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}</div>)}
+                    </>
+                  )}
                   <div className="dd-sep" />
                   <div className="dd-foot muted small">{t("gamepad.note")}</div>
                 </Dropdown>

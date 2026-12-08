@@ -42,9 +42,9 @@ use toml_edit::{DocumentMut, Item};
 use tracing::{error, info, warn};
 
 use crate::client_settings::{
-    CustomHotkeyRule, DisplaySettings, HotkeyPassthroughSettings, KeyboardSettings,
-    MacKeymapSettings, PairingRefresh, ProxyConfig, ProxyMode, StoredSecurityConfig,
-    now_unix_secs,
+    CustomHotkeyRule, DisplaySettings, GamepadSettings, HotkeyPassthroughSettings,
+    KeyboardSettings, MacKeymapSettings, PairingRefresh, ProxyConfig, ProxyMode,
+    StoredSecurityConfig, now_unix_secs,
 };
 use crate::i18n::Lang;
 
@@ -146,6 +146,7 @@ pub struct Settings {
     pub vaapi_device: Option<String>,
     pub display: DisplaySettings,
     pub keyboard: KeyboardSettings,
+    pub gamepad: GamepadSettings,
     pub security: StoredSecurityConfig,
     pub proxy: ProxyConfig,
     pub pairing_updated_at: u64,
@@ -174,6 +175,7 @@ impl Default for Settings {
             vaapi_device: None,
             display: DisplaySettings::default(),
             keyboard: KeyboardSettings::default(),
+            gamepad: GamepadSettings::default(),
             security: StoredSecurityConfig::default(),
             proxy: ProxyConfig::default(),
             pairing_updated_at: 0,
@@ -335,6 +337,7 @@ fn parse(text: &str) -> Result<Settings> {
     }
     s.display = parse_display(&doc);
     s.keyboard = parse_keyboard(&doc);
+    s.gamepad = parse_gamepad(&doc);
     s.security = parse_security(&doc);
     s.proxy = parse_proxy(&doc);
     Ok(s)
@@ -348,6 +351,9 @@ static DISPLAY_CACHE: LazyLock<RwLock<DisplaySettings>> =
 
 static KEYBOARD_CACHE: LazyLock<RwLock<KeyboardSettings>> =
     LazyLock::new(|| RwLock::new(settings().keyboard.clone()));
+
+static GAMEPAD_CACHE: LazyLock<RwLock<GamepadSettings>> =
+    LazyLock::new(|| RwLock::new(settings().gamepad.clone()));
 
 static SECURITY_CACHE: LazyLock<RwLock<StoredSecurityConfig>> =
     LazyLock::new(|| RwLock::new(settings().security.clone()));
@@ -368,6 +374,13 @@ pub fn display_settings() -> DisplaySettings {
 
 pub fn keyboard_settings() -> KeyboardSettings {
     KEYBOARD_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn gamepad_settings() -> GamepadSettings {
+    GAMEPAD_CACHE
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
@@ -453,6 +466,11 @@ pub fn apply_display(d: &DisplaySettings) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_keyboard(k: &KeyboardSettings) {
     *KEYBOARD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = k.sanitized();
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn apply_gamepad(g: &GamepadSettings) {
+    *GAMEPAD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = g.sanitized();
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -911,6 +929,7 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         "account",
         "display",
         "keyboard",
+        "gamepad",
         "security",
         "proxy",
     ] {
@@ -1731,6 +1750,41 @@ fn write_keyboard_in_doc(doc: &mut DocumentMut, clean: &KeyboardSettings) -> Res
         }
         kt.insert("custom_hotkeys", Item::ArrayOfTables(arr));
     }
+    Ok(())
+}
+
+fn parse_gamepad(doc: &DocumentMut) -> GamepadSettings {
+    let Some(t) = doc.get("gamepad").and_then(Item::as_table_like) else {
+        return GamepadSettings::default();
+    };
+    let mut g = GamepadSettings::default();
+    if let Some(v) = t.get("rumble_enabled").and_then(Item::as_bool) {
+        g.rumble_enabled = v;
+    }
+    if let Some(v) = t.get("rumble_intensity").and_then(Item::as_integer) {
+        g.rumble_intensity = v.clamp(0, 255) as u8;
+    }
+    if let Some(v) = t.get("deadzone").and_then(Item::as_integer) {
+        g.deadzone = v.clamp(0, 255) as u8;
+    }
+    g.sanitized()
+}
+
+pub fn save_gamepad(g: &GamepadSettings) -> Result<()> {
+    let clean = g.sanitized();
+    edit(|doc| write_gamepad_in_doc(doc, &clean))?;
+    *GAMEPAD_CACHE.write().unwrap_or_else(|e| e.into_inner()) = clean;
+    Ok(())
+}
+
+fn write_gamepad_in_doc(doc: &mut DocumentMut, clean: &GamepadSettings) -> Result<()> {
+    let item = doc.entry("gamepad").or_insert_with(|| Item::Table(toml_edit::Table::new()));
+    let t = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("`gamepad` in config.toml must be a table"))?;
+    t["rumble_enabled"] = toml_edit::value(clean.rumble_enabled);
+    t["rumble_intensity"] = toml_edit::value(i64::from(clean.rumble_intensity));
+    t["deadzone"] = toml_edit::value(i64::from(clean.deadzone));
     Ok(())
 }
 
@@ -3588,6 +3642,16 @@ mod tests {
         let kb_clean = kb.sanitized();
         write_keyboard_in_doc(&mut doc, &kb_clean).unwrap();
 
+        let gp = GamepadSettings {
+            rumble_enabled: false,
+            rumble_intensity: 140,
+            deadzone: 40,
+        };
+        let gp_clean = gp.sanitized();
+        assert_eq!(gp_clean.rumble_intensity, 100);
+        assert_eq!(gp_clean.deadzone, 25);
+        write_gamepad_in_doc(&mut doc, &gp_clean).unwrap();
+
         let hash = crate::client_settings::hash_lock_password("pass1234").unwrap();
         let sec = StoredSecurityConfig {
             allow_remote_control: false,
@@ -3626,6 +3690,7 @@ mod tests {
         assert!(parsed.keyboard.passthrough.console_tab_switch);
         assert_eq!(parsed.keyboard.mac.remote_ctrl, "meta");
         assert_eq!(parsed.keyboard.custom_hotkeys.len(), 1);
+        assert_eq!(parsed.gamepad, gp_clean);
         assert_eq!(parsed.security, sec_clean);
         assert_eq!(parsed.proxy, proxy);
         assert!(!parsed.privacy_mode);
@@ -3634,9 +3699,16 @@ mod tests {
         let after = parse(&regen).unwrap();
         assert_eq!(after.display, disp_clean);
         assert_eq!(after.keyboard, parsed.keyboard);
+        assert_eq!(after.gamepad, gp_clean);
         assert_eq!(after.security, sec_clean);
         assert_eq!(after.proxy, proxy);
         assert!(!after.privacy_mode);
+
+        let out_of_range = "[gamepad]\nrumble_enabled = true\nrumble_intensity = 999\ndeadzone = -5\n";
+        let clamped = parse(out_of_range).unwrap().gamepad;
+        assert!(clamped.rumble_enabled);
+        assert_eq!(clamped.rumble_intensity, 100);
+        assert_eq!(clamped.deadzone, 0);
     }
 
     #[test]

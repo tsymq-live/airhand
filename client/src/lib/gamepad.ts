@@ -3,8 +3,40 @@ import type { InputEvent } from "./api";
 export const MAX_PADS = 4;
 const POLL_MS = 4;
 export const STICK_STEP = 64;
+export const MAX_DEADZONE = 25;
 const RUMBLE_MS = 5000;
 const RUMBLE_REFRESH_MS = 4000;
+
+export interface GamepadSettings {
+  rumbleEnabled: boolean;
+  rumbleIntensity: number;
+  deadzone: number;
+}
+
+export function defaultGamepadSettings(): GamepadSettings {
+  return {
+    rumbleEnabled: true,
+    rumbleIntensity: 100,
+    deadzone: 0,
+  };
+}
+
+export function sanitizeGamepadSettings(raw?: Partial<GamepadSettings> | null): GamepadSettings {
+  const def = defaultGamepadSettings();
+  const rumbleIntensity =
+    typeof raw?.rumbleIntensity === "number" && Number.isFinite(raw.rumbleIntensity)
+      ? Math.max(0, Math.min(100, Math.round(raw.rumbleIntensity)))
+      : def.rumbleIntensity;
+  const deadzone =
+    typeof raw?.deadzone === "number" && Number.isFinite(raw.deadzone)
+      ? Math.max(0, Math.min(MAX_DEADZONE, Math.round(raw.deadzone)))
+      : def.deadzone;
+  return {
+    rumbleEnabled: typeof raw?.rumbleEnabled === "boolean" ? raw.rumbleEnabled : def.rumbleEnabled,
+    rumbleIntensity,
+    deadzone,
+  };
+}
 
 export const BUTTONS = {
   dpadUp: 0x0001,
@@ -50,9 +82,28 @@ const atRest = (s: PadState) => (Object.keys(REST) as (keyof PadState)[]).every(
 
 type ButtonLike = Pick<GamepadButton, "pressed" | "value">;
 
+function clampAxis(v: number | undefined): number {
+  return Math.max(-1, Math.min(1, Number.isFinite(v) ? (v as number) : 0));
+}
+
 function stick(v: number | undefined): number {
-  const x = Math.max(-1, Math.min(1, Number.isFinite(v) ? (v as number) : 0));
+  const x = clampAxis(v);
   return Math.round(x < 0 ? x * 32768 : x * 32767) || 0;
+}
+
+export function applyStickDeadzone(
+  rawX: number | undefined,
+  rawY: number | undefined,
+  deadzonePct = 0,
+): [number, number] {
+  const x = clampAxis(rawX);
+  const y = clampAxis(rawY);
+  const dz = Math.max(0, Math.min(MAX_DEADZONE, Number.isFinite(deadzonePct) ? deadzonePct : 0)) / 100;
+  if (dz <= 0) return [stick(x), stick(y)];
+  const mag = Math.hypot(x, y);
+  if (mag <= dz) return [0, 0];
+  const scaled = Math.min(1, (mag - dz) / (1 - dz));
+  return [stick((x / mag) * scaled), stick((y / mag) * scaled)];
 }
 
 function trigger(b: ButtonLike | undefined): number {
@@ -61,19 +112,24 @@ function trigger(b: ButtonLike | undefined): number {
   return Math.round(Math.max(0, Math.min(1, v)) * 255);
 }
 
-export function readPad(gp: { buttons: readonly ButtonLike[]; axes: readonly number[] }): PadState {
+export function readPad(
+  gp: { buttons: readonly ButtonLike[]; axes: readonly number[] },
+  deadzone = 0,
+): PadState {
   let buttons = 0;
   STANDARD.forEach((bit, i) => {
     if (bit !== null && gp.buttons[i]?.pressed) buttons |= bit;
   });
+  const [leftX, leftY] = applyStickDeadzone(gp.axes[0], -(gp.axes[1] ?? 0), deadzone);
+  const [rightX, rightY] = applyStickDeadzone(gp.axes[2], -(gp.axes[3] ?? 0), deadzone);
   return {
     buttons,
     leftTrigger: trigger(gp.buttons[6]),
     rightTrigger: trigger(gp.buttons[7]),
-    leftX: stick(gp.axes[0]),
-    leftY: stick(-(gp.axes[1] ?? 0)),
-    rightX: stick(gp.axes[2]),
-    rightY: stick(-(gp.axes[3] ?? 0)),
+    leftX,
+    leftY,
+    rightX,
+    rightY,
   };
 }
 
@@ -106,6 +162,14 @@ export interface LocalPad {
   rumble: boolean;
 }
 
+export interface InspectedPad extends LocalPad {
+  state: PadState;
+  rawLeftX: number;
+  rawLeftY: number;
+  rawRightX: number;
+  rawRightY: number;
+}
+
 export interface Source {
   getGamepads(): readonly (Gamepad | null)[];
 }
@@ -121,6 +185,7 @@ export class GamepadHub {
   private readonly slots: (number | null)[] = Array(MAX_PADS).fill(null);
   private readonly sent: (PadState | null)[] = Array(MAX_PADS).fill(null);
   private readonly rumbles: ({ large: number; small: number; at: number } | null)[] = Array(MAX_PADS).fill(null);
+  private settings: GamepadSettings = defaultGamepadSettings();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly listeners = new Set<() => void>();
   version = 0;
@@ -147,6 +212,70 @@ export class GamepadHub {
       if (gp) out.push({ pad, name: gp.id, rumble: !!this.actuator(gp)?.playEffect });
     });
     return out;
+  }
+
+  getSettings(): GamepadSettings {
+    return { ...this.settings };
+  }
+
+  setSettings(next?: Partial<GamepadSettings> | null) {
+    const clean = sanitizeGamepadSettings(next);
+    const prev = this.settings;
+    if (
+      prev.rumbleEnabled === clean.rumbleEnabled &&
+      prev.rumbleIntensity === clean.rumbleIntensity &&
+      prev.deadzone === clean.deadzone
+    ) {
+      return;
+    }
+    this.settings = clean;
+    if (prev.rumbleEnabled !== clean.rumbleEnabled || prev.rumbleIntensity !== clean.rumbleIntensity) {
+      this.rumbles.forEach((r, pad) => {
+        if (r) this.applyRumble(pad, performance.now());
+      });
+    }
+    if (prev.deadzone !== clean.deadzone && this.target) {
+      this.poll();
+    }
+  }
+
+  inspect(): InspectedPad[] {
+    const all = this.gamepads();
+    this.scan(all);
+    const out: InspectedPad[] = [];
+    this.slots.forEach((index, pad) => {
+      const gp = index === null ? undefined : all.find((g) => g.index === index);
+      if (!gp) return;
+      out.push({
+        pad,
+        name: gp.id,
+        rumble: !!this.actuator(gp)?.playEffect,
+        state: readPad(gp, this.settings.deadzone),
+        rawLeftX: clampAxis(gp.axes[0]),
+        rawLeftY: clampAxis(-(gp.axes[1] ?? 0)),
+        rawRightX: clampAxis(gp.axes[2]),
+        rawRightY: clampAxis(-(gp.axes[3] ?? 0)),
+      });
+    });
+    return out;
+  }
+
+  testRumble(pad: number, durationMs = 400): boolean {
+    const scale = this.settings.rumbleEnabled ? this.settings.rumbleIntensity / 100 : 0;
+    if (scale <= 0 || pad < 0 || pad >= MAX_PADS) return false;
+    const index = this.slots[pad];
+    const gp = index === null ? undefined : this.gamepads().find((g) => g.index === index);
+    const act = gp && this.actuator(gp);
+    if (!act?.playEffect) return false;
+    void act
+      .playEffect("dual-rumble", {
+        startDelay: 0,
+        duration: durationMs,
+        strongMagnitude: 0.75 * scale,
+        weakMagnitude: 0.5 * scale,
+      })
+      .catch(() => {});
+    return true;
   }
 
   subscribe = (fn: () => void) => {
@@ -240,7 +369,7 @@ export class GamepadHub {
     this.slots.forEach((index, pad) => {
       const gp = index === null ? undefined : all.find((g) => g.index === index);
       if (!gp) return;
-      const state = readPad(gp);
+      const state = readPad(gp, this.settings.deadzone);
       const prev = this.sent[pad];
       if (changed(prev, state)) {
         if (!prev || prev.buttons !== state.buttons) urgent = true;
@@ -295,13 +424,19 @@ export class GamepadHub {
     const act = gp && this.actuator(gp);
     if (!act?.playEffect) return;
     const r = this.rumbles[pad];
-    if (!r) {
+    const scale = this.settings.rumbleEnabled ? this.settings.rumbleIntensity / 100 : 0;
+    if (!r || scale <= 0) {
       void (act.reset?.() ?? act.playEffect("dual-rumble", { duration: 0, strongMagnitude: 0, weakMagnitude: 0 })).catch(() => {});
       return;
     }
     r.at = now;
     void act
-      .playEffect("dual-rumble", { startDelay: 0, duration: RUMBLE_MS, strongMagnitude: r.large / 255, weakMagnitude: r.small / 255 })
+      .playEffect("dual-rumble", {
+        startDelay: 0,
+        duration: RUMBLE_MS,
+        strongMagnitude: (r.large / 255) * scale,
+        weakMagnitude: (r.small / 255) * scale,
+      })
       .catch(() => {});
   }
 

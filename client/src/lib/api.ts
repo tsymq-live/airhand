@@ -6,12 +6,13 @@ import type { MediaView, ViewOutput } from "./console";
 import type { DevicePrefs } from "./device-prefs";
 import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
+import type { GamepadSettings } from "./gamepad";
 import type { GpuInfo, GpuPreference, GpuStatus } from "./gpu";
 import type { Lang } from "./i18n";
 import type { KeyboardSettings } from "./keyboard-settings";
 import type { ScrollStyle } from "./scroll-style";
 
-export type { GpuInfo, GpuPreference, GpuStatus };
+export type { GamepadSettings, GpuInfo, GpuPreference, GpuStatus };
 export type Codec = "h264" | "h265" | "av1";
 
 export interface QualitySettings {
@@ -580,6 +581,7 @@ export interface HostRuntimeView {
 export interface AllSettingsSnapshot {
   display: DisplaySettings;
   keyboard: KeyboardSettings;
+  gamepad: GamepadSettings;
   security: SecuritySettingsView;
   proxy: ProxySettingsView;
   host: HostRuntimeView;
@@ -596,6 +598,7 @@ export type HostSettingsAction =
   | "setPauseAwdl"
   | "repairAwdl"
   | "refreshDrivers"
+  | "installUsbip"
   | "openPermissionScreen"
   | "openPermissionInput"
   | "uninstall";
@@ -605,6 +608,7 @@ export interface ClientSettingsBackend {
   onChanged(cb: (s: AllSettingsSnapshot) => void): () => void;
   setDisplay(display: DisplaySettings): Promise<DisplaySettings>;
   setKeyboard(keyboard: KeyboardSettings): Promise<KeyboardSettings>;
+  setGamepad(gamepad: GamepadSettings): Promise<GamepadSettings>;
   setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
   setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
   verifyLockPassword(password: string): Promise<LockVerifyResult>;

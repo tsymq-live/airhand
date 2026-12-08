@@ -19,10 +19,15 @@ function loadLib(file: string, sandbox: object, exports: string[]) {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function mkSnapshot(hostOver: Record<string, unknown> = {}, securityOver: Record<string, unknown> = {}) {
+function mkSnapshot(
+  hostOver: Record<string, unknown> = {},
+  securityOver: Record<string, unknown> = {},
+  gamepadOver: Record<string, unknown> = {},
+) {
   return {
     display: { enhance: "off", localCursor: true, scrollStyle: "auto" },
     keyboard: {},
+    gamepad: { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0, ...gamepadOver },
     security: {
       allowRemoteControl: true,
       pairingRefresh: "never",
@@ -90,6 +95,8 @@ function deferred<T>() {
 function settingsHarness() {
   const lsMap = new Map<string, string>();
   const hostActionCalls: { action: string; value?: boolean }[] = [];
+  const gamepadCalls: any[] = [];
+  const setGamepadSynced: any[] = [];
   let onChangedCb: ((s: any) => void) | null = null;
   let getImpl: () => Promise<any> = async () => mkSnapshot({ code: 123456, pairing: "654321" });
   let hostActionImpl: (action: string, value?: boolean) => Promise<any> = async (action) =>
@@ -133,6 +140,11 @@ function settingsHarness() {
     supportedDecoders: async () => ["h264"],
     sessionHotkeys: {},
     devices: {},
+    gamepads: {
+      setSettings: (g: any) => {
+        setGamepadSynced.push(g);
+      },
+    },
     api: {
       kind: "desktop",
       settings: {
@@ -142,6 +154,10 @@ function settingsHarness() {
           return () => {
             onChangedCb = null;
           };
+        },
+        setGamepad: (g: any) => {
+          gamepadCalls.push(g);
+          return setGamepadImpl(g);
         },
         setSecurity: (patch: any) => setSecurityImpl(patch),
         setLockPassword: (cur: string | null, next: string | null) => setLockPasswordImpl(cur, next),
@@ -154,6 +170,7 @@ function settingsHarness() {
     toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
   };
 
+  let setGamepadImpl: (g: any) => Promise<any> = async (g) => ({ ...g });
   let setSecurityImpl: (patch: any) => Promise<any> = async (patch) => mkSnapshot({}, patch).security;
   let setLockPasswordImpl: (cur: string | null, next: string | null) => Promise<any> = async (_cur, next) =>
     mkSnapshot({}, {
@@ -167,6 +184,7 @@ function settingsHarness() {
     "refreshSettings",
     "runHostSettingsAction",
     "lockApp",
+    "saveGamepadSettings",
     "saveSecuritySettings",
     "setAppLockPassword",
   ]);
@@ -174,12 +192,17 @@ function settingsHarness() {
   return {
     sandbox,
     hostActionCalls,
+    gamepadCalls,
+    setGamepadSynced,
     emitChanged: (snap: any) => onChangedCb?.(snap),
     setGetImpl: (fn: () => Promise<any>) => {
       getImpl = fn;
     },
     setHostActionImpl: (fn: (action: string, value?: boolean) => Promise<any>) => {
       hostActionImpl = fn;
+    },
+    setSetGamepadImpl: (fn: (g: any) => Promise<any>) => {
+      setGamepadImpl = fn;
     },
     setSecurityImpl: (fn: (patch: any) => Promise<any>) => {
       setSecurityImpl = fn;
@@ -535,6 +558,7 @@ function connectCancelHarness() {
     matchedDecoderProfiles: () => ({}),
     supportedDecoders: async () => ["h264"],
     sessionHotkeys: {},
+    gamepads: { setSettings: () => {} },
     RemoteSession: FakeRemoteSession,
     api: {
       kind: "desktop",
@@ -733,4 +757,41 @@ test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性
 
   unlisten();
 });
+
+test("saveGamepadSettings、settings-changed 与 installUsbip hostAction 同步工作", async () => {
+  const h = settingsHarness();
+  h.setGetImpl(async () => mkSnapshot({}, {}, { rumbleEnabled: true, rumbleIntensity: 85, deadzone: 5 }));
+  const unlisten = h.sandbox.initSettings();
+  await tick();
+
+  assert.deepEqual(h.setGamepadSynced.at(-1), { rumbleEnabled: true, rumbleIntensity: 85, deadzone: 5 });
+
+  h.emitChanged(mkSnapshot({}, {}, { rumbleEnabled: false, rumbleIntensity: 40, deadzone: 12 }));
+  assert.deepEqual(h.sandbox.store.get().settings.gamepad, { rumbleEnabled: false, rumbleIntensity: 40, deadzone: 12 });
+  assert.deepEqual(h.setGamepadSynced.at(-1), { rumbleEnabled: false, rumbleIntensity: 40, deadzone: 12 });
+
+  h.setSetGamepadImpl(async (g) => ({ ...g, rumbleIntensity: Math.min(100, g.rumbleIntensity) }));
+  const saved = await h.sandbox.saveGamepadSettings({ rumbleEnabled: true, rumbleIntensity: 120, deadzone: 8 });
+  assert.deepEqual(saved, { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 8 });
+  assert.deepEqual(h.gamepadCalls, [{ rumbleEnabled: true, rumbleIntensity: 120, deadzone: 8 }]);
+  assert.deepEqual(h.sandbox.store.get().settings.gamepad, { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 8 });
+  assert.deepEqual(h.setGamepadSynced.at(-1), { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 8 });
+
+  h.setHostActionImpl(async (action) =>
+    mkSnapshot({
+      drivers: action === "installUsbip"
+        ? {
+            virtualDisplay: { name: "MttVDD", installState: "notInstalled", runState: "unavailable", needsReboot: false, activeCount: 0 },
+            usbip: { name: "usbip-win2", installState: "installed", runState: "running", needsReboot: false, activeCount: 0 },
+          }
+        : null,
+    }),
+  );
+  const afterInstall = await h.sandbox.runHostSettingsAction("installUsbip");
+  assert.equal(afterInstall.host.drivers.usbip.installState, "installed");
+  assert.equal(h.hostActionCalls.at(-1)?.action, "installUsbip");
+
+  unlisten();
+});
+
 

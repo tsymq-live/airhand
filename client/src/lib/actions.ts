@@ -43,6 +43,7 @@ import {
   type DevicePrefs,
 } from "./device-prefs";
 import * as devices from "./devices";
+import { gamepads, type GamepadSettings } from "./gamepad";
 import { defaultKeyboardSettings, keyboardLockCodes, type KeyboardSettings } from "./keyboard-settings";
 import { IS_REMOTE_WINDOW, OS } from "./platform";
 import { DEFAULT_PRESET, presetSettings } from "./presets";
@@ -1225,6 +1226,7 @@ let settingsEventSeq = 0;
 
 function applySettingsSnapshot(snap: AllSettingsSnapshot) {
   store.setSettings(snap);
+  if (snap.gamepad) gamepads.setSettings(snap.gamepad);
   disableClipboardSyncIfDisallowed(snap.security);
   if (!snap.security.hasLockPassword || !snap.security.appLockEnabled) store.setAppLocked(false);
   if (store.get().immersive) void syncKeyboardLock(true);
@@ -1275,6 +1277,13 @@ export async function saveKeyboardSettings(keyboard: KeyboardSettings): Promise<
   if (!api.settings) return null;
   const saved = patchSettingsSlice("keyboard", await api.settings.setKeyboard(keyboard));
   if (store.get().immersive) await syncKeyboardLock(true);
+  return saved;
+}
+
+export async function saveGamepadSettings(gamepad: GamepadSettings): Promise<GamepadSettings | null> {
+  if (!api.settings) return null;
+  const saved = patchSettingsSlice("gamepad", await api.settings.setGamepad(gamepad));
+  gamepads.setSettings(saved);
   return saved;
 }
 

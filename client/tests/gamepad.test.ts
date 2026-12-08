@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BUTTONS, changed, GamepadHub, padEvent, readPad, STICK_STEP, type GamepadTarget } from "../src/lib/gamepad.ts";
+import {
+  applyStickDeadzone,
+  BUTTONS,
+  changed,
+  defaultGamepadSettings,
+  GamepadHub,
+  padEvent,
+  readPad,
+  sanitizeGamepadSettings,
+  STICK_STEP,
+  type GamepadTarget,
+} from "../src/lib/gamepad.ts";
 import type { InputEvent } from "../src/lib/api.ts";
 
 function fakePad(index: number, id = `pad ${index}`) {
@@ -157,3 +168,78 @@ test("标签页隐藏（visibilitychange -> hidden）：归零输入并停止震
     else (globalThis as any).document = prevDoc;
   }
 });
+
+test("sanitizeGamepadSettings 裁剪越界参数与非有限数值", () => {
+  assert.deepEqual(defaultGamepadSettings(), { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0 });
+  assert.deepEqual(sanitizeGamepadSettings(null), { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0 });
+  assert.deepEqual(
+    sanitizeGamepadSettings({ rumbleEnabled: false, rumbleIntensity: 140.4, deadzone: 99 }),
+    { rumbleEnabled: false, rumbleIntensity: 100, deadzone: 25 },
+  );
+  assert.deepEqual(
+    sanitizeGamepadSettings({ rumbleIntensity: -10, deadzone: -3 }),
+    { rumbleEnabled: true, rumbleIntensity: 0, deadzone: 0 },
+  );
+  assert.deepEqual(
+    sanitizeGamepadSettings({ rumbleIntensity: Number.NaN, deadzone: Number.POSITIVE_INFINITY }),
+    { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0 },
+  );
+});
+
+test("径向死区过滤微漂移并平滑重映射有效行程", () => {
+  assert.deepEqual(applyStickDeadzone(0.5, -0.5, 0), [16384, -16384]);
+  assert.deepEqual(applyStickDeadzone(0.06, 0.06, 10), [0, 0]);
+  assert.deepEqual(applyStickDeadzone(0.55, 0, 10), [16384, 0]);
+
+  const diag = applyStickDeadzone(0.6, 0.8, 10);
+  assert.equal(diag[0], Math.round(0.6 * 32767));
+  assert.equal(diag[1], Math.round(0.8 * 32767));
+
+  const p = fakePad(0);
+  p.axes.splice(0, 4, 0.05, -0.05, 0.55, 0);
+  const state = readPad(p, 10);
+  assert.equal(state.leftX, 0);
+  assert.equal(state.leftY, 0);
+  assert.equal(state.rightX, 16384);
+  assert.equal(state.rightY, 0);
+});
+
+test("GamepadHub 设置同步：缩放震动、实时更新/关闭震动、testRumble 与 inspect", () => {
+  const pad = fakePad(0);
+  const hub = new GamepadHub({ getGamepads: () => [pad] });
+  const t = target();
+  hub.setSettings({ rumbleEnabled: true, rumbleIntensity: 50, deadzone: 10 });
+  hub.claim(t);
+
+  hub.rumble(t, 0, 255, 51);
+  assert.deepEqual(pad.effects.at(-1), { large: 0.5, small: 0.1 });
+
+  hub.setSettings({ rumbleEnabled: true, rumbleIntensity: 20, deadzone: 10 });
+  assert.ok(Math.abs(pad.effects.at(-1)!.large - 0.2) < 1e-6);
+  assert.ok(Math.abs(pad.effects.at(-1)!.small - 0.04) < 1e-6);
+
+  hub.setSettings({ rumbleEnabled: false, rumbleIntensity: 20, deadzone: 10 });
+  assert.deepEqual(pad.effects.at(-1), { large: 0, small: 0 });
+  assert.equal(hub.testRumble(0), false);
+
+  hub.setSettings({ rumbleEnabled: true, rumbleIntensity: 80, deadzone: 10 });
+  assert.ok(Math.abs(pad.effects.at(-1)!.large - 0.8) < 1e-6);
+  assert.equal(hub.testRumble(0), true);
+  assert.ok(Math.abs(pad.effects.at(-1)!.large - 0.6) < 1e-6);
+  assert.ok(Math.abs(pad.effects.at(-1)!.small - 0.4) < 1e-6);
+
+  pad.axes.splice(0, 4, 0.05, -0.05, 0.55, -0.5);
+  pad.press(0, true);
+  const inspected = hub.inspect();
+  assert.equal(inspected.length, 1);
+  assert.equal(inspected[0].rawLeftX, 0.05);
+  assert.equal(inspected[0].rawLeftY, 0.05);
+  assert.equal(inspected[0].state.leftX, 0);
+  assert.equal(inspected[0].state.leftY, 0);
+  assert.equal(inspected[0].state.buttons, BUTTONS.a);
+  assert.ok(inspected[0].state.rightX > 0);
+  assert.ok(inspected[0].state.rightY > 0);
+
+  hub.release(t);
+});
+
