@@ -240,14 +240,14 @@ fn spawn_shell(size: TermSize, configured: Option<&str>) -> std::io::Result<Pty>
         .map(|s| PathBuf::from(s.trim()))
         .unwrap_or(user_shell);
     let (mut master, mut slave): (libc::c_int, libc::c_int) = (-1, -1);
-    let ws = winsize(size);
+    let mut ws = winsize(size);
     if unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &ws,
+            &raw mut ws,
         )
     } < 0
     {
