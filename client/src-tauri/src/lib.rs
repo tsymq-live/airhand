@@ -410,7 +410,7 @@ fn show_remote_window(app: &AppHandle) {
                 i18n::current().code(),
                 REMOTE
             ))
-            .inner_size(1360.0, 860.0)
+            .inner_size(1280.0, 812.0)
             .min_inner_size(820.0, 560.0)
             .maximizable(true)
             .resizable(true)

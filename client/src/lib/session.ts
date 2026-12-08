@@ -1215,7 +1215,9 @@ export class RemoteSession implements GamepadTarget {
     host.classList?.toggle("native", this.nativeScale);
     const dpr = devicePixelRatio || 1;
     const r = host.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) this.viewport = { w: Math.floor(r.width * dpr), h: Math.floor(r.height * dpr) };
+    if (r.width > 0 && r.height > 0) {
+      this.viewport = { w: Math.max(1, Math.round(r.width * dpr)), h: Math.max(1, Math.round(r.height * dpr)) };
+    }
     const area = this.nativeScale ? null : this.viewport;
     const zoom = this.nativeScale ? this.zoom : 1;
     const enhance = this.enhanceLevel;

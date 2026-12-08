@@ -58,3 +58,28 @@ test("显示：差不多大时 1:1，否则等比缩放", () => {
   assert.deepEqual(fitSize(1280, 720, 1920, 1080), { w: 1920, h: 1080, exact: false });
   assert.deepEqual(fitSize(1728, 1080, 1600, 1000), { w: 1600, h: 1000, exact: false });
 });
+
+test("显示：不因浮点误差或 .5 截断丢掉 1 像素", () => {
+  assert.equal(fitSize(1920, 1080, 1339, 900).w, 1339);
+  assert.deepEqual(fitSize(1920, 1080, 2040, 1148), { w: 2040, h: 1148, exact: false });
+  for (const [fw, fh, vw, vh] of [[1920, 1080, 1339, 900], [1920, 1080, 2040, 1148], [1600, 1000, 1360, 850]]) {
+    const fitted = fitSize(fw, fh, vw, vh);
+    assert.ok(fitted.w >= 1 && fitted.w <= vw);
+    assert.ok(fitted.h >= 1 && fitted.h <= vh);
+  }
+});
+
+test("默认远控窗口（1280×812 减去 44+48=92 顶栏）在各 DPI 下 16:9 画面零黑边铺满", () => {
+  const stageW = 1280;
+  const stageH = 812 - (44 + 48);
+  for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5]) {
+    const vw = Math.round(stageW * dpr);
+    const vh = Math.round(stageH * dpr);
+    for (const [rw, rh] of [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]]) {
+      const ms = viewMaxShort(rw, rh, vw, vh);
+      const [ew, eh] = targetSize(rw, rh, ms);
+      const fitted = fitSize(ew, eh, vw, vh);
+      assert.deepEqual({ w: fitted.w, h: fitted.h }, { w: vw, h: vh }, `dpr=${dpr} remote=${rw}x${rh}`);
+    }
+  }
+});

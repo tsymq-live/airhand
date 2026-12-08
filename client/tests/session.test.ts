@@ -49,7 +49,7 @@ function fakePopout(w: number, h: number) {
   return p;
 }
 
-function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>) {
+function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>, dpr = 1) {
   const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
@@ -59,7 +59,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
+    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
     nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,
@@ -1608,4 +1608,23 @@ test("原生 H.265 解码：建连携带 nativeDecode、WebCodecs 失败先切�
   assert.equal(sFb.settings.codec, "h264");
   assert.deepEqual(plain(sFb.toastNotice?.notice), { kind: "codecFallback", codec: "H.265", to: "H.264" });
   assert.equal(rFb.commands.some((c: any) => c.cmd === "settings" && c.settings.codec === "h264"), true);
+});
+
+test("小数倍 DPR 下按四舍五入计算视口物理尺寸，避免 1 像素截断黑边", () => {
+  const h = sessionHarness(undefined, 1.5);
+  const s = h.session;
+  Object.assign(s, {
+    sid: 7,
+    scaleMode: "fit",
+    interactive: true,
+    displays: [{ index: 0, name: "A", width: 1920, height: 1080 }],
+    frames: [{ w: 1920, h: 1080 }],
+    hostEl: { getBoundingClientRect: () => ({ width: 1360, height: 765.3333333333333 }) },
+    applyCursor() {},
+    emit() {},
+  });
+  s.layout();
+  assert.deepEqual(plain(s.viewport), { w: 2040, h: 1148 });
+  assert.equal(s.screen.style.width, `${2040 / 1.5}px`);
+  assert.equal(s.screen.style.height, `${1148 / 1.5}px`);
 });
