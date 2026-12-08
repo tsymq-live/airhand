@@ -397,56 +397,59 @@ impl VtEncoder {
         };
         let fps_num = CFNumber::new_i32(fps.max(1) as i32);
         let gop = CFNumber::new_i32(i32::MAX);
-        let set_opt = |key: &CFString, value: &CFType| {
-            if let Err(e) = me.set(key, value) {
-                tracing::debug!(?codec, "optional VideoToolbox property ignored: {e}");
-            }
-        };
-        unsafe {
-            me.set(kVTCompressionPropertyKey_RealTime, yes)?;
-            me.set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
-            let max_frame_delay_zero = match me.set(
-                kVTCompressionPropertyKey_MaxFrameDelayCount,
-                &CFNumber::new_i32(0),
-            ) {
-                Ok(()) => true,
-                Err(e) => {
+        let max_frame_delay_zero;
+        {
+            let set_opt = |key: &CFString, value: &CFType| {
+                if let Err(e) = me.set(key, value) {
                     tracing::debug!(?codec, "optional VideoToolbox property ignored: {e}");
-                    false
                 }
             };
-            me.use_async_wait = low_latency || max_frame_delay_zero;
-            set_opt(
-                kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-                yes,
-            );
-            set_opt(kVTCompressionPropertyKey_ProfileLevel, profile);
-            if codec != Codec::H265 {
-                set_opt(kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
-            }
-            set_opt(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num);
-            if me
-                .set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &gop)
-                .is_err()
-            {
+            unsafe {
+                me.set(kVTCompressionPropertyKey_RealTime, yes)?;
+                me.set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
+                max_frame_delay_zero = match me.set(
+                    kVTCompressionPropertyKey_MaxFrameDelayCount,
+                    &CFNumber::new_i32(0),
+                ) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::debug!(?codec, "optional VideoToolbox property ignored: {e}");
+                        false
+                    }
+                };
                 set_opt(
-                    kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                    &CFNumber::new_i32(100_000),
+                    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                    yes,
+                );
+                set_opt(kVTCompressionPropertyKey_ProfileLevel, profile);
+                if codec != Codec::H265 {
+                    set_opt(kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
+                }
+                set_opt(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num);
+                if me
+                    .set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &gop)
+                    .is_err()
+                {
+                    set_opt(
+                        kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                        &CFNumber::new_i32(100_000),
+                    );
+                }
+                set_opt(
+                    kVTCompressionPropertyKey_ColorPrimaries,
+                    kCVImageBufferColorPrimaries_ITU_R_709_2,
+                );
+                set_opt(
+                    kVTCompressionPropertyKey_TransferFunction,
+                    kCVImageBufferTransferFunction_ITU_R_709_2,
+                );
+                set_opt(
+                    kVTCompressionPropertyKey_YCbCrMatrix,
+                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
                 );
             }
-            set_opt(
-                kVTCompressionPropertyKey_ColorPrimaries,
-                kCVImageBufferColorPrimaries_ITU_R_709_2,
-            );
-            set_opt(
-                kVTCompressionPropertyKey_TransferFunction,
-                kCVImageBufferTransferFunction_ITU_R_709_2,
-            );
-            set_opt(
-                kVTCompressionPropertyKey_YCbCrMatrix,
-                kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-            );
         }
+        me.use_async_wait = low_latency || max_frame_delay_zero;
         me.set_bitrate(kbps);
         let status = unsafe { me.session.prepare_to_encode_frames() };
         if status != 0 {
