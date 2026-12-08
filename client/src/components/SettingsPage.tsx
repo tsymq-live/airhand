@@ -8,6 +8,7 @@ import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
 import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
+import { sliderStyle } from "../lib/slider";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
 import { IconController, IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
@@ -972,6 +973,7 @@ function GamepadSettingsTab() {
                 max={100}
                 step={5}
                 value={draft.rumbleIntensity}
+                style={sliderStyle(draft.rumbleIntensity, 0, 100)}
                 disabled={!draft.rumbleEnabled}
                 onChange={(e) => scheduleSave({ ...draft, rumbleIntensity: Number(e.target.value) })}
                 onPointerUp={flushScheduled}
@@ -993,6 +995,7 @@ function GamepadSettingsTab() {
                   max={MAX_DEADZONE}
                   step={1}
                   value={draft.deadzone}
+                  style={sliderStyle(draft.deadzone, 0, MAX_DEADZONE)}
                   onChange={(e) => scheduleSave({ ...draft, deadzone: Number(e.target.value) })}
                   onPointerUp={flushScheduled}
                   onKeyUp={flushScheduled}
