@@ -27,7 +27,7 @@ export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop
 export type View = "new" | "grid" | string;
 
 export type HomeTab = "devices" | "assist" | "settings";
-export type SettingsTab = "general" | "keyboard" | "security" | "proxy" | "about";
+export type SettingsTab = "general" | "keyboard" | "gamepad" | "security" | "proxy" | "about";
 
 export interface Draft {
   digits: string[];

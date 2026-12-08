@@ -1699,6 +1699,7 @@ async fn cloud_delete_group(
 fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     let display = config::display_settings();
     let keyboard = config::keyboard_settings();
+    let gamepad = config::gamepad_settings();
     let stored = config::security_config();
     let proxy = config::proxy_config().view();
     let st = state.hub.borrow().clone();
@@ -1804,6 +1805,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     client_settings::AllSettingsSnapshot {
         display,
         keyboard,
+        gamepad,
         security: client_settings::SecuritySettingsView {
             allow_remote_control,
             pairing_refresh: stored.pairing_refresh,
@@ -1936,6 +1938,32 @@ async fn settings_set_keyboard(
     }
     let to_save = clean.clone();
     run_blocking_problem(move || config::save_keyboard(&to_save)).await?;
+    emit_settings_changed(&app, &state);
+    Ok(clean)
+}
+
+#[tauri::command]
+async fn settings_set_gamepad(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    gamepad: client_settings::GamepadSettings,
+) -> Result<client_settings::GamepadSettings, Problem> {
+    state.ensure_unlocked()?;
+    let clean = gamepad.sanitized();
+    #[cfg(windows)]
+    if state.service_mode {
+        send_to_service(
+            &state,
+            winsvc::ipc::ToAgent::SaveGamepad {
+                gamepad: clean.clone(),
+            },
+        )?;
+        config::apply_gamepad(&clean);
+        emit_settings_changed(&app, &state);
+        return Ok(clean);
+    }
+    let to_save = clean.clone();
+    run_blocking_problem(move || config::save_gamepad(&to_save)).await?;
     emit_settings_changed(&app, &state);
     Ok(clean)
 }
@@ -2172,6 +2200,33 @@ async fn settings_test_proxy(
     )
 }
 
+async fn refresh_drivers_status(state: &AppState) -> Result<(), Problem> {
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        if connected {
+            let mut rx = state.hub.subscribe();
+            if send_to_service(state, winsvc::ipc::ToAgent::RefreshDrivers).is_ok() {
+                let _ = tokio::time::timeout(Duration::from_millis(800), rx.changed()).await;
+                return Ok(());
+            }
+        }
+        return run_blocking_problem(|| {
+            host::drivers::refresh_local_cache(true);
+            host::gamepad::probe();
+            Ok(())
+        })
+        .await;
+    }
+    let hub = state.hub.clone();
+    run_blocking_problem(move || {
+        host::drivers::refresh(&hub);
+        host::gamepad::probe();
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn settings_host_action(
     app: AppHandle,
@@ -2259,43 +2314,30 @@ async fn settings_host_action(
             }
         }
         "refreshDrivers" => {
+            refresh_drivers_status(&state).await?;
+        }
+        "installUsbip" => {
             #[cfg(windows)]
-            if state.service_mode {
-                let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-                if connected {
-                    let mut rx = state.hub.subscribe();
-                    if send_to_service(&state, winsvc::ipc::ToAgent::RefreshDrivers).is_ok() {
-                        let _ = tokio::time::timeout(Duration::from_millis(500), rx.changed()).await;
-                    } else {
-                        run_blocking_problem(|| {
-                            host::drivers::refresh_local_cache(true);
-                            Ok(())
-                        })
-                        .await?;
+            {
+                let res = run_blocking_problem(host::usbip::install_elevated).await;
+                let _ = refresh_drivers_status(&state).await;
+                match res {
+                    Ok(host::usbip::Installed::Done | host::usbip::Installed::Foreign) => {}
+                    Ok(host::usbip::Installed::Declined) => {
+                        emit_settings_changed(&app, &state);
+                        return Err(Problem::failed("declined"));
                     }
-                } else {
-                    run_blocking_problem(|| {
-                        host::drivers::refresh_local_cache(true);
-                        Ok(())
-                    })
-                    .await?;
+                    Err(e) => {
+                        emit_settings_changed(&app, &state);
+                        return Err(e);
+                    }
                 }
-            } else {
-                let hub = state.hub.clone();
-                run_blocking_problem(move || {
-                    host::drivers::refresh(&hub);
-                    Ok(())
-                })
-                .await?;
             }
             #[cfg(not(windows))]
             {
-                let hub = state.hub.clone();
-                run_blocking_problem(move || {
-                    host::drivers::refresh(&hub);
-                    Ok(())
-                })
-                .await?;
+                return Err(Problem::failed(
+                    "usbip driver installation is only supported on Windows",
+                ));
             }
         }
         "openPermissionScreen" => {
@@ -2496,6 +2538,7 @@ pub fn run() {
             settings_get,
             settings_set_display,
             settings_set_keyboard,
+            settings_set_gamepad,
             settings_set_security,
             settings_set_lock_password,
             settings_verify_lock_password,

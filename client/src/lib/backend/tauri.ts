@@ -14,6 +14,7 @@ import type {
   ConfirmPasswordResetInput,
   DeviceGroup,
   DisplaySettings,
+  GamepadSettings,
   GpuSettings,
   GpuStatus,
   LockVerifyResult,
@@ -94,6 +95,7 @@ const clientSettings: ClientSettingsBackend = {
   onChanged: (cb) => unlistenLater(listen<AllSettingsSnapshot>("settings-changed", (e) => cb(e.payload))),
   setDisplay: (display) => invoke<DisplaySettings>("settings_set_display", { display }),
   setKeyboard: (keyboard) => invoke<KeyboardSettings>("settings_set_keyboard", { keyboard }),
+  setGamepad: (gamepad) => invoke<GamepadSettings>("settings_set_gamepad", { gamepad }),
   setSecurity: (patch) => invoke<SecuritySettingsView>("settings_set_security", { patch }),
   setLockPassword: (currentPassword, newPassword) =>
     invoke<SecuritySettingsView>("settings_set_lock_password", { currentPassword, newPassword }),

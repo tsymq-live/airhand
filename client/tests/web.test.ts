@@ -168,3 +168,74 @@ test("accountFetch rejects with http_error when HTTP 200 returns malformed non-J
     (err: any) => err?.code === "http_error" && err?.message === "invalid JSON response",
   );
 });
+
+test("WebConsole settings.get().gamepad 与 settings.setGamepad 读写 localStorage 并做边界裁剪", async () => {
+  const ls = new Map<string, string>();
+  const sandbox: any = {
+    URL,
+    JSON,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Promise,
+    Uint8Array,
+    TextEncoder,
+    btoa,
+    atob,
+    location: { href: "https://example.com/" },
+    document: { hasFocus: () => true },
+    navigator: { clipboard: { writeText: async () => {} } },
+    localStorage: {
+      getItem: (k: string) => ls.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        ls.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        ls.delete(k);
+      },
+    },
+    fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+    window: { addEventListener: () => {} },
+    setInterval: () => 0,
+    clearInterval: () => {},
+    ConsoleLink: class {},
+    getLang: () => "zh",
+  };
+  const load = (file: string, exports: string[]) => {
+    const src = fs
+      .readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8")
+      .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+    const js =
+      stripTypeScriptTypes(src).replace(/\bexport\s+/g, "") +
+      exports.map((e) => `\nglobalThis.${e} = ${e};`).join("");
+    vm.runInNewContext(js, sandbox);
+  };
+  load("enhance.ts", ["ENHANCE_LEVELS"]);
+  load("scroll-style.ts", ["SCROLL_STYLES"]);
+  load("keyboard-settings.ts", ["defaultKeyboardSettings", "sanitizeKeyboardSettings"]);
+  load("gamepad.ts", ["sanitizeGamepadSettings"]);
+  load("backend/web.ts", ["WebConsole"]);
+
+  const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+  const web = new sandbox.WebConsole();
+  const initial = await web.settings.get();
+  assert.deepEqual(plain(initial.gamepad), { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0 });
+
+  const changed: any[] = [];
+  const unsub = web.settings.onChanged((snap: any) => changed.push(snap.gamepad));
+
+  const saved = await web.settings.setGamepad({ rumbleEnabled: false, rumbleIntensity: 150, deadzone: 40 });
+  assert.deepEqual(plain(saved), { rumbleEnabled: false, rumbleIntensity: 100, deadzone: 25 });
+  assert.deepEqual(plain(changed), [{ rumbleEnabled: false, rumbleIntensity: 100, deadzone: 25 }]);
+  assert.equal(ls.get("airhand.gamepad.v1"), JSON.stringify({ rumbleEnabled: false, rumbleIntensity: 100, deadzone: 25 }));
+
+  const reloaded = await web.settings.get();
+  assert.deepEqual(plain(reloaded.gamepad), { rumbleEnabled: false, rumbleIntensity: 100, deadzone: 25 });
+  unsub();
+});
+

@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
-import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError } from "../lib/actions";
+import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveGamepadSettings, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
+import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSettings, type InspectedPad } from "../lib/gamepad";
 import { getLang, useT } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
@@ -9,7 +10,7 @@ import { OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
-import { IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
+import { IconController, IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 const MOD_ONLY_CODES = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
@@ -19,6 +20,7 @@ const PROXY_MODES: ProxyMode[] = ["none", "system", "http", "https", "socks5"];
 const MODIFIER_TARGETS: ModifierTarget[] = ["ctrl", "alt", "meta", "capsLock"];
 const MAC_REMOTE_PRESETS: MacRemotePreset[] = ["default", "swapCtrlCmd", "swapAltCmd", "custom"];
 const DEFAULT_KEYBOARD_SETTINGS = defaultKeyboardSettings();
+const DEFAULT_GAMEPAD_SETTINGS = defaultGamepadSettings();
 
 function SwitchRow({ label, hint, checked, disabled, extra, id, onChange }: {
   label: ReactNode; hint?: ReactNode; checked: boolean; disabled?: boolean; extra?: ReactNode; id?: string; onChange: (v: boolean) => void;
@@ -90,6 +92,7 @@ export function SettingsPage() {
   const tabs: { id: SettingsTab; label: string; icon: typeof IconSettings; dot?: boolean }[] = [
     { id: "general", label: t("settings.tab.general"), icon: IconSettings },
     { id: "keyboard", label: t("settings.tab.keyboard"), icon: IconKeyboard },
+    { id: "gamepad", label: t("settings.tab.gamepad"), icon: IconController },
     { id: "security", label: t("settings.tab.security"), icon: IconShield },
     { id: "proxy", label: t("settings.tab.proxy"), icon: IconGlobe },
     { id: "about", label: t("settings.tab.about"), icon: IconInfo, dot: Boolean(updateAvailable) },
@@ -108,6 +111,7 @@ export function SettingsPage() {
       <div className="settings-grid">
         {tab === "general" && <GeneralSettingsTab />}
         {tab === "keyboard" && <KeyboardSettingsTab />}
+        {tab === "gamepad" && <GamepadSettingsTab />}
         {tab === "security" && <SecuritySettingsTab />}
         {tab === "proxy" && <ProxySettingsTab />}
         {tab === "about" && <AboutSettingsTab />}
@@ -307,7 +311,84 @@ function driverErrorMessage(status: DriverStatus, t: Translate): string {
   return status.error || code;
 }
 
-function DriverRow({ kind, status, t }: { kind: "vdd" | "usbip"; status: DriverStatus; t: Translate }) {
+const LINUX_UINPUT_UDEV_CMD =
+  'echo \'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"\' | sudo tee /etc/udev/rules.d/60-airhand-uinput.rules && sudo udevadm control --reload-rules && sudo udevadm trigger';
+
+function usbipInstallMode(status: DriverStatus): "install" | "repair" | null {
+  if (OS !== "win" || status.needsReboot) return null;
+  if (status.installState === "notInstalled") return "install";
+  if (status.installState === "installed" && (status.runState === "error" || status.runState === "stopped")) {
+    return "repair";
+  }
+  return null;
+}
+
+function linuxUsbipCommand(status: DriverStatus): string | null {
+  if (OS !== "linux") return null;
+  if (status.errorCode === "moduleNotLoaded") return "sudo modprobe uinput";
+  if (status.errorCode === "permissionDenied") return LINUX_UINPUT_UDEV_CMD;
+  return null;
+}
+
+function useDriversControl() {
+  const t = useT();
+  const host = useStore((s) => s.settings?.host ?? null);
+  const drivers = host?.drivers ?? null;
+  const [refreshing, setRefreshing] = useState(false);
+  const [installingUsbip, setInstallingUsbip] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const autoRefreshedRef = useRef(false);
+
+  useEffect(() => {
+    if (!host || drivers || autoRefreshedRef.current) return;
+    autoRefreshedRef.current = true;
+    setRefreshing(true);
+    void runHostSettingsAction("refreshDrivers").catch(() => {}).finally(() => setRefreshing(false));
+  }, [host, drivers]);
+
+  const handleRefresh = async () => {
+    if (refreshing || installingUsbip || !host) return;
+    setRefreshing(true);
+    setInstallError(null);
+    try {
+      await runHostSettingsAction("refreshDrivers");
+    } catch {
+      // Driver probe errors are reported inside DriverStatus; keep UI responsive on transient failures.
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleInstallUsbip = async () => {
+    if (installingUsbip || refreshing || !host) return;
+    setInstallingUsbip(true);
+    setInstallError(null);
+    try {
+      await runHostSettingsAction("installUsbip");
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      setInstallError(/declined/i.test(raw) ? t("settings.drivers.installDeclined") : raw);
+    } finally {
+      setInstallingUsbip(false);
+    }
+  };
+
+  return { host, drivers, refreshing, installingUsbip, installError, handleRefresh, handleInstallUsbip };
+}
+
+function DriverRow({
+  kind,
+  status,
+  t,
+  installing,
+  onInstallUsbip,
+}: {
+  kind: "vdd" | "usbip";
+  status: DriverStatus;
+  t: Translate;
+  installing?: boolean;
+  onInstallUsbip?: () => void;
+}) {
   const title = t(kind === "vdd" ? "settings.drivers.vdd" : "settings.drivers.usbip");
   const basePurpose = t(kind === "vdd" ? "settings.drivers.vddPurpose" : "settings.drivers.usbipPurpose");
   const purpose = status.detail ? `${basePurpose} · ${status.detail}` : basePurpose;
@@ -326,6 +407,8 @@ function DriverRow({ kind, status, t }: { kind: "vdd" | "usbip"; status: DriverS
   const copyText = hasIssue
     ? [status.name, status.version, friendly, status.errorCode, status.error].filter(Boolean).join(" | ")
     : "";
+  const installMode = kind === "usbip" && onInstallUsbip ? usbipInstallMode(status) : null;
+  const linuxCmd = kind === "usbip" ? linuxUsbipCommand(status) : null;
 
   return (
     <div className="driver-row">
@@ -365,50 +448,47 @@ function DriverRow({ kind, status, t }: { kind: "vdd" | "usbip"; status: DriverS
           {rawDetail && <div className="driver-error-detail">{rawDetail}</div>}
         </div>
       )}
+      {linuxCmd && (
+        <div className="driver-cmd">
+          <div className="driver-cmd-head">
+            <span>{t("settings.drivers.linuxCmdLabel")}</span>
+            <CopyButton text={linuxCmd} />
+          </div>
+          <code className="driver-cmd-code">{linuxCmd}</code>
+        </div>
+      )}
+      {installMode && (
+        <div className="driver-actions">
+          <button type="button" className="chip-btn accent" disabled={installing} onClick={onInstallUsbip}>
+            {installing
+              ? t("settings.drivers.installing")
+              : t(installMode === "install" ? "settings.drivers.installBtn" : "settings.drivers.repairBtn")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
 function DriversCard() {
   const t = useT();
-  const host = useStore((s) => s.settings?.host ?? null);
-  const drivers = host?.drivers ?? null;
-  const [refreshing, setRefreshing] = useState(false);
-  const autoRefreshedRef = useRef(false);
-
-  useEffect(() => {
-    if (!host || drivers || autoRefreshedRef.current) return;
-    autoRefreshedRef.current = true;
-    setRefreshing(true);
-    void runHostSettingsAction("refreshDrivers").catch(() => {}).finally(() => setRefreshing(false));
-  }, [host, drivers]);
-
-  const handleRefresh = async () => {
-    if (refreshing || !host) return;
-    setRefreshing(true);
-    try {
-      await runHostSettingsAction("refreshDrivers");
-    } catch {
-      // Driver probe errors are reported inside DriverStatus; keep UI responsive on transient failures.
-    } finally {
-      setRefreshing(false);
-    }
-  };
+  const { host, drivers, refreshing, installingUsbip, installError, handleRefresh, handleInstallUsbip } = useDriversControl();
 
   return (
     <section className="settings-card">
       <div className="settings-card-head">
         <div className="settings-card-title">{t("settings.drivers.title")}</div>
-        <button type="button" className="chip-btn" disabled={refreshing || !host} onClick={() => void handleRefresh()}>
+        <button type="button" className="chip-btn" disabled={refreshing || installingUsbip || !host} onClick={() => void handleRefresh()}>
           <IconRefresh size={13} className={refreshing ? "spin" : undefined} />
           <span>{t("settings.drivers.refresh")}</span>
         </button>
       </div>
       <div className="am-group">
+        {installError && <div className="am-row"><span className="sp-invalid">{installError}</span></div>}
         {drivers ? (
           <>
             <DriverRow kind="vdd" status={drivers.virtualDisplay} t={t} />
-            <DriverRow kind="usbip" status={drivers.usbip} t={t} />
+            <DriverRow kind="usbip" status={drivers.usbip} t={t} installing={installingUsbip} onInstallUsbip={() => void handleInstallUsbip()} />
           </>
         ) : (
           <div className="am-row"><span className="muted small">{t("settings.drivers.loading")}</span></div>
@@ -578,6 +658,357 @@ function KeyboardSettingsTab() {
           </div>
         </div>
       </section>
+    </>
+  );
+}
+
+const PAD_BUTTON_LABELS: readonly [string, number][] = [
+  ["A", BUTTONS.a],
+  ["B", BUTTONS.b],
+  ["X", BUTTONS.x],
+  ["Y", BUTTONS.y],
+  ["LB", BUTTONS.leftShoulder],
+  ["RB", BUTTONS.rightShoulder],
+  ["Back", BUTTONS.back],
+  ["Start", BUTTONS.start],
+  ["Guide", BUTTONS.guide],
+  ["↑", BUTTONS.dpadUp],
+  ["↓", BUTTONS.dpadDown],
+  ["←", BUTTONS.dpadLeft],
+  ["→", BUTTONS.dpadRight],
+  ["LS", BUTTONS.leftThumb],
+  ["RS", BUTTONS.rightThumb],
+];
+
+function stickCoordNorm(v: number): number {
+  return v < 0 ? v / 32768 : v / 32767;
+}
+
+function StickVisualizer({
+  label,
+  rawX,
+  rawY,
+  outX,
+  outY,
+  deadzone,
+}: {
+  label: string;
+  rawX: number;
+  rawY: number;
+  outX: number;
+  outY: number;
+  deadzone: number;
+}) {
+  const px = stickCoordNorm(outX);
+  const py = stickCoordNorm(outY);
+  const active = outX !== 0 || outY !== 0;
+  return (
+    <div className="gp-stick-col">
+      <div className="gp-stick-pad" aria-label={label}>
+        <div className="gp-stick-axis-x" />
+        <div className="gp-stick-axis-y" />
+        {deadzone > 0 && (
+          <div
+            className="gp-stick-deadzone"
+            style={{ width: `${deadzone}%`, height: `${deadzone}%` }}
+          />
+        )}
+        <div
+          className="gp-stick-raw"
+          style={{
+            left: `${(rawX * 0.5 + 0.5) * 100}%`,
+            top: `${(-rawY * 0.5 + 0.5) * 100}%`,
+          }}
+        />
+        <div
+          className={`gp-stick-dot ${active ? "active" : ""}`}
+          style={{
+            left: `${(px * 0.5 + 0.5) * 100}%`,
+            top: `${(-py * 0.5 + 0.5) * 100}%`,
+          }}
+        />
+      </div>
+      <div className="gp-stick-meta">
+        <span className="muted small">{label}</span>
+        <span className="gp-stick-coords">{outX}, {outY}</span>
+      </div>
+    </div>
+  );
+}
+
+function GamepadTesterCard({ settings }: { settings: GamepadSettings }) {
+  const t = useT();
+  const [inspected, setInspected] = useState<InspectedPad[]>(() => gamepads.inspect());
+  const [rumblingPad, setRumblingPad] = useState<number | null>(null);
+  const rumbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setInspected(gamepads.inspect());
+    const id = setInterval(() => setInspected(gamepads.inspect()), 33);
+    return () => {
+      clearInterval(id);
+      if (rumbleTimerRef.current) clearTimeout(rumbleTimerRef.current);
+    };
+  }, []);
+
+  const triggerTestRumble = (pad: number) => {
+    if (!gamepads.testRumble(pad, 450)) return;
+    setRumblingPad(pad);
+    if (rumbleTimerRef.current) clearTimeout(rumbleTimerRef.current);
+    rumbleTimerRef.current = setTimeout(() => {
+      rumbleTimerRef.current = null;
+      setRumblingPad(null);
+    }, 450);
+  };
+
+  return (
+    <section className="settings-card">
+      <div className="settings-card-title">{t("settings.gamepad.testerTitle")}</div>
+      <div className="am-group">
+        <div className="am-row"><span className="am-hint">{t("settings.gamepad.testerHint")}</span></div>
+        {inspected.length === 0 ? (
+          <div className="gp-empty">
+            <IconController size={28} />
+            <div className="gp-empty-title">{t("settings.gamepad.emptyTitle")}</div>
+            <div className="am-hint">{t("settings.gamepad.emptyHint")}</div>
+          </div>
+        ) : (
+          inspected.map((pad) => {
+            const canTestRumble = pad.rumble && settings.rumbleEnabled && settings.rumbleIntensity > 0;
+            const testing = rumblingPad === pad.pad;
+            return (
+              <div key={pad.pad} className="gp-pad-card">
+                <div className="gp-pad-head">
+                  <div className="gp-pad-title">
+                    <span className="gp-slot">#{pad.pad + 1}</span>
+                    <span className="gp-pad-name">{pad.name}</span>
+                    <span className={`driver-pill ${pad.rumble ? "soft-good" : "muted"}`}>
+                      {t(pad.rumble ? "settings.gamepad.rumbleSupported" : "settings.gamepad.rumbleUnsupported")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`chip-btn ${testing ? "accent" : ""}`}
+                    disabled={!canTestRumble || testing}
+                    onClick={() => triggerTestRumble(pad.pad)}
+                  >
+                    {t(testing ? "settings.gamepad.rumbleTesting" : "settings.gamepad.testRumble")}
+                  </button>
+                </div>
+
+                <div className="gp-tester-grid">
+                  <div className="gp-sticks">
+                    <StickVisualizer
+                      label={t("settings.gamepad.leftStick")}
+                      rawX={pad.rawLeftX}
+                      rawY={pad.rawLeftY}
+                      outX={pad.state.leftX}
+                      outY={pad.state.leftY}
+                      deadzone={settings.deadzone}
+                    />
+                    <StickVisualizer
+                      label={t("settings.gamepad.rightStick")}
+                      rawX={pad.rawRightX}
+                      rawY={pad.rawRightY}
+                      outX={pad.state.rightX}
+                      outY={pad.state.rightY}
+                      deadzone={settings.deadzone}
+                    />
+                  </div>
+
+                  <div className="gp-triggers">
+                    {([
+                      ["LT", pad.state.leftTrigger],
+                      ["RT", pad.state.rightTrigger],
+                    ] as const).map(([label, val]) => (
+                      <div key={label} className="gp-trigger-row">
+                        <span className="gp-trigger-label">{label}</span>
+                        <div className="gp-trigger-bar">
+                          <div className="gp-trigger-fill" style={{ width: `${(val / 255) * 100}%` }} />
+                        </div>
+                        <span className="gp-trigger-val">{val}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="gp-buttons">
+                  {PAD_BUTTON_LABELS.map(([label, bit]) => (
+                    <span key={label} className={`gp-btn-pill ${(pad.state.buttons & bit) !== 0 ? "active" : ""}`}>
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+}
+
+function HostUsbipDriverCard() {
+  const t = useT();
+  const { host, drivers, refreshing, installingUsbip, installError, handleRefresh, handleInstallUsbip } = useDriversControl();
+
+  return (
+    <section className="settings-card">
+      <div className="settings-card-head">
+        <div className="settings-card-title">{t("settings.gamepad.hostDriverTitle")}</div>
+        <button type="button" className="chip-btn" disabled={refreshing || installingUsbip || !host} onClick={() => void handleRefresh()}>
+          <IconRefresh size={13} className={refreshing ? "spin" : undefined} />
+          <span>{t("settings.drivers.refresh")}</span>
+        </button>
+      </div>
+      <div className="am-group">
+        <div className="am-row"><span className="am-hint">{t("settings.gamepad.hostDriverHint")}</span></div>
+        {installError && <div className="am-row"><span className="sp-invalid">{installError}</span></div>}
+        {drivers ? (
+          <DriverRow kind="usbip" status={drivers.usbip} t={t} installing={installingUsbip} onInstallUsbip={() => void handleInstallUsbip()} />
+        ) : (
+          <div className="am-row"><span className="muted small">{t("settings.drivers.loading")}</span></div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function GamepadSettingsTab() {
+  const t = useT();
+  const saved = useStore((s) => s.settings?.gamepad) ?? DEFAULT_GAMEPAD_SETTINGS;
+  const [draft, setDraft] = useState<GamepadSettings>(saved);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRef = useRef<GamepadSettings | null>(null);
+  const [rumbleId, intensityId, deadzoneId] = [useId(), useId(), useId()];
+
+  useEffect(() => {
+    if (!saveTimerRef.current) setDraft(saved);
+  }, [saved]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        if (pendingRef.current) {
+          const toFlush = pendingRef.current;
+          pendingRef.current = null;
+          void saveGamepadSettings(toFlush).catch(() => {});
+        }
+      }
+    };
+  }, []);
+
+  const persist = async (next: GamepadSettings) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await saveGamepadSettings(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const commitNow = (next: GamepadSettings) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingRef.current = null;
+    setDraft(next);
+    gamepads.setSettings(next);
+    void persist(next);
+  };
+
+  const scheduleSave = (next: GamepadSettings) => {
+    setDraft(next);
+    gamepads.setSettings(next);
+    pendingRef.current = next;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      const toSave = pendingRef.current;
+      pendingRef.current = null;
+      if (toSave) void persist(toSave);
+    }, 150);
+  };
+
+  const flushScheduled = () => {
+    if (!saveTimerRef.current) return;
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    const toSave = pendingRef.current;
+    pendingRef.current = null;
+    if (toSave) void persist(toSave);
+  };
+
+  return (
+    <>
+      {error && <div className="settings-banner error">{error}</div>}
+      <section className="settings-card">
+        <div className="settings-card-title">{t("settings.gamepad.prefsTitle")}</div>
+        <div className="am-group">
+          <SwitchRow
+            id={rumbleId}
+            label={t("settings.gamepad.rumble")}
+            hint={t("settings.gamepad.rumbleHint")}
+            checked={draft.rumbleEnabled}
+            disabled={busy}
+            onChange={(v) => commitNow({ ...draft, rumbleEnabled: v })}
+          />
+          <div className="am-row">
+            <label className="am-label" htmlFor={intensityId}>{t("settings.gamepad.rumbleIntensity")}</label>
+            <div className="settings-range-wrap">
+              <input
+                id={intensityId}
+                type="range"
+                className="settings-range"
+                min={0}
+                max={100}
+                step={5}
+                value={draft.rumbleIntensity}
+                disabled={!draft.rumbleEnabled}
+                onChange={(e) => scheduleSave({ ...draft, rumbleIntensity: Number(e.target.value) })}
+                onPointerUp={flushScheduled}
+                onKeyUp={flushScheduled}
+                onBlur={flushScheduled}
+              />
+              <span className="settings-range-val">{draft.rumbleIntensity}%</span>
+            </div>
+          </div>
+          <div className="am-row am-stack">
+            <div className="am-row-line">
+              <label className="am-label" htmlFor={deadzoneId}>{t("settings.gamepad.deadzone")}</label>
+              <div className="settings-range-wrap">
+                <input
+                  id={deadzoneId}
+                  type="range"
+                  className="settings-range"
+                  min={0}
+                  max={MAX_DEADZONE}
+                  step={1}
+                  value={draft.deadzone}
+                  onChange={(e) => scheduleSave({ ...draft, deadzone: Number(e.target.value) })}
+                  onPointerUp={flushScheduled}
+                  onKeyUp={flushScheduled}
+                  onBlur={flushScheduled}
+                />
+                <span className="settings-range-val">{draft.deadzone}%</span>
+              </div>
+            </div>
+            <div className="am-hint">{t("settings.gamepad.deadzoneHint")}</div>
+          </div>
+        </div>
+      </section>
+
+      <GamepadTesterCard settings={draft} />
+
+      {api.kind !== "web" && <HostUsbipDriverCard />}
     </>
   );
 }

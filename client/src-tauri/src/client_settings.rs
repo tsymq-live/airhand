@@ -333,6 +333,41 @@ impl KeyboardSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadSettings {
+    #[serde(default = "default_true")]
+    pub rumble_enabled: bool,
+    #[serde(default = "default_rumble_intensity")]
+    pub rumble_intensity: u8,
+    #[serde(default)]
+    pub deadzone: u8,
+}
+
+fn default_rumble_intensity() -> u8 {
+    100
+}
+
+impl Default for GamepadSettings {
+    fn default() -> Self {
+        Self {
+            rumble_enabled: true,
+            rumble_intensity: default_rumble_intensity(),
+            deadzone: 0,
+        }
+    }
+}
+
+impl GamepadSettings {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            rumble_enabled: self.rumble_enabled,
+            rumble_intensity: self.rumble_intensity.min(100),
+            deadzone: self.deadzone.min(25),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PairingRefresh {
@@ -763,6 +798,8 @@ pub struct HostRuntimeView {
 pub struct AllSettingsSnapshot {
     pub display: DisplaySettings,
     pub keyboard: KeyboardSettings,
+    #[serde(default)]
+    pub gamepad: GamepadSettings,
     pub security: SecuritySettingsView,
     pub proxy: ProxySettingsView,
     pub host: HostRuntimeView,
@@ -1264,5 +1301,26 @@ mod tests {
         assert!(def.smart_tun_routing);
         assert!(def.to_ureq_proxy("https://api.github.com").unwrap().is_none());
         assert!(def.to_socks5_for_link("relay.example.com:4433").is_none());
+    }
+
+    #[test]
+    fn gamepad_settings_defaults_and_sanitizes() {
+        let def = GamepadSettings::default();
+        assert!(def.rumble_enabled);
+        assert_eq!(def.rumble_intensity, 100);
+        assert_eq!(def.deadzone, 0);
+
+        let parsed: GamepadSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed, def);
+
+        let clamped = GamepadSettings {
+            rumble_enabled: false,
+            rumble_intensity: 200,
+            deadzone: 99,
+        }
+        .sanitized();
+        assert!(!clamped.rumble_enabled);
+        assert_eq!(clamped.rumble_intensity, 100);
+        assert_eq!(clamped.deadzone, 25);
     }
 }

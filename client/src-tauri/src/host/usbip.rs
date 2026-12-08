@@ -20,9 +20,19 @@ use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 #[cfg(windows)]
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 #[cfg(windows)]
-use windows::core::{BOOL, GUID, HSTRING, Owned, PCWSTR};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
+};
+#[cfg(windows)]
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+#[cfg(windows)]
+use windows::core::{BOOL, GUID, HSTRING, Owned, PCWSTR, w};
 #[cfg(windows)]
 use winreg::RegKey;
 #[cfg(windows)]
@@ -210,6 +220,31 @@ fn remove_device(class_guid: &GUID, instance: &str) -> Result<()> {
     let (set, data) = open_instance(class_guid, instance)?;
     unsafe { SetupDiCallClassInstaller(DIF_REMOVE, *set, Some(&data)) }
         .context("removing the usbip-win2 device")
+}
+
+#[cfg(windows)]
+fn enable_device(class_guid: &GUID, instance: &str) -> Result<()> {
+    let (set, data) = open_instance(class_guid, instance)?;
+    let params = SP_PROPCHANGE_PARAMS {
+        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+            InstallFunction: DIF_PROPERTYCHANGE,
+        },
+        StateChange: DICS_ENABLE,
+        Scope: DICS_FLAG_GLOBAL,
+        HwProfile: 0,
+    };
+    unsafe {
+        SetupDiSetClassInstallParamsW(
+            *set,
+            Some(&data),
+            Some(&params.ClassInstallHeader),
+            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
+        )?;
+        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, *set, Some(&data))
+            .context("enabling the usbip-win2 device")?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -419,6 +454,12 @@ fn install_inner(dir: &Path) -> Result<Installed> {
         }
     }
 
+    if !created
+        && let Err(e) = enable_device(&class_guid, &instance)
+    {
+        warn!("enabling usbip-win2 device after repair failed: {e:#}");
+    }
+
     let ude_oem = driver_inf(&class_guid, &instance);
     let (record, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(RECORD)
@@ -441,6 +482,59 @@ fn install_inner(dir: &Path) -> Result<Installed> {
         "usbip-win2 kernel driver {VERSION} is installed"
     );
     Ok(Installed::Done)
+}
+
+#[cfg(windows)]
+pub fn install_elevated() -> Result<Installed> {
+    let exe = std::env::current_exe().context("locating Airhand Plus executable")?;
+    let dir = exe
+        .parent()
+        .map(|p| p.join("usbip"))
+        .context("locating usbip driver directory")?;
+    let filter_inf = dir.join(FILTER_INF_NAME);
+    let ude_inf = dir.join(UDE_INF_NAME);
+    ensure!(filter_inf.is_file(), "{} is missing", filter_inf.display());
+    ensure!(ude_inf.is_file(), "{} is missing", ude_inf.display());
+    if elevated() {
+        return install(&dir);
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+    let exe_wide = HSTRING::from(exe.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe_wide.as_ptr()),
+        lpParameters: w!("--install-usbip"),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        if e.code() == ERROR_CANCELLED.to_hresult() {
+            return Ok(Installed::Declined);
+        }
+        return Err(e).context("launching elevated usbip-win2 installer");
+    }
+    if info.hProcess.is_invalid() {
+        bail!("can't monitor elevated usbip-win2 installer");
+    }
+    let mut code = 0u32;
+    unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+    }
+    match code {
+        0 => Ok(Installed::Done),
+        2 => Ok(Installed::Declined),
+        3 => Ok(Installed::Foreign),
+        other => match recorded_value("InstallError") {
+            Some(err) => bail!("usbip-win2 driver install failed (exit {other}): {err}"),
+            None => bail!("usbip-win2 driver install failed (exit {other})"),
+        },
+    }
 }
 
 #[cfg(windows)]
