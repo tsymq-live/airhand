@@ -20,6 +20,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use tracing::warn;
 use ureq::http::Method;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
@@ -573,6 +574,7 @@ fn request_raw_with_agent(
             .get(..8)
             .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
 
+        let mut tls_detail: Option<String> = None;
         let res = if !is_https {
             call_once(
                 default_agent,
@@ -595,16 +597,30 @@ fn request_raw_with_agent(
                             body_bytes.as_deref(),
                         ) {
                             Ok(r) => Ok(r),
-                            Err(e) if is_ureq_cert_error(&e) => {
+                            Err(ca_err) if is_ureq_cert_error(&ca_err) => {
                                 let custom = build_custom_agent(pinned_tls_config(fp), &url)?;
-                                call_once(
+                                match call_once(
                                     &custom,
                                     &url,
                                     &method,
                                     token,
                                     extra_header,
                                     body_bytes.as_deref(),
-                                )
+                                ) {
+                                    Ok(r) => Ok(r),
+                                    Err(pin_err) => {
+                                        if is_ureq_tls_error(&pin_err) {
+                                            warn!(
+                                                url = %url,
+                                                ca_error = %ca_err,
+                                                pin_error = %pin_err,
+                                                "HTTPS TLS verification failed for both WebPKI CA roots and pinned relay certificate"
+                                            );
+                                            tls_detail = Some(format!("{pin_err} (CA: {ca_err})"));
+                                        }
+                                        Err(pin_err)
+                                    }
+                                }
                             }
                             Err(e) => Err(e),
                         }
@@ -710,7 +726,10 @@ fn request_raw_with_agent(
                 return Ok((status, bytes));
             }
             Err(e) if is_ureq_tls_error(&e) => {
-                last_err = Some(AccountError::new("tls_error", e.to_string()));
+                last_err = Some(AccountError::new(
+                    "tls_error",
+                    tls_detail.unwrap_or_else(|| e.to_string()),
+                ));
             }
             Err(e) => {
                 last_err = Some(AccountError::new("network_error", e.to_string()));
@@ -2417,7 +2436,19 @@ mod tests {
             None,
         );
         match self_bad {
-            Err(err) => assert_eq!(err.code, "tls_error"),
+            Err(err) => {
+                assert_eq!(err.code, "tls_error");
+                assert!(
+                    err.message.contains("server certificate fingerprint mismatch"),
+                    "unexpected error message: {}",
+                    err.message
+                );
+                assert!(
+                    err.message.contains("(CA:"),
+                    "expected preserved CA detail in error message: {}",
+                    err.message
+                );
+            }
             Ok(_) => panic!("expected tls_error for untrusted self-signed cert"),
         }
         assert_eq!(learned, None);
