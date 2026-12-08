@@ -249,6 +249,35 @@ pub struct UserSubscriptionBadge {
     pub admin_exempt: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSubscription {
+    pub plan_id: String,
+    pub plan_name: String,
+    #[serde(default)]
+    pub plan_badge: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub admin_exempt: bool,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_owned_devices: Option<i64>,
+    #[serde(default)]
+    pub bound_devices: i64,
+    #[serde(default)]
+    pub max_relay_kbps: Option<u64>,
+    #[serde(default)]
+    pub file_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_concurrent_sessions: Option<i64>,
+    #[serde(default)]
+    pub active_sessions: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionEventEntry {
@@ -714,5 +743,43 @@ mod tests {
         assert_eq!(q.throttle_kbps, Some(2000));
         assert_eq!(q.file_limit, Some(20 << 20));
         assert_eq!(q.session_limits, vec![("u1".into(), 2)]);
+    }
+
+    #[test]
+    fn account_subscription_matches_client_wire_format() {
+        let server_sub = AccountSubscription {
+            plan_id: "plan-pro".into(),
+            plan_name: "Pro".into(),
+            plan_badge: "PRO".into(),
+            status: "active".into(),
+            is_default: false,
+            admin_exempt: true,
+            expires_at: Some(1_800_000_000),
+            max_owned_devices: Some(25),
+            bound_devices: 4,
+            max_relay_kbps: Some(8000),
+            file_limit_bytes: Some(100 << 20),
+            max_concurrent_sessions: Some(3),
+            active_sessions: 2,
+        };
+        let json = serde_json::to_string(&server_sub).unwrap();
+        let client_sub: airhand_link::account::AccountSubscription =
+            serde_json::from_str(&json).unwrap();
+        assert_eq!(client_sub.plan_id, server_sub.plan_id);
+        assert_eq!(client_sub.plan_name, server_sub.plan_name);
+        assert_eq!(client_sub.plan_badge, server_sub.plan_badge);
+        assert_eq!(client_sub.status, server_sub.status);
+        assert_eq!(client_sub.is_default, server_sub.is_default);
+        assert_eq!(client_sub.admin_exempt, server_sub.admin_exempt);
+        assert_eq!(client_sub.expires_at, server_sub.expires_at);
+        assert_eq!(client_sub.max_owned_devices, server_sub.max_owned_devices);
+        assert_eq!(client_sub.bound_devices, server_sub.bound_devices);
+        assert_eq!(client_sub.max_relay_kbps, server_sub.max_relay_kbps);
+        assert_eq!(client_sub.file_limit_bytes, server_sub.file_limit_bytes);
+        assert_eq!(
+            client_sub.max_concurrent_sessions,
+            server_sub.max_concurrent_sessions
+        );
+        assert_eq!(client_sub.active_sessions, server_sub.active_sessions);
     }
 }

@@ -112,7 +112,7 @@ struct AuthSessionResponse {
     user: crate::store::UserRecord,
     session_token: String,
     session: crate::store::UserSessionView,
-    subscription: airhand_link::account::AccountSubscription,
+    subscription: crate::subscriptions::AccountSubscription,
 }
 
 #[derive(Serialize)]
