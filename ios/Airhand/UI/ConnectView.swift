@@ -21,8 +21,6 @@ struct ConnectView: View {
     @State private var deletingCloudSaved: CloudSavedDevice?
     @State private var showServerInfo = false
 
-    private static let ungroupedFilter = "__ungrouped__"
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -45,9 +43,6 @@ struct ConnectView: View {
                         ActiveTerminalCard(app: app, terminal: t) {
                             closingTerminal = true
                         }
-                    }
-                    if app.account.signedIn {
-                        cloudSection
                     }
                     devices
                 }
@@ -255,14 +250,6 @@ struct ConnectView: View {
         app.openTerminal(code: code, hostKey: hostKey, resume: resume)
     }
 
-    private func matchesGroup(_ groupId: String?) -> Bool {
-        switch selectedGroup {
-        case nil: return true
-        case Self.ungroupedFilter: return groupId == nil || groupId?.isEmpty == true
-        case let target: return groupId == target
-        }
-    }
-
     private var localIdentity: LocalDeviceIdentity {
         let acct = app.account
         let codeInt = app.hostLive?.code ?? SavedHostCode.load()?.code
@@ -272,117 +259,6 @@ struct ConnectView: View {
             code: codeStr,
             hostKey: acct.hostKey ?? acct.hostBinding?.hostKey ?? app.hostLive?.hostKey
         )
-    }
-
-    @ViewBuilder
-    private var cloudSection: some View {
-        let acct = app.account
-        let local = localIdentity
-        let owned = acct.cloud.ownedDevices.filter { !local.matches(deviceId: $0.id, code: $0.code, hostKey: $0.hostKey) && matchesGroup($0.groupId) }
-        let saved = acct.cloud.savedDevices.filter { !local.matches(code: $0.code, hostKey: $0.hostKey) && matchesGroup($0.groupId) }
-
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if let u = acct.session?.user {
-                    Text(L.t("account_badge", u.label)).font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
-                }
-                Spacer()
-                Button {
-                    runAccount { _ = try await acct.refreshDevices() }
-                } label: {
-                    if acct.loading {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label(L.t("account_refresh"), systemImage: "arrow.clockwise").font(.caption.weight(.medium))
-                    }
-                }
-                .disabled(acct.loading)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    groupChip(title: L.t("account_group_all"), selected: selectedGroup == nil) { selectedGroup = nil }
-                    ForEach(acct.cloud.groups) { g in
-                        groupChip(title: g.name, selected: selectedGroup == g.id) { selectedGroup = g.id }
-                            .contextMenu {
-                                Button { groupInput = g.name; renamingGroup = g } label: { Label(L.t("account_group_rename"), systemImage: "pencil") }
-                                Button(role: .destructive) { deletingGroup = g } label: { Label(L.t("account_group_delete"), systemImage: "trash") }
-                            }
-                    }
-                    groupChip(title: L.t("account_group_ungrouped"), selected: selectedGroup == Self.ungroupedFilter) {
-                        selectedGroup = Self.ungroupedFilter
-                    }
-                    groupChip(title: L.t("account_group_new"), systemImage: "plus", selected: false) {
-                        groupInput = ""
-                        newGroupSheet = true
-                    }
-                }
-            }
-
-            if !owned.isEmpty {
-                SectionTitle(text: L.t("account_bound_hosts"))
-                ForEach(owned) { d in
-                    cloudRow(
-                        title: d.label,
-                        code: d.code,
-                        osString: d.displayOs,
-                        hostname: d.liveName ?? d.hostName,
-                        alias: d.alias,
-                        subtitle: [Code.format(d.code), L.t(d.online ? "account_online" : "account_offline"), d.displayOs]
-                            .filter { !$0.isEmpty }.joined(separator: " · "),
-                        online: d.online,
-                        onConnect: { app.connect(code: d.code, hostKey: d.hostKey) },
-                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey) }
-                    ) {
-                        ownedMenu(d)
-                    }
-                    .contextMenu { ownedMenu(d) }
-                }
-            }
-
-            if !saved.isEmpty {
-                SectionTitle(text: L.t("account_cloud_saved"))
-                ForEach(saved) { d in
-                    cloudRow(
-                        title: d.label,
-                        code: d.code,
-                        osString: d.hostOs,
-                        hostname: d.hostName,
-                        alias: d.alias,
-                        subtitle: [Code.format(d.code), d.hostOs].filter { !$0.isEmpty }.joined(separator: " · "),
-                        online: nil,
-                        onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume) },
-                        onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) }
-                    ) {
-                        savedMenu(d)
-                    }
-                    .contextMenu { savedMenu(d) }
-                }
-            }
-
-            if owned.isEmpty && saved.isEmpty {
-                Card {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "folder", tint: Theme.sub, size: 32)
-                            Text(L.t("account_group_empty"))
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.sub)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if selectedGroup == nil {
-                            Button {
-                                app.tab = .share
-                            } label: {
-                                Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
-                        }
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -487,67 +363,181 @@ struct ConnectView: View {
     }
 
     private var devices: some View {
-        let cloudCodes: Set<String> = app.account.signedIn
-            ? Set(app.account.cloud.ownedDevices.map(\.code) + app.account.cloud.savedDevices.map(\.code))
-            : []
-        let local = localIdentity
-        let localOnly = app.devices.list.filter {
-            !local.matches(code: $0.code, hostKey: $0.hostKey) && (!app.account.signedIn || !cloudCodes.contains($0.code))
-        }
-        return Group {
-            if !app.account.signedIn || !localOnly.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionTitle(text: L.t(app.account.signedIn ? "account_local_devices" : "my_devices"))
-                    if localOnly.isEmpty {
-                        Card(padding: 18) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.accent)
-                                    Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
-                                        .fixedSize(horizontal: false, vertical: true)
+        let acct = app.account
+        let validGroups = Set(acct.cloud.groups.map(\.id))
+        let effectiveGroup: String? = acct.signedIn
+            ? selectedGroup.flatMap { ($0 == UnifiedDevice.ungroupedFilter || validGroups.contains($0)) ? $0 : nil }
+            : nil
+        let allDevices = UnifiedDevice.merge(
+            signedIn: acct.signedIn,
+            cloud: acct.cloud,
+            localDevices: app.devices.list,
+            localIdentity: localIdentity
+        )
+        let visibleDevices = allDevices.filter { $0.matchesGroupFilter(effectiveGroup) }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                SectionTitle(text: L.t("my_devices"))
+                Spacer()
+                if acct.signedIn {
+                    Button {
+                        runAccount { _ = try await app.account.refreshDevices() }
+                    } label: {
+                        if acct.loading {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(L.t("account_refresh"), systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(acct.loading)
+                }
+            }
+
+            if acct.signedIn {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        groupChip(title: L.t("account_group_all"), selected: effectiveGroup == nil) {
+                            selectedGroup = nil
+                        }
+                        ForEach(acct.cloud.groups) { g in
+                            groupChip(title: g.name, selected: effectiveGroup == g.id) {
+                                selectedGroup = g.id
+                            }
+                            .contextMenu {
+                                Button { groupInput = g.name; renamingGroup = g } label: {
+                                    Label(L.t("account_group_rename"), systemImage: "pencil")
                                 }
-                                VStack(spacing: 8) {
-                                    Button {
-                                        app.authModal = .login
-                                    } label: {
-                                        Label(L.t("account_sign_in_or_register"), systemImage: "person")
-                                    }
-                                    .buttonStyle(PrimaryButtonStyle())
-                                    Button {
-                                        app.tab = .share
-                                    } label: {
-                                        Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(SecondaryButtonStyle(tint: Theme.text))
+                                Button(role: .destructive) { deletingGroup = g } label: {
+                                    Label(L.t("account_group_delete"), systemImage: "trash")
                                 }
                             }
                         }
-                    } else {
-                        ForEach(localOnly) { d in
-                            DeviceRow(
-                                app: app,
-                                device: d,
-                                openTerminal: { openTerminal($0) },
-                                onRename: { newName = d.title; renaming = d },
-                                onCopyCode: {
-                                    UIPasteboard.general.string = Code.format(d.code)
-                                    app.show(L.t("copied"))
-                                },
-                                onDelete: { deleting = d },
-                            )
-                            .contextMenu {
-                                Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                                Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                        groupChip(
+                            title: L.t("account_group_ungrouped"),
+                            selected: effectiveGroup == UnifiedDevice.ungroupedFilter
+                        ) {
+                            selectedGroup = UnifiedDevice.ungroupedFilter
+                        }
+                        groupChip(title: L.t("account_group_new"), systemImage: "plus", selected: false) {
+                            groupInput = ""
+                            newGroupSheet = true
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            if visibleDevices.isEmpty {
+                if !acct.signedIn {
+                    Card(padding: 18) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.accent)
+                                Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            VStack(spacing: 8) {
                                 Button {
-                                    UIPasteboard.general.string = Code.format(d.code)
-                                    app.show(L.t("copied"))
-                                } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                                Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                                    app.authModal = .login
+                                } label: {
+                                    Label(L.t("account_sign_in_or_register"), systemImage: "person")
+                                }
+                                .buttonStyle(PrimaryButtonStyle())
+                                Button {
+                                    app.tab = .share
+                                } label: {
+                                    Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(SecondaryButtonStyle(tint: Theme.text))
+                            }
+                        }
+                    }
+                } else {
+                    Card(padding: 18) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "folder", tint: Theme.sub, size: 32)
+                                Text(L.t(effectiveGroup == nil ? "my_devices_empty" : "account_group_empty"))
+                                    .font(.subheadline).foregroundStyle(Theme.sub)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if effectiveGroup == nil {
+                                Button {
+                                    app.tab = .share
+                                } label: {
+                                    Label(L.t("go_remote_assist"), systemImage: "lifepreserver")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(SecondaryButtonStyle(tint: Theme.text))
                             }
                         }
                     }
                 }
+            } else {
+                ForEach(visibleDevices) { item in
+                    unifiedDeviceRow(item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func unifiedDeviceRow(_ item: UnifiedDevice) -> some View {
+        switch item {
+        case .owned(let d):
+            cloudRow(
+                title: d.label,
+                code: d.code,
+                osString: d.displayOs,
+                hostname: d.liveName ?? d.hostName,
+                alias: d.alias,
+                subtitle: [Code.format(d.code), L.t(d.online ? "account_online" : "account_offline"), d.displayOs]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                online: d.online,
+                onConnect: { app.connect(code: d.code, hostKey: d.hostKey) },
+                onTerminal: { openTerminal(d.code, hostKey: d.hostKey) },
+                menu: { ownedMenu(d) }
+            )
+            .contextMenu { ownedMenu(d) }
+        case .cloudSaved(let d):
+            cloudRow(
+                title: d.label,
+                code: d.code,
+                osString: d.hostOs,
+                hostname: d.hostName.isEmpty ? nil : d.hostName,
+                alias: d.alias.isEmpty ? nil : d.alias,
+                subtitle: [Code.format(d.code), d.hostOs]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                online: nil,
+                onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume) },
+                onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) },
+                menu: { savedMenu(d) }
+            )
+            .contextMenu { savedMenu(d) }
+        case .local(let d):
+            DeviceRow(
+                app: app,
+                device: d,
+                openTerminal: { openTerminal($0) },
+                onRename: { newName = d.title; renaming = d },
+                onCopyCode: {
+                    UIPasteboard.general.string = Code.format(d.code)
+                    app.show(L.t("copied"))
+                },
+                onDelete: { deleting = d }
+            )
+            .contextMenu {
+                Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                Button {
+                    UIPasteboard.general.string = Code.format(d.code)
+                    app.show(L.t("copied"))
+                } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
             }
         }
     }

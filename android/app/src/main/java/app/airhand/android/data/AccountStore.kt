@@ -453,6 +453,88 @@ data class LocalDeviceIdentity(
     }
 }
 
+const val UNGROUPED_DEVICE_FILTER = "__ungrouped__"
+
+sealed class UnifiedDevice {
+    abstract val key: String
+    abstract val code: String
+    abstract val groupId: String?
+
+    data class Owned(val device: OwnedDevice) : UnifiedDevice() {
+        override val key: String = "owned-${device.id}"
+        override val code: String = device.code
+        override val groupId: String? = device.groupId
+    }
+
+    data class CloudSaved(val device: CloudSavedDevice) : UnifiedDevice() {
+        override val key: String = "csaved-${device.id}"
+        override val code: String = device.code
+        override val groupId: String? = device.groupId
+    }
+
+    data class Local(val device: SavedDevice) : UnifiedDevice() {
+        override val key: String = "local-${device.code}"
+        override val code: String = device.code
+        override val groupId: String? = null
+    }
+}
+
+fun UnifiedDevice.matchesGroupFilter(selectedGroup: String?): Boolean = when (selectedGroup) {
+    null -> true
+    UNGROUPED_DEVICE_FILTER -> groupId.isNullOrBlank()
+    else -> groupId == selectedGroup
+}
+
+fun mergeUnifiedDevices(
+    signedIn: Boolean,
+    cloud: CloudSnapshot,
+    localDevices: List<SavedDevice>,
+    localIdentity: LocalDeviceIdentity,
+): List<UnifiedDevice> {
+    val normKey = { k: String? -> k?.trim()?.lowercase().orEmpty() }
+    val seenCodes = HashSet<String>()
+    val seenHostKeys = HashSet<String>()
+    val out = ArrayList<UnifiedDevice>()
+
+    if (signedIn) {
+        for (d in cloud.ownedDevices) {
+            val hk = normKey(d.hostKey)
+            if (d.code.isNotEmpty()) seenCodes.add(d.code)
+            if (hk.isNotEmpty()) seenHostKeys.add(hk)
+            if (localIdentity.matches(deviceId = d.id, code = d.code, hostKey = d.hostKey)) continue
+            out.add(UnifiedDevice.Owned(d))
+        }
+        for (d in cloud.savedDevices) {
+            val hk = normKey(d.hostKey)
+            if (localIdentity.matches(code = d.code, hostKey = d.hostKey)) {
+                if (d.code.isNotEmpty()) seenCodes.add(d.code)
+                if (hk.isNotEmpty()) seenHostKeys.add(hk)
+                continue
+            }
+            if ((d.code.isNotEmpty() && d.code in seenCodes) || (hk.isNotEmpty() && hk in seenHostKeys)) continue
+            if (d.code.isNotEmpty()) seenCodes.add(d.code)
+            if (hk.isNotEmpty()) seenHostKeys.add(hk)
+            out.add(UnifiedDevice.CloudSaved(d))
+        }
+    }
+
+    for (d in localDevices) {
+        val hk = normKey(d.hostKey)
+        if (
+            localIdentity.matches(code = d.code, hostKey = d.hostKey) ||
+            (d.code.isNotEmpty() && d.code in seenCodes) ||
+            (hk.isNotEmpty() && hk in seenHostKeys)
+        ) {
+            continue
+        }
+        if (d.code.isNotEmpty()) seenCodes.add(d.code)
+        if (hk.isNotEmpty()) seenHostKeys.add(hk)
+        out.add(UnifiedDevice.Local(d))
+    }
+
+    return out
+}
+
 class AccountException(val code: String, override val message: String) : Exception(message)
 
 object AccountAuthRules {

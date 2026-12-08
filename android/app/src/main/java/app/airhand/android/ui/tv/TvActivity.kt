@@ -75,6 +75,8 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.LocalDeviceIdentity
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.data.UnifiedDevice
+import app.airhand.android.data.mergeUnifiedDevices
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.AuthDialog
 import app.airhand.android.ui.AuthModalMode
@@ -310,85 +312,85 @@ private fun TvHome(onSettings: () -> Unit) {
                 TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = update is UpdateState.Available, wide = true) { onSettings() }
             }
             Spacer(Modifier.height(16.dp))
-            val allOwnedCodes = if (acct.signedIn) acct.cloud.ownedDevices.mapTo(HashSet()) { it.code } else emptySet()
-            val cloudOwned = if (acct.signedIn) {
-                acct.cloud.ownedDevices.filter { !localIdentity.matches(deviceId = it.id, code = it.code, hostKey = it.hostKey) }
-            } else {
-                emptyList()
-            }
-            val cloudSaved = if (acct.signedIn) {
-                acct.cloud.savedDevices.filter { it.code !in allOwnedCodes && !localIdentity.matches(code = it.code, hostKey = it.hostKey) }
-            } else {
-                emptyList()
-            }
-            val cloudCodes = if (acct.signedIn) (allOwnedCodes + acct.cloud.savedDevices.map { it.code }).toSet() else emptySet()
-            val localOnly = devices.filter { it.code !in cloudCodes && !localIdentity.matches(code = it.code, hostKey = it.hostKey) }
-            if (cloudOwned.isEmpty() && cloudSaved.isEmpty() && localOnly.isEmpty()) {
+            val unifiedDevices = mergeUnifiedDevices(
+                signedIn = acct.signedIn,
+                cloud = acct.cloud,
+                localDevices = devices,
+                localIdentity = localIdentity,
+            )
+            if (unifiedDevices.isEmpty()) {
                 Text(stringResource(R.string.tv_recent_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(cloudOwned, key = { "owned-${it.id}" }) { d ->
-                    TvCloudCard(
-                        title = d.label,
-                        hostname = d.liveName?.takeIf { it.isNotBlank() } ?: d.hostName,
-                        subtitle = buildString {
-                            append(Code.format(d.code))
-                            append(" · ")
-                            append(stringResource(if (d.online) R.string.account_online else R.string.account_offline))
-                            if (d.displayOs.isNotBlank()) {
-                                append(" · ")
-                                append(d.displayOs)
+                items(unifiedDevices, key = { it.key }) { item ->
+                    when (item) {
+                        is UnifiedDevice.Owned -> {
+                            val d = item.device
+                            TvCloudCard(
+                                title = d.label,
+                                hostname = d.liveName?.takeIf { it.isNotBlank() } ?: d.hostName,
+                                subtitle = buildString {
+                                    append(Code.format(d.code))
+                                    append(" · ")
+                                    append(stringResource(if (d.online) R.string.account_online else R.string.account_offline))
+                                    if (d.displayOs.isNotBlank()) {
+                                        append(" · ")
+                                        append(d.displayOs)
+                                    }
+                                },
+                                os = d.displayOs,
+                                online = d.online,
+                                waiting = waitingCode == d.code,
+                                connecting = busy && session?.code == d.code,
+                            ) {
+                                if (waitingCode == d.code) {
+                                    app.endSession()
+                                } else {
+                                    error = null
+                                    app.startSession(d.code, viewOnly = true, hostKey = d.hostKey)
+                                }
                             }
-                        },
-                        os = d.displayOs,
-                        online = d.online,
-                        waiting = waitingCode == d.code,
-                        connecting = busy && session?.code == d.code,
-                    ) {
-                        if (waitingCode == d.code) {
-                            app.endSession()
-                        } else {
-                            error = null
-                            app.startSession(d.code, viewOnly = true, hostKey = d.hostKey)
                         }
-                    }
-                }
-                items(cloudSaved, key = { "saved-${it.id}" }) { d ->
-                    TvCloudCard(
-                        title = d.label,
-                        hostname = d.hostName,
-                        subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
-                        os = d.hostOs,
-                        online = null,
-                        waiting = waitingCode == d.code,
-                        connecting = busy && session?.code == d.code,
-                    ) {
-                        if (waitingCode == d.code) {
-                            app.endSession()
-                        } else {
-                            error = null
-                            app.startSession(d.code, viewOnly = true, hostKey = d.hostKey, resume = d.resume)
+                        is UnifiedDevice.CloudSaved -> {
+                            val d = item.device
+                            TvCloudCard(
+                                title = d.label,
+                                hostname = d.hostName,
+                                subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
+                                os = d.hostOs,
+                                online = null,
+                                waiting = waitingCode == d.code,
+                                connecting = busy && session?.code == d.code,
+                            ) {
+                                if (waitingCode == d.code) {
+                                    app.endSession()
+                                } else {
+                                    error = null
+                                    app.startSession(d.code, viewOnly = true, hostKey = d.hostKey, resume = d.resume)
+                                }
+                            }
                         }
-                    }
-                }
-                items(localOnly, key = { it.code }) { d ->
-                    val focus = cardFocus.getOrPut(d.code) { FocusRequester() }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TvDeviceCard(
-                            d,
-                            waiting = waitingCode == d.code,
-                            connecting = busy && session?.code == d.code,
-                            modifier = Modifier.weight(1f).focusRequester(focus),
-                            onDelete = { deleting = d },
-                        ) {
-                            if (waitingCode == d.code) app.endSession() else connect(d.code)
+                        is UnifiedDevice.Local -> {
+                            val d = item.device
+                            val focus = cardFocus.getOrPut(d.code) { FocusRequester() }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TvDeviceCard(
+                                    d,
+                                    waiting = waitingCode == d.code,
+                                    connecting = busy && session?.code == d.code,
+                                    modifier = Modifier.weight(1f).focusRequester(focus),
+                                    onDelete = { deleting = d },
+                                ) {
+                                    if (waitingCode == d.code) app.endSession() else connect(d.code)
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                TvKey(icon = Icons.Outlined.DeleteOutline) { deleting = d }
+                            }
                         }
-                        Spacer(Modifier.width(14.dp))
-                        TvKey(icon = Icons.Outlined.DeleteOutline) { deleting = d }
                     }
                 }
             }
-            if (localOnly.isNotEmpty()) {
+            if (unifiedDevices.any { it is UnifiedDevice.Local }) {
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.tv_device_delete_hint), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }

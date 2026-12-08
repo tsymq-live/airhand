@@ -709,9 +709,6 @@
     <string name="account_err_smtp_not_configured">服务器尚未启用 SMTP 发信服务。</string>
     <string name="account_err_invalid_login_challenge">登录验证已过期，请重新输入密码。</string>
     <string name="account_err_ambiguous_email">多个账号共用此邮箱，请联系管理员。</string>
-    <string name="account_bound_hosts">名下绑定的设备</string>
-    <string name="account_cloud_saved">云端收藏的设备</string>
-    <string name="account_local_devices">仅本机设备</string>
     <string name="account_online">在线</string>
     <string name="account_offline">离线</string>
     <string name="account_group_all">全部</string>

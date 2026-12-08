@@ -233,4 +233,106 @@ final class DevicePrefsTests: XCTestCase {
         otherServer.server = "other.example.com:4433"
         XCTAssertTrue(AccountManager.shouldAutoBind(session: sess, hostBinding: otherServer, currentServer: "relay.example.com:4433", force: false))
     }
+
+    func testUnifiedDeviceMergeAndGroupFilter() {
+        let selfOwned = OwnedDevice(
+            id: "own-self",
+            code: "100001",
+            hostName: "iPhone",
+            hostOs: "iOS",
+            alias: nil,
+            groupId: nil,
+            hostKey: "AA11",
+            online: true,
+            activeSessions: 0,
+            liveName: nil,
+            liveOs: nil,
+            lastSeenAt: 1
+        )
+        let ownedMac = OwnedDevice(
+            id: "own-mac",
+            code: "200002",
+            hostName: "MacBook",
+            hostOs: "macOS",
+            alias: nil,
+            groupId: "grp-work",
+            hostKey: "BB22",
+            online: true,
+            activeSessions: 0,
+            liveName: nil,
+            liveOs: nil,
+            lastSeenAt: 2
+        )
+        let savedDupByCode = CloudSavedDevice(
+            id: "sav-dup-code",
+            groupId: nil,
+            code: "200002",
+            alias: "",
+            hostName: "DupCode",
+            hostOs: "macOS",
+            hostKey: "CC33",
+            resume: nil,
+            updatedAt: 3
+        )
+        let savedDupByKey = CloudSavedDevice(
+            id: "sav-dup-key",
+            groupId: nil,
+            code: "300003",
+            alias: "",
+            hostName: "DupKey",
+            hostOs: "macOS",
+            hostKey: "bb22",
+            resume: nil,
+            updatedAt: 4
+        )
+        let savedUnique = CloudSavedDevice(
+            id: "sav-linux",
+            groupId: nil,
+            code: "400004",
+            alias: "",
+            hostName: "Linux-Box",
+            hostOs: "Linux",
+            hostKey: "DD44",
+            resume: nil,
+            updatedAt: 5
+        )
+        let localSelf = SavedDevice(code: "100001", name: "Self", hostOs: "iOS", hostKey: "aa11")
+        let localDupCode = SavedDevice(code: "400004", name: "DupLocal", hostOs: "Linux", hostKey: "EE55")
+        let localDupKey = SavedDevice(code: "500005", name: "DupKeyLocal", hostOs: "macOS", hostKey: "dd44")
+        let localUnique = SavedDevice(code: "600006", name: "Win-PC", hostOs: "Windows", hostKey: "FF66")
+
+        let cloud = CloudSnapshot(
+            ownedDevices: [selfOwned, ownedMac],
+            savedDevices: [savedDupByCode, savedDupByKey, savedUnique],
+            groups: [DeviceGroup(id: "grp-work", name: "Work", sortOrder: 0, createdAt: 1)]
+        )
+        let localDevices = [localSelf, localDupCode, localDupKey, localUnique]
+        let identity = LocalDeviceIdentity(deviceId: "own-self", code: "100001", hostKey: "aa11")
+
+        let merged = UnifiedDevice.merge(
+            signedIn: true,
+            cloud: cloud,
+            localDevices: localDevices,
+            localIdentity: identity
+        )
+        XCTAssertEqual(merged.map(\.id), ["owned-own-mac", "csaved-sav-linux", "local-600006"])
+
+        let signedOut = UnifiedDevice.merge(
+            signedIn: false,
+            cloud: cloud,
+            localDevices: localDevices,
+            localIdentity: identity
+        )
+        XCTAssertEqual(signedOut.map(\.id), ["local-400004", "local-500005", "local-600006"])
+
+        XCTAssertEqual(merged.filter { $0.matchesGroupFilter(nil) }.count, 3)
+        XCTAssertEqual(
+            merged.filter { $0.matchesGroupFilter(UnifiedDevice.ungroupedFilter) }.map(\.id),
+            ["csaved-sav-linux", "local-600006"]
+        )
+        XCTAssertEqual(
+            merged.filter { $0.matchesGroupFilter("grp-work") }.map(\.id),
+            ["owned-own-mac"]
+        )
+    }
 }

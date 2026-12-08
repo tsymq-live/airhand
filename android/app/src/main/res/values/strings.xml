@@ -716,9 +716,6 @@
     <string name="account_err_smtp_not_configured">Outgoing SMTP email is not configured on this server.</string>
     <string name="account_err_invalid_login_challenge">Verification session expired. Sign in again with your password.</string>
     <string name="account_err_ambiguous_email">Multiple accounts use this email. Contact an administrator.</string>
-    <string name="account_bound_hosts">My bound devices</string>
-    <string name="account_cloud_saved">Cloud saved devices</string>
-    <string name="account_local_devices">Local devices</string>
     <string name="account_online">Online</string>
     <string name="account_offline">Offline</string>
     <string name="account_group_all">All</string>
