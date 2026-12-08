@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use airhand_link::account::AccountSubscription;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -19,13 +18,12 @@ use crate::db;
 use crate::oauth::{OAuthProfile, OAuthProvider};
 use crate::settings::{RuntimeSettings, Settings, SettingsDefaults};
 use crate::subscriptions::{
-    AdminPlanView, AssignMode, AssignSubscriptionParams, BillingPeriod, CachedUserSub,
-    CreatePlanParams, EffectiveQuotas, FileLimitMode, MAX_PLAN_DURATION_DAYS, OverviewPlanItem,
-    PlanFeatureItem, ResolvedQuotas, SubscriptionCache, SubscriptionEventEntry,
+    AccountSubscription, AdminPlanView, AssignMode, AssignSubscriptionParams, BillingPeriod,
+    CachedUserSub, CreatePlanParams, EffectiveQuotas, FileLimitMode, MAX_PLAN_DURATION_DAYS,
+    OverviewPlanItem, PlanFeatureItem, ResolvedQuotas, SubscriptionCache, SubscriptionEventEntry,
     SubscriptionPlanRecord, SubscriptionUsage, UpdatePlanParams, UserSubscriptionBadge,
-    UserSubscriptionDetail, UserSubscriptionRecord, derive_slug_from_name,
-    normalize_currency, normalize_explicit_slug, normalize_features, normalize_plan_name,
-    validate_plan_fields,
+    UserSubscriptionDetail, UserSubscriptionRecord, derive_slug_from_name, normalize_currency,
+    normalize_explicit_slug, normalize_features, normalize_plan_name, validate_plan_fields,
 };
 use crate::ticket::TicketSigner;
 
