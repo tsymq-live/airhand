@@ -397,6 +397,7 @@
   "problem_server_timeout": "服务器响应超时",
   "problem_host_offline": "对方已离线",
   "problem_guest_relay_disabled": "服务器禁止纯游客连接，请先登录",
+  "problem_session_limit_reached": "当前账号的并发活跃会话数已达订阅套餐上限",
   "problem_host_key_changed": "对方身份与上次不符（重装或潜在冒充），确认后请用现配对码重配对",
   "problem_pairing_required": "首次连接需输入配对码（对方“远程协助”页 / 电脑托盘）",
   "problem_pairing_failed": "配对码错误",

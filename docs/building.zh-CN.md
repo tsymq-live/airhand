@@ -71,7 +71,7 @@ npm run tauri build
 需 JDK 17+、Android SDK 35、NDK 27、Rust Android 目标、`cargo-ndk` 及 `client/node_modules`（供终端页面使用 xterm.js）：
 
 ```bash
-sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 (cd client && npm ci --omit=dev --ignore-scripts)

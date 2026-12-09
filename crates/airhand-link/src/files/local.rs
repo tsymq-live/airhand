@@ -10,17 +10,17 @@ use std::time::UNIX_EPOCH;
 
 #[cfg(not(unix))]
 use airhand_proto::files::link_stays_inside;
-use airhand_proto::files::{FileEntry, FileError, FileKind, valid_name};
+use airhand_proto::files::{FileEntry, FileError, FileKind, MAX_DEPTH, valid_name};
 
-use super::Provider;
+use super::{Provider, matches_offered_root};
 
 pub struct LocalFs {
-    roots: Vec<(String, PathBuf, FileEntry)>,
+    roots: Vec<(PathBuf, FileEntry)>,
 }
 
 impl LocalFs {
     pub fn new(paths: &[PathBuf]) -> Self {
-        let mut roots: Vec<(String, PathBuf, FileEntry)> = Vec::new();
+        let mut roots: Vec<(PathBuf, FileEntry)> = Vec::new();
         for p in paths {
             let Ok(real) = std::fs::canonicalize(p) else {
                 continue;
@@ -39,7 +39,7 @@ impl LocalFs {
             else {
                 continue;
             };
-            if !valid_name(&name) || roots.iter().any(|(n, ..)| *n == name) {
+            if validate_component(&name).is_err() || roots.iter().any(|(_, e)| e.name() == name) {
                 continue;
             }
             let kind = if meta.is_dir() {
@@ -48,7 +48,7 @@ impl LocalFs {
                 FileKind::File
             };
             let entry = FileEntry {
-                path: vec![name.clone()],
+                path: vec![name],
                 kind,
                 size: if kind == FileKind::File {
                     meta.len()
@@ -58,7 +58,7 @@ impl LocalFs {
                 mtime: mtime(&meta),
                 target: None,
             };
-            roots.push((name, real, entry));
+            roots.push((real, entry));
         }
         Self { roots }
     }
@@ -68,48 +68,50 @@ impl LocalFs {
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.roots.iter().map(|(_, p, _)| p.as_path())
+        self.roots.iter().map(|(p, _)| p.as_path())
     }
 
-    fn resolve_parts<'a>(&'a self, path: &'a [String]) -> Result<(&'a Path, bool, &'a [String]), FileError> {
-        let (first, rest) = path.split_first().ok_or(FileError::Invalid)?;
-        for part in rest {
+    fn resolve_parts<'a>(
+        &'a self,
+        path: &'a [String],
+        kind: FileKind,
+    ) -> Result<(&'a Path, bool, &'a [String]), FileError> {
+        if path.is_empty() || path.len() > MAX_DEPTH {
+            return Err(FileError::Invalid);
+        }
+        for part in path {
             validate_component(part)?;
         }
-        let (_, root, entry) = self
+        let (root, entry) = self
             .roots
             .iter()
-            .find(|(n, ..)| n == first)
+            .find(|(_, item)| matches_offered_root(item, path, kind))
             .ok_or(FileError::NotFound)?;
-        let is_dir = entry.kind == FileKind::Dir;
-        if !rest.is_empty() && !is_dir {
-            return Err(FileError::NotFound);
-        }
-        Ok((root.as_path(), is_dir, rest))
+        Ok((root.as_path(), entry.kind == FileKind::Dir, &path[1..]))
     }
 }
 
 fn validate_component(part: &str) -> Result<(), FileError> {
-    if !valid_name(part) {
+    if !valid_name(part) || (cfg!(windows) && part.contains(':')) {
         return Err(FileError::Invalid);
     }
-    let mut comps = Path::new(part).components();
-    match (comps.next(), comps.next()) {
-        (Some(Component::Normal(_)), None) => Ok(()),
-        _ => Err(FileError::Invalid),
+    if Path::new(part)
+        .components()
+        .eq([Component::Normal(part.as_ref())])
+    {
+        Ok(())
+    } else {
+        Err(FileError::Invalid)
     }
 }
 
 impl Provider for LocalFs {
     fn items(&self) -> Vec<FileEntry> {
-        self.roots.iter().map(|(_, _, e)| e.clone()).collect()
+        self.roots.iter().map(|(_, e)| e.clone()).collect()
     }
 
     fn read_dir(&self, path: &[String]) -> Result<Vec<FileEntry>, FileError> {
-        let (root, is_dir, rest) = self.resolve_parts(path)?;
-        if !is_dir {
-            return Err(FileError::NotFound);
-        }
+        let (root, _, rest) = self.resolve_parts(path, FileKind::Dir)?;
         #[cfg(unix)]
         {
             unix_impl::read_dir(root, rest, path)
@@ -154,7 +156,7 @@ impl Provider for LocalFs {
         path: &[String],
         offset: u64,
     ) -> Result<(Box<dyn Read + Send>, FileEntry), FileError> {
-        let (root, is_dir, rest) = self.resolve_parts(path)?;
+        let (root, is_dir, rest) = self.resolve_parts(path, FileKind::File)?;
         let mut file = {
             #[cfg(unix)]
             {
@@ -169,6 +171,7 @@ impl Provider for LocalFs {
             }
             #[cfg(not(unix))]
             {
+                let _ = is_dir;
                 let mut full = root.to_path_buf();
                 for (i, part) in rest.iter().enumerate() {
                     full.push(part);
@@ -598,5 +601,55 @@ mod tests {
             fs.open(&p(&["solo.txt", "extra"]), 0).err(),
             Some(FileError::NotFound)
         );
+    }
+
+    #[test]
+    fn a_file_offer_never_grants_access_to_children() {
+        let t = Temp::new("file-root");
+        let root = t.0.join("item");
+        std::fs::write(&root, b"one").unwrap();
+        let fs = LocalFs::new(std::slice::from_ref(&root));
+        assert!(fs.open(&p(&["item"]), 0).is_ok());
+
+        // 即使同名文件后来被换成了目录，权限仍由原来的文件公告决定。
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("child"), b"two").unwrap();
+        assert_eq!(fs.read_dir(&p(&["item"])), Err(FileError::NotFound));
+        assert_eq!(
+            fs.open(&p(&["item", "child"]), 0).err(),
+            Some(FileError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_dir_offer_never_opens_as_a_file() {
+        let t = Temp::new("dir-root");
+        let root = t.0.join("item");
+        std::fs::create_dir(&root).unwrap();
+        let fs = LocalFs::new(std::slice::from_ref(&root));
+
+        // 即使同名目录后来被换成了普通文件，也不能当作文件根直接打开。
+        std::fs::remove_dir(&root).unwrap();
+        std::fs::write(&root, b"secret").unwrap();
+        assert_eq!(fs.open(&p(&["item"]), 0).err(), Some(FileError::NotFound));
+    }
+
+    #[test]
+    fn windows_paths_and_streams_are_not_child_names() {
+        let t = Temp::new("components");
+        let dir = t.0.join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        let fs = LocalFs::new(&[dir]);
+        for name in ["Q:", "q:relative", "draft:stream"] {
+            assert!(validate_component(name).is_err(), "{name:?}");
+            let path = p(&["folder", name]);
+            assert_eq!(fs.read_dir(&path), Err(FileError::Invalid), "{name:?}");
+            assert_eq!(
+                fs.open(&path, 0).err(),
+                Some(FileError::Invalid),
+                "{name:?}"
+            );
+        }
     }
 }

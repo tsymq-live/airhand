@@ -110,7 +110,7 @@ struct Problem: Equatable, Error {
     }
 
     static let final: Set<String> = [
-        "kicked", "codeChanged", "guestRelayDisabled", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+        "kicked", "codeChanged", "guestRelayDisabled", "sessionLimitReached", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
     ]
 
     static func parse(_ o: JSON?) -> Problem {

@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -89,15 +88,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
     }
-    sourceSets["main"].jniLibs.srcDir(prebuiltJniLibs ?: layout.buildDirectory.dir("rustJniLibs"))
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
+    if (prebuiltJniLibs != null) {
+        sourceSets["main"].jniLibs.directories.add(prebuiltJniLibs.absolutePath)
+    }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = true
@@ -129,31 +126,38 @@ base {
     archivesName.set("AirhandPlus-$appVersion")
 }
 
-val cargoBuild by tasks.registering(Exec::class) {
+abstract class CargoNdk : Exec() {
+    @get:OutputDirectory abstract val jniLibs: DirectoryProperty
+}
+
+val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     description = "Builds the Rust core (android/native) for $rustAbis with cargo-ndk"
     group = "build"
     val nativeDir = rootProject.file("native")
-    val outDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+    jniLibs.set(layout.buildDirectory.dir("rustJniLibs"))
     workingDir = nativeDir
     inputs.dir(nativeDir.resolve("src"))
     inputs.files(nativeDir.resolve("Cargo.toml"), nativeDir.resolve("Cargo.lock"))
     inputs.dir(rootProject.file("../crates"))
     inputs.property("abis", rustAbis)
-    outputs.dir(outDir)
+    val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+    inputs.property("ndkVersion", android.ndkVersion!!)
     doFirst {
-        environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-        environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+        val ndkPath = ndkDirectory.get().asFile.absolutePath
+        environment("ANDROID_NDK_HOME", ndkPath)
+        environment("ANDROID_NDK_ROOT", ndkPath)
     }
     val args = mutableListOf("cargo", "ndk")
     rustAbis.forEach { args += listOf("-t", it) }
-    args += listOf("--platform", "24", "-o", outDir.absolutePath, "build", "--release")
+    args += listOf("--platform", "24", "-o", jniLibs.get().asFile.absolutePath, "build", "--release")
     commandLine(args)
 }
-if (prebuiltJniLibs == null) {
-    tasks.named("preBuild") { dependsOn(cargoBuild) }
+
+abstract class SyncTerminalAssets : Sync() {
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
 }
 
-val terminalAssets by tasks.registering(Sync::class) {
+val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
     description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
     group = "build"
     val client = rootProject.file("../client")
@@ -163,10 +167,13 @@ val terminalAssets by tasks.registering(Sync::class) {
         xterm.resolve("xterm/css/xterm.css"),
         xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
     )
-    from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-    from(required)
-    filesMatching("*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    into(layout.buildDirectory.dir("generated/terminalAssets/terminal"))
+    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
+    into(assetsDir)
+    into("terminal") {
+        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
+        from(required)
+    }
+    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
     doFirst {
         val missing = required.filter { !it.isFile }
         if (missing.isNotEmpty()) {
@@ -176,7 +183,13 @@ val terminalAssets by tasks.registering(Sync::class) {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(terminalAssets) }
+
+androidComponents.onVariants { variant ->
+    if (prebuiltJniLibs == null) {
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
+}
 
 dependencies {
     implementation(libs.androidx.core.ktx)

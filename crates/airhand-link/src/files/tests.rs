@@ -633,3 +633,92 @@ async fn invalid_fetch_does_not_brick_subsequent_fetches() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     giver.close();
 }
+
+#[tokio::test]
+async fn mismatched_offer_kind_rejected_before_consuming_fetch_seq() {
+    let t = Temp::new("kind-mismatch");
+    let dir = t.0.join("d");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("child.txt"), b"hello").unwrap();
+    std::fs::write(t.0.join("f"), content(100, 7)).unwrap();
+    let (a, _b) = crate::tests::quic_pair().await;
+    let (ra, _ta) = Router::start(&a);
+    let (_inbox_a, _reg_a) = ra.register(78);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let giver = Files::start(
+        78,
+        Paths::new(a.clone()),
+        crate::secure::FileKeys::test_pair().0,
+        None,
+        ChanPeer(tx),
+        mpsc::unbounded_channel().1,
+    )
+    .0;
+    let clip = giver
+        .offer(Arc::new(LocalFs::new(&[dir, t.0.join("f")])))
+        .unwrap();
+    let _ = rx.recv().await;
+
+    giver.handle(FileMsg::List {
+        req: 1,
+        clip,
+        path: p(&["f"]),
+        recursive: false,
+        cursor: 0,
+    });
+    match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        FileMsg::Listing {
+            req: 1,
+            error: Some(FileError::NotFound),
+            ..
+        } => {}
+        other => panic!("expected Listing NotFound, got {other:?}"),
+    }
+
+    giver.handle(FileMsg::Fetch {
+        fetch: u32::MAX,
+        clip,
+        path: p(&["d"]),
+        offset: 0,
+        size: 0,
+        mtime: None,
+        until: WINDOW,
+    });
+    match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        FileMsg::Failed {
+            fetch: u32::MAX,
+            error: FileError::NotFound,
+        } => {}
+        other => panic!("expected Failed NotFound, got {other:?}"),
+    }
+
+    // Confirm last_fetch was not consumed by the rejected u32::MAX fetch.
+    giver.handle(FileMsg::Fetch {
+        fetch: 1,
+        clip,
+        path: p(&["f"]),
+        offset: 0,
+        size: 100,
+        mtime: None,
+        until: WINDOW,
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(msg) = rx.try_recv() {
+        if let FileMsg::Failed {
+            fetch: 1,
+            error: FileError::Invalid,
+        } = msg
+        {
+            panic!("subsequent fetch=1 unexpectedly failed with Invalid");
+        }
+    }
+    giver.close();
+}
