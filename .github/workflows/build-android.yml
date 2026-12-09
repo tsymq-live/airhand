@@ -117,7 +117,7 @@ jobs:
         run: |
           pkgs=()
           [ -d "$ANDROID_HOME/platforms/android-35" ] || pkgs+=("platforms;android-35")
-          [ -d "$ANDROID_HOME/build-tools/35.0.0" ] || pkgs+=("build-tools;35.0.0")
+          [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || pkgs+=("build-tools;36.0.0")
           [ -d "$ANDROID_HOME/ndk/27.2.12479018" ] || pkgs+=("ndk;27.2.12479018")
           if [ "${#pkgs[@]}" -gt 0 ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}" > /dev/null
