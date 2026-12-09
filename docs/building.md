@@ -62,7 +62,7 @@ Artifacts in `client/src-tauri/target/release/`:
      ```bash
      MACOS_CERTIFICATE_PASSWORD='<strong-password>' bash .github/scripts/macos-signing.sh new ~/airhand-macos-signing.p12
      ```
-     Every release then shares the same designated requirement (`identifier "app.airhandplus.client" and certificate leaf = H"..."`), so Screen Recording, Accessibility, and Microphone permissions survive both in-app updates and manual `.dmg` upgrades. Manual browser `.dmg` installs still need `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once (in-app updates carry no quarantine attribute).
+     Every release then shares the same designated requirement (`identifier "app.airhandplus.client" and certificate root = H"..."`), so Screen Recording, Accessibility, and Microphone permissions survive both in-app updates and manual `.dmg` upgrades. Manual browser `.dmg` installs still need `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once (in-app updates carry no quarantine attribute).
   3. **Ad-hoc fallback**: when neither secret pair is configured, CI builds with `-`, manual installs require `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`, and every update resets TCC grants.
 - **Migrating from an older ad-hoc build**: switching to a certificate changes the designated requirement once, requiring one final re-grant. In-app auto-updates reset stale entries automatically (`tccutil reset All app.airhandplus.client`); if upgrading manually via `.dmg` leaves toggles appearing ON without working, run `tccutil reset All app.airhandplus.client` (or remove the stale entry with `-` in System Settings → Privacy & Security) and re-grant once.
 
