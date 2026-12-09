@@ -15,8 +15,7 @@
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
 //!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
-//!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
-//!     安装目录在用户自己的目录里，由托盘进程维护；
+//!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；
 //!   * macOS：`~/Library/Application Support/app.airhandplus.client/`；Linux：`~/.config/airhand-plus/`。只有本账户能读写（600）。
 //! * 文件由 Airhand Plus 维护，手动修改的内容和注释都会保留；手动改了设置要重新启动 Airhand Plus 才生效。
 //! * 文件不存在时（第一次运行、被删掉了）按默认配置重新生成：启动时检查一次，运行中每隔几秒检查一次（[`keep_file`]），

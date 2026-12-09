@@ -104,9 +104,6 @@ final class AppModel {
         account.onHostBindingChanged = { _ in
             if AppModel.shared.sharing { HostCommand.send("refreshAuth") }
         }
-        account.currentHostCodeProvider = {
-            AppModel.shared.hostLive?.code ?? SavedHostCode.load()?.code
-        }
         hostLive = HostLive.load()
         IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in

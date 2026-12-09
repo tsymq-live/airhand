@@ -14,8 +14,6 @@ pub enum Target {
     Manual,
     #[cfg(windows)]
     WindowsAllUsers,
-    #[cfg(windows)]
-    WindowsUser,
     #[cfg(target_os = "macos")]
     App(PathBuf),
     #[cfg(target_os = "linux")]
@@ -24,15 +22,13 @@ pub enum Target {
 
 impl Target {
     #[cfg_attr(not(windows), allow(unused_variables))]
-    pub fn detect(service_mode: bool, user_install: bool) -> Target {
+    pub fn detect(service_mode: bool) -> Target {
         #[cfg(windows)]
         {
             if cfg!(debug_assertions) {
                 Target::Manual
             } else if service_mode {
                 Target::WindowsAllUsers
-            } else if user_install {
-                Target::WindowsUser
             } else {
                 Target::Manual
             }
@@ -402,9 +398,7 @@ pub(super) fn install(
             detail: "this copy of Airhand Plus can't update itself".into(),
         }),
         #[cfg(windows)]
-        Target::WindowsAllUsers => windows::run_installer(file, true, expected),
-        #[cfg(windows)]
-        Target::WindowsUser => windows::run_installer(file, false, expected),
+        Target::WindowsAllUsers => windows::run_installer(file, expected),
         #[cfg(target_os = "macos")]
         Target::App(app) => macos::replace(app, file, expected),
         #[cfg(target_os = "linux")]
@@ -500,11 +494,7 @@ mod windows {
 
     const ERROR_ELEVATION_REQUIRED: u32 = 740;
 
-    pub(super) fn run_installer(
-        file: &Path,
-        elevate: bool,
-        expected: &[u8; 32],
-    ) -> Result<Done, UpdateProblem> {
+    pub(super) fn run_installer(file: &Path, expected: &[u8; 32]) -> Result<Done, UpdateProblem> {
         let mut locked_file = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
@@ -531,7 +521,7 @@ mod windows {
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            lpVerb: if elevate { w!("runas") } else { PCWSTR::null() },
+            lpVerb: w!("runas"),
             lpFile: PCWSTR(path.as_ptr()),
             lpParameters: w!("/P"),
             nShow: SW_SHOWNORMAL.0,
@@ -546,7 +536,7 @@ mod windows {
                 detail: format!("can't start the installer: {e}"),
             });
         }
-        info!(elevate, "the installer is running");
+        info!("the installer is running");
         if info.hProcess.is_invalid() {
             drop(locked_file);
             return Ok(Done::InstallerExited);

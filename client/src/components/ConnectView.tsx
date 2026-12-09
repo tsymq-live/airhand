@@ -890,11 +890,6 @@ function HostCodeSection() {
           <span>{t("assist.windowsToGo")}</span>
         </div>
       )}
-      {host?.userInstall && (
-        <div className="assist-notice soft" role="status">
-          <span>{t("assist.userInstall")}</span>
-        </div>
-      )}
 
       <div className="assist-host-foot">
         <span className="muted small">

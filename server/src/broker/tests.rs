@@ -498,7 +498,6 @@ async fn bind_dev(
             alias: None,
             host_key,
             machine_id: None,
-            code: None,
             prefs: None,
             group_id: None,
             preferred_node_id: None,

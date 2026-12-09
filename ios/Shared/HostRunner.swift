@@ -28,7 +28,7 @@ final class HostRunner {
         let screen = ScreenEncoder.screenPixels()
         let binding = HostBinding.load()
         var cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson, "trusts": s.trustsJson,
+            "server": s.server, "fingerprint": s.fingerprint, "trusts": s.trustsJson,
             "name": deviceName(s), "os": osName, "identity": IdentityStore.load() ?? NSNull(),
             "version": (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0",
             "displays": [DisplayInfo(index: 0, name: UIDevice.current.model, width: screen.width, height: screen.height, primary: true).json],

@@ -570,7 +570,6 @@ export interface HostRuntimeView {
   supportsPrivacyMode: boolean;
   permissions?: HostPermissionsView | null;
   windowsToGo?: boolean;
-  userInstall?: boolean;
   canUninstall?: boolean;
   drivers?: DriversStatus | null;
 }

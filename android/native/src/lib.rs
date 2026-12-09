@@ -15,7 +15,6 @@ use host::Host;
 
 const MAX_FILE_READ: usize = 4 * 1024 * 1024;
 const MAX_OFFER_FDS: usize = 65_536;
-const MAX_MIC_PACKET: usize = 65_536;
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static CTLS: LazyLock<Mutex<HashMap<i64, Arc<Ctl>>>> = LazyLock::new(Mutex::default);
@@ -108,21 +107,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_protocolVersion(
     _: JClass,
 ) -> jint {
     guard(0, || airhand_proto::SIGNAL_VERSION as jint)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
-    mut env: JNIEnv,
-    _: JClass,
-    fp: JString,
-) -> jstring {
-    guard(std::ptr::null_mut(), || {
-        let fp = get_string(&mut env, &fp).unwrap_or_default();
-        let r = airhand_link::net::parse_fingerprint(&fp)
-            .err()
-            .map(|e| e.to_string());
-        new_string(&mut env, r)
-    })
 }
 
 #[unsafe(no_mangle)]
@@ -248,21 +232,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
-    _: JNIEnv,
-    _: JClass,
-    h: jlong,
-    sid: jint,
-    seq: jint,
-) {
-    guard((), || {
-        if let Some(c) = ctl(h) {
-            c.ack(sid as u32, seq as u32);
-        }
-    });
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlAckStream(
     _: JNIEnv,
     _: JClass,
@@ -277,33 +246,6 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlAckStream(
         };
         if let Some(c) = ctl(h) {
             c.ack_stream(sid as u32, stream, seq as u32);
-        }
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_airhand_android_core_Native_ctlMic(
-    env: JNIEnv,
-    _: JClass,
-    h: jlong,
-    sid: jint,
-    packet: JByteArray,
-) {
-    guard((), || {
-        if packet.is_null() {
-            return;
-        }
-        let Ok(len) = env.get_array_length(&packet) else {
-            return;
-        };
-        if len <= 0 || len as usize > MAX_MIC_PACKET {
-            return;
-        }
-        let Ok(bytes) = env.convert_byte_array(&packet) else {
-            return;
-        };
-        if let Some(c) = ctl(h) {
-            c.mic(sid as u32, &bytes);
         }
     });
 }

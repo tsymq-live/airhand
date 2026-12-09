@@ -823,7 +823,6 @@ export default {
   "assist.openScreenPerm": "屏幕录制设置",
   "assist.openInputPerm": "辅助功能设置",
   "assist.windowsToGo": "系统被标记为 Windows To Go，无法使用 GPU 硬件编码，画质与性能可能下降",
-  "assist.userInstall": "当前仅为当前用户安装，无法控制锁屏界面和管理员权限（UAC）弹窗",
   "settings.about.uninstall": "卸载 Airhand Plus…",
   "settings.about.uninstallHint": "移除应用程序、登录项和本机配置",
   "settings.drivers.title": "虚拟驱动",

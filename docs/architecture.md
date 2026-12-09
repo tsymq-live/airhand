@@ -74,7 +74,7 @@ Exact matching on `SIGNAL_VERSION` & `SESSION_VERSION`; capabilities live in `Ho
 
 ## Windows service
 
-Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install` / `--install-user`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`).
+Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`).
 
 ### Virtual display, privacy mode, keeping the screen on
 

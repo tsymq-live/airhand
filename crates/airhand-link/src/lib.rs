@@ -1,5 +1,7 @@
 #[cfg(feature = "client")]
 pub mod account;
+#[cfg(feature = "account-http")]
+pub mod account_http;
 #[cfg(feature = "client")]
 mod audio;
 #[cfg(feature = "client")]

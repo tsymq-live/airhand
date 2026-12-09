@@ -706,15 +706,10 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             get(admin::get_settings).put(admin::update_settings),
         )
         .route("/api/admin/settings/smtp/test", post(admin::test_smtp))
-        .route("/api/admin/audit-logs", get(admin::list_audit_logs))
         .route("/api/admin/logs/audit", get(admin::list_audit_logs))
         .route(
             "/api/admin/logs/audit/export",
             get(admin::export_audit_logs),
-        )
-        .route(
-            "/api/admin/connection-logs",
-            get(admin::list_connection_logs),
         )
         .route(
             "/api/admin/logs/connections",
@@ -724,7 +719,6 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/admin/logs/connections/export",
             get(admin::export_connection_logs),
         )
-        .route("/api/admin/email-logs", get(admin::list_email_logs))
         .route("/api/admin/logs/email", get(admin::list_email_logs))
         .route(
             "/api/admin/logs/email/export",

@@ -13,7 +13,7 @@ airhand-link = { path = "../crates/airhand-link", features = ["console"] }
 airhand-proto = { path = "../crates/airhand-proto" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json", "query"] }
-base64 = "0.22"
+base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }

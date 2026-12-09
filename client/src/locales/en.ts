@@ -832,7 +832,6 @@ const en: Record<MsgKey, Msg> = {
   "assist.openScreenPerm": "Screen settings",
   "assist.openInputPerm": "Accessibility settings",
   "assist.windowsToGo": "Windows To Go is flagged on this system; GPU hardware encoding is unavailable",
-  "assist.userInstall": "Installed for the current user only; cannot control the lock screen or UAC prompts",
   "settings.about.uninstall": "Uninstall Airhand Plus…",
   "settings.about.uninstallHint": "Removes the app bundle, login item, and local configuration",
   "settings.drivers.title": "Virtual drivers",

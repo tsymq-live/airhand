@@ -10,8 +10,6 @@ pub struct AppStatus {
     pub console: bool,
     pub host: HostStatus,
     pub service: Option<ServiceStatus>,
-    #[cfg(windows)]
-    pub user_autostart: Option<bool>,
     #[cfg(target_os = "macos")]
     pub(crate) login_item: Option<crate::login_item::State>,
     pub update: crate::update::UpdateStatus,

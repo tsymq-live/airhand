@@ -786,8 +786,6 @@ pub struct HostRuntimeView {
     #[serde(default)]
     pub windows_to_go: bool,
     #[serde(default)]
-    pub user_install: bool,
-    #[serde(default)]
     pub can_uninstall: bool,
     #[serde(default)]
     pub drivers: Option<crate::host::drivers::DriversStatus>,

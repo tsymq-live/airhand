@@ -109,7 +109,7 @@ final class ControllerClient {
         }
         let token = authTokenProvider?()?.trimmingCharacters(in: .whitespaces)
         let cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson, "trusts": s.trustsJson,
+            "server": s.server, "fingerprint": s.fingerprint, "trusts": s.trustsJson,
             "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.load() ?? NSNull(),
             "authToken": token.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
         ]

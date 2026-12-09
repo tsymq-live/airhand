@@ -635,25 +635,8 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         #[cfg(windows)]
         "autostart" => {
             let state = app.state::<AppState>();
-            let (user, service) = {
-                let st = state.hub.borrow();
-                (st.user_autostart, st.service.map(|s| s.autostart))
-            };
-            if let Some(current) = user {
-                let hub = state.hub.clone();
-                let on = !current;
-                std::thread::spawn(move || {
-                    match config::save_autostart(on)
-                        .and_then(|()| winsvc::user::choose_autostart(on))
-                    {
-                        Ok(()) => {
-                            info!(on, "autostart changed");
-                            hub.send_modify(|s| s.user_autostart = Some(on));
-                        }
-                        Err(e) => warn!("can't change autostart: {e:#}"),
-                    }
-                });
-            } else if let (Some(current), Some(Hosting::Service(link))) =
+            let service = state.hub.borrow().service.map(|s| s.autostart);
+            if let (Some(current), Some(Hosting::Service(link))) =
                 (service, &state.services.lock().unwrap().host)
             {
                 link.send(winsvc::ipc::ToAgent::SetAutostart { on: !current });
@@ -1313,15 +1296,8 @@ async fn auto_bind_current_host(state: &AppState, force: bool) {
         return;
     }
     let host = state.hub.borrow().host.clone();
-    let code = host.code.or_else(|| {
-        if state.service_mode {
-            None
-        } else {
-            config::settings().code().map(|r| r.code)
-        }
-    });
     let host_key = host.host_key.or(inproc_host_key);
-    match run_account(state, move |acct| acct.bind_host(None, code, host_key)).await {
+    match run_account(state, move |acct| acct.bind_host(None, host_key)).await {
         Ok((_device, binding)) => {
             let latest = state.account.state();
             if !latest.signed_in
@@ -1734,7 +1710,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     let autostart = {
         #[cfg(windows)]
         {
-            st.user_autostart.or(st.service.map(|s| s.autostart))
+            st.service.map(|s| s.autostart)
         }
         #[cfg(target_os = "macos")]
         {
@@ -1796,10 +1772,6 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     );
     #[cfg(not(windows))]
     let windows_to_go = false;
-    #[cfg(windows)]
-    let user_install = st.user_autostart.is_some();
-    #[cfg(not(windows))]
-    let user_install = false;
     #[cfg(target_os = "macos")]
     let can_uninstall = login_item::bundle().is_some();
     #[cfg(not(target_os = "macos"))]
@@ -1847,7 +1819,6 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
                 supports_privacy_mode: host::virtual_display::supports_privacy(),
                 permissions,
                 windows_to_go,
-                user_install,
                 can_uninstall,
                 drivers: st.host.drivers.clone().or_else(host::drivers::cached),
             };
@@ -2282,19 +2253,8 @@ async fn settings_host_action(
             #[cfg(any(windows, target_os = "macos"))]
             let on = value.unwrap_or(true);
             #[cfg(windows)]
-            {
-                let is_user = state.hub.borrow().user_autostart.is_some();
-                if is_user {
-                    tauri::async_runtime::spawn_blocking(move || {
-                        config::save_autostart(on).and_then(|()| winsvc::user::choose_autostart(on))
-                    })
-                    .await
-                    .map_err(Problem::failed)?
-                    .map_err(|e| Problem::failed(format!("{e:#}")))?;
-                    state.hub.send_modify(|s| s.user_autostart = Some(on));
-                } else if state.service_mode {
-                    send_to_service(&state, winsvc::ipc::ToAgent::SetAutostart { on })?;
-                }
+            if state.service_mode {
+                send_to_service(&state, winsvc::ipc::ToAgent::SetAutostart { on })?;
             }
             #[cfg(target_os = "macos")]
             {
@@ -2392,16 +2352,9 @@ pub fn run() {
     init_logging();
     #[cfg(windows)]
     let service_mode = winsvc::installed_here();
-    #[cfg(windows)]
-    let user_install = !service_mode && winsvc::user::installed_here();
     #[cfg(all(windows, not(debug_assertions)))]
-    if !service_mode && !user_install {
+    if !service_mode {
         winsvc::show_not_installed();
-        return;
-    }
-    #[cfg(windows)]
-    if user_install && winsvc::service_present() {
-        winsvc::user::step_aside();
         return;
     }
     #[cfg(windows)]
@@ -2410,10 +2363,7 @@ pub fn run() {
     }
     #[cfg(not(windows))]
     let service_mode = false;
-    #[cfg(windows)]
-    let update_target = update::Target::detect(service_mode, user_install);
-    #[cfg(not(windows))]
-    let update_target = update::Target::detect(service_mode, false);
+    let update_target = update::Target::detect(service_mode);
     let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
     let Some(instance) = single_instance::acquire(!background) else {
         return;
@@ -2424,14 +2374,6 @@ pub fn run() {
         }
         config::keep_file();
     }
-    #[cfg(windows)]
-    let user_autostart = user_install.then(|| {
-        let on = config::settings().autostart;
-        if let Err(e) = winsvc::user::apply_autostart(on) {
-            warn!("can't apply the autostart setting: {e:#}");
-        }
-        on
-    });
     enable_dpi_awareness();
     ephemeral::sweep_stale();
     #[cfg(target_os = "macos")]
@@ -2461,8 +2403,6 @@ pub fn run() {
         initial_host_bound,
     ));
     hub.send_modify(|s| s.update = update::initial(&update_target));
-    #[cfg(windows)]
-    hub.send_modify(|s| s.user_autostart = user_autostart);
     #[cfg(target_os = "macos")]
     clipfiles::macos::init(&hub);
     #[cfg(target_os = "macos")]
@@ -2735,13 +2675,6 @@ pub fn run() {
             let _ = h.run_on_main_thread(move || open_console(&handle));
         });
     }
-    #[cfg(windows)]
-    let instance = if user_install {
-        watch_service_installed(app.handle().clone(), instance);
-        None
-    } else {
-        Some(instance)
-    };
     let _instance = instance;
     #[cfg(target_os = "macos")]
     let app = {
@@ -2814,44 +2747,6 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
     Hosting::Service(winsvc::ipc::AgentLink::start(hub.clone(), move || {
         app.exit(0)
     }))
-}
-
-#[cfg(windows)]
-fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(15));
-            if winsvc::service_present() {
-                break;
-            }
-        }
-        info!("Airhand Plus got installed for all users, this copy steps aside");
-        EXITING.store(true, Ordering::Release);
-        {
-            let state = app.state::<AppState>();
-            let mut sv = state.services.lock().unwrap();
-            sv.host = None;
-            sv.controller = None;
-        }
-        config::freeze();
-        let (closed, wait) = std::sync::mpsc::channel();
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            popout::close_all(&handle);
-            if let Some(w) = handle.get_webview_window(REMOTE) {
-                let _ = w.destroy();
-            }
-            if let Some(w) = handle.get_webview_window(CONSOLE) {
-                let _ = w.destroy();
-            }
-            tray::remove(&handle);
-            let _ = closed.send(());
-        });
-        let _ = wait.recv_timeout(Duration::from_secs(5));
-        instance.release();
-        winsvc::user::step_aside();
-        app.exit(0);
-    });
 }
 
 #[cfg(not(windows))]
@@ -3171,7 +3066,6 @@ mod tests {
             supports_privacy_mode: false,
             permissions: None,
             windows_to_go: false,
-            user_install: false,
             can_uninstall: false,
             drivers: None,
         };

@@ -1,6 +1,8 @@
-use std::fmt;
+#[cfg(test)]
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 pub use airhand_link::account::{
     AccountError, AccountSubscription, AccountUser, DeviceGroup, HTTP_TIMEOUT, LoginChallenge,
@@ -9,25 +11,18 @@ pub use airhand_link::account::{
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
     GroupWrapper, LoginResponse, MeResponse, PollTicketResponse,
-    SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse, TlsTrust,
-    candidate_api_urls, error_from_status, looks_like_api_response, pinned_tls_config,
-    tofu_tls_config, url_matches_relay_host, validate_path_segment,
+    SavedWrapper as SharedSavedWrapper, TicketResponse, TlsTrust, candidate_api_urls,
+    validate_path_segment,
 };
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
+#[cfg(test)]
+use airhand_link::account_http::TlsCertificate;
+use airhand_link::account_http::{
+    HttpCallError, Method, RootCerts, request_json_with_roots, request_raw_with_roots,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio::sync::watch;
-use tracing::warn;
-use ureq::http::Method;
-use ureq::tls::{RootCerts, TlsConfig};
-use ureq::unversioned::resolver::DefaultResolver;
-use ureq::unversioned::transport::{
-    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers,
-    NextTimeout, SocksConnector, TcpConnector, Transport, TransportAdapter,
-};
-use ureq::{Agent, Error as UreqError};
 
 use crate::config::{self, AccountAuth};
 use crate::status::BoundAccount;
@@ -62,308 +57,18 @@ pub struct BrowserLoginStart {
     pub expires_in_secs: u64,
 }
 
-fn rustls_error_of(err: &UreqError) -> Option<&rustls::Error> {
-    match err {
-        UreqError::Rustls(e) => Some(e),
-        UreqError::Io(e) => e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-        _ => None,
-    }
-}
-
-fn is_ureq_tls_error(err: &UreqError) -> bool {
-    matches!(err, UreqError::Tls(_) | UreqError::Rustls(_)) || rustls_error_of(err).is_some()
-}
-
-fn is_ureq_cert_error(err: &UreqError) -> bool {
-    matches!(
-        rustls_error_of(err),
-        Some(rustls::Error::InvalidCertificate(_))
-    )
-}
-
-fn is_ureq_ca_fallback_error(err: &UreqError) -> bool {
-    matches!(
-        rustls_error_of(err),
-        Some(
-            rustls::Error::InvalidCertificate(_)
-                | rustls::Error::FailedToGetCurrentTime
-                | rustls::Error::General(_)
-                | rustls::Error::Other(_)
-        )
-    )
-}
-
-struct PinnedRustlsConnector {
-    config: Arc<ClientConfig>,
-    target_host: String,
-    target_port: u16,
-}
-
-impl fmt::Debug for PinnedRustlsConnector {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedRustlsConnector")
-            .field("target_host", &self.target_host)
-            .field("target_port", &self.target_port)
-            .finish()
-    }
-}
-
-impl PinnedRustlsConnector {
-    fn new(config: Arc<ClientConfig>, target_host: String, target_port: u16) -> Self {
-        Self {
-            config,
-            target_host,
-            target_port,
-        }
-    }
-}
-
-struct PinnedTlsTransport {
-    buffers: LazyBuffers,
-    stream: StreamOwned<ClientConnection, TransportAdapter>,
-}
-
-impl fmt::Debug for PinnedTlsTransport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedTlsTransport")
-            .field("inner", &self.stream.sock.inner())
-            .finish()
-    }
-}
-
-impl Transport for PinnedTlsTransport {
-    fn buffers(&mut self) -> &mut dyn Buffers {
-        &mut self.buffers
-    }
-
-    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), UreqError> {
-        self.stream.get_mut().set_timeout(timeout);
-        let output = &self.buffers.output()[..amount];
-        self.stream.write_all(output)?;
-        Ok(())
-    }
-
-    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, UreqError> {
-        self.stream.get_mut().set_timeout(timeout);
-        let input = self.buffers.input_append_buf();
-        let amount = self.stream.read(input)?;
-        self.buffers.input_appended(amount);
-        Ok(amount > 0)
-    }
-
-    fn is_open(&mut self) -> bool {
-        self.stream.get_mut().get_mut().is_open()
-    }
-
-    fn is_tls(&self) -> bool {
-        true
-    }
-}
-
-impl<In: Transport> Connector<In> for PinnedRustlsConnector {
-    type Out = Either<In, PinnedTlsTransport>;
-
-    fn connect(
-        &self,
-        details: &ConnectionDetails,
-        chained: Option<In>,
-    ) -> Result<Option<Self::Out>, UreqError> {
-        let Some(transport) = chained else {
-            return Err(UreqError::ConnectionFailed);
-        };
-        if !details.needs_tls() || transport.is_tls() {
-            return Ok(Some(Either::A(transport)));
-        }
-        let authority = details
-            .uri
-            .authority()
-            .ok_or(UreqError::Tls("missing URI authority"))?;
-        let host = authority
-            .host()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let port = authority.port_u16().unwrap_or(443);
-        if !host.eq_ignore_ascii_case(&self.target_host) || port != self.target_port {
-            return Err(UreqError::Tls("unexpected TLS target host"));
-        }
-        let name_borrowed: ServerName<'_> = host
-            .try_into()
-            .map_err(|_| UreqError::Tls("invalid TLS server name"))?;
-        let name = name_borrowed.to_owned();
-        let mut conn = ClientConnection::new(Arc::clone(&self.config), name)?;
-        let mut sock = TransportAdapter::new(
-            Box::new(transport) as Box<dyn Transport>,
-            details.current_time.clone(),
-        );
-        sock.set_timeout(details.timeout);
-        conn.complete_io(&mut sock)?;
-        let stream = StreamOwned { conn, sock };
-        let buffers = LazyBuffers::new(
-            details.config.input_buffer_size(),
-            details.config.output_buffer_size(),
-        );
-        Ok(Some(Either::B(PinnedTlsTransport { buffers, stream })))
-    }
-}
-
 #[derive(Clone)]
 pub struct ApiClient;
-
-#[derive(Debug)]
-enum HttpCallError {
-    Status { status: u16, err: AccountError },
-    Other(AccountError),
-}
-
-impl From<HttpCallError> for AccountError {
-    fn from(value: HttpCallError) -> Self {
-        match value {
-            HttpCallError::Status { err, .. } | HttpCallError::Other(err) => err,
-        }
-    }
-}
 
 impl ApiClient {
     pub fn new() -> Self {
         Self
     }
 
-    fn base_config_with_roots(
-        target_url: &str,
-        roots: Option<RootCerts>,
-    ) -> Result<ureq::config::Config, HttpCallError> {
-        let proxy = config::proxy_config()
+    fn proxy_for_url(target_url: &str) -> Result<Option<ureq::Proxy>, AccountError> {
+        config::proxy_config()
             .to_ureq_proxy(target_url)
-            .map_err(|e| HttpCallError::Other(AccountError::new("proxy_error", format!("{e:#}"))))?;
-        let mut builder = Agent::config_builder()
-            .https_only(false)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .proxy(proxy)
-            .timeout_global(Some(HTTP_TIMEOUT));
-        if let Some(roots) = roots {
-            builder = builder.tls_config(TlsConfig::builder().root_certs(roots).build());
-        }
-        Ok(builder.build())
-    }
-
-    fn base_config(target_url: &str) -> Result<ureq::config::Config, HttpCallError> {
-        Self::base_config_with_roots(target_url, None)
-    }
-
-    fn build_default_agent_with_roots(
-        target_url: &str,
-        roots: RootCerts,
-    ) -> Result<Agent, HttpCallError> {
-        Ok(Agent::new_with_config(Self::base_config_with_roots(
-            target_url,
-            Some(roots),
-        )?))
-    }
-
-    fn build_custom_agent(
-        tls_config: Arc<ClientConfig>,
-        target_url: &str,
-    ) -> Result<Agent, HttpCallError> {
-        let uri: ureq::http::Uri = target_url.parse().map_err(|e| {
-            HttpCallError::Other(AccountError::new("invalid_url", format!("{e}")))
-        })?;
-        let authority = uri.authority().ok_or_else(|| {
-            HttpCallError::Other(AccountError::new("invalid_url", "missing URI authority"))
-        })?;
-        let target_host = authority
-            .host()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string();
-        let target_port = authority.port_u16().unwrap_or(443);
-        let connector = ()
-            .chain(SocksConnector::default())
-            .chain(ConnectProxyConnector::default())
-            .chain(TcpConnector::default())
-            .chain(PinnedRustlsConnector::new(
-                tls_config,
-                target_host,
-                target_port,
-            ));
-        Ok(Agent::with_parts(
-            Self::base_config(target_url)?,
-            connector,
-            DefaultResolver::default(),
-        ))
-    }
-
-    fn call_once(
-        agent: &Agent,
-        url: &str,
-        method: &Method,
-        token: Option<&str>,
-        extra_header: Option<(&str, &str)>,
-        body: Option<&[u8]>,
-    ) -> Result<ureq::http::Response<ureq::Body>, UreqError> {
-        let mut req = ureq::http::Request::builder()
-            .method(method.clone())
-            .uri(url)
-            .header("Accept", "application/json");
-        if let Some(t) = token {
-            req = req.header("Authorization", format!("Bearer {t}"));
-        }
-        if let Some((k, v)) = extra_header {
-            req = req.header(k, v);
-        }
-        if let Some(bytes) = body {
-            let req = req
-                .header("Content-Type", "application/json")
-                .body(bytes)
-                .map_err(UreqError::Http)?;
-            agent.run(req)
-        } else {
-            let req = req.body(()).map_err(UreqError::Http)?;
-            agent.run(req)
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn call_with_ca_roots(
-        url: &str,
-        method: &Method,
-        token: Option<&str>,
-        extra_header: Option<(&str, &str)>,
-        body: Option<&[u8]>,
-        primary_roots: &RootCerts,
-        fallback_roots: Option<&RootCerts>,
-    ) -> Result<Result<ureq::http::Response<ureq::Body>, (UreqError, String)>, HttpCallError> {
-        let primary_agent = Self::build_default_agent_with_roots(url, primary_roots.clone())?;
-        match Self::call_once(&primary_agent, url, method, token, extra_header, body) {
-            Ok(resp) => Ok(Ok(resp)),
-            Err(primary_err) => {
-                let primary_msg = primary_err.to_string();
-                if let Some(fb_roots) = fallback_roots
-                    && is_ureq_ca_fallback_error(&primary_err)
-                {
-                    warn!(
-                        url = %url,
-                        error = %primary_err,
-                        "primary CA TLS verification failed, retrying with fallback CA roots"
-                    );
-                    let fb_agent = Self::build_default_agent_with_roots(url, fb_roots.clone())?;
-                    match Self::call_once(&fb_agent, url, method, token, extra_header, body) {
-                        Ok(resp) => Ok(Ok(resp)),
-                        Err(fallback_err) => {
-                            let fallback_msg = fallback_err.to_string();
-                            let detail = if primary_msg == fallback_msg {
-                                fallback_msg
-                            } else {
-                                format!("platform: {primary_msg}; webpki: {fallback_msg}")
-                            };
-                            Ok(Err((fallback_err, detail)))
-                        }
-                    }
-                } else {
-                    Ok(Err((primary_err, primary_msg)))
-                }
-            }
-        }
+            .map_err(|e| AccountError::new("proxy_error", format!("{e:#}")))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -439,224 +144,21 @@ impl ApiClient {
         primary_roots: RootCerts,
         fallback_roots: Option<RootCerts>,
     ) -> Result<(u16, Vec<u8>), HttpCallError> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let body_bytes = match body {
-            Some(v) => Some(serde_json::to_vec(v).map_err(|e| {
-                HttpCallError::Other(AccountError::new("encode_error", e.to_string()))
-            })?),
-            None => None,
-        };
-        let mut last_err: Option<AccountError> = None;
-        for base in base_urls {
-            let url = format!("{}{path}", base.trim_end_matches('/'));
-            if url.starts_with("http://") {
-                let uri: ureq::http::Uri = url.parse().map_err(|e| {
-                    HttpCallError::Other(AccountError::new("invalid_url", format!("{e}")))
-                })?;
-                let host = uri
-                    .authority()
-                    .map(|a| a.host().trim_start_matches('[').trim_end_matches(']'))
-                    .unwrap_or("");
-                let is_loopback = host.eq_ignore_ascii_case("localhost")
-                    || host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback());
-                if !is_loopback {
-                    return Err(HttpCallError::Other(AccountError::new(
-                        "invalid_url",
-                        "plaintext HTTP is only allowed for loopback",
-                    )));
-                }
-            }
-            let matches_relay = url_matches_relay_host(&url, relay_server);
-            let res: Result<ureq::http::Response<ureq::Body>, (UreqError, Option<String>)> =
-                match (trust, matches_relay) {
-                    (TlsTrust::Pinned(fp), true) => {
-                        match Self::call_with_ca_roots(
-                            &url,
-                            &method,
-                            token,
-                            extra_header,
-                            body_bytes.as_deref(),
-                            &primary_roots,
-                            fallback_roots.as_ref(),
-                        )? {
-                            Ok(r) => Ok(r),
-                            Err((ca_err, ca_detail)) if is_ureq_cert_error(&ca_err) => {
-                                let custom =
-                                    Self::build_custom_agent(pinned_tls_config(fp), &url)?;
-                                match Self::call_once(
-                                    &custom,
-                                    &url,
-                                    &method,
-                                    token,
-                                    extra_header,
-                                    body_bytes.as_deref(),
-                                ) {
-                                    Ok(r) => Ok(r),
-                                    Err(pin_err) if is_ureq_tls_error(&pin_err) => {
-                                        warn!(
-                                            url = %url,
-                                            ca_error = %ca_detail,
-                                            pin_error = %pin_err,
-                                            "HTTPS TLS verification failed for both CA roots and pinned relay certificate"
-                                        );
-                                        let msg = format!("{pin_err} (CA: {ca_detail})");
-                                        Err((pin_err, Some(msg)))
-                                    }
-                                    Err(pin_err) => Err((pin_err, None)),
-                                }
-                            }
-                            Err((ca_err, ca_detail)) => {
-                                let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
-                                Err((ca_err, msg))
-                            }
-                        }
-                    }
-                    (TlsTrust::Pinned(_), false) | (TlsTrust::FirstUse, false) => {
-                        Self::call_with_ca_roots(
-                            &url,
-                            &method,
-                            token,
-                            extra_header,
-                            body_bytes.as_deref(),
-                            &primary_roots,
-                            fallback_roots.as_ref(),
-                        )?
-                        .map_err(|(ca_err, ca_detail)| {
-                            let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
-                            (ca_err, msg)
-                        })
-                    }
-                    (TlsTrust::FirstUse, true) => {
-                        match Self::call_with_ca_roots(
-                            &url,
-                            &method,
-                            token,
-                            extra_header,
-                            body_bytes.as_deref(),
-                            &primary_roots,
-                            fallback_roots.as_ref(),
-                        )? {
-                            Ok(r) => Ok(r),
-                            Err((ca_err, _ca_detail)) if is_ureq_cert_error(&ca_err) => {
-                                let health_url =
-                                    format!("{}/api/health", base.trim_end_matches('/'));
-                                let (cfg, seen) = tofu_tls_config();
-                                let probe_agent = Self::build_custom_agent(cfg, &health_url)?;
-                                match Self::call_once(
-                                    &probe_agent,
-                                    &health_url,
-                                    &Method::GET,
-                                    None,
-                                    None,
-                                    None,
-                                ) {
-                                    Ok(mut probe_resp) => {
-                                        let p_status = probe_resp.status().as_u16();
-                                        let p_bytes = probe_resp
-                                            .body_mut()
-                                            .read_to_vec()
-                                            .map_err(|io_e| {
-                                                HttpCallError::Other(AccountError::new(
-                                                    "network_error",
-                                                    io_e.to_string(),
-                                                ))
-                                            })?;
-                                        let p_parsed = if p_status >= 400 {
-                                            serde_json::from_slice::<ServerApiErrorBody>(&p_bytes)
-                                                .ok()
-                                        } else {
-                                            None
-                                        };
-                                        let fp_opt =
-                                            *seen.lock().unwrap_or_else(|x| x.into_inner());
-                                        let Some(fp) = fp_opt.filter(|_| {
-                                            looks_like_api_response(
-                                                p_status,
-                                                &p_bytes,
-                                                p_parsed.as_ref(),
-                                            )
-                                        }) else {
-                                            last_err = Some(AccountError::new(
-                                                "tls_error",
-                                                "untrusted server failed TOFU API probe",
-                                            ));
-                                            continue;
-                                        };
-                                        *learned_fp = Some(fp);
-                                        if method == Method::GET
-                                            && path == "/api/health"
-                                            && token.is_none()
-                                            && extra_header.is_none()
-                                            && body_bytes.is_none()
-                                        {
-                                            if p_status >= 400 {
-                                                return Err(HttpCallError::Status {
-                                                    status: p_status,
-                                                    err: error_from_status(
-                                                        p_status,
-                                                        p_parsed.as_ref(),
-                                                    ),
-                                                });
-                                            }
-                                            return Ok((p_status, p_bytes));
-                                        }
-                                        let pinned =
-                                            Self::build_custom_agent(pinned_tls_config(fp), &url)?;
-                                        Self::call_once(
-                                            &pinned,
-                                            &url,
-                                            &method,
-                                            token,
-                                            extra_header,
-                                            body_bytes.as_deref(),
-                                        )
-                                        .map_err(|e| (e, None))
-                                    }
-                                    Err(pe) => Err((pe, None)),
-                                }
-                            }
-                            Err((ca_err, ca_detail)) => {
-                                let msg = is_ureq_tls_error(&ca_err).then_some(ca_detail);
-                                Err((ca_err, msg))
-                            }
-                        }
-                    }
-                };
-            match res {
-                Ok(mut resp) => {
-                    let status = resp.status().as_u16();
-                    let bytes = resp.body_mut().read_to_vec().map_err(|e| {
-                        HttpCallError::Other(AccountError::new("network_error", e.to_string()))
-                    })?;
-                    let parsed = if status >= 400 {
-                        serde_json::from_slice::<ServerApiErrorBody>(&bytes).ok()
-                    } else {
-                        None
-                    };
-                    if status >= 400 {
-                        return Err(HttpCallError::Status {
-                            status,
-                            err: error_from_status(status, parsed.as_ref()),
-                        });
-                    }
-                    return Ok((status, bytes));
-                }
-                Err((e, custom_msg)) if is_ureq_tls_error(&e) => {
-                    last_err = Some(AccountError::new(
-                        "tls_error",
-                        custom_msg.unwrap_or_else(|| e.to_string()),
-                    ));
-                }
-                Err((e, _)) => {
-                    last_err = Some(AccountError::new("network_error", e.to_string()));
-                }
-            }
-        }
-        Err(HttpCallError::Other(last_err.unwrap_or_else(|| {
-            AccountError::new("network_error", "request failed")
-        })))
+        let resolver = Self::proxy_for_url;
+        request_raw_with_roots(
+            relay_server,
+            base_urls,
+            trust,
+            learned_fp,
+            method,
+            path,
+            token,
+            extra_header,
+            body,
+            &primary_roots,
+            fallback_roots.as_ref(),
+            Some(&resolver),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -672,7 +174,8 @@ impl ApiClient {
         extra_header: Option<(&str, &str)>,
         body: Option<&serde_json::Value>,
     ) -> Result<R, HttpCallError> {
-        let (_status, bytes) = self.request_raw(
+        let resolver = Self::proxy_for_url;
+        request_json_with_roots(
             relay_server,
             base_urls,
             trust,
@@ -682,18 +185,10 @@ impl ApiClient {
             token,
             extra_header,
             body,
-        )?;
-        let payload = if bytes.is_empty() {
-            b"{}".as_slice()
-        } else {
-            bytes.as_slice()
-        };
-        serde_json::from_slice(payload).map_err(|e| {
-            HttpCallError::Other(AccountError::new(
-                "decode_error",
-                format!("invalid server JSON: {e}"),
-            ))
-        })
+            &RootCerts::PlatformVerifier,
+            Some(&RootCerts::WebPki),
+            Some(&resolver),
+        )
     }
 }
 
@@ -1364,17 +859,26 @@ impl AccountManager {
     pub fn bind_host(
         &self,
         alias: Option<String>,
-        code: Option<u32>,
         host_key: Option<String>,
     ) -> Result<(OwnedDevice, config::HostBinding), AccountError> {
         let (hostname, os) = crate::sysinfo::host_identity();
+        let machine_id = crate::sysinfo::machine_id()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                host_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("host:{hostname}"));
         let body = serde_json::json!({
             "hostname": hostname,
             "os": os,
             "alias": alias,
             "hostKey": host_key,
-            "machineId": crate::sysinfo::machine_id(),
-            "code": code,
+            "machineId": machine_id,
         });
         let (server, resp): (String, BindDeviceResponse) =
             self.authed_json(Method::POST, "/api/devices/bind", Some(&body))?;
@@ -1906,7 +1410,7 @@ mod tests {
             (addr, StopGuard(stop, addr, Some(srv)))
         }
 
-        let ca_cert = ureq::tls::Certificate::from_der(ca.der().as_ref()).to_owned();
+        let ca_cert = TlsCertificate::from_der(ca.der().as_ref()).to_owned();
         let test_roots = RootCerts::new_with_certs(&[ca_cert]);
         let unrelated_fp = [0x42u8; 32];
         let client = ApiClient::new();
@@ -2080,8 +1584,8 @@ mod tests {
             (addr, StopGuard(stop, addr, Some(srv)))
         }
 
-        let platform_cert = ureq::tls::Certificate::from_der(ca_platform.der().as_ref()).to_owned();
-        let webpki_cert = ureq::tls::Certificate::from_der(ca_webpki.der().as_ref()).to_owned();
+        let platform_cert = TlsCertificate::from_der(ca_platform.der().as_ref()).to_owned();
+        let webpki_cert = TlsCertificate::from_der(ca_webpki.der().as_ref()).to_owned();
         let primary_roots = RootCerts::new_with_certs(&[platform_cert]);
         let fallback_roots = RootCerts::new_with_certs(&[webpki_cert]);
         let unrelated_fp = [0x42u8; 32];

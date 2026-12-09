@@ -204,9 +204,6 @@ data class Settings(
                 ?: trustedFp.takeIf { it.isNotBlank() && trustedServer.trim().equals(cur, ignoreCase = true) }
         }
 
-    fun trustJson(): Any =
-        if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
-
     fun trustsJson(): JSONObject = JSONObject().apply {
         if (trustedServer.isNotBlank() && trustedFp.isNotBlank()) {
             put(trustedServer.trim().lowercase(), trustedFp.trim())

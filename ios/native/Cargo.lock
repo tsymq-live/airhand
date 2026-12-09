@@ -85,6 +85,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 
@@ -98,14 +99,12 @@ dependencies = [
  "anyhow",
  "bytes",
  "quinn",
- "rustls",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "ureq",
 ]
 
 [[package]]

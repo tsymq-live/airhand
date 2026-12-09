@@ -2,7 +2,6 @@ mod agent;
 pub mod clip;
 pub mod ipc;
 mod service;
-pub mod user;
 
 static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -79,10 +78,6 @@ pub fn cli() -> Option<i32> {
         "--install" => {
             init_console_logging();
             install()
-        }
-        "--install-user" => {
-            init_console_logging();
-            user::install()
         }
         "--stop" => {
             init_console_logging();
@@ -259,19 +254,6 @@ pub fn installed_here() -> bool {
             return Ok(false);
         };
         Ok(same_file(&service_exe(&svc)?, &std::env::current_exe()?))
-    };
-    check().unwrap_or_else(|e| {
-        warn!("can't check the Airhand Plus service: {e:#}");
-        false
-    })
-}
-
-pub fn service_present() -> bool {
-    let check = || -> Result<bool> {
-        let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
-            return Ok(false);
-        };
-        Ok(service_exe(&svc)?.exists())
     };
     check().unwrap_or_else(|e| {
         warn!("can't check the Airhand Plus service: {e:#}");
@@ -573,7 +555,6 @@ fn uninstall() -> Result<()> {
         set_run_key(false)?;
         crate::host::virtual_display::recover();
     }
-    user::unregister()?;
     ask_tray_to_quit();
     wait_for_other_instances(Duration::from_secs(8), service);
     Ok(())

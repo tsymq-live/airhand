@@ -1,6 +1,7 @@
 mod account;
 mod auth;
 mod console;
+mod fs_util;
 mod http;
 mod identity;
 mod tls;

@@ -53,8 +53,6 @@ enum Native {
 
     static var protocolVersion: Int { Int(ah_protocol_version()) }
 
-    static func checkFingerprint(_ fp: String) -> String? { take(ah_check_fingerprint(fp)) }
-
     static func accountCall(_ reqJson: String) -> String {
         take(ah_account_call(reqJson)) ?? #"{"err":{"code":"failed","message":"null"}}"#
     }
@@ -87,7 +85,6 @@ enum Native {
         return r == 0 ? .timeout : .gone
     }
 
-    static func ctlAck(_ h: Int64, _ sid: UInt32, _ seq: UInt32) { ah_ctl_ack(h, sid, seq) }
     static func ctlAckStream(_ h: Int64, _ sid: UInt32, _ stream: UInt8, _ seq: UInt32) { ah_ctl_ack_stream(h, sid, stream, seq) }
 
     static func ctlMic(_ h: Int64, _ sid: UInt32, _ packet: Data) {

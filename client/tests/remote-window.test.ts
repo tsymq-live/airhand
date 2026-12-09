@@ -68,7 +68,6 @@ function mkSettingsSnap(overSecurity: Record<string, unknown> = {}) {
       supportsPrivacyMode: false,
       permissions: null,
       windowsToGo: false,
-      userInstall: false,
       canUninstall: false,
       drivers: null,
     },

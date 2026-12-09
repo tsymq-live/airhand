@@ -147,13 +147,6 @@ struct AppSettings: Codable, Equatable {
         return nil
     }
 
-    var trustJson: Any {
-        if let s = trustServer, let f = trustFp, fingerprint.trimmingCharacters(in: .whitespaces).isEmpty {
-            return ["server": s, "fp": f]
-        }
-        return NSNull()
-    }
-
     var trustsJson: [String: String] {
         var out: [String: String] = [:]
         if let s = trustServer?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,

@@ -68,10 +68,6 @@ fn activate_running() {
 
 #[cfg(windows)]
 impl Guard {
-    pub fn release(self) {
-        drop(self);
-    }
-
     /// 别的实例请这一个打开主窗口时调用 `f`（在单独的线程上）
     pub fn on_activate(&self, f: impl Fn() + Send + 'static) {
         use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};

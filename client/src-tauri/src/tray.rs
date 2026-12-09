@@ -134,16 +134,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         format!("Airhand Plus  v{}", crate::config::VERSION),
     )?)?;
     update_banner(app, &menu, &st.update)?;
-    #[cfg(windows)]
-    if st.user_autostart.is_some() {
-        menu.append(&label(
-            app,
-            tr!(
-                "仅为当前用户安装：不能控制锁屏和 UAC",
-                "Installed just for you: no lock screen or UAC control"
-            ),
-        )?)?;
-    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
     match st.service {
@@ -157,17 +147,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                 "console",
                 tr!("显示主界面", "Show main window"),
             )?)?;
-            #[cfg(windows)]
-            if let Some(on) = st.user_autostart {
-                menu.append(&CheckMenuItem::with_id(
-                    app,
-                    "autostart",
-                    tr!("登录时自动启动", "Start when you sign in"),
-                    true,
-                    on,
-                    None::<&str>,
-                )?)?;
-            }
             #[cfg(target_os = "macos")]
             if let Some(s) = st.login_item {
                 menu.append(&login_item_entry(app, s)?)?;

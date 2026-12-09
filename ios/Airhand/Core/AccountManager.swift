@@ -391,7 +391,6 @@ final class AccountManager {
     @ObservationIgnored private var loggingOut = false
     @ObservationIgnored var onAuthTokenForController: ((String?) -> Void)?
     @ObservationIgnored var onHostBindingChanged: ((HostBinding?) -> Void)?
-    @ObservationIgnored var currentHostCodeProvider: (() -> Int?)?
 
     static func shouldAutoBind(
         session: AccountSession?,
@@ -450,7 +449,6 @@ final class AccountManager {
         var req = params
         req["server"] = s.server
         req["fingerprint"] = s.fingerprint
-        req["trust"] = s.trustJson
         req["trusts"] = s.trustsJson
         req["apiUrl"] = apiOverride ?? apiUrl ?? session?.apiUrl ?? serverInfo?.publicApiUrl ?? NSNull()
         req["token"] = (explicitToken ? tokenOverride : currentToken) ?? NSNull()
@@ -1001,16 +999,19 @@ final class AccountManager {
             return
         }
         let hk = await resolveHostKey()
-        let currentCode = currentHostCodeProvider?()
         let machineId = MachineIdStore.ensure(fallback: UIDevice.current.identifierForVendor?.uuidString)
         var params: JSON = [
             "hostname": AppModel.deviceName(settings()),
             "os": AppModel.osName,
             "identity": IdentityStore.ensure(),
         ]
-        if let currentCode { params["code"] = currentCode }
         if let hk, !hk.isEmpty { params["hostKey"] = hk }
-        if let machineId, !machineId.isEmpty { params["machineId"] = machineId }
+        let trimmedMachineId = machineId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mid = trimmedMachineId, !mid.isEmpty {
+            params["machineId"] = mid
+        } else if let hk, !hk.isEmpty {
+            params["machineId"] = hk
+        }
         let apiOverride = sess.apiUrl ?? apiUrl ?? serverInfo?.publicApiUrl
         guard let res = try? await rpcObj(
             "bindHost",
