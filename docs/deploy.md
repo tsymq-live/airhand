@@ -4,7 +4,7 @@
 
 ## Relay server
 
-Listens on **UDP 4433** (QUIC signaling/relay) and **TCP 8091** (dual HTTP/HTTPS serving the official website at `/`, account API at `/api/*`, and `admin/` SPA at `/manage`, mapped 1:1 to host `TCP 8091` by `docker-compose.yml`). Generates self-signed cert/key and `airhand.db` in `data/` on first run — **keep `data/`** (holds cert fingerprint identity, fixed/retired control codes, and account/node tables). Open `https://<host>:8091` (or `http://`) for the website, and `/manage` (`/manage/setup`) to finish initial setup. Upgrade server, `web/`, and clients together (signaling v12 / [frame streams](architecture.md#frame-streams-and-reference-invalidation)); back up `data/` before upgrading as DB migrations prevent downgrade.
+Listens on **UDP 4433** (QUIC signaling/relay) and **TCP 8091** (dual HTTP/HTTPS serving the official website at `/`, account API at `/api/*`, and `admin/` SPA at `/manage`, mapped 1:1 to host `TCP 8091` by `docker-compose.yml`). Generates self-signed cert/key and `airhand.db` in `data/` on first run — **keep `data/`** (holds cert fingerprint identity, fixed/retired control codes, and account/node tables). Open `https://<host>:8091` (or `http://`) for the website, and `/manage` (`/manage/setup`) to finish initial setup. Upgrade server, `web/`, and clients together (signaling v13 / [frame streams](architecture.md#frame-streams-and-reference-invalidation)); back up `data/` before upgrading as DB migrations prevent downgrade.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -69,9 +69,9 @@ Access via `http://localhost:8090` locally or `https://<host>:8090` remotely (We
 
 ## Images and upgrades
 
-Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/airhand-plus-server` (`docker-compose.yml`) and `ghcr.io/tsymq-live/airhand-plus-web` (`web/docker-compose.yml`). Tagged by full version (`0.4.2`, `0.4.2-rc.1`), minor (`0.4`), and `latest`.
+Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/airhand-plus-server` (`docker-compose.yml`) and `ghcr.io/tsymq-live/airhand-plus-web` (`web/docker-compose.yml`). Tagged by full version (`0.5.0`, `0.5.0-rc.1`), minor (`0.5`), and `latest`.
 
 - **Upgrade** (back up relay `data/` first): `docker compose pull && docker compose up -d`
-- **Pin version**: set `AIRHAND_VERSION=0.4.2` in `.env` (`web/.env` for web console)
+- **Pin version**: set `AIRHAND_VERSION=0.5.0` in `.env` (`web/.env` for web console)
 - **Build from source**: `docker compose up -d --build`
 - **Direct Docker run**: `docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8091:8091/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

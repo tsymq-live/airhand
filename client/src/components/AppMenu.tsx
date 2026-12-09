@@ -4,7 +4,7 @@ import { focusActive } from "../lib/actions";
 import { findSelectedGpu, isMissingSelectedGpu, optionValueToPreference, preferenceToOptionValue } from "../lib/gpu";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { IS_REMOTE_WINDOW } from "../lib/platform";
+import { APP_VERSION, IS_REMOTE_WINDOW } from "../lib/platform";
 import { serverStatus, store, useStore } from "../lib/store";
 import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
@@ -44,7 +44,7 @@ function AppMenu({ onClose }: { onClose: () => void }) {
         <Logo size={38} />
         <div className="am-head-text">
           <div className="am-name">Airhand Plus</div>
-          <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}</div>
+          <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? APP_VERSION })}</div>
         </div>
       </div>
 

@@ -15,7 +15,7 @@ flowchart LR
     host <-. "打洞直连 QUIC" .-> ctrl
 ```
 
-- **信令（v12）**：QUIC 双向流 #0 交换 `ClientHello`/`ServerHello`（可选附带 `auth_token`，下发 `api_url`、`registration_mode`、游客限速及多节点发现/票据）。`ClientMsg::Connect` 携带端到端握手初包与 `same_account` 标识经 `ServerMsg::Incoming` 零往返转交被控端；长连接推送 `DeviceStatus`、`DeviceUnbound` 并响应 `RefreshAuth`。TCP `8091` 在 `/` 托管软件官网、在 `/api/*` 提供控制面接口，并在 `/manage` 托管内嵌 `admin/` SPA（持久化于 `airhand.db`）。
+- **信令（v13）**：QUIC 双向流 #0 交换 `ClientHello`/`ServerHello`（可选附带 `auth_token`，下发 `api_url`、`registration_mode`、游客限速及多节点发现/票据）。`ClientMsg::Connect` 携带端到端握手初包与 `same_account` 标识经 `ServerMsg::Incoming` 零往返转交被控端；长连接推送 `DeviceStatus`、`DeviceUnbound` 并响应 `RefreshAuth`。TCP `8091` 在 `/` 托管软件官网、在 `/api/*` 提供控制面接口，并在 `/manage` 托管内嵌 `admin/` SPA（持久化于 `airhand.db`）。
 - **会话通道**：单向流头 `session_id (u64 LE) | lane (u8)`：控制（`0`，常驻）、大块（`1`，常驻）、画面（`2–5`，每帧一流）、文件（`6`，每次取用一流）。中转按通道设优先级与流限额透传密文（支持游客限速）；任一端控制通道关闭即终止会话（`crates/airhand-proto/src/stream.rs`）。
 - **端到端加密与数据报**：Noise 握手后全链路 AES-256-GCM 加密。控制/大块校验严格序号，音视频支持乱序与防重放窗口。QUIC 数据报（`session_id | kind | 密文`）承载音频（含前两包 RED 冗余）、Ping/Pong、ACK 与探测包（`crates/airhand-proto/src/datagram.rs`）。
 - **共用核心与跨端一致性**：`airhand_link::host` 通过 `host::Platform` 统一驱动桌面/Android/iOS 被控端（`host::serve`、`Outbox`、`pairing`、`InputClock` 2 秒过期输入拦截）。桌面与网页控制台共用 WebSocket 协议（`crates/airhand-link/src/console.rs`），手机端经 `airhand-mobile`（JNI / C ABI）。`crates/airhand-link/tests/protocol.json` 跨语言校验契约。
@@ -25,12 +25,12 @@ flowchart LR
 ### 直连
 
 1. **候选地址与 NAT 探测**：两端主动向中心/中继反射节点发送 `ReflexPacket` 探测 NAT 映射类型（`open`、`cone`、`symmetric_seq`、`symmetric_rand`），并尝试通过 PCP/NAT-PMP/UPnP IGD 自动申请端口映射。入站放行后在加密控制通道交换最多 16 个分层优先级候选地址（`HostMsg::Direct`/`ControllerMsg::Direct`：端口映射、双栈 IPv6/IPv4 公网映射、出网本机 IP、物理/VPN/虚拟网卡及 `DirectNatInfo`）与临时证书指纹（`DirectOffer::cert`）。
-2. **打洞、升级策略与认证**：两端复用连中转的 UDP socket 保活映射，持续按节奏互发带会话派生命牌的 `PunchPacket`（`Ping`/`Pong`/`AuxPing`/`Ready`，兼容仅发 4 字节旧版包），动态发现并反打 peer-reflexive（`prflx`）地址，对 `symmetric_seq` 做端口步长预测；第 2 轮起若一端为锥形/直通、另一端为对称 NAT，则升级协同多 socket Birthday 喷洒探测（`spray_ports` + `host_probe`/`controller_probe`）。控制端对同局域网候选 0 ms 立即建连、广域网候选在 180 ms 宽限或收到对端 `Ping`/`Pong`/`Ready` 后建连 `ALPN airhand-direct/1`（双向 TLS 严格校验双方临时指纹），首条连通者开启控制通道并关闭其余冗余连接；失败后监听网卡/映射拓扑变化并按 120 秒周期重试。
+2. **打洞、升级策略与认证**：两端复用连中转的 UDP socket 保活映射，持续按节奏互发带会话派生命牌的 `PunchPacket`（`Ping`/`Pong`/`AuxPing`/`Ready`），动态发现并反打 peer-reflexive（`prflx`）地址，对 `symmetric_seq` 做端口步长预测；第 2 轮起若一端为锥形/直通、另一端为对称 NAT，则升级协同多 socket Birthday 喷洒探测（`spray_ports` + `host_probe`/`controller_probe`）。控制端对同局域网候选 0 ms 立即建连、广域网候选在 180 ms 宽限或收到对端 `Ping`/`Pong`/`Ready` 后建连 `ALPN airhand-direct/2`（双向 TLS 严格校验双方临时指纹），首条连通者开启控制通道并关闭其余冗余连接；失败后监听网卡/映射拓扑变化并按 120 秒周期重试。
 3. **选路**：控制消息与数据报双发并在 `crates/airhand-link/src/merge.rs` 按序号去重；大块流走中转。被控端每 250 ms 发探测（`HostDatagram::Probe`/`Echo`），直连 ≤ 中转 + 2 ms 即切换直连；仅当中转持续快 5 ms 或 10% 达 3 秒、或直连失联 >1 秒（触发 `Acks::path_changed` + 关键帧）时回切中转。
 
 ### 帧流与参考帧失效
 
-- **每帧一流**：每帧独立短 QUIC 流（每端每会话上限 `MAX_FRAME_STREAMS = 256`）并在包头写入 `VideoHeader::reference` TLV（`crates/airhand-proto/src/session.rs`），消除跨帧队头阻塞。
+- **每帧一流**：每帧独立短 QUIC 流（每端每会话上限 `MAX_FRAME_STREAMS = 256`）并用固定 28 字节 `VideoHeader` 内联 `reference` 字段（`crates/airhand-proto/src/media.rs`），消除跨帧队头阻塞。
 - **丢包恢复**：控制端仅向解码器交付参考链就绪的帧（`merge.rs`）；缺帧等待 `1.5 × RTT + 30 ms`（60–800 ms，长于 QUIC 的 `9/8 RTT` 重传）后上报 `ControllerDatagram::Lost { decoded }`。被控端重置滞留在途流，从最新已达 LTR 槽位（Windows H.264 NVIDIA/Intel 与 NVIDIA AV1，每 250 ms 标记，ffmpeg 校验逐位一致）恢复，或编关键帧（HEVC/VideoToolbox/Linux/OpenH264/Android 经 `refs::KeyframeGate` 二次确认触发）；1 秒兜底发可靠 `RequestKeyframe`。
 
 ### 多屏

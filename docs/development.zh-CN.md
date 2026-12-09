@@ -71,14 +71,14 @@ target\release\airhand-plus.exe --uninstall   # 卸载服务与启动项
 ### 协议版本
 
 `crates/airhand-proto/src/lib.rs` 精确校验，不设区间或协商位（详见[协议的演进](architecture.zh-CN.md#协议的演进)）：
-- `SIGNAL_VERSION`（`12`）：客户端↔中转握手（v11 增账号认证与推送；v12 增边缘发现、测速与 Ed25519 票据）。
-- `SESSION_VERSION`（`2`）：端到端会话握手（v2 增自定义虚拟屏与统一防窥）。
+- `SIGNAL_VERSION`（`13`）：客户端↔中转握手（v12 增边缘发现、测速与 Ed25519 票据；v13 切至 `airhand/2`、`ConnectOutcome` 与票据 v2）。
+- `SESSION_VERSION`（`3`）：端到端会话握手（v3 切至固定 28 字节 `VideoHeader`、`airhand-direct/2` 与统一会话帧格式）。
 
 请始终基于同一修订构建各端。中转基准：`cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture`。
 
 ### 一份协议，四份实现
 
-`crates/airhand-proto/tests/v12.rs` 固定 v12/v2 线字节。Rust、TS、Kotlin 与 Swift 共用 camelCase JSON（`cmd` / `type` / `kind` 判别），由 `crates/airhand-link/tests/protocol.json` 与 `client/tests/protocol-contract.ts`（`satisfies`）校验；修改后执行 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 更新。
+`crates/airhand-proto/tests/v13.rs` 固定 v13/v3 线字节。Rust、TS、Kotlin 与 Swift 共用 camelCase JSON（`cmd` / `type` / `kind` 判别），由 `crates/airhand-link/tests/protocol.json` 与 `client/tests/protocol-contract.ts`（`satisfies`）校验；修改后执行 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 更新。
 
 ### 消息是类型，不是文字
 

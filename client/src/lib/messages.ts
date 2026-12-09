@@ -34,6 +34,8 @@ export const RECOVERS: Record<RecoveredNotice["kind"], SessionNotice["kind"]> = 
 
 export type SessionNotice = Exclude<RemoteNotice, RecoveredNotice> | LocalNotice;
 
+export const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
+
 export function problemText(p: Problem): string {
   const { kind, ...params } = p;
   return t(`problem.${kind}` as const, params);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CloudSavedDevice, Codec, DeviceGroup, HostSettingsAction, OwnedDevice, SavedDevice } from "../lib/api";
 import { api, toProblem } from "../lib/api";
 import {
@@ -11,8 +11,8 @@ import {
 import { bestCodec } from "../lib/codec";
 import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
-import { problemText, sessionStateText } from "../lib/messages";
-import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
+import { PAIRING_PROBLEMS, problemText, sessionStateText } from "../lib/messages";
+import { APP_VERSION, NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft, type HomeTab } from "../lib/store";
@@ -26,9 +26,9 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
-import { PAIRING_PROBLEMS } from "./SessionView";
-import { SettingsPage } from "./SettingsPage";
 import { BeingControlledBadge, WindowButtons } from "./TitleBar";
+
+const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })));
 
 type SortMode = "default" | "name" | "status";
 const PAGE_SIZES = [10, 20, 50] as const;
@@ -103,7 +103,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
           )}
           <button type="button" className="home-about" onClick={() => store.openSettings("about")}>
             <IconInfo size={16} />
-            <span className="home-about-text"><span className="home-about-title">{t("home.nav.about")}</span><span className="home-about-ver">v{app?.version ?? "0.4.2"}</span></span>
+            <span className="home-about-text"><span className="home-about-title">{t("home.nav.about")}</span><span className="home-about-ver">v{app?.version ?? APP_VERSION}</span></span>
           </button>
         </div>
       </aside>
@@ -119,7 +119,15 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
           </header>
         )}
         <div className="home-content">
-          {tab === "devices" ? <DeviceListPage onGoAssist={() => store.setHomeTab("assist")} /> : tab === "assist" ? <RemoteAssistPage /> : <SettingsPage />}
+          {tab === "devices" ? (
+            <DeviceListPage onGoAssist={() => store.setHomeTab("assist")} />
+          ) : tab === "assist" ? (
+            <RemoteAssistPage />
+          ) : (
+            <Suspense fallback={null}>
+              <SettingsPage />
+            </Suspense>
+          )}
         </div>
       </div>
     </div>

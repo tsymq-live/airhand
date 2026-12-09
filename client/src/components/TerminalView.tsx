@@ -7,7 +7,7 @@ import { OS } from "../lib/platform";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
 import { IconExpand, IconInfo, IconRefresh, IconShrink, IconTerminal, IconWarn } from "./Icons";
-import { SessionStatusOverlay, useToolbarReveal } from "./SessionView";
+import { SessionStatusOverlay, useToolbarReveal } from "./SessionShared";
 
 function TermHost({ s }: { s: TerminalSession }) {
   const ref = useRef<HTMLDivElement>(null);

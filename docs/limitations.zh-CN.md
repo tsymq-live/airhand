@@ -8,7 +8,7 @@
 - **声音/麦克风**：采集为音量调节后混音（静音即无声）；麦克风仅支持 Windows（usbip-win2）、macOS 14.2+ 与 Linux PipeWire 0.3.49+（暂不支持 Android）。
 - **中转可见性与网页端**：中转仍见元数据、流量节奏与帧流大小（[安全](security.zh-CN.md#端到端加密)）；网页控制台在服务所在机器解密。首次连接未固定身份依赖 TOFU 与配对/安全码。
 - **直连**：双对称 NAT（两端均随机分配端口且无公网 IPv6 或 UPnP/NAT-PMP/PCP 端口映射）或封禁 UDP 时无法打洞；非对称“锥形 ↔ 对称”NAT 已支持顺序端口预测与协同 Birthday 探测（失败后按 120 秒或网卡/公网映射变化自动重试）。直连突发中断时画面停顿约 1 秒后回落中转。直连期间控制流双发、大块流走中转。
-- **帧流与长期参考帧**：需信令 v12 中转。LTR 仅支持 Windows H.264（NVIDIA/Intel）与 NVIDIA AV1；HEVC、VideoToolbox、Linux、OpenH264 与 Android 回退关键帧（[详情](architecture.zh-CN.md#帧流与参考帧失效)）。长往返高丢包链路仍需等待参考帧重传。
+- **帧流与长期参考帧**：需信令 v13 中转。LTR 仅支持 Windows H.264（NVIDIA/Intel）与 NVIDIA AV1；HEVC、VideoToolbox、Linux、OpenH264 与 Android 回退关键帧（[详情](architecture.zh-CN.md#帧流与参考帧失效)）。长往返高丢包链路仍需等待参考帧重传。
 - **多屏**：最多 4 路（[多屏](usage.zh-CN.md#多屏)），按屏数倍增编码与带宽（超硬件并发路数回退 OpenH264）；音画同步统一推迟。Android 被控端仅 1 屏，控制端一次看 1 屏。
 - **手柄**（[手柄](usage.zh-CN.md#手柄)）：仅 Windows（usbip-win2）与 Linux（`/dev/uinput` 或 root）被控端；最多 4 个 Xbox 360 手柄（不含陀螺仪/触摸板/背键/灯条）。浏览器需先按键触发识别；Linux 桌面控制台需 WebKitGTK 含 libmanette。
 

@@ -17,6 +17,8 @@ export const IS_REMOTE_WINDOW = WINDOW_ROLE === "remote";
 
 export const NATIVE_WINDOW_BUTTONS = api.frame !== null && OS === "mac";
 
+export const APP_VERSION: string = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "—";
+
 export function markPlatform() {
   document.documentElement.classList.add(api.frame ? `os-${OS}` : "os-web");
   if (IS_REMOTE_WINDOW) document.documentElement.classList.add("win-remote");

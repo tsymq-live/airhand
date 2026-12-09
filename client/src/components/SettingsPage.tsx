@@ -6,7 +6,7 @@ import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSe
 import { getLang, useT } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
-import { OS } from "../lib/platform";
+import { APP_VERSION, OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { sliderStyle } from "../lib/slider";
 import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
@@ -1569,7 +1569,7 @@ function AboutSettingsTab() {
           <Logo size={36} />
           <div className="settings-about-meta">
             <div className="settings-about-name">Airhand Plus</div>
-            <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "0.4.2" })}</div>
+            <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? APP_VERSION })}</div>
           </div>
         </div>
         {!web && canUninstall && (

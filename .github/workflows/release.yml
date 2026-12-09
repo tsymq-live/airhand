@@ -604,6 +604,24 @@ jobs:
           shared-key: server-linux-${{ matrix.arch }}
           cache-on-failure: true
 
+      - name: Set version
+        run: |
+          perl -0777 -i -pe '
+            my $v = $ENV{VERSION};
+            my $ok = 0;
+            if ($ARGV eq "Cargo.toml") {
+              $ok = s/^(\[workspace\.package\]\r?\nversion\s*=\s*")[^"]*(")/${1}$v${2}/m;
+            } elsif ($ARGV eq "Cargo.lock") {
+              $ok = 1;
+              for my $pkg (qw(airhand-proto airhand-link airhand-mobile airhand-server)) {
+                s/^(name = "\Q$pkg\E"\r?\nversion = ")[^"]*(")/${1}$v${2}/m or die "$ARGV: $pkg not found\n";
+              }
+            } else {
+              $ok = s/^(version\s*=\s*")[^"]*(")/${1}$v${2}/m;
+            }
+            die "$ARGV: version field not found\n" unless $ok;
+          ' Cargo.toml crates/airhand-proto/Cargo.toml crates/airhand-link/Cargo.toml crates/airhand-mobile/Cargo.toml Cargo.lock
+
       - name: Build
         run: cargo build --release -p airhand-server
 
@@ -656,6 +674,9 @@ jobs:
         with:
           shared-key: server-windows-x64
           cache-on-failure: true
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
 
       - name: Build
         run: cargo build --release -p airhand-server

@@ -1,5 +1,4 @@
 use std::ffi::{c_char, c_int, c_void};
-use std::mem::{align_of, offset_of, size_of};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -714,6 +713,8 @@ impl Default for NvEncodeApiFunctionList {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
+    use std::mem::{align_of, size_of};
+
     assert!(size_of::<NvEncodeApiFunctionList>() == 2552);
     assert!(align_of::<NvEncodeApiFunctionList>() == 8);
     assert!(size_of::<NvEncOpenEncodeSessionExParams>() == 1552);
@@ -739,6 +740,7 @@ const _: () = {
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
+    use std::mem::offset_of;
 
     #[test]
     fn nvenc_offsets_match_header() {

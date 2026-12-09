@@ -6,7 +6,7 @@ import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconLock, IconPopIn, IconShrink, IconWarn } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { useToolbarReveal } from "./SessionShared";
 
 export function Popouts() {
   const sessions = useStore((st) => st.sessions);
