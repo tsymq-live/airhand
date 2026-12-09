@@ -74,7 +74,7 @@ flowchart LR
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`/`--install-user`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。
 
 ### 虚拟显示器、防窥模式、不熄屏
 

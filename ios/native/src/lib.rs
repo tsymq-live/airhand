@@ -200,21 +200,6 @@ pub extern "C" fn ah_protocol_version() -> i32 {
 
 /// # Safety
 ///
-/// `fp` must be null or a valid NUL-terminated C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ah_check_fingerprint(fp: *const c_char) -> *mut c_char {
-    guard(std::ptr::null_mut(), || {
-        let fp = unsafe { read_str(fp) }.unwrap_or_default();
-        out_str(
-            airhand_link::net::parse_fingerprint(&fp)
-                .err()
-                .map(|e| e.to_string()),
-        )
-    })
-}
-
-/// # Safety
-///
 /// `json` must be null or a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ah_account_call(json: *const c_char) -> *mut c_char {
@@ -330,15 +315,6 @@ pub unsafe extern "C" fn ah_ctl_poll_session(
             Pop::Closed => -1,
         }
     })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn ah_ctl_ack(h: i64, sid: u32, seq: u32) {
-    guard((), || {
-        if let Some(c) = ctl(h) {
-            c.ack(sid, seq);
-        }
-    });
 }
 
 #[unsafe(no_mangle)]

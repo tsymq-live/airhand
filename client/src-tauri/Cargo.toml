@@ -21,7 +21,7 @@ pkg-config = "0.3"
 [dependencies]
 airhand-proto = { path = "../../crates/airhand-proto" }
 # 与中转服务器的连接、控制端会话，控制台的 WebSocket 协议（与网页控制台共用）
-airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
+airhand-link = { path = "../../crates/airhand-link", features = ["console", "account-http-socks"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -58,7 +58,7 @@ zeroize = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [target.'cfg(windows)'.dependencies]
-# 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
+# 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）
 winreg = "0.56"
 # 自动更新：Windows 上按系统的代理设置（Internet 选项）连 GitHub
 ureq = { version = "3", default-features = false, features = ["win-system-proxy"] }
@@ -203,6 +203,7 @@ tempfile = "3"
 
 [profile.release]
 opt-level = 3
+# 保持关闭 LTO：开启后 CI 跨平台构建耗时过长（见 PR #43）
 lto = false
 codegen-units = 16
 panic = "abort"

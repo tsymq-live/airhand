@@ -74,7 +74,6 @@ function mkSnapshot(
       supportsPrivacyMode: false,
       permissions: null,
       windowsToGo: false,
-      userInstall: false,
       canUninstall: false,
       drivers: null,
       ...hostOver,
@@ -418,7 +417,6 @@ test("HostRuntimeView 同步控制端明细、权限与环境标记，以及 ope
       controllers,
       permissions: { screen: true, input: false },
       windowsToGo: true,
-      userInstall: true,
       canUninstall: true,
     }),
   );
@@ -431,7 +429,6 @@ test("HostRuntimeView 同步控制端明细、权限与环境标记，以及 ope
   assert.deepEqual(host.controllers, controllers);
   assert.deepEqual(host.permissions, { screen: true, input: false });
   assert.equal(host.windowsToGo, true);
-  assert.equal(host.userInstall, true);
   assert.equal(host.canUninstall, true);
 
   h.emitChanged(
@@ -440,7 +437,6 @@ test("HostRuntimeView 同步控制端明细、权限与环境标记，以及 ope
       controllers: [],
       permissions: null,
       windowsToGo: false,
-      userInstall: false,
       canUninstall: false,
     }),
   );
@@ -449,7 +445,6 @@ test("HostRuntimeView 同步控制端明细、权限与环境标记，以及 ope
   assert.deepEqual(host.controllers, []);
   assert.equal(host.permissions, null);
   assert.equal(host.windowsToGo, false);
-  assert.equal(host.userInstall, false);
   assert.equal(host.canUninstall, false);
 
   h.sandbox.store.setView("grid");

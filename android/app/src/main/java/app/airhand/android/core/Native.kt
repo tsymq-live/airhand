@@ -10,8 +10,6 @@ object Native {
     @JvmStatic external fun init(logFilter: String)
     @JvmStatic external fun protocolVersion(): Int
 
-    @JvmStatic external fun checkFingerprint(fp: String): String?
-
     @JvmStatic external fun accountCall(reqJson: String): String
 
     @JvmStatic external fun ctlStart(configJson: String): Long
@@ -19,9 +17,7 @@ object Native {
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
     @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
-    @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
     @JvmStatic external fun ctlAckStream(handle: Long, sid: Int, stream: Int, seq: Int)
-    @JvmStatic external fun ctlMic(handle: Long, sid: Int, packet: ByteArray)
     @JvmStatic external fun ctlOfferFiles(handle: Long, sid: Int, metaJson: String, fds: IntArray): String
 
     @JvmStatic external fun hostStart(configJson: String): Long

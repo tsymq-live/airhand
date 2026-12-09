@@ -92,7 +92,7 @@ dependencies = [
  "airhand-proto",
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "http-body-util",
  "hyper",

@@ -234,7 +234,6 @@ function buildWebSnapshot(): AllSettingsSnapshot {
       supportsPrivacyMode: false,
       permissions: null,
       windowsToGo: false,
-      userInstall: false,
       canUninstall: false,
       drivers: null,
     },

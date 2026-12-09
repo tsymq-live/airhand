@@ -402,7 +402,7 @@ async fn cloud_devices_saved_devices_and_groups_crud() {
 
     assert_eq!(jpost(&app, "/api/devices/groups", json!({ "name": "Office" }), Some(&admin_auth)).await.0, StatusCode::CONFLICT);
 
-    let (st, bound) = jpost(&app, "/api/devices/bind", json!({ "hostname": "workstation-1", "os": "windows", "alias": "Main Rig", "groupId": gid }), Some(&admin_auth)).await;
+    let (st, bound) = jpost(&app, "/api/devices/bind", json!({ "hostname": "workstation-1", "os": "windows", "alias": "Main Rig", "machineId": "m-workstation-1", "groupId": gid }), Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::CREATED);
     assert!(bound["deviceToken"].as_str().unwrap().starts_with("ahd_"));
     let did = bound["device"]["id"].as_str().unwrap().to_string();
@@ -435,8 +435,8 @@ async fn device_prefs_persist_independently_preserve_on_upsert_and_validate() {
     let (app, _, _) = setup_router();
     let admin_auth = setup_admin_auth(&app).await;
 
-    let (_, owned1) = jpost(&app, "/api/devices/bind", json!({ "hostname": "box-a", "os": "windows" }), Some(&admin_auth)).await;
-    let (_, owned2) = jpost(&app, "/api/devices/bind", json!({ "hostname": "box-b", "os": "macos" }), Some(&admin_auth)).await;
+    let (_, owned1) = jpost(&app, "/api/devices/bind", json!({ "hostname": "box-a", "os": "windows", "machineId": "m-box-a" }), Some(&admin_auth)).await;
+    let (_, owned2) = jpost(&app, "/api/devices/bind", json!({ "hostname": "box-b", "os": "macos", "machineId": "m-box-b" }), Some(&admin_auth)).await;
     let id1 = owned1["device"]["id"].as_str().unwrap().to_string();
     let id2 = owned2["device"]["id"].as_str().unwrap().to_string();
 
@@ -548,14 +548,18 @@ async fn admin_rbac_users_settings_secret_masking_and_logs() {
     assert_eq!(upd2["settings"]["oauthGoogle"]["clientSecretHint"], "********");
     assert_eq!(broker.settings().snapshot().oauth_google.client_secret, "super-secret-9876");
 
-    let (st, audit) = jget(&app, "/api/admin/audit-logs", Some(&admin_auth)).await;
+    let (st, audit) = jget(&app, "/api/admin/logs/audit", Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(audit["logs"].as_array().unwrap().len() >= 3);
     assert!(!audit.to_string().contains("super-secret-9876"));
 
-    let (st, conns) = jget(&app, "/api/admin/connection-logs", Some(&admin_auth)).await;
+    let (st, conns) = jget(&app, "/api/admin/logs/connections", Some(&admin_auth)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(conns["logs"].is_array());
+
+    assert_eq!(jget(&app, "/api/admin/audit-logs", Some(&admin_auth)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(jget(&app, "/api/admin/connection-logs", Some(&admin_auth)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(jget(&app, "/api/admin/email-logs", Some(&admin_auth)).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -689,7 +693,6 @@ async fn admin_phase1_users_filter_detail_sessions_and_batch() {
             alias: Some("Office PC".into()),
             host_key: Some("k1".into()),
             machine_id: None,
-            code: Some(654321),
             prefs: None,
             group_id: None,
             preferred_node_id: None,
@@ -1354,7 +1357,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(st, StatusCode::CREATED);
     let gid = grp["group"]["id"].as_str().unwrap().to_string();
 
-    // 1. Bind with machineId, then re-bind with the same machineId (new hostKey and new code)
+    // 1. Bind with machineId, then re-bind with the same machineId (new hostKey)
     let (st, b1) = jpost(
         &app,
         "/api/devices/bind",
@@ -1364,7 +1367,6 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             "alias": "Main Rig",
             "hostKey": "aa".repeat(32),
             "machineId": "m-alpha-1",
-            "code": 111222,
             "groupId": gid
         }),
         Some(&admin_auth),
@@ -1373,6 +1375,30 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(st, StatusCode::CREATED);
     let id1 = b1["device"]["id"].as_str().unwrap().to_string();
     let tok1 = b1["deviceToken"].as_str().unwrap().to_string();
+
+    // Missing or blank machineId is rejected by the HTTP API
+    assert_eq!(
+        jpost(
+            &app,
+            "/api/devices/bind",
+            json!({ "hostname": "NoId", "os": "Linux" }),
+            Some(&admin_auth),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        jpost(
+            &app,
+            "/api/devices/bind",
+            json!({ "hostname": "BlankId", "os": "Linux", "machineId": "   " }),
+            Some(&admin_auth),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
 
     let (st, _) = jpatch(
         &app,
@@ -1390,8 +1416,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             "hostname": "Workstation-1",
             "os": "Windows 11 24H2",
             "hostKey": "bb".repeat(32),
-            "machineId": "M-ALPHA-1",
-            "code": 333444
+            "machineId": "M-ALPHA-1"
         }),
         Some(&admin_auth),
     )
@@ -1403,7 +1428,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(b2["device"]["alias"], "Renamed Rig");
     assert_eq!(b2["device"]["groupId"], gid);
     assert_eq!(b2["device"]["prefs"]["privacy"], true);
-    assert_eq!(b2["device"]["code"], 0, "bind_device must ignore client-supplied code");
+    assert_eq!(b2["device"]["code"], 0);
     assert!(state.store.verify_device_token(&tok1).await.unwrap().is_none());
     assert_eq!(
         state.store.verify_device_token(&tok2).await.unwrap().unwrap().device_id,
@@ -1420,7 +1445,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(list["ownedDevices"].as_array().unwrap().len(), 1);
     assert_eq!(list["ownedDevices"][0]["code"], 333444);
 
-    // 2. Re-bind by same hostKey (case-insensitive) preserves QUIC-registered code and ignores spoofed client code
+    // 2. Re-bind by same hostKey (case-insensitive) preserves QUIC-registered code
     let (st, b3) = jpost(
         &app,
         "/api/devices/bind",
@@ -1428,7 +1453,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             "hostname": "Other-Name",
             "os": "Windows 11",
             "hostKey": "BB".repeat(32),
-            "code": 555666
+            "machineId": "m-rebound-new"
         }),
         Some(&admin_auth),
     )
@@ -1446,8 +1471,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             "hostname": "Workstation-1",
             "os": "Windows 11 24H2",
             "hostKey": "dd".repeat(32),
-            "machineId": "m-beta-2",
-            "code": 777888
+            "machineId": "m-beta-2"
         }),
         Some(&admin_auth),
     )
@@ -1464,20 +1488,26 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(devs.iter().find(|d| d["id"] == id1).unwrap()["code"], 0);
     assert_eq!(devs.iter().find(|d| d["id"] == id_other).unwrap()["code"], 333444);
 
-    // 4. Legacy row without machineId is reused & backfilled when offline with matching (hostname, os_family)
-    let (_, legacy) = jpost(
-        &app,
-        "/api/devices/bind",
-        json!({
-            "hostname": "Legacy-Mac",
-            "os": "macOS 14.5",
-            "hostKey": "ee".repeat(32),
-            "code": 222333
-        }),
-        Some(&admin_auth),
-    )
-    .await;
-    let legacy_id = legacy["device"]["id"].as_str().unwrap().to_string();
+    // 4. Legacy DB row without machineId is reused & backfilled when offline with matching (hostname, os_family)
+    let admin_me = jget(&app, "/api/auth/me", Some(&admin_auth)).await.1;
+    let owner_uid = admin_me["user"]["id"].as_str().unwrap().to_string();
+    let (_, legacy_dev) = state
+        .store
+        .bind_device(crate::store::BindDeviceParams {
+            user_id: owner_uid.clone(),
+            hostname: "Legacy-Mac".into(),
+            os: "macOS 14.5".into(),
+            alias: None,
+            host_key: Some("ee".repeat(32)),
+            machine_id: None,
+            prefs: None,
+            group_id: None,
+            preferred_node_id: None,
+            online_device_ids: Default::default(),
+        })
+        .await
+        .unwrap();
+    let legacy_id = legacy_dev.id;
     let (st, _) = jpatch(
         &app,
         &format!("/api/devices/owned/{legacy_id}"),
@@ -1488,7 +1518,6 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
     assert_eq!(st, StatusCode::OK);
 
     // Online guard via store.bind_device must NOT hijack an active online legacy row
-    let owner_uid = legacy["device"]["userId"].as_str().unwrap().to_string();
     let (_, online_guard_res) = state
         .store
         .bind_device(crate::store::BindDeviceParams {
@@ -1498,7 +1527,6 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             alias: None,
             host_key: Some("ff".repeat(32)),
             machine_id: Some("m-online-diff".into()),
-            code: Some(989898),
             prefs: None,
             group_id: None,
             preferred_node_id: None,
@@ -1516,8 +1544,7 @@ async fn device_bind_deduplicates_on_reinstall_and_saved_device_deduplicates_by_
             "hostname": "legacy-mac",
             "os": "macOS 15.1",
             "hostKey": "11".repeat(32),
-            "machineId": "m-legacy-mac",
-            "code": 444555
+            "machineId": "m-legacy-mac"
         }),
         Some(&admin_auth),
     )
@@ -1784,7 +1811,7 @@ async fn bind_device_cannot_spoof_other_users_code() {
     let (st, alice_dev) = jpost(
         &app,
         "/api/devices/bind",
-        json!({ "hostname": "AlicePC", "os": "Linux" }),
+        json!({ "hostname": "AlicePC", "os": "Linux", "machineId": "m-alice-pc" }),
         Some(&alice_auth),
     )
     .await;
@@ -1796,11 +1823,11 @@ async fn bind_device_cannot_spoof_other_users_code() {
         .await
         .unwrap();
 
-    // Attacker Bob attempts to spoof Alice's live host code in /api/devices/bind
+    // Attacker Bob attempts to spoof Alice's live host code in /api/devices/bind (extra code field is ignored)
     let (st, bob_dev) = jpost(
         &app,
         "/api/devices/bind",
-        json!({ "hostname": "AttackerPC", "os": "Linux", "code": 424242 }),
+        json!({ "hostname": "AttackerPC", "os": "Linux", "machineId": "m-attacker-pc", "code": 424242 }),
         Some(&bob_auth),
     )
     .await;
@@ -2237,13 +2264,13 @@ async fn subscription_device_limit_admin_exemption_and_downgrade_retention() {
 
     // Alice (using 1-device default plan): 1st bind OK, 2nd fails with device_limit_reached
     assert_eq!(
-        jpost(&app, "/api/devices/bind", json!({ "hostname": "a1", "os": "linux" }), Some(&alice_auth)).await.0,
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "a1", "os": "linux", "machineId": "m-a1" }), Some(&alice_auth)).await.0,
         StatusCode::CREATED
     );
     let (st, err) = jpost(
         &app,
         "/api/devices/bind",
-        json!({ "hostname": "a2", "os": "linux" }),
+        json!({ "hostname": "a2", "os": "linux", "machineId": "m-a2" }),
         Some(&alice_auth),
     )
     .await;
@@ -2252,11 +2279,11 @@ async fn subscription_device_limit_admin_exemption_and_downgrade_retention() {
 
     // Admin is exempt even when default plan allows only 1 device
     assert_eq!(
-        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm1", "os": "linux" }), Some(&admin_auth)).await.0,
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm1", "os": "linux", "machineId": "m-adm1" }), Some(&admin_auth)).await.0,
         StatusCode::CREATED
     );
     assert_eq!(
-        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm2", "os": "macos" }), Some(&admin_auth)).await.0,
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "adm2", "os": "macos", "machineId": "m-adm2" }), Some(&admin_auth)).await.0,
         StatusCode::CREATED
     );
 
@@ -2266,11 +2293,11 @@ async fn subscription_device_limit_admin_exemption_and_downgrade_retention() {
         StatusCode::OK
     );
     assert_eq!(
-        jpost(&app, "/api/devices/bind", json!({ "hostname": "b1", "os": "windows" }), Some(&bob_auth)).await.0,
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "b1", "os": "windows", "machineId": "m-b1" }), Some(&bob_auth)).await.0,
         StatusCode::CREATED
     );
     assert_eq!(
-        jpost(&app, "/api/devices/bind", json!({ "hostname": "b2", "os": "windows" }), Some(&bob_auth)).await.0,
+        jpost(&app, "/api/devices/bind", json!({ "hostname": "b2", "os": "windows", "machineId": "m-b2" }), Some(&bob_auth)).await.0,
         StatusCode::CREATED
     );
     assert_eq!(
@@ -2285,7 +2312,7 @@ async fn subscription_device_limit_admin_exemption_and_downgrade_retention() {
     let (st, err) = jpost(
         &app,
         "/api/devices/bind",
-        json!({ "hostname": "b3", "os": "windows" }),
+        json!({ "hostname": "b3", "os": "windows", "machineId": "m-b3" }),
         Some(&bob_auth),
     )
     .await;

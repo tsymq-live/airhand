@@ -40,6 +40,9 @@ client = [
 console = ["client", "dep:futures-util", "dep:serde_json"]
 # 测试用的钩子（服务器的测试打开，见 server/Cargo.toml）：让一端的 socket 只往中转发包，模拟直连突然断了
 test-hooks = ["client"]
+# 控制面账号 HTTPS 客户端（TOFU / 证书钉扎 / 禁重定向）：供桌面端（含 SOCKS5 代理）和移动端共用
+account-http = ["client", "dep:ureq"]
+account-http-socks = ["account-http", "ureq/socks-proxy"]
 
 [dependencies]
 # wire、udp 用的（总是有）
@@ -69,6 +72,7 @@ sha2 = { version = "0.10", optional = true }
 # risky-raw-split：取出 Noise 的两把密钥，再派生每条通道、每个方向各自的密钥（见 src/secure.rs）
 snow = { version = "0.10", features = ["risky-raw-split"], optional = true }
 spake2 = { version = "0.4", optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 
 # 剪贴板里的文件：打开文件时不跟随链接（O_NOFOLLOW，见 src/files/local.rs）
 [target.'cfg(unix)'.dependencies]

@@ -184,11 +184,11 @@ pub async fn overview(
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ListUsersQuery {
     q: Option<String>,
     role: Option<String>,
     status: Option<String>,
-    #[serde(alias = "planId")]
     plan_id: Option<String>,
     limit: Option<String>,
     offset: Option<String>,

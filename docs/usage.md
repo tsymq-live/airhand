@@ -18,7 +18,7 @@ The Windows installer always runs as **administrator** (`perMachine`) for all us
 - **Prompt-free default install**: interactive setup skips welcome, directory, and driver confirmation prompts, installs the app/service, **MttVDD** virtual display driver (x64), and **usbip-win2** kernel driver (Windows 10 1903+ x64) by default, and finishes by displaying per-component installation results.
 - **Optional switches**: `/P` (passive auto-update; skips first-time MttVDD prompt), `/S` (silent), `/VDD` (force MttVDD under `/P`/`/S`), `/NOVDD` (skip MttVDD), `/NOUSBIP` (skip usbip-win2).
 
-Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Upgrades preserve the install directory, `config.toml`, and open tray state; any legacy per-user copy installed earlier automatically steps aside once the service starts.
+Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Upgrades preserve the install directory, `config.toml`, and open tray state.
 
 ### Virtual display
 

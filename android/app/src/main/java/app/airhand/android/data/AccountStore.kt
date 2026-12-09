@@ -614,7 +614,6 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
 
     var onAuthTokenForController: ((String?) -> Unit)? = null
     var onHostBindingChanged: ((HostBinding?) -> Unit)? = null
-    var currentHostCodeProvider: (() -> Int?)? = null
 
     private inline fun <T> readMatchingFile(
         file: File,
@@ -663,7 +662,6 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         }
         req.put("server", s.server)
         req.put("fingerprint", s.fingerprint)
-        req.put("trust", s.trustJson())
         req.put("trusts", s.trustsJson())
         req.put("apiUrl", apiUrl ?: JSONObject.NULL)
         req.put("token", token ?: JSONObject.NULL)
@@ -1086,8 +1084,8 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
             val sess = _state.value.session ?: return
             val currentServer = settings.value.server
             if (!shouldAutoBindHost(sess, _state.value.hostBinding, currentServer, force)) return
-            val currentCode = currentHostCodeProvider?.invoke()
             val hostKey = resolveHostKey()
+            val machineId = cachedMachineId?.takeIf { it.isNotBlank() } ?: hostKey?.takeIf { it.isNotBlank() }
             val res = runCatching {
                 rpcObj(
                     "bindHost",
@@ -1095,9 +1093,8 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
                         .put("hostname", settings.deviceName())
                         .put("os", ControllerClient.osName())
                         .put("alias", JSONObject.NULL)
-                        .put("code", currentCode ?: JSONObject.NULL)
                         .put("hostKey", hostKey ?: JSONObject.NULL)
-                        .put("machineId", cachedMachineId ?: JSONObject.NULL)
+                        .put("machineId", machineId ?: JSONObject.NULL)
                         .put("identity", settings.identity()),
                     token = sess.token,
                     apiUrl = sess.apiUrl ?: _state.value.apiUrl ?: _state.value.serverInfo?.publicApiUrl,

@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [profile.release]
 opt-level = 3
+# 保持关闭 LTO：开启后 iOS CI 构建耗时过长（见 PR #67）
 lto = false
 codegen-units = 16
 strip = "debuginfo"

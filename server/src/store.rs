@@ -330,7 +330,6 @@ pub struct BindDeviceParams {
     pub alias: Option<String>,
     pub host_key: Option<String>,
     pub machine_id: Option<String>,
-    pub code: Option<u32>,
     pub prefs: Option<serde_json::Value>,
     pub group_id: Option<String>,
     pub preferred_node_id: Option<String>,
@@ -2230,7 +2229,6 @@ impl Store {
                     .chars()
                     .take(128)
                     .collect();
-                let _ = p.code;
                 let pref_node =
                     normalize_and_check_node_tx(&tx, p.preferred_node_id.as_deref())?;
 

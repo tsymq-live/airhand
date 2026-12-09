@@ -13,7 +13,6 @@ typedef void (*ah_log_fn)(int32_t level, const char *msg);
 
 void ah_init(const char *filter, ah_log_fn log);
 int32_t ah_protocol_version(void);
-char *ah_check_fingerprint(const char *fp);
 char *ah_account_call(const char *json);
 void ah_string_free(char *s);
 void ah_bytes_free(uint8_t *p, size_t len);
@@ -23,7 +22,6 @@ void ah_ctl_stop(int64_t h);
 char *ah_ctl_poll_event(int64_t h, int32_t timeout_ms);
 char *ah_ctl_call(int64_t h, const char *json);
 int32_t ah_ctl_poll_session(int64_t h, uint32_t sid, int32_t timeout_ms, uint8_t **out, size_t *len);
-void ah_ctl_ack(int64_t h, uint32_t sid, uint32_t seq);
 void ah_ctl_ack_stream(int64_t h, uint32_t sid, uint8_t stream, uint32_t seq);
 void ah_ctl_mic(int64_t h, uint32_t sid, const uint8_t *data, size_t len);
 char *ah_ctl_offer_files(int64_t h, uint32_t sid, const char *meta_json, const int32_t *fds,

@@ -20,7 +20,7 @@ pub fn load(path: Option<&Path>) -> Identity {
         }
     }
     let id = Identity::generate();
-    match save(path, &hex(id.private())) {
+    match crate::fs_util::write_atomic(path, hex(id.private()).as_bytes(), true) {
         Ok(()) => info!(
             "created the console's end-to-end identity in {}",
             path.display()
@@ -31,62 +31,6 @@ pub fn load(path: Option<&Path>) -> Identity {
         ),
     }
     id
-}
-
-fn save(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let parent = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("identity");
-
-    for _ in 0..16 {
-        let tmp = parent.join(format!(".{name}.tmp.{:016x}", rand::random::<u64>()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = match opts.open(&tmp) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        };
-        let res = (|| -> std::io::Result<()> {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })();
-        drop(f);
-        if let Err(e) = res {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        return Ok(());
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "failed to create unique temporary file",
-    ))
 }
 
 #[cfg(test)]

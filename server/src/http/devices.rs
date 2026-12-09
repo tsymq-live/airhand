@@ -76,8 +76,6 @@ pub struct BindDeviceRequest {
     host_key: Option<String>,
     #[serde(default)]
     machine_id: Option<String>,
-    #[allow(dead_code)]
-    code: Option<u32>,
     prefs: Option<serde_json::Value>,
     group_id: Option<String>,
     preferred_node_id: Option<String>,
@@ -88,6 +86,12 @@ pub async fn bind_device(
     AuthUser(user): AuthUser,
     Json(req): Json<BindDeviceRequest>,
 ) -> Result<Response, ApiError> {
+    let machine_id = req
+        .machine_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("invalid_machine_id", "machineId is required"))?;
     let online_device_ids = state.broker.online_device_lives().into_keys().collect();
     let (device_token, device) = state
         .store
@@ -97,8 +101,7 @@ pub async fn bind_device(
             os: req.os,
             alias: req.alias,
             host_key: req.host_key,
-            machine_id: req.machine_id,
-            code: None,
+            machine_id: Some(machine_id.to_string()),
             prefs: req.prefs,
             group_id: req.group_id,
             preferred_node_id: req.preferred_node_id,

@@ -22,8 +22,6 @@ pub struct LinkSettings {
     #[serde(default)]
     pub fingerprint: String,
     #[serde(default)]
-    pub trust: Option<Learned>,
-    #[serde(default)]
     pub trusts: HashMap<String, String>,
     #[serde(default)]
     pub name: String,
@@ -36,12 +34,6 @@ pub struct LinkSettings {
 }
 
 pub const IDENTITY_EVENT: &str = "identity";
-
-#[derive(Debug, Deserialize)]
-pub struct Learned {
-    pub server: String,
-    pub fp: String,
-}
 
 pub const TRUST_EVENT: &str = "serverTrust";
 
@@ -101,22 +93,6 @@ impl LinkSettings {
                 Err(e) => {
                     if fail_on_invalid && key == active_key {
                         return Err(e);
-                    }
-                }
-            }
-        }
-        if let Some(t) = self.trust.as_ref() {
-            let key = t.server.trim().to_ascii_lowercase();
-            if !key.is_empty() && !t.fp.trim().is_empty() {
-                match parse_fingerprint(&t.fp) {
-                    Ok(Some(fp)) => {
-                        map.insert(key, fp);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        if fail_on_invalid && key == active_key {
-                            return Err(e);
-                        }
                     }
                 }
             }
@@ -244,10 +220,6 @@ impl Ctl {
             }
         }
         pop
-    }
-
-    pub fn ack(&self, sid: u32, seq: u32) {
-        self.ack_stream(sid, 0, seq);
     }
 
     pub fn ack_stream(&self, sid: u32, stream: u8, seq: u32) {
@@ -380,7 +352,6 @@ mod tests {
         let cfg = LinkSettings {
             server: "127.0.0.1:4433".into(),
             fingerprint: "zz".into(),
-            trust: None,
             trusts: HashMap::new(),
             name: String::new(),
             os: String::new(),
@@ -393,7 +364,7 @@ mod tests {
     #[test]
     fn learned_fingerprint_roundtrip() {
         let cfg: LinkSettings = serde_json::from_str(&format!(
-            r#"{{"server":" relay:4433 ","fingerprint":"","trust":{{"server":"relay:4433","fp":"{}"}}}}"#,
+            r#"{{"server":" relay:4433 ","fingerprint":"","trusts":{{"relay:4433":"{}"}}}}"#,
             "ab".repeat(32)
         ))
         .unwrap();
@@ -414,7 +385,7 @@ mod tests {
         );
         let old: LinkSettings =
             serde_json::from_str(r#"{"server":"relay:4433","fingerprint":""}"#).unwrap();
-        assert!(old.trust.is_none());
+        assert!(old.trusts.is_empty());
     }
 
     #[test]
@@ -438,7 +409,6 @@ mod tests {
         let ctl = Ctl::start(&LinkSettings {
             server: "127.0.0.1:1".into(),
             fingerprint: String::new(),
-            trust: None,
             trusts: HashMap::new(),
             name: "test".into(),
             os: "test".into(),
@@ -546,7 +516,6 @@ mod tests {
         let ctl = Ctl::start(&LinkSettings {
             server: "127.0.0.1:1".into(),
             fingerprint: String::new(),
-            trust: None,
             trusts: HashMap::new(),
             name: "test".into(),
             os: "test".into(),
