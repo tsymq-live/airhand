@@ -31,7 +31,7 @@ Release builds refuse to run uninstalled; `npm run tauri dev` runs in-process wi
 
 ## Updates
 
-Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6 h automatically; respects `HTTPS_PROXY` and Windows system proxy), verify SHA-256, and install: Windows runs passive setup, macOS replaces `.app` and resets TCC permissions, Linux runs `pkexec apt-get install`. Custom builds omit update UI ([Building → Updates](building.md#updates)).
+Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6 h automatically; respects `HTTPS_PROXY` and Windows system proxy), verify SHA-256, and install: Windows runs passive setup, macOS replaces `.app` (preserving TCC permissions when the signing certificate matches and only resetting stale grants when the signing requirement changes), Linux runs `pkexec apt-get install`. Custom builds omit update UI ([Building → Updates](building.md#updates)).
 
 ## Configuration file
 
