@@ -792,6 +792,12 @@ test("RAW_VIDEO 32字节头解析不受 flags<24 影响，VideoPlayer.pushRaw �
     assert.equal(player.debugStats().decoderCodec, "native/d3d11va/nv12");
     assert.equal(frames[0].init.format, "NV12");
     assert.deepEqual(frames[0].init.visibleRect, { x: 0, y: 0, width: 640, height: 360 });
+    assert.deepEqual(frames[0].init.colorSpace, {
+      primaries: "bt709",
+      transfer: "bt709",
+      matrix: "bt709",
+      fullRange: false,
+    });
     assert.equal(draws.length, 1);
 
     // 延迟到达的两帧只保留最后一帧并在 flush 时渲染，旧帧被关闭防泄漏
@@ -808,6 +814,69 @@ test("RAW_VIDEO 32字节头解析不受 flags<24 影响，VideoPlayer.pushRaw �
     player.dispose();
     (globalThis as any).VideoDecoder = prevDecoder;
     (globalThis as any).EncodedVideoChunk = prevChunk;
+    (globalThis as any).VideoFrame = prevFrame;
+  }
+});
+
+test("VideoPlayer.pushRaw 在浏览器拒绝 colorSpace 时回退不带 colorSpace 重试且不触发 unsupported", () => {
+  const prevFrame = (globalThis as any).VideoFrame;
+  const frames: any[] = [];
+  const draws: any[] = [];
+  const unsupported: string[] = [];
+
+  (globalThis as any).VideoFrame = class {
+    data: Uint8Array;
+    init: any;
+    displayWidth: number;
+    displayHeight: number;
+    timestamp: number;
+    constructor(data: Uint8Array, init: any) {
+      if (init.colorSpace !== undefined) {
+        throw new TypeError("unsupported colorSpace");
+      }
+      this.data = new Uint8Array(data);
+      this.init = init;
+      this.displayWidth = init.visibleRect?.width ?? init.codedWidth;
+      this.displayHeight = init.visibleRect?.height ?? init.codedHeight;
+      this.timestamp = init.timestamp;
+      frames.push(this);
+    }
+    close() {}
+  };
+
+  const canvas = { width: 16, height: 16 };
+  const player = new VideoPlayer({
+    canvas: canvas as any,
+    ctx: { drawImage: (...args: any[]) => draws.push(args) } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported(c) { unsupported.push(c); },
+    recovered() {},
+    resized() {},
+  });
+
+  try {
+    const nv12 = new Uint8Array((4 * 2 * 3) / 2);
+    player.pushRaw(
+      {
+        stream: 0,
+        pixFmt: media.RAW_PIX_NV12,
+        key: true,
+        seq: 1,
+        tsUs: 1000,
+        codedWidth: 4,
+        codedHeight: 2,
+        displayWidth: 4,
+        displayHeight: 2,
+      },
+      nv12,
+    );
+    assert.deepEqual(unsupported, []);
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].init.colorSpace, undefined);
+    assert.equal(draws.length, 1);
+  } finally {
+    player.dispose();
     (globalThis as any).VideoFrame = prevFrame;
   }
 });

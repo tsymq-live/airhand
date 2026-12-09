@@ -88,6 +88,12 @@ pub const AMF_VIDEO_ENCODER_AV1_ALIGNMENT_MODE_NO_RESTRICTIONS: i64 = 3;
 pub const AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY: i64 = 1;
 pub const AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE_KEY: i64 = 0;
 
+// Color space constants (ColorSpace.h)
+pub const AMF_VIDEO_CONVERTER_COLOR_PROFILE_709: i64 = 1;
+pub const AMF_COLOR_PRIMARIES_BT709: i64 = 1;
+pub const AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709: i64 = 1;
+pub const AMF_COLOR_MATRIX_COEFF_BT_709: i64 = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AmfSize {

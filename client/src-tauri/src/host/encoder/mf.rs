@@ -706,6 +706,17 @@ impl MfEncoder {
         }
     }
 
+    unsafe fn set_bt709_limited(mt: &IMFMediaType) -> windows::core::Result<()> {
+        unsafe {
+            mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+            mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            mt.SetUINT32(&MF_MT_VIDEO_CHROMA_SITING, MFVideoChromaSubsampling_MPEG2.0 as u32)?;
+            Ok(())
+        }
+    }
+
     unsafe fn configure_output_type(
         transform: &IMFTransform,
         codec: Codec,
@@ -716,7 +727,7 @@ impl MfEncoder {
     ) -> Result<()> {
         unsafe {
             let fps_u32 = fps.max(1) as u32;
-            let make = |with_profile: bool| -> windows::core::Result<IMFMediaType> {
+            let make = |with_profile: bool, with_color: bool| -> windows::core::Result<IMFMediaType> {
                 let out = MFCreateMediaType()?;
                 out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 out.SetGUID(&MF_MT_SUBTYPE, &subtype(codec))?;
@@ -737,39 +748,50 @@ impl MfEncoder {
                         Codec::AV1 | Codec::Unknown(_) => {}
                     }
                 }
+                if with_color {
+                    Self::set_bt709_limited(&out)?;
+                }
                 Ok(out)
             };
-            let out = make(true)?;
-            if let Err(first_err) = transform.SetOutputType(0, &out, 0) {
-                if matches!(codec, Codec::H264 | Codec::H265) {
-                    let fallback = make(false)?;
-                    if transform.SetOutputType(0, &fallback, 0).is_ok() {
-                        return Ok(());
+            let candidates: &[(bool, bool)] = match codec {
+                Codec::H264 | Codec::H265 => {
+                    &[(true, true), (true, false), (false, true), (false, false)]
+                }
+                Codec::AV1 | Codec::Unknown(_) => &[(true, true), (true, false)],
+            };
+            let mut first_err = None;
+            for &(with_profile, with_color) in candidates {
+                let out = make(with_profile, with_color)?;
+                match transform.SetOutputType(0, &out, 0) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
                     }
                 }
-                let want_sub = subtype(codec);
-                for idx in 0..32u32 {
-                    let Ok(avail) = transform.GetOutputAvailableType(0, idx) else {
-                        break;
-                    };
-                    if avail.GetGUID(&MF_MT_SUBTYPE).ok() != Some(want_sub) {
-                        continue;
-                    }
-                    let _ = avail.SetUINT32(&MF_MT_AVG_BITRATE, bps);
-                    let _ = avail.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h));
-                    let _ = avail.SetUINT64(&MF_MT_FRAME_RATE, pack(fps_u32, 1));
-                    let _ = avail.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1));
-                    let _ = avail.SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    );
-                    if transform.SetOutputType(0, &avail, 0).is_ok() {
-                        return Ok(());
-                    }
-                }
-                return Err(first_err).context("SetOutputType");
             }
-            Ok(())
+            let want_sub = subtype(codec);
+            for idx in 0..32u32 {
+                let Ok(avail) = transform.GetOutputAvailableType(0, idx) else {
+                    break;
+                };
+                if avail.GetGUID(&MF_MT_SUBTYPE).ok() != Some(want_sub) {
+                    continue;
+                }
+                let _ = avail.SetUINT32(&MF_MT_AVG_BITRATE, bps);
+                let _ = avail.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h));
+                let _ = avail.SetUINT64(&MF_MT_FRAME_RATE, pack(fps_u32, 1));
+                let _ = avail.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1));
+                let _ = avail.SetUINT32(
+                    &MF_MT_INTERLACE_MODE,
+                    MFVideoInterlace_Progressive.0 as u32,
+                );
+                if transform.SetOutputType(0, &avail, 0).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(first_err.unwrap()).context("SetOutputType")
         }
     }
 
@@ -782,7 +804,7 @@ impl MfEncoder {
     ) -> Result<()> {
         unsafe {
             let fps_u32 = fps.max(1) as u32;
-            let make = |with_stride: bool| -> windows::core::Result<IMFMediaType> {
+            let make = |with_stride: bool, with_color: bool| -> windows::core::Result<IMFMediaType> {
                 let inp = MFCreateMediaType()?;
                 inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
@@ -793,16 +815,21 @@ impl MfEncoder {
                 if with_stride {
                     inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
                 }
+                if with_color {
+                    Self::set_bt709_limited(&inp)?;
+                }
                 Ok(inp)
             };
             let mut last_err = None;
-            for with_stride in [!is_gpu, is_gpu] {
-                let inp = make(with_stride)?;
-                match transform.SetInputType(0, &inp, 0) {
-                    Ok(()) => return Ok(()),
-                    Err(e) => {
-                        if last_err.is_none() {
-                            last_err = Some(e);
+            for with_color in [true, false] {
+                for with_stride in [!is_gpu, is_gpu] {
+                    let inp = make(with_stride, with_color)?;
+                    match transform.SetInputType(0, &inp, 0) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            if last_err.is_none() {
+                                last_err = Some(e);
+                            }
                         }
                     }
                 }
