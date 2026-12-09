@@ -37,6 +37,7 @@ final class ProtocolTests: XCTestCase {
                 XCTAssertEqual(payload, hex(s.str("payload") ?? ""), name)
                 switch Media.kind(b) {
                 case Media.video:
+                    XCTAssertEqual(Media.headerLen(b), Media.videoHeader, name)
                     let v = Media.video(b)!
                     XCTAssertEqual(Int(v.seq), s.int("seq"), name)
                     XCTAssertEqual(Int(v.stream), s.int("stream") ?? 0, name)

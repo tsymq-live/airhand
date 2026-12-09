@@ -108,7 +108,7 @@ pub struct ServerHello {
     pub api_url: Option<String>,
     #[n(3)]
     pub account: Option<AccountInfo>,
-    #[cbor(n(4), skip_if = "Vec::is_empty")]
+    #[n(4)]
     pub relay_nodes: Vec<RelayNodeSummary>,
 }
 
@@ -141,7 +141,7 @@ impl ServerHello {
 
 #[derive(Encode, Decode, Clone)]
 pub enum ClientMsg {
-    #[n(1)]
+    #[n(0)]
     Register {
         #[n(0)]
         reclaim: Option<Reclaim>,
@@ -152,7 +152,7 @@ pub enum ClientMsg {
         #[cbor(n(3), with = "minicbor::bytes")]
         host_key: Option<[u8; 32]>,
     },
-    #[n(2)]
+    #[n(1)]
     Connect {
         #[n(0)]
         req_id: u32,
@@ -165,24 +165,24 @@ pub enum ClientMsg {
         #[n(4)]
         preferred_node: Option<String>,
     },
-    #[n(3)]
+    #[n(2)]
     Release,
-    #[n(4)]
+    #[n(3)]
     Rekey {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
-    #[n(5)]
+    #[n(4)]
     Authenticate {
         #[n(0)]
         token: Option<String>,
     },
-    #[n(6)]
+    #[n(5)]
     ReportLatency {
         #[n(0)]
         latencies: Vec<NodeLatency>,
     },
-    #[n(7)]
+    #[n(6)]
     SessionDebugReport {
         #[n(0)]
         req_id: u32,
@@ -268,25 +268,40 @@ impl std::fmt::Debug for Reclaim {
     }
 }
 
+#[derive(Encode, Decode, Debug, Clone)]
+pub enum ConnectOutcome {
+    #[n(0)]
+    Granted(#[n(0)] SessionGrant),
+    #[n(1)]
+    Denied(#[n(0)] ConnectError),
+}
+
+impl ConnectOutcome {
+    pub fn into_result(self) -> Result<SessionGrant, ConnectError> {
+        match self {
+            Self::Granted(g) => Ok(g),
+            Self::Denied(e) => Err(e),
+        }
+    }
+}
+
 #[derive(Encode, Decode, Clone)]
 pub enum ServerMsg {
-    #[n(1)]
+    #[n(0)]
     Registered {
         #[n(0)]
         code: u32,
         #[cbor(n(1), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
-    #[n(2)]
+    #[n(1)]
     ConnectResult {
         #[n(0)]
         req_id: u32,
         #[n(1)]
-        grant: Option<SessionGrant>,
-        #[n(2)]
-        error: Option<ConnectError>,
+        outcome: ConnectOutcome,
     },
-    #[n(3)]
+    #[n(2)]
     Incoming {
         #[n(0)]
         session_id: u64,
@@ -298,27 +313,27 @@ pub enum ServerMsg {
         init: Vec<u8>,
         #[n(4)]
         file_limit: Option<u64>,
-        #[cbor(n(5), skip_if = "crate::session::is_false")]
+        #[n(5)]
         same_account: bool,
-        #[cbor(n(6), skip_if = "Vec::is_empty")]
+        #[n(6)]
         relays: Vec<RelayAssignment>,
     },
-    #[n(4)]
+    #[n(3)]
     HostOnline {
         #[n(0)]
         code: u32,
     },
-    #[n(5)]
+    #[n(4)]
     Rekeyed {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
-    #[n(6)]
+    #[n(5)]
     AuthResult {
         #[n(0)]
         account: Option<AccountInfo>,
     },
-    #[n(7)]
+    #[n(6)]
     DeviceStatus {
         #[n(0)]
         device_id: String,
@@ -331,17 +346,17 @@ pub enum ServerMsg {
         #[n(4)]
         os: String,
     },
-    #[n(8)]
+    #[n(7)]
     DeviceUnbound {
         #[n(0)]
         device_id: String,
     },
-    #[n(9)]
+    #[n(8)]
     RelayNodes {
         #[n(0)]
         nodes: Vec<RelayNodeSummary>,
     },
-    #[n(10)]
+    #[n(9)]
     SessionDebugRequest {
         #[n(0)]
         req_id: u32,
@@ -358,15 +373,10 @@ impl std::fmt::Debug for ServerMsg {
                 .field("code", code)
                 .field("secret", &"[REDACTED]")
                 .finish(),
-            Self::ConnectResult {
-                req_id,
-                grant,
-                error,
-            } => f
+            Self::ConnectResult { req_id, outcome } => f
                 .debug_struct("ConnectResult")
                 .field("req_id", req_id)
-                .field("grant", grant)
-                .field("error", error)
+                .field("outcome", outcome)
                 .finish(),
             Self::Incoming {
                 session_id,
@@ -428,25 +438,11 @@ impl std::fmt::Debug for ServerMsg {
 
 impl ServerMsg {
     pub fn connect_result(req_id: u32, result: Result<SessionGrant, ConnectError>) -> Self {
-        let (grant, error) = match result {
-            Ok(g) => (Some(g), None),
-            Err(e) => (None, Some(e)),
+        let outcome = match result {
+            Ok(g) => ConnectOutcome::Granted(g),
+            Err(e) => ConnectOutcome::Denied(e),
         };
-        ServerMsg::ConnectResult {
-            req_id,
-            grant,
-            error,
-        }
-    }
-}
-
-pub fn connect_outcome(
-    grant: Option<SessionGrant>,
-    error: Option<ConnectError>,
-) -> Result<SessionGrant, ConnectError> {
-    match (grant, error) {
-        (Some(g), _) => Ok(g),
-        (None, e) => Err(e.unwrap_or(ConnectError::Unknown(u32::MAX))),
+        ServerMsg::ConnectResult { req_id, outcome }
     }
 }
 
@@ -472,9 +468,9 @@ pub struct SessionGrant {
     pub observed: SocketAddr,
     #[n(5)]
     pub file_limit: Option<u64>,
-    #[cbor(n(6), skip_if = "crate::session::is_false")]
+    #[n(6)]
     pub guest_throttled: bool,
-    #[cbor(n(7), skip_if = "Vec::is_empty")]
+    #[n(7)]
     pub relays: Vec<RelayAssignment>,
 }
 
@@ -513,15 +509,18 @@ mod tests {
     #[test]
     fn unknown_connect_errors_keep_their_value() {
         #[derive(minicbor::Encode)]
+        enum NewOutcome {
+            #[n(1)]
+            Denied(#[n(0)] NewError),
+        }
+        #[derive(minicbor::Encode)]
         enum NewServerMsg {
-            #[n(2)]
+            #[n(1)]
             ConnectResult {
                 #[n(0)]
                 req_id: u32,
                 #[n(1)]
-                grant: Option<u8>,
-                #[n(2)]
-                error: Option<NewError>,
+                outcome: NewOutcome,
             },
         }
         #[derive(minicbor::Encode)]
@@ -532,22 +531,17 @@ mod tests {
         }
         let wire = minicbor::to_vec(NewServerMsg::ConnectResult {
             req_id: 3,
-            grant: None,
-            error: Some(NewError::Maintenance),
+            outcome: NewOutcome::Denied(NewError::Maintenance),
         })
         .unwrap();
         let m: ServerMsg = minicbor::decode(&wire).unwrap();
         let ServerMsg::ConnectResult {
             req_id: 3,
-            grant,
-            error,
+            outcome,
         } = m
         else {
             panic!("{m:?}")
         };
-        assert_eq!(
-            connect_outcome(grant, error).unwrap_err(),
-            ConnectError::Unknown(40)
-        );
+        assert_eq!(outcome.into_result().unwrap_err(), ConnectError::Unknown(40));
     }
 }

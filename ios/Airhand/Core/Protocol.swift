@@ -2,6 +2,7 @@ import Foundation
 
 enum Media {
     static let header = 24
+    static let videoHeader = 28
     static let video: UInt8 = 1
     static let cursor: UInt8 = 2
     static let audio: UInt8 = 3
@@ -25,9 +26,10 @@ enum Media {
     }
 
     static func headerLen(_ b: UnsafeRawBufferPointer) -> Int {
-        guard b.count >= header else { return 0 }
+        let min = !b.isEmpty && b[0] == video ? videoHeader : header
+        guard b.count >= min else { return 0 }
         let n = Int(b[3])
-        return n >= header && n <= b.count ? n : 0
+        return n >= min && n <= b.count ? n : 0
     }
 
     static func kind(_ b: UnsafeRawBufferPointer) -> UInt8 { headerLen(b) == 0 ? 0 : b[0] }

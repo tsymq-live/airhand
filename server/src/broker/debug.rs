@@ -357,7 +357,7 @@ impl Broker {
             ),
             Err(_) => (
                 None,
-                Some("timed out waiting for peer debug reply (peer may be older version or busy)".to_string()),
+                Some("timed out waiting for peer debug reply (peer is busy or unreachable)".to_string()),
                 t0.elapsed().as_millis() as u64,
             ),
         }

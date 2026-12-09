@@ -558,7 +558,7 @@ mod tests {
         Frame {
             seq: h.seq,
             key: h.key,
-            data: b[4 + media::HEADER_LEN..].to_vec(),
+            data: b[4 + media::VIDEO_HEADER_LEN..].to_vec(),
         }
     }
 

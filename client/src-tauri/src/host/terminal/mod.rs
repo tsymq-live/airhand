@@ -131,7 +131,6 @@ impl Platform for TerminalSession {
             os,
             version: config::VERSION.to_string(),
             displays: Vec::new(),
-            current_display: 0,
             codecs: Vec::new(),
             platform: super::session::PLATFORM,
             touch: false,

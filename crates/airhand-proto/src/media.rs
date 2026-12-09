@@ -4,9 +4,9 @@
 //! 用一个头加原始数据，**同一份字节**从被控端一路传到控制端的界面：
 //!
 //! ```text
-//! 线上（画面通道）：长度 u32 LE | 头（现在 24 字节）| 负载
-//! 线上（声音数据报）：会话 ID | 种类 |（加密的）{ 长度 u32 LE | 头 | 负载 } × 1~3（见下面的"声音数据报"）
-//! 交给界面（WebView / 浏览器 / Android）：  头（现在 24 字节）| 负载
+//! 线上（画面通道）：长度 u32 LE | 画面头（28 字节）| 负载
+//! 线上（声音数据报）：会话 ID | 种类 |（加密的）{ 长度 u32 LE | 头（24 字节）| 负载 } × 1~3（见下面的"声音数据报"）
+//! 交给界面（WebView / 浏览器 / Android）：  头（28 或 24 字节）| 负载
 //! ```
 //!
 //! 线上的包是加密的（见 [`crate::handshake`] 的"之后的每一帧"）：控制端读到一个包后原地解密，只看一眼头（统计、校验），
@@ -18,53 +18,44 @@
 //!
 //! 头（小端）：
 //!
-//! | 偏移 | 类型    | 画面（1）            | 光标（2）                         | 声音（3）            |
+//! | 偏移 | 类型    | 画面（1，28 字节）   | 光标（2，24 字节）                | 声音（3，24 字节）   |
 //! |-----:|---------|----------------------|-----------------------------------|----------------------|
 //! | 0    | u8      | 类型                 | 类型                              | 类型                 |
-//! | 1    | u8      | 标志：bit0 关键帧    | bit0 可见，bit1 新形状，bit2 旧形状，bit3 画在画面里 | bit0 停顿后的第一包  |
+//! | 1    | u8      | 标志：bit0 关键帧，bit1 带参考帧 | bit0 可见，bit1 新形状，bit2 旧形状，bit3 画在画面里 | bit0 停顿后的第一包 |
 //! | 2    | u8      | [`Codec`] 的编号     | 形状的槽位                        | 0                    |
-//! | 3    | u8      | **头的长度**（现在是 24） | 同左                         | 同左                 |
-//! | 4    | u32     | 帧序号               | 0                      | 包序号               |
-//! | 8    | u16 × 2 | 画面宽、高           | 形状宽、高             | 0                    |
-//! | 12   | u8      | 第几路画面（多屏）   | 热点 x（u16）          | 0                    |
-//! | 13   | u8 × 3  | 0                    | 热点 x 的高字节、热点 y | 0                    |
-//! | 16   | u64     | 采集时间（微秒）     | 0                      | 采集时间（微秒）     |
-//! | 头的长度 |     | 码流（Annex-B / OBU）| RGBA（非预乘）         | 一个 Opus 包         |
+//! | 3    | u8      | **头的长度**（28）   | **头的长度**（24）                | **头的长度**（24）   |
+//! | 4    | u32     | 帧序号               | 0                                 | 包序号               |
+//! | 8    | u16 × 2 | 画面宽、高           | 形状宽、高                        | 0                    |
+//! | 12   | u8      | 第几路画面（多屏）   | 热点 x（u16）                     | 0                    |
+//! | 13   | u8 × 3  | 0                    | 热点 x 的高字节、热点 y           | 0                    |
+//! | 16   | u64     | 采集时间（微秒）     | 0                                 | 采集时间（微秒）     |
+//! | 24   | u32     | 参考帧序号（bit1 置位时有效）| —                         | —                    |
+//! | 头的长度 |     | 码流（Annex-B / OBU）| RGBA（非预乘）                    | 一个 Opus 包         |
 //!
 //! # 以后加字段
 //!
-//! 头的长度在第 3 个字节里（[`header_len`]）：以后要加字段（色彩空间、显示器编号……）就加在第 24 字节之后，
-//! 把头变长，负载照样从"头的长度"处开始，旧的界面不认识新字段、跳过它们就行。
+//! 头的长度在第 3 个字节里（[`header_len`]）：以后要加字段就接在基础头之后、同步增大字节 3 的长度，
+//! 负载照样从"头的长度"处开始，收的一方只读它认识的字节、跳过多出来的尾部：
 //!
-//! 24 字节之后是一串扩展，每个是 `类型 u8 | 长度 u8 | 值`（TLV）：每个扩展自己说明有多长，
-//! 新的扩展不依赖别的扩展在不在、排在第几，读的一方只取认识的类型。现在有的扩展：
+//! * 从第 3 个字节读头的长度、从那里开始取负载，**不能**写死长度；
+//! * 忽略不认识的标志位、为 0 的保留字节（以后可能有值）以及超出基础长度的部分；
+//! * 头的长度小于最低要求（画面 28 / 光标与声音 24）或者超出了包的长度时丢掉这个包（[`Kind::of`] / [`VideoHeader::decode_any`] 返回 `None`）。
 //!
-//! | 类型 | 长度 | 用在 | 值 |
-//! |-----:|-----:|------|----|
-//! | 1    | 4    | 画面 | 参考帧：`u32 LE` 的帧序号（见下面的"参考帧"） |
-//!
-//! 所以读的一方必须：
-//!
-//! * 从第 3 个字节读头的长度、从那里开始取负载，**不能**写死 24；
-//! * 忽略不认识的标志位、为 0 的保留字节（以后可能有值）、24 字节之后不认识的部分；
-//! * 头的长度小于 24 或者超出了包的长度时丢掉这个包（[`Kind::of`] 为 `None`）。
-//!
-//! 现在的三种实现（这里、`client/src/lib/media.ts`、Android 的 `Media`）都按这个规则读。
+//! 现在的三种实现（这里、`client/src/lib/media.ts`、Android / iOS 的 `Media`）都按这个规则读。
 //!
 //! 采集时间是被控端的时钟，画面和声音是同一个时钟，控制端据此做音画同步。
 //!
 //! # 参考帧
 //!
 //! 增量帧要在它参考的帧解出来之后才解得了。哪些帧解得了，控制端交给解码器之前就要知道：交给解码器的增量帧缺了参考帧，
-//! 硬件解码器多半不报错，而是解出花屏。所以画面包可以带一个**参考帧**扩展（[`VideoHeader::reference`]）：
+//! 硬件解码器多半不报错，而是解出花屏。所以画面头自带**参考帧**字段（[`VideoHeader::reference`]）：
 //!
-//! * 这一帧只从第 `reference` 帧预测，以及那一帧自己依赖的帧（它的参考帧，一直往前到关键帧）。那一帧交给过解码器，
-//!   这一帧就解得了，中间的帧丢没丢都不要紧（例如被控端放弃了它们之后，从控制端解到了的长期参考帧接着编，
-//!   见 [`crate::session`] 的"帧流"）；
-//! * 关键帧不带它（什么都不依赖）；
-//! * 省略扩展的增量帧依赖这条通道上的前一帧（加密的计数紧挨着的那一帧，见 [`crate::handshake`]）。
+//! * bit1（`FLAG_HAS_REF`）置位时，字节 `[24..28]` 为参考帧序号 `reference`：这一帧只从第 `reference` 帧预测，
+//!   以及那一帧自己依赖的帧（它的参考帧，一直往前到关键帧）。那一帧交给过解码器，这一帧就解得了，中间的帧丢没丢都不要紧；
+//! * 关键帧不带参考帧（`FLAG_HAS_REF` 清零、`[24..28]` 为 0）；
+//! * `FLAG_HAS_REF` 未置位的增量帧依赖这条通道上的前一帧（加密的计数紧挨着的那一帧，见 [`crate::handshake`]）。
 //!
-//! 控制端只按这个判断，不解析码流；界面不用管它（头的长度照常跳过扩展）。
+//! 控制端只按这个判断，不解析码流；界面不用管它（按字节 3 的长度跳过头即可）。
 //!
 //! 光标的形状按槽位缓存（[`CURSOR_SLOTS`](crate::session::CURSOR_SLOTS)）：带新形状（bit1）的包后面是 RGBA，
 //! 界面把它存进字节 2 给出的槽位并换成它；带旧形状（bit2）的包没有数据，换成这个槽位里已有的形状；
@@ -97,8 +88,7 @@
 use crate::session::{Codec, CursorShape, CursorVisibility};
 
 pub const HEADER_LEN: usize = 24;
-pub const MAX_HEADER_LEN: usize = 32;
-const EXT_REFERENCE: u8 = 1;
+pub const VIDEO_HEADER_LEN: usize = 28;
 pub const MAX_VIDEO_PACKET: usize = 32 * 1024 * 1024;
 pub const MAX_AUDIO_DATAGRAM: usize =
     crate::datagram::MAX - crate::datagram::HEADER - crate::handshake::SEAL_OVERHEAD;
@@ -119,8 +109,13 @@ pub enum Kind {
 }
 
 pub fn header_len(packet: &[u8]) -> Option<usize> {
+    let min = if packet.first().copied() == Some(Kind::Video as u8) {
+        VIDEO_HEADER_LEN
+    } else {
+        HEADER_LEN
+    };
     let n = *packet.get(3)? as usize;
-    (HEADER_LEN..=packet.len()).contains(&n).then_some(n)
+    (min..=packet.len()).contains(&n).then_some(n)
 }
 
 pub fn payload(packet: &[u8]) -> Option<&[u8]> {
@@ -147,6 +142,7 @@ impl Kind {
 }
 
 const FLAG_KEY: u8 = 1;
+const FLAG_HAS_REF: u8 = 2;
 const FLAG_START: u8 = 1;
 const FLAG_VISIBLE: u8 = 1;
 const FLAG_SHAPE: u8 = 2;
@@ -165,43 +161,6 @@ fn u64_at(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
 
-#[derive(Clone, Copy)]
-pub struct Header {
-    buf: [u8; MAX_HEADER_LEN],
-    len: u8,
-}
-
-impl std::ops::Deref for Header {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.buf[..self.len as usize]
-    }
-}
-
-impl std::ops::DerefMut for Header {
-    fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.buf[..self.len as usize]
-    }
-}
-
-impl std::fmt::Debug for Header {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
-fn extensions(packet: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-    let mut ext = header_len(packet).map_or(&[][..], |n| &packet[HEADER_LEN..n]);
-    std::iter::from_fn(move || {
-        let [t, l, rest @ ..] = ext else {
-            return None;
-        };
-        let value = rest.get(..*l as usize)?;
-        ext = &rest[*l as usize..];
-        Some((*t, value))
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VideoHeader {
     pub seq: u32,
@@ -215,29 +174,29 @@ pub struct VideoHeader {
 }
 
 impl VideoHeader {
-    pub fn encode(&self) -> Header {
+    pub fn encode(&self) -> [u8; VIDEO_HEADER_LEN] {
         debug_assert!(self.codec.is_known(), "encoding with an unknown codec");
-        let mut buf = [0u8; MAX_HEADER_LEN];
-        let h = &mut buf[..HEADER_LEN];
-        h.copy_from_slice(&new_header(Kind::Video));
-        h[1] = if self.key { FLAG_KEY } else { 0 };
+        let mut h = [0u8; VIDEO_HEADER_LEN];
+        h[0] = Kind::Video as u8;
+        let reference = self.reference.filter(|_| !self.key);
+        h[1] = if self.key {
+            FLAG_KEY
+        } else if reference.is_some() {
+            FLAG_HAS_REF
+        } else {
+            0
+        };
         h[2] = self.codec.code() as u8;
+        h[3] = VIDEO_HEADER_LEN as u8;
         h[4..8].copy_from_slice(&self.seq.to_le_bytes());
         h[8..10].copy_from_slice(&self.width.to_le_bytes());
         h[10..12].copy_from_slice(&self.height.to_le_bytes());
         h[12] = self.stream;
         h[16..24].copy_from_slice(&self.capture_us.to_le_bytes());
-        let mut len = HEADER_LEN;
-        if let Some(r) = self.reference.filter(|_| !self.key) {
-            buf[len..len + 2].copy_from_slice(&[EXT_REFERENCE, 4]);
-            buf[len + 2..len + 6].copy_from_slice(&r.to_le_bytes());
-            len += 6;
+        if let Some(r) = reference {
+            h[24..28].copy_from_slice(&r.to_le_bytes());
         }
-        buf[3] = len as u8;
-        Header {
-            buf,
-            len: len as u8,
-        }
+        h
     }
 
     pub fn decode(packet: &[u8]) -> Option<Self> {
@@ -250,10 +209,7 @@ impl VideoHeader {
         }
         let codec = Codec::from_code(packet[2] as u32);
         let key = packet[1] & FLAG_KEY != 0;
-        let reference = extensions(packet)
-            .find(|(t, v)| *t == EXT_REFERENCE && v.len() == 4)
-            .map(|(_, v)| u32::from_le_bytes(v.try_into().unwrap()))
-            .filter(|_| !key);
+        let reference = (!key && packet[1] & FLAG_HAS_REF != 0).then(|| u32_at(packet, 24));
         Some(Self {
             seq: u32_at(packet, 4),
             stream: packet[12],
@@ -406,7 +362,9 @@ mod tests {
         assert_eq!(h.seq, 42);
         assert_eq!(h.codec, Codec::Unknown(99));
         assert!(VideoHeader::decode(&packet).is_none());
-        assert!(VideoHeader::decode_any(&packet[..20]).is_none());
+        assert!(VideoHeader::decode_any(&packet[..VIDEO_HEADER_LEN - 1]).is_none());
+        packet[3] = VIDEO_HEADER_LEN as u8 - 1;
+        assert!(VideoHeader::decode_any(&packet).is_none());
         packet[3] = 255;
         assert!(VideoHeader::decode_any(&packet).is_none());
     }
@@ -425,21 +383,28 @@ mod tests {
         };
         let wire = frame(&delta.encode(), &[&[1, 2]]);
         let p = &wire[4..];
-        assert_eq!(header_len(p), Some(30));
-        assert_eq!(&p[24..30], &[1, 4, 7, 0, 0, 0]);
+        assert_eq!(header_len(p), Some(VIDEO_HEADER_LEN));
+        assert_eq!(p[1], FLAG_HAS_REF);
+        assert_eq!(&p[24..28], &[7, 0, 0, 0]);
         assert_eq!(VideoHeader::decode(p), Some(delta));
         assert_eq!(payload(p), Some(&[1, 2][..]));
         let key = VideoHeader { key: true, ..delta };
-        assert_eq!(key.encode().len(), HEADER_LEN);
-        assert_eq!(VideoHeader::decode(&key.encode()).unwrap().reference, None);
-        let mut p = delta.encode()[..HEADER_LEN].to_vec();
-        p.extend_from_slice(&[9, 2, 0xaa, 0xbb, 1, 4, 3, 0, 0, 0, 7, 200]);
-        p[3] = p.len() as u8;
-        assert_eq!(VideoHeader::decode(&p).unwrap().reference, Some(3));
-        let mut bad = delta.encode()[..HEADER_LEN].to_vec();
-        bad.extend_from_slice(&[1, 2, 3, 0]);
-        bad[3] = bad.len() as u8;
-        assert_eq!(VideoHeader::decode(&bad).unwrap().reference, None);
+        let key_enc = key.encode();
+        assert_eq!(key_enc.len(), VIDEO_HEADER_LEN);
+        assert_eq!(key_enc[1], FLAG_KEY);
+        assert_eq!(&key_enc[24..28], &[0, 0, 0, 0]);
+        assert_eq!(VideoHeader::decode(&key_enc).unwrap().reference, None);
+        let no_ref = VideoHeader {
+            reference: None,
+            ..delta
+        };
+        assert_eq!(no_ref.encode()[1], 0);
+        assert_eq!(&no_ref.encode()[24..28], &[0, 0, 0, 0]);
+        let mut p = delta.encode().to_vec();
+        p.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 1, 2]);
+        p[3] = (VIDEO_HEADER_LEN + 4) as u8;
+        assert_eq!(VideoHeader::decode(&p).unwrap().reference, Some(7));
+        assert_eq!(payload(&p), Some(&[1, 2][..]));
     }
 
     #[test]
@@ -455,17 +420,20 @@ mod tests {
             reference: None,
         };
         let wire = frame(&h.encode(), &[&[7; 3], &[8; 2]]);
-        assert_eq!(u32::from_le_bytes(wire[..4].try_into().unwrap()), 29);
+        assert_eq!(
+            u32::from_le_bytes(wire[..4].try_into().unwrap()),
+            (VIDEO_HEADER_LEN + 5) as u32
+        );
         let p = &wire[4..];
         assert_eq!(Kind::of(p), Some(Kind::Video));
         assert_eq!(VideoHeader::decode(p), Some(h));
         assert_eq!(AudioHeader::decode(p), None);
-        assert_eq!(p[3], 24);
+        assert_eq!(p[3], VIDEO_HEADER_LEN as u8);
         assert_eq!(payload(p), Some(&[7, 7, 7, 8, 8][..]));
         let mut bad = p.to_vec();
         bad[2] = 9;
         assert_eq!(VideoHeader::decode(&bad), None);
-        assert_eq!(Kind::of(&p[..HEADER_LEN - 1]), None);
+        assert_eq!(Kind::of(&p[..VIDEO_HEADER_LEN - 1]), None);
         assert_eq!(p[12], 0);
         let second = VideoHeader { stream: 2, ..h };
         let enc = second.encode();

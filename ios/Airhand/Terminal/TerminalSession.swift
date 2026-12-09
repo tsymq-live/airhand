@@ -304,7 +304,7 @@ final class TerminalSession {
         openTimeout?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.termId == id, self.termState == .opening, self.sid >= 0 else { return }
-            self.termError = TermError(error: "unavailable", detail: "no answer (the remote Airhand Plus may be too old for terminals)")
+            self.termError = TermError(error: "unavailable", detail: "no answer")
             self.termState = .failed
         }
         openTimeout = w

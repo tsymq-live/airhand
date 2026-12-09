@@ -94,8 +94,6 @@ pub enum FileMsg {
         clip: u32,
         #[n(1)]
         items: Vec<FileEntry>,
-        #[cbor(n(2), default, skip_if = "crate::session::is_false")]
-        png: bool,
     },
     #[n(1)]
     Ready {
@@ -162,12 +160,21 @@ pub enum FileMsg {
         #[n(1)]
         error: FileError,
     },
+    #[n(8)]
+    ImageOffer {
+        #[n(0)]
+        clip: u32,
+        #[n(1)]
+        size: u64,
+    },
 }
 
 impl FileMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
-            FileMsg::Offer { .. } | FileMsg::Listing { .. } => SessionLane::Bulk,
+            FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
+                SessionLane::Bulk
+            }
             FileMsg::Ready { .. }
             | FileMsg::List { .. }
             | FileMsg::Fetch { .. }
@@ -288,8 +295,8 @@ mod tests {
             FileMsg::Offer {
                 clip: 3,
                 items: vec![entry.clone()],
-                png: false,
             },
+            FileMsg::ImageOffer { clip: 5, size: 80 },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
                 req: 1,
@@ -328,7 +335,7 @@ mod tests {
             assert_eq!(back, m);
             let lane = m.lane();
             match m {
-                FileMsg::Offer { .. } | FileMsg::Listing { .. } => {
+                FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
                     assert_eq!(lane, SessionLane::Bulk)
                 }
                 _ => assert_eq!(lane, SessionLane::Control),
@@ -337,49 +344,11 @@ mod tests {
     }
 
     #[test]
-    fn bitmap_offers_are_compatible_with_file_only_peers() {
-        #[derive(Encode, Decode)]
-        enum Old {
-            #[n(0)]
-            Offer {
-                #[n(0)]
-                clip: u32,
-                #[n(1)]
-                items: Vec<FileEntry>,
-            },
-        }
-        let items = vec![FileEntry {
-            path: vec!["clipboard.png".into()],
-            kind: FileKind::File,
-            size: 80,
-            mtime: None,
-            target: None,
-        }];
-        let new = FileMsg::Offer {
-            clip: 5,
-            items: items.clone(),
-            png: true,
-        };
-        let wire = minicbor::to_vec(&new).unwrap();
-        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
-        let Old::Offer {
-            clip,
-            items: old_items,
-        } = minicbor::decode(&wire).unwrap();
-        assert_eq!((clip, &old_items), (5, &items));
-        let wire = minicbor::to_vec(Old::Offer {
-            clip,
-            items: old_items,
-        })
-        .unwrap();
-        assert_eq!(
-            minicbor::decode::<FileMsg>(&wire).unwrap(),
-            FileMsg::Offer {
-                clip,
-                items,
-                png: false
-            }
-        );
+    fn image_offer_roundtrip() {
+        let msg = FileMsg::ImageOffer { clip: 5, size: 80 };
+        let wire = minicbor::to_vec(&msg).unwrap();
+        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), msg);
+        assert_eq!(msg.lane(), SessionLane::Bulk);
     }
 
     #[test]

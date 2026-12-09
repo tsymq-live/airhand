@@ -477,10 +477,6 @@ impl Desktop {
         s
     }
 
-    fn current(&self) -> u8 {
-        self.view.first().map_or(0, |v| v.display)
-    }
-
     fn shown(&self) -> Vec<u8> {
         self.view.iter().map(|v| v.display).collect()
     }
@@ -488,7 +484,6 @@ impl Desktop {
     fn displays_msg(&self) -> HostMsg {
         HostMsg::Displays {
             displays: self.displays.clone(),
-            current: self.current(),
             shown: self.shown(),
         }
     }
@@ -639,7 +634,6 @@ impl Platform for Desktop {
             os,
             version: config::VERSION.to_string(),
             displays: self.displays.clone(),
-            current_display: view.first().map_or(0, |v| v.display),
             codecs,
             platform: PLATFORM,
             touch: false,

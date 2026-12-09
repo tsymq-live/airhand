@@ -205,7 +205,7 @@ mod tests {
         }
         #[derive(minicbor::Encode)]
         enum FutureNotice {
-            #[n(5)]
+            #[n(2)]
             Notice(#[n(0)] Smell),
         }
         #[derive(minicbor::Encode)]
@@ -233,7 +233,7 @@ mod tests {
 
         #[derive(minicbor::Encode)]
         enum Broken {
-            #[n(8)]
+            #[n(5)]
             Clipboard {
                 #[n(0)]
                 text: u32,
@@ -434,9 +434,8 @@ mod tests {
         wire.extend(encode(&HostMsg::Hello(HostHello {
             hostname: "Pixel".into(),
             os: "Android 15".into(),
-            version: "0.1.0".into(),
+            version: "0.5.0".into(),
             displays: vec![],
-            current_display: 0,
             codecs: vec![Codec::H264, Codec::AV1],
             platform: Platform::Android,
             touch: true,
@@ -522,9 +521,7 @@ mod tests {
     #[test]
     fn direct_offers_roundtrip() {
         use crate::SessionLane;
-        use crate::session::{
-            DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectNatInfo, DirectOffer, NAT_SYMMETRIC_SEQ,
-        };
+        use crate::session::{DirectNatInfo, DirectOffer, NAT_SYMMETRIC_SEQ};
         let offer = DirectOffer {
             round: 3,
             addrs: vec![
@@ -533,7 +530,10 @@ mod tests {
                 "[2001:db8::7]:4433".parse().unwrap(),
             ],
             cert: [0xc5; 32],
-            nat: None,
+            nat: DirectNatInfo {
+                kind: NAT_SYMMETRIC_SEQ,
+                port_delta: 2,
+            },
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
@@ -543,18 +543,6 @@ mod tests {
         assert_eq!(c.lane(), SessionLane::Control);
         let back: ControllerMsg = next(&mut &encode(&c)[..]);
         assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == offer));
-
-        let with_nat = DirectOffer {
-            nat: Some(DirectNatInfo {
-                kind: NAT_SYMMETRIC_SEQ,
-                port_delta: 2,
-                caps: DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY,
-            }),
-            ..offer
-        };
-        let h2 = HostMsg::Direct(with_nat.clone());
-        let back2: HostMsg = next(&mut &encode(&h2)[..]);
-        assert!(matches!(back2, HostMsg::Direct(ref o) if *o == with_nat));
     }
 
     #[test]
@@ -576,7 +564,7 @@ mod tests {
         }
         #[derive(minicbor::Encode)]
         enum NewMsg {
-            #[n(1)]
+            #[n(0)]
             Input {
                 #[n(0)]
                 t: u64,

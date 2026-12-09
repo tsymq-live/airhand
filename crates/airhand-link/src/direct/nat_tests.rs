@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use airhand_proto::probe::ReflexPacket;
-use airhand_proto::session::{DIRECT_CAP_BIDIR, DirectOffer, HostMsg};
+use airhand_proto::session::{DirectOffer, HostMsg};
 use airhand_proto::{framing, session::MAX_DIRECT_ADDRS};
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, UdpPoller};
@@ -17,7 +17,7 @@ use tokio::sync::{Notify, mpsc};
 
 use super::host::{DirectHub, HostLink};
 use super::portmap::PortMapper;
-use super::punch::{LEGACY_PUNCH, PUNCH_MAGIC};
+use super::punch::PUNCH_MAGIC;
 use super::socket::{self, AuxSpawner};
 use crate::debug::{ControllerDirectState, HostDirectState};
 use crate::lanes::{Inbox, Via};
@@ -215,7 +215,7 @@ impl NatBox {
 }
 
 fn is_control_punch(payload: &[u8]) -> bool {
-    payload == LEGACY_PUNCH || (payload.len() >= PUNCH_MAGIC.len() && payload[..4] == PUNCH_MAGIC)
+    payload.len() >= PUNCH_MAGIC.len() && payload[..4] == PUNCH_MAGIC
 }
 
 #[derive(Debug)]
@@ -458,7 +458,6 @@ async fn run_nat_scenario(
     host_mode: SimNatMode,
     ctrl_mode: SimNatMode,
     birthday_range: Option<RangeInclusive<u16>>,
-    strip_nat_for_legacy: bool,
 ) -> (HostDirectState, ControllerDirectState, bool, bool) {
     let runtime = quinn::default_runtime().expect("tokio runtime");
     let net = SimNetwork::new(host_mode, ctrl_mode);
@@ -559,10 +558,7 @@ async fn run_nat_scenario(
             paths: ctrl_paths.clone(),
             feed: ctrl_inbox.feed.clone(),
             offers: offers_rx,
-            answer: Box::new(move |mut offer: DirectOffer| {
-                if strip_nat_for_legacy {
-                    offer.nat = None;
-                }
+            answer: Box::new(move |offer: DirectOffer| {
                 let _ = ans_tx_clone.try_send(offer);
             }),
             debug: ctrl_debug.clone(),
@@ -571,11 +567,7 @@ async fn run_nat_scenario(
 
     let bridge_task = OwnedTask(tokio::spawn(async move {
         while let Some(bytes) = ctrl_rx.recv().await {
-            if let Ok(HostMsg::Direct(mut offer)) = framing::decode_known(&bytes[framing::PREFIX..])
-            {
-                if strip_nat_for_legacy {
-                    offer.nat = None;
-                }
+            if let Ok(HostMsg::Direct(offer)) = framing::decode_known(&bytes[framing::PREFIX..]) {
                 let _ = offers_tx.send(offer).await;
             }
         }
@@ -629,7 +621,6 @@ async fn cone_to_cone_direct_succeeds() {
         SimNatMode::PortRestrictedCone,
         SimNatMode::PortRestrictedCone,
         None,
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -644,7 +635,6 @@ async fn symmetric_host_to_full_cone_controller_via_prflx() {
         SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
         SimNatMode::FullCone,
         None,
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -660,7 +650,6 @@ async fn address_restricted_host_to_symmetric_controller_via_prflx() {
         SimNatMode::AddressRestrictedCone,
         SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
         None,
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -676,7 +665,6 @@ async fn symmetric_seq_host_to_port_restricted_cone_controller() {
         SimNatMode::SymmetricSeq(2),
         SimNatMode::PortRestrictedCone,
         None,
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -691,7 +679,6 @@ async fn port_restricted_cone_host_to_symmetric_seq_controller() {
         SimNatMode::PortRestrictedCone,
         SimNatMode::SymmetricSeq(2),
         None,
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -706,7 +693,6 @@ async fn cone_host_to_symmetric_rand_controller_via_birthday() {
         SimNatMode::PortRestrictedCone,
         SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
         Some(BIRTHDAY_RANGE),
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -722,7 +708,6 @@ async fn symmetric_rand_host_to_cone_controller_via_birthday() {
         SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
         SimNatMode::PortRestrictedCone,
         Some(BIRTHDAY_RANGE),
-        false,
     )
     .await;
     assert!(hd && cd);
@@ -730,19 +715,6 @@ async fn symmetric_rand_host_to_cone_controller_via_birthday() {
     assert_eq!(c.nat_type.as_deref(), Some("cone"));
     assert!(h.round >= 2);
     assert_eq!(h.direct_method.as_deref(), Some("birthday_host"));
-}
-
-#[tokio::test]
-async fn legacy_three_field_peer_compat_succeeds() {
-    let (h, _c, hd, cd) = run_nat_scenario(
-        SimNatMode::PortRestrictedCone,
-        SimNatMode::PortRestrictedCone,
-        None,
-        true,
-    )
-    .await;
-    assert!(hd && cd);
-    assert_eq!(h.round, 1);
 }
 
 #[tokio::test]
@@ -1570,170 +1542,6 @@ async fn background_upgrade_promotes_physical_bypass_without_dropping_live_syste
     drop(ctrl_inbox.video);
     drop(kf_tx);
     drop(host_inbox);
-    drop(bridge_task);
-    drop(ctrl_task);
-    drop(host_task);
-}
-
-#[tokio::test]
-async fn legacy_non_bidir_peer_compat_succeeds() {
-    let runtime = quinn::default_runtime().expect("tokio runtime");
-    let net = SimNetwork::new(
-        SimNatMode::PortRestrictedCone,
-        SimNatMode::PortRestrictedCone,
-    );
-
-    let host_raw = SimUdpSocket::bind(Arc::clone(&net), true);
-    let (host_wrapped, host_punch) = socket::wrap_async(host_raw, None);
-    let host_ep = Endpoint::new_with_abstract_socket(
-        EndpointConfig::default(),
-        None,
-        host_wrapped,
-        runtime.clone(),
-    )
-    .unwrap();
-
-    let ctrl_raw = SimUdpSocket::bind(Arc::clone(&net), false);
-    let (ctrl_wrapped, ctrl_punch) = socket::wrap_async(ctrl_raw, None);
-    let ctrl_ep = Endpoint::new_with_abstract_socket(
-        EndpointConfig::default(),
-        None,
-        ctrl_wrapped,
-        runtime,
-    )
-    .unwrap();
-
-    let (host_relay, ctrl_relay) = quic_pair().await;
-    let (hub, _hub_task) = DirectHub::start(&host_ep, &host_punch, &host_relay).unwrap();
-    hub.update_reflectors(reflectors());
-
-    let host_paths = Paths::new(host_relay);
-    let (host_sealer, _host_opener) = test_lane(false);
-    let host_datagrams = DatagramSender::new(1, host_paths.clone(), host_sealer);
-    let (_echo_tx, echoes) = mpsc::channel(8);
-    let host_inbox = Inbox::new();
-    let (out, mut ctrl_rx, _bulk_rx) = crate::host::queue::channel();
-    let (answers_tx, answers_rx) = mpsc::channel(8);
-    let (kf_tx, _) = mpsc::channel(4);
-    let started = Arc::new(Notify::new());
-    let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
-    let host_initial_obs = net
-        .lock()
-        .unwrap()
-        .host
-        .outbound(45000, reflectors()[0]);
-
-    let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
-        link: HostLink {
-            hub: hub.clone(),
-            observed: host_initial_obs,
-        },
-        session_id: 1,
-        paths: host_paths.clone(),
-        datagrams: host_datagrams,
-        echoes,
-        feed: host_inbox.feed.clone(),
-        out,
-        answers: answers_rx,
-        acks: Arc::new(OnceLock::new()),
-        keyframe: kf_tx.downgrade(),
-        started: started.clone(),
-        debug: host_debug.clone(),
-    })));
-
-    let ctrl_paths = Paths::new(ctrl_relay);
-    let ctrl_inbox = Inbox::new();
-    let (offers_tx, offers_rx) = mpsc::channel(8);
-    let ctrl_debug = Arc::new(Mutex::new(ControllerDirectState::default()));
-    let ctrl_initial_obs = net
-        .lock()
-        .unwrap()
-        .ctrl
-        .outbound(45000, reflectors()[0]);
-
-    let ans_tx_clone = answers_tx.clone();
-    let ctrl_task = OwnedTask(tokio::spawn(super::controller::run(
-        super::controller::Session {
-            endpoint: ctrl_ep,
-            punch: ctrl_punch,
-            primary_kind: PathKind::System,
-            alt: None,
-            hub: None,
-            reflectors: Arc::new(Mutex::new(reflectors())),
-            bypass_reflectors: Arc::default(),
-            portmap: PortMapper::disabled(),
-            session_id: 1,
-            observed: ctrl_initial_obs,
-            paths: ctrl_paths.clone(),
-            feed: ctrl_inbox.feed.clone(),
-            offers: offers_rx,
-            answer: Box::new(move |mut offer: DirectOffer| {
-                if let Some(ref mut n) = offer.nat {
-                    n.caps &= !DIRECT_CAP_BIDIR;
-                }
-                let _ = ans_tx_clone.try_send(offer);
-            }),
-            debug: ctrl_debug.clone(),
-        },
-    )));
-
-    let offers_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let offers_seen_bridge = offers_seen.clone();
-    let bridge_task = OwnedTask(tokio::spawn(async move {
-        while let Some(bytes) = ctrl_rx.recv().await {
-            if let Ok(HostMsg::Direct(mut offer)) = framing::decode_known(&bytes[framing::PREFIX..])
-            {
-                if let Some(ref mut n) = offer.nat {
-                    n.caps &= !DIRECT_CAP_BIDIR;
-                }
-                offers_seen_bridge.fetch_add(1, Ordering::Relaxed);
-                let _ = offers_tx.send(offer).await;
-            }
-        }
-    }));
-
-    started.notify_one();
-
-    let (h_state, c_state) = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if host_paths.direct().is_some() && ctrl_paths.direct().is_some() {
-                let h = host_debug.lock().unwrap().clone();
-                let c = ctrl_debug.lock().unwrap().clone();
-                if h.direct_peer_addr.is_some() && c.direct_peer_addr.is_some() {
-                    break (h, c);
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("timed out waiting for non-bidir legacy peer direct path");
-
-    assert_eq!(h_state.round, 1);
-    assert!(
-        !h_state
-            .direct_method
-            .as_deref()
-            .unwrap_or_default()
-            .starts_with("reverse_")
-    );
-    assert!(
-        !c_state
-            .direct_method
-            .as_deref()
-            .unwrap_or_default()
-            .starts_with("reverse_")
-    );
-
-    // Ensure non-bidir peers do NOT emit background upgrade offers
-    tokio::time::sleep(Duration::from_millis(3500)).await;
-    assert_eq!(offers_seen.load(Ordering::Relaxed), 1);
-    assert!(host_paths.direct().is_some() && ctrl_paths.direct().is_some());
-
-    drop(ctrl_inbox);
-    drop(host_inbox);
-    drop(kf_tx);
-    drop(_bulk_rx);
     drop(bridge_task);
     drop(ctrl_task);
     drop(host_task);

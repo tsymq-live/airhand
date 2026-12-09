@@ -196,14 +196,15 @@ function workerHarness() {
 }
 
 function packet(ch: number, kind: number, seq: number, payload = [7]) {
-  const b = new Uint8Array(4 + media.HEADER_LEN + payload.length);
+  const hlen = kind === media.VIDEO ? media.VIDEO_HEADER_LEN : media.HEADER_LEN;
+  const b = new Uint8Array(4 + hlen + payload.length);
   const dv = new DataView(b.buffer);
   dv.setUint32(0, ch, true);
   b[4] = kind;
   b[5] = 1;
-  b[7] = media.HEADER_LEN;
+  b[7] = hlen;
   dv.setUint32(8, seq, true);
-  b.set(payload, 4 + media.HEADER_LEN);
+  b.set(payload, 4 + hlen);
   return b.buffer;
 }
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::wire::{read_frame, write_msg};
 use airhand_proto::framing::{self, PREFIX};
 use airhand_proto::handshake::{
-    self, Confirm, ControllerIntro, HandshakeError, HandshakeFinish, HandshakeInit, HandshakeReply,
+    self, ControllerIntro, HandshakeError, HandshakeFinish, HandshakeInit, HandshakeReply,
     HostVerdict, MAX_MSG, NONCE_LEN, PAKE_CONTROLLER, PAKE_HOST, Pattern, PublicKey, Refusal,
     SEAL_OVERHEAD,
 };
@@ -661,7 +661,8 @@ impl Initiator {
             }
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
-        let mut confirm = framing::encode_with_spare(&Confirm::default(), SEAL_OVERHEAD);
+        let mut confirm = Vec::with_capacity(PREFIX + SEAL_OVERHEAD);
+        confirm.extend_from_slice(&[0u8; PREFIX]);
         sealer.seal_frame(&mut confirm)?;
         tokio::time::timeout(STEP_TIMEOUT, send.write_all(&confirm))
             .await
@@ -1109,7 +1110,7 @@ mod tests {
             let mut buf = Vec::new();
             read_frame(&mut hr, 1 << 16, &mut buf).await?;
             r.opener.open(&mut buf)?;
-            let _: Confirm = framing::decode_known(&buf)?;
+            anyhow::ensure!(buf.is_empty(), "expected empty handshake confirm");
             Ok(r)
         };
         tokio::join!(c, h)

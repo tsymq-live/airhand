@@ -21,7 +21,7 @@ use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, GamepadSupport, HostMsg, InputEvent,
     MicState, Notice, QualitySettings,
 };
-use airhand_proto::signal::{ClientMsg, ConnectError, ServerMsg, connect_outcome};
+use airhand_proto::signal::{ClientMsg, ConnectError, ConnectOutcome, ServerMsg};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 
 use airhand_link::ServerState;
@@ -122,14 +122,13 @@ async fn open_session(
         .unwrap();
     let ServerMsg::ConnectResult {
         req_id: got,
-        grant,
-        error,
+        outcome,
     } = r
     else {
         panic!("{r:?}")
     };
     assert_eq!(got, req_id);
-    let grant = connect_outcome(grant, error).expect("服务器批准了连接");
+    let grant = outcome.into_result().expect("服务器批准了连接");
     println!("会话已授权: {} ({})", grant.host_name, grant.host_os);
     let link = establish(router, &sig.conn, grant.session_id, initiator)
         .await
@@ -177,8 +176,7 @@ async fn e2e_roundtrip() {
             r,
             ServerMsg::ConnectResult {
                 req_id: 1,
-                grant: None,
-                error: Some(ConnectError::NotFound)
+                outcome: ConnectOutcome::Denied(ConnectError::NotFound),
             }
         ),
         "{r:?}"
@@ -637,7 +635,7 @@ async fn e2e_multi_display() {
                     h.max_streams()
                 );
                 assert_eq!(h.max_streams(), airhand_proto::MAX_STREAMS);
-                assert_eq!(h.shown, [h.current_display]);
+                assert_eq!(h.shown.len(), 1);
                 displays = h.displays;
                 if displays.len() < 2 {
                     ctl.send(&ControllerMsg::View {

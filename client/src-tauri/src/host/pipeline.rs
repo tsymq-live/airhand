@@ -465,7 +465,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 if ctrl.stop.load(Ordering::Acquire) {
                     break;
                 }
-                let size = media::HEADER_LEN + ef.data.len();
+                let size = media::VIDEO_HEADER_LEN + ef.data.len();
                 if size > media::MAX_VIDEO_PACKET {
                     notice(Notice::CaptureFailed {
                         detail: "encoded frame exceeds the video budget".into(),

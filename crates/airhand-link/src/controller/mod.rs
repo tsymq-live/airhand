@@ -28,7 +28,6 @@ use airhand_proto::session::{
 };
 use airhand_proto::signal::{
     ClientMsg, NodeLatency, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant,
-    connect_outcome,
 };
 use airhand_proto::terminal::{Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -938,7 +937,12 @@ impl ControllerService {
                 };
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
-            Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
+            Command::Display { sid, index } => (
+                sid,
+                ControllerMsg::View {
+                    streams: vec![StreamView::display(index)],
+                },
+            ),
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
                 (sid, ControllerMsg::View { streams })
@@ -1409,13 +1413,9 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         let mut buf = Vec::new();
         while let Some(m) = read_msg::<_, ServerMsg>(&mut recv, MAX_SIGNAL_MSG, &mut buf).await? {
             match m {
-                ServerMsg::ConnectResult {
-                    req_id,
-                    grant,
-                    error,
-                } => {
+                ServerMsg::ConnectResult { req_id, outcome } => {
                     if let Some(tx) = pending.lock().unwrap().remove(&req_id) {
-                        let _ = tx.send(connect_outcome(grant, error).map_err(Problem::from));
+                        let _ = tx.send(outcome.into_result().map_err(Problem::from));
                     }
                 }
                 ServerMsg::HostOnline { code } => {

@@ -432,7 +432,7 @@ impl Drop for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use airhand_proto::session::{MouseButton, QualitySettings};
+    use airhand_proto::session::{MouseButton, QualitySettings, StreamView};
     use std::time::Duration;
 
     fn decode(b: &Bytes) -> ControllerMsg {
@@ -783,7 +783,10 @@ mod tests {
             }])
         };
         tx.send(key(true)).unwrap();
-        tx.send(ControllerMsg::SelectDisplay { index: 1 }).unwrap();
+        tx.send(ControllerMsg::View {
+            streams: vec![StreamView::display(1)],
+        })
+        .unwrap();
         tx.send(key(false)).unwrap();
         for i in tx.0.mail.lock().items_mut() {
             i.meta.at = Instant::now() - INPUT_MAX_AGE - Duration::from_millis(1);
@@ -791,7 +794,7 @@ mod tests {
         assert!(is_release(&decode(&rx.recv().await.unwrap())));
         assert!(matches!(
             decode(&rx.recv().await.unwrap()),
-            ControllerMsg::SelectDisplay { index: 1 }
+            ControllerMsg::View { ref streams } if streams == &[StreamView::display(1)]
         ));
         tx.send(key(true)).unwrap();
         assert!(matches!(
@@ -857,7 +860,9 @@ mod tests {
         let tx_bg = tx.clone();
         let waiter = tokio::spawn(async move {
             tx_bg
-                .send_paced(ControllerMsg::SelectDisplay { index: 2 })
+                .send_paced(ControllerMsg::View {
+                    streams: vec![StreamView::display(2)],
+                })
                 .await
         });
         tokio::task::yield_now().await;
@@ -876,13 +881,24 @@ mod tests {
             down: true,
         }]))
         .unwrap();
-        tx.send(ControllerMsg::SelectDisplay { index: 3 }).unwrap();
+        tx.send(ControllerMsg::View {
+            streams: vec![StreamView::display(3)],
+        })
+        .unwrap();
         tx.disconnect_with_release_all();
         assert!(tx.disconnected());
-        assert!(tx.send(ControllerMsg::SelectDisplay { index: 4 }).is_err());
+        assert!(
+            tx.send(ControllerMsg::View {
+                streams: vec![StreamView::display(4)]
+            })
+            .is_err()
+        );
 
         let m1 = decode(&rx.recv().await.unwrap());
-        assert!(matches!(m1, ControllerMsg::SelectDisplay { index: 3 }));
+        assert!(matches!(
+            m1,
+            ControllerMsg::View { ref streams } if streams == &[StreamView::display(3)]
+        ));
         let m2 = decode(&rx.recv().await.unwrap());
         assert!(is_release(&m2));
         assert!(rx.recv().await.is_none());

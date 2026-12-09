@@ -17,12 +17,12 @@ pub use stream::{MAX_FILE_STREAMS, MAX_FRAME_STREAMS, MAX_STREAMS, SessionHeader
 
 use cbor::open_enum;
 
-pub const SIGNAL_VERSION: u16 = 12;
-pub const SESSION_VERSION: u16 = 2;
+pub const SIGNAL_VERSION: u16 = 13;
+pub const SESSION_VERSION: u16 = 3;
 
-pub const ALPN: &[u8] = b"airhand/1";
-pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
-pub const RELAY_ALPN: &[u8] = b"airhand-relay/1";
+pub const ALPN: &[u8] = b"airhand/2";
+pub const DIRECT_ALPN: &[u8] = b"airhand-direct/2";
+pub const RELAY_ALPN: &[u8] = b"airhand-relay/2";
 pub const CENTER_NODE_ID: &str = "__center__";
 
 pub const CODE_MIN: u32 = 100_000;

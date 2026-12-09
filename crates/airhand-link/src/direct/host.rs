@@ -4,9 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::{
-    DIRECT_CAP_BIDIR, DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectOffer, HostDatagram, HostMsg,
-};
+use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
@@ -17,9 +15,7 @@ use tracing::{debug, info, warn};
 use super::birthday::{host_probe, spray_ports};
 use super::nat::{NatKind, NatProfile, probe_nat};
 use super::portmap::PortMapper;
-use super::punch::{
-    LEGACY_PUNCH, PunchKind, PunchPacket, derive_token, sequential_ports,
-};
+use super::punch::{PunchKind, PunchPacket, derive_token, sequential_ports};
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert, SERVER_NAME};
 use super::{
@@ -346,9 +342,8 @@ fn select_host_birthday_role(
     host_kind: NatKind,
     ctrl_kind: NatKind,
     round: u32,
-    both_birthday: bool,
 ) -> BirthdayRole {
-    if !both_birthday || round < 2 {
+    if round < 2 {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -485,7 +480,7 @@ pub(crate) async fn run(mut s: Session) {
             round,
             addrs: ours.clone(),
             cert: hub.cert.fingerprint,
-            nat: Some(effective_nat.to_wire(true, true)),
+            nat: effective_nat.to_wire(),
         };
         match s.out.send(&HostMsg::Direct(offer)) {
             Ok(()) => {}
@@ -636,7 +631,6 @@ struct EstablishedDirect {
     kind: PathKind,
     first: RecvStream,
     method: &'static str,
-    ctrl_bidir: bool,
     _aux_ep: Option<Endpoint>,
     leftovers: Vec<(Connection, PathKind, Option<RecvStream>)>,
     arrived: Option<mpsc::Receiver<(Connection, PathKind, bool)>>,
@@ -758,13 +752,8 @@ async fn establish(
         d.peer_candidates = answer.addrs.iter().copied().map(canonical_addr).collect();
     }
 
-    let ctrl_nat_info = answer.nat.as_ref();
-    let ctrl_kind = NatKind::from_wire(ctrl_nat_info);
-    let ctrl_disco = ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_DISCO) != 0);
-    let both_birthday = ctrl_disco
-        && ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIRTHDAY) != 0);
-    let ctrl_bidir = ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIDIR) != 0);
-    let role = select_host_birthday_role(host_nat.kind, ctrl_kind, round, both_birthday);
+    let ctrl_kind = NatKind::from_wire(answer.nat);
+    let role = select_host_birthday_role(host_nat.kind, ctrl_kind, round);
 
     let (mut inbound_arrived, expecting) = hub.expect(answer.cert);
     let (cand_tx, mut cand_rx) = mpsc::channel::<(Connection, PathKind, bool)>(32);
@@ -827,75 +816,70 @@ async fn establish(
         ?ordered,
         ?ctrl_kind,
         ?role,
-        ctrl_bidir,
         seq_count = seq_predicted.len(),
         "punching"
     );
 
-    let (rev_req_tx, rev_task) = if ctrl_bidir {
-        match tls::client_config(&hub.cert, answer.cert) {
-            Ok(client_cfg) => {
-                let (req_tx, mut req_rx) = mpsc::channel::<(RevSlot, SocketAddr, bool)>(256);
-                let hub_rev = hub.clone();
-                let cand_tx_rev = cand_tx.clone();
-                let task = OwnedTask(tokio::spawn(async move {
-                    let mut dialed = HashSet::new();
-                    let mut punch_redialed = HashSet::new();
-                    let mut dialed_counts = [0usize; 2];
-                    let mut rev_attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
-                    let mut req_open = true;
-                    loop {
-                        if !req_open && rev_attempts.is_empty() {
-                            break;
-                        }
-                        tokio::select! {
-                            req = req_rx.recv(), if req_open => {
-                                match req {
-                                    Some((slot, addr, is_punch)) => {
-                                        spawn_rev_dial(
-                                            &hub_rev,
-                                            slot,
-                                            &client_cfg,
-                                            addr,
-                                            is_punch,
-                                            &mut rev_attempts,
-                                            &mut dialed,
-                                            &mut punch_redialed,
-                                            &mut dialed_counts,
-                                        );
-                                    }
-                                    None => {
-                                        req_open = false;
-                                    }
+    let (rev_req_tx, rev_task) = match tls::client_config(&hub.cert, answer.cert) {
+        Ok(client_cfg) => {
+            let (req_tx, mut req_rx) = mpsc::channel::<(RevSlot, SocketAddr, bool)>(256);
+            let hub_rev = hub.clone();
+            let cand_tx_rev = cand_tx.clone();
+            let task = OwnedTask(tokio::spawn(async move {
+                let mut dialed = HashSet::new();
+                let mut punch_redialed = HashSet::new();
+                let mut dialed_counts = [0usize; 2];
+                let mut rev_attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
+                let mut req_open = true;
+                loop {
+                    if !req_open && rev_attempts.is_empty() {
+                        break;
+                    }
+                    tokio::select! {
+                        req = req_rx.recv(), if req_open => {
+                            match req {
+                                Some((slot, addr, is_punch)) => {
+                                    spawn_rev_dial(
+                                        &hub_rev,
+                                        slot,
+                                        &client_cfg,
+                                        addr,
+                                        is_punch,
+                                        &mut rev_attempts,
+                                        &mut dialed,
+                                        &mut punch_redialed,
+                                        &mut dialed_counts,
+                                    );
+                                }
+                                None => {
+                                    req_open = false;
                                 }
                             }
-                            done = rev_attempts.join_next(), if !rev_attempts.is_empty() => {
-                                if let Some(Ok(Ok((kind, conn)))) = done {
-                                    if let Err(mpsc::error::SendError((c, _, _))) =
-                                        cand_tx_rev.send((conn, kind, true)).await
-                                    {
-                                        c.close(0u32.into(), b"lost");
-                                        break;
-                                    }
+                        }
+                        done = rev_attempts.join_next(), if !rev_attempts.is_empty() => {
+                            if let Some(Ok(Ok((kind, conn)))) = done {
+                                if let Err(mpsc::error::SendError((c, _, _))) =
+                                    cand_tx_rev.send((conn, kind, true)).await
+                                {
+                                    c.close(0u32.into(), b"lost");
+                                    break;
                                 }
                             }
                         }
                     }
-                    while let Some(res) = rev_attempts.try_join_next() {
-                        if let Ok(Ok((_, c))) = res {
-                            c.close(0u32.into(), b"lost");
-                        }
+                }
+                while let Some(res) = rev_attempts.try_join_next() {
+                    if let Ok(Ok((_, c))) = res {
+                        c.close(0u32.into(), b"lost");
                     }
-                }));
-                (Some(req_tx), Some(task))
-            }
-            Err(e) => {
-                debug!(session_id, "host reverse QUIC config failed: {e:#}");
-                (None, None)
-            }
+                }
+            }));
+            (Some(req_tx), Some(task))
         }
-    } else {
-        (None, None)
+        Err(e) => {
+            debug!(session_id, "host reverse QUIC config failed: {e:#}");
+            (None, None)
+        }
     };
     drop(cand_tx);
 
@@ -963,9 +947,6 @@ async fn establish(
             return;
         }
         punch.send_punch(addr, pkt);
-        if !ctrl_disco {
-            punch.send_raw(addr, &LEGACY_PUNCH);
-        }
     };
 
     let punch_driver = async {
@@ -1117,7 +1098,6 @@ async fn establish(
                             kind,
                             first,
                             method: "birthday_host",
-                            ctrl_bidir,
                             _aux_ep: Some(aux_ep),
                             leftovers: Vec::new(),
                             arrived: None,
@@ -1173,7 +1153,6 @@ async fn establish(
                         kind,
                         first,
                         method,
-                        ctrl_bidir,
                         _aux_ep: None,
                         leftovers,
                         arrived: Some(cand_rx),
@@ -1189,41 +1168,6 @@ async fn establish(
     .await
     .ok()
     .flatten()
-}
-
-#[cfg(test)]
-async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection, RecvStream)> {
-    let mut opened = JoinSet::new();
-    let mut candidates = Vec::new();
-    let res = loop {
-        tokio::select! {
-            Some(conn) = arrived.recv() => {
-                candidates.push(conn.clone());
-                opened.spawn(async move {
-                    let first = conn.accept_uni().await;
-                    (conn, first)
-                });
-            }
-            Some(r) = opened.join_next(), if !opened.is_empty() => {
-                if let Ok((conn, Ok(first))) = r {
-                    break Some((conn, first));
-                }
-            }
-            else => break None,
-        }
-    };
-    let winner_id = res.as_ref().map(|(c, _)| c.stable_id());
-    for c in candidates {
-        if Some(c.stable_id()) != winner_id {
-            c.close(0u32.into(), b"lost");
-        }
-    }
-    while let Ok(c) = arrived.try_recv() {
-        if Some(c.stable_id()) != winner_id {
-            c.close(0u32.into(), b"lost");
-        }
-    }
-    res
 }
 
 async fn chosen_with_leftovers(
@@ -1369,7 +1313,6 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     sel.set_path_kind(Via::Direct, primary_kind);
     sel.set_present(Via::Direct, true);
 
-    let ctrl_bidir = est.ctrl_bidir;
     let mut dual_method = est.method;
     let mut arrived = est.arrived.take();
     let mut hold_offering = est._offering.take();
@@ -1514,7 +1457,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 }
                 None
             }
-            () = &mut upgrade_timer, if ctrl_bidir && !dual_window_open && upgrade_rx.is_none() => {
+            () = &mut upgrade_timer, if !dual_window_open && upgrade_rx.is_none() => {
                 let has_bypass = primary_slot
                     .as_ref()
                     .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass)
@@ -1563,7 +1506,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                             round: up_round,
                             addrs: up_ours.clone(),
                             cert: hub.cert.fingerprint,
-                            nat: Some(eff_nat.to_wire(true, true)),
+                            nat: eff_nat.to_wire(),
                         };
                         if out.send(&HostMsg::Direct(offer)).is_err() {
                             drop(offering);
@@ -1951,10 +1894,10 @@ mod tests {
         let (_ignored, first) = quic_pair().await;
         let (picked, second) = quic_pair().await;
         let want = second.stable_id();
-        let (tx, mut arrived) = mpsc::channel(1);
+        let (tx, mut arrived) = mpsc::channel(2);
         tokio::spawn(async move {
-            tx.send(first).await.unwrap();
-            tx.send(second).await.unwrap();
+            tx.send((first, PathKind::System, false)).await.unwrap();
+            tx.send((second, PathKind::System, false)).await.unwrap();
         });
         let controller = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1963,10 +1906,13 @@ mod tests {
             lane
         };
         let (got, _lane) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived)),
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                chosen_with_leftovers(&mut arrived)
+            ),
             controller
         );
-        let (conn, mut stream) = got.unwrap().unwrap();
+        let (conn, _kind, _is_rev, mut stream, _leftovers) = got.unwrap().unwrap();
         assert_eq!(conn.stable_id(), want);
         let mut b = [0u8; 4];
         stream.read_exact(&mut b).await.unwrap();
@@ -1975,8 +1921,8 @@ mod tests {
 
     #[tokio::test]
     async fn no_connection_no_choice() {
-        let (tx, mut arrived) = mpsc::channel::<Connection>(1);
+        let (tx, mut arrived) = mpsc::channel::<(Connection, PathKind, bool)>(1);
         drop(tx);
-        assert!(chosen(&mut arrived).await.is_none());
+        assert!(chosen_with_leftovers(&mut arrived).await.is_none());
     }
 }

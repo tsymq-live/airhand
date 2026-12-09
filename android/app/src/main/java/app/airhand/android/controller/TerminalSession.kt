@@ -308,7 +308,7 @@ class TerminalSession(
         openTimeout?.let(main::removeCallbacks)
         val timeout = Runnable {
             if (termId != id || termState.value != TermState.OPENING || sid < 0) return@Runnable
-            termError.value = TermError("unavailable", "no answer (the remote Airhand may be too old for terminals)")
+            termError.value = TermError("unavailable", "no answer")
             termState.value = TermState.FAILED
         }
         openTimeout = timeout

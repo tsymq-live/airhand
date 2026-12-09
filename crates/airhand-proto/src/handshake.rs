@@ -56,7 +56,7 @@
 //! `Noise_IK` 的第 1 条消息没有新鲜性：恶意的中转可以把录下来的旧 [`HandshakeInit`] 原样再发一次，被控端照样解得开、照样回答。重放的一方解不开回答（没有控制端的私钥），数据泄露不了；
 //! 可要是被控端这时就认为配对过的控制端进来了，它会显示"谁在连"、提醒本机用户——"谁在连"就被伪造了。
 //!
-//! 所以控制端收到决定之后，马上在控制通道上发第一帧密文 [`Confirm`]（控制端 → 被控端，计数器 0）。
+//! 所以控制端收到决定之后，马上在控制通道上发第一帧空密文确认帧（控制端 → 被控端，计数器 0）。
 //! 只有真正做完了这次握手的控制端发得出来（密钥里有被控端这次的临时密钥）。被控端**解开它之后**才显示这个控制端
 //! （托盘里的列表、手机的提醒），等不到就结束会话。三种模式都这样做（`Noise_XX` 的第 3 条本来就是新鲜的，统一起来简单）。
 //!
@@ -136,7 +136,6 @@ impl Pattern {
 }
 
 #[derive(Encode, Decode, Debug, Clone)]
-#[cbor(map)]
 pub struct HandshakeInit {
     #[n(0)]
     pub pattern: Pattern,
@@ -147,7 +146,6 @@ pub struct HandshakeInit {
 }
 
 #[derive(Encode, Decode, Debug, Clone, Default)]
-#[cbor(map)]
 pub struct HandshakeReply {
     #[n(0)]
     pub error: Option<HandshakeError>,
@@ -191,11 +189,11 @@ pub struct ControllerIntro {
     pub audio: bool,
     #[n(5)]
     pub view: Vec<crate::session::StreamView>,
-    #[cbor(n(6), skip_if = "crate::session::is_false")]
+    #[n(6)]
     pub privacy: bool,
-    #[cbor(n(7), skip_if = "crate::session::is_false")]
+    #[n(7)]
     pub terminal: bool,
-    #[cbor(n(8), skip_if = "Option::is_none")]
+    #[n(8)]
     pub virtual_display: Option<crate::session::VirtualDisplayConfig>,
 }
 
@@ -217,12 +215,8 @@ open_enum! {
     }
 }
 
-#[derive(Encode, Decode, Debug, Clone, Default, PartialEq, Eq)]
-#[cbor(map)]
-pub struct Confirm {}
-
 pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
-    let mut p = b"airhand e2e 9".to_vec();
+    let mut p = b"airhand e2e 3".to_vec();
     p.extend_from_slice(&init.pattern.code().to_le_bytes());
     if let Some(pake) = &init.pake {
         p.extend_from_slice(&(pake.len() as u32).to_le_bytes());
@@ -232,7 +226,7 @@ pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
 }
 
 pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
-    let mut p = b"airhand pairing 9".to_vec();
+    let mut p = b"airhand pairing 3".to_vec();
     p.extend_from_slice(&code.to_le_bytes());
     p.extend_from_slice(pairing.as_bytes());
     p
@@ -290,10 +284,8 @@ mod tests {
     #[test]
     fn unknown_patterns_and_refusals_keep_their_values() {
         let mut e = minicbor::Encoder::new(Vec::new());
-        e.map(3).unwrap();
-        e.u32(0).unwrap().u32(9).unwrap();
-        e.u32(1).unwrap().null().unwrap();
-        e.u32(2).unwrap().bytes(&[1]).unwrap();
+        e.array(3).unwrap();
+        e.u32(9).unwrap().null().unwrap().bytes(&[1]).unwrap();
         let init: HandshakeInit = minicbor::decode(&e.into_writer()).unwrap();
         assert_eq!(init.pattern, Pattern::Unknown(9));
         assert_eq!(init.pattern.noise(), None);

@@ -10,7 +10,7 @@ use airhand_link::wire::{read_msg, write_msg};
 use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{ByeReason, HostMsg, QualitySettings};
 use airhand_proto::signal::{
-    ClientMsg, ConnectError, NodeLatency, Reclaim, ServerMsg, SessionGrant, connect_outcome,
+    ClientMsg, ConnectError, NodeLatency, Reclaim, ServerMsg, SessionGrant,
 };
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -304,11 +304,9 @@ async fn ask_connect(
     .unwrap();
     loop {
         match next_msg(ctrl).await {
-            ServerMsg::ConnectResult {
-                req_id: r,
-                grant,
-                error,
-            } if r == req_id => return connect_outcome(grant, error),
+            ServerMsg::ConnectResult { req_id: r, outcome } if r == req_id => {
+                return outcome.into_result();
+            }
             ServerMsg::RelayNodes { .. } => continue,
             other => panic!("unexpected msg while waiting ConnectResult: {other:?}"),
         }

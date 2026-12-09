@@ -10,6 +10,7 @@ import java.nio.ByteOrder
 
 object Media {
     const val HEADER = 24
+    const val VIDEO_HEADER = 28
     const val VIDEO = 1
     const val CURSOR = 2
     const val AUDIO = 3
@@ -35,9 +36,10 @@ object Media {
     )
 
     fun headerLen(b: ByteArray): Int {
-        if (b.size < HEADER) return 0
+        val min = if (b.isNotEmpty() && (b[0].toInt() and 0xff) == VIDEO) VIDEO_HEADER else HEADER
+        if (b.size < min) return 0
         val n = b[3].toInt() and 0xff
-        return if (n >= HEADER && n <= b.size) n else 0
+        return if (n >= min && n <= b.size) n else 0
     }
 
     fun kind(b: ByteArray): Int = if (headerLen(b) == 0) 0 else b[0].toInt() and 0xff

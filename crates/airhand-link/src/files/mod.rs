@@ -141,8 +141,11 @@ impl Files {
             return None;
         }
         match msg {
-            FileMsg::Offer { clip, items, png } => {
-                return Some(fetch::offered(&self.0, clip, items, png));
+            FileMsg::Offer { clip, items } => {
+                return Some(fetch::offered(&self.0, clip, items));
+            }
+            FileMsg::ImageOffer { clip, size } => {
+                return fetch::offered_image(&self.0, clip, size);
             }
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {

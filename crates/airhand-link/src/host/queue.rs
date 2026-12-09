@@ -245,7 +245,6 @@ mod tests {
     fn displays(name: &str) -> HostMsg {
         HostMsg::Displays {
             displays: vec![display(name)],
-            current: 0,
             shown: vec![0],
         }
     }
@@ -256,7 +255,6 @@ mod tests {
             os: "test".into(),
             version: "0".into(),
             displays: vec![display(name)],
-            current_display: 0,
             codecs: vec![],
             platform: Platform::Linux,
             touch: false,

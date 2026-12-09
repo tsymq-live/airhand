@@ -1,6 +1,7 @@
 import type { Codec } from "./api";
 
 export const HEADER_LEN = 24;
+export const VIDEO_HEADER_LEN = 28;
 export const RAW_HEADER_LEN = 32;
 export const VIDEO = 1;
 export const CURSOR = 2;
@@ -48,9 +49,10 @@ export interface CursorHeader {
 
 export function headerLen(dv: DataView): number {
   if (dv.byteLength >= RAW_HEADER_LEN && dv.getUint8(0) === RAW_VIDEO) return RAW_HEADER_LEN;
-  if (dv.byteLength < HEADER_LEN) return 0;
+  const min = dv.byteLength >= 1 && dv.getUint8(0) === VIDEO ? VIDEO_HEADER_LEN : HEADER_LEN;
+  if (dv.byteLength < min) return 0;
   const n = dv.getUint8(3);
-  return n >= HEADER_LEN && n <= dv.byteLength ? n : 0;
+  return n >= min && n <= dv.byteLength ? n : 0;
 }
 
 export function kind(dv: DataView): number {

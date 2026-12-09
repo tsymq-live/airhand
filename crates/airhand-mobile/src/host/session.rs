@@ -178,7 +178,6 @@ impl Platform for Phone {
                 os: info.os.clone(),
                 version: info.version.clone(),
                 displays: info.displays.clone(),
-                current_display: 0,
                 codecs: info.codecs.clone(),
                 platform: info.platform,
                 touch: info.touch,

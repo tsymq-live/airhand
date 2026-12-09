@@ -177,33 +177,22 @@ async fn only_bounded_single_file_image_offers_can_be_fetched_as_images() {
         read_all(&mut offer.image().unwrap()).await,
         Err(FileError::TooLarge)
     );
-    let entry = offer.items()[0].clone();
-    for items in [
-        vec![],
-        vec![entry.clone(), entry.clone()],
-        vec![FileEntry {
-            size: 0,
-            ..entry.clone()
-        }],
-        vec![FileEntry {
-            size: airhand_proto::files::MAX_CLIPBOARD_PNG as u64 + 1,
-            ..entry.clone()
-        }],
-        vec![FileEntry {
-            kind: FileKind::Dir,
-            ..entry
-        }],
-    ] {
-        let offer = pair
-            .taker
-            .handle(FileMsg::Offer {
-                clip: 2,
-                items,
-                png: true,
-            })
-            .unwrap();
-        assert!(offer.image().is_none());
+    for size in [0, airhand_proto::files::MAX_CLIPBOARD_PNG as u64 + 1] {
+        assert!(
+            pair.taker
+                .handle(FileMsg::ImageOffer { clip: 2, size })
+                .is_none()
+        );
     }
+    let entry = offer.items()[0].clone();
+    let offer = pair
+        .taker
+        .handle(FileMsg::Offer {
+            clip: 2,
+            items: vec![entry],
+        })
+        .unwrap();
+    assert!(offer.image().is_none());
 }
 
 #[tokio::test]
@@ -530,7 +519,6 @@ async fn malformed_listing_paths_and_final_page_overflow_are_rejected() {
         .handle(FileMsg::Offer {
             clip: 1,
             items: vec![item],
-            png: false,
         })
         .unwrap();
 

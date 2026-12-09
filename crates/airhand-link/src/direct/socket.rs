@@ -11,7 +11,7 @@ use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
 use tokio::sync::{mpsc, oneshot};
 
-use super::punch::{LEGACY_PUNCH, PUNCH_MAGIC, PunchPacket};
+use super::punch::{PUNCH_MAGIC, PunchPacket};
 
 const PUNCH_EVENT_QUEUE: usize = 256;
 const MAX_INFLIGHT_REFLEX: usize = 64;
@@ -50,9 +50,6 @@ struct PunchSocket {
 impl PunchSocket {
     fn handle_control_datagram(&self, pkt_bytes: &[u8], from: SocketAddr) -> bool {
         let len = pkt_bytes.len();
-        if len == LEGACY_PUNCH.len() && pkt_bytes == LEGACY_PUNCH {
-            return true;
-        }
         if len >= PUNCH_MAGIC.len() && pkt_bytes[..PUNCH_MAGIC.len()] == PUNCH_MAGIC {
             if let Some(pkt) = PunchPacket::decode(pkt_bytes) {
                 let tx = self.mux.lock().unwrap().tokens.get(&pkt.token).cloned();
@@ -131,9 +128,8 @@ impl AsyncUdpSocket for PunchSocket {
                 } else {
                     let mut chunks = bufs[i][..len].chunks(stride);
                     if chunks.next().is_some_and(|first| {
-                        (first.len() == LEGACY_PUNCH.len() && first == LEGACY_PUNCH)
-                            || (first.len() >= PUNCH_MAGIC.len()
-                                && first[..PUNCH_MAGIC.len()] == PUNCH_MAGIC)
+                        (first.len() >= PUNCH_MAGIC.len()
+                            && first[..PUNCH_MAGIC.len()] == PUNCH_MAGIC)
                             || (first.len() == REFLEX_LEN
                                 && first[..REFLEX_MAGIC.len()] == REFLEX_MAGIC)
                     }) {
@@ -255,11 +251,6 @@ impl Punch {
     pub(crate) fn send_punch(&self, to: SocketAddr, pkt: &PunchPacket) {
         let (buf, len) = pkt.encode();
         self.send_raw(to, &buf[..len]);
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn send(&self, to: SocketAddr) {
-        self.send_raw(to, &LEGACY_PUNCH);
     }
 
     pub(crate) fn register(&self, token: [u8; 16]) -> (mpsc::Receiver<PunchEvent>, PunchGuard) {
