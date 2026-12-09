@@ -10,7 +10,7 @@ pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 const MIN_SAMPLES: usize = 3;
 pub const PREFER_DIRECT_MS: f64 = 2.0;
-const PREFER_BYPASS_MS: f64 = 15.0;
+const PREFER_BYPASS_MS: f64 = 25.0;
 const QUEUE_TOLERANCE_MS: f64 = 40.0;
 const QUEUE_WEIGHT: f64 = 1.25;
 const EWMA_ALPHA: f64 = 0.25;
@@ -216,6 +216,17 @@ impl Selector {
         p.present = present || via == Via::Relay;
         if !p.present {
             p.reset();
+        }
+    }
+
+    pub fn reset_slot(&mut self, via: Via, kind: PathKind) {
+        let p = self.path_mut(via);
+        p.reset();
+        p.hold_until = None;
+        p.kind = kind;
+        p.present = true;
+        if self.better_since.is_some_and(|(v, _)| v == via) {
+            self.better_since = None;
         }
     }
 

@@ -74,10 +74,13 @@ fn is_vpn_iface_name(name: &str) -> bool {
         || n.contains("mihomo")
 }
 
+const MAX_V6_PER_PREFIX_PER_IFACE: usize = 2;
+
 fn candidate_tier(iface: &Interface, ip: IpAddr) -> u8 {
     if is_benchmark_or_fake_ip(ip)
         || is_apipa_or_link_local(ip)
         || is_virtual_iface_name(&iface.name)
+        || super::is_tunnel_transition_ipv6(ip)
     {
         return 3;
     }
@@ -109,8 +112,23 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
 
     let mut extra = Vec::new();
     for ((point_to_point, _), addrs) in by_interface {
-        for (ordinal, (tier, addr)) in addrs.into_iter().enumerate() {
+        let mut v6_prefix_counts: BTreeMap<[u16; 4], usize> = BTreeMap::new();
+        let mut ordinal = 0usize;
+        for (tier, addr) in addrs {
+            if let IpAddr::V6(v6) = addr.ip()
+                && super::is_global_unicast_ipv6(IpAddr::V6(v6))
+                && !super::is_tunnel_transition_ipv6(IpAddr::V6(v6))
+            {
+                let seg = v6.segments();
+                let prefix = [seg[0], seg[1], seg[2], seg[3]];
+                let count = v6_prefix_counts.entry(prefix).or_insert(0);
+                if *count >= MAX_V6_PER_PREFIX_PER_IFACE {
+                    continue;
+                }
+                *count += 1;
+            }
             extra.push((tier, ordinal, point_to_point, addr));
+            ordinal += 1;
         }
     }
     extra.sort_unstable();
@@ -273,5 +291,37 @@ mod tests {
         assert!(vpn_idx < docker_idx);
         assert!(!out.contains(&"198.18.0.5:5000".parse::<SocketAddr>().unwrap()));
         assert!(!out.contains(&"[fdfe:dcba:9876::1]:5000".parse::<SocketAddr>().unwrap()));
+    }
+
+    #[test]
+    fn caps_privacy_ipv6_per_prefix_and_deprioritizes_teredo() {
+        let mut interfaces = vec![
+            iface("en0", "192.168.68.28"),
+            iface("teredo", "2001:0:14c9:d502:2401:1ac:b7ed:ad69"),
+        ];
+        for last in 1..=6 {
+            interfaces.push(iface("en0", &format!("240e:36a:8320:1f00::{last}")));
+        }
+        let mut out = vec!["116.207.111.111:22745".parse().unwrap()];
+        append(&mut out, "[::]:57863".parse().unwrap(), 1, &interfaces);
+
+        let prefix_count = out
+            .iter()
+            .filter(|a| matches!(a.ip(), IpAddr::V6(v6) if v6.segments()[..4] == [0x240e, 0x36a, 0x8320, 0x1f00]))
+            .count();
+        assert_eq!(prefix_count, 2);
+        let lan_idx = out
+            .iter()
+            .position(|a| *a == "192.168.68.28:57863".parse::<SocketAddr>().unwrap())
+            .expect("IPv4 LAN address should not be crowded out");
+        let teredo_idx = out
+            .iter()
+            .position(|a| {
+                *a == "[2001:0:14c9:d502:2401:1ac:b7ed:ad69]:57863"
+                    .parse::<SocketAddr>()
+                    .unwrap()
+            })
+            .expect("teredo should still appear as fallback");
+        assert!(lan_idx < teredo_idx);
     }
 }

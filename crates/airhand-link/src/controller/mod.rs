@@ -409,6 +409,7 @@ struct Live {
     punch: direct::Punch,
     primary_kind: crate::paths::PathKind,
     alt_direct: Option<net::DirectTransport>,
+    direct_hub: Option<Arc<direct::controller::ControllerDirectHub>>,
     reflectors: Arc<Mutex<Vec<SocketAddr>>>,
     bypass_reflectors: Arc<Mutex<Vec<SocketAddr>>>,
     portmap: Arc<direct::portmap::PortMapper>,
@@ -797,6 +798,7 @@ impl ControllerService {
                     punch: live.punch.clone(),
                     primary_kind: live.primary_kind,
                     alt: live.alt_direct.clone(),
+                    hub: live.direct_hub.clone(),
                     reflectors: live.reflectors.clone(),
                     bypass_reflectors: live.bypass_reflectors.clone(),
                     portmap: live.portmap.clone(),
@@ -1291,12 +1293,28 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     } else {
         direct::portmap::PortMapper::disabled()
     };
+    let (direct_hub, _direct_hub_task) = if allow_probe {
+        match direct::controller::ControllerDirectHub::start(
+            &sig.endpoint,
+            sig.primary_kind,
+            sig.alt_direct.as_ref(),
+        ) {
+            Ok((h, t)) => (Some(h), Some(t)),
+            Err(e) => {
+                warn!("controller direct hub unavailable: {e:#}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
         punch: sig.punch.clone(),
         primary_kind: sig.primary_kind,
         alt_direct: sig.alt_direct.clone(),
+        direct_hub,
         reflectors: reflectors.clone(),
         bypass_reflectors: bypass_reflectors.clone(),
         portmap,

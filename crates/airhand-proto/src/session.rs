@@ -351,6 +351,7 @@ pub const NAT_SYMMETRIC_RAND: u8 = 4;
 
 pub const DIRECT_CAP_DISCO: u8 = 1 << 0;
 pub const DIRECT_CAP_BIRTHDAY: u8 = 1 << 1;
+pub const DIRECT_CAP_BIDIR: u8 = 1 << 2;
 
 #[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectNatInfo {
