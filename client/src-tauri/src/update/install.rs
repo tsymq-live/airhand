@@ -588,15 +588,55 @@ mod windows {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn parse_designated_requirement(stdout: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let without_hash = trimmed.strip_prefix('#').map_or(trimmed, str::trim_start);
+        let expr = without_hash.strip_prefix("designated =>")?.trim();
+        (!expr.is_empty()).then(|| expr.to_owned())
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_ad_hoc_requirement(req: &str) -> bool {
+    req.contains("cdhash")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_signature_downgrade(current: Option<&str>, staged: Option<&str>) -> bool {
+    let Some(c) = current else {
+        return false;
+    };
+    if is_ad_hoc_requirement(c) {
+        return false;
+    }
+    match staged {
+        None => true,
+        Some(s) => is_ad_hoc_requirement(s),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn requirements_go_stale(current: Option<&str>, staged: Option<&str>) -> bool {
+    match (current, staged) {
+        (Some(a), Some(b)) => a != b,
+        _ => true,
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use tracing::info;
+    use tracing::{info, warn};
 
-    use super::{Done, UpdateProblem, after_exit};
+    use super::{
+        Done, UpdateProblem, after_exit, is_signature_downgrade, parse_designated_requirement,
+        requirements_go_stale,
+    };
 
     pub(super) const STAGED: &str = ".AirhandPlus-update-";
     pub(super) const OLD: &str = ".AirhandPlus-old-";
@@ -706,7 +746,18 @@ mod macos {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(UpdateProblem::Corrupted);
         }
-        let stale = permissions_go_stale(app, &staged);
+        let current_req = requirement(app);
+        let staged_req = requirement(&staged);
+        if is_signature_downgrade(current_req.as_deref(), staged_req.as_deref()) {
+            warn!(
+                current = ?current_req,
+                staged = ?staged_req,
+                "refusing macOS update that downgrades from a certificate signature to ad-hoc/unsigned"
+            );
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(UpdateProblem::Corrupted);
+        }
+        let stale = requirements_go_stale(current_req.as_deref(), staged_req.as_deref());
         let old = parent.join(format!("{OLD}{tag}.app"));
         if let Err(e) = std::fs::rename(app, &old) {
             let _ = std::fs::remove_dir_all(&staged);
@@ -758,11 +809,9 @@ mod macos {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn permissions_go_stale(app: &Path, new: &Path) -> bool {
-        match (requirement(app), requirement(new)) {
-            (Some(a), Some(b)) => a != b,
-            _ => true,
-        }
+        requirements_go_stale(requirement(app).as_deref(), requirement(new).as_deref())
     }
 
     fn requirement(app: &Path) -> Option<String> {
@@ -771,9 +820,10 @@ mod macos {
             .arg(app)
             .output()
             .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let text = text.trim();
-        (out.status.success() && text.contains("designated")).then(|| text.to_owned())
+        if !out.status.success() {
+            return None;
+        }
+        parse_designated_requirement(&String::from_utf8_lossy(&out.stdout))
     }
 
     #[cfg(test)]
@@ -820,6 +870,65 @@ mod macos {
             assert!(permissions_go_stale(&a, &unsigned));
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod macos_signature_tests {
+    use super::*;
+
+    const ADHOC_V1: &str = r#"cdhash H"001ea6d426ca1fac813381682e7c4df1e5881590""#;
+    const ADHOC_V2: &str = r#"cdhash H"346096e3570266cf57cfd9d14ad4d89f67e3bdbd""#;
+    const SELF_SIGNED_A: &str =
+        r#"identifier "app.airhandplus.client" and certificate leaf = H"1f6e11350e43b6fb8194f46a62cf96215967f08c""#;
+    const SELF_SIGNED_B: &str =
+        r#"identifier "app.airhandplus.client" and certificate leaf = H"8f91f55ba1b09414250a4eba77c5370be81ae910""#;
+    const DEV_ID_A: &str = r#"identifier "app.airhandplus.client" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TEAM123456"#;
+
+    #[test]
+    fn parses_explicit_and_implicit_designated_requirements() {
+        assert_eq!(
+            parse_designated_requirement(&format!("designated => {SELF_SIGNED_A}\n")),
+            Some(SELF_SIGNED_A.to_string())
+        );
+        assert_eq!(
+            parse_designated_requirement(&format!("Executable=/Applications/Airhand Plus.app/Contents/MacOS/airhand-plus\n# designated => {ADHOC_V1}\n")),
+            Some(ADHOC_V1.to_string())
+        );
+        assert_eq!(
+            parse_designated_requirement(&format!("  #   designated =>   {DEV_ID_A}  \n")),
+            Some(DEV_ID_A.to_string())
+        );
+        assert_eq!(parse_designated_requirement(""), None);
+        assert_eq!(parse_designated_requirement("designated =>   \n"), None);
+        assert_eq!(parse_designated_requirement("Executable=/usr/bin/true\n"), None);
+    }
+
+    #[test]
+    fn detects_when_tcc_permissions_go_stale() {
+        assert!(requirements_go_stale(Some(ADHOC_V1), Some(ADHOC_V2)));
+        assert!(requirements_go_stale(Some(ADHOC_V1), Some(SELF_SIGNED_A)));
+        assert!(!requirements_go_stale(Some(SELF_SIGNED_A), Some(SELF_SIGNED_A)));
+        assert!(requirements_go_stale(Some(SELF_SIGNED_A), Some(SELF_SIGNED_B)));
+        assert!(requirements_go_stale(Some(SELF_SIGNED_A), Some(DEV_ID_A)));
+        assert!(!requirements_go_stale(Some(DEV_ID_A), Some(DEV_ID_A)));
+        assert!(requirements_go_stale(None, Some(SELF_SIGNED_A)));
+        assert!(requirements_go_stale(Some(SELF_SIGNED_A), None));
+    }
+
+    #[test]
+    fn rejects_downgrade_from_certificate_signed_to_adhoc_or_unsigned() {
+        assert!(!is_signature_downgrade(Some(ADHOC_V1), Some(ADHOC_V2)));
+        assert!(!is_signature_downgrade(Some(ADHOC_V1), Some(SELF_SIGNED_A)));
+        assert!(!is_signature_downgrade(Some(ADHOC_V1), Some(DEV_ID_A)));
+        assert!(!is_signature_downgrade(Some(SELF_SIGNED_A), Some(SELF_SIGNED_A)));
+        assert!(!is_signature_downgrade(Some(SELF_SIGNED_A), Some(DEV_ID_A)));
+        assert!(!is_signature_downgrade(Some(DEV_ID_A), Some(DEV_ID_A)));
+        assert!(!is_signature_downgrade(None, Some(ADHOC_V1)));
+        assert!(is_signature_downgrade(Some(SELF_SIGNED_A), Some(ADHOC_V1)));
+        assert!(is_signature_downgrade(Some(SELF_SIGNED_A), None));
+        assert!(is_signature_downgrade(Some(DEV_ID_A), Some(ADHOC_V1)));
+        assert!(is_signature_downgrade(Some(DEV_ID_A), None));
     }
 }
 

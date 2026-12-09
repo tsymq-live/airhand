@@ -31,7 +31,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 
 ## 自动更新
 
-正式构建从 GitHub Releases 检查更新（默认**正式版**，可选**预发布版**，每 6 小时检查，支持 `HTTPS_PROXY` 与系统代理），校验 SHA-256 后安装：Windows 被动升级、macOS 替换并清理旧 TCC 权限、Linux 调用 `pkexec apt-get install`。自建默认禁用更新（[构建 → 自动更新](building.zh-CN.md#自动更新)）。
+正式构建从 GitHub Releases 检查更新（默认**正式版**，可选**预发布版**，每 6 小时检查，支持 `HTTPS_PROXY` 与系统代理），校验 SHA-256 后安装：Windows 被动升级、macOS 替换 `.app`（同一签名证书下直接保留原有 TCC 权限，仅在签名要求变化时清理旧权限）、Linux 调用 `pkexec apt-get install`。自建默认禁用更新（[构建 → 自动更新](building.zh-CN.md#自动更新)）。
 
 ## 配置文件
 

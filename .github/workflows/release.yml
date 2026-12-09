@@ -287,16 +287,38 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
+      - name: Setup macOS signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY_INPUT: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID_INPUT: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_INPUT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER_INPUT: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY_INPUT: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_ID_INPUT: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD_INPUT: ${{ secrets.APPLE_PASSWORD }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: bash .github/scripts/macos-signing.sh setup-ci
+
       - name: Build
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
           npx tauri build --target ${{ matrix.target }}
 
+      - name: Verify macOS signature
+        run: bash .github/scripts/macos-signing.sh verify "client/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Airhand Plus.app" "$MACOS_SIGNING_MODE" "$MACOS_NOTARIZE"
+
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/AirhandPlus_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          dmg="dist/AirhandPlus_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "$dmg"
+          if [ "$MACOS_SIGNING_MODE" = "developer-id" ] && [ "$MACOS_NOTARIZE" = "true" ]; then
+            bash .github/scripts/macos-signing.sh notarize-dmg "$dmg"
+          fi
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -304,6 +326,10 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+
+      - name: Cleanup macOS signing keychain
+        if: always()
+        run: bash .github/scripts/macos-signing.sh cleanup
 
   android-native:
     name: Android Rust ${{ matrix.abi }}
@@ -835,10 +861,21 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Release notes
+        env:
+          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_NOTARY: ${{ (secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_PRIVATE_KEY != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '') }}
+          HAS_MACOS_CERT: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
         run: |
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           link() { echo "[$1]($url/$1)"; }
+          if [ "$HAS_APPLE_CERT" = "true" ] && [ "$HAS_APPLE_NOTARY" = "true" ]; then
+            macos_note='signed with Developer ID and notarized by Apple; drag Airhand Plus into Applications and open directly (existing privacy permissions carry over across updates)'
+          elif [ "$HAS_APPLE_CERT" = "true" ] || [ "$HAS_MACOS_CERT" = "true" ]; then
+            macos_note='signed with a fixed release certificate (not notarized), so privacy permissions carry over across updates (upgrading from an earlier ad-hoc build requires granting permissions one last time); manual browser DMG installs still need `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once (in-app auto-updates do not trigger Gatekeeper)'
+          else
+            macos_note='ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can'\''t be verified"). After dragging Airhand Plus into Applications, run this once in Terminal: `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`'
+          fi
           cat > notes.md <<EOF
           ## Downloads
 
@@ -855,7 +892,7 @@ jobs:
           | Relay server, Linux arm64 | $(link "airhand-plus-server_${v}_linux-arm64.tar.gz") |
           | Relay server, Windows x64 | $(link "airhand-plus-server_${v}_windows-x64.zip") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand Plus into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"\`
+          - **macOS**: ${macos_note}
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - **Linux**: \`sudo apt install ./AirhandPlus_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
           - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing

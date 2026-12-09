@@ -54,9 +54,17 @@ Artifacts in `client/src-tauri/target/release/`:
 
 ### macOS notes
 
-- `--bundles app` builds `.app` only for the host arch.
-- Ad-hoc builds distributed elsewhere require `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`.
-- Rebuilding changes ad-hoc signature, requiring re-granting Screen Recording & Accessibility (or set `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`). Uses Hardened Runtime (`client/src-tauri/Entitlements.plist`, incl. audio-input).
+- `--bundles app` builds `.app` only for the host arch. Uses Hardened Runtime (`client/src-tauri/Entitlements.plist`, incl. `com.apple.security.device.audio-input`).
+- Local builds default to ad-hoc signing (`signingIdentity: "-"` in `client/src-tauri/tauri.macos.conf.json`), which changes `cdhash` on every rebuild and causes TCC to re-prompt; set `APPLE_SIGNING_IDENTITY` (or `signingIdentity`) for local persistent permissions.
+- The release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`.github/scripts/macos-signing.sh`](../.github/scripts/macos-signing.sh)) selects among three signing modes via GitHub Secrets:
+  1. **Apple Developer ID + Notarization** (highest priority): set `APPLE_CERTIFICATE` (base64 `.p12`) and `APPLE_CERTIFICATE_PASSWORD` (optionally `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`; auto-detected from the `Developer ID Application` cert and passed as `AIRHAND_APPLE_TEAM_ID` to the AWDL helper). When App Store Connect API Key secrets (`APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY`) or Apple ID credentials (`APPLE_ID`, `APPLE_PASSWORD`) are also set, `.app` and `.dmg` are notarized and stapled so users can open them without `xattr` and keep permissions across updates.
+  2. **Fixed self-signed Code Signing certificate** (free, preserves TCC permissions across updates): set `MACOS_CERTIFICATE` and `MACOS_CERTIFICATE_PASSWORD`. Generate a long-lived certificate once (20 years by default), back up the `.p12` and password offline (**never commit `.p12` to git**; losing or rotating it forces one round of re-grants), and upload the secrets as printed:
+     ```bash
+     MACOS_CERTIFICATE_PASSWORD='<strong-password>' bash .github/scripts/macos-signing.sh new ~/airhand-macos-signing.p12
+     ```
+     Every release then shares the same designated requirement (`identifier "app.airhandplus.client" and certificate leaf = H"..."`), so Screen Recording, Accessibility, and Microphone permissions survive both in-app updates and manual `.dmg` upgrades. Manual browser `.dmg` installs still need `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"` once (in-app updates carry no quarantine attribute).
+  3. **Ad-hoc fallback**: when neither secret pair is configured, CI builds with `-`, manual installs require `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`, and every update resets TCC grants.
+- **Migrating from an older ad-hoc build**: switching to a certificate changes the designated requirement once, requiring one final re-grant. In-app auto-updates reset stale entries automatically (`tccutil reset All app.airhandplus.client`); if upgrading manually via `.dmg` leaves toggles appearing ON without working, run `tccutil reset All app.airhandplus.client` (or remove the stale entry with `-` in System Settings → Privacy & Security) and re-grant once.
 
 ## Android (APK)
 
