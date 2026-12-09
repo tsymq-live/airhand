@@ -318,13 +318,27 @@ export class VideoPlayer {
         h.displayWidth > 0 && h.displayWidth <= h.codedWidth ? h.displayWidth : h.codedWidth;
       const displayH =
         h.displayHeight > 0 && h.displayHeight <= h.codedHeight ? h.displayHeight : h.codedHeight;
-      frame = new VideoFrame(nv12.subarray(0, expected), {
+      const payload = nv12.subarray(0, expected);
+      const baseInit: VideoFrameBufferInit = {
         format: "NV12",
         codedWidth: h.codedWidth,
         codedHeight: h.codedHeight,
         visibleRect: { x: 0, y: 0, width: displayW, height: displayH },
         timestamp: h.tsUs,
-      });
+      };
+      try {
+        frame = new VideoFrame(payload, {
+          ...baseInit,
+          colorSpace: {
+            primaries: "bt709",
+            transfer: "bt709",
+            matrix: "bt709",
+            fullRange: false,
+          },
+        });
+      } catch {
+        frame = new VideoFrame(payload, baseInit);
+      }
     } catch {
       this.options.unsupported("h265");
       return;

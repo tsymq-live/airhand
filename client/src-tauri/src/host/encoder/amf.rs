@@ -387,6 +387,46 @@ impl AmfEncoder {
                         AmfVariantStruct::from_bool(false),
                     );
                     let _ = comp_set(comp.0, "HevcNominalRange", AmfVariantStruct::from_int64(0));
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcInColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcOutColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcInColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcOutColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcInColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcOutColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcInMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "HevcOutMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
                     let _ = comp_set(comp.0, "HevcQueryTimeout", AmfVariantStruct::from_int64(100));
                 }
                 Codec::H264 => {
@@ -439,6 +479,46 @@ impl AmfEncoder {
                     let _ = comp_set(comp.0, "LowLatencyInternal", AmfVariantStruct::from_bool(true));
                     let _ = comp_set(comp.0, "InputFullRangeColor", AmfVariantStruct::from_bool(false));
                     let _ = comp_set(comp.0, "FullRangeColor", AmfVariantStruct::from_bool(false));
+                    let _ = comp_set(
+                        comp.0,
+                        "InColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "OutColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "InColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "OutColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "InColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "OutColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "InMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "OutMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
                     let _ = comp_set(comp.0, "QueryTimeout", AmfVariantStruct::from_int64(100));
                 }
                 Codec::AV1 => {
@@ -501,6 +581,52 @@ impl AmfEncoder {
                         AmfVariantStruct::from_int64(3),
                     );
                     let _ = comp_set(comp.0, "Av1BPicturesPattern", AmfVariantStruct::from_int64(0));
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1InputFullRangeColor",
+                        AmfVariantStruct::from_bool(false),
+                    );
+                    let _ = comp_set(comp.0, "Av1NominalRange", AmfVariantStruct::from_bool(false));
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1InputColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1OutputColorProfile",
+                        AmfVariantStruct::from_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1InputColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1OutputColorPrimaries",
+                        AmfVariantStruct::from_int64(AMF_COLOR_PRIMARIES_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1InputColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1OutputColorTransferChar",
+                        AmfVariantStruct::from_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1InMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
+                    let _ = comp_set(
+                        comp.0,
+                        "Av1OutMatrixCoeff",
+                        AmfVariantStruct::from_int64(AMF_COLOR_MATRIX_COEFF_BT_709),
+                    );
                     let _ = comp_set(comp.0, "Av1QueryTimeout", AmfVariantStruct::from_int64(100));
                 }
                 Codec::Unknown(_) => unreachable!(),
