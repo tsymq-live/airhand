@@ -13,7 +13,8 @@ use crate::secure::Sealer;
 
 const MIRROR_QUEUE: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PathKind {
     #[default]
     System,
@@ -146,6 +147,22 @@ impl Paths {
         st.direct[alt_idx]
             .as_ref()
             .map(|d| (d.conn.clone(), d.kind))
+    }
+
+    pub fn active_direct_via(&self) -> Option<Via> {
+        let st = self.0.state.lock().unwrap();
+        if let Some(idx) = slot_index(st.media)
+            && st.direct[idx].is_some()
+        {
+            return Some(st.media);
+        }
+        if st.direct[0].is_some() {
+            Some(Via::Direct)
+        } else if st.direct[1].is_some() {
+            Some(Via::DirectAlt)
+        } else {
+            None
+        }
     }
 
     pub fn active_direct_kind(&self) -> Option<PathKind> {
@@ -363,13 +380,16 @@ mod tests {
         ));
 
         assert_eq!(paths.media_via(), Via::Relay);
+        assert_eq!(paths.active_direct_via(), Some(Via::Direct));
         paths.set_media(Via::Direct);
         assert_eq!(paths.media_via(), Via::Direct);
+        assert_eq!(paths.active_direct_via(), Some(Via::Direct));
         assert_eq!(paths.active_direct_kind(), Some(PathKind::System));
         assert_eq!(paths.alt_direct().unwrap().1, PathKind::PhysicalBypass);
 
         paths.set_media(Via::DirectAlt);
         assert_eq!(paths.media_via(), Via::DirectAlt);
+        assert_eq!(paths.active_direct_via(), Some(Via::DirectAlt));
         assert_eq!(paths.active_direct_kind(), Some(PathKind::PhysicalBypass));
         assert_eq!(paths.direct().unwrap().stable_id(), d2.stable_id());
         assert_eq!(paths.alt_direct().unwrap().1, PathKind::System);

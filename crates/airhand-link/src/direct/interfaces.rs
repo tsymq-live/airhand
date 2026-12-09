@@ -110,18 +110,37 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
             .insert((tier, SocketAddr::new(ip, local.port())));
     }
 
+    let mut seen: BTreeSet<_> = out.iter().copied().collect();
+    let mut existing_v6_prefixes: BTreeMap<[u16; 4], usize> = BTreeMap::new();
+    for addr in &seen {
+        if let IpAddr::V6(v6) = addr.ip()
+            && super::is_global_unicast_ipv6(IpAddr::V6(v6))
+            && !super::is_tunnel_transition_ipv6(IpAddr::V6(v6))
+        {
+            let seg = v6.segments();
+            *existing_v6_prefixes
+                .entry([seg[0], seg[1], seg[2], seg[3]])
+                .or_insert(0) += 1;
+        }
+    }
+
     let mut extra = Vec::new();
     for ((point_to_point, _), addrs) in by_interface {
         let mut v6_prefix_counts: BTreeMap<[u16; 4], usize> = BTreeMap::new();
         let mut ordinal = 0usize;
         for (tier, addr) in addrs {
+            if !seen.insert(addr) {
+                continue;
+            }
             if let IpAddr::V6(v6) = addr.ip()
                 && super::is_global_unicast_ipv6(IpAddr::V6(v6))
                 && !super::is_tunnel_transition_ipv6(IpAddr::V6(v6))
             {
                 let seg = v6.segments();
                 let prefix = [seg[0], seg[1], seg[2], seg[3]];
-                let count = v6_prefix_counts.entry(prefix).or_insert(0);
+                let count = v6_prefix_counts
+                    .entry(prefix)
+                    .or_insert_with(|| existing_v6_prefixes.get(&prefix).copied().unwrap_or(0));
                 if *count >= MAX_V6_PER_PREFIX_PER_IFACE {
                     continue;
                 }
@@ -132,8 +151,6 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         }
     }
     extra.sort_unstable();
-    let mut seen: BTreeSet<_> = out.iter().copied().collect();
-    extra.retain(|(_, _, _, addr)| seen.insert(*addr));
 
     let room = MAX_DIRECT_ADDRS.saturating_sub(out.len());
     if room == 0 {
@@ -323,5 +340,34 @@ mod tests {
             })
             .expect("teredo should still appear as fallback");
         assert!(lan_idx < teredo_idx);
+    }
+
+    #[test]
+    fn preserves_preseeded_active_ipv6_and_caps_prefix_total() {
+        let active: SocketAddr = "[240e:36a:8320:1f00:f89a::1]:57863".parse().unwrap();
+        let mut interfaces = vec![iface("en0", "192.168.68.28")];
+        for last in 1..=6 {
+            interfaces.push(iface("en0", &format!("240e:36a:8320:1f00:000{last}::1")));
+        }
+        let mut out = vec![
+            "116.207.111.111:22745".parse().unwrap(),
+            active,
+        ];
+        append(&mut out, "[::]:57863".parse().unwrap(), 1, &interfaces);
+
+        assert_eq!(out[1], active);
+        let prefix_addrs: Vec<SocketAddr> = out
+            .iter()
+            .copied()
+            .filter(|a| {
+                matches!(
+                    a.ip(),
+                    IpAddr::V6(v6) if v6.segments()[..4] == [0x240e, 0x36a, 0x8320, 0x1f00]
+                )
+            })
+            .collect();
+        assert_eq!(prefix_addrs.len(), 2);
+        assert_eq!(prefix_addrs[0], active);
+        assert!(out.contains(&"192.168.68.28:57863".parse().unwrap()));
     }
 }

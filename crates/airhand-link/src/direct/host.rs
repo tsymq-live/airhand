@@ -19,8 +19,10 @@ use super::punch::{PunchKind, PunchPacket, derive_token, sequential_ports};
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert, SERVER_NAME};
 use super::{
-    Punch, Via, candidates, canonical, is_global_unicast_ipv6, is_local_or_private, is_same_lan,
-    is_tunnel_transition_ipv6, merge_candidates, order_peer_candidates, usable,
+    DirectPathHint, DirectPathStore, MemoryDirectPathStore, Punch, Via, candidates, canonical,
+    distinct_public_v4_targets, is_global_unicast_ipv6, is_hint_priority_addr, is_local_or_private,
+    is_same_lan, is_tunnel_transition_ipv6, merge_candidates, order_peer_candidates_with_hint,
+    usable,
 };
 use crate::bypass;
 use crate::clock::now_us;
@@ -31,11 +33,14 @@ use crate::net::DirectTransport;
 use crate::paths::{DatagramSender, PathKind, Paths};
 use crate::tasks::OwnedTask;
 
-const MAX_ARRIVING: usize = 24;
-const EXPECT_QUEUE: usize = 8;
+const MAX_ARRIVING: usize = 64;
+const EXPECT_QUEUE: usize = 32;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(9);
-const DUAL_ATTACH_WINDOW: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(6500);
+const CHOOSE_OPEN_MARGIN: Duration = Duration::from_secs(4);
+const DIAL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+const ROUND_FINALIZE_WINDOW: Duration = Duration::from_millis(7500);
+const MIN_DUAL_ATTACH_TAIL: Duration = Duration::from_millis(2500);
 const HOST_REV_DIAL_GRACE: Duration = Duration::from_millis(150);
 const MAX_REV_DIALS_PER_SLOT: usize = 64;
 const FAST_PUNCH_EVERY: Duration = Duration::from_millis(80);
@@ -49,10 +54,10 @@ const TOPOLOGY_RETRY_AFTER: Duration = Duration::from_secs(120);
 const UPGRADE_HIGH_RTT_MS: f64 = 150.0;
 #[cfg(not(test))]
 const UPGRADE_BACKOFF: [Duration; 4] = [
-    Duration::from_secs(8),
-    Duration::from_secs(25),
-    Duration::from_secs(60),
-    Duration::from_secs(120),
+    Duration::from_secs(6),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(90),
 ];
 #[cfg(test)]
 const UPGRADE_BACKOFF: [Duration; 4] = [
@@ -80,6 +85,7 @@ pub struct DirectHub {
     reflectors: Mutex<Vec<SocketAddr>>,
     bypass_reflectors: Mutex<Vec<SocketAddr>>,
     portmap: Arc<PortMapper>,
+    direct_hints: Mutex<Arc<dyn DirectPathStore>>,
 }
 
 #[derive(Clone)]
@@ -170,6 +176,7 @@ impl DirectHub {
             reflectors: Mutex::new(initial_reflectors),
             bypass_reflectors: Mutex::new(initial_bypass_reflectors),
             portmap,
+            direct_hints: Mutex::new(Arc::new(MemoryDirectPathStore::default())),
         });
         let hub_primary = hub.clone();
         let hub_alt = hub.clone();
@@ -185,6 +192,14 @@ impl DirectHub {
             }
         }));
         Ok((hub, task))
+    }
+
+    pub fn set_direct_hints(&self, store: Arc<dyn DirectPathStore>) {
+        *self.direct_hints.lock().unwrap() = store;
+    }
+
+    pub fn direct_hints(&self) -> Arc<dyn DirectPathStore> {
+        self.direct_hints.lock().unwrap().clone()
     }
 
     fn init_portmap(endpoint: &Endpoint, punch: &Punch) -> Arc<PortMapper> {
@@ -318,6 +333,7 @@ impl DirectHub {
 
 pub(crate) struct Session {
     pub link: HostLink,
+    pub peer_key: [u8; 32],
     pub session_id: u64,
     pub paths: Paths,
     pub datagrams: DatagramSender,
@@ -336,14 +352,16 @@ enum BirthdayRole {
     None,
     SprayAsCone,
     ProbeAsSymmetric,
+    Both,
 }
 
 fn select_host_birthday_role(
     host_kind: NatKind,
     ctrl_kind: NatKind,
     round: u32,
+    prior_birthday: bool,
 ) -> BirthdayRole {
-    if round < 2 {
+    if round < 2 && !prior_birthday {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -351,22 +369,62 @@ fn select_host_birthday_role(
     {
         return BirthdayRole::None;
     }
-    if host_kind.is_cone_like() && ctrl_kind.is_symmetric() {
+    if (host_kind.is_cone_like() && ctrl_kind.is_symmetric())
+        || (host_kind == NatKind::Unknown && ctrl_kind.is_symmetric())
+        || (host_kind.is_cone_like() && ctrl_kind == NatKind::Unknown)
+    {
         return BirthdayRole::SprayAsCone;
     }
-    if host_kind.is_symmetric() && ctrl_kind.is_cone_like() {
+    if (host_kind.is_symmetric() && ctrl_kind.is_cone_like())
+        || (host_kind.is_symmetric() && ctrl_kind == NatKind::Unknown)
+        || (host_kind == NatKind::Unknown && ctrl_kind.is_cone_like())
+    {
         return BirthdayRole::ProbeAsSymmetric;
     }
-    if host_kind == NatKind::Unknown && ctrl_kind.is_symmetric() {
-        return BirthdayRole::SprayAsCone;
+    BirthdayRole::Both
+}
+
+fn select_effective_nat<'a>(
+    primary_kind: PathKind,
+    primary_nat: &'a NatProfile,
+    alt_kind: Option<PathKind>,
+    alt_nat: Option<&'a NatProfile>,
+) -> &'a NatProfile {
+    if alt_kind == Some(PathKind::PhysicalBypass)
+        && primary_kind != PathKind::PhysicalBypass
+        && let Some(an) = alt_nat
+        && an.kind != NatKind::Unknown
+    {
+        return an;
     }
-    if host_kind.is_symmetric() && ctrl_kind == NatKind::Unknown {
-        return BirthdayRole::ProbeAsSymmetric;
-    }
-    if round.is_multiple_of(2) {
-        BirthdayRole::SprayAsCone
+    if primary_nat.kind != NatKind::Unknown {
+        primary_nat
+    } else if let Some(an) = alt_nat {
+        an
     } else {
-        BirthdayRole::ProbeAsSymmetric
+        primary_nat
+    }
+}
+
+fn select_display_observed(
+    primary_kind: PathKind,
+    primary_nat: &NatProfile,
+    alt_kind: Option<PathKind>,
+    alt_nat: Option<&NatProfile>,
+) -> SocketAddr {
+    if alt_kind == Some(PathKind::PhysicalBypass)
+        && primary_kind != PathKind::PhysicalBypass
+        && let Some(an) = alt_nat
+        && !bypass::is_fake_or_tun_ip(an.primary_observed.ip())
+    {
+        return an.primary_observed;
+    }
+    if !bypass::is_fake_or_tun_ip(primary_nat.primary_observed.ip()) {
+        primary_nat.primary_observed
+    } else if let Some(an) = alt_nat {
+        an.primary_observed
+    } else {
+        primary_nat.primary_observed
     }
 }
 
@@ -401,7 +459,13 @@ async fn gather_host_nat_and_candidates(
             (nat, cands)
         };
         let ((p_nat, p_cands), (a_nat, a_cands)) = tokio::join!(primary_fut, alt_fut);
-        let merged = merge_candidates(p_cands, a_cands);
+        let merged = if alt.kind == PathKind::PhysicalBypass
+            && hub.primary_kind != PathKind::PhysicalBypass
+        {
+            merge_candidates(a_cands, p_cands)
+        } else {
+            merge_candidates(p_cands, a_cands)
+        };
         (p_nat, Some(a_nat), merged)
     } else {
         let (p_nat, p_cands) = primary_fut.await;
@@ -425,25 +489,24 @@ pub(crate) async fn run(mut s: Session) {
         let hub = s.link.hub.clone();
         let (primary_nat, alt_nat, ours) =
             gather_host_nat_and_candidates(&hub, s.link.observed, round).await;
-        let effective_nat = if primary_nat.kind != NatKind::Unknown {
-            &primary_nat
-        } else if let Some(ref an) = alt_nat {
-            an
-        } else {
-            &primary_nat
-        };
+        let alt_kind = hub.alt_endpoint().map(|a| a.kind);
+        let effective_nat = select_effective_nat(
+            hub.primary_kind,
+            &primary_nat,
+            alt_kind,
+            alt_nat.as_ref(),
+        );
         let last_nat_signature = Some((
             primary_nat.kind,
             primary_nat.observed_v4,
             primary_nat.observed_v6,
         ));
-        let display_observed = if !bypass::is_fake_or_tun_ip(primary_nat.primary_observed.ip()) {
-            primary_nat.primary_observed
-        } else if let Some(ref an) = alt_nat {
-            an.primary_observed
-        } else {
-            primary_nat.primary_observed
-        };
+        let display_observed = select_display_observed(
+            hub.primary_kind,
+            &primary_nat,
+            alt_kind,
+            alt_nat.as_ref(),
+        );
         {
             let mut d = s.debug.lock().unwrap();
             d.state = "probing".into();
@@ -493,6 +556,7 @@ pub(crate) async fn run(mut s: Session) {
         }
         let established = establish(
             &hub,
+            &s.peer_key,
             s.session_id,
             &mut s.answers,
             &s.debug,
@@ -500,7 +564,6 @@ pub(crate) async fn run(mut s: Session) {
             effective_nat,
             &ours,
             offering,
-            false,
         )
         .await;
         let used = match established {
@@ -626,18 +689,94 @@ enum RevSlot {
     Alt,
 }
 
+struct HostCandidate {
+    conn: Connection,
+    kind: PathKind,
+    is_reverse: bool,
+    is_birthday: bool,
+    aux_ep: Option<Endpoint>,
+}
+
+struct LeftoverDirect {
+    conn: Connection,
+    kind: PathKind,
+    is_reverse: bool,
+    is_birthday: bool,
+    pre: Option<RecvStream>,
+    aux_ep: Option<Endpoint>,
+}
+
+#[derive(Clone)]
+struct HostMethodCtx {
+    role: BirthdayRole,
+    ordered: Vec<SocketAddr>,
+    seq_predicted: HashSet<SocketAddr>,
+    prflx_targets: Arc<Mutex<HashSet<SocketAddr>>>,
+    host_port_mapped: bool,
+    ours: Vec<SocketAddr>,
+}
+
+fn classify_host_method(
+    ctx: &HostMethodCtx,
+    peer_addr: SocketAddr,
+    is_reverse: bool,
+    is_birthday: bool,
+) -> &'static str {
+    let is_prflx = ctx.prflx_targets.lock().unwrap().contains(&peer_addr);
+    if is_birthday {
+        "birthday_host"
+    } else if is_reverse {
+        if is_prflx {
+            "reverse_prflx"
+        } else if is_same_lan(peer_addr, &ctx.ours) {
+            "reverse_lan"
+        } else if is_global_unicast_ipv6(peer_addr.ip())
+            && !is_tunnel_transition_ipv6(peer_addr.ip())
+        {
+            "reverse_ipv6"
+        } else {
+            "reverse_direct"
+        }
+    } else if matches!(ctx.role, BirthdayRole::SprayAsCone | BirthdayRole::Both)
+        && peer_addr.is_ipv4()
+        && !ctx.ordered.contains(&peer_addr)
+    {
+        "birthday_ctrl"
+    } else if is_prflx {
+        "prflx_direct"
+    } else if ctx.seq_predicted.contains(&peer_addr) {
+        "sequential_port"
+    } else if ctx.host_port_mapped
+        && peer_addr.is_ipv4()
+        && !is_local_or_private(peer_addr.ip())
+    {
+        "port_mapped"
+    } else if is_global_unicast_ipv6(peer_addr.ip())
+        && !is_tunnel_transition_ipv6(peer_addr.ip())
+    {
+        "ipv6_direct"
+    } else if is_same_lan(peer_addr, &ctx.ours) {
+        "lan_direct"
+    } else {
+        "quic_direct"
+    }
+}
+
 struct EstablishedDirect {
     conn: Connection,
     kind: PathKind,
     first: RecvStream,
     method: &'static str,
+    round_start: Instant,
+    method_ctx: Option<HostMethodCtx>,
     _aux_ep: Option<Endpoint>,
-    leftovers: Vec<(Connection, PathKind, Option<RecvStream>)>,
-    arrived: Option<mpsc::Receiver<(Connection, PathKind, bool)>>,
+    leftovers: Vec<LeftoverDirect>,
+    arrived: Option<mpsc::Receiver<HostCandidate>>,
     _offering: Option<Offering>,
     _expecting: Option<Expecting>,
     _arrived_fwd: Option<OwnedTask<()>>,
     _rev_task: Option<OwnedTask<()>>,
+    _explore_task: Option<OwnedTask<()>>,
 }
 
 struct ActiveSlot {
@@ -698,11 +837,15 @@ fn spawn_rev_dial(
     match ep.connect_with(config.clone(), addr, SERVER_NAME) {
         Ok(connecting) => {
             attempts.spawn(async move {
-                match connecting.await {
-                    Ok(conn) => Ok((kind, conn)),
-                    Err(e) => {
+                match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
+                    Ok(Ok(conn)) => Ok((kind, conn)),
+                    Ok(Err(e)) => {
                         debug!(%addr, kind = kind.label(), "host reverse QUIC dial failed: {e:#}");
                         Err(e.into())
+                    }
+                    Err(_) => {
+                        debug!(%addr, kind = kind.label(), "host reverse QUIC dial timed out");
+                        Err(anyhow::anyhow!("reverse dial attempt timed out"))
                     }
                 }
             });
@@ -716,6 +859,7 @@ fn spawn_rev_dial(
 #[allow(clippy::too_many_arguments)]
 async fn establish(
     hub: &Arc<DirectHub>,
+    peer_key: &[u8; 32],
     session_id: u64,
     answers: &mut mpsc::Receiver<DirectOffer>,
     debug: &Arc<Mutex<HostDirectState>>,
@@ -723,7 +867,6 @@ async fn establish(
     host_nat: &NatProfile,
     ours: &[SocketAddr],
     offering: Offering,
-    is_upgrade: bool,
 ) -> Option<EstablishedDirect> {
     const MAX_PRFLX_TARGETS: usize = 32;
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
@@ -738,6 +881,9 @@ async fn establish(
     .ok()
     .flatten()?;
 
+    let round_start = Instant::now();
+    let hint = hub.direct_hints().load(peer_key);
+
     let mut usable_addrs = usable(&answer.addrs, &hub.endpoint);
     if let Some(alt) = hub.alt_endpoint() {
         for addr in usable(&answer.addrs, &alt.endpoint) {
@@ -746,22 +892,37 @@ async fn establish(
             }
         }
     }
-    let ordered = order_peer_candidates(&usable_addrs, ours);
-    if !is_upgrade {
+    let ordered = order_peer_candidates_with_hint(&usable_addrs, ours, hint.as_ref());
+    {
         let mut d = debug.lock().unwrap();
         d.peer_candidates = answer.addrs.iter().copied().map(canonical_addr).collect();
     }
 
     let ctrl_kind = NatKind::from_wire(answer.nat);
-    let role = select_host_birthday_role(host_nat.kind, ctrl_kind, round);
+    let role = select_host_birthday_role(
+        host_nat.kind,
+        ctrl_kind,
+        round,
+        hint.as_ref().is_some_and(DirectPathHint::used_birthday),
+    );
 
     let (mut inbound_arrived, expecting) = hub.expect(answer.cert);
-    let (cand_tx, mut cand_rx) = mpsc::channel::<(Connection, PathKind, bool)>(32);
+    let (cand_tx, mut cand_rx) = mpsc::channel::<HostCandidate>(64);
     let arrived_fwd = OwnedTask(tokio::spawn({
         let cand_tx = cand_tx.clone();
         async move {
             while let Some((conn, kind)) = inbound_arrived.recv().await {
-                if cand_tx.send((conn, kind, false)).await.is_err() {
+                if cand_tx
+                    .send(HostCandidate {
+                        conn,
+                        kind,
+                        is_reverse: false,
+                        is_birthday: false,
+                        aux_ep: None,
+                    })
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -783,32 +944,29 @@ async fn establish(
 
     let mut punch_targets = ordered.clone();
     let mut seq_predicted: HashSet<SocketAddr> = HashSet::new();
-    if let NatKind::SymmetricSeq(delta) = ctrl_kind
-        && let Some(ctrl_pub) = ordered
-            .iter()
-            .copied()
-            .find(|a| a.is_ipv4() && !is_local_or_private(a.ip()))
-            .or_else(|| ordered.iter().copied().find(|a| a.is_ipv4()))
-    {
-        for port in sequential_ports(ctrl_pub.port(), Some(delta))
-            .into_iter()
-            .take(MAX_SEQ_TARGETS)
-        {
-            let cand = SocketAddr::new(ctrl_pub.ip(), port);
-            if !punch_targets.contains(&cand) {
-                seq_predicted.insert(cand);
-                punch_targets.push(cand);
+    let ctrl_pub_v4s = distinct_public_v4_targets(&ordered, 3);
+    if let NatKind::SymmetricSeq(delta) = ctrl_kind {
+        let seq_bases: Vec<SocketAddr> = if !ctrl_pub_v4s.is_empty() {
+            ctrl_pub_v4s.iter().copied().take(2).collect()
+        } else {
+            ordered.iter().copied().find(|a| a.is_ipv4()).into_iter().collect()
+        };
+        for ctrl_pub in seq_bases {
+            for port in sequential_ports(ctrl_pub.port(), Some(delta))
+                .into_iter()
+                .take(MAX_SEQ_TARGETS)
+            {
+                let cand = SocketAddr::new(ctrl_pub.ip(), port);
+                if !punch_targets.contains(&cand) {
+                    seq_predicted.insert(cand);
+                    punch_targets.push(cand);
+                }
             }
         }
     }
 
-    let ctrl_pub_v4 = ordered
-        .iter()
-        .copied()
-        .find(|a| a.is_ipv4() && !is_local_or_private(a.ip()));
-
     let mut known_targets: HashSet<SocketAddr> = punch_targets.iter().copied().collect();
-    let prflx_targets: Mutex<HashSet<SocketAddr>> = Mutex::new(HashSet::new());
+    let prflx_targets: Arc<Mutex<HashSet<SocketAddr>>> = Arc::new(Mutex::new(HashSet::new()));
 
     debug!(
         session_id,
@@ -817,6 +975,7 @@ async fn establish(
         ?ctrl_kind,
         ?role,
         seq_count = seq_predicted.len(),
+        has_hint = hint.is_some(),
         "punching"
     );
 
@@ -858,10 +1017,17 @@ async fn establish(
                         }
                         done = rev_attempts.join_next(), if !rev_attempts.is_empty() => {
                             if let Some(Ok(Ok((kind, conn)))) = done {
-                                if let Err(mpsc::error::SendError((c, _, _))) =
-                                    cand_tx_rev.send((conn, kind, true)).await
+                                if let Err(mpsc::error::SendError(cand)) = cand_tx_rev
+                                    .send(HostCandidate {
+                                        conn,
+                                        kind,
+                                        is_reverse: true,
+                                        is_birthday: false,
+                                        aux_ep: None,
+                                    })
+                                    .await
                                 {
-                                    c.close(0u32.into(), b"lost");
+                                    cand.conn.close(0u32.into(), b"lost");
                                     break;
                                 }
                             }
@@ -881,374 +1047,451 @@ async fn establish(
             (None, None)
         }
     };
+    let cand_tx_bday = cand_tx.clone();
     drop(cand_tx);
 
     if let Some(ref tx) = rev_req_tx {
-        for &addr in ordered.iter().filter(|a| is_same_lan(**a, ours)) {
-            let _ = tx.try_send((RevSlot::Primary, addr, false));
-            if hub.alt_endpoint().is_some() {
+        for &addr in ordered
+            .iter()
+            .filter(|a| is_same_lan(**a, ours) || is_hint_priority_addr(**a, ours, hint.as_ref()))
+        {
+            let prefer_alt_first = hint.as_ref().is_some_and(|h| h.kind != hub.primary_kind)
+                && is_hint_priority_addr(addr, ours, hint.as_ref());
+            if prefer_alt_first && hub.alt_endpoint().is_some() {
                 let _ = tx.try_send((RevSlot::Alt, addr, false));
+            }
+            let _ = tx.try_send((RevSlot::Primary, addr, false));
+            if !prefer_alt_first && hub.alt_endpoint().is_some() {
+                let _ = tx.try_send((RevSlot::Alt, addr, false));
+            }
+            if is_hint_priority_addr(addr, ours, hint.as_ref()) {
+                let pkt = PunchPacket::ping(token, rand::random());
+                if !(hub.primary_kind == PathKind::PhysicalBypass
+                    && bypass::is_fake_or_tun_ip(addr.ip()))
+                {
+                    hub.punch.send_punch(addr, &pkt);
+                }
+                if let Some(alt) = hub.alt_endpoint()
+                    && !(alt.kind == PathKind::PhysicalBypass
+                        && bypass::is_fake_or_tun_ip(addr.ip()))
+                {
+                    alt.punch.send_punch(addr, &pkt);
+                }
             }
         }
     }
 
-    let birthday_punch = hub
-        .alt_endpoint()
-        .filter(|a| a.kind == PathKind::PhysicalBypass)
-        .map(|a| &a.punch)
-        .unwrap_or(&hub.punch);
+    let ctrl_pub_v4s = ctrl_pub_v4s;
+    let should_spray =
+        matches!(role, BirthdayRole::SprayAsCone | BirthdayRole::Both) && !ctrl_pub_v4s.is_empty();
+    let should_probe = matches!(role, BirthdayRole::ProbeAsSymmetric | BirthdayRole::Both)
+        && !ctrl_pub_v4s.is_empty();
 
-    let spray_task = async {
-        if role == BirthdayRole::SprayAsCone
-            && let Some(ctrl_pub) = ctrl_pub_v4
-        {
-            let avoid: HashSet<u16> = ordered
-                .iter()
-                .filter(|a| a.ip() == ctrl_pub.ip())
-                .map(|a| a.port())
-                .collect();
-            let mut peer_hint_ports = vec![ctrl_pub.port()];
-            for a in ordered.iter().filter(|a| a.ip() == ctrl_pub.ip()) {
-                if !peer_hint_ports.contains(&a.port()) {
-                    peer_hint_ports.push(a.port());
+    let spray_targets: Vec<(std::net::IpAddr, HashSet<u16>, Vec<u16>)> = if should_spray {
+        ctrl_pub_v4s
+            .iter()
+            .map(|ctrl_pub| {
+                let avoid: HashSet<u16> = ordered
+                    .iter()
+                    .filter(|a| a.ip() == ctrl_pub.ip())
+                    .map(|a| a.port())
+                    .collect();
+                let mut peer_hint_ports = vec![ctrl_pub.port()];
+                for a in ordered.iter().filter(|a| a.ip() == ctrl_pub.ip()) {
+                    if !peer_hint_ports.contains(&a.port()) {
+                        peer_hint_ports.push(a.port());
+                    }
                 }
+                (ctrl_pub.ip(), avoid, peer_hint_ports)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let method_ctx = HostMethodCtx {
+        role,
+        ordered,
+        seq_predicted,
+        prflx_targets: prflx_targets.clone(),
+        host_port_mapped: host_nat.port_mapped.is_some(),
+        ours: ours.to_vec(),
+    };
+
+    let hub_explore = hub.clone();
+    let debug_explore = debug.clone();
+    let answer_cert = answer.cert;
+    let explore_task = OwnedTask(tokio::spawn(async move {
+        let _guards = (_punch_guard, _alt_punch_guard);
+        let (birthday_punch, birthday_kind) = hub_explore
+            .alt_endpoint()
+            .filter(|a| a.kind == PathKind::PhysicalBypass)
+            .map(|a| (a.punch.clone(), a.kind))
+            .unwrap_or_else(|| (hub_explore.punch.clone(), hub_explore.primary_kind));
+
+        let spray_task = async {
+            if should_spray {
+                spray_ports(&birthday_punch, &spray_targets, token).await;
             }
-            spray_ports(
-                birthday_punch,
-                ctrl_pub.ip(),
-                token,
-                &avoid,
-                &peer_hint_ports,
-            )
-            .await;
-        }
-        std::future::pending::<()>().await;
-    };
+        };
 
-    let aux_probe_task = async {
-        if role == BirthdayRole::ProbeAsSymmetric
-            && let Some(ctrl_pub) = ctrl_pub_v4
-        {
-            return host_probe(
-                birthday_punch,
-                ctrl_pub,
-                token,
-                &hub.cert,
-                answer.cert,
-                CONNECT_TIMEOUT,
-            )
-            .await;
-        }
-        std::future::pending::<Option<(Connection, RecvStream, Endpoint)>>().await
-    };
-
-    let send_punch_to = |punch: &Punch, kind: PathKind, addr: SocketAddr, pkt: &PunchPacket| {
-        if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
-            return;
-        }
-        punch.send_punch(addr, pkt);
-    };
-
-    let punch_driver = async {
-        let mut iter = 0usize;
-        let next_tick = tokio::time::sleep(Duration::ZERO);
-        let rev_wan_grace = tokio::time::sleep(HOST_REV_DIAL_GRACE);
-        tokio::pin!(next_tick);
-        tokio::pin!(rev_wan_grace);
-        let mut rev_wan_done = rev_req_tx.is_none();
-        loop {
-            tokio::select! {
-                () = &mut next_tick => {
-                    for &addr in &punch_targets {
-                        let pkt = PunchPacket::ping(token, rand::random());
-                        send_punch_to(&hub.punch, hub.primary_kind, addr, &pkt);
-                        if let Some(alt) = hub.alt_endpoint() {
-                            send_punch_to(&alt.punch, alt.kind, addr, &pkt);
+        let aux_probe_task = async {
+            let cand_tx_bday = cand_tx_bday;
+            if should_probe {
+                let (bday_tx, mut bday_rx) = mpsc::channel::<(Connection, Endpoint)>(16);
+                let fwd = async {
+                    while let Some((conn, aux_ep)) = bday_rx.recv().await {
+                        if let Err(mpsc::error::SendError(mut cand)) = cand_tx_bday
+                            .send(HostCandidate {
+                                conn,
+                                kind: birthday_kind,
+                                is_reverse: false,
+                                is_birthday: true,
+                                aux_ep: Some(aux_ep),
+                            })
+                            .await
+                        {
+                            cand.conn.close(0u32.into(), b"lost");
+                            drop(cand.aux_ep.take());
+                            break;
                         }
                     }
-                    iter += 1;
-                    let delay = if iter < FAST_PUNCHES {
-                        FAST_PUNCH_EVERY
-                    } else {
-                        SLOW_PUNCH_EVERY
-                    };
-                    next_tick.as_mut().reset(Instant::now() + delay);
-                }
-                () = &mut rev_wan_grace, if !rev_wan_done => {
-                    rev_wan_done = true;
-                    if let Some(ref tx) = rev_req_tx {
+                };
+                let probe = host_probe(
+                    &birthday_punch,
+                    &ctrl_pub_v4s,
+                    token,
+                    &hub_explore.cert,
+                    answer_cert,
+                    CONNECT_TIMEOUT,
+                    bday_tx,
+                );
+                tokio::join!(probe, fwd);
+            }
+        };
+
+        let send_punch_to = |punch: &Punch, kind: PathKind, addr: SocketAddr, pkt: &PunchPacket| {
+            if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
+                return;
+            }
+            punch.send_punch(addr, pkt);
+        };
+
+        let punch_driver = async {
+            let mut iter = 0usize;
+            let next_tick = tokio::time::sleep(Duration::ZERO);
+            let rev_wan_grace = tokio::time::sleep(HOST_REV_DIAL_GRACE);
+            tokio::pin!(next_tick);
+            tokio::pin!(rev_wan_grace);
+            let mut rev_wan_done = rev_req_tx.is_none();
+            loop {
+                tokio::select! {
+                    () = &mut next_tick => {
                         for &addr in &punch_targets {
-                            let _ = tx.try_send((RevSlot::Primary, addr, false));
-                            if hub.alt_endpoint().is_some() {
-                                let _ = tx.try_send((RevSlot::Alt, addr, false));
+                            let pkt = PunchPacket::ping(token, rand::random());
+                            send_punch_to(&hub_explore.punch, hub_explore.primary_kind, addr, &pkt);
+                            if let Some(alt) = hub_explore.alt_endpoint() {
+                                send_punch_to(&alt.punch, alt.kind, addr, &pkt);
+                            }
+                        }
+                        iter += 1;
+                        let delay = if iter < FAST_PUNCHES {
+                            FAST_PUNCH_EVERY
+                        } else {
+                            SLOW_PUNCH_EVERY
+                        };
+                        next_tick.as_mut().reset(Instant::now() + delay);
+                    }
+                    () = &mut rev_wan_grace, if !rev_wan_done => {
+                        rev_wan_done = true;
+                        if let Some(ref tx) = rev_req_tx {
+                            for &addr in &punch_targets {
+                                let _ = tx.try_send((RevSlot::Primary, addr, false));
+                                if hub_explore.alt_endpoint().is_some() {
+                                    let _ = tx.try_send((RevSlot::Alt, addr, false));
+                                }
                             }
                         }
                     }
-                }
-                ev = punch_rx.recv() => {
-                    let Some(ev) = ev else {
-                        std::future::pending::<()>().await;
-                        unreachable!()
-                    };
-                    if ev.pkt.token != token {
-                        continue;
-                    }
-                    let from = canonical(ev.from);
-                    if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
-                        && known_targets.insert(from)
-                    {
-                        prflx_targets.lock().unwrap().insert(from);
-                        punch_targets.insert(0, from);
-                        let mut d = debug.lock().unwrap();
-                        d.prflx_discovered = d.prflx_discovered.saturating_add(1);
-                    }
-                    match ev.pkt.kind {
-                        PunchKind::Ping => {
-                            let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
-                            hub.punch.send_punch(from, &pong);
-                            let ping = PunchPacket::ping(token, rand::random());
-                            hub.punch.send_punch(from, &ping);
-                            if let Some(ref tx) = rev_req_tx {
-                                let _ = tx.try_send((RevSlot::Primary, from, true));
+                    ev = punch_rx.recv() => {
+                        let Some(ev) = ev else {
+                            std::future::pending::<()>().await;
+                            unreachable!()
+                        };
+                        if ev.pkt.token != token {
+                            continue;
+                        }
+                        let from = canonical(ev.from);
+                        if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
+                            && known_targets.insert(from)
+                        {
+                            prflx_targets.lock().unwrap().insert(from);
+                            punch_targets.insert(0, from);
+                            let mut d = debug_explore.lock().unwrap();
+                            d.prflx_discovered = d.prflx_discovered.saturating_add(1);
+                            if let Some(alt) = hub_explore.alt_endpoint() {
+                                let ping = PunchPacket::ping(token, rand::random());
+                                send_punch_to(&alt.punch, alt.kind, from, &ping);
                             }
                         }
-                        PunchKind::Pong | PunchKind::Ready => {
-                            if let Some(ref tx) = rev_req_tx {
-                                let _ = tx.try_send((RevSlot::Primary, from, true));
-                            }
-                        }
-                        PunchKind::AuxPing => {
-                            let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
-                            hub.punch.send_punch(from, &pong);
-                            let ping = PunchPacket::ping(token, rand::random());
-                            hub.punch.send_punch(from, &ping);
-                        }
-                    }
-                }
-                ev = async {
-                    match alt_punch_rx.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    let Some(ev) = ev else {
-                        alt_punch_rx = None;
-                        continue;
-                    };
-                    if ev.pkt.token != token {
-                        continue;
-                    }
-                    let from = canonical(ev.from);
-                    if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
-                        && known_targets.insert(from)
-                    {
-                        prflx_targets.lock().unwrap().insert(from);
-                        punch_targets.insert(0, from);
-                        let mut d = debug.lock().unwrap();
-                        d.prflx_discovered = d.prflx_discovered.saturating_add(1);
-                    }
-                    if let Some(alt) = hub.alt_endpoint() {
                         match ev.pkt.kind {
                             PunchKind::Ping => {
                                 let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
-                                alt.punch.send_punch(from, &pong);
+                                hub_explore.punch.send_punch(from, &pong);
                                 let ping = PunchPacket::ping(token, rand::random());
-                                alt.punch.send_punch(from, &ping);
+                                hub_explore.punch.send_punch(from, &ping);
                                 if let Some(ref tx) = rev_req_tx {
-                                    let _ = tx.try_send((RevSlot::Alt, from, true));
+                                    let _ = tx.try_send((RevSlot::Primary, from, true));
                                 }
                             }
                             PunchKind::Pong | PunchKind::Ready => {
                                 if let Some(ref tx) = rev_req_tx {
-                                    let _ = tx.try_send((RevSlot::Alt, from, true));
+                                    let _ = tx.try_send((RevSlot::Primary, from, true));
                                 }
                             }
                             PunchKind::AuxPing => {
                                 let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
-                                alt.punch.send_punch(from, &pong);
+                                hub_explore.punch.send_punch(from, &pong);
                                 let ping = PunchPacket::ping(token, rand::random());
-                                alt.punch.send_punch(from, &ping);
+                                hub_explore.punch.send_punch(from, &ping);
                             }
                         }
                     }
+                    ev = async {
+                        match alt_punch_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Some(ev) = ev else {
+                            alt_punch_rx = None;
+                            continue;
+                        };
+                        if ev.pkt.token != token {
+                            continue;
+                        }
+                        let from = canonical(ev.from);
+                        if prflx_targets.lock().unwrap().len() < MAX_PRFLX_TARGETS
+                            && known_targets.insert(from)
+                        {
+                            prflx_targets.lock().unwrap().insert(from);
+                            punch_targets.insert(0, from);
+                            let mut d = debug_explore.lock().unwrap();
+                            d.prflx_discovered = d.prflx_discovered.saturating_add(1);
+                            let ping = PunchPacket::ping(token, rand::random());
+                            send_punch_to(&hub_explore.punch, hub_explore.primary_kind, from, &ping);
+                        }
+                        if let Some(alt) = hub_explore.alt_endpoint() {
+                            match ev.pkt.kind {
+                                PunchKind::Ping => {
+                                    let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
+                                    alt.punch.send_punch(from, &pong);
+                                    let ping = PunchPacket::ping(token, rand::random());
+                                    alt.punch.send_punch(from, &ping);
+                                    if let Some(ref tx) = rev_req_tx {
+                                        let _ = tx.try_send((RevSlot::Alt, from, true));
+                                    }
+                                }
+                                PunchKind::Pong | PunchKind::Ready => {
+                                    if let Some(ref tx) = rev_req_tx {
+                                        let _ = tx.try_send((RevSlot::Alt, from, true));
+                                    }
+                                }
+                                PunchKind::AuxPing => {
+                                    let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
+                                    alt.punch.send_punch(from, &pong);
+                                    let ping = PunchPacket::ping(token, rand::random());
+                                    alt.punch.send_punch(from, &ping);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        tokio::pin!(spray_task);
+        tokio::pin!(aux_probe_task);
+        tokio::pin!(punch_driver);
+        let mut spray_done = !should_spray;
+        let mut aux_done = !should_probe;
+
+        let _ = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            loop {
+                tokio::select! {
+                    () = &mut spray_task, if !spray_done => {
+                        spray_done = true;
+                    }
+                    () = &mut aux_probe_task, if !aux_done => {
+                        aux_done = true;
+                    }
+                    () = &mut punch_driver => {}
+                }
+            }
+        })
+        .await;
+    }));
+
+    let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
+    tokio::pin!(deadline);
+    let mut extended = false;
+
+    let first_arrived = Notify::new();
+    let chosen = {
+        let chosen_fut = chosen_with_leftovers(&mut cand_rx, &first_arrived);
+        tokio::pin!(chosen_fut);
+        loop {
+            tokio::select! {
+                () = first_arrived.notified(), if !extended => {
+                    extended = true;
+                    deadline.as_mut().reset(round_start + CONNECT_TIMEOUT + CHOOSE_OPEN_MARGIN);
+                }
+                () = &mut deadline => {
+                    break None;
+                }
+                c = &mut chosen_fut => {
+                    break c;
                 }
             }
         }
     };
 
-    tokio::pin!(spray_task);
-    tokio::pin!(aux_probe_task);
-    tokio::pin!(punch_driver);
-    let mut aux_done = false;
-
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
-        loop {
-            tokio::select! {
-                () = &mut spray_task => {}
-                () = &mut punch_driver => {}
-                aux = &mut aux_probe_task, if !aux_done => {
-                    if let Some((conn, first, aux_ep)) = aux {
-                        let kind = if hub.alt_endpoint().is_some_and(|a| a.kind == PathKind::PhysicalBypass) {
-                            PathKind::PhysicalBypass
-                        } else {
-                            hub.primary_kind
-                        };
-                        return Some(EstablishedDirect {
-                            conn,
-                            kind,
-                            first,
-                            method: "birthday_host",
-                            _aux_ep: Some(aux_ep),
-                            leftovers: Vec::new(),
-                            arrived: None,
-                            _offering: None,
-                            _expecting: None,
-                            _arrived_fwd: None,
-                            _rev_task: None,
-                        });
-                    }
-                    aux_done = true;
-                }
-                c = chosen_with_leftovers(&mut cand_rx) => {
-                    let (conn, kind, is_reverse, first, leftovers) = c?;
-                    let peer_addr = canonical(conn.remote_address());
-                    let is_prflx = prflx_targets.lock().unwrap().contains(&peer_addr);
-                    let method = if is_reverse {
-                        if is_prflx {
-                            "reverse_prflx"
-                        } else if is_same_lan(peer_addr, ours) {
-                            "reverse_lan"
-                        } else if is_global_unicast_ipv6(peer_addr.ip())
-                            && !is_tunnel_transition_ipv6(peer_addr.ip())
-                        {
-                            "reverse_ipv6"
-                        } else {
-                            "reverse_direct"
-                        }
-                    } else if role == BirthdayRole::SprayAsCone
-                        && peer_addr.is_ipv4()
-                        && !ordered.contains(&peer_addr)
-                    {
-                        "birthday_ctrl"
-                    } else if is_prflx {
-                        "prflx_direct"
-                    } else if seq_predicted.contains(&peer_addr) {
-                        "sequential_port"
-                    } else if host_nat.port_mapped.is_some()
-                        && peer_addr.is_ipv4()
-                        && !is_local_or_private(peer_addr.ip())
-                    {
-                        "port_mapped"
-                    } else if is_global_unicast_ipv6(peer_addr.ip())
-                        && !is_tunnel_transition_ipv6(peer_addr.ip())
-                    {
-                        "ipv6_direct"
-                    } else if is_same_lan(peer_addr, ours) {
-                        "lan_direct"
-                    } else {
-                        "quic_direct"
-                    };
-                    return Some(EstablishedDirect {
-                        conn,
-                        kind,
-                        first,
-                        method,
-                        _aux_ep: None,
-                        leftovers,
-                        arrived: Some(cand_rx),
-                        _offering: Some(offering),
-                        _expecting: Some(expecting),
-                        _arrived_fwd: Some(arrived_fwd),
-                        _rev_task: rev_task,
-                    });
-                }
-            }
-        }
+    let (win, first, leftovers) = chosen?;
+    let peer_addr = canonical(win.conn.remote_address());
+    let method = classify_host_method(&method_ctx, peer_addr, win.is_reverse, win.is_birthday);
+    Some(EstablishedDirect {
+        conn: win.conn,
+        kind: win.kind,
+        first,
+        method,
+        round_start,
+        method_ctx: Some(method_ctx),
+        _aux_ep: win.aux_ep,
+        leftovers,
+        arrived: Some(cand_rx),
+        _offering: Some(offering),
+        _expecting: Some(expecting),
+        _arrived_fwd: Some(arrived_fwd),
+        _rev_task: rev_task,
+        _explore_task: Some(explore_task),
     })
-    .await
-    .ok()
-    .flatten()
+}
+
+struct CandidatePool(Vec<HostCandidate>);
+
+impl Drop for CandidatePool {
+    fn drop(&mut self) {
+        for mut c in self.0.drain(..) {
+            c.conn.close(0u32.into(), b"lost");
+            drop(c.aux_ep.take());
+        }
+    }
 }
 
 async fn chosen_with_leftovers(
-    arrived: &mut mpsc::Receiver<(Connection, PathKind, bool)>,
-) -> Option<(
-    Connection,
-    PathKind,
-    bool,
-    RecvStream,
-    Vec<(Connection, PathKind, Option<RecvStream>)>,
-)> {
+    arrived: &mut mpsc::Receiver<HostCandidate>,
+    first_arrived: &Notify,
+) -> Option<(HostCandidate, RecvStream, Vec<LeftoverDirect>)> {
     let mut opened = JoinSet::new();
-    let mut candidates: Vec<(Connection, PathKind)> = Vec::new();
+    let mut pool = CandidatePool(Vec::new());
+    let mut arrived_open = true;
+    let mut notified_first = false;
     let winner = loop {
         tokio::select! {
-            Some((conn, kind, is_rev)) = arrived.recv() => {
-                candidates.push((conn.clone(), kind));
+            res = arrived.recv(), if arrived_open => {
+                let Some(cand) = res else {
+                    arrived_open = false;
+                    continue;
+                };
+                if !notified_first {
+                    notified_first = true;
+                    first_arrived.notify_one();
+                }
+                let conn = cand.conn.clone();
+                let conn_id = conn.stable_id();
+                pool.0.push(cand);
                 opened.spawn(async move {
                     let first = conn.accept_uni().await;
-                    (conn, kind, is_rev, first)
+                    (conn_id, first)
                 });
             }
             Some(r) = opened.join_next(), if !opened.is_empty() => {
-                if let Ok((conn, kind, is_rev, Ok(first))) = r {
-                    break Some((conn, kind, is_rev, first));
+                if let Ok((conn_id, Ok(first))) = r
+                    && let Some(pos) = pool.0.iter().position(|c| c.conn.stable_id() == conn_id)
+                {
+                    let win = pool.0.swap_remove(pos);
+                    break Some((win, first));
                 }
             }
             else => break None,
         }
     };
-    let (win_conn, win_kind, win_is_rev, win_first) = winner?;
-    let win_id = win_conn.stable_id();
+    let (win, win_first) = winner?;
 
     let mut pre_accepted: HashMap<usize, RecvStream> = HashMap::new();
     while let Some(r) = opened.try_join_next() {
-        if let Ok((c, _k, _rev, Ok(s))) = r
-            && c.stable_id() != win_id
-        {
-            pre_accepted.insert(c.stable_id(), s);
+        if let Ok((id, Ok(s))) = r {
+            pre_accepted.insert(id, s);
         }
     }
     drop(opened);
 
     let mut leftovers = Vec::new();
-    for (c, k) in candidates {
-        if c.stable_id() != win_id {
-            let stream = pre_accepted.remove(&c.stable_id());
-            leftovers.push((c, k, stream));
-        }
+    for c in std::mem::take(&mut pool.0) {
+        let pre = pre_accepted.remove(&c.conn.stable_id());
+        leftovers.push(LeftoverDirect {
+            conn: c.conn,
+            kind: c.kind,
+            is_reverse: c.is_reverse,
+            is_birthday: c.is_birthday,
+            pre,
+            aux_ep: c.aux_ep,
+        });
     }
-    while let Ok((c, k, _)) = arrived.try_recv() {
-        if c.stable_id() != win_id {
-            leftovers.push((c, k, None));
-        }
+    while let Ok(c) = arrived.try_recv() {
+        leftovers.push(LeftoverDirect {
+            conn: c.conn,
+            kind: c.kind,
+            is_reverse: c.is_reverse,
+            is_birthday: c.is_birthday,
+            pre: None,
+            aux_ep: c.aux_ep,
+        });
     }
 
-    Some((win_conn, win_kind, win_is_rev, win_first, leftovers))
+    Some((win, win_first, leftovers))
 }
 
 async fn accept_secondary_control(
     conn: Connection,
     kind: PathKind,
+    is_reverse: bool,
+    is_birthday: bool,
     pre: Option<RecvStream>,
-) -> Option<(Connection, PathKind, RecvStream)> {
+    aux_ep: Option<Endpoint>,
+) -> Option<(Connection, PathKind, bool, bool, RecvStream, Option<Endpoint>)> {
     if let Some(s) = pre {
-        return Some((conn, kind, s));
+        return Some((conn, kind, is_reverse, is_birthday, s, aux_ep));
     }
     match conn.accept_uni().await {
-        Ok(s) => Some((conn, kind, s)),
+        Ok(s) => Some((conn, kind, is_reverse, is_birthday, s, aux_ep)),
         Err(_) => None,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn close_dual_waiters(
     dual_window_open: &mut bool,
-    arrived: &mut Option<mpsc::Receiver<(Connection, PathKind, bool)>>,
+    arrived: &mut Option<mpsc::Receiver<HostCandidate>>,
     offering: &mut Option<Offering>,
     expecting: &mut Option<Expecting>,
     arrived_fwd: &mut Option<OwnedTask<()>>,
     rev_task: &mut Option<OwnedTask<()>>,
-    secondary_waiters: &mut JoinSet<Option<(Connection, PathKind, RecvStream)>>,
+    explore_task: &mut Option<OwnedTask<()>>,
+    method_ctx: &mut Option<HostMethodCtx>,
+    secondary_waiters: &mut JoinSet<
+        Option<(Connection, PathKind, bool, bool, RecvStream, Option<Endpoint>)>,
+    >,
     pending_conns: &mut Vec<Connection>,
     keep_id: Option<usize>,
 ) {
@@ -1258,6 +1501,8 @@ fn close_dual_waiters(
     *expecting = None;
     *arrived_fwd = None;
     *rev_task = None;
+    *explore_task = None;
+    *method_ctx = None;
     secondary_waiters.abort_all();
     for c in pending_conns.drain(..) {
         if Some(c.stable_id()) != keep_id {
@@ -1293,8 +1538,9 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 "can't open the direct lanes: {e:#}"
             );
             primary_conn.close(0u32.into(), b"lanes");
-            for (c, _, _) in est.leftovers.drain(..) {
-                c.close(0u32.into(), b"closed");
+            for mut lo in est.leftovers.drain(..) {
+                lo.conn.close(0u32.into(), b"closed");
+                drop(lo.aux_ep.take());
             }
             return false;
         }
@@ -1308,26 +1554,40 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
         _aux_ep: est._aux_ep.take(),
     });
     let mut alt_slot: Option<ActiveSlot> = None;
+    let mut last_attached_via = Via::Direct;
 
     let mut sel = Selector::default();
     sel.set_path_kind(Via::Direct, primary_kind);
     sel.set_present(Via::Direct, true);
 
     let mut dual_method = est.method;
+    let mut dual_method_ctx = est.method_ctx.take();
     let mut arrived = est.arrived.take();
     let mut hold_offering = est._offering.take();
     let mut hold_expecting = est._expecting.take();
     let mut hold_arrived_fwd = est._arrived_fwd.take();
     let mut hold_rev_task = est._rev_task.take();
+    let mut hold_explore_task = est._explore_task.take();
 
-    // Monitor leftovers + arriving connections during the dual-attach grace window
-    let mut secondary_waiters: JoinSet<Option<(Connection, PathKind, RecvStream)>> = JoinSet::new();
+    // Monitor leftovers + arriving connections throughout the round's full exploration & dual-attach window.
+    let mut secondary_waiters: JoinSet<
+        Option<(Connection, PathKind, bool, bool, RecvStream, Option<Endpoint>)>,
+    > = JoinSet::new();
     let mut pending_conns: Vec<Connection> = Vec::new();
-    for (c, k, pre) in est.leftovers.drain(..) {
-        pending_conns.push(c.clone());
-        secondary_waiters.spawn(accept_secondary_control(c, k, pre));
+    for lo in est.leftovers.drain(..) {
+        pending_conns.push(lo.conn.clone());
+        secondary_waiters.spawn(accept_secondary_control(
+            lo.conn,
+            lo.kind,
+            lo.is_reverse,
+            lo.is_birthday,
+            lo.pre,
+            lo.aux_ep,
+        ));
     }
-    let dual_deadline = tokio::time::sleep(DUAL_ATTACH_WINDOW);
+    let init_deadline =
+        (est.round_start + ROUND_FINALIZE_WINDOW).max(Instant::now() + MIN_DUAL_ATTACH_TAIL);
+    let dual_deadline = tokio::time::sleep_until(init_deadline);
     tokio::pin!(dual_deadline);
     let mut dual_window_open = arrived.is_some() || !pending_conns.is_empty();
 
@@ -1343,7 +1603,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sent_probes = std::collections::VecDeque::with_capacity(16);
     loop {
-        if primary_slot.is_none() && alt_slot.is_none() {
+        if primary_slot.is_none() && alt_slot.is_none() && !dual_window_open {
             break;
         }
 
@@ -1356,97 +1616,139 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     &mut hold_expecting,
                     &mut hold_arrived_fwd,
                     &mut hold_rev_task,
+                    &mut hold_explore_task,
+                    &mut dual_method_ctx,
                     &mut secondary_waiters,
                     &mut pending_conns,
                     None,
                 );
+                save_best_host_hint(
+                    &s.link.hub,
+                    &s.peer_key,
+                    &sel,
+                    primary_slot.as_ref(),
+                    alt_slot.as_ref(),
+                );
                 None
             }
-            Some((c, k, _is_rev)) = async {
+            Some(cand) = async {
                 match arrived.as_mut() {
                     Some(rx) if dual_window_open => rx.recv().await,
                     _ => std::future::pending().await,
                 }
             } => {
-                if alt_slot.is_none() || primary_slot.is_none() {
-                    pending_conns.push(c.clone());
-                    secondary_waiters.spawn(accept_secondary_control(c, k, None));
-                } else {
-                    c.close(0u32.into(), b"lost");
-                }
+                pending_conns.push(cand.conn.clone());
+                secondary_waiters.spawn(accept_secondary_control(
+                    cand.conn,
+                    cand.kind,
+                    cand.is_reverse,
+                    cand.is_birthday,
+                    None,
+                    cand.aux_ep,
+                ));
                 None
             }
             Some(res) = secondary_waiters.join_next(), if dual_window_open && !secondary_waiters.is_empty() => {
-                if let Ok(Some((conn2, kind2, first2))) = res {
+                if let Ok(Some((conn2, kind2, is_rev2, is_bday2, first2, aux_ep2))) = res {
                     let conn2_id = conn2.stable_id();
-                    let target_via = if alt_slot.is_none() {
-                        Some(Via::DirectAlt)
+                    pending_conns.retain(|c| c.stable_id() != conn2_id);
+                    let via2 = if alt_slot.is_none() {
+                        Via::DirectAlt
                     } else if primary_slot.is_none() {
-                        Some(Via::Direct)
+                        Via::Direct
+                    } else if primary_slot
+                        .as_ref()
+                        .is_some_and(|p| p.conn.close_reason().is_some())
+                    {
+                        Via::Direct
+                    } else if alt_slot
+                        .as_ref()
+                        .is_some_and(|a| a.conn.close_reason().is_some())
+                    {
+                        Via::DirectAlt
+                    } else if last_attached_via == Via::DirectAlt {
+                        Via::Direct
                     } else {
-                        None
+                        Via::DirectAlt
                     };
-                    if let Some(via2) = target_via {
-                        match open_lane(&conn2, s.session_id, SessionLane::Control).await {
-                            Ok(send2) => {
-                                info!(
-                                    session_id = s.session_id,
-                                    slot = ?via2,
-                                    peer = %conn2.remote_address(),
-                                    kind = kind2.label(),
-                                    "secondary direct path attached (hot standby)"
-                                );
-                                let mut tasks2 = Vec::new();
-                                tasks2.push(OwnedTask(tokio::spawn(accept_direct_via(
-                                    conn2.clone(),
-                                    s.session_id,
-                                    s.feed.clone(),
-                                    Some(first2),
-                                    via2,
-                                ))));
-                                tasks2.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
-                                    via2,
-                                    conn2.clone(),
-                                    send2,
-                                    kind2,
-                                ))));
-                                let slot = ActiveSlot {
-                                    conn: conn2,
-                                    kind: kind2,
-                                    method: dual_method,
-                                    tasks: tasks2,
-                                    _aux_ep: None,
-                                };
-                                match via2 {
-                                    Via::Direct => primary_slot = Some(slot),
-                                    Via::DirectAlt => alt_slot = Some(slot),
-                                    Via::Relay => unreachable!(),
-                                }
-                                sel.set_path_kind(via2, kind2);
-                                sel.set_present(via2, true);
-                                update_host_debug(&s.debug, &s.paths, &sel, Instant::now());
-
-                                close_dual_waiters(
-                                    &mut dual_window_open,
-                                    &mut arrived,
-                                    &mut hold_offering,
-                                    &mut hold_expecting,
-                                    &mut hold_arrived_fwd,
-                                    &mut hold_rev_task,
-                                    &mut secondary_waiters,
-                                    &mut pending_conns,
-                                    Some(conn2_id),
-                                );
+                    let method2 = dual_method_ctx
+                        .as_ref()
+                        .map(|ctx| {
+                            classify_host_method(
+                                ctx,
+                                canonical(conn2.remote_address()),
+                                is_rev2,
+                                is_bday2,
+                            )
+                        })
+                        .unwrap_or(dual_method);
+                    match open_lane(&conn2, s.session_id, SessionLane::Control).await {
+                        Ok(send2) => {
+                            let old = match via2 {
+                                Via::Direct => primary_slot.take(),
+                                Via::DirectAlt => alt_slot.take(),
+                                Via::Relay => unreachable!(),
+                            };
+                            if let Some(mut old_slot) = old {
+                                s.paths.detach_slot(via2);
+                                old_slot.tasks.clear();
+                                old_slot.conn.close(0u32.into(), b"replaced");
+                                drop(old_slot._aux_ep.take());
                             }
-                            Err(_) => {
-                                conn2.close(0u32.into(), b"lanes");
+                            info!(
+                                session_id = s.session_id,
+                                slot = ?via2,
+                                peer = %conn2.remote_address(),
+                                kind = kind2.label(),
+                                method = method2,
+                                "secondary direct path attached"
+                            );
+                            let mut tasks2 = Vec::new();
+                            tasks2.push(OwnedTask(tokio::spawn(accept_direct_via(
+                                conn2.clone(),
+                                s.session_id,
+                                s.feed.clone(),
+                                Some(first2),
+                                via2,
+                            ))));
+                            tasks2.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
+                                via2,
+                                conn2.clone(),
+                                send2,
+                                kind2,
+                            ))));
+                            let slot = ActiveSlot {
+                                conn: conn2,
+                                kind: kind2,
+                                method: method2,
+                                tasks: tasks2,
+                                _aux_ep: aux_ep2,
+                            };
+                            match via2 {
+                                Via::Direct => primary_slot = Some(slot),
+                                Via::DirectAlt => alt_slot = Some(slot),
+                                Via::Relay => unreachable!(),
                             }
+                            last_attached_via = via2;
+                            let now = Instant::now();
+                            let sw = if sel.media() == via2 {
+                                sel.broken_via(via2, now)
+                            } else {
+                                None
+                            };
+                            sel.reset_slot(via2, kind2);
+                            update_host_debug(&s.debug, &s.paths, &sel, now);
+                            sw
                         }
-                    } else {
-                        conn2.close(0u32.into(), b"lost");
+                        Err(_) => {
+                            conn2.close(0u32.into(), b"lanes");
+                            drop(aux_ep2);
+                            None
+                        }
                     }
+                } else {
+                    None
                 }
-                None
             }
             ans = s.answers.recv() => {
                 let Some(ans) = ans else {
@@ -1465,10 +1767,8 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                         .as_ref()
                         .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
                 let missing_bypass = s.link.hub.alt_endpoint().is_some() && !has_bypass;
-                let best_direct_rtt = [sel.rtt(Via::Direct), sel.rtt(Via::DirectAlt)]
-                    .into_iter()
-                    .flatten()
-                    .reduce(f64::min);
+                let best_direct_rtt =
+                    effective_direct_rtt_ms(&sel, primary_slot.as_ref(), alt_slot.as_ref());
                 let high_latency = best_direct_rtt.is_some_and(|r| r >= UPGRADE_HIGH_RTT_MS);
 
                 if missing_bypass || high_latency {
@@ -1480,6 +1780,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     upgrade_rx = Some(done_rx);
 
                     let hub = s.link.hub.clone();
+                    let peer_key = s.peer_key;
                     let observed = s.link.observed;
                     let session_id = s.session_id;
                     let out = s.out.clone();
@@ -1487,13 +1788,30 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     _upgrade_task = Some(OwnedTask(tokio::spawn(async move {
                         let (p_nat, a_nat, up_ours) =
                             gather_host_nat_and_candidates(&hub, observed, up_round).await;
-                        let eff_nat = if p_nat.kind != NatKind::Unknown {
-                            &p_nat
-                        } else if let Some(ref an) = a_nat {
-                            an
-                        } else {
-                            &p_nat
-                        };
+                        let alt_kind = hub.alt_endpoint().map(|a| a.kind);
+                        let eff_nat = select_effective_nat(
+                            hub.primary_kind,
+                            &p_nat,
+                            alt_kind,
+                            a_nat.as_ref(),
+                        );
+                        let disp_obs = select_display_observed(
+                            hub.primary_kind,
+                            &p_nat,
+                            alt_kind,
+                            a_nat.as_ref(),
+                        );
+                        {
+                            let mut d = debug.lock().unwrap();
+                            d.observed_addr = Some(canonical_addr(disp_obs));
+                            d.nat_type = Some(eff_nat.kind.label().to_string());
+                            d.port_mapped_addr = p_nat
+                                .port_mapped
+                                .or_else(|| a_nat.as_ref().and_then(|a| a.port_mapped))
+                                .map(canonical_addr);
+                            d.local_candidates =
+                                up_ours.iter().copied().map(canonical_addr).collect();
+                        }
                         debug!(
                             session_id,
                             round = up_round,
@@ -1515,6 +1833,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                         }
                         let up_est = establish(
                             &hub,
+                            &peer_key,
                             session_id,
                             &mut ans_rx,
                             &debug,
@@ -1522,7 +1841,6 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                             eff_nat,
                             &up_ours,
                             offering,
-                            true,
                         )
                         .await;
                         let _ = done_tx.send(up_est);
@@ -1550,27 +1868,51 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                         (None, _) => Some(Via::Direct),
                         (_, None) => Some(Via::DirectAlt),
                         (Some(p), Some(a)) => {
+                            let slot_rtt = |via: Via, sl: &ActiveSlot| -> f64 {
+                                sel.rtt(via).unwrap_or_else(|| {
+                                    (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)
+                                })
+                            };
+                            let est_rtt = (est_up.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
                             let media = sel.media();
                             if media == Via::Direct {
+                                let a_rtt = slot_rtt(Via::DirectAlt, a);
                                 if a.kind != PathKind::PhysicalBypass
                                     || est_up.kind == PathKind::PhysicalBypass
+                                    || est_rtt + 25.0 < a_rtt
                                 {
                                     Some(Via::DirectAlt)
                                 } else {
                                     None
                                 }
                             } else if media == Via::DirectAlt {
+                                let p_rtt = slot_rtt(Via::Direct, p);
                                 if p.kind != PathKind::PhysicalBypass
                                     || est_up.kind == PathKind::PhysicalBypass
+                                    || est_rtt + 25.0 < p_rtt
                                 {
                                     Some(Via::Direct)
                                 } else {
                                     None
                                 }
-                            } else if p.kind != PathKind::PhysicalBypass {
-                                Some(Via::Direct)
                             } else {
-                                Some(Via::DirectAlt)
+                                let p_eff = slot_rtt(Via::Direct, p)
+                                    - if p.kind == PathKind::PhysicalBypass {
+                                        30.0
+                                    } else {
+                                        0.0
+                                    };
+                                let a_eff = slot_rtt(Via::DirectAlt, a)
+                                    - if a.kind == PathKind::PhysicalBypass {
+                                        30.0
+                                    } else {
+                                        0.0
+                                    };
+                                if p_eff >= a_eff {
+                                    Some(Via::Direct)
+                                } else {
+                                    Some(Via::DirectAlt)
+                                }
                             }
                         }
                     };
@@ -1626,35 +1968,48 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                                     Via::DirectAlt => alt_slot = Some(new_slot),
                                     Via::Relay => unreachable!(),
                                 }
+                                last_attached_via = via;
                                 sel.reset_slot(via, up_kind);
                                 attached = true;
 
                                 if primary_slot.is_some() && alt_slot.is_some() {
-                                    for (c, _, _) in est_up.leftovers.drain(..) {
-                                        c.close(0u32.into(), b"lost");
+                                    for mut lo in est_up.leftovers.drain(..) {
+                                        lo.conn.close(0u32.into(), b"lost");
+                                        drop(lo.aux_ep.take());
                                     }
                                     est_up.arrived = None;
                                     est_up._offering = None;
                                     est_up._expecting = None;
                                     est_up._arrived_fwd = None;
                                     est_up._rev_task = None;
+                                    est_up._explore_task = None;
+                                    est_up.method_ctx = None;
                                 } else {
                                     dual_method = up_method;
-                                    for (c, k, pre) in est_up.leftovers.drain(..) {
-                                        pending_conns.push(c.clone());
-                                        secondary_waiters.spawn(accept_secondary_control(c, k, pre));
+                                    dual_method_ctx = est_up.method_ctx.take();
+                                    for lo in est_up.leftovers.drain(..) {
+                                        pending_conns.push(lo.conn.clone());
+                                        secondary_waiters.spawn(accept_secondary_control(
+                                            lo.conn,
+                                            lo.kind,
+                                            lo.is_reverse,
+                                            lo.is_birthday,
+                                            lo.pre,
+                                            lo.aux_ep,
+                                        ));
                                     }
                                     arrived = est_up.arrived.take();
                                     hold_offering = est_up._offering.take();
                                     hold_expecting = est_up._expecting.take();
                                     hold_arrived_fwd = est_up._arrived_fwd.take();
                                     hold_rev_task = est_up._rev_task.take();
+                                    hold_explore_task = est_up._explore_task.take();
                                     dual_window_open =
                                         arrived.is_some() || !pending_conns.is_empty();
                                     if dual_window_open {
-                                        dual_deadline
-                                            .as_mut()
-                                            .reset(Instant::now() + DUAL_ATTACH_WINDOW);
+                                        let up_deadline = (est_up.round_start + ROUND_FINALIZE_WINDOW)
+                                            .max(Instant::now() + MIN_DUAL_ATTACH_TAIL);
+                                        dual_deadline.as_mut().reset(up_deadline);
                                     }
                                 }
 
@@ -1667,17 +2022,31 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                             }
                             Err(_) => {
                                 est_up.conn.close(0u32.into(), b"lanes");
-                                for (c, _, _) in est_up.leftovers.drain(..) {
-                                    c.close(0u32.into(), b"lost");
+                                drop(est_up._aux_ep.take());
+                                for mut lo in est_up.leftovers.drain(..) {
+                                    lo.conn.close(0u32.into(), b"lost");
+                                    drop(lo.aux_ep.take());
                                 }
                             }
                         }
                     } else {
                         est_up.conn.close(0u32.into(), b"lost");
-                        for (c, _, _) in est_up.leftovers.drain(..) {
-                            c.close(0u32.into(), b"lost");
+                        drop(est_up._aux_ep.take());
+                        for mut lo in est_up.leftovers.drain(..) {
+                            lo.conn.close(0u32.into(), b"lost");
+                            drop(lo.aux_ep.take());
                         }
                     }
+                }
+
+                if attached && !dual_window_open {
+                    save_best_host_hint(
+                        &s.link.hub,
+                        &s.peer_key,
+                        &sel,
+                        primary_slot.as_ref(),
+                        alt_slot.as_ref(),
+                    );
                 }
 
                 let has_bypass_now = primary_slot
@@ -1686,7 +2055,12 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     || alt_slot
                         .as_ref()
                         .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
-                if attached && has_bypass_now {
+                let best_direct_rtt_now =
+                    effective_direct_rtt_ms(&sel, primary_slot.as_ref(), alt_slot.as_ref());
+                if attached
+                    && has_bypass_now
+                    && best_direct_rtt_now.is_some_and(|r| r < UPGRADE_HIGH_RTT_MS)
+                {
                     upgrade_step = 0;
                 } else {
                     upgrade_step = (upgrade_step + 1).min(UPGRADE_BACKOFF.len() - 1);
@@ -1803,6 +2177,15 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 s.debug.lock().unwrap().direct_method = Some(m.to_string());
             }
             update_host_debug(&s.debug, &s.paths, &sel, Instant::now());
+            if sw.to.is_direct() && !dual_window_open {
+                save_best_host_hint(
+                    &s.link.hub,
+                    &s.peer_key,
+                    &sel,
+                    primary_slot.as_ref(),
+                    alt_slot.as_ref(),
+                );
+            }
         }
     }
 
@@ -1814,6 +2197,8 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
         &mut hold_expecting,
         &mut hold_arrived_fwd,
         &mut hold_rev_task,
+        &mut hold_explore_task,
+        &mut dual_method_ctx,
         &mut secondary_waiters,
         &mut pending_conns,
         None,
@@ -1841,19 +2226,85 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     true
 }
 
+fn save_best_host_hint(
+    hub: &DirectHub,
+    peer_key: &[u8; 32],
+    sel: &Selector,
+    primary_slot: Option<&ActiveSlot>,
+    alt_slot: Option<&ActiveSlot>,
+) {
+    let slot_score = |via: Via, sl: &ActiveSlot| -> f64 {
+        let rtt = sel
+            .rtt(via)
+            .unwrap_or_else(|| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1));
+        rtt - if sl.kind == PathKind::PhysicalBypass {
+            30.0
+        } else {
+            0.0
+        }
+    };
+    let chosen = match sel.media() {
+        Via::Direct => primary_slot
+            .map(|sl| (Via::Direct, sl))
+            .or_else(|| alt_slot.map(|sl| (Via::DirectAlt, sl))),
+        Via::DirectAlt => alt_slot
+            .map(|sl| (Via::DirectAlt, sl))
+            .or_else(|| primary_slot.map(|sl| (Via::Direct, sl))),
+        Via::Relay => match (primary_slot, alt_slot) {
+            (Some(p), Some(a)) => {
+                if slot_score(Via::Direct, p) <= slot_score(Via::DirectAlt, a) {
+                    Some((Via::Direct, p))
+                } else {
+                    Some((Via::DirectAlt, a))
+                }
+            }
+            (Some(p), None) => Some((Via::Direct, p)),
+            (None, Some(a)) => Some((Via::DirectAlt, a)),
+            (None, None) => None,
+        },
+    };
+    if let Some((via, sl)) = chosen {
+        let rtt_ms = sel
+            .rtt(via)
+            .unwrap_or_else(|| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1));
+        hub.direct_hints().save(
+            peer_key,
+            DirectPathHint::new(sl.kind, sl.conn.remote_address(), sl.method, rtt_ms),
+        );
+    }
+}
+
+fn effective_direct_rtt_ms(
+    sel: &Selector,
+    primary_slot: Option<&ActiveSlot>,
+    alt_slot: Option<&ActiveSlot>,
+) -> Option<f64> {
+    let p_rtt = sel
+        .rtt(Via::Direct)
+        .or_else(|| primary_slot.map(|sl| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)));
+    let a_rtt = sel
+        .rtt(Via::DirectAlt)
+        .or_else(|| alt_slot.map(|sl| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)));
+    [p_rtt, a_rtt].into_iter().flatten().reduce(f64::min)
+}
+
 fn update_host_debug(
     debug: &Mutex<HostDirectState>,
     paths: &Paths,
     sel: &Selector,
     now: Instant,
 ) {
+    let (active_via, standby_via) = match paths.active_direct_via() {
+        Some(Via::DirectAlt) => (Via::DirectAlt, Via::Direct),
+        _ => (Via::Direct, Via::DirectAlt),
+    };
     let mut d = debug.lock().unwrap();
     d.selector_relay_rtt_ms = sel.rtt(Via::Relay);
-    d.selector_direct_rtt_ms = sel.rtt(Via::Direct);
-    d.selector_alt_direct_rtt_ms = sel.rtt(Via::DirectAlt);
+    d.selector_direct_rtt_ms = sel.rtt(active_via);
+    d.selector_alt_direct_rtt_ms = sel.rtt(standby_via);
     d.selector_relay_score_ms = sel.score_ms(Via::Relay, now);
-    d.selector_direct_score_ms = sel.score_ms(Via::Direct, now);
-    d.selector_alt_direct_score_ms = sel.score_ms(Via::DirectAlt, now);
+    d.selector_direct_score_ms = sel.score_ms(active_via, now);
+    d.selector_alt_direct_score_ms = sel.score_ms(standby_via, now);
     d.media_path = if sel.media().is_direct() {
         "direct".into()
     } else {
@@ -1896,8 +2347,24 @@ mod tests {
         let want = second.stable_id();
         let (tx, mut arrived) = mpsc::channel(2);
         tokio::spawn(async move {
-            tx.send((first, PathKind::System, false)).await.unwrap();
-            tx.send((second, PathKind::System, false)).await.unwrap();
+            tx.send(HostCandidate {
+                conn: first,
+                kind: PathKind::System,
+                is_reverse: false,
+                is_birthday: false,
+                aux_ep: None,
+            })
+            .await
+            .unwrap();
+            tx.send(HostCandidate {
+                conn: second,
+                kind: PathKind::System,
+                is_reverse: false,
+                is_birthday: false,
+                aux_ep: None,
+            })
+            .await
+            .unwrap();
         });
         let controller = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1905,15 +2372,16 @@ mod tests {
             lane.write_all(b"lane").await.unwrap();
             lane
         };
+        let first_arrived = Notify::new();
         let (got, _lane) = tokio::join!(
             tokio::time::timeout(
                 Duration::from_secs(5),
-                chosen_with_leftovers(&mut arrived)
+                chosen_with_leftovers(&mut arrived, &first_arrived)
             ),
             controller
         );
-        let (conn, _kind, _is_rev, mut stream, _leftovers) = got.unwrap().unwrap();
-        assert_eq!(conn.stable_id(), want);
+        let (win, mut stream, _leftovers) = got.unwrap().unwrap();
+        assert_eq!(win.conn.stable_id(), want);
         let mut b = [0u8; 4];
         stream.read_exact(&mut b).await.unwrap();
         assert_eq!(&b, b"lane");
@@ -1921,8 +2389,89 @@ mod tests {
 
     #[tokio::test]
     async fn no_connection_no_choice() {
-        let (tx, mut arrived) = mpsc::channel::<(Connection, PathKind, bool)>(1);
+        let (tx, mut arrived) = mpsc::channel::<HostCandidate>(1);
         drop(tx);
-        assert!(chosen_with_leftovers(&mut arrived).await.is_none());
+        let first_arrived = Notify::new();
+        assert!(chosen_with_leftovers(&mut arrived, &first_arrived)
+            .await
+            .is_none());
+    }
+
+    #[test]
+    fn host_birthday_role_mirrors_controller_for_all_nat_pairs() {
+        assert_eq!(
+            select_host_birthday_role(NatKind::Unknown, NatKind::Unknown, 1, false),
+            BirthdayRole::None
+        );
+        assert_eq!(
+            select_host_birthday_role(NatKind::Unknown, NatKind::Unknown, 1, true),
+            BirthdayRole::Both
+        );
+        assert_eq!(
+            select_host_birthday_role(NatKind::Cone, NatKind::Unknown, 1, true),
+            BirthdayRole::SprayAsCone
+        );
+        assert_eq!(
+            select_host_birthday_role(NatKind::Unknown, NatKind::Unknown, 2, false),
+            BirthdayRole::Both
+        );
+        assert_eq!(
+            select_host_birthday_role(NatKind::Unknown, NatKind::Cone, 2, false),
+            BirthdayRole::ProbeAsSymmetric
+        );
+        assert_eq!(
+            select_host_birthday_role(NatKind::Cone, NatKind::Unknown, 2, false),
+            BirthdayRole::SprayAsCone
+        );
+    }
+
+    #[tokio::test]
+    async fn update_host_debug_aligns_selector_slots_when_media_on_direct_alt() {
+        let (relay, _relay_peer) = quic_pair().await;
+        let (d0, _d0_peer) = quic_pair().await;
+        let (d1, _d1_peer) = quic_pair().await;
+        let paths = Paths::new(relay);
+
+        let m0 = tokio::spawn(paths.attach_slot(
+            Via::Direct,
+            d0.clone(),
+            d0.open_uni().await.unwrap(),
+            PathKind::System,
+        ));
+        let m1 = tokio::spawn(paths.attach_slot(
+            Via::DirectAlt,
+            d1.clone(),
+            d1.open_uni().await.unwrap(),
+            PathKind::PhysicalBypass,
+        ));
+
+        let mut sel = Selector::default();
+        sel.set_path_kind(Via::Direct, PathKind::System);
+        sel.set_path_kind(Via::DirectAlt, PathKind::PhysicalBypass);
+        let mut now = Instant::now();
+        for _ in 0..4 {
+            now += PROBE_EVERY;
+            sel.sample(Via::Relay, 250.0, now);
+            sel.sample(Via::Direct, 190.0, now);
+            sel.sample(Via::DirectAlt, 25.0, now);
+            if let Some(sw) = sel.decide(now) {
+                paths.set_media(sw.to);
+            }
+        }
+        assert_eq!(sel.media(), Via::DirectAlt);
+        assert_eq!(paths.active_direct_via(), Some(Via::DirectAlt));
+
+        let dbg = Mutex::new(HostDirectState::default());
+        update_host_debug(&dbg, &paths, &sel, now);
+        let state = dbg.lock().unwrap().clone();
+        assert_eq!(state.active_direct_kind.as_deref(), Some("physical_bypass"));
+        assert_eq!(state.alt_direct_kind.as_deref(), Some("system"));
+        assert_eq!(state.selector_direct_rtt_ms, Some(25.0));
+        assert_eq!(state.selector_alt_direct_rtt_ms, Some(190.0));
+        assert_eq!(state.selector_direct_score_ms, Some(25.0));
+        assert_eq!(state.selector_alt_direct_score_ms, Some(190.0));
+
+        m0.abort();
+        m1.abort();
     }
 }

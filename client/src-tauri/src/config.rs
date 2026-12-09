@@ -401,6 +401,34 @@ static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
     watch::Sender::new(new_link_with_proxy(&s.server, &s.server_fp, &s.proxy))
 });
 
+fn direct_hints_path() -> Option<PathBuf> {
+    #[cfg(all(windows, not(test)))]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(
+                PathBuf::from(local)
+                    .join("Airhand Plus")
+                    .join("direct-hints.json"),
+            );
+        }
+        Some(path()?.parent()?.join("direct-hints.json"))
+    }
+    #[cfg(all(not(windows), not(test)))]
+    {
+        Some(path()?.parent()?.join("direct-hints.json"))
+    }
+    #[cfg(test)]
+    {
+        None
+    }
+}
+
+static DIRECT_HINTS: LazyLock<Arc<dyn airhand_link::direct::DirectPathStore>> =
+    LazyLock::new(|| match direct_hints_path() {
+        Some(p) => Arc::new(airhand_link::direct::FileDirectPathStore::new(p)),
+        None => Arc::new(airhand_link::direct::MemoryDirectPathStore::default()),
+    });
+
 fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
     let proxy = proxy_config();
     new_link_with_proxy(server, fp, &proxy)
@@ -416,6 +444,7 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
                     .with_socks5_proxy(socks5.clone())
                     .with_smart_tun_routing(proxy.smart_tun_routing)
                     .with_app_version(env!("CARGO_PKG_VERSION"))
+                    .with_direct_path_store(Arc::clone(&DIRECT_HINTS))
             })
             .unwrap_or_else(|e| {
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
@@ -428,6 +457,7 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
                     socks5_proxy: socks5,
                     smart_tun_routing: proxy.smart_tun_routing,
                     app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    direct_hints: Arc::clone(&DIRECT_HINTS),
                 }
             }),
     )

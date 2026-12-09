@@ -38,6 +38,7 @@ pub struct LinkConfig {
     pub socks5_proxy: Option<Socks5Proxy>,
     pub smart_tun_routing: bool,
     pub app_version: Option<String>,
+    pub direct_hints: Arc<dyn crate::direct::DirectPathStore>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -108,6 +109,7 @@ impl LinkConfig {
             socks5_proxy: None,
             smart_tun_routing: true,
             app_version: None,
+            direct_hints: Arc::new(crate::direct::MemoryDirectPathStore::default()),
         })
     }
 
@@ -136,6 +138,14 @@ impl LinkConfig {
         if let Trust::FirstUse(_) = self.trust {
             self.trust = Trust::FirstUse(store);
         }
+        self
+    }
+
+    pub fn with_direct_path_store(
+        mut self,
+        store: Arc<dyn crate::direct::DirectPathStore>,
+    ) -> Self {
+        self.direct_hints = store;
         self
     }
 
