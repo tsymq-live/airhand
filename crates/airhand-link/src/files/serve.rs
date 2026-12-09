@@ -16,7 +16,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::AbortHandle;
 use tracing::debug;
 
-use super::{Inner, Provider};
+use super::{Inner, Provider, matches_offered_root};
 use crate::lanes::open_lane;
 use crate::secure::Sealer;
 
@@ -126,7 +126,12 @@ pub(super) fn withdraw(inner: &Arc<Inner>) {
     inner.pending.send_replace(None);
 }
 
-fn find_in_local(l: &Local, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
+fn find_in_local(
+    l: &Local,
+    clip: u32,
+    path: &[String],
+    kind: FileKind,
+) -> Result<Arc<Offer>, FileError> {
     if !valid_path(path) {
         return Err(FileError::Invalid);
     }
@@ -135,18 +140,14 @@ fn find_in_local(l: &Local, clip: u32, path: &[String]) -> Result<Arc<Offer>, Fi
         .iter()
         .find(|o| o.clip == clip)
         .ok_or(FileError::Expired)?;
-    if !offer.items.iter().any(|i| i.path.first() == path.first()) {
+    if !offer
+        .items
+        .iter()
+        .any(|i| matches_offered_root(i, path, kind))
+    {
         return Err(FileError::NotFound);
     }
     Ok(offer.clone())
-}
-
-fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
-    if !valid_path(path) {
-        return Err(FileError::Invalid);
-    }
-    let l = inner.local.lock().unwrap();
-    find_in_local(&l, clip, path)
 }
 
 pub(super) fn list(
@@ -158,13 +159,11 @@ pub(super) fn list(
     cursor: u32,
 ) {
     let (offer, permit) = {
-        let Ok(offer) = find(inner, clip, &path) else {
-            return inner.send(listing_error(
-                req,
-                find(inner, clip, &path).err().unwrap_or(FileError::Invalid),
-            ));
-        };
         let l = inner.local.lock().unwrap();
+        let offer = match find_in_local(&l, clip, &path, FileKind::Dir) {
+            Ok(o) => o,
+            Err(e) => return inner.send(listing_error(req, e)),
+        };
         let Ok(permit) = l.list_permits.clone().try_acquire_owned() else {
             return inner.send(listing_error(req, FileError::Busy));
         };
@@ -316,7 +315,7 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
             return Err(FileError::Invalid);
         }
         let mut l = inner.local.lock().unwrap();
-        let offer = find_in_local(&l, req.clip, &req.path)?;
+        let offer = find_in_local(&l, req.clip, &req.path, FileKind::File)?;
         if l.last_fetch.is_some_and(|last| fetch <= last) {
             return Err(FileError::Invalid);
         }
