@@ -9,7 +9,7 @@
 Airhand Plus combines **host** and **controller** in one binary. Devices connect via a self-hosted **relay server** (single-node or multi-node edge relays) using 6-digit **control codes** or signed-in accounts with bound hosts.
 
 > [!NOTE]
-> **WIP (0.4.2):** Build relay/edge nodes, clients, and `airhand-web` from the same **v12** revision (`SIGNAL_VERSION = 12`, `SESSION_VERSION = 2`). Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> **WIP (0.5.0):** Build relay/edge nodes, clients, and `airhand-web` from the same **v13** revision (`SIGNAL_VERSION = 13`, `SESSION_VERSION = 3`). Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
 ## Performance
 

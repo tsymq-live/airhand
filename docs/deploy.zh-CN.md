@@ -4,7 +4,7 @@
 
 ## 中转服务器
 
-监听 **UDP 4433**（QUIC 信令/中转）与 **TCP 8091**（单端口兼顾 HTTP/HTTPS，在 `/` 提供软件官网、在 `/api/*` 提供账号接口、在 `/manage` 提供 `admin/` 管理后台，Compose 默认 1:1 映射宿主机 `TCP 8091`）。首次启动会在 `data/` 下生成自签名证书与 `airhand.db`——**请保留 `data/`**（存证书指纹身份、固定/作废控制码及账号/节点表）。启动后访问 `https://<地址>:8091`（或 `http://`）查看软件官网，访问 `/manage`（`/manage/setup`）完成初始化。请同步升级服务端、`web/` 与客户端（信令 v12 / [帧流](architecture.zh-CN.md#帧流与参考帧失效)），升级前备份 `data/`（库结构升级后无法直接回退）。
+监听 **UDP 4433**（QUIC 信令/中转）与 **TCP 8091**（单端口兼顾 HTTP/HTTPS，在 `/` 提供软件官网、在 `/api/*` 提供账号接口、在 `/manage` 提供 `admin/` 管理后台，Compose 默认 1:1 映射宿主机 `TCP 8091`）。首次启动会在 `data/` 下生成自签名证书与 `airhand.db`——**请保留 `data/`**（存证书指纹身份、固定/作废控制码及账号/节点表）。启动后访问 `https://<地址>:8091`（或 `http://`）查看软件官网，访问 `/manage`（`/manage/setup`）完成初始化。请同步升级服务端、`web/` 与客户端（信令 v13 / [帧流](architecture.zh-CN.md#帧流与参考帧失效)），升级前备份 `data/`（库结构升级后无法直接回退）。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -69,9 +69,9 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 
 ## 镜像与升级
 
-每次发布提供 `linux/amd64` 与 `linux/arm64` 镜像：`ghcr.io/tsymq-live/airhand-plus-server`（`docker-compose.yml`）与 `ghcr.io/tsymq-live/airhand-plus-web`（`web/docker-compose.yml`），含版本标签（`0.4.2`、`0.4.2-rc.1`）、次版本标签（`0.4`）和 `latest`。
+每次发布提供 `linux/amd64` 与 `linux/arm64` 镜像：`ghcr.io/tsymq-live/airhand-plus-server`（`docker-compose.yml`）与 `ghcr.io/tsymq-live/airhand-plus-web`（`web/docker-compose.yml`），含版本标签（`0.5.0`、`0.5.0-rc.1`）、次版本标签（`0.5`）和 `latest`。
 
 - **升级**（先备份中转 `data/`）：`docker compose pull && docker compose up -d`
-- **固定版本**：在 `.env`（网页控制台为 `web/.env`）写入 `AIRHAND_VERSION=0.4.2`
+- **固定版本**：在 `.env`（网页控制台为 `web/.env`）写入 `AIRHAND_VERSION=0.5.0`
 - **源码构建**：`docker compose up -d --build`
 - **直接运行**：`docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8091:8091/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

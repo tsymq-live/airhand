@@ -6,7 +6,7 @@ import { IS_REMOTE_WINDOW } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useSessionBadge, useSessionTitle, useStore } from "../lib/store";
 import { IconClose, IconGrid, IconPlus } from "./Icons";
-import { CanvasHost } from "./SessionView";
+import { CanvasHost } from "./SessionShared";
 
 export function GridView() {
   const t = useT();

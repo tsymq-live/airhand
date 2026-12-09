@@ -9,7 +9,7 @@
 Airhand Plus 将**被控端**与**控制端**合二为一，通过自建**中转服务器**（单机或中心 + 多边缘中继）以 6 位**控制码**或登录账号绑定主机实现连接。
 
 > [!NOTE]
-> **开发中（0.4.2）：** 中转/边缘节点、客户端与 `airhand-web` 需基于同一 **v12** 版本构建（`SIGNAL_VERSION = 12`、`SESSION_VERSION = 2`），视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
+> **开发中（0.5.0）：** 中转/边缘节点、客户端与 `airhand-web` 需基于同一 **v13** 版本构建（`SIGNAL_VERSION = 13`、`SESSION_VERSION = 3`），视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
 ## 性能
 

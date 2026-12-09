@@ -1,11 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { AppLockOverlay } from "./components/AppLockOverlay";
-import { AuthDialog } from "./components/AuthDialog";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
-import { GridView } from "./components/GridView";
-import { Popouts } from "./components/PopoutView";
-import { SessionView } from "./components/SessionView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
@@ -33,6 +29,10 @@ import { isDesktop, store, useStore } from "./lib/store";
 
 markPlatform();
 
+const AuthDialog = lazy(() => import("./components/AuthDialog").then((m) => ({ default: m.AuthDialog })));
+const GridView = lazy(() => import("./components/GridView").then((m) => ({ default: m.GridView })));
+const Popouts = lazy(() => import("./components/PopoutView").then((m) => ({ default: m.Popouts })));
+const SessionView = lazy(() => import("./components/SessionView").then((m) => ({ default: m.SessionView })));
 const TerminalView = lazy(() => import("./components/TerminalView").then((m) => ({ default: m.TerminalView })));
 
 export function App() {
@@ -51,6 +51,9 @@ function Console() {
   const hasHostCode = useStore((s) => Boolean(s.settings?.host.code));
   const appLockEnabled = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const autoLockMinutes = useStore((s) => s.settings?.security.autoLockMinutes ?? 0);
+  const showAuthDialog = useStore((s) =>
+    Boolean(s.authModal) || Boolean(s.account?.pendingTicket && !(s.account?.signedIn && s.account?.user)),
+  );
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -187,20 +190,25 @@ function Console() {
   }, [appLockEnabled, autoLockMinutes, appLocked]);
 
   const active = sessions.find((s) => s.id === view);
+  const hasDesktop = sessions.some(isDesktop);
 
   if (IS_REMOTE_WINDOW) {
     return (
       <div className={`app remote-window ${immersive ? "immersive" : ""}`}>
         {!immersive && <TitleBar maximizable />}
         <main className="main">
-          {view === "grid" && sessions.some(isDesktop) ? (
-            <GridView />
+          {view === "grid" && hasDesktop ? (
+            <Suspense fallback={null}>
+              <GridView />
+            </Suspense>
           ) : active?.kind === "terminal" ? (
             <Suspense fallback={null}>
               <TerminalView key={active.id} s={active} />
             </Suspense>
           ) : active ? (
-            <SessionView key={active.id} s={active} />
+            <Suspense fallback={null}>
+              <SessionView key={active.id} s={active} />
+            </Suspense>
           ) : (
             <div className="stage">
               <div className="stage-overlay">
@@ -213,33 +221,49 @@ function Console() {
         </main>
         <ConfirmDialog />
         <AppLockOverlay />
-        <Popouts />
+        {hasDesktop && (
+          <Suspense fallback={null}>
+            <Popouts />
+          </Suspense>
+        )}
       </div>
     );
   }
 
-  const homeOnly = !immersive && !active && !(view === "grid" && sessions.some(isDesktop)) && sessions.length === 0;
+  const homeOnly = !immersive && !active && !(view === "grid" && hasDesktop) && sessions.length === 0;
 
   return (
     <div className={`app ${immersive ? "immersive" : ""} ${homeOnly ? "home-only" : ""}`}>
       {!immersive && !homeOnly && <TitleBar />}
       <main className="main">
-        {view === "grid" && sessions.some(isDesktop) ? (
-          <GridView />
+        {view === "grid" && hasDesktop ? (
+          <Suspense fallback={null}>
+            <GridView />
+          </Suspense>
         ) : active?.kind === "terminal" ? (
           <Suspense fallback={null}>
             <TerminalView key={active.id} s={active} />
           </Suspense>
         ) : active ? (
-          <SessionView key={active.id} s={active} />
+          <Suspense fallback={null}>
+            <SessionView key={active.id} s={active} />
+          </Suspense>
         ) : (
           <ConnectView integratedChrome={homeOnly} />
         )}
       </main>
       <ConfirmDialog />
-      <AuthDialog />
+      {showAuthDialog && (
+        <Suspense fallback={null}>
+          <AuthDialog />
+        </Suspense>
+      )}
       <AppLockOverlay />
-      <Popouts />
+      {hasDesktop && (
+        <Suspense fallback={null}>
+          <Popouts />
+        </Suspense>
+      )}
     </div>
   );
 }

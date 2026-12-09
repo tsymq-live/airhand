@@ -3,7 +3,7 @@
 #   查看证书指纹：docker compose logs airhand-plus | grep fingerprint
 #   升级：先备份 data/，再 docker compose pull && docker compose up -d
 #   从源码构建：docker compose up -d --build
-#   固定版本：在本目录的 .env 文件里写 AIRHAND_VERSION=0.4.2（见 docs/deploy.zh-CN.md 的“镜像与升级”）
+#   固定版本：在本目录的 .env 文件里写 AIRHAND_VERSION=0.5.0（见 docs/deploy.zh-CN.md 的“镜像与升级”）
 #   自定义端口：在 .env 或命令行设置 AIRHAND_PORT（默认 4433）和 AIRHAND_HTTP_PORT（默认 8091）；
 #              修改后台宿主机端口时建议同步设置 AIRHAND_API_URL=https://<服务器地址>:<端口>
 #   Linux 宿主机上先调大 UDP 缓冲区的上限（容器里改不了，见 docs/deploy.zh-CN.md）：

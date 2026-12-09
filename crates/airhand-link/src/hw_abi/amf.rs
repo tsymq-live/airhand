@@ -1,5 +1,4 @@
 use std::ffi::c_void;
-use std::mem::{align_of, offset_of, size_of};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -534,6 +533,8 @@ pub struct AmfComponentVtbl {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
+    use std::mem::{align_of, size_of};
+
     assert!(size_of::<AmfGuid>() == 16);
     assert!(size_of::<AmfSize>() == 8);
     assert!(size_of::<AmfRate>() == 8);
@@ -553,6 +554,7 @@ const _: () = {
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
+    use std::mem::offset_of;
 
     #[test]
     fn amf_offsets_and_vtables_match_win32_headers() {

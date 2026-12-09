@@ -71,14 +71,14 @@ Squash-merged PR titles follow [Conventional Commits](https://www.conventionalco
 ### Protocol versions
 
 Exact version integers in `crates/airhand-proto/src/lib.rs` (no ranges/capability bits; see [Protocol evolution](architecture.md#protocol-evolution)):
-- `SIGNAL_VERSION` (`12`): client↔relay handshake (`v11` added account auth/pushes; `v12` adds multi-node discovery, probing, Ed25519 relay tickets).
-- `SESSION_VERSION` (`2`): E2EE host↔controller handshake (`v2` adds custom virtual displays & unified privacy).
+- `SIGNAL_VERSION` (`13`): client↔relay handshake (`v12` added multi-node discovery, probing, Ed25519 relay tickets; `v13` moves to `airhand/2`, `ConnectOutcome`, and relay ticket v2).
+- `SESSION_VERSION` (`3`): E2EE host↔controller handshake (`v3` adds fixed 28-byte `VideoHeader`, `airhand-direct/2`, and unified session framing).
 
 Build all components from the same revision. Relay throughput bench: `cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture`.
 
 ### One protocol, four implementations
 
-`crates/airhand-proto/tests/v12.rs` pins v12/v2 wire bytes. Rust, TypeScript, Kotlin, and Swift share camelCase JSON (`cmd` / `type` / `kind` tags) validated against `crates/airhand-link/tests/protocol.json` and `client/tests/protocol-contract.ts` (`satisfies`). Regenerate after changes: `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol`.
+`crates/airhand-proto/tests/v13.rs` pins v13/v3 wire bytes. Rust, TypeScript, Kotlin, and Swift share camelCase JSON (`cmd` / `type` / `kind` tags) validated against `crates/airhand-link/tests/protocol.json` and `client/tests/protocol-contract.ts` (`satisfies`). Regenerate after changes: `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol`.
 
 ### Messages are types, not text
 
