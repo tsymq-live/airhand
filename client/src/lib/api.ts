@@ -231,13 +231,10 @@ export type Platform = "windows" | "mac" | "linux" | "android" | "ios";
 
 export type MicState =
   | "unsupported"
-  | "noDevice"
   | "ready"
   | "busy"
   | "failed"
-  | "steamMissing"
   | "preparing"
-  | "setupFailed"
   | "noDriver";
 
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";

@@ -704,7 +704,7 @@ async fn sleep_until(t: Option<Instant>) {
 mod tests {
     use super::*;
     use crate::secure::{Sealer, test_lane};
-    use airhand_proto::media::{self, HEADER_LEN};
+    use airhand_proto::media::{self, VIDEO_HEADER_LEN};
     use airhand_proto::session::Codec;
 
     fn sealed(s: &mut Sealer, body: &[u8]) -> Vec<u8> {
@@ -1232,7 +1232,7 @@ mod tests {
         let Some(Video::Frame(f)) = m.pop(Instant::now()) else {
             panic!()
         };
-        assert_eq!((f.data.len(), f.arrived), (HEADER_LEN + 1, 7));
+        assert_eq!((f.data.len(), f.arrived), (VIDEO_HEADER_LEN + 1, 7));
     }
 
     #[test]

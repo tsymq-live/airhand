@@ -615,9 +615,6 @@ function micHint(s: RemoteSession): string {
   switch (s.micState) {
     case "noDriver": return t("mic.noDriver");
     case "preparing": return t("mic.preparing");
-    case "noDevice": return t("mic.noDevice");
-    case "steamMissing": return t("mic.steamMissing");
-    case "setupFailed": return t("mic.setupFailed", { detail: s.micDetail ?? "—" });
     case "busy": return t("mic.busy");
     case "failed": return t("mic.failed", { device, detail: s.micDetail ?? "—" });
     default: {

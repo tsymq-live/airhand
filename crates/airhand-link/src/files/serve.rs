@@ -103,7 +103,15 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
     };
     debug!(clip, items = items.len(), "offering clipboard files");
     inner.pending.send_replace(Some(clip));
-    inner.send(FileMsg::Offer { clip, items, png });
+    let msg = if png {
+        FileMsg::ImageOffer {
+            clip,
+            size: items[0].size,
+        }
+    } else {
+        FileMsg::Offer { clip, items }
+    };
+    inner.send(msg);
     Some(clip)
 }
 

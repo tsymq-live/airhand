@@ -677,10 +677,7 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   s.onEvent({ type: "mic", state: "noDriver", detail: "usbip-win2 is not installed" });
   assert.equal(s.micDetail, "usbip-win2 is not installed");
   s.onEvent({ type: "mic", state: "preparing", detail: null });
-  s.onEvent({ type: "mic", state: "steamMissing", detail: null });
-  s.onEvent({ type: "mic", state: "noDevice", detail: null });
-  s.onEvent({ type: "mic", state: "setupFailed", detail: "restart required" });
-  assert.equal(s.micDetail, "restart required");
+  assert.equal(s.micDetail, null);
   assert.deepEqual(mics(), [true]);
   assert.deepEqual(capture, []);
   s.onEvent({ type: "mic", state: "ready", detail: null });

@@ -4,9 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::{
-    DIRECT_CAP_BIDIR, DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectOffer,
-};
+use airhand_proto::session::DirectOffer;
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint};
 use tokio::sync::{Notify, Semaphore, mpsc};
@@ -17,9 +15,7 @@ use tracing::{debug, info, warn};
 use super::birthday::{controller_probe, spray_ports};
 use super::nat::{NatKind, NatProfile, probe_nat};
 use super::portmap::PortMapper;
-use super::punch::{
-    LEGACY_PUNCH, PunchKind, PunchPacket, derive_token, sequential_ports,
-};
+use super::punch::{PunchKind, PunchPacket, derive_token, sequential_ports};
 use super::tls::{self, Cert, SERVER_NAME, client_config};
 use super::{
     NetworkBucket, Paths, Punch, candidates, canonical, is_global_unicast_ipv6,
@@ -242,9 +238,8 @@ fn select_ctrl_birthday_role(
     ctrl_kind: NatKind,
     host_kind: NatKind,
     round: u32,
-    both_birthday: bool,
 ) -> BirthdayRole {
-    if !both_birthday || round < 2 {
+    if round < 2 {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -453,7 +448,7 @@ pub(crate) async fn run(s: Session) {
             round: offer.round,
             addrs: ours.clone(),
             cert: cert.fingerprint,
-            nat: Some(effective_nat.to_wire(true, true)),
+            nat: effective_nat.to_wire(),
         });
 
         let conn_res = tokio::select! {
@@ -542,7 +537,7 @@ pub(crate) async fn run(s: Session) {
 
         let mut pending_upgrade: Option<DirectOffer> = None;
         if let Some(sec) = secondary.take() {
-            let mut aborted_legacy = false;
+            let mut offers_closed = false;
             tokio::select! {
                 () = tokio::time::sleep(SECONDARY_ATTACH_DELAY) => {}
                 e = slot_closed(&primary_slot) => {
@@ -552,17 +547,17 @@ pub(crate) async fn run(s: Session) {
                 }
                 o = recv_newer_offer(&mut offers, last_round) => {
                     match o {
-                        Some(up) if is_host_bidir(&up) => {
+                        Some(up) => {
                             pending_upgrade = Some(up);
                         }
-                        other => {
-                            next = other;
-                            aborted_legacy = true;
+                        None => {
+                            next = None;
+                            offers_closed = true;
                         }
                     }
                 }
             }
-            if aborted_legacy {
+            if offers_closed {
                 close_dial_win(sec, b"closed");
                 detach_all_slots(
                     &mut primary_slot,
@@ -632,11 +627,6 @@ pub(crate) async fn run(s: Session) {
                 },
             };
 
-            if !is_host_bidir(&incoming_offer) {
-                next = Some(incoming_offer);
-                break 'connected;
-            }
-
             'upgrade: loop {
                 if incoming_offer.round <= last_round {
                     break 'upgrade;
@@ -664,12 +654,12 @@ pub(crate) async fn run(s: Session) {
                                     sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                                 }
                                 o = recv_newer_offer(&mut offers, last_round) => match o {
-                                    Some(n) if is_host_bidir(&n) => {
+                                    Some(n) => {
                                         incoming_offer = n;
                                         continue 'upgrade;
                                     }
-                                    other => {
-                                        next = other;
+                                    None => {
+                                        next = None;
                                         break 'connected;
                                     }
                                 }
@@ -686,7 +676,7 @@ pub(crate) async fn run(s: Session) {
                 last_round = up_offer.round;
                 last_offer_at = Some(Instant::now());
 
-                let mut next_bidir_offer: Option<DirectOffer> = None;
+                let mut next_offer: Option<DirectOffer> = None;
                 let conn_res = {
                     let upgrade_fut = async {
                         let (p_nat, a_nat, up_ours) = gather_ctrl_nat_and_candidates(
@@ -744,7 +734,7 @@ pub(crate) async fn run(s: Session) {
                             round: up_offer.round,
                             addrs: up_ours.clone(),
                             cert: cert.fingerprint,
-                            nat: Some(eff_nat.to_wire(true, true)),
+                            nat: eff_nat.to_wire(),
                         });
 
                         let res = connect_round(
@@ -783,12 +773,12 @@ pub(crate) async fn run(s: Session) {
                                 sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                             }
                             o = recv_newer_offer(&mut offers, last_round) => match o {
-                                Some(n) if is_host_bidir(&n) => {
-                                    next_bidir_offer = Some(n);
+                                Some(n) => {
+                                    next_offer = Some(n);
                                     break None;
                                 }
-                                other => {
-                                    next = other;
+                                None => {
+                                    next = None;
                                     break 'connected;
                                 }
                             }
@@ -797,7 +787,7 @@ pub(crate) async fn run(s: Session) {
                 };
 
                 let Some(conn_res) = conn_res else {
-                    if let Some(n) = next_bidir_offer {
+                    if let Some(n) = next_offer {
                         incoming_offer = n;
                         continue 'upgrade;
                     }
@@ -894,13 +884,6 @@ pub(crate) async fn run(s: Session) {
             return;
         }
     }
-}
-
-fn is_host_bidir(offer: &DirectOffer) -> bool {
-    offer
-        .nat
-        .as_ref()
-        .is_some_and(|n| (n.caps & DIRECT_CAP_BIDIR) != 0)
 }
 
 fn select_effective_nat<'a>(primary_nat: &'a NatProfile, alt_nat: Option<&'a NatProfile>) -> &'a NatProfile {
@@ -1224,13 +1207,8 @@ async fn connect_round(
     let has_alt = alt.is_some();
     let should_race = has_alt || distinct_public_nets.len() >= 2;
 
-    let host_nat_info = offer.nat.as_ref();
-    let host_kind = NatKind::from_wire(host_nat_info);
-    let host_disco = host_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_DISCO) != 0);
-    let both_birthday =
-        host_disco && host_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIRTHDAY) != 0);
-    let host_bidir = host_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIDIR) != 0);
-    let role = select_ctrl_birthday_role(ctrl_nat.kind, host_kind, offer.round, both_birthday);
+    let host_kind = NatKind::from_wire(offer.nat);
+    let role = select_ctrl_birthday_role(ctrl_nat.kind, host_kind, offer.round);
 
     let mut punch_targets = ordered.clone();
     let mut seq_predicted: HashSet<SocketAddr> = HashSet::new();
@@ -1370,9 +1348,6 @@ async fn connect_round(
             return;
         }
         p.send_punch(addr, pkt);
-        if !host_disco {
-            p.send_raw(addr, &LEGACY_PUNCH);
-        }
     };
 
     let mut winners: Vec<DialWin> = Vec::new();
@@ -1398,7 +1373,7 @@ async fn connect_round(
 
         if !should_race
             || diversity_satisfied(winners, has_alt)
-            || (all_local_done && (!host_bidir || !has_alt || has_bypass))
+            || (all_local_done && (!has_alt || has_bypass))
         {
             return true;
         }
@@ -1457,7 +1432,7 @@ async fn connect_round(
                         && wan_done
                         && attempts.is_empty()
                         && aux_fallbacks.is_empty()
-                        && (!host_bidir || !has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
+                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
                     {
                         break;
                     }
@@ -1496,7 +1471,7 @@ async fn connect_round(
                         && attempts.is_empty()
                         && aux_fallbacks.is_empty()
                         && aux_done
-                        && (!host_bidir || !has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
+                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
                     {
                         break;
                     }
@@ -1750,7 +1725,7 @@ async fn connect_round(
                         && attempts.is_empty()
                         && aux_fallbacks.is_empty()
                         && aux_done
-                        && (!host_bidir || !has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
+                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
                     {
                         break;
                     }

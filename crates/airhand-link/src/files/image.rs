@@ -18,13 +18,17 @@ impl Png {
     }
 
     fn entry(&self) -> FileEntry {
-        FileEntry {
-            path: vec![NAME.into()],
-            kind: FileKind::File,
-            size: self.0.len() as u64,
-            mtime: None,
-            target: None,
-        }
+        entry(self.0.len() as u64)
+    }
+}
+
+pub(super) fn entry(size: u64) -> FileEntry {
+    FileEntry {
+        path: vec![NAME.into()],
+        kind: FileKind::File,
+        size,
+        mtime: None,
+        target: None,
     }
 }
 

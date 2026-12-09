@@ -295,7 +295,6 @@ impl Host {
                     drop(info);
                     sh.broadcast(&HostMsg::Displays {
                         displays,
-                        current: 0,
                         shown: vec![0],
                     });
                 }

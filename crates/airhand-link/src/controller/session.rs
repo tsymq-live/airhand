@@ -720,14 +720,14 @@ pub(super) async fn run(
             match msg {
                 HostMsg::Hello(h) => {
                     let max_streams = h.max_streams();
-                    let shown = shown_or_current(h.shown, h.current_display);
+                    let current = h.shown.first().copied().unwrap_or(0);
                     out.event(SessionEvent::Hello {
                         hostname: h.hostname,
                         os: h.os,
                         version: h.version,
                         displays: h.displays,
-                        current: h.current_display,
-                        shown,
+                        current,
+                        shown: h.shown,
                         max_streams,
                         codecs: h.codecs.into_iter().filter(|c| c.is_known()).collect(),
                         platform: h.platform.or_linux(),
@@ -736,12 +736,8 @@ pub(super) async fn run(
                     })
                     .map_err(|_| ui_closed())?;
                 }
-                HostMsg::Displays {
-                    displays,
-                    current,
-                    shown,
-                } => {
-                    let shown = shown_or_current(shown, current);
+                HostMsg::Displays { displays, shown } => {
+                    let current = shown.first().copied().unwrap_or(0);
                     out.event(SessionEvent::Displays {
                         displays,
                         current,
@@ -1224,14 +1220,6 @@ fn ui_closed() -> anyhow::Error {
     anyhow::anyhow!("the console was closed")
 }
 
-fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
-    if shown.is_empty() {
-        vec![current]
-    } else {
-        shown
-    }
-}
-
 async fn clip_changed(rx: &mut Option<watch::Receiver<u64>>) -> bool {
     match rx {
         Some(rx) => rx.changed().await.is_ok(),
@@ -1451,11 +1439,11 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(SessionEvent::Mic {
-                state: MicState::NoDevice,
+                state: MicState::NoDriver,
                 detail: None
             })
             .unwrap(),
-            json!({ "type": "mic", "state": "noDevice", "detail": null })
+            json!({ "type": "mic", "state": "noDriver", "detail": null })
         );
         assert_eq!(
             serde_json::to_value(SessionEvent::Mic {

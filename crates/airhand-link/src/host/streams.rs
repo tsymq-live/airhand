@@ -4,14 +4,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::datagram;
+#[cfg(test)]
 use airhand_proto::framing;
-use airhand_proto::handshake::{Confirm, PublicKey};
+use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
     QualitySettings, StreamView,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
@@ -209,7 +210,6 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::RequestKeyframe { after, stream } => {
             Request::Keyframe(Some((stream, after)))
         }
-        ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
         ControllerMsg::View { mut streams } => {
             streams.truncate(MAX_STREAMS as usize);
             Request::View(streams)
@@ -616,8 +616,10 @@ async fn read_all(r: Readers) -> Result<()> {
         let Some(first) = control.next().await? else {
             return Ok(());
         };
-        let _: Confirm = framing::decode_known(&first.data)
-            .context("the controller's first frame isn't a handshake confirmation")?;
+        anyhow::ensure!(
+            first.data.is_empty(),
+            "the controller's first frame isn't an empty handshake confirmation"
+        );
         express.heard();
         confirmed.store(true, Ordering::Release);
         let _ = confirmed_tx.send(true);
@@ -732,10 +734,6 @@ mod tests {
                 stream: 2
             }),
             Some(Request::Keyframe(Some((2, 7))))
-        );
-        assert_eq!(
-            request(ControllerMsg::SelectDisplay { index: 3 }),
-            Some(Request::View(vec![StreamView::display(3)]))
         );
         let many: Vec<_> = (0..9).map(StreamView::display).collect();
         assert_eq!(
@@ -1004,7 +1002,7 @@ mod tests {
 
         let (client, server) = crate::tests::quic_pair().await;
         let mut send = client.open_uni().await.unwrap();
-        let mut first = framing::encode(&Confirm::default());
+        let mut first = framing::frame(&[]);
         ctl_sealer.seal_frame(&mut first).unwrap();
         send.write_all(&first).await.unwrap();
         frames_tx
@@ -1041,14 +1039,16 @@ mod tests {
             let (client, server) = crate::tests::quic_pair().await;
             let mut send = client.open_uni().await.unwrap();
             let first = if genuine {
-                let mut f = framing::encode(&Confirm::default());
+                let mut f = framing::frame(&[]);
                 sealer.seal_frame(&mut f).unwrap();
                 f
             } else {
                 framing::frame(&[0u8; 40])
             };
             send.write_all(&first).await.unwrap();
-            let mut next = framing::encode(&ControllerMsg::SelectDisplay { index: 3 });
+            let mut next = framing::encode(&ControllerMsg::View {
+                streams: vec![StreamView::display(3)],
+            });
             sealer.seal_frame(&mut next).unwrap();
             send.write_all(&next).await.unwrap();
             frames_tx

@@ -66,7 +66,7 @@ pub struct RemoteOffer {
     inner: Arc<Inner>,
     clip: u32,
     items: Arc<Vec<FileEntry>>,
-    png: bool,
+    image_size: Option<u64>,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -84,13 +84,7 @@ impl PartialEq for RemoteOffer {
     }
 }
 
-pub(super) fn offered(
-    inner: &Arc<Inner>,
-    clip: u32,
-    items: Vec<FileEntry>,
-    png: bool,
-) -> RemoteOffer {
-    let png = png && items.len() == 1;
+pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
     let mut seen = HashSet::new();
     let items: Vec<_> = items
         .into_iter()
@@ -100,6 +94,23 @@ pub(super) fn offered(
                 && seen.insert(i.path[0].clone())
         })
         .collect();
+    push_remote_offer(inner, clip, Arc::new(items), None)
+}
+
+pub(super) fn offered_image(inner: &Arc<Inner>, clip: u32, size: u64) -> Option<RemoteOffer> {
+    if !(1..=airhand_proto::files::MAX_CLIPBOARD_PNG as u64).contains(&size) {
+        return None;
+    }
+    let items = Arc::new(vec![super::image::entry(size)]);
+    Some(push_remote_offer(inner, clip, items, Some(size)))
+}
+
+fn push_remote_offer(
+    inner: &Arc<Inner>,
+    clip: u32,
+    items: Arc<Vec<FileEntry>>,
+    image_size: Option<u64>,
+) -> RemoteOffer {
     let mut r = inner.remote.lock().unwrap();
     r.offers.push_back(clip);
     while r.offers.len() > KEEP_OFFERS {
@@ -111,13 +122,14 @@ pub(super) fn offered(
     debug!(
         clip,
         items = items.len(),
+        image = image_size.is_some(),
         "the peer offered clipboard files"
     );
     RemoteOffer {
         inner: inner.clone(),
         clip,
-        items: Arc::new(items),
-        png,
+        items,
+        image_size,
     }
 }
 
@@ -184,12 +196,9 @@ impl RemoteOffer {
 
     /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。
     pub fn image(&self) -> Option<RemoteFile> {
-        use airhand_proto::files::{FileKind, MAX_CLIPBOARD_PNG};
+        let size = self.image_size?;
         let [file] = self.items() else { return None };
-        (self.png
-            && file.kind == FileKind::File
-            && (1..=MAX_CLIPBOARD_PNG as u64).contains(&file.size))
-        .then(|| self.open_inner(file.path.clone(), file.size, file.mtime, true))
+        Some(self.open_inner(file.path.clone(), size, None, true))
     }
 
     pub fn is_current(&self) -> bool {

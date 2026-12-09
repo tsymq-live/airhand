@@ -384,7 +384,7 @@ export class TerminalSession {
     this.openTimer = window.setTimeout(() => {
       if (this.termId !== term || this.termState !== "opening" || this.sid === null) return;
       this.termState = "failed";
-      this.termError = { error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)" };
+      this.termError = { error: "unavailable", detail: "no answer" };
       this.emit();
     }, OPEN_TIMEOUT_MS);
   }

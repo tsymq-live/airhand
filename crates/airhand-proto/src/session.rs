@@ -11,68 +11,66 @@ use crate::terminal::{TermEvent, TermRequest};
 
 #[derive(Encode, Decode, Clone)]
 pub enum HostMsg {
-    #[n(1)]
+    #[n(0)]
     Hello(#[n(0)] HostHello),
-    #[n(4)]
+    #[n(1)]
     Displays {
         #[n(0)]
         displays: Vec<DisplayInfo>,
         #[n(1)]
-        current: u8,
-        #[cbor(n(2), default)]
         shown: Vec<u8>,
     },
-    #[n(5)]
+    #[n(2)]
     Notice(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<Notice>),
-    #[n(6)]
+    #[n(3)]
     Encoder(#[n(0)] EncoderInfo),
-    #[n(7)]
+    #[n(4)]
     Cursor {
         #[n(0)]
         visibility: CursorVisibility,
         #[n(1)]
         shape: Option<CursorRef>,
     },
-    #[n(8)]
+    #[n(5)]
     Clipboard {
         #[n(0)]
         text: String,
     },
-    #[n(9)]
+    #[n(6)]
     Bye(#[n(0)] ByeReason),
-    #[n(10)]
+    #[n(7)]
     CursorImage {
         #[n(0)]
         reference: CursorRef,
         #[n(1)]
         image: CursorShape,
     },
-    #[n(11)]
+    #[n(8)]
     Direct(#[n(0)] DirectOffer),
-    #[n(12)]
+    #[n(9)]
     Mic {
         #[n(0)]
         state: MicState,
         #[n(1)]
         detail: Option<String>,
     },
-    #[n(13)]
+    #[n(10)]
     Files(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FileMsg>),
-    #[n(14)]
+    #[n(11)]
     Privacy {
         #[n(0)]
         state: PrivacyState,
         #[n(1)]
         detail: Option<String>,
     },
-    #[n(15)]
+    #[n(12)]
     Gamepad {
         #[n(0)]
         state: GamepadSupport,
         #[n(1)]
         detail: Option<String>,
     },
-    #[n(16)]
+    #[n(13)]
     Rumble {
         #[n(0)]
         pad: u8,
@@ -81,26 +79,26 @@ pub enum HostMsg {
         #[n(2)]
         small: u8,
     },
-    #[n(17)]
+    #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
-    #[n(18)]
+    #[n(15)]
     VirtualDisplay {
         #[n(0)]
         state: VirtualDisplayState,
-        #[cbor(n(1), skip_if = "Option::is_none")]
+        #[n(1)]
         display: Option<u8>,
-        #[cbor(n(2), skip_if = "is_zero_u32")]
+        #[n(2)]
         width: u32,
-        #[cbor(n(3), skip_if = "is_zero_u32")]
+        #[n(3)]
         height: u32,
-        #[cbor(n(4), skip_if = "Option::is_none")]
+        #[n(4)]
         detail: Option<String>,
     },
-    #[n(19)]
+    #[n(16)]
     Unlock {
         #[n(0)]
         state: UnlockState,
-        #[cbor(n(1), skip_if = "Option::is_none")]
+        #[n(1)]
         detail: Option<String>,
     },
 }
@@ -109,14 +107,9 @@ impl std::fmt::Debug for HostMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Hello(h) => f.debug_tuple("Hello").field(h).finish(),
-            Self::Displays {
-                displays,
-                current,
-                shown,
-            } => f
+            Self::Displays { displays, shown } => f
                 .debug_struct("Displays")
                 .field("displays", displays)
-                .field("current", current)
                 .field("shown", shown)
                 .finish(),
             Self::Notice(n) => f.debug_tuple("Notice").field(n).finish(),
@@ -229,13 +222,13 @@ pub const VIRTUAL_MAX_HEIGHT: u32 = 4320;
 #[serde(rename_all = "camelCase")]
 pub struct VirtualDisplayConfig {
     #[serde(default)]
-    #[cbor(n(0), skip_if = "is_false")]
+    #[n(0)]
     pub on: bool,
     #[serde(default)]
-    #[cbor(n(1), skip_if = "is_zero_u32")]
+    #[n(1)]
     pub width: u32,
     #[serde(default)]
-    #[cbor(n(2), skip_if = "is_zero_u32")]
+    #[n(2)]
     pub height: u32,
 }
 
@@ -321,25 +314,17 @@ open_enum! {
     pub enum MicState {
         /// 这台被控端的平台还不支持
         Unsupported = 0 => "unsupported",
-        /// 支持，但没有可用的虚拟麦克风。只有用 Steam Streaming Microphone 的旧版本 Windows 被控端发：
-        /// 它们可以在打开转发时从 Steam 安装驱动
-        NoDevice = 1 => "noDevice",
         /// 能接：控制端打开麦克风之后，声音放进虚拟麦克风
-        Ready = 2 => "ready",
+        Ready = 1 => "ready",
         /// 另一个控制端正在用它（同一时刻只给一个）
-        Busy = 3 => "busy",
+        Busy = 2 => "busy",
         /// 打不开（例如被别的程序独占了），被控端在重试
-        Failed = 4 => "failed",
-        /// Windows 上既没有可用的设备，也没找到 Steam（只有旧版本的 Windows 被控端发，见 [`MicState::NoDevice`]）
-        SteamMissing = 5 => "steamMissing",
+        Failed = 3 => "failed",
         /// 正在创建、打开虚拟麦克风，或者等系统发布它的录音设备
-        Preparing = 6 => "preparing",
-        /// Steam 在，但驱动包不可用、安装失败或设备没有出现（只有旧版本的 Windows 被控端发，
-        /// 见 [`MicState::NoDevice`]）。detail 给出原因
-        SetupFailed = 7 => "setupFailed",
+        Preparing = 4 => "preparing",
         /// 缺驱动：Windows 被控端没有装 usbip-win2（虚拟麦克风是经它插上的 USB 麦克风，和手柄共用）。
         /// 装好之后不用重启 Airhand，被控端定时再看。detail 给出原因
-        NoDriver = 8 => "noDriver",
+        NoDriver = 5 => "noDriver",
     }
 }
 
@@ -349,18 +334,12 @@ pub const NAT_CONE: u8 = 2;
 pub const NAT_SYMMETRIC_SEQ: u8 = 3;
 pub const NAT_SYMMETRIC_RAND: u8 = 4;
 
-pub const DIRECT_CAP_DISCO: u8 = 1 << 0;
-pub const DIRECT_CAP_BIRTHDAY: u8 = 1 << 1;
-pub const DIRECT_CAP_BIDIR: u8 = 1 << 2;
-
 #[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectNatInfo {
-    #[cbor(n(0), skip_if = "is_zero")]
+    #[n(0)]
     pub kind: u8,
-    #[cbor(n(1), skip_if = "is_zero_i32")]
+    #[n(1)]
     pub port_delta: i32,
-    #[cbor(n(2), skip_if = "is_zero")]
-    pub caps: u8,
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
@@ -371,8 +350,8 @@ pub struct DirectOffer {
     pub addrs: Vec<SocketAddr>,
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
-    #[cbor(n(3), skip_if = "Option::is_none")]
-    pub nat: Option<DirectNatInfo>,
+    #[n(3)]
+    pub nat: DirectNatInfo,
 }
 
 pub const MAX_DIRECT_ADDRS: usize = 16;
@@ -402,14 +381,6 @@ impl HostMsg {
 }
 
 pub(crate) fn is_zero(v: &u8) -> bool {
-    *v == 0
-}
-
-pub(crate) fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
-}
-
-pub(crate) fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 
@@ -456,7 +427,6 @@ open_enum! {
         Kicked = 0 => "kicked",
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
-        // 2–4：以前请本机用户同意时的拒绝 / 没人回答 / 请求太多，已经去掉了，编号不再用
     }
 }
 
@@ -510,7 +480,7 @@ pub struct EncoderInfo {
     pub width: u32,
     #[n(4)]
     pub height: u32,
-    #[cbor(n(5), skip_if = "is_zero")]
+    #[n(5)]
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stream: u8,
 }
@@ -526,18 +496,16 @@ pub struct HostHello {
     #[n(3)]
     pub displays: Vec<DisplayInfo>,
     #[n(4)]
-    pub current_display: u8,
-    #[n(5)]
     pub codecs: Vec<Codec>,
-    #[n(6)]
+    #[n(5)]
     pub platform: Platform,
-    #[n(7)]
+    #[n(6)]
     pub touch: bool,
-    #[n(8)]
+    #[n(7)]
     pub actions: Vec<SystemAction>,
-    #[cbor(n(9), default)]
+    #[n(8)]
     pub shown: Vec<u8>,
-    #[cbor(n(10), default)]
+    #[n(9)]
     pub streams: u8,
 }
 
@@ -552,7 +520,7 @@ impl HostHello {
 pub struct StreamView {
     #[n(0)]
     pub display: u8,
-    #[cbor(n(1), default)]
+    #[n(1)]
     #[serde(default)]
     pub max_short: u16,
 }
@@ -651,68 +619,63 @@ impl Codec {
 
 #[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
-    #[n(1)]
+    #[n(0)]
     Input {
         #[n(0)]
         t: u64,
         #[cbor(n(1), with = "crate::cbor::open_vec")]
         events: Vec<InputEvent>,
     },
-    #[n(3)]
+    #[n(1)]
     Settings(#[n(0)] QualitySettings),
-    #[n(4)]
+    #[n(2)]
     RequestKeyframe {
         #[n(0)]
         after: u32,
-        #[cbor(n(1), skip_if = "is_zero")]
+        #[n(1)]
         stream: u8,
     },
-    #[n(5)]
-    SelectDisplay {
-        #[n(0)]
-        index: u8,
-    },
-    #[n(7)]
+    #[n(3)]
     Clipboard {
         #[n(0)]
         text: String,
     },
-    #[n(8)]
+    #[n(4)]
     Audio {
         #[n(0)]
         enabled: bool,
     },
-    #[n(9)]
+    #[n(5)]
     Direct(#[n(0)] DirectOffer),
-    #[n(10)]
+    #[n(6)]
     Mic {
         #[n(0)]
         enabled: bool,
     },
-    #[n(11)]
+    #[n(7)]
     View {
         #[n(0)]
         streams: Vec<StreamView>,
     },
-    #[n(12)]
+    #[n(8)]
     Files(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FileMsg>),
-    #[n(13)]
+    #[n(9)]
     Privacy {
         #[n(0)]
         on: bool,
     },
-    #[n(14)]
+    #[n(10)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
-    #[n(15)]
+    #[n(11)]
     VirtualDisplay {
         #[n(0)]
         on: bool,
-        #[cbor(n(1), skip_if = "is_zero_u32")]
+        #[n(1)]
         width: u32,
-        #[cbor(n(2), skip_if = "is_zero_u32")]
+        #[n(2)]
         height: u32,
     },
-    #[n(16)]
+    #[n(12)]
     UnlockPin {
         #[n(0)]
         pin: String,
@@ -732,10 +695,6 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("RequestKeyframe")
                 .field("after", after)
                 .field("stream", stream)
-                .finish(),
-            Self::SelectDisplay { index } => f
-                .debug_struct("SelectDisplay")
-                .field("index", index)
                 .finish(),
             Self::Clipboard { text } => f
                 .debug_struct("Clipboard")
@@ -780,7 +739,6 @@ impl ControllerMsg {
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }
-            | Self::SelectDisplay { .. }
             | Self::View { .. }
             | Self::Audio { .. }
             | Self::Direct(_)
@@ -806,7 +764,7 @@ pub enum ControllerDatagram {
         seq: u32,
         #[n(1)]
         arrived: u64,
-        #[cbor(n(2), skip_if = "is_zero")]
+        #[n(2)]
         stream: u8,
     },
     #[n(2)]
@@ -818,14 +776,14 @@ pub enum ControllerDatagram {
     Lost {
         #[n(0)]
         decoded: u32,
-        #[cbor(n(1), skip_if = "is_zero")]
+        #[n(1)]
         stream: u8,
     },
     #[n(4)]
     Report {
         #[n(0)]
         report: VideoReport,
-        #[cbor(n(1), skip_if = "is_zero")]
+        #[n(1)]
         stream: u8,
     },
 }
@@ -877,13 +835,9 @@ pub struct QualitySettings {
     pub adaptive: bool,
     #[n(4)]
     pub codec: Codec,
-    #[cbor(n(5), skip_if = "is_false")]
+    #[n(5)]
     #[serde(default)]
     pub draw_cursor: bool,
-}
-
-pub(crate) fn is_false(v: &bool) -> bool {
-    !*v
 }
 
 impl Default for QualitySettings {
@@ -944,7 +898,7 @@ pub enum InputEvent {
         x: f32,
         #[n(1)]
         y: f32,
-        #[cbor(n(2), skip_if = "is_zero")]
+        #[n(2)]
         #[serde(default, skip_serializing_if = "is_zero")]
         stream: u8,
     },
@@ -1246,9 +1200,9 @@ mod tests {
     fn new_enum_values_from_a_newer_peer() {
         let wire = |codec: u8| {
             let mut e = minicbor::Encoder::new(Vec::new());
-            e.array(5).unwrap();
+            e.array(6).unwrap();
             e.u8(60).unwrap().u32(8000).unwrap().u16(1080).unwrap();
-            e.bool(true).unwrap().u8(codec).unwrap();
+            e.bool(true).unwrap().u8(codec).unwrap().bool(false).unwrap();
             e.into_writer()
         };
         let q: QualitySettings = minicbor::decode(&wire(9)).unwrap();
@@ -1270,7 +1224,7 @@ mod tests {
         assert!(VideoReport::default().is_empty());
 
         let mut e = minicbor::Encoder::new(Vec::new());
-        e.array(2).unwrap().u32(9).unwrap();
+        e.array(2).unwrap().u32(6).unwrap();
         e.array(1).unwrap().u32(77).unwrap();
         let bye = e.into_writer();
         let m: HostMsg = minicbor::decode(&bye).unwrap();
@@ -1281,7 +1235,6 @@ mod tests {
             os: "OS".into(),
             version: "1".into(),
             displays: vec![],
-            current_display: 0,
             codecs: vec![Codec::Unknown(7), Codec::H265],
             platform: Platform::Unknown(9),
             touch: true,
@@ -1304,7 +1257,7 @@ mod tests {
             arrived: 6,
             stream,
         };
-        assert_eq!(minicbor::to_vec(ack(0)).unwrap(), [0x82, 1, 0x82, 5, 6]);
+        assert_eq!(minicbor::to_vec(ack(0)).unwrap(), [0x82, 1, 0x83, 5, 6, 0]);
         for m in [
             ack(2),
             ControllerDatagram::Lost {
@@ -1444,8 +1397,8 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(Platform::Ios).unwrap(), json!("ios"));
         assert_eq!(
-            serde_json::to_value([MicState::NoDevice, MicState::Ready]).unwrap(),
-            json!(["noDevice", "ready"])
+            serde_json::to_value([MicState::NoDriver, MicState::Ready]).unwrap(),
+            json!(["noDriver", "ready"])
         );
         assert_eq!(
             serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),

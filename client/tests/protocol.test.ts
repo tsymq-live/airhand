@@ -21,6 +21,7 @@ test("媒体包：头和数据按 media.ts 解析，负载从头里写的长度�
     assert.equal(media.kind(dv), m.kind, m.name);
     assert.equal(hex(media.payload(pkt, dv)), m.payload, m.name);
     if (m.kind === media.VIDEO) {
+      assert.equal(bytes(m.hex)[3], media.VIDEO_HEADER_LEN, m.name);
       const h = media.videoHeader(dv);
       const stream = m.stream ?? 0;
       assert.deepEqual(h, { seq: m.seq, stream, key: m.key, codec: m.codec, width: m.width, height: m.height, captureUs: m.captureUs }, m.name);
@@ -42,7 +43,7 @@ test("媒体包：头和数据按 media.ts 解析，负载从头里写的长度�
   first[2] = 9;
   assert.equal(media.videoHeader(new DataView(first.buffer)), null);
   assert.equal(media.videoSeq(new DataView(first.buffer)), fixture.media[0].seq);
-  for (const bad of [23, 200]) {
+  for (const bad of [23, 27, 200]) {
     const p = bytes(fixture.media[0].hex);
     p[3] = bad;
     assert.equal(media.kind(new DataView(p.buffer)), 0, `头的长度 ${bad}`);

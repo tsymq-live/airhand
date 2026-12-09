@@ -2,7 +2,7 @@ use minicbor::{Decode, Encode};
 
 use crate::Role;
 
-pub const TICKET_SIGN_DOMAIN: &[u8] = b"airhand-relay-ticket-v1\0";
+pub const TICKET_SIGN_DOMAIN: &[u8] = b"airhand-relay-ticket-v2\0";
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct RelayTicketPayload {
@@ -18,7 +18,7 @@ pub struct RelayTicketPayload {
     pub max_relay_kbps: Option<u64>,
     #[n(5)]
     pub file_limit: Option<u64>,
-    #[cbor(n(6), skip_if = "crate::session::is_false")]
+    #[n(6)]
     pub guest_throttled: bool,
 }
 

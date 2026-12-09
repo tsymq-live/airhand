@@ -1,10 +1,12 @@
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
+    ControllerIntro, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal,
 };
-use airhand_proto::media::VideoHeader;
+use airhand_proto::media::{VIDEO_HEADER_LEN, VideoHeader};
 use airhand_proto::minicbor::{Decode, Encode};
 use airhand_proto::probe::{FLAG_RESP, PROBE_LEN, ProbePacket};
-use airhand_proto::relay::{RelayAuth, RelayReady, RelayTicket, RelayTicketPayload};
+use airhand_proto::relay::{
+    RelayAuth, RelayReady, RelayTicket, RelayTicketPayload, TICKET_SIGN_DOMAIN,
+};
 use airhand_proto::session::*;
 use airhand_proto::signal::{
     AccountInfo, ClientHello, ClientMsg, ConnectError, NodeLatency, Peer, RelayAssignment,
@@ -12,7 +14,8 @@ use airhand_proto::signal::{
 };
 use airhand_proto::terminal::{TermEvent, TermRequest};
 use airhand_proto::{
-    CENTER_NODE_ID, RELAY_ALPN, Role, SESSION_VERSION, SessionHeader, SessionLane, framing,
+    ALPN, CENTER_NODE_ID, DIRECT_ALPN, RELAY_ALPN, Role, SESSION_VERSION, SIGNAL_VERSION,
+    SessionHeader, SessionLane, framing,
 };
 
 fn hex(b: &[u8]) -> String {
@@ -27,18 +30,28 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
 }
 
 #[test]
+fn protocol_versions_and_alpns() {
+    assert_eq!(SIGNAL_VERSION, 13);
+    assert_eq!(SESSION_VERSION, 3);
+    assert_eq!(ALPN, b"airhand/2");
+    assert_eq!(DIRECT_ALPN, b"airhand-direct/2");
+    assert_eq!(RELAY_ALPN, b"airhand-relay/2");
+    assert_eq!(TICKET_SIGN_DOMAIN, b"airhand-relay-ticket-v2\0");
+}
+
+#[test]
 fn signal_and_handshake_layout() {
     golden(
         ClientHello::new(Role::Host, "PC".into(), "W".into()),
-        "840c006250436157",
+        "840d006250436157",
     );
     golden(
         ClientHello::new(Role::Controller, "PC".into(), "W".into())
             .with_auth_token(Some("tok".into())),
-        "850c01625043615763746f6b",
+        "850d01625043615763746f6b",
     );
-    golden(ServerHello::new(None), "810c");
-    golden(ServerHello::new(Some(0)), "820c00");
+    golden(ServerHello::new(None), "850df6f6f680");
+    golden(ServerHello::new(Some(0)), "850d00f6f680");
     golden(
         ServerHello::new(None)
             .with_api_url(Some("https://a".into()))
@@ -46,7 +59,7 @@ fn signal_and_handshake_layout() {
                 user_id: "u".into(),
                 username: "a".into(),
             })),
-        "840cf66968747470733a2f2f618261756161",
+        "850df66968747470733a2f2f61826175616180",
     );
     golden(
         ClientMsg::Register {
@@ -55,7 +68,7 @@ fn signal_and_handshake_layout() {
             rekey: false,
             host_key: None,
         },
-        "820183f6f5f4",
+        "820083f6f5f4",
     );
     golden(
         ClientMsg::Register {
@@ -64,7 +77,7 @@ fn signal_and_handshake_layout() {
             rekey: false,
             host_key: Some([1; 32]),
         },
-        &format!("820184f6f5f45820{}", "01".repeat(32)),
+        &format!("820084f6f5f45820{}", "01".repeat(32)),
     );
     golden(
         ClientMsg::Connect {
@@ -74,25 +87,25 @@ fn signal_and_handshake_layout() {
             init: vec![1, 2],
             preferred_node: None,
         },
-        "820284071a0001e240f6420102",
+        "820184071a0001e240f6420102",
     );
     golden(
         ClientMsg::Rekey { secret: [7; 16] },
-        "8204815007070707070707070707070707070707",
+        "8203815007070707070707070707070707070707",
     );
     golden(
         ClientMsg::Authenticate {
             token: Some("tok".into()),
         },
-        "82058163746f6b",
+        "82048163746f6b",
     );
     golden(
         ServerMsg::connect_result(1, Err(ConnectError::GuestRelayDisabled)),
-        "82028301f605",
+        "8201820182018105",
     );
     golden(
         ServerMsg::connect_result(3, Err(ConnectError::NoRelayAvailable)),
-        "82028303f606",
+        "8201820382018106",
     );
     golden(
         ServerMsg::Incoming {
@@ -107,7 +120,7 @@ fn signal_and_handshake_layout() {
             same_account: true,
             relays: Vec::new(),
         },
-        "82038601826250438200447f000001820082447f000001191151420102190400f5",
+        "82028701826250438200447f000001820082447f000001191151420102190400f580",
     );
     golden(
         ServerMsg::connect_result(
@@ -123,7 +136,7 @@ fn signal_and_handshake_layout() {
                 relays: Vec::new(),
             }),
         ),
-        "82028202870162504361575007070707070707070707070707070707820082447f000001191151190400f5",
+        "82018202820081880162504361575007070707070707070707070707070707820082447f000001191151190400f580",
     );
     golden(
         ServerMsg::AuthResult {
@@ -132,7 +145,7 @@ fn signal_and_handshake_layout() {
                 username: "a".into(),
             }),
         },
-        "8206818261756161",
+        "8205818261756161",
     );
     golden(
         ServerMsg::DeviceStatus {
@@ -142,13 +155,13 @@ fn signal_and_handshake_layout() {
             name: "PC".into(),
             os: "W".into(),
         },
-        "82078561641a0001e240f56250436157",
+        "82068561641a0001e240f56250436157",
     );
     golden(
         ServerMsg::DeviceUnbound {
             device_id: "d".into(),
         },
-        "8208816164",
+        "8207816164",
     );
     let node = RelayNodeSummary {
         id: "edge-hk-1".into(),
@@ -223,7 +236,6 @@ fn signal_and_handshake_layout() {
     let grant_dec: ServerMsg = framing::decode_known(&grant_wire).unwrap();
     assert_eq!(framing::to_vec(&grant_dec), grant_wire);
 
-    assert_eq!(RELAY_ALPN, b"airhand-relay/1");
     let ticket_payload = RelayTicketPayload {
         session_id: 42,
         node_id: "edge-hk-1".into(),
@@ -265,7 +277,16 @@ fn signal_and_handshake_layout() {
             pake: None,
             noise: vec![1, 2, 3],
         },
-        "a200000243010203",
+        "8300f643010203",
+    );
+    golden(
+        HandshakeReply {
+            error: None,
+            pake: None,
+            noise: Some(vec![4, 5]),
+            verdict: None,
+        },
+        "83f6f6420405",
     );
     golden(
         ControllerIntro {
@@ -279,7 +300,7 @@ fn signal_and_handshake_layout() {
             terminal: false,
             virtual_display: None,
         },
-        "8602625043615785181e190fa0190438f500f580",
+        "8803625043615786181e190fa0190438f500f4f580f4f4",
     );
     golden(
         ControllerIntro {
@@ -293,7 +314,7 @@ fn signal_and_handshake_layout() {
             terminal: true,
             virtual_display: None,
         },
-        "8802625043615785181e190fa0190438f500f480f4f5",
+        "8803625043615786181e190fa0190438f500f4f480f4f5",
     );
     golden(
         ControllerIntro {
@@ -307,30 +328,29 @@ fn signal_and_handshake_layout() {
             terminal: false,
             virtual_display: None,
         },
-        "8702625043615785181e190fa0190438f500f580f5",
+        "8803625043615786181e190fa0190438f500f4f580f5f4",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
         },
-        "8102",
+        "8103",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
         },
-        "820201",
+        "820301",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
         },
-        "820202",
+        "820302",
     );
-    golden(Confirm::default(), "a0");
 }
 
 #[test]
@@ -345,27 +365,27 @@ fn session_messages_layout() {
             arrived: 1000,
             stream: 0,
         },
-        "82018218631903e8",
+        "82018318631903e800",
     );
-    golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
+    golden(HostMsg::Bye(ByeReason::Kicked), "82068100");
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,
             data: b"ok".to_vec(),
         })),
-        "82118182018201426f6b",
+        "820e8182018201426f6b",
     );
     golden(
         ControllerMsg::Terminal(Some(TermRequest::Ack { id: 1, offset: 2 })),
-        "820e818203820102",
+        "820a818203820102",
     );
-    golden(HostMsg::Clipboard { text: "hi".into() }, "820881626869");
+    golden(HostMsg::Clipboard { text: "hi".into() }, "820581626869");
     golden(
         HostMsg::Cursor {
             visibility: CursorVisibility::Hidden,
             shape: None,
         },
-        "82078100",
+        "82048100",
     );
     let reference = CursorRef {
         slot: 2,
@@ -376,14 +396,14 @@ fn session_messages_layout() {
             visibility: CursorVisibility::Shown,
             shape: Some(reference),
         },
-        "82078201820207",
+        "82048201820207",
     );
     golden(
         HostMsg::Cursor {
             visibility: CursorVisibility::InFrame,
             shape: None,
         },
-        "82078102",
+        "82048102",
     );
     golden(
         HostMsg::CursorImage {
@@ -396,41 +416,29 @@ fn session_messages_layout() {
                 rgba: vec![1, 2, 3, 4],
             },
         },
-        "820a8282020785010100004401020304",
+        "82078282020785010100004401020304",
     );
     golden(
         ControllerMsg::Input {
             t: 5,
             events: vec![InputEvent::ReleaseAll],
         },
-        "8201820581820680",
+        "8200820581820680",
     );
     golden(
         ControllerMsg::RequestKeyframe {
             after: 5,
             stream: 0,
         },
-        "82048105",
-    );
-    golden(
-        HostMsg::Mic {
-            state: MicState::Ready,
-            detail: None,
-        },
-        "820c8102",
-    );
-    golden(
-        HostMsg::Mic {
-            state: MicState::Failed,
-            detail: Some("x".into()),
-        },
-        "820c82046178",
+        "8202820500",
     );
     for (state, bytes) in [
-        (MicState::SteamMissing, "820c8105"),
-        (MicState::Preparing, "820c8106"),
-        (MicState::SetupFailed, "820c8107"),
-        (MicState::NoDriver, "820c8108"),
+        (MicState::Unsupported, "82098100"),
+        (MicState::Ready, "82098101"),
+        (MicState::Busy, "82098102"),
+        (MicState::Failed, "82098103"),
+        (MicState::Preparing, "82098104"),
+        (MicState::NoDriver, "82098105"),
     ] {
         golden(
             HostMsg::Mic {
@@ -440,35 +448,42 @@ fn session_messages_layout() {
             bytes,
         );
     }
-    golden(ControllerMsg::Mic { enabled: true }, "820a81f5");
+    golden(
+        HostMsg::Mic {
+            state: MicState::Failed,
+            detail: Some("x".into()),
+        },
+        "820982036178",
+    );
+    golden(ControllerMsg::Mic { enabled: true }, "820681f5");
     golden(
         HostMsg::Privacy {
             state: PrivacyState::On,
             detail: None,
         },
-        "820e8104",
+        "820b8104",
     );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::Failed,
             detail: Some("x".into()),
         },
-        "820e82056178",
+        "820b82056178",
     );
-    golden(ControllerMsg::Privacy { on: true }, "820d81f5");
+    golden(ControllerMsg::Privacy { on: true }, "820981f5");
     golden(
         HostMsg::Gamepad {
             state: GamepadSupport::Ready,
             detail: None,
         },
-        "820f8103",
+        "820c8103",
     );
     golden(
         HostMsg::Gamepad {
             state: GamepadSupport::Failed,
             detail: Some("x".into()),
         },
-        "820f82046178",
+        "820c82046178",
     );
     golden(
         HostMsg::Rumble {
@@ -476,7 +491,7 @@ fn session_messages_layout() {
             large: 200,
             small: 0,
         },
-        "8210830118c800",
+        "820d830118c800",
     );
     golden(
         ControllerMsg::Input {
@@ -495,7 +510,7 @@ fn session_messages_layout() {
                 InputEvent::GamepadRemoved { pad: 2 },
             ],
         },
-        "82018205828209880019100018ff0020010000820a8102",
+        "82008205828209880019100018ff0020010000820a8102",
     );
 }
 
@@ -517,7 +532,7 @@ fn lane_headers_keep_their_wire_encoding() {
 }
 
 #[test]
-fn the_reference_extension_keeps_its_wire_encoding() {
+fn fixed_video_header_and_reference_wire_encoding() {
     let h = VideoHeader {
         seq: 0x10,
         stream: 0,
@@ -528,29 +543,14 @@ fn the_reference_extension_keeps_its_wire_encoding() {
         capture_us: 1,
         reference: Some(0x0f),
     };
+    let enc = h.encode();
+    assert_eq!(enc.len(), VIDEO_HEADER_LEN);
     assert_eq!(
-        hex(&h.encode()),
-        "0100001e100000000800040000000000010000000000000001040f000000"
+        hex(&enc),
+        "0102001c10000000080004000000000001000000000000000f000000"
     );
-}
 
-#[test]
-fn frames_messages_keep_their_wire_encoding() {
-    assert_eq!(
-        hex(&framing::to_vec(&ControllerDatagram::Lost {
-            decoded: 99,
-            stream: 0
-        })),
-        "8203811863"
-    );
-}
-
-#[test]
-fn multi_display_formats_keep_their_wire_encoding() {
-    assert_eq!(airhand_proto::MAX_STREAMS, 4);
-    let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::Video(1));
-    assert_eq!(hex(&h.encode()), "080706050403020103");
-    let v = VideoHeader {
+    let key = VideoHeader {
         seq: 1,
         stream: 2,
         key: true,
@@ -561,18 +561,33 @@ fn multi_display_formats_keep_their_wire_encoding() {
         reference: None,
     };
     assert_eq!(
-        hex(&v.encode()),
-        "010100180100000008000400020000000100000000000000"
+        hex(&key.encode()),
+        "0101001c010000000800040002000000010000000000000000000000"
     );
+}
+
+#[test]
+fn frames_messages_keep_their_wire_encoding() {
+    assert_eq!(
+        hex(&framing::to_vec(&ControllerDatagram::Lost {
+            decoded: 99,
+            stream: 0
+        })),
+        "820382186300"
+    );
+}
+
+#[test]
+fn multi_display_formats_keep_their_wire_encoding() {
+    assert_eq!(airhand_proto::MAX_STREAMS, 4);
+    let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::Video(1));
+    assert_eq!(hex(&h.encode()), "080706050403020103");
     let ack = ControllerDatagram::Ack {
         seq: 5,
         arrived: 6,
         stream: 1,
     };
-    assert_eq!(
-        hex(&framing::to_vec(&ack)),
-        "8201830506 01".replace(' ', "")
-    );
+    assert_eq!(hex(&framing::to_vec(&ack)), "820183050601");
     let lost = ControllerDatagram::Lost {
         decoded: 7,
         stream: 3,
@@ -582,7 +597,7 @@ fn multi_display_formats_keep_their_wire_encoding() {
         after: 5,
         stream: 2,
     };
-    assert_eq!(hex(&framing::to_vec(&keyframe)), "8204820502");
+    assert_eq!(hex(&framing::to_vec(&keyframe)), "8202820502");
     let view = ControllerMsg::View {
         streams: vec![
             StreamView::display(1),
@@ -592,10 +607,7 @@ fn multi_display_formats_keep_their_wire_encoding() {
             },
         ],
     };
-    assert_eq!(
-        hex(&framing::to_vec(&view)),
-        "820b81828201008200 1902d0".replace(' ', "")
-    );
+    assert_eq!(hex(&framing::to_vec(&view)), "8207818282010082001902d0");
     let mv = ControllerMsg::Input {
         t: 0,
         events: vec![InputEvent::MouseMove {
@@ -606,7 +618,7 @@ fn multi_display_formats_keep_their_wire_encoding() {
     };
     assert_eq!(
         hex(&framing::to_vec(&mv)),
-        "8201820081820083fa3f000000fa3e80000001"
+        "8200820081820083fa3f000000fa3e80000001"
     );
 }
 
@@ -618,7 +630,6 @@ fn file_formats_keep_their_wire_encoding() {
     assert_eq!((reset::CANCELLED, reset::RELAY_LIMIT), (0x10, 0x20));
     let offer = HostMsg::Files(Some(FileMsg::Offer {
         clip: 1,
-        png: false,
         items: vec![FileEntry {
             path: vec!["a".into()],
             kind: FileKind::File,
@@ -629,8 +640,13 @@ fn file_formats_keep_their_wire_encoding() {
     }));
     assert_eq!(
         hex(&framing::to_vec(&offer)),
-        "820d818200820181838161610003"
+        "820a818200820181838161610003"
     );
+    let image_offer = HostMsg::Files(Some(FileMsg::ImageOffer {
+        clip: 5,
+        size: 1234,
+    }));
+    assert_eq!(hex(&framing::to_vec(&image_offer)), "820a81820882051904d2");
     let fetch = ControllerMsg::Files(Some(FileMsg::Fetch {
         fetch: 2,
         clip: 1,
@@ -642,13 +658,13 @@ fn file_formats_keep_their_wire_encoding() {
     }));
     assert_eq!(
         hex(&framing::to_vec(&fetch)),
-        "820c818204870201816161000304 05".replace(' ', "")
+        "820881820487020181616100030405"
     );
     let failed = HostMsg::Files(Some(FileMsg::Failed {
         fetch: 2,
         error: FileError::TooLarge,
     }));
-    assert_eq!(hex(&framing::to_vec(&failed)), "820d818207820204");
+    assert_eq!(hex(&framing::to_vec(&failed)), "820a818207820204");
 }
 
 #[test]
@@ -658,13 +674,13 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         stalled: 2,
     };
     let first = ControllerDatagram::Report { report, stream: 0 };
-    assert_eq!(hex(&framing::to_vec(&first)), "82048182183c02");
+    assert_eq!(hex(&framing::to_vec(&first)), "82048282183c0200");
     let second = ControllerDatagram::Report { report, stream: 2 };
     assert_eq!(hex(&framing::to_vec(&second)), "82048282183c0202");
     let quality = QualitySettings::default();
     assert_eq!(
         hex(&framing::to_vec(&ControllerMsg::Settings(quality))),
-        "82038185181e190fa0190438f500"
+        "82018186181e190fa0190438f500f4"
     );
     let cursor = QualitySettings {
         draw_cursor: true,
@@ -672,7 +688,7 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
     };
     assert_eq!(
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
-        "82038186181e190fa0190438f500f5"
+        "82018186181e190fa0190438f500f5"
     );
 }
 
@@ -684,7 +700,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
         },
-        "80",
+        "83f40000",
     );
     golden(
         VirtualDisplayConfig {
@@ -692,7 +708,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
         },
-        "81f5",
+        "83f50000",
     );
     golden(
         VirtualDisplayConfig {
@@ -710,7 +726,7 @@ fn virtual_display_layout() {
             height: 1080,
             detail: None,
         },
-        "8212840302190780190438",
+        "820f840302190780190438",
     );
     golden(
         HostMsg::VirtualDisplay {
@@ -720,7 +736,7 @@ fn virtual_display_layout() {
             height: 0,
             detail: None,
         },
-        "82128100",
+        "820f8400f60000",
     );
     golden(
         ControllerMsg::VirtualDisplay {
@@ -728,7 +744,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
         },
-        "820f83f5190780190438",
+        "820b83f5190780190438",
     );
     golden(
         ControllerMsg::VirtualDisplay {
@@ -736,7 +752,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
         },
-        "820f81f4",
+        "820b83f40000",
     );
     let intro_none = ControllerIntro {
         version: SESSION_VERSION,
@@ -771,20 +787,20 @@ fn unlock_layout() {
             state: UnlockState::Unlocked,
             detail: None,
         },
-        "82138100",
+        "82108100",
     );
     golden(
         HostMsg::Unlock {
             state: UnlockState::Blocked,
             detail: Some("x".into()),
         },
-        "821382036178",
+        "821082036178",
     );
     golden(
         ControllerMsg::UnlockPin {
             pin: "1234".into(),
         },
-        "8210816431323334",
+        "820c816431323334",
     );
 }
 
@@ -810,7 +826,7 @@ fn session_debug_signal_layout() {
         host: Some(airhand_proto::debug::HostSessionDebug {
             hostname: "win-box".into(),
             os: "Windows".into(),
-            version: "0.4.2".into(),
+            version: "0.5.0".into(),
             platform: "windows".into(),
             session_kind: "desktop".into(),
             ..Default::default()
@@ -844,72 +860,24 @@ fn session_debug_signal_layout() {
 }
 
 #[test]
-fn direct_offer_nat_info_cbor_compat_and_reflex_layout() {
+fn direct_offer_nat_info_and_reflex_layout() {
     use airhand_proto::probe::{REFLEX_LEN, ReflexPacket};
     use std::net::SocketAddr;
 
-    #[derive(Encode, Decode, Debug, PartialEq, Eq)]
-    struct LegacyDirectOffer {
-        #[n(0)]
-        round: u32,
-        #[n(1)]
-        addrs: Vec<SocketAddr>,
-        #[cbor(n(2), with = "minicbor::bytes")]
-        cert: [u8; 32],
-    }
-
     let addr: SocketAddr = "203.0.113.10:41234".parse().unwrap();
-    let legacy = LegacyDirectOffer {
+    let offer = DirectOffer {
         round: 2,
         addrs: vec![addr],
         cert: [0xaa; 32],
-    };
-    let legacy_wire = framing::to_vec(&legacy);
-    assert_eq!(legacy_wire[0], 0x83);
-
-    let decoded_new: DirectOffer = framing::decode_known(&legacy_wire).unwrap();
-    assert_eq!(decoded_new.round, 2);
-    assert_eq!(decoded_new.addrs, vec![addr]);
-    assert_eq!(decoded_new.cert, [0xaa; 32]);
-    assert_eq!(decoded_new.nat, None);
-    assert_eq!(framing::to_vec(&decoded_new), legacy_wire);
-
-    let modern = DirectOffer {
-        round: 2,
-        addrs: vec![addr],
-        cert: [0xaa; 32],
-        nat: Some(DirectNatInfo {
+        nat: DirectNatInfo {
             kind: NAT_SYMMETRIC_SEQ,
             port_delta: 4,
-            caps: DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY,
-        }),
+        },
     };
-    let modern_wire = framing::to_vec(&modern);
-    assert_eq!(modern_wire[0], 0x84);
-
-    let decoded_legacy: LegacyDirectOffer = framing::decode_known(&modern_wire).unwrap();
-    assert_eq!(decoded_legacy, legacy);
-    let roundtrip_modern: DirectOffer = framing::decode_known(&modern_wire).unwrap();
-    assert_eq!(roundtrip_modern, modern);
-
-    let bidir = DirectOffer {
-        round: 2,
-        addrs: vec![addr],
-        cert: [0xaa; 32],
-        nat: Some(DirectNatInfo {
-            kind: NAT_CONE,
-            port_delta: 0,
-            caps: DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY | DIRECT_CAP_BIDIR,
-        }),
-    };
-    let bidir_wire = framing::to_vec(&bidir);
-    assert_eq!(bidir_wire[0], 0x84);
-    let bidir_dec: DirectOffer = framing::decode_known(&bidir_wire).unwrap();
-    assert_eq!(bidir_dec, bidir);
-    assert_eq!(
-        framing::decode_known::<LegacyDirectOffer>(&bidir_wire).unwrap(),
-        legacy
-    );
+    let wire = framing::to_vec(&offer);
+    assert_eq!(wire[0], 0x84);
+    let roundtrip: DirectOffer = framing::decode_known(&wire).unwrap();
+    assert_eq!(roundtrip, offer);
 
     let req = ReflexPacket::encode_request(987654321);
     assert_eq!(req.len(), REFLEX_LEN);
@@ -919,4 +887,3 @@ fn direct_offer_nat_info_cbor_compat_and_reflex_layout() {
     assert_eq!(resp.len(), REFLEX_LEN);
     assert_eq!(ReflexPacket::decode_response(&resp), Some((nonce, addr)));
 }
-

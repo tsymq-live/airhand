@@ -44,14 +44,17 @@ class ProtocolTest {
             assertEquals(name, m.getInt("kind"), Media.kind(b))
             assertEquals(name, m.getString("payload"), hex(b, Media.payload(b)))
             when (Media.kind(b)) {
-                Media.VIDEO -> assertEquals(
-                    name,
-                    Media.Video(
-                        m.getInt("seq"), m.getBoolean("key"), Codec.fromWire(m.getString("codec"))!!,
-                        m.getInt("width"), m.getInt("height"), m.getLong("captureUs"), m.optInt("stream", 0),
-                    ),
-                    Media.video(b),
-                )
+                Media.VIDEO -> {
+                    assertEquals(name, Media.VIDEO_HEADER, Media.headerLen(b))
+                    assertEquals(
+                        name,
+                        Media.Video(
+                            m.getInt("seq"), m.getBoolean("key"), Codec.fromWire(m.getString("codec"))!!,
+                            m.getInt("width"), m.getInt("height"), m.getLong("captureUs"), m.optInt("stream", 0),
+                        ),
+                        Media.video(b),
+                    )
+                }
                 Media.AUDIO -> assertEquals(name, Media.Audio(m.getInt("seq"), m.getBoolean("start"), m.getLong("captureUs")), Media.audio(b))
                 else -> {
                     val s = m.optJSONObject("shape")
@@ -73,7 +76,7 @@ class ProtocolTest {
         first[2] = 9
         assertEquals(null, Media.video(first))
         assertEquals(media.getJSONObject(0).getInt("seq"), Media.seq(first))
-        for (bad in listOf(23, 200)) {
+        for (bad in listOf(23, 27, 200)) {
             val p = bytes(media.getJSONObject(0).getString("hex"))
             p[3] = bad.toByte()
             assertEquals("头的长度 $bad", 0, Media.kind(p))

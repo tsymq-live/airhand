@@ -10,9 +10,7 @@ use airhand_link::secure::{self, Identity, Initiator, InitiatorParams};
 use airhand_link::wire::{read_msg, write_msg};
 use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{ByeReason, QualitySettings};
-use airhand_proto::signal::{
-    ClientMsg, ConnectError, Reclaim, ResumeToken, SessionGrant, connect_outcome,
-};
+use airhand_proto::signal::{ClientMsg, ConnectError, Reclaim, ResumeToken, SessionGrant};
 use airhand_proto::{CODE_MAX, CODE_MIN, SessionLane, datagram};
 use quinn::VarInt;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
@@ -397,11 +395,7 @@ async fn ask_with(
     .await
     .unwrap();
     match next(ctrl).await {
-        ServerMsg::ConnectResult {
-            req_id: r,
-            grant,
-            error,
-        } if r == req_id => connect_outcome(grant, error),
+        ServerMsg::ConnectResult { req_id: r, outcome } if r == req_id => outcome.into_result(),
         other => panic!("{other:?}"),
     }
 }

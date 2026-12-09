@@ -5,7 +5,6 @@ use std::ops::RangeInclusive;
 use sha2::{Digest, Sha256};
 
 pub const PUNCH_MAGIC: [u8; 4] = [0x00, b'A', b'H', b'P'];
-pub const LEGACY_PUNCH: [u8; 4] = [0x00, b'a', b'h', b'p'];
 pub const PING_LEN: usize = 32;
 pub const PONG_LEN: usize = 48;
 
@@ -154,7 +153,7 @@ impl PunchPacket {
 
 pub fn derive_token(host_cert: &[u8; 32], ctrl_cert: &[u8; 32], round: u32) -> [u8; 16] {
     let mut h = Sha256::new();
-    h.update(b"airhand-punch-v1");
+    h.update(b"airhand-punch-v2");
     h.update(host_cert);
     h.update(ctrl_cert);
     h.update(round.to_be_bytes());
