@@ -62,7 +62,7 @@ npm run tauri build
      ```bash
      MACOS_CERTIFICATE_PASSWORD='<强密码>' bash .github/scripts/macos-signing.sh new ~/airhand-macos-signing.p12
      ```
-     按脚本提示将 `.p12` 的 base64 存入 `MACOS_CERTIFICATE`、密码存入 `MACOS_CERTIFICATE_PASSWORD`。此后每次版本更新签名要求均保持为 `identifier "app.airhandplus.client" and certificate leaf = H"..."`，应用内自动更新与手动替换 `.app` 均自动保留权限；但因未经过 Apple 公证，首次从浏览器手动下载 `.dmg` 安装后仍需执行一次 `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`（应用内自动更新不带 quarantine 属性，可直接重启）。
+     按脚本提示将 `.p12` 的 base64 存入 `MACOS_CERTIFICATE`、密码存入 `MACOS_CERTIFICATE_PASSWORD`。此后每次版本更新签名要求均保持为 `identifier "app.airhandplus.client" and certificate root = H"..."`，应用内自动更新与手动替换 `.app` 均自动保留权限；但因未经过 Apple 公证，首次从浏览器手动下载 `.dmg` 安装后仍需执行一次 `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`（应用内自动更新不带 quarantine 属性，可直接重启）。
   3. **临时签名（ad-hoc）回退**：未配置任何证书密钥时回退为 `signingIdentity: "-"`，每次重装/更新均需重新授予隐私权限，且手动下载后需执行 `xattr -dr com.apple.quarantine "/Applications/Airhand Plus.app"`。
 - **从旧版临时签名迁移到证书签名**：首次切换到固定证书时，由于签名要求变化，需**最后一次**重新授权。应用内自动更新会自动执行 `tccutil reset All app.airhandplus.client` 清理旧记录；若通过 `.dmg` 手动覆盖安装后系统设置开关仍显示开启但实际无权限，可执行一次 `tccutil reset All app.airhandplus.client`（或在「系统设置 → 隐私与安全性」中用 `-` 删除旧条目）后重新授权即可，后续更新不再提示。
 

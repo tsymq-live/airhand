@@ -121,7 +121,7 @@ EOF
   echo "  $enddate"
   echo "  $fp_raw"
   echo "  Expected Designated Requirement:"
-  echo "    identifier \"$BUNDLE_ID\" and certificate leaf = H\"$fp_lower\""
+  echo "    identifier \"$BUNDLE_ID\" and certificate root = H\"$fp_lower\""
   echo ""
   echo "Next steps (GitHub repository secrets):"
   echo "  1. Back up $out and its password in an offline password manager (do NOT commit .p12 to git)."
@@ -405,9 +405,17 @@ cmd_verify() {
         echo "::error::Self-signed DR missing bundle identifier \"$BUNDLE_ID\": $req" >&2
         exit 1
       fi
-      if ! printf '%s' "$req" | grep -Fq 'certificate leaf = H"'; then
-        echo "::error::Self-signed DR missing certificate leaf hash: $req" >&2
+      if ! printf '%s' "$req" | grep -Eq 'certificate (leaf|root) = H"[0-9a-fA-F]{40}"'; then
+        echo "::error::Self-signed DR missing pinned certificate hash: $req" >&2
         exit 1
+      fi
+      if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+        local expected_fp
+        expected_fp="$(printf '%s' "$APPLE_SIGNING_IDENTITY" | tr '[:upper:]' '[:lower:]')"
+        if ! printf '%s' "$req" | grep -Fq "H\"$expected_fp\""; then
+          echo "::error::Self-signed DR certificate hash does not match signing identity ($expected_fp): $req" >&2
+          exit 1
+        fi
       fi
       if printf '%s' "$req" | grep -Fq 'cdhash'; then
         echo "::error::Self-signed build unexpectedly fell back to cdhash DR: $req" >&2
