@@ -93,7 +93,21 @@ impl AsyncUdpSocket for PunchSocket {
         {
             return Ok(());
         }
-        self.inner.try_send(transmit)
+        match self.inner.try_send(transmit) {
+            Ok(()) => Ok(()),
+            #[cfg(windows)]
+            Err(e) if transmit.src_ip.is_some() && e.raw_os_error() == Some(10022) => {
+                let fallback = Transmit {
+                    destination: transmit.destination,
+                    ecn: transmit.ecn,
+                    contents: transmit.contents,
+                    segment_size: transmit.segment_size,
+                    src_ip: None,
+                };
+                self.inner.try_send(&fallback)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn poll_recv(

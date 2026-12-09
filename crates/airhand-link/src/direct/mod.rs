@@ -158,6 +158,41 @@ pub(crate) fn is_global_unicast_ipv6(ip: IpAddr) -> bool {
         && (v6.segments()[0] & 0xe000) == 0x2000
 }
 
+pub(crate) fn is_tunnel_transition_ipv6(ip: IpAddr) -> bool {
+    let IpAddr::V6(v6) = ip else {
+        return false;
+    };
+    let seg = v6.segments();
+    // Teredo (2001:0000::/32) and 6to4 (2002::/16)
+    (seg[0] == 0x2001 && seg[1] == 0x0000) || seg[0] == 0x2002
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NetworkBucket {
+    V4(Ipv4Addr),
+    V6Prefix([u16; 4]),
+    V6Full(Ipv6Addr),
+}
+
+pub(crate) fn network_bucket(ip: IpAddr) -> NetworkBucket {
+    let ip = ip.to_canonical();
+    match ip {
+        IpAddr::V4(v4) => NetworkBucket::V4(v4),
+        IpAddr::V6(v6) => {
+            if is_global_unicast_ipv6(ip) && !is_tunnel_transition_ipv6(ip) {
+                let seg = v6.segments();
+                NetworkBucket::V6Prefix([seg[0], seg[1], seg[2], seg[3]])
+            } else {
+                NetworkBucket::V6Full(v6)
+            }
+        }
+    }
+}
+
+pub(crate) fn same_network_endpoint(a: IpAddr, b: IpAddr) -> bool {
+    network_bucket(a) == network_bucket(b)
+}
+
 fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
     a == 100 && (64..=127).contains(&b)
@@ -247,6 +282,7 @@ pub(crate) fn order_peer_candidates(
                 0
             } else {
                 match addr.ip() {
+                    IpAddr::V6(v6) if is_tunnel_transition_ipv6(IpAddr::V6(v6)) => 4,
                     IpAddr::V6(v6) if is_global_unicast_ipv6(IpAddr::V6(v6)) => 1,
                     IpAddr::V4(v4) if is_routable_public_ipv4(v4) => 2,
                     IpAddr::V4(v4) if v4.is_private() => 3,
@@ -349,5 +385,42 @@ mod tests {
                 "[240e:36a:8320:1f00::1]:49223".parse().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn order_peer_candidates_deprioritizes_teredo_and_6to4() {
+        let locals: Vec<SocketAddr> = vec![
+            "192.168.1.10:4000".parse().unwrap(),
+            "[240e:369:811f::10]:4000".parse().unwrap(),
+        ];
+        let theirs: Vec<SocketAddr> = vec![
+            "[2001:0:14c9:d502:2401:1ac:b7ed:ad69]:5000".parse().unwrap(),
+            "[2002:cb00:7101::1]:5000".parse().unwrap(),
+            "203.0.113.40:5000".parse().unwrap(),
+            "[240e:36a:8320:1f00::1]:5000".parse().unwrap(),
+        ];
+        let ordered = order_peer_candidates(&theirs, &locals);
+        assert_eq!(
+            ordered[0],
+            "[240e:36a:8320:1f00::1]:5000".parse().unwrap()
+        );
+        assert_eq!(ordered[1], "203.0.113.40:5000".parse().unwrap());
+        assert!(ordered[2..].contains(&"[2001:0:14c9:d502:2401:1ac:b7ed:ad69]:5000".parse().unwrap()));
+        assert!(ordered[2..].contains(&"[2002:cb00:7101::1]:5000".parse().unwrap()));
+    }
+
+    #[test]
+    fn same_network_endpoint_groups_ipv6_privacy_addresses_by_prefix() {
+        let a: IpAddr = "240e:36a:8320:1f00:427:7a19:cd46:2711".parse().unwrap();
+        let b: IpAddr = "240e:36a:8320:1f00:d0f:481e:927b:e65".parse().unwrap();
+        let other_prefix: IpAddr = "240e:36a:8320:2000::1".parse().unwrap();
+        let v4: IpAddr = "116.207.111.111".parse().unwrap();
+        let teredo_a: IpAddr = "2001:0:14c9:d502:2401:1ac:b7ed:ad69".parse().unwrap();
+        let teredo_b: IpAddr = "2001:0:14c9:d502::2".parse().unwrap();
+
+        assert!(same_network_endpoint(a, b));
+        assert!(!same_network_endpoint(a, other_prefix));
+        assert!(!same_network_endpoint(a, v4));
+        assert!(!same_network_endpoint(teredo_a, teredo_b));
     }
 }

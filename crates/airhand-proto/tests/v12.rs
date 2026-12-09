@@ -892,6 +892,25 @@ fn direct_offer_nat_info_cbor_compat_and_reflex_layout() {
     let roundtrip_modern: DirectOffer = framing::decode_known(&modern_wire).unwrap();
     assert_eq!(roundtrip_modern, modern);
 
+    let bidir = DirectOffer {
+        round: 2,
+        addrs: vec![addr],
+        cert: [0xaa; 32],
+        nat: Some(DirectNatInfo {
+            kind: NAT_CONE,
+            port_delta: 0,
+            caps: DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY | DIRECT_CAP_BIDIR,
+        }),
+    };
+    let bidir_wire = framing::to_vec(&bidir);
+    assert_eq!(bidir_wire[0], 0x84);
+    let bidir_dec: DirectOffer = framing::decode_known(&bidir_wire).unwrap();
+    assert_eq!(bidir_dec, bidir);
+    assert_eq!(
+        framing::decode_known::<LegacyDirectOffer>(&bidir_wire).unwrap(),
+        legacy
+    );
+
     let req = ReflexPacket::encode_request(987654321);
     assert_eq!(req.len(), REFLEX_LEN);
     let nonce = ReflexPacket::decode_request(&req).unwrap();

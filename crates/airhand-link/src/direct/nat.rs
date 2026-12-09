@@ -6,8 +6,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use airhand_proto::session::{
-    DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectNatInfo, NAT_CONE, NAT_OPEN, NAT_SYMMETRIC_RAND,
-    NAT_SYMMETRIC_SEQ, NAT_UNKNOWN,
+    DIRECT_CAP_BIDIR, DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectNatInfo, NAT_CONE, NAT_OPEN,
+    NAT_SYMMETRIC_RAND, NAT_SYMMETRIC_SEQ, NAT_UNKNOWN,
 };
 
 use super::Punch;
@@ -92,13 +92,14 @@ pub(crate) struct NatProfile {
 }
 
 impl NatProfile {
-    pub(crate) fn to_wire(&self, include_birthday: bool) -> DirectNatInfo {
+    pub(crate) fn to_wire(&self, include_birthday: bool, include_bidir: bool) -> DirectNatInfo {
         let caps = DIRECT_CAP_DISCO
             | if include_birthday {
                 DIRECT_CAP_BIRTHDAY
             } else {
                 0
-            };
+            }
+            | if include_bidir { DIRECT_CAP_BIDIR } else { 0 };
         DirectNatInfo {
             kind: self.kind.wire_kind(),
             port_delta: self.kind.port_delta(),
@@ -526,9 +527,14 @@ mod tests {
                 port_mapped: None,
                 primary_observed: "203.0.113.1:1000".parse().unwrap(),
             };
-            let wire = profile.to_wire(true);
+            let wire = profile.to_wire(true, true);
             assert_eq!(NatKind::from_wire(Some(&wire)), kind);
-            assert_eq!(wire.caps, DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY);
+            assert_eq!(
+                wire.caps,
+                DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY | DIRECT_CAP_BIDIR
+            );
+            let wire_no_bidir = profile.to_wire(true, false);
+            assert_eq!(wire_no_bidir.caps, DIRECT_CAP_DISCO | DIRECT_CAP_BIRTHDAY);
         }
     }
 }

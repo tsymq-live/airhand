@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use airhand_proto::SessionLane;
 use airhand_proto::session::{
-    DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectOffer, HostDatagram, HostMsg,
+    DIRECT_CAP_BIDIR, DIRECT_CAP_BIRTHDAY, DIRECT_CAP_DISCO, DirectOffer, HostDatagram, HostMsg,
 };
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -21,10 +21,10 @@ use super::punch::{
     LEGACY_PUNCH, PunchKind, PunchPacket, derive_token, sequential_ports,
 };
 use super::select::{PROBE_EVERY, Selector, Switch};
-use super::tls::{self, Cert};
+use super::tls::{self, Cert, SERVER_NAME};
 use super::{
-    Punch, Via, candidates, canonical, is_local_or_private, is_same_lan, merge_candidates,
-    order_peer_candidates, usable,
+    Punch, Via, candidates, canonical, is_global_unicast_ipv6, is_local_or_private, is_same_lan,
+    is_tunnel_transition_ipv6, merge_candidates, order_peer_candidates, usable,
 };
 use crate::bypass;
 use crate::clock::now_us;
@@ -40,6 +40,8 @@ const EXPECT_QUEUE: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(9);
 const DUAL_ATTACH_WINDOW: Duration = Duration::from_secs(5);
+const HOST_REV_DIAL_GRACE: Duration = Duration::from_millis(150);
+const MAX_REV_DIALS_PER_SLOT: usize = 64;
 const FAST_PUNCH_EVERY: Duration = Duration::from_millis(80);
 const FAST_PUNCHES: usize = 8;
 const SLOW_PUNCH_EVERY: Duration = Duration::from_millis(250);
@@ -48,6 +50,21 @@ const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(12)];
 const TOPOLOGY_CHECK_EVERY: Duration = Duration::from_secs(20);
 const TOPOLOGY_RETRY_AFTER: Duration = Duration::from_secs(120);
+const UPGRADE_HIGH_RTT_MS: f64 = 150.0;
+#[cfg(not(test))]
+const UPGRADE_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(8),
+    Duration::from_secs(25),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+#[cfg(test)]
+const UPGRADE_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(3),
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+    Duration::from_secs(24),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -468,7 +485,7 @@ pub(crate) async fn run(mut s: Session) {
             round,
             addrs: ours.clone(),
             cert: hub.cert.fingerprint,
-            nat: Some(effective_nat.to_wire(true)),
+            nat: Some(effective_nat.to_wire(true, true)),
         };
         match s.out.send(&HostMsg::Direct(offer)) {
             Ok(()) => {}
@@ -479,7 +496,18 @@ pub(crate) async fn run(mut s: Session) {
             }
             Err(_) => return,
         }
-        let established = establish(&mut s, round, effective_nat, &ours, offering).await;
+        let established = establish(
+            &hub,
+            s.session_id,
+            &mut s.answers,
+            &s.debug,
+            round,
+            effective_nat,
+            &ours,
+            offering,
+            false,
+        )
+        .await;
         let used = match established {
             Some(est) => {
                 let peer_str = canonical_addr(est.conn.remote_address());
@@ -497,7 +525,7 @@ pub(crate) async fn run(mut s: Session) {
                     d.active_direct_kind = Some(est.kind.label().to_string());
                     d.direct_method = Some(est.method.to_string());
                 }
-                serve(&mut s, est).await
+                serve(&mut s, &mut round, est).await
             }
             None => false,
         };
@@ -597,29 +625,116 @@ async fn snapshot_candidate_ips(
     set
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RevSlot {
+    Primary,
+    Alt,
+}
+
 struct EstablishedDirect {
     conn: Connection,
     kind: PathKind,
     first: RecvStream,
     method: &'static str,
+    ctrl_bidir: bool,
     _aux_ep: Option<Endpoint>,
     leftovers: Vec<(Connection, PathKind, Option<RecvStream>)>,
-    arrived: Option<mpsc::Receiver<(Connection, PathKind)>>,
+    arrived: Option<mpsc::Receiver<(Connection, PathKind, bool)>>,
     _offering: Option<Offering>,
     _expecting: Option<Expecting>,
+    _arrived_fwd: Option<OwnedTask<()>>,
+    _rev_task: Option<OwnedTask<()>>,
 }
 
+struct ActiveSlot {
+    conn: Connection,
+    kind: PathKind,
+    method: &'static str,
+    tasks: Vec<OwnedTask<()>>,
+    _aux_ep: Option<Endpoint>,
+}
+
+fn spawn_rev_dial(
+    hub: &DirectHub,
+    slot: RevSlot,
+    config: &quinn::ClientConfig,
+    addr: SocketAddr,
+    is_punch: bool,
+    attempts: &mut JoinSet<Result<(PathKind, Connection)>>,
+    dialed: &mut HashSet<(RevSlot, SocketAddr)>,
+    punch_redialed: &mut HashSet<(RevSlot, SocketAddr)>,
+    dialed_counts: &mut [usize; 2],
+) {
+    let (ep, kind) = match slot {
+        RevSlot::Primary => (&hub.endpoint, hub.primary_kind),
+        RevSlot::Alt => match hub.alt_endpoint() {
+            Some(a) => (&a.endpoint, a.kind),
+            None => return,
+        },
+    };
+    let addr = canonical(addr);
+    if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
+        return;
+    }
+    let Ok(local) = ep.local_addr() else {
+        return;
+    };
+    if addr.port() == 0 || (addr.is_ipv6() && local.is_ipv4()) {
+        return;
+    }
+    let slot_idx = match slot {
+        RevSlot::Primary => 0,
+        RevSlot::Alt => 1,
+    };
+    if dialed.contains(&(slot, addr)) {
+        if !is_punch
+            || punch_redialed.len() >= MAX_REV_DIALS_PER_SLOT * 2
+            || !punch_redialed.insert((slot, addr))
+        {
+            return;
+        }
+    } else {
+        if dialed_counts[slot_idx] >= MAX_REV_DIALS_PER_SLOT {
+            return;
+        }
+        dialed.insert((slot, addr));
+        dialed_counts[slot_idx] += 1;
+    }
+
+    match ep.connect_with(config.clone(), addr, SERVER_NAME) {
+        Ok(connecting) => {
+            attempts.spawn(async move {
+                match connecting.await {
+                    Ok(conn) => Ok((kind, conn)),
+                    Err(e) => {
+                        debug!(%addr, kind = kind.label(), "host reverse QUIC dial failed: {e:#}");
+                        Err(e.into())
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            debug!(%addr, kind = kind.label(), "skipping unusable reverse dial candidate: {e:#}");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn establish(
-    s: &mut Session,
+    hub: &Arc<DirectHub>,
+    session_id: u64,
+    answers: &mut mpsc::Receiver<DirectOffer>,
+    debug: &Arc<Mutex<HostDirectState>>,
     round: u32,
     host_nat: &NatProfile,
     ours: &[SocketAddr],
     offering: Offering,
+    is_upgrade: bool,
 ) -> Option<EstablishedDirect> {
     const MAX_PRFLX_TARGETS: usize = 32;
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
-            let a = s.answers.recv().await?;
+            let a = answers.recv().await?;
             if a.round == round {
                 return Some(a);
             }
@@ -629,7 +744,6 @@ async fn establish(
     .ok()
     .flatten()?;
 
-    let hub = s.link.hub.clone();
     let mut usable_addrs = usable(&answer.addrs, &hub.endpoint);
     if let Some(alt) = hub.alt_endpoint() {
         for addr in usable(&answer.addrs, &alt.endpoint) {
@@ -639,8 +753,8 @@ async fn establish(
         }
     }
     let ordered = order_peer_candidates(&usable_addrs, ours);
-    {
-        let mut d = s.debug.lock().unwrap();
+    if !is_upgrade {
+        let mut d = debug.lock().unwrap();
         d.peer_candidates = answer.addrs.iter().copied().map(canonical_addr).collect();
     }
 
@@ -649,9 +763,25 @@ async fn establish(
     let ctrl_disco = ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_DISCO) != 0);
     let both_birthday = ctrl_disco
         && ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIRTHDAY) != 0);
+    let ctrl_bidir = ctrl_nat_info.is_some_and(|n| (n.caps & DIRECT_CAP_BIDIR) != 0);
     let role = select_host_birthday_role(host_nat.kind, ctrl_kind, round, both_birthday);
 
-    let (mut arrived, expecting) = hub.expect(answer.cert);
+    let (mut inbound_arrived, expecting) = hub.expect(answer.cert);
+    let (cand_tx, mut cand_rx) = mpsc::channel::<(Connection, PathKind, bool)>(32);
+    let arrived_fwd = OwnedTask(tokio::spawn({
+        let cand_tx = cand_tx.clone();
+        async move {
+            while let Some((conn, kind)) = inbound_arrived.recv().await {
+                if cand_tx.send((conn, kind, false)).await.is_err() {
+                    break;
+                }
+            }
+            while let Ok((conn, _)) = inbound_arrived.try_recv() {
+                conn.close(0u32.into(), b"lost");
+            }
+        }
+    }));
+
     let token = derive_token(&hub.cert.fingerprint, &answer.cert, round);
     let (mut punch_rx, _punch_guard) = hub.punch.register(token);
     let (mut alt_punch_rx, _alt_punch_guard) = match hub.alt_endpoint() {
@@ -692,14 +822,91 @@ async fn establish(
     let prflx_targets: Mutex<HashSet<SocketAddr>> = Mutex::new(HashSet::new());
 
     debug!(
-        session_id = s.session_id,
+        session_id,
         round,
         ?ordered,
         ?ctrl_kind,
         ?role,
+        ctrl_bidir,
         seq_count = seq_predicted.len(),
         "punching"
     );
+
+    let (rev_req_tx, rev_task) = if ctrl_bidir {
+        match tls::client_config(&hub.cert, answer.cert) {
+            Ok(client_cfg) => {
+                let (req_tx, mut req_rx) = mpsc::channel::<(RevSlot, SocketAddr, bool)>(256);
+                let hub_rev = hub.clone();
+                let cand_tx_rev = cand_tx.clone();
+                let task = OwnedTask(tokio::spawn(async move {
+                    let mut dialed = HashSet::new();
+                    let mut punch_redialed = HashSet::new();
+                    let mut dialed_counts = [0usize; 2];
+                    let mut rev_attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
+                    let mut req_open = true;
+                    loop {
+                        if !req_open && rev_attempts.is_empty() {
+                            break;
+                        }
+                        tokio::select! {
+                            req = req_rx.recv(), if req_open => {
+                                match req {
+                                    Some((slot, addr, is_punch)) => {
+                                        spawn_rev_dial(
+                                            &hub_rev,
+                                            slot,
+                                            &client_cfg,
+                                            addr,
+                                            is_punch,
+                                            &mut rev_attempts,
+                                            &mut dialed,
+                                            &mut punch_redialed,
+                                            &mut dialed_counts,
+                                        );
+                                    }
+                                    None => {
+                                        req_open = false;
+                                    }
+                                }
+                            }
+                            done = rev_attempts.join_next(), if !rev_attempts.is_empty() => {
+                                if let Some(Ok(Ok((kind, conn)))) = done {
+                                    if let Err(mpsc::error::SendError((c, _, _))) =
+                                        cand_tx_rev.send((conn, kind, true)).await
+                                    {
+                                        c.close(0u32.into(), b"lost");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    while let Some(res) = rev_attempts.try_join_next() {
+                        if let Ok(Ok((_, c))) = res {
+                            c.close(0u32.into(), b"lost");
+                        }
+                    }
+                }));
+                (Some(req_tx), Some(task))
+            }
+            Err(e) => {
+                debug!(session_id, "host reverse QUIC config failed: {e:#}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+    drop(cand_tx);
+
+    if let Some(ref tx) = rev_req_tx {
+        for &addr in ordered.iter().filter(|a| is_same_lan(**a, ours)) {
+            let _ = tx.try_send((RevSlot::Primary, addr, false));
+            if hub.alt_endpoint().is_some() {
+                let _ = tx.try_send((RevSlot::Alt, addr, false));
+            }
+        }
+    }
 
     let birthday_punch = hub
         .alt_endpoint()
@@ -764,7 +971,10 @@ async fn establish(
     let punch_driver = async {
         let mut iter = 0usize;
         let next_tick = tokio::time::sleep(Duration::ZERO);
+        let rev_wan_grace = tokio::time::sleep(HOST_REV_DIAL_GRACE);
         tokio::pin!(next_tick);
+        tokio::pin!(rev_wan_grace);
+        let mut rev_wan_done = rev_req_tx.is_none();
         loop {
             tokio::select! {
                 () = &mut next_tick => {
@@ -783,6 +993,17 @@ async fn establish(
                     };
                     next_tick.as_mut().reset(Instant::now() + delay);
                 }
+                () = &mut rev_wan_grace, if !rev_wan_done => {
+                    rev_wan_done = true;
+                    if let Some(ref tx) = rev_req_tx {
+                        for &addr in &punch_targets {
+                            let _ = tx.try_send((RevSlot::Primary, addr, false));
+                            if hub.alt_endpoint().is_some() {
+                                let _ = tx.try_send((RevSlot::Alt, addr, false));
+                            }
+                        }
+                    }
+                }
                 ev = punch_rx.recv() => {
                     let Some(ev) = ev else {
                         std::future::pending::<()>().await;
@@ -797,17 +1018,30 @@ async fn establish(
                     {
                         prflx_targets.lock().unwrap().insert(from);
                         punch_targets.insert(0, from);
-                        let mut d = s.debug.lock().unwrap();
+                        let mut d = debug.lock().unwrap();
                         d.prflx_discovered = d.prflx_discovered.saturating_add(1);
                     }
                     match ev.pkt.kind {
-                        PunchKind::Ping | PunchKind::AuxPing => {
+                        PunchKind::Ping => {
+                            let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
+                            hub.punch.send_punch(from, &pong);
+                            let ping = PunchPacket::ping(token, rand::random());
+                            hub.punch.send_punch(from, &ping);
+                            if let Some(ref tx) = rev_req_tx {
+                                let _ = tx.try_send((RevSlot::Primary, from, true));
+                            }
+                        }
+                        PunchKind::Pong | PunchKind::Ready => {
+                            if let Some(ref tx) = rev_req_tx {
+                                let _ = tx.try_send((RevSlot::Primary, from, true));
+                            }
+                        }
+                        PunchKind::AuxPing => {
                             let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                             hub.punch.send_punch(from, &pong);
                             let ping = PunchPacket::ping(token, rand::random());
                             hub.punch.send_punch(from, &ping);
                         }
-                        PunchKind::Pong | PunchKind::Ready => {}
                     }
                 }
                 ev = async {
@@ -829,18 +1063,31 @@ async fn establish(
                     {
                         prflx_targets.lock().unwrap().insert(from);
                         punch_targets.insert(0, from);
-                        let mut d = s.debug.lock().unwrap();
+                        let mut d = debug.lock().unwrap();
                         d.prflx_discovered = d.prflx_discovered.saturating_add(1);
                     }
                     if let Some(alt) = hub.alt_endpoint() {
                         match ev.pkt.kind {
-                            PunchKind::Ping | PunchKind::AuxPing => {
+                            PunchKind::Ping => {
+                                let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
+                                alt.punch.send_punch(from, &pong);
+                                let ping = PunchPacket::ping(token, rand::random());
+                                alt.punch.send_punch(from, &ping);
+                                if let Some(ref tx) = rev_req_tx {
+                                    let _ = tx.try_send((RevSlot::Alt, from, true));
+                                }
+                            }
+                            PunchKind::Pong | PunchKind::Ready => {
+                                if let Some(ref tx) = rev_req_tx {
+                                    let _ = tx.try_send((RevSlot::Alt, from, true));
+                                }
+                            }
+                            PunchKind::AuxPing => {
                                 let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                                 alt.punch.send_punch(from, &pong);
                                 let ping = PunchPacket::ping(token, rand::random());
                                 alt.punch.send_punch(from, &ping);
                             }
-                            PunchKind::Pong | PunchKind::Ready => {}
                         }
                     }
                 }
@@ -870,20 +1117,37 @@ async fn establish(
                             kind,
                             first,
                             method: "birthday_host",
+                            ctrl_bidir,
                             _aux_ep: Some(aux_ep),
                             leftovers: Vec::new(),
                             arrived: None,
                             _offering: None,
                             _expecting: None,
+                            _arrived_fwd: None,
+                            _rev_task: None,
                         });
                     }
                     aux_done = true;
                 }
-                c = chosen_with_leftovers(&mut arrived) => {
-                    let (conn, kind, first, leftovers) = c?;
+                c = chosen_with_leftovers(&mut cand_rx) => {
+                    let (conn, kind, is_reverse, first, leftovers) = c?;
                     let peer_addr = canonical(conn.remote_address());
                     let is_prflx = prflx_targets.lock().unwrap().contains(&peer_addr);
-                    let method = if role == BirthdayRole::SprayAsCone && !ordered.contains(&peer_addr)
+                    let method = if is_reverse {
+                        if is_prflx {
+                            "reverse_prflx"
+                        } else if is_same_lan(peer_addr, ours) {
+                            "reverse_lan"
+                        } else if is_global_unicast_ipv6(peer_addr.ip())
+                            && !is_tunnel_transition_ipv6(peer_addr.ip())
+                        {
+                            "reverse_ipv6"
+                        } else {
+                            "reverse_direct"
+                        }
+                    } else if role == BirthdayRole::SprayAsCone
+                        && peer_addr.is_ipv4()
+                        && !ordered.contains(&peer_addr)
                     {
                         "birthday_ctrl"
                     } else if is_prflx {
@@ -895,7 +1159,9 @@ async fn establish(
                         && !is_local_or_private(peer_addr.ip())
                     {
                         "port_mapped"
-                    } else if super::is_global_unicast_ipv6(peer_addr.ip()) {
+                    } else if is_global_unicast_ipv6(peer_addr.ip())
+                        && !is_tunnel_transition_ipv6(peer_addr.ip())
+                    {
                         "ipv6_direct"
                     } else if is_same_lan(peer_addr, ours) {
                         "lan_direct"
@@ -907,11 +1173,14 @@ async fn establish(
                         kind,
                         first,
                         method,
+                        ctrl_bidir,
                         _aux_ep: None,
                         leftovers,
-                        arrived: Some(arrived),
+                        arrived: Some(cand_rx),
                         _offering: Some(offering),
                         _expecting: Some(expecting),
+                        _arrived_fwd: Some(arrived_fwd),
+                        _rev_task: rev_task,
                     });
                 }
             }
@@ -958,10 +1227,11 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 }
 
 async fn chosen_with_leftovers(
-    arrived: &mut mpsc::Receiver<(Connection, PathKind)>,
+    arrived: &mut mpsc::Receiver<(Connection, PathKind, bool)>,
 ) -> Option<(
     Connection,
     PathKind,
+    bool,
     RecvStream,
     Vec<(Connection, PathKind, Option<RecvStream>)>,
 )> {
@@ -969,27 +1239,27 @@ async fn chosen_with_leftovers(
     let mut candidates: Vec<(Connection, PathKind)> = Vec::new();
     let winner = loop {
         tokio::select! {
-            Some((conn, kind)) = arrived.recv() => {
+            Some((conn, kind, is_rev)) = arrived.recv() => {
                 candidates.push((conn.clone(), kind));
                 opened.spawn(async move {
                     let first = conn.accept_uni().await;
-                    (conn, kind, first)
+                    (conn, kind, is_rev, first)
                 });
             }
             Some(r) = opened.join_next(), if !opened.is_empty() => {
-                if let Ok((conn, kind, Ok(first))) = r {
-                    break Some((conn, kind, first));
+                if let Ok((conn, kind, is_rev, Ok(first))) = r {
+                    break Some((conn, kind, is_rev, first));
                 }
             }
             else => break None,
         }
     };
-    let (win_conn, win_kind, win_first) = winner?;
+    let (win_conn, win_kind, win_is_rev, win_first) = winner?;
     let win_id = win_conn.stable_id();
 
     let mut pre_accepted: HashMap<usize, RecvStream> = HashMap::new();
     while let Some(r) = opened.try_join_next() {
-        if let Ok((c, _k, Ok(s))) = r
+        if let Ok((c, _k, _rev, Ok(s))) = r
             && c.stable_id() != win_id
         {
             pre_accepted.insert(c.stable_id(), s);
@@ -1004,13 +1274,13 @@ async fn chosen_with_leftovers(
             leftovers.push((c, k, stream));
         }
     }
-    while let Ok((c, k)) = arrived.try_recv() {
+    while let Ok((c, k, _)) = arrived.try_recv() {
         if c.stable_id() != win_id {
             leftovers.push((c, k, None));
         }
     }
 
-    Some((win_conn, win_kind, win_first, leftovers))
+    Some((win_conn, win_kind, win_is_rev, win_first, leftovers))
 }
 
 async fn accept_secondary_control(
@@ -1027,7 +1297,32 @@ async fn accept_secondary_control(
     }
 }
 
-async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
+fn close_dual_waiters(
+    dual_window_open: &mut bool,
+    arrived: &mut Option<mpsc::Receiver<(Connection, PathKind, bool)>>,
+    offering: &mut Option<Offering>,
+    expecting: &mut Option<Expecting>,
+    arrived_fwd: &mut Option<OwnedTask<()>>,
+    rev_task: &mut Option<OwnedTask<()>>,
+    secondary_waiters: &mut JoinSet<Option<(Connection, PathKind, RecvStream)>>,
+    pending_conns: &mut Vec<Connection>,
+    keep_id: Option<usize>,
+) {
+    *dual_window_open = false;
+    *arrived = None;
+    *offering = None;
+    *expecting = None;
+    *arrived_fwd = None;
+    *rev_task = None;
+    secondary_waiters.abort_all();
+    for c in pending_conns.drain(..) {
+        if Some(c.stable_id()) != keep_id {
+            c.close(0u32.into(), b"lost");
+        }
+    }
+}
+
+async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> bool {
     let primary_conn = est.conn.clone();
     let primary_kind = est.kind;
 
@@ -1061,13 +1356,26 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
         }
     }
 
+    let mut primary_slot = Some(ActiveSlot {
+        conn: primary_conn,
+        kind: primary_kind,
+        method: est.method,
+        tasks: primary_tasks,
+        _aux_ep: est._aux_ep.take(),
+    });
+    let mut alt_slot: Option<ActiveSlot> = None;
+
     let mut sel = Selector::default();
     sel.set_path_kind(Via::Direct, primary_kind);
     sel.set_present(Via::Direct, true);
 
-    let mut primary_open = true;
-    let mut alt_conn: Option<(Connection, PathKind)> = None;
-    let mut alt_tasks: Vec<OwnedTask<()>> = Vec::new();
+    let ctrl_bidir = est.ctrl_bidir;
+    let mut dual_method = est.method;
+    let mut arrived = est.arrived.take();
+    let mut hold_offering = est._offering.take();
+    let mut hold_expecting = est._expecting.take();
+    let mut hold_arrived_fwd = est._arrived_fwd.take();
+    let mut hold_rev_task = est._rev_task.take();
 
     // Monitor leftovers + arriving connections during the dual-attach grace window
     let mut secondary_waiters: JoinSet<Option<(Connection, PathKind, RecvStream)>> = JoinSet::new();
@@ -1078,37 +1386,46 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
     }
     let dual_deadline = tokio::time::sleep(DUAL_ATTACH_WINDOW);
     tokio::pin!(dual_deadline);
-    let mut dual_window_open = est.arrived.is_some() || !pending_conns.is_empty();
+    let mut dual_window_open = arrived.is_some() || !pending_conns.is_empty();
+
+    let mut upgrade_step = 0usize;
+    let upgrade_timer = tokio::time::sleep(UPGRADE_BACKOFF[0]);
+    tokio::pin!(upgrade_timer);
+    let mut upgrade_ans_tx: Option<mpsc::Sender<DirectOffer>> = None;
+    let mut upgrade_rx: Option<oneshot::Receiver<Option<EstablishedDirect>>> = None;
+    let mut _upgrade_task: Option<OwnedTask<()>> = None;
 
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sent_probes = std::collections::VecDeque::with_capacity(16);
     loop {
-        if !primary_open && alt_conn.is_none() {
+        if primary_slot.is_none() && alt_slot.is_none() {
             break;
         }
-        let alt_closed_conn = alt_conn.as_ref().map(|(c, _)| c.clone());
 
         let switch = tokio::select! {
             () = &mut dual_deadline, if dual_window_open => {
-                dual_window_open = false;
-                est.arrived = None;
-                est._offering = None;
-                est._expecting = None;
-                secondary_waiters.abort_all();
-                for c in pending_conns.drain(..) {
-                    c.close(0u32.into(), b"lost");
-                }
+                close_dual_waiters(
+                    &mut dual_window_open,
+                    &mut arrived,
+                    &mut hold_offering,
+                    &mut hold_expecting,
+                    &mut hold_arrived_fwd,
+                    &mut hold_rev_task,
+                    &mut secondary_waiters,
+                    &mut pending_conns,
+                    None,
+                );
                 None
             }
-            Some((c, k)) = async {
-                match est.arrived.as_mut() {
+            Some((c, k, _is_rev)) = async {
+                match arrived.as_mut() {
                     Some(rx) if dual_window_open => rx.recv().await,
                     _ => std::future::pending().await,
                 }
             } => {
-                if alt_conn.is_none() {
+                if alt_slot.is_none() || primary_slot.is_none() {
                     pending_conns.push(c.clone());
                     secondary_waiters.spawn(accept_secondary_control(c, k, None));
                 } else {
@@ -1119,48 +1436,64 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
             Some(res) = secondary_waiters.join_next(), if dual_window_open && !secondary_waiters.is_empty() => {
                 if let Ok(Some((conn2, kind2, first2))) = res {
                     let conn2_id = conn2.stable_id();
-                    if alt_conn.is_none() {
+                    let target_via = if alt_slot.is_none() {
+                        Some(Via::DirectAlt)
+                    } else if primary_slot.is_none() {
+                        Some(Via::Direct)
+                    } else {
+                        None
+                    };
+                    if let Some(via2) = target_via {
                         match open_lane(&conn2, s.session_id, SessionLane::Control).await {
                             Ok(send2) => {
                                 info!(
                                     session_id = s.session_id,
+                                    slot = ?via2,
                                     peer = %conn2.remote_address(),
                                     kind = kind2.label(),
                                     "secondary direct path attached (hot standby)"
                                 );
-                                alt_tasks.push(OwnedTask(tokio::spawn(accept_direct_via(
+                                let mut tasks2 = Vec::new();
+                                tasks2.push(OwnedTask(tokio::spawn(accept_direct_via(
                                     conn2.clone(),
                                     s.session_id,
                                     s.feed.clone(),
                                     Some(first2),
-                                    Via::DirectAlt,
+                                    via2,
                                 ))));
-                                alt_tasks.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
-                                    Via::DirectAlt,
+                                tasks2.push(OwnedTask(tokio::spawn(s.paths.attach_slot(
+                                    via2,
                                     conn2.clone(),
                                     send2,
                                     kind2,
                                 ))));
-                                alt_conn = Some((conn2.clone(), kind2));
-                                sel.set_path_kind(Via::DirectAlt, kind2);
-                                sel.set_present(Via::DirectAlt, true);
-
-                                {
-                                    let mut d = s.debug.lock().unwrap();
-                                    d.alt_direct_peer_addr = Some(canonical_addr(conn2.remote_address()));
-                                    d.alt_direct_kind = Some(kind2.label().to_string());
+                                let slot = ActiveSlot {
+                                    conn: conn2,
+                                    kind: kind2,
+                                    method: dual_method,
+                                    tasks: tasks2,
+                                    _aux_ep: None,
+                                };
+                                match via2 {
+                                    Via::Direct => primary_slot = Some(slot),
+                                    Via::DirectAlt => alt_slot = Some(slot),
+                                    Via::Relay => unreachable!(),
                                 }
+                                sel.set_path_kind(via2, kind2);
+                                sel.set_present(via2, true);
+                                update_host_debug(&s.debug, &s.paths, &sel, Instant::now());
 
-                                dual_window_open = false;
-                                est.arrived = None;
-                                est._offering = None;
-                                est._expecting = None;
-                                secondary_waiters.abort_all();
-                                for c in pending_conns.drain(..) {
-                                    if c.stable_id() != conn2_id {
-                                        c.close(0u32.into(), b"lost");
-                                    }
-                                }
+                                close_dual_waiters(
+                                    &mut dual_window_open,
+                                    &mut arrived,
+                                    &mut hold_offering,
+                                    &mut hold_expecting,
+                                    &mut hold_arrived_fwd,
+                                    &mut hold_rev_task,
+                                    &mut secondary_waiters,
+                                    &mut pending_conns,
+                                    Some(conn2_id),
+                                );
                             }
                             Err(_) => {
                                 conn2.close(0u32.into(), b"lanes");
@@ -1170,6 +1503,254 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
                         conn2.close(0u32.into(), b"lost");
                     }
                 }
+                None
+            }
+            ans = s.answers.recv() => {
+                let Some(ans) = ans else {
+                    break;
+                };
+                if let Some(ref tx) = upgrade_ans_tx {
+                    let _ = tx.try_send(ans);
+                }
+                None
+            }
+            () = &mut upgrade_timer, if ctrl_bidir && !dual_window_open && upgrade_rx.is_none() => {
+                let has_bypass = primary_slot
+                    .as_ref()
+                    .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass)
+                    || alt_slot
+                        .as_ref()
+                        .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
+                let missing_bypass = s.link.hub.alt_endpoint().is_some() && !has_bypass;
+                let best_direct_rtt = [sel.rtt(Via::Direct), sel.rtt(Via::DirectAlt)]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::min);
+                let high_latency = best_direct_rtt.is_some_and(|r| r >= UPGRADE_HIGH_RTT_MS);
+
+                if missing_bypass || high_latency {
+                    *round += 1;
+                    let up_round = *round;
+                    let (ans_tx, mut ans_rx) = mpsc::channel::<DirectOffer>(8);
+                    let (done_tx, done_rx) = oneshot::channel();
+                    upgrade_ans_tx = Some(ans_tx);
+                    upgrade_rx = Some(done_rx);
+
+                    let hub = s.link.hub.clone();
+                    let observed = s.link.observed;
+                    let session_id = s.session_id;
+                    let out = s.out.clone();
+                    let debug = s.debug.clone();
+                    _upgrade_task = Some(OwnedTask(tokio::spawn(async move {
+                        let (p_nat, a_nat, up_ours) =
+                            gather_host_nat_and_candidates(&hub, observed, up_round).await;
+                        let eff_nat = if p_nat.kind != NatKind::Unknown {
+                            &p_nat
+                        } else if let Some(ref an) = a_nat {
+                            an
+                        } else {
+                            &p_nat
+                        };
+                        debug!(
+                            session_id,
+                            round = up_round,
+                            nat = ?eff_nat.kind,
+                            ?up_ours,
+                            "offering background direct path upgrade"
+                        );
+                        let offering = hub.offering();
+                        let offer = DirectOffer {
+                            round: up_round,
+                            addrs: up_ours.clone(),
+                            cert: hub.cert.fingerprint,
+                            nat: Some(eff_nat.to_wire(true, true)),
+                        };
+                        if out.send(&HostMsg::Direct(offer)).is_err() {
+                            drop(offering);
+                            let _ = done_tx.send(None);
+                            return;
+                        }
+                        let up_est = establish(
+                            &hub,
+                            session_id,
+                            &mut ans_rx,
+                            &debug,
+                            up_round,
+                            eff_nat,
+                            &up_ours,
+                            offering,
+                            true,
+                        )
+                        .await;
+                        let _ = done_tx.send(up_est);
+                    })));
+                } else {
+                    upgrade_step = 0;
+                    upgrade_timer.as_mut().reset(Instant::now() + UPGRADE_BACKOFF[0]);
+                }
+                None
+            }
+            res = async {
+                match upgrade_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                upgrade_rx = None;
+                upgrade_ans_tx = None;
+                _upgrade_task = None;
+                s.debug.lock().unwrap().round = *round;
+
+                let mut attached = false;
+                if let Ok(Some(mut est_up)) = res {
+                    let target_via = match (&primary_slot, &alt_slot) {
+                        (None, _) => Some(Via::Direct),
+                        (_, None) => Some(Via::DirectAlt),
+                        (Some(p), Some(a)) => {
+                            let media = sel.media();
+                            if media == Via::Direct {
+                                if a.kind != PathKind::PhysicalBypass
+                                    || est_up.kind == PathKind::PhysicalBypass
+                                {
+                                    Some(Via::DirectAlt)
+                                } else {
+                                    None
+                                }
+                            } else if media == Via::DirectAlt {
+                                if p.kind != PathKind::PhysicalBypass
+                                    || est_up.kind == PathKind::PhysicalBypass
+                                {
+                                    Some(Via::Direct)
+                                } else {
+                                    None
+                                }
+                            } else if p.kind != PathKind::PhysicalBypass {
+                                Some(Via::Direct)
+                            } else {
+                                Some(Via::DirectAlt)
+                            }
+                        }
+                    };
+                    if let Some(via) = target_via {
+                        match open_lane(&est_up.conn, s.session_id, SessionLane::Control).await {
+                            Ok(send) => {
+                                let old = match via {
+                                    Via::Direct => primary_slot.take(),
+                                    Via::DirectAlt => alt_slot.take(),
+                                    Via::Relay => unreachable!(),
+                                };
+                                if let Some(mut old_slot) = old {
+                                    s.paths.detach_slot(via);
+                                    old_slot.tasks.clear();
+                                    old_slot.conn.close(0u32.into(), b"upgraded");
+                                    drop(old_slot._aux_ep.take());
+                                }
+                                info!(
+                                    session_id = s.session_id,
+                                    slot = ?via,
+                                    peer = %est_up.conn.remote_address(),
+                                    kind = est_up.kind.label(),
+                                    method = est_up.method,
+                                    "background direct upgrade attached"
+                                );
+                                let up_conn = est_up.conn.clone();
+                                let up_kind = est_up.kind;
+                                let up_method = est_up.method;
+                                let tasks = vec![
+                                    OwnedTask(tokio::spawn(accept_direct_via(
+                                        up_conn.clone(),
+                                        s.session_id,
+                                        s.feed.clone(),
+                                        Some(est_up.first),
+                                        via,
+                                    ))),
+                                    OwnedTask(tokio::spawn(s.paths.attach_slot(
+                                        via,
+                                        up_conn.clone(),
+                                        send,
+                                        up_kind,
+                                    ))),
+                                ];
+                                let new_slot = ActiveSlot {
+                                    conn: up_conn,
+                                    kind: up_kind,
+                                    method: up_method,
+                                    tasks,
+                                    _aux_ep: est_up._aux_ep.take(),
+                                };
+                                match via {
+                                    Via::Direct => primary_slot = Some(new_slot),
+                                    Via::DirectAlt => alt_slot = Some(new_slot),
+                                    Via::Relay => unreachable!(),
+                                }
+                                sel.reset_slot(via, up_kind);
+                                attached = true;
+
+                                if primary_slot.is_some() && alt_slot.is_some() {
+                                    for (c, _, _) in est_up.leftovers.drain(..) {
+                                        c.close(0u32.into(), b"lost");
+                                    }
+                                    est_up.arrived = None;
+                                    est_up._offering = None;
+                                    est_up._expecting = None;
+                                    est_up._arrived_fwd = None;
+                                    est_up._rev_task = None;
+                                } else {
+                                    dual_method = up_method;
+                                    for (c, k, pre) in est_up.leftovers.drain(..) {
+                                        pending_conns.push(c.clone());
+                                        secondary_waiters.spawn(accept_secondary_control(c, k, pre));
+                                    }
+                                    arrived = est_up.arrived.take();
+                                    hold_offering = est_up._offering.take();
+                                    hold_expecting = est_up._expecting.take();
+                                    hold_arrived_fwd = est_up._arrived_fwd.take();
+                                    hold_rev_task = est_up._rev_task.take();
+                                    dual_window_open =
+                                        arrived.is_some() || !pending_conns.is_empty();
+                                    if dual_window_open {
+                                        dual_deadline
+                                            .as_mut()
+                                            .reset(Instant::now() + DUAL_ATTACH_WINDOW);
+                                    }
+                                }
+
+                                let now = Instant::now();
+                                if up_kind == PathKind::PhysicalBypass || via == Via::Direct {
+                                    s.debug.lock().unwrap().direct_method =
+                                        Some(up_method.to_string());
+                                }
+                                update_host_debug(&s.debug, &s.paths, &sel, now);
+                            }
+                            Err(_) => {
+                                est_up.conn.close(0u32.into(), b"lanes");
+                                for (c, _, _) in est_up.leftovers.drain(..) {
+                                    c.close(0u32.into(), b"lost");
+                                }
+                            }
+                        }
+                    } else {
+                        est_up.conn.close(0u32.into(), b"lost");
+                        for (c, _, _) in est_up.leftovers.drain(..) {
+                            c.close(0u32.into(), b"lost");
+                        }
+                    }
+                }
+
+                let has_bypass_now = primary_slot
+                    .as_ref()
+                    .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass)
+                    || alt_slot
+                        .as_ref()
+                        .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
+                if attached && has_bypass_now {
+                    upgrade_step = 0;
+                } else {
+                    upgrade_step = (upgrade_step + 1).min(UPGRADE_BACKOFF.len() - 1);
+                }
+                upgrade_timer
+                    .as_mut()
+                    .reset(Instant::now() + UPGRADE_BACKOFF[upgrade_step]);
                 None
             }
             _ = tick.tick() => {
@@ -1182,11 +1763,11 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
                 let probe = HostDatagram::Probe { t };
                 s.datagrams.send_on(Via::Relay, &probe);
                 sel.on_probe_sent(Via::Relay, t, now);
-                if primary_open {
+                if primary_slot.is_some() {
                     s.datagrams.send_on(Via::Direct, &probe);
                     sel.on_probe_sent(Via::Direct, t, now);
                 }
-                if alt_conn.is_some() {
+                if alt_slot.is_some() {
                     s.datagrams.send_on(Via::DirectAlt, &probe);
                     sel.on_probe_sent(Via::DirectAlt, t, now);
                 }
@@ -1219,29 +1800,42 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
                     _ => Some(sel.broken(Instant::now())),
                 }
             }
-            e = primary_conn.closed(), if primary_open => {
+            e = async {
+                match primary_slot.as_ref() {
+                    Some(p) => p.conn.closed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
                 info!(session_id = s.session_id, "primary direct path closed: {e}");
-                primary_open = false;
-                primary_tasks.clear();
+                if let Some(mut p) = primary_slot.take() {
+                    p.tasks.clear();
+                    drop(p._aux_ep.take());
+                }
                 s.paths.detach_slot(Via::Direct);
                 let now = Instant::now();
                 let sw = sel.broken_via(Via::Direct, now);
                 update_host_debug(&s.debug, &s.paths, &sel, now);
+                upgrade_step = 0;
+                upgrade_timer.as_mut().reset(now + UPGRADE_BACKOFF[0]);
                 sw
             }
             e = async {
-                match alt_closed_conn {
-                    Some(ref c) => c.closed().await,
+                match alt_slot.as_ref() {
+                    Some(a) => a.conn.closed().await,
                     None => std::future::pending().await,
                 }
             } => {
                 info!(session_id = s.session_id, "secondary direct path closed: {e}");
-                alt_conn = None;
-                alt_tasks.clear();
+                if let Some(mut a) = alt_slot.take() {
+                    a.tasks.clear();
+                    drop(a._aux_ep.take());
+                }
                 s.paths.detach_slot(Via::DirectAlt);
                 let now = Instant::now();
                 let sw = sel.broken_via(Via::DirectAlt, now);
                 update_host_debug(&s.debug, &s.paths, &sel, now);
+                upgrade_step = 0;
+                upgrade_timer.as_mut().reset(now + UPGRADE_BACKOFF[0]);
                 sw
             }
         };
@@ -1257,14 +1851,30 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
                 "video and audio switch paths"
             );
             apply(s, sw);
+            let active_method = match sw.to {
+                Via::Direct => primary_slot.as_ref().map(|p| p.method),
+                Via::DirectAlt => alt_slot.as_ref().map(|a| a.method),
+                Via::Relay => None,
+            };
+            if let Some(m) = active_method {
+                s.debug.lock().unwrap().direct_method = Some(m.to_string());
+            }
             update_host_debug(&s.debug, &s.paths, &sel, Instant::now());
         }
     }
 
-    secondary_waiters.abort_all();
-    for c in pending_conns.drain(..) {
-        c.close(0u32.into(), b"closed");
-    }
+    _upgrade_task = None;
+    close_dual_waiters(
+        &mut dual_window_open,
+        &mut arrived,
+        &mut hold_offering,
+        &mut hold_expecting,
+        &mut hold_arrived_fwd,
+        &mut hold_rev_task,
+        &mut secondary_waiters,
+        &mut pending_conns,
+        None,
+    );
     if sel.media().is_direct() {
         apply(
             s,
@@ -1275,11 +1885,15 @@ async fn serve(s: &mut Session, mut est: EstablishedDirect) -> bool {
         );
     }
     s.paths.detach();
-    primary_tasks.clear();
-    alt_tasks.clear();
-    primary_conn.close(0u32.into(), b"closed");
-    if let Some((c, _)) = alt_conn {
-        c.close(0u32.into(), b"closed");
+    if let Some(mut p) = primary_slot.take() {
+        p.tasks.clear();
+        p.conn.close(0u32.into(), b"closed");
+        drop(p._aux_ep.take());
+    }
+    if let Some(mut a) = alt_slot.take() {
+        a.tasks.clear();
+        a.conn.close(0u32.into(), b"closed");
+        drop(a._aux_ep.take());
     }
     true
 }
