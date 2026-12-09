@@ -392,6 +392,7 @@ impl HostStreams {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                 link: link.clone(),
                 session_id,
+                peer_key: admitted.key,
                 paths: paths.clone(),
                 datagrams,
                 echoes,

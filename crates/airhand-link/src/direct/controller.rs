@@ -18,9 +18,10 @@ use super::portmap::PortMapper;
 use super::punch::{PunchKind, PunchPacket, derive_token, sequential_ports};
 use super::tls::{self, Cert, SERVER_NAME, client_config};
 use super::{
-    NetworkBucket, Paths, Punch, candidates, canonical, is_global_unicast_ipv6,
-    is_local_or_private, is_routable_public_ipv4, is_same_lan, is_tunnel_transition_ipv6,
-    merge_candidates, network_bucket, order_peer_candidates, same_network_endpoint, usable,
+    DirectPathHint, DirectPathStore, Paths, Punch, candidates, canonical,
+    distinct_public_v4_targets, is_global_unicast_ipv6, is_hint_priority_addr, is_local_or_private,
+    is_same_lan, is_tunnel_transition_ipv6, merge_candidates, order_peer_candidates_with_hint,
+    same_network_endpoint, usable,
 };
 use crate::bypass;
 use crate::debug::{ControllerDirectState, canonical_addr};
@@ -29,20 +30,19 @@ use crate::net::DirectTransport;
 use crate::paths::PathKind;
 use crate::tasks::OwnedTask;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(9);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const DIAL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
 const WAN_CONNECT_GRACE: Duration = Duration::from_millis(180);
-const CONNECT_RACE_GRACE: Duration = Duration::from_millis(400);
-const BYPASS_WAIT_GRACE: Duration = Duration::from_millis(2500);
-const SLOW_WINNER_RACE_GRACE: Duration = Duration::from_millis(1500);
-const SLOW_WINNER_RTT_MS: f64 = 120.0;
+const MIN_EXPLORE_WAIT: Duration = Duration::from_millis(1500);
+const SPRAY_SETTLE_WAIT: Duration = Duration::from_millis(1500);
 const AUX_PING_FALLBACK_DELAY: Duration = Duration::from_millis(150);
 const FAST_PUNCH_EVERY: Duration = Duration::from_millis(80);
 const FAST_PUNCHES: usize = 8;
 const SLOW_PUNCH_EVERY: Duration = Duration::from_millis(250);
 const MAX_SEQ_TARGETS: usize = 16;
 const SECONDARY_ATTACH_DELAY: Duration = Duration::from_millis(80);
-const MAX_ARRIVING: usize = 24;
-const EXPECT_QUEUE: usize = 8;
+const MAX_ARRIVING: usize = 64;
+const EXPECT_QUEUE: usize = 32;
 
 #[derive(Default)]
 struct CtrlHubState {
@@ -192,6 +192,8 @@ pub(crate) struct Session {
     pub bypass_reflectors: Arc<Mutex<Vec<SocketAddr>>>,
     pub portmap: Arc<PortMapper>,
     pub session_id: u64,
+    pub peer_key: [u8; 32],
+    pub direct_hints: Arc<dyn DirectPathStore>,
     pub observed: SocketAddr,
     pub paths: Paths,
     pub feed: Feed,
@@ -205,6 +207,7 @@ enum BirthdayRole {
     None,
     SprayAsCone,
     ProbeAsSymmetric,
+    Both,
 }
 
 const OFFER_COOLDOWN: Duration = Duration::from_secs(1);
@@ -238,8 +241,9 @@ fn select_ctrl_birthday_role(
     ctrl_kind: NatKind,
     host_kind: NatKind,
     round: u32,
+    prior_birthday: bool,
 ) -> BirthdayRole {
-    if round < 2 {
+    if round < 2 && !prior_birthday {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -247,23 +251,19 @@ fn select_ctrl_birthday_role(
     {
         return BirthdayRole::None;
     }
-    if host_kind.is_cone_like() && ctrl_kind.is_symmetric() {
+    if (host_kind.is_cone_like() && ctrl_kind.is_symmetric())
+        || (host_kind == NatKind::Unknown && ctrl_kind.is_symmetric())
+        || (host_kind.is_cone_like() && ctrl_kind == NatKind::Unknown)
+    {
         return BirthdayRole::ProbeAsSymmetric;
     }
-    if host_kind.is_symmetric() && ctrl_kind.is_cone_like() {
+    if (host_kind.is_symmetric() && ctrl_kind.is_cone_like())
+        || (host_kind.is_symmetric() && ctrl_kind == NatKind::Unknown)
+        || (host_kind == NatKind::Unknown && ctrl_kind.is_cone_like())
+    {
         return BirthdayRole::SprayAsCone;
     }
-    if host_kind == NatKind::Unknown && ctrl_kind.is_symmetric() {
-        return BirthdayRole::ProbeAsSymmetric;
-    }
-    if host_kind.is_symmetric() && ctrl_kind == NatKind::Unknown {
-        return BirthdayRole::SprayAsCone;
-    }
-    if round.is_multiple_of(2) {
-        BirthdayRole::ProbeAsSymmetric
-    } else {
-        BirthdayRole::SprayAsCone
-    }
+    BirthdayRole::Both
 }
 
 fn reflectors_for(
@@ -326,7 +326,13 @@ async fn gather_ctrl_nat_and_candidates(
             (nat, cands)
         };
         let ((p_nat, p_cands), (a_nat, a_cands)) = tokio::join!(primary_fut, alt_fut);
-        let merged = merge_candidates(p_cands, a_cands);
+        let merged = if alt_tr.kind == PathKind::PhysicalBypass
+            && primary_kind != PathKind::PhysicalBypass
+        {
+            merge_candidates(a_cands, p_cands)
+        } else {
+            merge_candidates(p_cands, a_cands)
+        };
         (p_nat, Some(a_nat), merged)
     } else {
         let (p_nat, p_cands) = primary_fut.await;
@@ -345,6 +351,8 @@ pub(crate) async fn run(s: Session) {
         bypass_reflectors,
         portmap,
         session_id,
+        peer_key,
+        direct_hints,
         observed,
         paths,
         feed,
@@ -389,6 +397,8 @@ pub(crate) async fn run(s: Session) {
         last_round = offer.round;
         last_offer_at = Some(Instant::now());
 
+        let initial_hint = direct_hints.load(&peer_key);
+
         let (primary_nat, alt_nat, ours) = gather_ctrl_nat_and_candidates(
             &endpoint,
             &punch,
@@ -403,8 +413,9 @@ pub(crate) async fn run(s: Session) {
         )
         .await;
 
-        let effective_nat = select_effective_nat(&primary_nat, alt_nat.as_ref());
-        let display_observed = select_display_observed(&primary_nat, alt_nat.as_ref());
+        let alt_kind = alt.as_ref().map(|a| a.kind);
+        let effective_nat = select_effective_nat(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
+        let display_observed = select_display_observed(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
 
         {
             let mut d = debug.lock().unwrap();
@@ -442,6 +453,7 @@ pub(crate) async fn run(s: Session) {
             nat = ?effective_nat.kind,
             ?ours,
             theirs = ?offer.addrs,
+            has_hint = initial_hint.is_some(),
             "the host offers a direct path"
         );
         answer(DirectOffer {
@@ -451,8 +463,15 @@ pub(crate) async fn run(s: Session) {
             nat: effective_nat.to_wire(),
         });
 
-        let conn_res = tokio::select! {
-            c = connect_round(
+        let (prov_tx, mut prov_rx) = mpsc::channel::<DialWin>(1);
+        let mut prov_open = true;
+        let mut primary_slot: Option<ActiveSlot> = None;
+        let mut secondary_slot: Option<ActiveSlot> = None;
+        let mut pending_upgrade: Option<DirectOffer> = None;
+        let mut interrupted_offer: Option<Option<DirectOffer>> = None;
+
+        let conn_res = {
+            let round_fut = connect_round(
                 &endpoint,
                 &punch,
                 primary_kind,
@@ -466,13 +485,57 @@ pub(crate) async fn run(s: Session) {
                 alt_punch_rx,
                 arrived,
                 &debug,
-            ) => c,
-            o = recv_newer_offer(&mut offers, last_round) => {
-                drop(expecting);
-                drop(offering);
-                next = o;
-                if next.is_none() { return; }
-                continue;
+                initial_hint.as_ref(),
+                Some(prov_tx),
+            );
+            tokio::pin!(round_fut);
+            loop {
+                tokio::select! {
+                    c = &mut round_fut => break Some(c),
+                    prov = prov_rx.recv(), if prov_open => match prov {
+                        Some(pwin) => {
+                            match open_lane(&pwin.conn, session_id, SessionLane::Control).await {
+                                Ok(send) => {
+                                    info!(
+                                        session_id,
+                                        peer = %pwin.conn.remote_address(),
+                                        kind = pwin.kind.label(),
+                                        method = pwin.method,
+                                        "provisional direct path connected; continuing full exploration"
+                                    );
+                                    primary_slot = Some(attach_ctrl_slot(
+                                        Via::Direct,
+                                        pwin,
+                                        send,
+                                        session_id,
+                                        &paths,
+                                        &feed,
+                                    ));
+                                    paths.set_media(Via::Direct);
+                                    sync_ctrl_debug(
+                                        &debug,
+                                        &paths,
+                                        primary_slot.as_ref(),
+                                        secondary_slot.as_ref(),
+                                    );
+                                }
+                                Err(e) => {
+                                    debug!(session_id, "provisional direct lane open failed: {e:#}");
+                                }
+                            }
+                        }
+                        None => prov_open = false,
+                    },
+                    e = slot_closed(&primary_slot) => {
+                        info!(session_id, "provisional direct path closed during exploration: {e}");
+                        detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
+                        sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
+                    }
+                    o = recv_newer_offer(&mut offers, last_round) => {
+                        interrupted_offer = Some(o);
+                        break None;
+                    }
+                }
             }
         };
         drop(expecting);
@@ -480,123 +543,426 @@ pub(crate) async fn run(s: Session) {
         drop(_punch_guard);
         drop(_alt_punch_guard);
 
-        let (mut primary, mut secondary) = match conn_res {
-            Ok(v) => v,
-            Err(e) => {
-                debug!(session_id, "no direct path this round: {e:#}");
-                continue;
-            }
-        };
-
-        let send = match open_lane(&primary.conn, session_id, SessionLane::Control).await {
-            Ok(s) => s,
-            Err(e) => {
-                debug!(session_id, "can't open the direct lanes on primary: {e:#}");
-                close_dial_win(primary, b"lanes");
-                if let Some(sec) = secondary.take() {
-                    match open_lane(&sec.conn, session_id, SessionLane::Control).await {
-                        Ok(s2) => {
-                            primary = sec;
-                            s2
-                        }
-                        Err(e2) => {
-                            debug!(session_id, "can't open direct lanes on fallback secondary: {e2:#}");
-                            close_dial_win(sec, b"lanes");
-                            continue;
-                        }
-                    }
-                } else {
-                    continue;
-                }
-            }
-        };
-
-        info!(
-            session_id,
-            peer = %primary.conn.remote_address(),
-            kind = primary.kind.label(),
-            method = primary.method,
-            "direct path established"
-        );
-
-        let mut primary_slot = Some(attach_ctrl_slot(
-            Via::Direct,
-            primary,
-            send,
-            session_id,
-            &paths,
-            &feed,
-        ));
-        let mut secondary_slot: Option<ActiveSlot> = None;
-        sync_ctrl_debug(
-            &debug,
-            &paths,
-            primary_slot.as_ref(),
-            secondary_slot.as_ref(),
-        );
-
-        let mut pending_upgrade: Option<DirectOffer> = None;
-        if let Some(sec) = secondary.take() {
-            let mut offers_closed = false;
-            tokio::select! {
-                () = tokio::time::sleep(SECONDARY_ATTACH_DELAY) => {}
-                e = slot_closed(&primary_slot) => {
-                    info!(session_id, "primary direct path closed before secondary attach: {e}");
-                    detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
-                    sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
-                }
-                o = recv_newer_offer(&mut offers, last_round) => {
-                    match o {
-                        Some(up) => {
-                            pending_upgrade = Some(up);
-                        }
-                        None => {
-                            next = None;
-                            offers_closed = true;
-                        }
-                    }
-                }
-            }
-            if offers_closed {
-                close_dial_win(sec, b"closed");
-                detach_all_slots(
-                    &mut primary_slot,
-                    &mut secondary_slot,
-                    &paths,
-                    &debug,
-                );
-                if next.is_none() && offers.is_closed() {
+        if let Some(io) = interrupted_offer {
+            match io {
+                None => {
+                    detach_all_slots(&mut primary_slot, &mut secondary_slot, &paths, &debug);
                     return;
                 }
-                continue;
-            }
-            match open_lane(&sec.conn, session_id, SessionLane::Control).await {
-                Ok(sec_send) => {
-                    info!(
-                        session_id,
-                        peer = %sec.conn.remote_address(),
-                        kind = sec.kind.label(),
-                        method = sec.method,
-                        "secondary direct path attached (hot standby)"
-                    );
-                    secondary_slot = Some(attach_ctrl_slot(
-                        Via::DirectAlt,
-                        sec,
-                        sec_send,
-                        session_id,
-                        &paths,
-                        &feed,
-                    ));
-                    sync_ctrl_debug(
-                        &debug,
-                        &paths,
-                        primary_slot.as_ref(),
-                        secondary_slot.as_ref(),
-                    );
+                Some(up) => {
+                    if primary_slot.is_some() {
+                        pending_upgrade = Some(up);
+                    } else {
+                        next = Some(up);
+                        continue;
+                    }
                 }
+            }
+        } else {
+            let conn_res = conn_res.expect("round_fut completed when not interrupted");
+            match conn_res {
                 Err(e) => {
-                    debug!(session_id, "secondary direct lane open failed: {e:#}");
-                    close_dial_win(sec, b"lanes");
+                    if primary_slot.is_none() {
+                        debug!(session_id, "no direct path this round: {e:#}");
+                        continue;
+                    }
+                    debug!(session_id, "full exploration finished after provisional without other candidates: {e:#}");
+                    if let Some(ref ps) = primary_slot {
+                        direct_hints.save(
+                            &peer_key,
+                            DirectPathHint::new(
+                                ps.win.kind,
+                                ps.win.conn.remote_address(),
+                                ps.win.method,
+                                conn_rtt_ms(&ps.win.conn),
+                            ),
+                        );
+                    }
+                }
+                Ok((opt_primary, mut opt_secondary)) => {
+                    let prov_id = primary_slot.as_ref().map(|s| s.win.conn.stable_id());
+                    let mut final_standby: Option<(Via, DialWin)> = None;
+
+                    if prov_id.is_none() {
+                        match open_lane(&opt_primary.conn, session_id, SessionLane::Control).await {
+                            Ok(send) => {
+                                info!(
+                                    session_id,
+                                    peer = %opt_primary.conn.remote_address(),
+                                    kind = opt_primary.kind.label(),
+                                    method = opt_primary.method,
+                                    "direct path established"
+                                );
+                                direct_hints.save(
+                                    &peer_key,
+                                    DirectPathHint::new(
+                                        opt_primary.kind,
+                                        opt_primary.conn.remote_address(),
+                                        opt_primary.method,
+                                        conn_rtt_ms(&opt_primary.conn),
+                                    ),
+                                );
+                                primary_slot = Some(attach_ctrl_slot(
+                                    Via::Direct,
+                                    opt_primary,
+                                    send,
+                                    session_id,
+                                    &paths,
+                                    &feed,
+                                ));
+                                paths.set_media(Via::Direct);
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                                if let Some(sec) = opt_secondary.take() {
+                                    final_standby = Some((Via::DirectAlt, sec));
+                                }
+                            }
+                            Err(e) => {
+                                debug!(session_id, "can't open the direct lanes on primary: {e:#}");
+                                close_dial_win(opt_primary, b"lanes");
+                                if let Some(sec) = opt_secondary.take() {
+                                    match open_lane(&sec.conn, session_id, SessionLane::Control).await {
+                                        Ok(s2) => {
+                                            direct_hints.save(
+                                                &peer_key,
+                                                DirectPathHint::new(
+                                                    sec.kind,
+                                                    sec.conn.remote_address(),
+                                                    sec.method,
+                                                    conn_rtt_ms(&sec.conn),
+                                                ),
+                                            );
+                                            primary_slot = Some(attach_ctrl_slot(
+                                                Via::Direct,
+                                                sec,
+                                                s2,
+                                                session_id,
+                                                &paths,
+                                                &feed,
+                                            ));
+                                            paths.set_media(Via::Direct);
+                                            sync_ctrl_debug(
+                                                &debug,
+                                                &paths,
+                                                primary_slot.as_ref(),
+                                                secondary_slot.as_ref(),
+                                            );
+                                        }
+                                        Err(e2) => {
+                                            debug!(session_id, "can't open direct lanes on fallback secondary: {e2:#}");
+                                            close_dial_win(sec, b"lanes");
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    continue;
+                                }
+                            }
+                        }
+                    } else if prov_id == Some(opt_primary.conn.stable_id()) {
+                        if let Some(ref mut ps) = primary_slot {
+                            ps.win.method = opt_primary.method;
+                            direct_hints.save(
+                                &peer_key,
+                                DirectPathHint::new(
+                                    ps.win.kind,
+                                    ps.win.conn.remote_address(),
+                                    ps.win.method,
+                                    conn_rtt_ms(&ps.win.conn),
+                                ),
+                            );
+                        }
+                        drop(opt_primary);
+                        paths.set_media(Via::Direct);
+                        sync_ctrl_debug(
+                            &debug,
+                            &paths,
+                            primary_slot.as_ref(),
+                            secondary_slot.as_ref(),
+                        );
+                        if let Some(sec) = opt_secondary.take() {
+                            final_standby = Some((Via::DirectAlt, sec));
+                        }
+                    } else if opt_secondary
+                        .as_ref()
+                        .is_some_and(|s| Some(s.conn.stable_id()) == prov_id)
+                    {
+                        let sec = opt_secondary.take().unwrap();
+                        if let Some(ref mut ps) = primary_slot {
+                            ps.win.method = sec.method;
+                        }
+                        drop(sec);
+                        match open_lane(&opt_primary.conn, session_id, SessionLane::Control).await {
+                            Ok(p_send) => {
+                                info!(
+                                    session_id,
+                                    peer = %opt_primary.conn.remote_address(),
+                                    kind = opt_primary.kind.label(),
+                                    method = opt_primary.method,
+                                    "promoted optimal direct path alongside provisional standby"
+                                );
+                                direct_hints.save(
+                                    &peer_key,
+                                    DirectPathHint::new(
+                                        opt_primary.kind,
+                                        opt_primary.conn.remote_address(),
+                                        opt_primary.method,
+                                        conn_rtt_ms(&opt_primary.conn),
+                                    ),
+                                );
+                                secondary_slot = Some(attach_ctrl_slot(
+                                    Via::DirectAlt,
+                                    opt_primary,
+                                    p_send,
+                                    session_id,
+                                    &paths,
+                                    &feed,
+                                ));
+                                paths.set_media(Via::DirectAlt);
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                            }
+                            Err(e) => {
+                                debug!(session_id, "optimal direct lane open failed, keeping provisional: {e:#}");
+                                close_dial_win(opt_primary, b"lanes");
+                                paths.set_media(Via::Direct);
+                                if let Some(ref ps) = primary_slot {
+                                    direct_hints.save(
+                                        &peer_key,
+                                        DirectPathHint::new(
+                                            ps.win.kind,
+                                            ps.win.conn.remote_address(),
+                                            ps.win.method,
+                                            conn_rtt_ms(&ps.win.conn),
+                                        ),
+                                    );
+                                }
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                            }
+                        }
+                    } else {
+                        match open_lane(&opt_primary.conn, session_id, SessionLane::Control).await {
+                            Ok(p_send) => {
+                                info!(
+                                    session_id,
+                                    peer = %opt_primary.conn.remote_address(),
+                                    kind = opt_primary.kind.label(),
+                                    method = opt_primary.method,
+                                    "promoted optimal direct path after full exploration"
+                                );
+                                direct_hints.save(
+                                    &peer_key,
+                                    DirectPathHint::new(
+                                        opt_primary.kind,
+                                        opt_primary.conn.remote_address(),
+                                        opt_primary.method,
+                                        conn_rtt_ms(&opt_primary.conn),
+                                    ),
+                                );
+                                secondary_slot = Some(attach_ctrl_slot(
+                                    Via::DirectAlt,
+                                    opt_primary,
+                                    p_send,
+                                    session_id,
+                                    &paths,
+                                    &feed,
+                                ));
+                                paths.set_media(Via::DirectAlt);
+                                let mut offers_closed = false;
+                                match wait_secondary_delay(
+                                    SECONDARY_ATTACH_DELAY,
+                                    &secondary_slot,
+                                    &mut offers,
+                                    last_round,
+                                )
+                                .await
+                                {
+                                    DelayStop::Ready => {}
+                                    DelayStop::ActiveClosed(_) => {
+                                        detach_ctrl_slot(
+                                            Via::DirectAlt,
+                                            &mut secondary_slot,
+                                            &paths,
+                                        );
+                                    }
+                                    DelayStop::NewOffer(up) => {
+                                        pending_upgrade = Some(up);
+                                    }
+                                    DelayStop::OffersClosed => {
+                                        next = None;
+                                        offers_closed = true;
+                                    }
+                                }
+                                if offers_closed {
+                                    if let Some(sec) = opt_secondary.take() {
+                                        close_dial_win(sec, b"closed");
+                                    }
+                                    detach_all_slots(
+                                        &mut primary_slot,
+                                        &mut secondary_slot,
+                                        &paths,
+                                        &debug,
+                                    );
+                                    if next.is_none() && offers.is_closed() {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                if secondary_slot.is_some() {
+                                    detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
+                                    if let Some(sec) = opt_secondary.take() {
+                                        final_standby = Some((Via::Direct, sec));
+                                    }
+                                } else {
+                                    paths.set_media(Via::Direct);
+                                    if let Some(sec) = opt_secondary.take() {
+                                        final_standby = Some((Via::DirectAlt, sec));
+                                    }
+                                }
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                            }
+                            Err(e) => {
+                                debug!(session_id, "optimal direct lane open failed, keeping provisional: {e:#}");
+                                close_dial_win(opt_primary, b"lanes");
+                                if let Some(ref ps) = primary_slot {
+                                    direct_hints.save(
+                                        &peer_key,
+                                        DirectPathHint::new(
+                                            ps.win.kind,
+                                            ps.win.conn.remote_address(),
+                                            ps.win.method,
+                                            conn_rtt_ms(&ps.win.conn),
+                                        ),
+                                    );
+                                }
+                                if let Some(sec) = opt_secondary.take() {
+                                    final_standby = Some((Via::DirectAlt, sec));
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some((sec_via, sec)) = final_standby {
+                        let active_via = match sec_via {
+                            Via::DirectAlt => Via::Direct,
+                            Via::Direct => Via::DirectAlt,
+                            Via::Relay => unreachable!(),
+                        };
+                        let stop = {
+                            let active_slot = match active_via {
+                                Via::Direct => &primary_slot,
+                                Via::DirectAlt => &secondary_slot,
+                                Via::Relay => unreachable!(),
+                            };
+                            wait_secondary_delay(
+                                SECONDARY_ATTACH_DELAY,
+                                active_slot,
+                                &mut offers,
+                                last_round,
+                            )
+                            .await
+                        };
+                        let mut active_survived = true;
+                        let mut offers_closed = false;
+                        match stop {
+                            DelayStop::Ready => {}
+                            DelayStop::ActiveClosed(e) => {
+                                info!(session_id, "primary direct path closed before secondary attach: {e}");
+                                active_survived = false;
+                                match active_via {
+                                    Via::Direct => detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths),
+                                    Via::DirectAlt => {
+                                        detach_ctrl_slot(Via::DirectAlt, &mut secondary_slot, &paths)
+                                    }
+                                    Via::Relay => unreachable!(),
+                                }
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                            }
+                            DelayStop::NewOffer(up) => {
+                                pending_upgrade = Some(up);
+                            }
+                            DelayStop::OffersClosed => {
+                                next = None;
+                                offers_closed = true;
+                            }
+                        }
+                        if offers_closed {
+                            close_dial_win(sec, b"closed");
+                            detach_all_slots(
+                                &mut primary_slot,
+                                &mut secondary_slot,
+                                &paths,
+                                &debug,
+                            );
+                            if next.is_none() && offers.is_closed() {
+                                return;
+                            }
+                            continue;
+                        }
+                        match open_lane(&sec.conn, session_id, SessionLane::Control).await {
+                            Ok(sec_send) => {
+                                info!(
+                                    session_id,
+                                    slot = ?sec_via,
+                                    peer = %sec.conn.remote_address(),
+                                    kind = sec.kind.label(),
+                                    method = sec.method,
+                                    "secondary direct path attached (hot standby)"
+                                );
+                                let slot = attach_ctrl_slot(
+                                    sec_via,
+                                    sec,
+                                    sec_send,
+                                    session_id,
+                                    &paths,
+                                    &feed,
+                                );
+                                match sec_via {
+                                    Via::Direct => primary_slot = Some(slot),
+                                    Via::DirectAlt => secondary_slot = Some(slot),
+                                    Via::Relay => unreachable!(),
+                                }
+                                if active_survived {
+                                    paths.set_media(active_via);
+                                } else {
+                                    paths.set_media(sec_via);
+                                }
+                                sync_ctrl_debug(
+                                    &debug,
+                                    &paths,
+                                    primary_slot.as_ref(),
+                                    secondary_slot.as_ref(),
+                                );
+                            }
+                            Err(e) => {
+                                debug!(session_id, "secondary direct lane open failed: {e:#}");
+                                close_dial_win(sec, b"lanes");
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -608,12 +974,18 @@ pub(crate) async fn run(s: Session) {
                     e = slot_closed(&primary_slot) => {
                         info!(session_id, "primary direct path closed: {e}");
                         detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
+                        if secondary_slot.is_some() {
+                            paths.set_media(Via::DirectAlt);
+                        }
                         sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                         continue;
                     }
                     e = slot_closed(&secondary_slot) => {
                         info!(session_id, "secondary direct path closed: {e}");
                         detach_ctrl_slot(Via::DirectAlt, &mut secondary_slot, &paths);
+                        if primary_slot.is_some() {
+                            paths.set_media(Via::Direct);
+                        }
                         sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                         continue;
                     }
@@ -646,11 +1018,17 @@ pub(crate) async fn run(s: Session) {
                                 e = slot_closed(&primary_slot) => {
                                     info!(session_id, "primary direct path closed: {e}");
                                     detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
+                                    if secondary_slot.is_some() {
+                                        paths.set_media(Via::DirectAlt);
+                                    }
                                     sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                                 }
                                 e = slot_closed(&secondary_slot) => {
                                     info!(session_id, "secondary direct path closed: {e}");
                                     detach_ctrl_slot(Via::DirectAlt, &mut secondary_slot, &paths);
+                                    if primary_slot.is_some() {
+                                        paths.set_media(Via::Direct);
+                                    }
                                     sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                                 }
                                 o = recv_newer_offer(&mut offers, last_round) => match o {
@@ -675,9 +1053,10 @@ pub(crate) async fn run(s: Session) {
                 let up_offer = incoming_offer;
                 last_round = up_offer.round;
                 last_offer_at = Some(Instant::now());
+                let up_hint = direct_hints.load(&peer_key);
 
                 let mut next_offer: Option<DirectOffer> = None;
-                let conn_res = {
+                let upgrade_out = {
                     let upgrade_fut = async {
                         let (p_nat, a_nat, up_ours) = gather_ctrl_nat_and_candidates(
                             &endpoint,
@@ -692,8 +1071,9 @@ pub(crate) async fn run(s: Session) {
                             up_offer.round,
                         )
                         .await;
-                        let eff_nat = select_effective_nat(&p_nat, a_nat.as_ref());
-                        let disp_obs = select_display_observed(&p_nat, a_nat.as_ref());
+                        let alt_kind = alt.as_ref().map(|a| a.kind);
+                        let eff_nat = select_effective_nat(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
+                        let disp_obs = select_display_observed(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
                         {
                             let mut d = debug.lock().unwrap();
                             d.observed_addr = Some(canonical_addr(disp_obs));
@@ -751,11 +1131,13 @@ pub(crate) async fn run(s: Session) {
                             alt_punch_rx,
                             arrived,
                             &debug,
+                            up_hint.as_ref(),
+                            None,
                         )
                         .await;
                         drop(expecting);
                         drop(offering);
-                        res
+                        (res, up_ours)
                     };
                     tokio::pin!(upgrade_fut);
 
@@ -765,11 +1147,17 @@ pub(crate) async fn run(s: Session) {
                             e = slot_closed(&primary_slot) => {
                                 info!(session_id, "primary direct path closed during upgrade: {e}");
                                 detach_ctrl_slot(Via::Direct, &mut primary_slot, &paths);
+                                if secondary_slot.is_some() {
+                                    paths.set_media(Via::DirectAlt);
+                                }
                                 sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                             }
                             e = slot_closed(&secondary_slot) => {
                                 info!(session_id, "secondary direct path closed during upgrade: {e}");
                                 detach_ctrl_slot(Via::DirectAlt, &mut secondary_slot, &paths);
+                                if primary_slot.is_some() {
+                                    paths.set_media(Via::Direct);
+                                }
                                 sync_ctrl_debug(&debug, &paths, primary_slot.as_ref(), secondary_slot.as_ref());
                             }
                             o = recv_newer_offer(&mut offers, last_round) => match o {
@@ -786,7 +1174,7 @@ pub(crate) async fn run(s: Session) {
                     }
                 };
 
-                let Some(conn_res) = conn_res else {
+                let Some((conn_res, up_ours)) = upgrade_out else {
                     if let Some(n) = next_offer {
                         incoming_offer = n;
                         continue 'upgrade;
@@ -807,6 +1195,7 @@ pub(crate) async fn run(s: Session) {
                 };
 
                 let mut attached_primary_now = false;
+                let mut upgraded_any = false;
                 for (idx, cand) in std::iter::once(cand1).chain(cand2).enumerate() {
                     if idx == 1 && attached_primary_now && primary_slot.is_some() && secondary_slot.is_none() {
                         tokio::time::sleep(SECONDARY_ATTACH_DELAY).await;
@@ -857,6 +1246,7 @@ pub(crate) async fn run(s: Session) {
                                 }
                                 Via::Relay => unreachable!(),
                             }
+                            upgraded_any = true;
                             sync_ctrl_debug(
                                 &debug,
                                 &paths,
@@ -868,6 +1258,45 @@ pub(crate) async fn run(s: Session) {
                             debug!(session_id, "upgrade direct lane open failed: {e:#}");
                             close_dial_win(cand, b"lanes");
                         }
+                    }
+                }
+                let best_via = match (&primary_slot, &secondary_slot) {
+                    (Some(p), Some(s2)) => {
+                        if score_winner(&p.win, &up_ours) <= score_winner(&s2.win, &up_ours) {
+                            Via::Direct
+                        } else {
+                            Via::DirectAlt
+                        }
+                    }
+                    (Some(_), None) => Via::Direct,
+                    (None, Some(_)) => Via::DirectAlt,
+                    (None, None) => Via::Relay,
+                };
+                if best_via.is_direct() {
+                    paths.set_media(best_via);
+                }
+                sync_ctrl_debug(
+                    &debug,
+                    &paths,
+                    primary_slot.as_ref(),
+                    secondary_slot.as_ref(),
+                );
+                if upgraded_any {
+                    let best_slot = match best_via {
+                        Via::Direct => primary_slot.as_ref(),
+                        Via::DirectAlt => secondary_slot.as_ref(),
+                        Via::Relay => None,
+                    };
+                    if let Some(best) = best_slot {
+                        direct_hints.save(
+                            &peer_key,
+                            DirectPathHint::new(
+                                best.win.kind,
+                                best.win.conn.remote_address(),
+                                best.win.method,
+                                conn_rtt_ms(&best.win.conn),
+                            ),
+                        );
                     }
                 }
                 break 'upgrade;
@@ -886,7 +1315,42 @@ pub(crate) async fn run(s: Session) {
     }
 }
 
-fn select_effective_nat<'a>(primary_nat: &'a NatProfile, alt_nat: Option<&'a NatProfile>) -> &'a NatProfile {
+enum DelayStop {
+    Ready,
+    ActiveClosed(quinn::ConnectionError),
+    NewOffer(DirectOffer),
+    OffersClosed,
+}
+
+async fn wait_secondary_delay(
+    delay: Duration,
+    active_slot: &Option<ActiveSlot>,
+    offers: &mut mpsc::Receiver<DirectOffer>,
+    last_round: u32,
+) -> DelayStop {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => DelayStop::Ready,
+        e = slot_closed(active_slot) => DelayStop::ActiveClosed(e),
+        o = recv_newer_offer(offers, last_round) => match o {
+            Some(up) => DelayStop::NewOffer(up),
+            None => DelayStop::OffersClosed,
+        }
+    }
+}
+
+fn select_effective_nat<'a>(
+    primary_kind: PathKind,
+    primary_nat: &'a NatProfile,
+    alt_kind: Option<PathKind>,
+    alt_nat: Option<&'a NatProfile>,
+) -> &'a NatProfile {
+    if alt_kind == Some(PathKind::PhysicalBypass)
+        && primary_kind != PathKind::PhysicalBypass
+        && let Some(an) = alt_nat
+        && an.kind != NatKind::Unknown
+    {
+        return an;
+    }
     if primary_nat.kind != NatKind::Unknown {
         primary_nat
     } else if let Some(an) = alt_nat {
@@ -896,7 +1360,19 @@ fn select_effective_nat<'a>(primary_nat: &'a NatProfile, alt_nat: Option<&'a Nat
     }
 }
 
-fn select_display_observed(primary_nat: &NatProfile, alt_nat: Option<&NatProfile>) -> SocketAddr {
+fn select_display_observed(
+    primary_kind: PathKind,
+    primary_nat: &NatProfile,
+    alt_kind: Option<PathKind>,
+    alt_nat: Option<&NatProfile>,
+) -> SocketAddr {
+    if alt_kind == Some(PathKind::PhysicalBypass)
+        && primary_kind != PathKind::PhysicalBypass
+        && let Some(an) = alt_nat
+        && !bypass::is_fake_or_tun_ip(an.primary_observed.ip())
+    {
+        return an.primary_observed;
+    }
     if !bypass::is_fake_or_tun_ip(primary_nat.primary_observed.ip()) {
         primary_nat.primary_observed
     } else if let Some(an) = alt_nat {
@@ -969,8 +1445,12 @@ fn sync_ctrl_debug(
     primary: Option<&ActiveSlot>,
     secondary: Option<&ActiveSlot>,
 ) {
+    let (active, standby) = match paths.active_direct_via() {
+        Some(Via::DirectAlt) => (secondary, primary),
+        _ => (primary, secondary),
+    };
     let mut d = debug.lock().unwrap();
-    match primary {
+    match active {
         Some(p) => {
             d.direct_peer_addr = Some(canonical_addr(p.win.conn.remote_address()));
             d.direct_method = Some(p.win.method.to_string());
@@ -980,7 +1460,7 @@ fn sync_ctrl_debug(
             d.direct_method = None;
         }
     }
-    match secondary {
+    match standby {
         Some(s2) => {
             d.alt_direct_peer_addr = Some(canonical_addr(s2.win.conn.remote_address()));
             d.alt_direct_kind = Some(s2.win.kind.label().to_string());
@@ -1000,9 +1480,54 @@ async fn slot_closed(slot: &Option<ActiveSlot>) -> quinn::ConnectionError {
     }
 }
 
-fn pick_worse_slot(a: &ActiveSlot, b: &ActiveSlot) -> Via {
-    let a_bypass = a.win.kind == PathKind::PhysicalBypass;
-    let b_bypass = b.win.kind == PathKind::PhysicalBypass;
+fn conn_rtt_ms(conn: &Connection) -> f64 {
+    (conn.rtt().as_secs_f64() * 1000.0).max(0.1)
+}
+
+#[derive(Clone, Copy)]
+struct SlotView {
+    kind: PathKind,
+    rtt_ms: f64,
+    rx_bytes: u64,
+    ip: IpAddr,
+}
+
+impl SlotView {
+    fn from_active(slot: &ActiveSlot) -> Self {
+        Self {
+            kind: slot.win.kind,
+            rtt_ms: conn_rtt_ms(&slot.win.conn),
+            rx_bytes: slot.win.conn.stats().udp_rx.bytes,
+            ip: canonical(slot.win.conn.remote_address()).ip(),
+        }
+    }
+
+    fn from_dial(win: &DialWin) -> Self {
+        Self {
+            kind: win.kind,
+            rtt_ms: conn_rtt_ms(&win.conn),
+            rx_bytes: win.conn.stats().udp_rx.bytes,
+            ip: canonical(win.conn.remote_address()).ip(),
+        }
+    }
+}
+
+fn is_view_diverse(a: SlotView, b: SlotView) -> bool {
+    a.kind != b.kind || !same_network_endpoint(a.ip, b.ip)
+}
+
+fn pick_worse_slot_view(a: SlotView, b: SlotView) -> Via {
+    let a_bypass = a.kind == PathKind::PhysicalBypass;
+    let b_bypass = b.kind == PathKind::PhysicalBypass;
+    let a_eff = a.rtt_ms - if a_bypass { 30.0 } else { 0.0 };
+    let b_eff = b.rtt_ms - if b_bypass { 30.0 } else { 0.0 };
+    if (a_eff - b_eff).abs() > 15.0 {
+        return if a_eff > b_eff {
+            Via::Direct
+        } else {
+            Via::DirectAlt
+        };
+    }
     if a_bypass != b_bypass {
         return if a_bypass {
             Via::DirectAlt
@@ -1010,30 +1535,19 @@ fn pick_worse_slot(a: &ActiveSlot, b: &ActiveSlot) -> Via {
             Via::Direct
         };
     }
-    let a_rtt = a.win.conn.rtt().as_secs_f64() * 1000.0;
-    let b_rtt = b.win.conn.rtt().as_secs_f64() * 1000.0;
-    if (a_rtt - b_rtt).abs() > 15.0 {
-        return if a_rtt > b_rtt {
-            Via::Direct
-        } else {
-            Via::DirectAlt
-        };
-    }
-    let a_rx = a.win.conn.stats().udp_rx.bytes;
-    let b_rx = b.win.conn.stats().udp_rx.bytes;
-    if a_rx < b_rx {
+    if a.rx_bytes < b.rx_bytes {
         Via::Direct
     } else {
         Via::DirectAlt
     }
 }
 
-fn pick_upgrade_slot(
-    cand: &DialWin,
-    primary: Option<&ActiveSlot>,
-    secondary: Option<&ActiveSlot>,
+fn pick_upgrade_slot_view(
+    cand: SlotView,
+    primary: Option<SlotView>,
+    secondary: Option<SlotView>,
 ) -> Option<Via> {
-    let cand_rtt = (cand.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
+    let cand_rtt = cand.rtt_ms;
     match (primary, secondary) {
         (None, None) => Some(Via::Direct),
         (None, Some(live)) | (Some(live), None) => {
@@ -1042,10 +1556,10 @@ fn pick_upgrade_slot(
             } else {
                 Via::DirectAlt
             };
-            let live_rtt = (live.win.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
+            let live_rtt = live.rtt_ms;
             let upgrades_to_bypass =
-                cand.kind == PathKind::PhysicalBypass && live.win.kind != PathKind::PhysicalBypass;
-            let diverse = is_path_diverse(&live.win, cand);
+                cand.kind == PathKind::PhysicalBypass && live.kind != PathKind::PhysicalBypass;
+            let diverse = is_view_diverse(live, cand);
             let faster = cand_rtt + 25.0 < live_rtt && cand_rtt < live_rtt * 0.75;
             if upgrades_to_bypass || diverse || faster {
                 Some(empty_via)
@@ -1054,19 +1568,32 @@ fn pick_upgrade_slot(
             }
         }
         (Some(p), Some(s2)) => {
-            let evict_via = pick_worse_slot(p, s2);
+            if cand.kind == PathKind::PhysicalBypass {
+                let p_bypass = p.kind == PathKind::PhysicalBypass;
+                let s_bypass = s2.kind == PathKind::PhysicalBypass;
+                if p_bypass != s_bypass {
+                    let (same_via, same_slot) = if p_bypass {
+                        (Via::Direct, p)
+                    } else {
+                        (Via::DirectAlt, s2)
+                    };
+                    if cand_rtt + 25.0 < same_slot.rtt_ms && cand_rtt < same_slot.rtt_ms * 0.75 {
+                        return Some(same_via);
+                    }
+                }
+            }
+            let evict_via = pick_worse_slot_view(p, s2);
             let (evict, kept) = match evict_via {
                 Via::Direct => (p, s2),
                 Via::DirectAlt => (s2, p),
                 Via::Relay => unreachable!(),
             };
-            let evict_rtt = (evict.win.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
-            let both_non_bypass = p.win.kind != PathKind::PhysicalBypass
-                && s2.win.kind != PathKind::PhysicalBypass;
+            let both_non_bypass =
+                p.kind != PathKind::PhysicalBypass && s2.kind != PathKind::PhysicalBypass;
             let bypass_upgrade = cand.kind == PathKind::PhysicalBypass && both_non_bypass;
-            let faster_diverse = cand_rtt + 25.0 < evict_rtt
-                && cand_rtt < evict_rtt * 0.75
-                && is_path_diverse(&kept.win, cand);
+            let faster_diverse = cand_rtt + 25.0 < evict.rtt_ms
+                && cand_rtt < evict.rtt_ms * 0.75
+                && is_view_diverse(kept, cand);
             if bypass_upgrade || faster_diverse {
                 Some(evict_via)
             } else {
@@ -1074,6 +1601,18 @@ fn pick_upgrade_slot(
             }
         }
     }
+}
+
+fn pick_upgrade_slot(
+    cand: &DialWin,
+    primary: Option<&ActiveSlot>,
+    secondary: Option<&ActiveSlot>,
+) -> Option<Via> {
+    pick_upgrade_slot_view(
+        SlotView::from_dial(cand),
+        primary.map(SlotView::from_active),
+        secondary.map(SlotView::from_active),
+    )
 }
 
 async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u32) -> Option<DirectOffer> {
@@ -1086,7 +1625,18 @@ async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u
 }
 
 fn score_winner(win: &DialWin, ours: &[SocketAddr]) -> f64 {
-    let rtt_ms = (win.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
+    let st = win.conn.stats().path;
+    let rtt_ms = (st.rtt.as_secs_f64() * 1000.0).max(0.1);
+    let loss_penalty = if st.sent_packets >= 6 {
+        let loss = st.lost_packets as f64 / st.sent_packets as f64;
+        if loss > 0.05 {
+            (loss - 0.05) * 1500.0
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
     let mut bonus = 0.0;
     if is_same_lan(canonical(win.conn.remote_address()), ours) {
         bonus += 30.0;
@@ -1094,43 +1644,42 @@ fn score_winner(win: &DialWin, ours: &[SocketAddr]) -> f64 {
     if win.kind == PathKind::PhysicalBypass {
         bonus += 30.0;
     }
-    rtt_ms - bonus
+    rtt_ms + loss_penalty - bonus
 }
 
-fn is_path_diverse(a: &DialWin, b: &DialWin) -> bool {
-    a.kind != b.kind
-        || !same_network_endpoint(
-            canonical(a.conn.remote_address()).ip(),
-            canonical(b.conn.remote_address()).ip(),
-        )
+fn exploration_complete(
+    wan_done: bool,
+    min_wait_done: bool,
+    attempts_empty: bool,
+    aux_fallbacks_empty: bool,
+    aux_done: bool,
+    aux_rx_closed: bool,
+    spray_done: bool,
+) -> bool {
+    wan_done
+        && min_wait_done
+        && attempts_empty
+        && aux_fallbacks_empty
+        && aux_done
+        && aux_rx_closed
+        && spray_done
 }
 
-fn diversity_satisfied(winners: &[DialWin], has_alt: bool) -> bool {
-    if has_alt {
-        let has_sys = winners.iter().any(|w| w.kind == PathKind::System);
-        let has_bypass = winners.iter().any(|w| w.kind == PathKind::PhysicalBypass);
-        has_sys && has_bypass
-    } else {
-        let distinct_nets: HashSet<NetworkBucket> = winners
-            .iter()
-            .map(|w| network_bucket(canonical(w.conn.remote_address()).ip()))
-            .collect();
-        distinct_nets.len() >= 2
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn classify_method(
     peer_addr: SocketAddr,
     role: BirthdayRole,
+    ready_targets: &HashSet<SocketAddr>,
     prflx_targets: &HashSet<SocketAddr>,
     ordered: &[SocketAddr],
     seq_predicted: &HashSet<SocketAddr>,
     ctrl_nat: &NatProfile,
     ours: &[SocketAddr],
 ) -> &'static str {
-    if role == BirthdayRole::SprayAsCone
-        && peer_addr.is_ipv4()
-        && (prflx_targets.contains(&peer_addr) || !ordered.contains(&peer_addr))
+    if ready_targets.contains(&peer_addr)
+        || (matches!(role, BirthdayRole::SprayAsCone | BirthdayRole::Both)
+            && peer_addr.is_ipv4()
+            && (prflx_targets.contains(&peer_addr) || !ordered.contains(&peer_addr)))
     {
         "birthday_host"
     } else if prflx_targets.contains(&peer_addr) {
@@ -1167,6 +1716,27 @@ fn classify_reverse_method(
     }
 }
 
+fn maybe_emit_provisional(
+    w: &DialWin,
+    provisional_tx: &mut Option<mpsc::Sender<DialWin>>,
+    provisional_id: &mut Option<usize>,
+) {
+    if provisional_id.is_some() || w.conn.close_reason().is_some() {
+        return;
+    }
+    if let Some(tx) = provisional_tx.take() {
+        let pwin = DialWin {
+            kind: w.kind,
+            conn: w.conn.clone(),
+            method: w.method,
+            aux_ep: w.aux_ep.clone(),
+        };
+        if tx.try_send(pwin).is_ok() {
+            *provisional_id = Some(w.conn.stable_id());
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_round(
     endpoint: &Endpoint,
@@ -1182,6 +1752,8 @@ async fn connect_round(
     mut alt_punch_rx: Option<mpsc::Receiver<super::socket::PunchEvent>>,
     mut arrived: mpsc::Receiver<(Connection, PathKind)>,
     debug: &Arc<Mutex<ControllerDirectState>>,
+    hint: Option<&DirectPathHint>,
+    mut provisional_tx: Option<mpsc::Sender<DialWin>>,
 ) -> Result<(DialWin, Option<DialWin>)> {
     let config = client_config(cert, offer.cert)?;
 
@@ -1193,51 +1765,42 @@ async fn connect_round(
             }
         }
     }
-    let ordered = order_peer_candidates(&usable_addrs, ours);
-
-    let distinct_public_nets: HashSet<NetworkBucket> = usable_addrs
-        .iter()
-        .map(|a| canonical(*a).ip())
-        .filter(|ip| match ip {
-            IpAddr::V4(v4) => is_routable_public_ipv4(*v4),
-            IpAddr::V6(_) => is_global_unicast_ipv6(*ip) && !is_tunnel_transition_ipv6(*ip),
-        })
-        .map(network_bucket)
-        .collect();
-    let has_alt = alt.is_some();
-    let should_race = has_alt || distinct_public_nets.len() >= 2;
+    let ordered = order_peer_candidates_with_hint(&usable_addrs, ours, hint);
 
     let host_kind = NatKind::from_wire(offer.nat);
-    let role = select_ctrl_birthday_role(ctrl_nat.kind, host_kind, offer.round);
+    let role = select_ctrl_birthday_role(
+        ctrl_nat.kind,
+        host_kind,
+        offer.round,
+        hint.is_some_and(DirectPathHint::used_birthday),
+    );
 
     let mut punch_targets = ordered.clone();
     let mut seq_predicted: HashSet<SocketAddr> = HashSet::new();
-    if let NatKind::SymmetricSeq(delta) = host_kind
-        && let Some(host_pub) = ordered
-            .iter()
-            .copied()
-            .find(|a| a.is_ipv4() && !is_local_or_private(a.ip()))
-            .or_else(|| ordered.iter().copied().find(|a| a.is_ipv4()))
-    {
-        for port in sequential_ports(host_pub.port(), Some(delta))
-            .into_iter()
-            .take(MAX_SEQ_TARGETS)
-        {
-            let cand = SocketAddr::new(host_pub.ip(), port);
-            if !punch_targets.contains(&cand) {
-                seq_predicted.insert(cand);
-                punch_targets.push(cand);
+    let host_pub_v4s = distinct_public_v4_targets(&ordered, 3);
+    if let NatKind::SymmetricSeq(delta) = host_kind {
+        let seq_bases: Vec<SocketAddr> = if !host_pub_v4s.is_empty() {
+            host_pub_v4s.iter().copied().take(2).collect()
+        } else {
+            ordered.iter().copied().find(|a| a.is_ipv4()).into_iter().collect()
+        };
+        for host_pub in seq_bases {
+            for port in sequential_ports(host_pub.port(), Some(delta))
+                .into_iter()
+                .take(MAX_SEQ_TARGETS)
+            {
+                let cand = SocketAddr::new(host_pub.ip(), port);
+                if !punch_targets.contains(&cand) {
+                    seq_predicted.insert(cand);
+                    punch_targets.push(cand);
+                }
             }
         }
     }
 
-    let host_pub_v4 = ordered
-        .iter()
-        .copied()
-        .find(|a| a.is_ipv4() && !is_local_or_private(a.ip()));
-
     let mut known_targets: HashSet<SocketAddr> = punch_targets.iter().copied().collect();
     let mut prflx_targets: HashSet<SocketAddr> = HashSet::new();
+    let mut ready_targets: HashSet<SocketAddr> = HashSet::new();
     let mut dialed: HashSet<(DialSlot, SocketAddr)> = HashSet::new();
     let mut punch_redialed: HashSet<(DialSlot, SocketAddr)> = HashSet::new();
     let mut dialed_counts = [0usize; 2];
@@ -1246,7 +1809,28 @@ async fn connect_round(
     let mut attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
     let mut aux_fallbacks: JoinSet<(DialSlot, SocketAddr)> = JoinSet::new();
 
-    for &addr in ordered.iter().filter(|a| is_same_lan(**a, ours)) {
+    for &addr in ordered
+        .iter()
+        .filter(|a| is_same_lan(**a, ours) || is_hint_priority_addr(**a, ours, hint))
+    {
+        let prefer_alt_first = hint.is_some_and(|h| h.kind != primary_kind)
+            && is_hint_priority_addr(addr, ours, hint);
+        if prefer_alt_first {
+            if let Some(alt_tr) = alt {
+                spawn_dial(
+                    &alt_tr.endpoint,
+                    alt_tr.kind,
+                    DialSlot::Alt,
+                    &config,
+                    addr,
+                    false,
+                    &mut attempts,
+                    &mut dialed,
+                    &mut punch_redialed,
+                    &mut dialed_counts,
+                );
+            }
+        }
         spawn_dial(
             endpoint,
             primary_kind,
@@ -1259,19 +1843,35 @@ async fn connect_round(
             &mut punch_redialed,
             &mut dialed_counts,
         );
-        if let Some(alt_tr) = alt {
-            spawn_dial(
-                &alt_tr.endpoint,
-                alt_tr.kind,
-                DialSlot::Alt,
-                &config,
-                addr,
-                false,
-                &mut attempts,
-                &mut dialed,
-                &mut punch_redialed,
-                &mut dialed_counts,
-            );
+        if !prefer_alt_first {
+            if let Some(alt_tr) = alt {
+                spawn_dial(
+                    &alt_tr.endpoint,
+                    alt_tr.kind,
+                    DialSlot::Alt,
+                    &config,
+                    addr,
+                    false,
+                    &mut attempts,
+                    &mut dialed,
+                    &mut punch_redialed,
+                    &mut dialed_counts,
+                );
+            }
+        }
+        if is_hint_priority_addr(addr, ours, hint) {
+            let pkt = PunchPacket::ping(token, rand::random());
+            if !(primary_kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()))
+            {
+                punch.send_punch(addr, &pkt);
+            }
+            if let Some(alt_tr) = alt {
+                if !(alt_tr.kind == PathKind::PhysicalBypass
+                    && bypass::is_fake_or_tun_ip(addr.ip()))
+                {
+                    alt_tr.punch.send_punch(addr, &pkt);
+                }
+            }
         }
     }
 
@@ -1280,48 +1880,60 @@ async fn connect_round(
         .map(|a| (&a.punch, a.kind))
         .unwrap_or((punch, primary_kind));
 
-    let spray_task = async {
-        if role == BirthdayRole::SprayAsCone
-            && let Some(host_pub) = host_pub_v4
-        {
-            let avoid: HashSet<u16> = ordered
-                .iter()
-                .filter(|a| a.ip() == host_pub.ip())
-                .map(|a| a.port())
-                .collect();
-            let mut peer_hint_ports = vec![host_pub.port()];
-            for a in ordered.iter().filter(|a| a.ip() == host_pub.ip()) {
-                if !peer_hint_ports.contains(&a.port()) {
-                    peer_hint_ports.push(a.port());
+    let should_spray =
+        matches!(role, BirthdayRole::SprayAsCone | BirthdayRole::Both) && !host_pub_v4s.is_empty();
+    let should_probe = matches!(role, BirthdayRole::ProbeAsSymmetric | BirthdayRole::Both)
+        && !host_pub_v4s.is_empty();
+
+    let spray_targets: Vec<(IpAddr, HashSet<u16>, Vec<u16>)> = if should_spray {
+        host_pub_v4s
+            .iter()
+            .map(|host_pub| {
+                let avoid: HashSet<u16> = ordered
+                    .iter()
+                    .filter(|a| a.ip() == host_pub.ip())
+                    .map(|a| a.port())
+                    .collect();
+                let mut peer_hint_ports = vec![host_pub.port()];
+                for a in ordered.iter().filter(|a| a.ip() == host_pub.ip()) {
+                    if !peer_hint_ports.contains(&a.port()) {
+                        peer_hint_ports.push(a.port());
+                    }
                 }
-            }
-            spray_ports(
-                birthday_punch,
-                host_pub.ip(),
-                token,
-                &avoid,
-                &peer_hint_ports,
-            )
-            .await;
-        }
-        std::future::pending::<()>().await;
+                (host_pub.ip(), avoid, peer_hint_ports)
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
 
+    let spray_task = async {
+        if should_spray {
+            spray_ports(birthday_punch, &spray_targets, token).await;
+            tokio::time::sleep(SPRAY_SETTLE_WAIT).await;
+        }
+    };
+
+    let (aux_tx, mut aux_rx) = mpsc::channel::<(Connection, Endpoint)>(16);
+    let aux_tx = if should_probe {
+        Some(aux_tx)
+    } else {
+        drop(aux_tx);
+        None
+    };
     let aux_probe_task = async {
-        if role == BirthdayRole::ProbeAsSymmetric
-            && let Some(host_pub) = host_pub_v4
-        {
-            return controller_probe(
+        if let Some(tx) = aux_tx {
+            controller_probe(
                 birthday_punch,
-                host_pub,
+                &host_pub_v4s,
                 token,
                 cert,
                 offer.cert,
                 CONNECT_TIMEOUT,
+                tx,
             )
             .await;
         }
-        std::future::pending::<Option<(Connection, Endpoint)>>().await
     };
 
     tokio::pin!(spray_task);
@@ -1331,16 +1943,16 @@ async fn connect_round(
     tokio::pin!(wan_grace);
     let mut wan_done = false;
 
-    let race_grace = tokio::time::sleep(CONNECT_RACE_GRACE);
-    tokio::pin!(race_grace);
-    let mut racing = false;
-    let mut race_started = Instant::now();
-    let mut race_deadline = race_started + CONNECT_RACE_GRACE;
+    let min_explore_wait = tokio::time::sleep(MIN_EXPLORE_WAIT);
+    tokio::pin!(min_explore_wait);
+    let mut min_wait_done = false;
 
     let next_punch = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(next_punch);
     let mut punch_iter = 0usize;
-    let mut aux_done = !(role == BirthdayRole::ProbeAsSymmetric && host_pub_v4.is_some());
+    let mut spray_done = !should_spray;
+    let mut aux_done = !should_probe;
+    let mut aux_rx_closed = !should_probe;
     let mut arrived_open = true;
 
     let send_punch_to = |p: &Punch, kind: PathKind, addr: SocketAddr, pkt: &PunchPacket| {
@@ -1351,91 +1963,36 @@ async fn connect_round(
     };
 
     let mut winners: Vec<DialWin> = Vec::new();
-
-    let evaluate_after_winner = |winners: &[DialWin],
-                                 wan_done: bool,
-                                 attempts: &JoinSet<Result<(PathKind, Connection)>>,
-                                 aux_fallbacks: &JoinSet<(DialSlot, SocketAddr)>,
-                                 aux_done: bool,
-                                 racing: &mut bool,
-                                 race_started: &mut Instant,
-                                 race_deadline: &mut Instant,
-                                 race_grace: &mut std::pin::Pin<&mut tokio::time::Sleep>|
-     -> bool {
-        let has_bypass = winners.iter().any(|w| w.kind == PathKind::PhysicalBypass);
-        let best_rtt_ms = winners
-            .iter()
-            .map(|w| w.conn.rtt().as_secs_f64() * 1000.0)
-            .reduce(f64::min)
-            .unwrap_or(0.0);
-        let all_local_done =
-            wan_done && attempts.is_empty() && aux_fallbacks.is_empty() && aux_done;
-
-        if !should_race
-            || diversity_satisfied(winners, has_alt)
-            || (all_local_done && (!has_alt || has_bypass))
-        {
-            return true;
-        }
-
-        let grace = if has_alt && !has_bypass {
-            BYPASS_WAIT_GRACE
-        } else if !has_alt && best_rtt_ms >= SLOW_WINNER_RTT_MS {
-            SLOW_WINNER_RACE_GRACE
-        } else {
-            CONNECT_RACE_GRACE
-        };
-
-        let now = Instant::now();
-        if !*racing {
-            *racing = true;
-            *race_started = now;
-            *race_deadline = now + grace;
-            race_grace.as_mut().reset(*race_deadline);
-        } else {
-            let candidate = (*race_started + grace).max(now);
-            if candidate < *race_deadline {
-                *race_deadline = candidate;
-                race_grace.as_mut().reset(*race_deadline);
-            }
-        }
-        false
-    };
+    let mut provisional_id: Option<usize> = None;
 
     let timed_out = tokio::time::timeout(CONNECT_TIMEOUT, async {
         loop {
             tokio::select! {
-                () = &mut spray_task => {}
-                aux = &mut aux_probe_task, if !aux_done => {
+                () = &mut spray_task, if !spray_done => {
+                    spray_done = true;
+                }
+                () = &mut aux_probe_task, if !aux_done => {
                     aux_done = true;
-                    if let Some((conn, aux_ep)) = aux {
-                        winners.push(DialWin {
-                            kind: birthday_kind,
-                            conn,
-                            method: "birthday_ctrl",
-                            aux_ep: Some(aux_ep),
-                        });
-                        if evaluate_after_winner(
-                            &winners,
-                            wan_done,
-                            &attempts,
-                            &aux_fallbacks,
-                            aux_done,
-                            &mut racing,
-                            &mut race_started,
-                            &mut race_deadline,
-                            &mut race_grace,
-                        ) {
-                            break;
+                }
+                aux_res = aux_rx.recv(), if !aux_rx_closed => {
+                    match aux_res {
+                        Some((conn, aux_ep)) => {
+                            let win = DialWin {
+                                kind: birthday_kind,
+                                conn,
+                                method: "birthday_ctrl",
+                                aux_ep: Some(aux_ep),
+                            };
+                            maybe_emit_provisional(&win, &mut provisional_tx, &mut provisional_id);
+                            winners.push(win);
                         }
-                    } else if racing
-                        && wan_done
-                        && attempts.is_empty()
-                        && aux_fallbacks.is_empty()
-                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
-                    {
-                        break;
+                        None => {
+                            aux_rx_closed = true;
+                        }
                     }
+                }
+                () = &mut min_explore_wait, if !min_wait_done => {
+                    min_wait_done = true;
                 }
                 () = &mut wan_grace, if !wan_done => {
                     wan_done = true;
@@ -1467,17 +2024,6 @@ async fn connect_round(
                             );
                         }
                     }
-                    if racing
-                        && attempts.is_empty()
-                        && aux_fallbacks.is_empty()
-                        && aux_done
-                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
-                    {
-                        break;
-                    }
-                }
-                () = &mut race_grace, if racing => {
-                    break;
                 }
                 () = &mut next_punch => {
                     for &addr in &punch_targets {
@@ -1509,6 +2055,10 @@ async fn connect_round(
                         punch_targets.insert(0, from);
                         let mut d = debug.lock().unwrap();
                         d.prflx_discovered = d.prflx_discovered.saturating_add(1);
+                        if let Some(alt_tr) = alt {
+                            let ping = PunchPacket::ping(token, rand::random());
+                            send_punch_to(&alt_tr.punch, alt_tr.kind, from, &ping);
+                        }
                     }
                     match ev.pkt.kind {
                         PunchKind::Ping => {
@@ -1528,6 +2078,9 @@ async fn connect_round(
                             );
                         }
                         PunchKind::Pong | PunchKind::Ready => {
+                            if ev.pkt.kind == PunchKind::Ready {
+                                ready_targets.insert(from);
+                            }
                             spawn_dial(
                                 endpoint,
                                 primary_kind,
@@ -1576,6 +2129,8 @@ async fn connect_round(
                         punch_targets.insert(0, from);
                         let mut d = debug.lock().unwrap();
                         d.prflx_discovered = d.prflx_discovered.saturating_add(1);
+                        let ping = PunchPacket::ping(token, rand::random());
+                        send_punch_to(punch, primary_kind, from, &ping);
                     }
                     if let Some(alt_tr) = alt {
                         match ev.pkt.kind {
@@ -1596,6 +2151,9 @@ async fn connect_round(
                                 );
                             }
                             PunchKind::Pong | PunchKind::Ready => {
+                                if ev.pkt.kind == PunchKind::Ready {
+                                    ready_targets.insert(from);
+                                }
                                 spawn_dial(
                                     &alt_tr.endpoint,
                                     alt_tr.kind,
@@ -1669,25 +2227,14 @@ async fn connect_round(
                     };
                     let peer_addr = canonical(conn.remote_address());
                     let method = classify_reverse_method(peer_addr, &prflx_targets, ours);
-                    winners.push(DialWin {
+                    let win = DialWin {
                         kind,
                         conn,
                         method,
                         aux_ep: None,
-                    });
-                    if evaluate_after_winner(
-                        &winners,
-                        wan_done,
-                        &attempts,
-                        &aux_fallbacks,
-                        aux_done,
-                        &mut racing,
-                        &mut race_started,
-                        &mut race_deadline,
-                        &mut race_grace,
-                    ) {
-                        break;
-                    }
+                    };
+                    maybe_emit_provisional(&win, &mut provisional_tx, &mut provisional_id);
+                    winners.push(win);
                 }
                 Some(done) = attempts.join_next(), if !attempts.is_empty() => {
                     if let Ok(Ok((kind, conn))) = done {
@@ -1695,58 +2242,98 @@ async fn connect_round(
                         let method = classify_method(
                             peer_addr,
                             role,
+                            &ready_targets,
                             &prflx_targets,
                             &ordered,
                             &seq_predicted,
                             ctrl_nat,
                             ours,
                         );
-                        winners.push(DialWin {
+                        let win = DialWin {
                             kind,
                             conn,
                             method,
                             aux_ep: None,
-                        });
-                        if evaluate_after_winner(
-                            &winners,
-                            wan_done,
-                            &attempts,
-                            &aux_fallbacks,
-                            aux_done,
-                            &mut racing,
-                            &mut race_started,
-                            &mut race_deadline,
-                            &mut race_grace,
-                        ) {
-                            break;
-                        }
-                    } else if racing
-                        && wan_done
-                        && attempts.is_empty()
-                        && aux_fallbacks.is_empty()
-                        && aux_done
-                        && (!has_alt || winners.iter().any(|w| w.kind == PathKind::PhysicalBypass))
-                    {
-                        break;
+                        };
+                        maybe_emit_provisional(&win, &mut provisional_tx, &mut provisional_id);
+                        winners.push(win);
                     }
                 }
+            }
+            if exploration_complete(
+                wan_done,
+                min_wait_done,
+                attempts.is_empty(),
+                aux_fallbacks.is_empty(),
+                aux_done,
+                aux_rx_closed,
+                spray_done,
+            ) {
+                break;
             }
         }
     })
     .await
     .is_err();
 
+    drop(provisional_tx.take());
+
     while let Some(res) = attempts.try_join_next() {
-        if let Ok(Ok((_, extra))) = res {
-            extra.close(0u32.into(), b"lost");
+        if let Ok(Ok((kind, conn))) = res {
+            let peer_addr = canonical(conn.remote_address());
+            let method = classify_method(
+                peer_addr,
+                role,
+                &ready_targets,
+                &prflx_targets,
+                &ordered,
+                &seq_predicted,
+                ctrl_nat,
+                ours,
+            );
+            winners.push(DialWin {
+                kind,
+                conn,
+                method,
+                aux_ep: None,
+            });
         }
     }
-    while let Ok((extra, _)) = arrived.try_recv() {
-        extra.close(0u32.into(), b"lost");
+    attempts.abort_all();
+    while let Ok((conn, kind)) = arrived.try_recv() {
+        let peer_addr = canonical(conn.remote_address());
+        let method = classify_reverse_method(peer_addr, &prflx_targets, ours);
+        winners.push(DialWin {
+            kind,
+            conn,
+            method,
+            aux_ep: None,
+        });
+    }
+    while let Ok((conn, aux_ep)) = aux_rx.try_recv() {
+        winners.push(DialWin {
+            kind: birthday_kind,
+            conn,
+            method: "birthday_ctrl",
+            aux_ep: Some(aux_ep),
+        });
     }
 
+    let mut live_winners = Vec::with_capacity(winners.len());
+    for w in winners {
+        if w.conn.close_reason().is_some() {
+            if Some(w.conn.stable_id()) == provisional_id {
+                drop(w);
+            } else {
+                close_dial_win(w, b"lost");
+            }
+        } else {
+            live_winners.push(w);
+        }
+    }
+    let mut winners = live_winners;
+
     if winners.is_empty() {
-        let _ = timed_out;
         return Err(anyhow::anyhow!("timed out connecting the direct path"));
     }
 
@@ -1758,18 +2345,62 @@ async fn connect_round(
             })
     });
 
-    let mut iter = winners.into_iter();
-    let primary = iter.next().unwrap();
-    let mut secondary: Option<DialWin> = None;
-    for w in iter {
-        if secondary.is_none() && is_path_diverse(&primary, &w) {
-            secondary = Some(w);
+    let summary: Vec<String> = winners
+        .iter()
+        .map(|w| {
+            let st = w.conn.stats().path;
+            let rtt_ms = st.rtt.as_secs_f64() * 1000.0;
+            format!(
+                "{}({}) via {} rtt={:.1}ms loss={}/{} score={:.1}",
+                w.kind.label(),
+                canonical(w.conn.remote_address()),
+                w.method,
+                rtt_ms,
+                st.lost_packets,
+                st.sent_packets,
+                score_winner(w, ours),
+            )
+        })
+        .collect();
+    info!(
+        round = offer.round,
+        candidates = winners.len(),
+        timed_out,
+        ?summary,
+        "compared all direct path candidates"
+    );
+
+    let mut rest: Vec<DialWin> = winners.into_iter().collect();
+    let primary = rest.remove(0);
+    let rest_meta: Vec<(PathKind, SocketAddr)> = rest
+        .iter()
+        .map(|w| (w.kind, w.conn.remote_address()))
+        .collect();
+    let secondary = select_secondary_pos(primary.kind, primary.conn.remote_address(), &rest_meta)
+        .map(|pos| rest.remove(pos));
+    for w in rest {
+        if Some(w.conn.stable_id()) == provisional_id {
+            drop(w);
         } else {
             close_dial_win(w, b"lost");
         }
     }
 
     Ok((primary, secondary))
+}
+
+fn select_secondary_pos(
+    primary_kind: PathKind,
+    primary_remote: SocketAddr,
+    rest: &[(PathKind, SocketAddr)],
+) -> Option<usize> {
+    let primary_remote = canonical(primary_remote);
+    let diverse = |k: PathKind, addr: SocketAddr| {
+        k != primary_kind || !same_network_endpoint(canonical(addr).ip(), primary_remote.ip())
+    };
+    rest.iter()
+        .position(|&(k, addr)| diverse(k, addr) && canonical(addr) != primary_remote)
+        .or_else(|| rest.iter().position(|&(k, addr)| diverse(k, addr)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1787,6 +2418,12 @@ fn spawn_dial(
 ) {
     let addr = canonical(addr);
     if kind == PathKind::PhysicalBypass && bypass::is_fake_or_tun_ip(addr.ip()) {
+        return;
+    }
+    let Ok(local) = endpoint.local_addr() else {
+        return;
+    };
+    if addr.port() == 0 || (addr.is_ipv6() && local.is_ipv4()) {
         return;
     }
     let slot_idx = match slot {
@@ -1811,11 +2448,15 @@ fn spawn_dial(
     match endpoint.connect_with(config.clone(), addr, SERVER_NAME) {
         Ok(connecting) => {
             attempts.spawn(async move {
-                match connecting.await {
-                    Ok(conn) => Ok((kind, conn)),
-                    Err(e) => {
+                match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
+                    Ok(Ok(conn)) => Ok((kind, conn)),
+                    Ok(Err(e)) => {
                         debug!(%addr, kind = kind.label(), "direct QUIC dial failed: {e:#}");
                         Err(e.into())
+                    }
+                    Err(_) => {
+                        debug!(%addr, kind = kind.label(), "direct QUIC dial timed out");
+                        Err(anyhow::anyhow!("dial attempt timed out"))
                     }
                 }
             });
@@ -1823,5 +2464,136 @@ fn spawn_dial(
         Err(e) => {
             debug!(%addr, kind = kind.label(), "skipping unusable direct candidate: {e:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn exploration_never_terminates_early_while_any_probe_or_attempt_is_in_flight() {
+        assert!(!exploration_complete(
+            false, true, true, true, true, true, true
+        ));
+        assert!(!exploration_complete(
+            true, false, true, true, true, true, true
+        ));
+        assert!(!exploration_complete(
+            true, true, false, true, true, true, true
+        ));
+        assert!(!exploration_complete(
+            true, true, true, false, true, true, true
+        ));
+        assert!(!exploration_complete(
+            true, true, true, true, false, true, true
+        ));
+        assert!(!exploration_complete(
+            true, true, true, true, true, false, true
+        ));
+        assert!(!exploration_complete(
+            true, true, true, true, true, true, false
+        ));
+        assert!(exploration_complete(true, true, true, true, true, true, true));
+    }
+
+    #[test]
+    fn birthday_role_runs_both_polarities_for_unknown_nat_on_round_two() {
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Unknown, NatKind::Unknown, 1, false),
+            BirthdayRole::None
+        );
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Unknown, NatKind::Unknown, 1, true),
+            BirthdayRole::Both
+        );
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Cone, NatKind::Unknown, 1, true),
+            BirthdayRole::SprayAsCone
+        );
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Unknown, NatKind::Unknown, 2, false),
+            BirthdayRole::Both
+        );
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Cone, NatKind::Unknown, 2, false),
+            BirthdayRole::SprayAsCone
+        );
+        assert_eq!(
+            select_ctrl_birthday_role(NatKind::Unknown, NatKind::Cone, 2, false),
+            BirthdayRole::ProbeAsSymmetric
+        );
+    }
+
+    #[test]
+    fn pick_upgrade_slot_replaces_slow_cross_paired_bypass_and_keeps_system_standby() {
+        let sys_slot = SlotView {
+            kind: PathKind::System,
+            rtt_ms: 289.0,
+            rx_bytes: 50_000,
+            ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
+        };
+        let slow_bypass_slot = SlotView {
+            kind: PathKind::PhysicalBypass,
+            rtt_ms: 707.0,
+            rx_bytes: 1_000,
+            ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
+        };
+        assert_eq!(
+            pick_worse_slot_view(sys_slot, slow_bypass_slot),
+            Via::DirectAlt
+        );
+
+        let fast_bypass = SlotView {
+            kind: PathKind::PhysicalBypass,
+            rtt_ms: 15.0,
+            rx_bytes: 0,
+            ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
+        };
+        assert_eq!(
+            pick_upgrade_slot_view(fast_bypass, Some(sys_slot), Some(slow_bypass_slot)),
+            Some(Via::DirectAlt)
+        );
+        assert_eq!(
+            pick_upgrade_slot_view(fast_bypass, Some(slow_bypass_slot), Some(sys_slot)),
+            Some(Via::Direct)
+        );
+
+        let redundant_slow_bypass = SlotView {
+            kind: PathKind::PhysicalBypass,
+            rtt_ms: 700.0,
+            rx_bytes: 0,
+            ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
+        };
+        assert_eq!(
+            pick_upgrade_slot_view(redundant_slow_bypass, Some(sys_slot), Some(fast_bypass)),
+            None
+        );
+    }
+
+    #[test]
+    fn select_secondary_pos_prefers_peer_disjoint_standby_over_same_remote_socket() {
+        let host_alt: SocketAddr = "203.0.113.10:10002".parse().unwrap();
+        let host_sys: SocketAddr = "203.0.113.10:10001".parse().unwrap();
+
+        let rest = vec![
+            (PathKind::PhysicalBypass, host_sys),
+            (PathKind::System, host_alt),
+            (PathKind::System, host_sys),
+        ];
+        assert_eq!(
+            select_secondary_pos(PathKind::PhysicalBypass, host_alt, &rest),
+            Some(2)
+        );
+
+        let fallback_only = vec![
+            (PathKind::PhysicalBypass, host_sys),
+            (PathKind::System, host_alt),
+        ];
+        assert_eq!(
+            select_secondary_pos(PathKind::PhysicalBypass, host_alt, &fallback_only),
+            Some(1)
+        );
     }
 }

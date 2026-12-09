@@ -802,6 +802,8 @@ impl ControllerService {
                     bypass_reflectors: live.bypass_reflectors.clone(),
                     portmap: live.portmap.clone(),
                     session_id: grant.session_id,
+                    peer_key: peer,
+                    direct_hints: self.inner.cfg.direct_hints.clone(),
                     observed: grant.observed,
                     paths: link.paths.clone(),
                     feed: link.feed,

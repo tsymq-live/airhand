@@ -437,6 +437,7 @@ where
     if let Some((ref hub, _)) = direct {
         hub.update_reflectors(sig.server_addrs.clone());
         hub.update_bypass_reflectors(sig.bypass_server_addrs.clone());
+        hub.set_direct_hints(link.direct_hints.clone());
     }
 
     let allow_probe = link.socks5_proxy.is_none();
