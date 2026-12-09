@@ -579,6 +579,7 @@
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
     <string name="problem_guest_relay_disabled">This server does not allow connections when neither device is signed in — please sign in first</string>
+    <string name="problem_session_limit_reached">Concurrent active session limit reached for the current subscription plan</string>
     <string name="problem_host_key_changed">Remote identity changed (reinstall or impersonation). If expected, re-pair with its current pairing code</string>
     <string name="problem_pairing_required">First connection requires pairing code (remote Remote Assist page or tray menu)</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>

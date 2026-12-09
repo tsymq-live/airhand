@@ -397,6 +397,7 @@
   "problem_server_timeout": "Server timeout",
   "problem_host_offline": "Remote offline",
   "problem_guest_relay_disabled": "Guest-only relay disabled; sign in first",
+  "problem_session_limit_reached": "Concurrent active session limit reached for the current subscription plan",
   "problem_host_key_changed": "Remote identity changed (reinstall or impersonation). If expected, re-pair with current code",
   "problem_pairing_required": "First connection requires pairing code (remote Remote Assist page or tray menu)",
   "problem_pairing_failed": "Wrong pairing code",

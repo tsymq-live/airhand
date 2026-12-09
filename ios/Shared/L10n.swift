@@ -54,6 +54,7 @@ enum Messages {
         case "serverTimeout": return L.t("problem_server_timeout")
         case "hostOffline": return L.t("problem_host_offline")
         case "guestRelayDisabled": return L.t("problem_guest_relay_disabled")
+        case "sessionLimitReached": return L.t("problem_session_limit_reached")
         case "hostKeyChanged": return L.t("problem_host_key_changed")
         case "pairingRequired": return L.t("problem_pairing_required")
         case "pairingFailed": return L.t("problem_pairing_failed")

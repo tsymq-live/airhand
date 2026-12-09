@@ -572,6 +572,7 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_guest_relay_disabled">服务器已禁止双方均未登录的游客连接，请先登录账号</string>
+    <string name="problem_session_limit_reached">当前账号的并发活跃会话数已达订阅套餐上限</string>
     <string name="problem_host_key_changed">对方身份与上次不符（重装或冒充），确认后请用当前配对码重配对</string>
     <string name="problem_pairing_required">首次连接需输入配对码（对方“远程协助”页 / 电脑托盘）</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
