@@ -1106,6 +1106,7 @@ export class RemoteSession implements GamepadTarget {
     if (input.mode === "game") return input.relative ? "none" : "default";
     if (!this.cursorVisible || input.relative) return input.relative ? "none" : "default";
     if (this.cursorInFrame && !store.get().localCursor) return "none";
+    if (store.get().systemCursor) return "default";
     const c = this.cursorRaw;
     if (!c) return "default";
     const scale = Math.min(Math.max(scaleOf(), 0.35), 2, 128 / Math.max(c.w, c.h));

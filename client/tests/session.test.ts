@@ -57,7 +57,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", decoders: ["h264"] };
+  const storeState: any = { enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
@@ -599,6 +599,45 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   push(1 | 8);
   assert.equal(style.cursor, "none");
   assert.deepEqual(hidden, [false, false, false, false], "一直没有改发相对移动");
+});
+
+test("使用本机系统光标：开启后保留本机默认系统光标（含放大样式），关闭恢复对端位图，游戏模式与隐藏本机光标时仍受各自规则约束", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  h.store.localCursor = true;
+  h.store.systemCursor = false;
+  const style: any = {};
+  const input: any = { mode: "auto", relative: false, setRemoteCursorHidden() {} };
+  Object.assign(s, { screen: { style }, input });
+  const remoteCss = "url(data:image/png;base64,fake) 0 0, default";
+  s.cursorRaw = { w: 16, h: 16, hx: 0, hy: 0, rgba: new Uint8ClampedArray(16 * 16 * 4), made: [{ scale: 1, css: remoteCss }] };
+  s.cursorVisible = true;
+  s.cursorInFrame = false;
+
+  s.refreshCursor();
+  assert.equal(style.cursor, remoteCss, "未开启时显示对端光标位图");
+
+  h.store.systemCursor = true;
+  s.refreshCursor();
+  assert.equal(style.cursor, "default", "开启使用本机系统光标后保留 default");
+
+  s.cursorInFrame = true;
+  h.store.localCursor = false;
+  s.refreshCursor();
+  assert.equal(style.cursor, "none", "画面内含光标且关闭本地光标时仍隐藏避免重影");
+
+  h.store.localCursor = true;
+  input.mode = "game";
+  input.relative = true;
+  s.refreshCursor();
+  assert.equal(style.cursor, "none", "游戏模式锁定鼠标时仍隐藏本机光标");
+
+  input.mode = "auto";
+  input.relative = false;
+  s.cursorInFrame = false;
+  h.store.systemCursor = false;
+  s.refreshCursor();
+  assert.equal(style.cursor, remoteCss, "关闭使用本机系统光标后可立即恢复对端位图");
 });
 
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {

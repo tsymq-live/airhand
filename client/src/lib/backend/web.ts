@@ -84,6 +84,7 @@ function loadWebDisplay(): DisplaySettings {
   const saved = readJsonStorage<DisplaySettings>(WEB_DISPLAY_KEY);
   let rawEnhance: unknown = saved?.enhance;
   let rawCursor: unknown = saved?.localCursor;
+  let rawSystemCursor: unknown = saved?.systemCursor;
   let rawScroll: unknown = saved?.scrollStyle;
   try {
     if (rawEnhance === undefined) rawEnhance = globalThis.localStorage?.getItem("airhand.enhance");
@@ -91,12 +92,17 @@ function loadWebDisplay(): DisplaySettings {
       const legacy = globalThis.localStorage?.getItem("airhand.localCursor");
       if (legacy !== null && legacy !== undefined) rawCursor = legacy !== "0";
     }
+    if (rawSystemCursor === undefined) {
+      const legacy = globalThis.localStorage?.getItem("airhand.systemCursor");
+      if (legacy !== null && legacy !== undefined) rawSystemCursor = legacy === "1";
+    }
     if (rawScroll === undefined) rawScroll = globalThis.localStorage?.getItem("airhand.scrollStyle");
   } catch {
   }
   return {
     enhance: ENHANCE_LEVELS.find((l) => l === rawEnhance) ?? "off",
     localCursor: typeof rawCursor === "boolean" ? rawCursor : true,
+    systemCursor: typeof rawSystemCursor === "boolean" ? rawSystemCursor : false,
     scrollStyle: SCROLL_STYLES.find((s) => s === rawScroll) ?? "auto",
   };
 }
@@ -351,6 +357,7 @@ class WebConsole extends ConsoleLink implements Backend {
       const clean = {
         enhance: ENHANCE_LEVELS.find((l) => l === display.enhance) ?? "off",
         localCursor: Boolean(display.localCursor),
+        systemCursor: Boolean(display.systemCursor),
         scrollStyle: SCROLL_STYLES.find((s) => s === display.scrollStyle) ?? "auto",
       };
       writeJsonStorage(WEB_DISPLAY_KEY, clean);
