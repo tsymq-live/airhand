@@ -248,11 +248,17 @@ class VideoDecoder(
         releaseCodec()
         val s = surface ?: return false
         val parameterSets = csd(p)
-        fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
+        fun basic(withColor: Boolean = true) = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
+            if (withColor) {
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
         val format = basic()
+        val plain = basic(withColor = false)
         val lowLatency = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -262,7 +268,7 @@ class VideoDecoder(
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
             setInteger("vendor.low-latency.enable", 1)
         }
-        val candidates = if (skipLowLatency.contains(p.codec)) listOf(format) else listOf(lowLatency, format)
+        val candidates = if (skipLowLatency.contains(p.codec)) listOf(format, plain) else listOf(lowLatency, format, plain)
         val name = decoderInfo(p.codec)?.name
         for (f in candidates) {
             val mc = try {
