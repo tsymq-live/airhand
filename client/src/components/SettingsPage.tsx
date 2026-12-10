@@ -127,13 +127,14 @@ function GeneralSettingsTab() {
   const app = useStore((s) => s.app);
   const enhance = useStore((s) => s.enhance);
   const localCursor = useStore((s) => s.localCursor);
+  const systemCursor = useStore((s) => s.systemCursor);
   const scrollStyle = useStore((s) => s.scrollStyle);
   const host = useStore((s) => s.settings?.host ?? null);
   const account = useStore((s) => s.account);
   const [acctBusy, setAcctBusy] = useState(false);
   const [acctError, setAcctError] = useState<string | null>(null);
   const [hostBusy, setHostBusy] = useState(false);
-  const [cursorId, autostartId, sleepId, awdlId] = [useId(), useId(), useId(), useId()];
+  const [cursorId, systemCursorId, autostartId, sleepId, awdlId] = [useId(), useId(), useId(), useId(), useId()];
 
   const signedIn = Boolean(account?.signedIn && account.user);
   const user = account?.user ?? null;
@@ -229,6 +230,7 @@ function GeneralSettingsTab() {
               {ENHANCE_LEVELS.map((l) => <button key={l} type="button" className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>{t(`quality.enhance.${l}`)}</button>)}
             </div>
           </div>
+          <SwitchRow id={systemCursorId} label={t("mouse.systemCursor")} checked={systemCursor} onChange={(v) => store.setSystemCursor(v)} />
           <SwitchRow id={cursorId} label={t("mouse.localCursor")} checked={localCursor} onChange={(v) => store.setLocalCursor(v)} />
           <div className="am-row">
             <span className="am-label">{t("scale.scrollStyle")}</span>

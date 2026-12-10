@@ -469,6 +469,7 @@ export interface LogsBackend {
 export interface DisplaySettings {
   enhance: EnhanceLevel;
   localCursor: boolean;
+  systemCursor: boolean;
   scrollStyle: ScrollStyle;
 }
 

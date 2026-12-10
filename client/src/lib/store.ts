@@ -73,6 +73,7 @@ interface State {
   immersive: boolean;
   enhance: EnhanceLevel;
   localCursor: boolean;
+  systemCursor: boolean;
   scrollStyle: ScrollStyle;
   settings: AllSettingsSnapshot | null;
   appLocked: boolean;
@@ -86,6 +87,7 @@ interface State {
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
+const SYSTEM_CURSOR_KEY = "airhand.systemCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
 
@@ -103,6 +105,14 @@ export function loadLocalCursor(): boolean {
     return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
   } catch {
     return true;
+  }
+}
+
+export function loadSystemCursor(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(SYSTEM_CURSOR_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -159,6 +169,7 @@ let state: State = {
   immersive: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
+  systemCursor: loadSystemCursor(),
   scrollStyle: loadScrollStyle(),
   settings: null,
   appLocked: loadLockOnOpen(),
@@ -201,7 +212,11 @@ export function tabOrder(st: State = state): View[] {
 }
 
 function updateDisplay(
-  patch: Pick<State, "enhance"> | Pick<State, "localCursor"> | Pick<State, "scrollStyle">,
+  patch:
+    | Pick<State, "enhance">
+    | Pick<State, "localCursor">
+    | Pick<State, "systemCursor">
+    | Pick<State, "scrollStyle">,
   key: string,
   raw: string,
   sync?: "refreshLayout" | "refreshCursor",
@@ -210,6 +225,7 @@ function updateDisplay(
   const nextDisplay = {
     enhance: state.enhance,
     localCursor: state.localCursor,
+    systemCursor: state.systemCursor,
     scrollStyle: state.scrollStyle,
     ...patch,
   };
@@ -264,22 +280,27 @@ export const store = {
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor !== state.localCursor) updateDisplay({ localCursor }, LOCAL_CURSOR_KEY, localCursor ? "1" : "0", "refreshCursor");
   },
+  setSystemCursor: (systemCursor: boolean) => {
+    if (systemCursor !== state.systemCursor) updateDisplay({ systemCursor }, SYSTEM_CURSOR_KEY, systemCursor ? "1" : "0", "refreshCursor");
+  },
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle !== state.scrollStyle) updateDisplay({ scrollStyle }, SCROLL_STYLE_KEY, scrollStyle);
   },
   setSettings: (settings: AllSettingsSnapshot) => {
     const prev = state;
     const { enhance, localCursor, scrollStyle } = settings.display;
+    const systemCursor = Boolean(settings.display.systemCursor);
     saveLocal(ENHANCE_KEY, enhance);
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
+    saveLocal(SYSTEM_CURSOR_KEY, systemCursor ? "1" : "0");
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     saveLocal(
       LOCK_ON_OPEN_KEY,
       settings.security.appLockEnabled && settings.security.appLockOnOpen && settings.security.hasLockPassword ? "1" : "0",
     );
-    set({ settings, enhance, localCursor, scrollStyle });
+    set({ settings, enhance, localCursor, systemCursor, scrollStyle });
     if (enhance !== prev.enhance) for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
-    if (localCursor !== prev.localCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+    if (localCursor !== prev.localCursor || systemCursor !== prev.systemCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   setAppLocked: (appLocked: boolean) => {
     set({ appLocked, ...(appLocked ? { logViewerOpen: false } : {}) });

@@ -85,6 +85,8 @@ pub struct DisplaySettings {
     pub enhance: String,
     #[serde(default = "default_true")]
     pub local_cursor: bool,
+    #[serde(default)]
+    pub system_cursor: bool,
     #[serde(default = "default_scroll_style")]
     pub scroll_style: String,
 }
@@ -104,6 +106,7 @@ impl Default for DisplaySettings {
         Self {
             enhance: default_enhance(),
             local_cursor: true,
+            system_cursor: false,
             scroll_style: default_scroll_style(),
         }
     }
@@ -122,6 +125,7 @@ impl DisplaySettings {
         Self {
             enhance,
             local_cursor: self.local_cursor,
+            system_cursor: self.system_cursor,
             scroll_style,
         }
     }

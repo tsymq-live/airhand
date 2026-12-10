@@ -28,7 +28,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function mkSettingsSnap(overSecurity: Record<string, unknown> = {}) {
   return {
-    display: { enhance: "off", localCursor: true, scrollStyle: "auto" },
+    display: { enhance: "off", localCursor: true, systemCursor: false, scrollStyle: "auto" },
     keyboard: {},
     security: {
       allowRemoteControl: true,

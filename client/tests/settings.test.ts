@@ -25,7 +25,7 @@ function mkSnapshot(
   gamepadOver: Record<string, unknown> = {},
 ) {
   return {
-    display: { enhance: "off", localCursor: true, scrollStyle: "auto" },
+    display: { enhance: "off", localCursor: true, systemCursor: false, scrollStyle: "auto" },
     keyboard: {},
     gamepad: { rumbleEnabled: true, rumbleIntensity: 100, deadzone: 0, ...gamepadOver },
     security: {
@@ -95,6 +95,7 @@ function settingsHarness() {
   const lsMap = new Map<string, string>();
   const hostActionCalls: { action: string; value?: boolean }[] = [];
   const gamepadCalls: any[] = [];
+  const displayCalls: any[] = [];
   const setGamepadSynced: any[] = [];
   let onChangedCb: ((s: any) => void) | null = null;
   let getImpl: () => Promise<any> = async () => mkSnapshot({ code: 123456, pairing: "654321" });
@@ -154,6 +155,10 @@ function settingsHarness() {
             onChangedCb = null;
           };
         },
+        setDisplay: async (d: any) => {
+          displayCalls.push(d);
+          return d;
+        },
         setGamepad: (g: any) => {
           gamepadCalls.push(g);
           return setGamepadImpl(g);
@@ -190,8 +195,10 @@ function settingsHarness() {
 
   return {
     sandbox,
+    lsMap,
     hostActionCalls,
     gamepadCalls,
+    displayCalls,
     setGamepadSynced,
     emitChanged: (snap: any) => onChangedCb?.(snap),
     setGetImpl: (fn: () => Promise<any>) => {
@@ -789,4 +796,43 @@ test("saveGamepadSettings、settings-changed 与 installUsbip hostAction 同步�
   unlisten();
 });
 
+test("setSystemCursor 同步保存显示设置、持久化 localStorage 并刷新桌面会话光标", async () => {
+  const h = settingsHarness();
+  const unlisten = h.sandbox.initSettings();
+  await tick();
 
+  assert.equal(h.sandbox.store.get().systemCursor, false);
+
+  let refreshed = 0;
+  h.sandbox.store.add({
+    id: "s1",
+    code: "123456",
+    kind: "desktop",
+    refreshLayout() {},
+    refreshCursor() { refreshed += 1; },
+    setVisible() {},
+    setForeground() {},
+    serverConnected() {},
+    hostOnline() {},
+  });
+
+  h.sandbox.store.setSystemCursor(true);
+  assert.equal(h.sandbox.store.get().systemCursor, true);
+  assert.equal(h.lsMap.get("airhand.systemCursor"), "1");
+  assert.equal(refreshed, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.displayCalls.at(-1))), {
+    enhance: "off",
+    localCursor: true,
+    systemCursor: true,
+    scrollStyle: "auto",
+  });
+
+  const changedSnap = mkSnapshot();
+  changedSnap.display.systemCursor = false;
+  h.emitChanged(changedSnap);
+  assert.equal(h.sandbox.store.get().systemCursor, false);
+  assert.equal(h.lsMap.get("airhand.systemCursor"), "0");
+  assert.equal(refreshed, 2);
+
+  unlisten();
+});

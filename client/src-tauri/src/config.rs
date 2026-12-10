@@ -1602,6 +1602,9 @@ fn parse_display(doc: &DocumentMut) -> DisplaySettings {
     if let Some(v) = t.get("local_cursor").and_then(Item::as_bool) {
         d.local_cursor = v;
     }
+    if let Some(v) = t.get("system_cursor").and_then(Item::as_bool) {
+        d.system_cursor = v;
+    }
     if let Some(v) = t.get("scroll_style").and_then(Item::as_str) {
         d.scroll_style = v.to_string();
     }
@@ -1622,6 +1625,7 @@ fn write_display_in_doc(doc: &mut DocumentMut, clean: &DisplaySettings) -> Resul
         .ok_or_else(|| anyhow::anyhow!("`display` in config.toml must be a table"))?;
     t["enhance"] = toml_edit::value(&clean.enhance);
     t["local_cursor"] = toml_edit::value(clean.local_cursor);
+    t["system_cursor"] = toml_edit::value(clean.system_cursor);
     t["scroll_style"] = toml_edit::value(&clean.scroll_style);
     Ok(())
 }
@@ -3639,6 +3643,7 @@ mod tests {
         let disp = DisplaySettings {
             enhance: "high".into(),
             local_cursor: false,
+            system_cursor: true,
             scroll_style: "edge".into(),
         };
         let disp_clean = disp.sanitized();

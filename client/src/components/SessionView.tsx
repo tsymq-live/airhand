@@ -451,6 +451,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
 function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const localCursor = useStore((st) => st.localCursor);
+  const systemCursor = useStore((st) => st.systemCursor);
   const game = s.mouseMode === "game";
   return (
     <Dropdown onClose={onClose} className="mouse-menu">
@@ -465,6 +466,7 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         );
       })}
       <div className="dd-sep" />
+      <MenuToggle checked={systemCursor} disabled={game} onChange={(v) => store.setSystemCursor(v)} label={<>{t("mouse.systemCursor")}<span className="muted small block">{t(game ? "mouse.systemCursor.game" : "mouse.systemCursor.hint")}</span></>} />
       <MenuToggle checked={localCursor} disabled={game} onChange={(v) => store.setLocalCursor(v)} label={<>{t("mouse.localCursor")}<span className="muted small block">{t(game ? "mouse.localCursor.game" : "mouse.localCursor.hint")}</span></>} />
       <div className="dd-sep" />
       <div className="dd-foot muted small">{t("mouse.footer")}</div>
