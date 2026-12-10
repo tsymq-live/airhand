@@ -249,7 +249,7 @@ fn harden_existing_dir_acl(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_no_reparse(path: &Path, content: &str) -> Result<()> {
+fn write_bytes_no_reparse(path: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
     match std::fs::symlink_metadata(path) {
         Ok(meta) => ensure!(
@@ -275,8 +275,12 @@ fn write_no_reparse(path: &Path, content: &str) -> Result<()> {
         path.display()
     );
     file.set_len(0)
-        .and_then(|()| file.write_all(content.as_bytes()))
+        .and_then(|()| file.write_all(content))
         .with_context(|| format!("writing {}", path.display()))
+}
+
+fn write_no_reparse(path: &Path, content: &str) -> Result<()> {
+    write_bytes_no_reparse(path, content.as_bytes())
 }
 
 fn make_settings_dir() -> Result<PathBuf> {
@@ -338,9 +342,23 @@ pub(super) fn write_settings(
     gpu_name: Option<&str>,
 ) -> Result<Vec<(u32, u32)>> {
     let dir = make_settings_dir()?;
+    let edid_path = dir.join("user_edid.bin");
+    let custom_edid = match write_bytes_no_reparse(&edid_path, &super::vdd_path::custom_edid()) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(
+                "writing {}: {e:#}; falling back to built-in driver EDID",
+                edid_path.display()
+            );
+            false
+        }
+    };
     let path = dir.join("vdd_settings.xml");
-    write_no_reparse(&path, &super::vdd_path::settings_xml(count, modes, gpu_name))
-        .with_context(|| format!("writing {}", path.display()))?;
+    write_no_reparse(
+        &path,
+        &super::vdd_path::settings_xml(count, modes, gpu_name, custom_edid),
+    )
+    .with_context(|| format!("writing {}", path.display()))?;
     let legacy = dir.join("option.txt");
     if let Err(e) = write_no_reparse(&legacy, &super::vdd_path::option_txt(count, modes)) {
         warn!("writing {}: {e}", legacy.display());

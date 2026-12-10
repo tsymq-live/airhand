@@ -558,20 +558,30 @@ fn run() {
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy, slot_reqs) = {
+        let (sessions, ready, stopping, privacy, slot_reqs, slot_gens) = {
             let mut w = HUB.wants.lock().unwrap();
             let can = curtain::usable();
             if w.curtain != can {
                 w.curtain = can;
                 super::publish(&w);
             }
-            let slot_reqs = if w.stopping {
-                BTreeMap::new()
+            let (slot_reqs, slot_gens) = if w.stopping {
+                (BTreeMap::new(), BTreeMap::new())
             } else {
-                w.active_virtual_slots(now)
+                (
+                    w.active_virtual_slots(now),
+                    w.active_virtual_slot_gens(now),
+                )
             };
             let privacy = w.privacy(now) && !w.stopping;
-            (w.sessions(now), w.ready, w.stopping, privacy, slot_reqs)
+            (
+                w.sessions(now),
+                w.ready,
+                w.stopping,
+                privacy,
+                slot_reqs,
+                slot_gens,
+            )
         };
         let lid_state = macos::lid_state();
         let lid = lid_state == Some(true);
@@ -665,6 +675,8 @@ fn run() {
                         cg_id: c.display.id,
                         width: pw,
                         height: ph,
+                        mode_error: None,
+                        applied_gen: slot_gens.get(&slot).copied().unwrap_or(0),
                     },
                 )
             })

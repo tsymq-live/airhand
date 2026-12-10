@@ -71,6 +71,7 @@ pub(super) struct SessionVirtual {
     pub slot: usize,
     pub width: u32,
     pub height: u32,
+    pub req_gen: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,8 @@ pub(super) struct ActiveVirtual {
     pub cg_id: u32,
     pub width: u32,
     pub height: u32,
+    pub mode_error: Option<String>,
+    pub applied_gen: u64,
 }
 
 struct Hub {
@@ -100,6 +103,7 @@ struct Wanted {
     virtuals: HashMap<u64, SessionVirtual>,
     privacy_auto_virtuals: HashSet<u64>,
     virtual_failed: HashMap<u64, String>,
+    virtual_req_gen: u64,
     active_slots: BTreeMap<usize, ActiveVirtual>,
     idle_since: Option<Instant>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -117,6 +121,11 @@ struct Wanted {
 }
 
 impl Wanted {
+    fn next_virtual_req_gen(&mut self) -> u64 {
+        self.virtual_req_gen = self.virtual_req_gen.wrapping_add(1).max(1);
+        self.virtual_req_gen
+    }
+
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
     }
@@ -148,6 +157,20 @@ impl Wanted {
         {
             let res = (sv.width > 0 && sv.height > 0).then_some((sv.width, sv.height));
             out.entry(sv.slot).or_insert(res);
+        }
+        out
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(super) fn active_virtual_slot_gens(&self, now: Instant) -> BTreeMap<usize, u64> {
+        let mut out = BTreeMap::new();
+        for sv in self.virtuals.values() {
+            out.insert(sv.slot, sv.req_gen);
+        }
+        if let Some(sv) = self.linger_virtual
+            && self.linger.is_some_and(|t| now < t)
+        {
+            out.entry(sv.slot).or_insert(sv.req_gen);
         }
         out
     }
@@ -188,16 +211,22 @@ impl Wanted {
         self.privacy_auto_virtuals.remove(&sid);
         self.virtual_failed.remove(&sid);
         if on {
-            if let Some(existing) = self.virtuals.get_mut(&sid) {
-                existing.width = cfg.width;
-                existing.height = cfg.height;
+            if self.virtuals.contains_key(&sid) {
+                let req_gen = self.next_virtual_req_gen();
+                if let Some(existing) = self.virtuals.get_mut(&sid) {
+                    existing.width = cfg.width;
+                    existing.height = cfg.height;
+                    existing.req_gen = req_gen;
+                }
             } else if let Some(slot) = self.allocate_slot(now) {
+                let req_gen = self.next_virtual_req_gen();
                 self.virtuals.insert(
                     sid,
                     SessionVirtual {
                         slot,
                         width: cfg.width,
                         height: cfg.height,
+                        req_gen,
                     },
                 );
             } else {
@@ -230,12 +259,14 @@ impl Wanted {
         if on {
             if !self.virtuals.contains_key(&sid) {
                 if let Some(slot) = self.allocate_slot(now) {
+                    let req_gen = self.next_virtual_req_gen();
                     self.virtuals.insert(
                         sid,
                         SessionVirtual {
                             slot,
                             width: 0,
                             height: 0,
+                            req_gen,
                         },
                     );
                     self.privacy_auto_virtuals.insert(sid);
@@ -287,6 +318,65 @@ impl Wanted {
         self.apply_force_release_privacy();
         self.failed = Some(detail.clone());
         self.last_error = Some(detail);
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+    fn virtual_display_status(&self, sid: u64) -> VirtualDisplayStatus {
+        if !self.usable {
+            return VirtualDisplayStatus {
+                state: VirtualDisplayState::Unavailable,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: 0,
+                height: 0,
+                detail: None,
+            };
+        }
+        if let Some(sv) = self.virtuals.get(&sid) {
+            if let Some(av) = self.active_slots.get(&sv.slot)
+                && av.applied_gen == sv.req_gen
+            {
+                return VirtualDisplayStatus {
+                    state: VirtualDisplayState::On,
+                    display_name: Some(av.name.clone()),
+                    #[cfg(target_os = "macos")]
+                    cg_id: Some(av.cg_id),
+                    width: av.width,
+                    height: av.height,
+                    detail: av.mode_error.clone(),
+                };
+            }
+            return VirtualDisplayStatus {
+                state: VirtualDisplayState::Starting,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: sv.width,
+                height: sv.height,
+                detail: None,
+            };
+        }
+        if let Some(detail) = self.virtual_failed.get(&sid) {
+            return VirtualDisplayStatus {
+                state: VirtualDisplayState::Failed,
+                display_name: None,
+                #[cfg(target_os = "macos")]
+                cg_id: None,
+                width: 0,
+                height: 0,
+                detail: Some(detail.clone()),
+            };
+        }
+        VirtualDisplayStatus {
+            state: VirtualDisplayState::Off,
+            display_name: None,
+            #[cfg(target_os = "macos")]
+            cg_id: None,
+            width: 0,
+            height: 0,
+            detail: None,
+        }
     }
 
     fn poke(&mut self) {
@@ -547,59 +637,7 @@ impl Lease {
             return None;
         }
         let w = HUB.wants.lock().unwrap();
-        if !w.usable {
-            return Some(VirtualDisplayStatus {
-                state: VirtualDisplayState::Unavailable,
-                display_name: None,
-                #[cfg(target_os = "macos")]
-                cg_id: None,
-                width: 0,
-                height: 0,
-                detail: None,
-            });
-        }
-        if let Some(sv) = w.virtuals.get(&self.session_id) {
-            if let Some(av) = w.active_slots.get(&sv.slot) {
-                return Some(VirtualDisplayStatus {
-                    state: VirtualDisplayState::On,
-                    display_name: Some(av.name.clone()),
-                    #[cfg(target_os = "macos")]
-                    cg_id: Some(av.cg_id),
-                    width: av.width,
-                    height: av.height,
-                    detail: None,
-                });
-            }
-            return Some(VirtualDisplayStatus {
-                state: VirtualDisplayState::Starting,
-                display_name: None,
-                #[cfg(target_os = "macos")]
-                cg_id: None,
-                width: sv.width,
-                height: sv.height,
-                detail: None,
-            });
-        }
-        if let Some(detail) = w.virtual_failed.get(&self.session_id) {
-            return Some(VirtualDisplayStatus {
-                state: VirtualDisplayState::Failed,
-                display_name: None,
-                #[cfg(target_os = "macos")]
-                cg_id: None,
-                width: 0,
-                height: 0,
-                detail: Some(detail.clone()),
-            });
-        }
-        Some(VirtualDisplayStatus {
-            state: VirtualDisplayState::Off,
-            display_name: None,
-            #[cfg(target_os = "macos")]
-            cg_id: None,
-            width: 0,
-            height: 0,
-            detail: None,
-        })
+        Some(w.virtual_display_status(self.session_id))
     }
 
     pub fn virtual_display_changes(&self) -> watch::Receiver<u64> {
@@ -858,7 +896,8 @@ mod tests {
             Some(&SessionVirtual {
                 slot: 0,
                 width: 0,
-                height: 0
+                height: 0,
+                req_gen: 1,
             })
         );
 
@@ -877,7 +916,8 @@ mod tests {
             Some(&SessionVirtual {
                 slot: 1,
                 width: 2560,
-                height: 1440
+                height: 1440,
+                req_gen: 2,
             })
         );
     }
@@ -927,7 +967,8 @@ mod tests {
             Some(&SessionVirtual {
                 slot: 0,
                 width: 2560,
-                height: 1440
+                height: 1440,
+                req_gen: 2,
             })
         );
     }
@@ -966,5 +1007,61 @@ mod tests {
         assert!(w.virtuals.contains_key(&2));
         assert_eq!(w.failed.as_deref(), Some("can't block local input"));
         assert_eq!(w.last_error.as_deref(), Some("can't block local input"));
+    }
+
+    #[test]
+    fn virtual_display_status_tracks_req_gen_and_mode_error() {
+        let now = Instant::now();
+        let mut w = usable_wanted(&[1]);
+
+        w.apply_set_virtual(1, true, 1080, 2400, now);
+        assert_eq!(w.active_virtual_slot_gens(now).get(&0), Some(&1));
+        let st1 = w.virtual_display_status(1);
+        assert_eq!(st1.state, VirtualDisplayState::Starting);
+        assert_eq!(st1.width, 1080);
+        assert_eq!(st1.height, 2400);
+
+        w.active_slots.insert(
+            0,
+            ActiveVirtual {
+                name: "DISPLAY2".into(),
+                #[cfg(target_os = "macos")]
+                cg_id: 1,
+                width: 1920,
+                height: 1080,
+                mode_error: Some("mode rejected".into()),
+                applied_gen: 1,
+            },
+        );
+        let st2 = w.virtual_display_status(1);
+        assert_eq!(st2.state, VirtualDisplayState::On);
+        assert_eq!(st2.width, 1920);
+        assert_eq!(st2.height, 1080);
+        assert_eq!(st2.detail.as_deref(), Some("mode rejected"));
+
+        // Re-requesting the exact same resolution bumps req_gen so status returns to Starting
+        // until the manager completes the retry.
+        w.apply_set_virtual(1, true, 1080, 2400, now);
+        assert_eq!(w.active_virtual_slot_gens(now).get(&0), Some(&2));
+        let st3 = w.virtual_display_status(1);
+        assert_eq!(st3.state, VirtualDisplayState::Starting);
+
+        w.active_slots.insert(
+            0,
+            ActiveVirtual {
+                name: "DISPLAY2".into(),
+                #[cfg(target_os = "macos")]
+                cg_id: 1,
+                width: 1080,
+                height: 2400,
+                mode_error: None,
+                applied_gen: 2,
+            },
+        );
+        let st4 = w.virtual_display_status(1);
+        assert_eq!(st4.state, VirtualDisplayState::On);
+        assert_eq!(st4.width, 1080);
+        assert_eq!(st4.height, 2400);
+        assert_eq!(st4.detail, None);
     }
 }

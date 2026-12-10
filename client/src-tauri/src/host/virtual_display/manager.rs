@@ -48,17 +48,28 @@ fn run() {
     let mut written_count: usize = 0;
     let mut written_resolutions: Vec<(u32, u32)> = Vec::new();
     let mut mode_failed: HashMap<usize, (u32, u32)> = HashMap::new();
+    let mut last_slot_gen: HashMap<usize, u64> = HashMap::new();
+    let mut slot_errors: HashMap<usize, String> = HashMap::new();
     let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
-        let (privacy, sessions, stopping, slot_reqs) = {
+        let (privacy, sessions, stopping, slot_reqs, slot_gens) = {
             let w = HUB.wants.lock().unwrap();
-            let slot_reqs = if w.stopping {
-                BTreeMap::new()
+            let (slot_reqs, slot_gens) = if w.stopping {
+                (BTreeMap::new(), BTreeMap::new())
             } else {
-                w.active_virtual_slots(now)
+                (
+                    w.active_virtual_slots(now),
+                    w.active_virtual_slot_gens(now),
+                )
             };
-            (w.privacy(now), w.sessions(now), w.stopping, slot_reqs)
+            (
+                w.privacy(now),
+                w.sessions(now),
+                w.stopping,
+                slot_reqs,
+                slot_gens,
+            )
         };
         let (privacy, sessions) = if stopping {
             (false, false)
@@ -130,6 +141,15 @@ fn run() {
                     &written_resolutions,
                     slot_reqs.values().flatten().copied(),
                 ));
+        last_slot_gen.retain(|slot, _| slot_gens.contains_key(slot));
+        mode_failed.retain(|slot, _| slot_gens.contains_key(slot));
+        slot_errors.retain(|slot, _| slot_gens.contains_key(slot));
+        for (&slot, &req_gen) in &slot_gens {
+            if last_slot_gen.get(&slot) != Some(&req_gen) {
+                mode_failed.remove(&slot);
+                slot_errors.remove(&slot);
+            }
+        }
         let wants = Wants {
             privacy,
             sessions,
@@ -169,29 +189,38 @@ fn run() {
                                     hz: mode.hz,
                                 })
                                 .unwrap_or(mode);
+                            let req_gen = slot_gens.get(&slot).copied().unwrap_or(0);
                             let (mut eff_w, mut eff_h) = (*cur_w, *cur_h);
-                            if (*cur_w, *cur_h) != (desired.width, desired.height)
-                                && mode_failed.get(&slot) != Some(&(desired.width, desired.height))
+                            if (*cur_w, *cur_h) == (desired.width, desired.height) {
+                                mode_failed.remove(&slot);
+                                slot_errors.remove(&slot);
+                            } else if mode_failed.get(&slot) != Some(&(desired.width, desired.height))
                             {
                                 match topology::apply_mode_to(gdi_name, *cur_w, *cur_h, desired) {
                                     Ok(()) => {
                                         eff_w = desired.width;
                                         eff_h = desired.height;
                                         mode_failed.remove(&slot);
+                                        slot_errors.remove(&slot);
                                         bump();
                                     }
                                     Err(e) => {
                                         warn!(slot, "{e:#}");
+                                        let detail = crate::host::capture::wire_detail(&e);
                                         mode_failed.insert(slot, (desired.width, desired.height));
+                                        slot_errors.insert(slot, detail);
                                     }
                                 }
                             }
+                            last_slot_gen.insert(slot, req_gen);
                             next_active.insert(
                                 slot,
                                 ActiveVirtual {
                                     name: gdi_name.trim_start_matches(r"\\.\").to_string(),
                                     width: eff_w,
                                     height: eff_h,
+                                    mode_error: slot_errors.get(&slot).cloned(),
+                                    applied_gen: req_gen,
                                 },
                             );
                         }
@@ -203,7 +232,13 @@ fn run() {
                     if changed {
                         w.active_slots = next_active;
                     }
-                    if !w.active_slots.is_empty() {
+                    if let Some(err) = w
+                        .active_slots
+                        .values()
+                        .find_map(|av| av.mode_error.clone())
+                    {
+                        w.last_error = Some(err);
+                    } else if !w.active_slots.is_empty() {
                         w.last_error = None;
                     }
                     changed
@@ -251,6 +286,7 @@ fn run() {
                     }
                 }
                 mode_failed.clear();
+                slot_errors.clear();
                 extend_failures = 0;
                 if let Err(e) = device::acquire_vdd_path() {
                     warn!("{e:#}");
@@ -294,6 +330,7 @@ fn run() {
                     Ok(()) => {
                         enabled_at = None;
                         mode_failed.clear();
+                        slot_errors.clear();
                         extend_failures = 0;
                         let cleared = {
                             let mut w = HUB.wants.lock().unwrap();
@@ -327,6 +364,7 @@ fn run() {
                     Ok(()) => {
                         mode_set = false;
                         mode_failed.clear();
+                        slot_errors.clear();
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),
@@ -352,6 +390,7 @@ fn run() {
                     plan.isolated = true;
                     mode_set = false;
                     mode_failed.clear();
+                    slot_errors.clear();
                     bump();
                 }
                 if let Err(e) = &r {
@@ -380,6 +419,7 @@ fn run() {
                     Ok(()) => {
                         mode_set = false;
                         mode_failed.clear();
+                        slot_errors.clear();
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),
