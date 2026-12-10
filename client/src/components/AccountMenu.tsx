@@ -3,10 +3,10 @@ import {
   logoutAccount,
   openAccountPortal,
   refreshAccountState,
-  toAccountError,
 } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { accountErrorText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
 import { IconExternalLink, IconLogout, IconUser } from "./Icons";
 
@@ -56,7 +56,7 @@ export function AccountButton() {
       await logoutAccount();
       setOpen(false);
     } catch (err) {
-      setError(toAccountError(err).message);
+      setError(accountErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -67,7 +67,7 @@ export function AccountButton() {
     try {
       await openAccountPortal();
     } catch (err) {
-      setError(toAccountError(err).message);
+      setError(accountErrorText(err));
     }
   };
 

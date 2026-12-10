@@ -5,14 +5,14 @@ import {
   cancelConnect, createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
   loadDevices, lockApp, moveCloudSavedGroup, moveOwnedDeviceGroup, openSession,
   openTerminal, refreshSettings, removeCloudSaved, renameCloudGroup, renameCloudSaved, renameDevice,
-  renameOwnedDevice, resetDraft, restoreDevice, runHostSettingsAction, setDeviceUnlockPin, toAccountError,
+  renameOwnedDevice, resetDraft, restoreDevice, runHostSettingsAction, setDeviceUnlockPin,
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { createTapTrigger } from "../lib/logs";
-import { PAIRING_PROBLEMS, problemText, sessionStateText } from "../lib/messages";
+import { PAIRING_PROBLEMS, accountErrorText, problemText, sanitizeServerAddress, sessionStateText } from "../lib/messages";
 import { APP_VERSION, NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -191,7 +191,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   useEffect(() => { if (removedLocal) { const id = window.setTimeout(() => setRemovedLocal(null), 6000); return () => clearTimeout(id); } }, [removedLocal]);
   useEffect(() => { if (noticeText) { const id = window.setTimeout(() => setNoticeText(null), 4000); return () => clearTimeout(id); } }, [noticeText]);
   useEffect(() => {
-    if (groupFilter !== "all" && groupFilter !== "ungrouped" && !groups.some((g) => g.id === groupFilter)) setGroupFilter("all");
+    if (groupFilter !== "all" && !groups.some((g) => g.id === groupFilter)) setGroupFilter("all");
   }, [groups, groupFilter]);
 
   const allRows = useMemo<UnifiedDevice[]>(() => {
@@ -255,17 +255,16 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();
-    let ungrouped = 0;
     for (const r of allRows) {
-      if (!r.groupId) ungrouped++; else map.set(r.groupId, (map.get(r.groupId) ?? 0) + 1);
+      if (r.groupId) map.set(r.groupId, (map.get(r.groupId) ?? 0) + 1);
     }
-    return { total: allRows.length, ungrouped, map };
+    return { total: allRows.length, map };
   }, [allRows]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const out = allRows.filter((r) => {
-      const inGroup = groupFilter === "all" || (groupFilter === "ungrouped" ? !r.groupId : r.groupId === groupFilter);
+      const inGroup = groupFilter === "all" || r.groupId === groupFilter;
       if (!inGroup) return false;
       return !q || [r.title, r.hostname, r.os, r.code, fmtCode(r.code)].some((v) => v.toLowerCase().includes(q));
     });
@@ -282,7 +281,8 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const visible = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
   useEffect(() => { setPage(1); }, [query, groupFilter, pageSize]);
 
-  const onErrNotice = (err: unknown) => setNoticeText(toAccountError(err).message);
+  const onErrNotice = (err: unknown) => setNoticeText(accountErrorText(err));
+  const cloudErrorText = cloudError ? accountErrorText(cloudError) : null;
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -356,11 +356,6 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
               )}
             </div>
           ))}
-          {(signedIn || groupCounts.ungrouped > 0) && (
-            <button type="button" className={`dl-chip ${groupFilter === "ungrouped" ? "active" : ""}`} onClick={() => setGroupFilter("ungrouped")}>
-              <IconFolder size={14} /><span>{t("cloud.ungrouped")}</span><span className="dl-chip-count">{groupCounts.ungrouped}</span>
-            </button>
-          )}
         </div>
 
         <span className="dl-groups-sep" aria-hidden />
@@ -389,10 +384,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
         )}
       </div>
 
-      {(cloudError || noticeText) && (
+      {(cloudErrorText || noticeText) && (
         <div className="undo-bar" role="status">
-          <span>{cloudError || noticeText}</span>
-          {cloudError ? <button type="button" className="text-btn" onClick={() => void loadCloudDevices()}>{t("cloud.retry")}</button>
+          <span>{cloudErrorText || noticeText}</span>
+          {cloudErrorText ? <button type="button" className="text-btn" onClick={() => void loadCloudDevices()}>{t("cloud.retry")}</button>
             : !signedIn && api.account && noticeText === t("home.signInGroupHint")
               ? <button type="button" className="text-btn" onClick={() => { setNoticeText(null); store.openAuth("login"); }}>{t("account.signInNow")}</button>
               : null}
@@ -566,8 +561,10 @@ function DeviceTableRow({
               {row.source !== "local" && groups.length > 0 && (
                 <>
                   <div className="dd-sep" /><div className="dl-menu-label">{t("cloud.moveGroup")}</div>
-                  <button type="button" className={`dd-item ${row.groupId === null ? "active" : ""}`} onClick={() => onMoveGroup(null)}><span className="dd-main"><IconFolder size={14} /><span>{t("cloud.ungrouped")}</span></span></button>
                   {groups.map((g) => <button key={g.id} type="button" className={`dd-item ${row.groupId === g.id ? "active" : ""}`} onClick={() => onMoveGroup(g.id)}><span className="dd-main"><IconFolder size={14} /><span>{g.name}</span></span></button>)}
+                  {row.groupId !== null && (
+                    <button type="button" className="dd-item" onClick={() => onMoveGroup(null)}><span className="dd-main"><IconFolder size={14} /><span>{t("cloud.removeFromGroup")}</span></span></button>
+                  )}
                 </>
               )}
               <div className="dd-sep" />
@@ -648,7 +645,7 @@ function HostCodeSection() {
     setBusyAction(action);
     setHostError(null);
     void runHostSettingsAction(action)
-      .catch((err) => setHostError(err instanceof Error ? err.message : problemText(toProblem(err))))
+      .catch((err) => setHostError(err instanceof Error ? sanitizeServerAddress(err.message) : problemText(toProblem(err))))
       .finally(() => setBusyAction(null));
   };
 

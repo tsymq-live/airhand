@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
-import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveGamepadSettings, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings, toAccountError } from "../lib/actions";
+import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveGamepadSettings, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSettings, type InspectedPad } from "../lib/gamepad";
 import { getLang, useT } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
 import { createTapTrigger } from "../lib/logs";
+import { accountErrorText } from "../lib/messages";
 import { APP_VERSION, OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { sliderStyle } from "../lib/slider";
@@ -142,7 +143,7 @@ function GeneralSettingsTab() {
   const runAcct = async (fn: () => Promise<unknown>) => {
     if (acctBusy) return;
     setAcctBusy(true); setAcctError(null);
-    try { await fn(); } catch (err) { setAcctError(toAccountError(err).message); } finally { setAcctBusy(false); }
+    try { await fn(); } catch (err) { setAcctError(accountErrorText(err)); } finally { setAcctBusy(false); }
   };
 
   const triggerHost = async (action: HostSettingsAction, value?: boolean) => {

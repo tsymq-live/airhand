@@ -16,7 +16,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 - **被控端**：`AirhandPlus` SYSTEM 服务（可控锁屏、登录界面与 UAC 确认框）
 - **自动启动**：开机启动
 - **默认免确认安装**：双击安装程序不再额外弹出欢迎页、路径选择页与驱动确认框，默认安装主程序/系统服务、虚拟显示器驱动 **MttVDD**（x64）与手柄/麦克风驱动 **usbip-win2**（Windows 10 1903+ x64），完成后直接展示各组件安装结果页。
-- **命令行可选开关**：`/P`（被动自动更新，若此前未安装 MttVDD 则不触发其系统签名弹窗）、`/S`（静默安装）、`/VDD`（`/P` 或 `/S` 时强制安装 MttVDD）、`/NOVDD`（跳过 MttVDD）、`/NOUSBIP`（跳过 usbip-win2）。
+- **命令行可选开关**：`/P`（被动安装；本机已有安装时自动转发为 `/S /UPDATE` 静默升级；首次安装时若未曾安装 MttVDD 则不触发其系统签名弹窗）、`/S`（静默安装，应用内自动更新默认使用 `/S /UPDATE`）、`/VDD`（`/P` 或 `/S` 时强制安装 MttVDD）、`/NOVDD`（跳过 MttVDD）、`/NOUSBIP`（跳过 usbip-win2）。
 
 托盘控制 `AirhandPlus` 服务，**退出**会停服务；`config.toml` 在安装目录需管理员编辑。升级自动保留原有安装位置、`config.toml` 与托盘开启状态。
 
@@ -31,7 +31,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 
 ## 自动更新
 
-正式构建从 GitHub Releases 检查更新（默认**正式版**，可选**预发布版**，每 6 小时检查，支持 `HTTPS_PROXY` 与系统代理），校验 SHA-256 后安装：Windows 被动升级、macOS 替换 `.app`（同一签名证书下直接保留原有 TCC 权限，仅在签名要求变化时清理旧权限）、Linux 调用 `pkexec apt-get install`。自建默认禁用更新（[构建 → 自动更新](building.zh-CN.md#自动更新)）。
+正式构建从 GitHub Releases 检查更新（默认**正式版**，可选**预发布版**，每 6 小时检查，支持 `HTTPS_PROXY` 与系统代理），校验 SHA-256 后安装：Windows 静默升级、macOS 替换 `.app`（同一签名证书下直接保留原有 TCC 权限，仅在签名要求变化时清理旧权限）、Linux 调用 `pkexec apt-get install`。自建默认禁用更新（[构建 → 自动更新](building.zh-CN.md#自动更新)）。
 
 ## 配置文件
 

@@ -1051,7 +1051,7 @@ export async function loadCloudDevices(): Promise<CloudDevicesSnapshot | null> {
         })
         .catch(() => {});
     } else {
-      store.setCloudError(err.message);
+      store.setCloudError(err);
     }
     return null;
   } finally {

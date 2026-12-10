@@ -181,4 +181,11 @@ test("源码回归检查：useStore selector 不在 getSnapshot 内分配新数�
     /const\s+kb\s*=\s*useStore\(\(s\)\s*=>\s*s\.settings\?\.keyboard\)\s*\?\?\s*DEFAULT_KEYBOARD_SETTINGS\b/,
     "KeyboardSettingsTab 应在 useStore 之外回退到模块级常量 DEFAULT_KEYBOARD_SETTINGS",
   );
+
+  const connectViewSrc = fs.readFileSync(new URL("../src/components/ConnectView.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    connectViewSrc,
+    /groupFilter\s*===\s*"ungrouped"|setGroupFilter\("ungrouped"\)|cloud\.ungrouped/,
+    "ConnectView 不应包含默认的未分组筛选标签",
+  );
 });

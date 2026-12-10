@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
   api,
+  type AccountError,
   type AccountState,
   type AllSettingsSnapshot,
   type AppInfo,
@@ -80,7 +81,7 @@ interface State {
   account: AccountState | null;
   cloud: CloudDevicesSnapshot | null;
   cloudLoading: boolean;
-  cloudError: string | null;
+  cloudError: AccountError | null;
   logViewerOpen: boolean;
 }
 
@@ -419,7 +420,7 @@ export const store = {
     ),
   setCloud: (cloud: CloudDevicesSnapshot | null) => set({ cloud, cloudError: null }),
   setCloudLoading: (cloudLoading: boolean) => set({ cloudLoading }),
-  setCloudError: (cloudError: string | null) => set({ cloudError }),
+  setCloudError: (cloudError: AccountError | null) => set({ cloudError }),
   applyDeviceStatus: (u: DeviceStatusUpdate) => {
     const cloud = state.cloud;
     if (!cloud) return;

@@ -16,7 +16,7 @@ The Windows installer always runs as **administrator** (`perMachine`) for all us
 - **Host**: `AirhandPlus` SYSTEM service (can control lock screen, sign-in screen, and UAC prompts)
 - **Autostart**: at boot
 - **Prompt-free default install**: interactive setup skips welcome, directory, and driver confirmation prompts, installs the app/service, **MttVDD** virtual display driver (x64), and **usbip-win2** kernel driver (Windows 10 1903+ x64) by default, and finishes by displaying per-component installation results.
-- **Optional switches**: `/P` (passive auto-update; skips first-time MttVDD prompt), `/S` (silent), `/VDD` (force MttVDD under `/P`/`/S`), `/NOVDD` (skip MttVDD), `/NOUSBIP` (skip usbip-win2).
+- **Optional switches**: `/P` (passive; forwards to `/S /UPDATE` silent upgrade when already installed, otherwise skips first-time MttVDD prompt), `/S` (silent; in-app auto-updates use `/S /UPDATE`), `/VDD` (force MttVDD under `/P`/`/S`), `/NOVDD` (skip MttVDD), `/NOUSBIP` (skip usbip-win2).
 
 Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Upgrades preserve the install directory, `config.toml`, and open tray state.
 
@@ -31,7 +31,7 @@ Release builds refuse to run uninstalled; `npm run tauri dev` runs in-process wi
 
 ## Updates
 
-Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6 h automatically; respects `HTTPS_PROXY` and Windows system proxy), verify SHA-256, and install: Windows runs passive setup, macOS replaces `.app` (preserving TCC permissions when the signing certificate matches and only resetting stale grants when the signing requirement changes), Linux runs `pkexec apt-get install`. Custom builds omit update UI ([Building → Updates](building.md#updates)).
+Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6 h automatically; respects `HTTPS_PROXY` and Windows system proxy), verify SHA-256, and install: Windows runs silent setup, macOS replaces `.app` (preserving TCC permissions when the signing certificate matches and only resetting stale grants when the signing requirement changes), Linux runs `pkexec apt-get install`. Custom builds omit update UI ([Building → Updates](building.md#updates)).
 
 ## Configuration file
 
