@@ -13,23 +13,42 @@ pub(super) const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
+pub(super) fn canonical_resolution((w, h): (u32, u32)) -> (u32, u32) {
+    // Bundled MttVDD 25.7.23 computes pixel_rate = hz * (height + 4)^2 + 1000 against its
+    // 550 MHz EDID cap, so tall portrait timings get pruned unless registered in landscape.
+    (w.max(h), w.min(h))
+}
+
+pub(super) fn fits_mttvdd_edid(height: u32, hz: u32) -> bool {
+    const MAX_PCLK_HZ: u64 = 550_000_000;
+    const MAX_HSYNC_HZ: u64 = 255_000;
+    let v_total = height as u64 + 4;
+    let hz = hz as u64;
+    hz.saturating_mul(v_total)
+        .saturating_mul(v_total)
+        .saturating_add(1000)
+        <= MAX_PCLK_HZ
+        && hz.saturating_mul(v_total) <= MAX_HSYNC_HZ
+}
+
 fn build_resolutions(modes: &[Mode]) -> Vec<(u32, u32, Vec<u32>)> {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     for m in modes {
+        let (w, h) = canonical_resolution((m.width, m.height));
         let hz = m.hz.clamp(24, 240);
-        if let Some((_, _, rates)) = list
-            .iter_mut()
-            .find(|(w, h, _)| (*w, *h) == (m.width, m.height))
-        {
+        if let Some((_, _, rates)) = list.iter_mut().find(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             if !rates.contains(&hz) {
                 rates.push(hz);
             }
         } else {
-            let mut rates = vec![hz];
-            if hz != 60 {
-                rates.push(60);
-            }
-            list.push((m.width, m.height, rates));
+            let rates = if hz == 60 {
+                vec![60]
+            } else if fits_mttvdd_edid(h, hz) {
+                vec![hz, 60]
+            } else {
+                vec![60, hz]
+            };
+            list.push((w, h, rates));
         }
     }
     for (w, h) in COMMON {
@@ -45,6 +64,29 @@ pub(super) fn resolution_list(modes: &[Mode]) -> Vec<(u32, u32)> {
         .into_iter()
         .map(|(w, h, _)| (w, h))
         .collect()
+}
+
+pub(super) fn resolutions_covered(
+    written: &[(u32, u32)],
+    requested: impl IntoIterator<Item = (u32, u32)>,
+) -> bool {
+    requested
+        .into_iter()
+        .all(|res| written.contains(&canonical_resolution(res)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DisplayOrientation {
+    Default,
+    Rotate90,
+}
+
+pub(super) fn orientation_candidates(width: u32, height: u32) -> &'static [DisplayOrientation] {
+    if height > width {
+        &[DisplayOrientation::Rotate90, DisplayOrientation::Default]
+    } else {
+        &[DisplayOrientation::Default]
+    }
 }
 
 fn escape_xml(s: &str) -> String {
@@ -388,5 +430,134 @@ mod tests {
             false
         ));
         assert!(!should_delete_vdd_path_on_uninstall(ours, None, false));
+    }
+
+    #[test]
+    fn portrait_modes_register_canonical_landscape_timings() {
+        for hz in [60, 120] {
+            let mode = Mode {
+                width: 1440,
+                height: 3168,
+                hz,
+            };
+            let xml = settings_xml(1, &[mode], None);
+            let first = xml.find("<width>").unwrap();
+            assert!(
+                xml[first..].starts_with(
+                    "<width>3168</width>\n            <height>1440</height>"
+                ),
+                "unexpected xml for {hz}Hz: {}",
+                &xml[first..]
+            );
+            let txt = option_txt(1, &[mode]);
+            assert_eq!(
+                txt.lines().nth(1),
+                Some(format!("3168, 1440, {hz}").as_str())
+            );
+        }
+
+        let txt = option_txt(
+            1,
+            &[
+                Mode {
+                    width: 1440,
+                    height: 3168,
+                    hz: 120,
+                },
+                Mode {
+                    width: 3168,
+                    height: 1440,
+                    hz: 60,
+                },
+                Mode {
+                    width: 1080,
+                    height: 1920,
+                    hz: 60,
+                },
+            ],
+        );
+        let lines: Vec<&str> = txt.lines().collect();
+        assert_eq!(lines[1], "3168, 1440, 120");
+        assert_eq!(lines[2], "3168, 1440, 60");
+        assert_eq!(txt.matches("3168, 1440,").count(), 2);
+        assert_eq!(txt.matches("1920, 1080, 60").count(), 1);
+    }
+
+    #[test]
+    fn edid_unsafe_refresh_rate_falls_back_to_60_first() {
+        let phone_240 = option_txt(
+            1,
+            &[Mode {
+                width: 1440,
+                height: 3168,
+                hz: 240,
+            }],
+        );
+        let lines: Vec<&str> = phone_240.lines().collect();
+        assert_eq!(lines[1], "3168, 1440, 60");
+        assert_eq!(lines[2], "3168, 1440, 240");
+
+        let uhd_144 = option_txt(
+            1,
+            &[Mode {
+                width: 2160,
+                height: 3840,
+                hz: 144,
+            }],
+        );
+        let lines: Vec<&str> = uhd_144.lines().collect();
+        assert_eq!(lines[1], "3840, 2160, 60");
+        assert_eq!(lines[2], "3840, 2160, 144");
+
+        let phone_144 = option_txt(
+            1,
+            &[Mode {
+                width: 1440,
+                height: 3168,
+                hz: 144,
+            }],
+        );
+        let lines: Vec<&str> = phone_144.lines().collect();
+        assert_eq!(lines[1], "3168, 1440, 144");
+        assert_eq!(lines[2], "3168, 1440, 60");
+
+        let qhd_144 = option_txt(
+            1,
+            &[Mode {
+                width: 2560,
+                height: 1440,
+                hz: 144,
+            }],
+        );
+        let lines: Vec<&str> = qhd_144.lines().collect();
+        assert_eq!(lines[1], "2560, 1440, 144");
+        assert_eq!(lines[2], "2560, 1440, 60");
+    }
+
+    #[test]
+    fn resolutions_covered_matches_rotated_orientations() {
+        let written = resolution_list(&[Mode {
+            width: 1440,
+            height: 3168,
+            hz: 60,
+        }]);
+        assert!(resolutions_covered(&written, [(1440, 3168), (3168, 1440), (1080, 1920)]));
+        assert!(!resolutions_covered(&written, [(1440, 3168), (1080, 2400)]));
+    }
+
+    #[test]
+    fn orientation_candidates_prefers_rotate90_for_portrait() {
+        assert_eq!(
+            orientation_candidates(1440, 3168),
+            &[DisplayOrientation::Rotate90, DisplayOrientation::Default]
+        );
+        assert_eq!(
+            orientation_candidates(3168, 1440),
+            &[DisplayOrientation::Default]
+        );
+        assert_eq!(
+            orientation_candidates(1440, 1440),
+            &[DisplayOrientation::Default]
+        );
     }
 }

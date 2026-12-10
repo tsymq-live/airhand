@@ -7,6 +7,7 @@ use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
 use super::{
     ActiveVirtual, HUB, Mode, device, fail, fail_all_pending_virtual, publish_virtual, topology,
+    vdd_path,
 };
 use crate::host::desktop;
 
@@ -125,10 +126,10 @@ fn run() {
         let need_reload = facts.enabled
             && (virtual_count > 0 || privacy)
             && (written_count != wanted_count
-                || slot_reqs
-                    .values()
-                    .flatten()
-                    .any(|res| !written_resolutions.contains(res)));
+                || !vdd_path::resolutions_covered(
+                    &written_resolutions,
+                    slot_reqs.values().flatten().copied(),
+                ));
         let wants = Wants {
             privacy,
             sessions,
@@ -325,6 +326,7 @@ fn run() {
                 match &r {
                     Ok(()) => {
                         mode_set = false;
+                        mode_failed.clear();
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),
@@ -349,6 +351,7 @@ fn run() {
                 if r.is_ok() {
                     plan.isolated = true;
                     mode_set = false;
+                    mode_failed.clear();
                     bump();
                 }
                 if let Err(e) = &r {
@@ -376,6 +379,7 @@ fn run() {
                 match topology::isolate() {
                     Ok(()) => {
                         mode_set = false;
+                        mode_failed.clear();
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),
