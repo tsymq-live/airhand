@@ -175,3 +175,79 @@ test("对方 Mac 缺少权限：按缺少的是哪一项说明", () => {
     setLang(before);
   }
 });
+
+test("客户端错误与账号提示不暴露服务端地址并保留非地址技术信息", async () => {
+  const fs = await import("node:fs");
+  const { stripTypeScriptTypes } = await import("node:module");
+  const vm = await import("node:vm");
+  const source = fs
+    .readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js =
+    stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") +
+    "\nglobalThis.problemText = problemText;\nglobalThis.accountErrorText = accountErrorText;\nglobalThis.sanitizeServerAddress = sanitizeServerAddress;";
+  const sandbox: Record<string, unknown> = {
+    t,
+    toProblem: (e: unknown) => ({ kind: "failed", detail: String(e) }),
+    Set,
+    RegExp,
+    Error,
+    String,
+    Math,
+  };
+  vm.runInNewContext(js, sandbox);
+  const { problemText, accountErrorText, sanitizeServerAddress } = sandbox as {
+    problemText: (p: { kind: string; detail?: string }) => string;
+    accountErrorText: (e: unknown) => string;
+    sanitizeServerAddress: (s: string) => string;
+  };
+
+  const secrets = [
+    "airhand.rw2.cc:4433",
+    "1.2.3.4:4433",
+    "1.2.3.4",
+    "[2001:db8::1]:4433",
+    "localhost:8091",
+    "https://airhand.rw2.cc:8091/api/health",
+    "wss://relay.example.com:8091/ws",
+  ];
+  const before = getLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      for (const secret of secrets) {
+        for (const p of [
+          { kind: "serverUnreachable", detail: `can't connect to ${secret}: timed out` },
+          { kind: "serverLost", detail: `lost connection to ${secret}` },
+          { kind: "failed", detail: `dial ${secret} failed` },
+        ]) {
+          const out = problemText(p);
+          assert.ok(!out.includes(secret), `${lang} ${p.kind} leaked ${secret}: ${out}`);
+        }
+        for (const code of [
+          "network_error",
+          "tls_error",
+          "invalid_server",
+          "invalid_url",
+          "proxy_error",
+          "http_error",
+          "decode_error",
+          "redirect_blocked",
+          "open_browser_failed",
+          "internal_error",
+          "config_error",
+        ]) {
+          const out = accountErrorText({ code, message: `failed talking to ${secret}` });
+          assert.ok(!out.includes(secret), `${lang} ${code} leaked ${secret}: ${out}`);
+          assert.ok(out.trim().length > 0);
+        }
+        const unknownOut = accountErrorText({ code: "some_future_error", message: `failed on ${secret}` });
+        assert.ok(!unknownOut.includes(secret), `${lang} fallback leaked ${secret}: ${unknownOut}`);
+      }
+      assert.equal(sanitizeServerAddress("AcquireNextFrame: 0x887A0026"), "AcquireNextFrame: 0x887A0026");
+      assert.equal(sanitizeServerAddress("v0.5.0"), "v0.5.0");
+    }
+  } finally {
+    setLang(before);
+  }
+});

@@ -8,8 +8,8 @@
 ; * 交互安装采用默认一键流程：不在安装前弹出确认对话框（不显示欢迎页、安装目录页和驱动询问弹窗），
 ;   直接按默认配置完成安装并自动跳转到完成页，展示各项组件及驱动的实际安装结果；
 ; * 支持命令行参数：
-;   /P        被动安装（用于应用内自动更新；安装完成后自动关闭，若未曾安装 MttVDD 则不触发签名弹窗）
-;   /S        静默安装
+;   /P        被动安装（无安装进度之外的交互页并自动关闭；若本机已有旧版安装，则自动转为 /S /UPDATE 静默升级；若未曾安装 MttVDD 则不触发签名弹窗）
+;   /S        静默安装（应用内自动更新默认使用 /S /UPDATE，全程无 NSIS 界面）
 ;   /VDD      即使在 /P 或 /S 模式下也强制尝试安装 MttVDD
 ;   /NOVDD    跳过 MttVDD 安装或更新
 ;   /NOUSBIP  跳过 usbip-win2 安装或更新
@@ -41,7 +41,7 @@ Var AirhandAdmin
 Var AirhandExisting
 ; 1：升级前本会话里开着托盘，安装完成后重新拉起
 Var AirhandRelaunch
-; 1：命令行显式传入了 /P（应用内自动更新，保持全自动关闭、不展示结束页）
+; 1：命令行显式传入了 /P（保持全自动关闭、不展示结束页；已有安装时在 GuiInit 转发为静默更新）
 Var AirhandCmdPassive
 ; 1：由默认交互流程内部拉起的免确认子进程（仍需在结束页展示安装结果）
 Var AirhandInteractive
@@ -183,6 +183,28 @@ Function AirhandGuiInit
     Quit
   ${EndIf}
 
+  Call AirhandDetectExisting
+
+  ; 旧版客户端应用内更新会传入 /P：已有安装时转发为静默更新，避免升级到新版时仍弹出 NSIS 界面
+  ${If} $AirhandCmdPassive == 1
+  ${AndIf} $AirhandExisting != ""
+  ${AndIf} $AirhandInteractive != 1
+  ${AndIfNot} ${Silent}
+    System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_UPGRADE", p 0)'
+    ${GetParameters} $0
+    HideWindow
+    ClearErrors
+    ExecWait '"$EXEPATH" /S /UPDATE $0' $1
+    ${IfNot} ${Errors}
+      SetErrorLevel $1
+      Pop $1
+      Pop $0
+      Quit
+    ${EndIf}
+    System::Call 'kernel32::SetEnvironmentVariableW(w "AIRHAND_PLUS_UPGRADE", w "1")'
+    ShowWindow $HWNDPARENT ${SW_SHOW}
+  ${EndIf}
+
   ; 默认交互安装不弹出欢迎页/路径页/覆盖提示页：在已提权进程内带着 /P 与内部标记直接进入安装，最后展示结果页
   ${If} $AirhandInteractive != 1
   ${AndIf} $AirhandCmdPassive != 1
@@ -200,7 +222,6 @@ Function AirhandGuiInit
     ShowWindow $HWNDPARENT ${SW_SHOW}
   ${EndIf}
 
-  Call AirhandDetectExisting
   Call AirhandCheckRunning
   Pop $1
   Pop $0

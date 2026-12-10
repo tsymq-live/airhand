@@ -470,6 +470,9 @@ fn after_exit(script: &str, args: &[&std::ffi::OsStr]) -> Result<(), UpdateProbl
     })
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_UPDATE_ARGS: &str = "/S /UPDATE";
+
 #[cfg(windows)]
 mod windows {
     use std::fs::OpenOptions;
@@ -487,7 +490,7 @@ mod windows {
         SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
         ShellExecuteW,
     };
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
     use windows::core::{HSTRING, PCWSTR, w};
 
     use super::{Done, UpdateProblem};
@@ -518,13 +521,14 @@ mod windows {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         }
         let path = HSTRING::from(file.as_os_str());
+        let params = HSTRING::from(super::WINDOWS_UPDATE_ARGS);
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
             lpVerb: w!("runas"),
             lpFile: PCWSTR(path.as_ptr()),
-            lpParameters: w!("/P"),
-            nShow: SW_SHOWNORMAL.0,
+            lpParameters: PCWSTR(params.as_ptr()),
+            nShow: SW_HIDE.0,
             ..Default::default()
         };
         if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
@@ -919,6 +923,19 @@ mod macos_signature_tests {
         assert!(is_signature_downgrade(Some(SELF_SIGNED_A), None));
         assert!(is_signature_downgrade(Some(DEV_ID_A), Some(ADHOC_V1)));
         assert!(is_signature_downgrade(Some(DEV_ID_A), None));
+    }
+}
+
+#[cfg(test)]
+mod windows_update_tests {
+    use super::WINDOWS_UPDATE_ARGS;
+
+    #[test]
+    fn windows_update_args_use_silent_update_mode() {
+        let args: Vec<&str> = WINDOWS_UPDATE_ARGS.split_whitespace().collect();
+        assert!(args.contains(&"/S"));
+        assert!(args.contains(&"/UPDATE"));
+        assert!(!args.contains(&"/P"));
     }
 }
 

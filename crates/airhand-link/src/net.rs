@@ -297,10 +297,10 @@ async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
     let sni = sni_for(addr);
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host(addr)
         .await
-        .with_context(|| format!("can't resolve {addr}"))?
+        .context("can't resolve server address")?
         .collect();
     if addrs.is_empty() {
-        bail!("{addr} has no usable IP address");
+        bail!("server has no usable IP address");
     }
     Ok((interleave(addrs), sni))
 }
@@ -364,17 +364,16 @@ async fn attempt(
     if seen.mismatch.load(Ordering::Relaxed) {
         mismatch.store(true, Ordering::Relaxed);
     }
-    let conn = result.with_context(|| format!("can't connect to {addr}"))?;
+    let conn = result.context("can't connect to server")?;
     let fp = seen
         .fp
         .lock()
         .unwrap()
-        .ok_or_else(|| anyhow!("{addr} didn't present a certificate"))?;
+        .ok_or_else(|| anyhow!("server didn't present a certificate"))?;
     Ok((endpoint, punch, conn, fp, kind))
 }
 
 async fn connect_any(
-    server: &str,
     addrs: Vec<SocketAddr>,
     sni: String,
     expected: Option<[u8; 32]>,
@@ -385,7 +384,7 @@ async fn connect_any(
     const STAGGER: Duration = Duration::from_millis(250);
     type Attempts = JoinSet<Result<Attempt>>;
     if addrs.is_empty() {
-        bail!("{server} has no usable IP address");
+        bail!("server has no usable IP address");
     }
     let sni: Arc<str> = sni.into();
     let mut next = addrs.into_iter();
@@ -410,7 +409,7 @@ async fn connect_any(
         let stagger = tokio::time::sleep(STAGGER);
         tokio::select! {
             _ = &mut deadline => {
-                return Err(last_err.unwrap_or_else(|| anyhow!("timed out connecting to {server}")));
+                return Err(last_err.unwrap_or_else(|| anyhow!("timed out connecting to server")));
             }
             Some(done) = tasks.join_next() => match done {
                 Ok(Ok(won)) => return Ok(won),
@@ -498,7 +497,6 @@ async fn resolve_bypass_addrs(
 }
 
 async fn race_tun_connect(
-    server: &str,
     sni: &str,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
@@ -508,21 +506,19 @@ async fn race_tun_connect(
 ) -> Result<Attempt> {
     if bypass_addrs.is_empty() {
         let addrs = sys_addrs?;
-        return connect_any(server, addrs, sni.to_string(), expected, mismatch, None, None).await;
+        return connect_any(addrs, sni.to_string(), expected, mismatch, None, None).await;
     }
 
     let sys_mismatch = mismatch.clone();
     let sys_fut = async move {
         match sys_addrs {
             Ok(addrs) => {
-                connect_any(server, addrs, sni.to_string(), expected, sys_mismatch, None, None)
-                    .await
+                connect_any(addrs, sni.to_string(), expected, sys_mismatch, None, None).await
             }
             Err(e) => Err(e),
         }
     };
     let bypass_fut = connect_any(
-        server,
         bypass_addrs,
         sni.to_string(),
         expected,
@@ -639,7 +635,6 @@ async fn handshake(
             )
             .await;
             let (ep, p, c, f, kind) = race_tun_connect(
-                &cfg.server,
                 &sni,
                 expected,
                 mismatch,
@@ -657,7 +652,6 @@ async fn handshake(
                 .filter(|a| !bypass::is_fake_or_tun_ip(a.ip()))
                 .collect();
             let (ep, p, c, f, kind) = connect_any(
-                &cfg.server,
                 addrs,
                 sni,
                 expected,

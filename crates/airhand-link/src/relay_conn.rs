@@ -96,11 +96,11 @@ async fn dial_edge(
 ) -> Result<Connection> {
     let connecting = endpoint
         .connect_with(cfg, addr, &sni)
-        .with_context(|| format!("can't start edge connection to {addr}"))?;
+        .context("can't start relay edge connection")?;
     match timeout(RELAY_CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(conn)) => Ok(conn),
-        Ok(Err(e)) => Err(anyhow::Error::new(e).context(format!("edge connect to {addr} failed"))),
-        Err(_) => Err(anyhow!("timed out connecting to edge {addr}")),
+        Ok(Err(e)) => Err(anyhow::Error::new(e).context("relay edge connection failed")),
+        Err(_) => Err(anyhow!("timed out connecting to relay edge")),
     }
 }
 
@@ -129,7 +129,7 @@ async fn connect_edge_candidate(
             }
         }
         if by.is_empty() {
-            bail!("edge node {} bypass DNS failed for {}", cand.node_id, cand.addr);
+            bail!("edge node {} bypass DNS failed", cand.node_id);
         }
         by
     } else {

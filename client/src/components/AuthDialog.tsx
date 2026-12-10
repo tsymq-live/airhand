@@ -5,48 +5,13 @@ import {
   sendEmailCode, startBrowserLogin, toAccountError, verifyLoginEmail,
 } from "../lib/actions";
 import { api, isLoginChallenge, type LoginChallenge, type ServerAuthInfo } from "../lib/api";
-import { getLang, useT, type MsgKey } from "../lib/i18n";
+import { getLang, useT } from "../lib/i18n";
+import { accountErrorText } from "../lib/messages";
 import { store, useStore, type AuthModalMode } from "../lib/store";
 import { IconClose, IconExternalLink, IconEye, IconEyeOff, IconInfo, IconKey, IconLock, IconMail, IconUser, IconUserPlus, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/;
-const AUTH_ERROR_KEYS: Record<string, MsgKey> = {
-  invalid_credentials: "account.errInvalidCredentials",
-  username_taken: "account.errUsernameTaken",
-  invalid_username: "account.errUsernameRule",
-  invalid_password: "account.errPasswordLength",
-  invite_required: "account.errInviteRequired",
-  invalid_invite_code: "account.errInvalidInvite",
-  invite_expired: "account.errInviteExpired",
-  invite_exhausted: "account.errInviteExhausted",
-  registration_disabled: "account.errRegistrationDisabled",
-  account_disabled: "account.errAccountDisabled",
-  rate_limited: "account.errRateLimited",
-  setup_completed: "account.errSetupCompleted",
-  email_required: "account.errEmailRequired",
-  invalid_email: "account.errInvalidEmail",
-  email_taken: "account.errEmailTaken",
-  email_code_required: "account.errEmailCodeRequired",
-  email_code_invalid: "account.errEmailCodeInvalid",
-  email_code_expired: "account.errEmailCodeExpired",
-  email_code_too_many_attempts: "account.errEmailCodeTooManyAttempts",
-  email_cooldown: "account.errEmailCooldown",
-  email_send_failed: "account.errEmailSendFailed",
-  smtp_not_configured: "account.errSmtpNotConfigured",
-  invalid_login_challenge: "account.errInvalidLoginChallenge",
-  ambiguous_email: "account.errAmbiguousEmail",
-  device_limit_reached: "account.errDeviceLimitReached",
-  network_error: "account.errNetwork",
-  tls_error: "account.errNetwork",
-  invalid_server: "account.errNetwork",
-};
-
-const mapAuthError = (t: ReturnType<typeof useT>, err: unknown): string => {
-  const ae = toAccountError(err);
-  const key = AUTH_ERROR_KEYS[ae.code];
-  return key ? t(key) : ae.message;
-};
 
 function FieldRow({ label, right, children }: { label: string; right?: ReactNode; children: ReactNode }) {
   return (
@@ -128,7 +93,7 @@ export function AuthDialog() {
     const timer = window.setInterval(() => {
       void pollBrowserLogin().then(
         (res) => { if (!cancelled && res.status === "approved") { setError(null); setBusy(false); setBrowserLoginUrl(null); } },
-        (err) => { if (!cancelled) { setError(mapAuthError(t, err)); setBusy(false); } },
+        (err) => { if (!cancelled) { setError(accountErrorText(err)); setBusy(false); } },
       );
     }, 1500);
     return () => { cancelled = true; window.clearInterval(timer); };
@@ -169,7 +134,7 @@ export function AuthDialog() {
   const runBusy = async (fn: () => Promise<unknown>, onErr?: (err: unknown) => void) => {
     setBusy(true); setError(null);
     try { await fn(); }
-    catch (err) { setError(mapAuthError(t, err)); onErr?.(err); }
+    catch (err) { setError(accountErrorText(err)); onErr?.(err); }
     finally { setBusy(false); }
   };
 
@@ -208,7 +173,7 @@ export function AuthDialog() {
       });
       setCodeSent(true);
       setCooldown(res.cooldownSecs > 0 ? res.cooldownSecs : 60);
-    } catch (err) { setError(mapAuthError(t, err)); }
+    } catch (err) { setError(accountErrorText(err)); }
     finally { setSendingCode(false); }
   };
 
@@ -325,7 +290,7 @@ export function AuthDialog() {
   const portalFooter = (left: ReactNode) => (
     <div className="auth-footer">
       {left}
-      <button type="button" className="am-link" onClick={() => void openAccountPortal().catch((err) => setError(mapAuthError(t, err)))}>
+      <button type="button" className="am-link" onClick={() => void openAccountPortal().catch((err) => setError(accountErrorText(err)))}>
         {t("account.openPortal")}
       </button>
     </div>
