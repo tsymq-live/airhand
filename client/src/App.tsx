@@ -78,19 +78,22 @@ function Console() {
     void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
-    const decodersReady = ensureDecodersReady();
+    const decodersReady = !IS_REMOTE_WINDOW && api.remoteWindow ? null : ensureDecodersReady();
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
-    const unClose = api.frame?.onCloseRequested(allowClose);
+    const unClose = IS_REMOTE_WINDOW || !api.remoteWindow ? api.frame?.onCloseRequested(allowClose) : undefined;
     const unDevices = api.remoteWindow?.onDevicesChanged(applySyncedDevices);
     let unRemoteOpen: (() => void) | undefined;
     let unMainNav: (() => void) | undefined;
+    let unMainVis: (() => void) | undefined;
+    let mainReadyTimer: ReturnType<typeof setTimeout> | undefined;
     if (IS_REMOTE_WINDOW && api.remoteWindow) {
+      const ready = decodersReady ?? ensureDecodersReady();
       unRemoteOpen = api.remoteWindow.onOpen((req) => {
-        void decodersReady.then(() => openRemoteRequest(req));
+        void ready.then(() => openRemoteRequest(req));
       });
       void api.remoteWindow.ready().then((queued) => {
-        void decodersReady.then(() => {
+        void ready.then(() => {
           for (const req of queued) void openRemoteRequest(req);
         });
       });
@@ -99,12 +102,29 @@ function Console() {
       void api.remoteWindow.takeMainTab().then((tab) => {
         if (tab) store.setHomeTab(tab);
       });
+      unMainVis = api.remoteWindow.onMainVisibility?.((visible) => {
+        if (visible) {
+          api.setConsoleSuspended?.(false);
+          void refreshSettings();
+          if (!store.get().appLocked) void refreshCloudDevicesIfStale(5000);
+        } else {
+          api.setConsoleSuspended?.(true);
+        }
+      });
+      void document.body.offsetHeight;
+      mainReadyTimer = setTimeout(() => {
+        mainReadyTimer = undefined;
+        void api.remoteWindow?.mainReady?.().catch(() => {});
+        void ensureDecodersReady();
+      }, 0);
     }
     const onFocusRefresh = () => {
-      void refreshCloudDevicesIfStale(5000);
+      if (!store.get().appLocked) void refreshCloudDevicesIfStale(5000);
     };
     const onVisibilityRefresh = () => {
-      if (document.visibilityState === "visible") void refreshCloudDevicesIfStale(5000);
+      if (document.visibilityState === "visible" && !store.get().appLocked) {
+        void refreshCloudDevicesIfStale(5000);
+      }
     };
     window.addEventListener("focus", onFocusRefresh);
     document.addEventListener("visibilitychange", onVisibilityRefresh);
@@ -138,6 +158,7 @@ function Console() {
       if (!isFullscreenTransitioning()) exitImmersive();
     });
     return () => {
+      if (mainReadyTimer !== undefined) clearTimeout(mainReadyTimer);
       unSettings();
       unAccount();
       unStatus();
@@ -149,6 +170,7 @@ function Console() {
       unDevices?.();
       unRemoteOpen?.();
       unMainNav?.();
+      unMainVis?.();
       unWinFs();
       window.removeEventListener("focus", onFocusRefresh);
       document.removeEventListener("visibilitychange", onVisibilityRefresh);

@@ -126,6 +126,9 @@ export function loadScrollStyle(): ScrollStyle {
 }
 
 export function loadLockOnOpen(): boolean {
+  if ((globalThis as { __AIRHAND_LOCKED__?: unknown }).__AIRHAND_LOCKED__ === true) {
+    return true;
+  }
   try {
     return globalThis.localStorage?.getItem(LOCK_ON_OPEN_KEY) === "1";
   } catch {

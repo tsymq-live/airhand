@@ -18,16 +18,24 @@ function load(file: string, sandbox: object, exports: string[]) {
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function linkHarness(opts: { setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout; setInterval?: typeof setInterval } = {}) {
+function linkHarness(opts: {
+  setTimeout?: typeof setTimeout;
+  clearTimeout?: typeof clearTimeout;
+  setInterval?: typeof setInterval;
+  clearInterval?: typeof clearInterval;
+  url?: () => Promise<string>;
+} = {}) {
   const posted: any[] = [];
   let worker: any;
   let intervalFn: (() => void) | null = null;
+  let nextIntervalId = 1;
   const sandbox: any = {
     console, JSON, performance,
     FILE_ERRORS: ["notFound", "denied", "changed", "io", "tooLarge", "expired", "invalid", "busy", "tooMany", "closed"],
     setTimeout: opts.setTimeout ?? setTimeout,
     clearTimeout: opts.clearTimeout ?? clearTimeout,
-    setInterval: opts.setInterval ?? ((fn: () => void) => { intervalFn = fn; return 0; }),
+    setInterval: opts.setInterval ?? ((fn: () => void) => { intervalFn = fn; return nextIntervalId++; }),
+    clearInterval: opts.clearInterval ?? (() => {}),
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
       onerror: ((e: unknown) => void) | null = null;
@@ -36,7 +44,7 @@ function linkHarness(opts: { setTimeout?: typeof setTimeout; clearTimeout?: type
     },
   };
   load("console.ts", sandbox, ["ConsoleLink", "LOST"]);
-  const link = new sandbox.ConsoleLink(async () => "ws://127.0.0.1:1/token");
+  const link = new sandbox.ConsoleLink(opts.url ?? (async () => "ws://127.0.0.1:1/token"));
   const fromWorker = (m: unknown) => worker.onmessage({ data: m });
   const text = (m: unknown) => fromWorker({ t: "text", text: JSON.stringify(m) });
   const sent = () => posted.filter((m) => m.t === "send").map((m) => JSON.parse(m.text));
@@ -632,4 +640,82 @@ test("Worker：RAW_VIDEO 包转发给 pushRaw 并照常发送 seq ack", () => {
     ],
   ]);
   assert.deepEqual(acks(ws), [[...new Uint8Array(ackMessage(7, 77, 0))]]);
+});
+
+test("ConsoleLink.setSuspended 停止心跳与重连、取消未决地址解析并屏蔽 consoleLost；恢复时立即重连", async () => {
+  let intervalCount = 0;
+  const clearedIntervals: number[] = [];
+  let reconnectTimers = 0;
+  const h = linkHarness({
+    setInterval: () => ++intervalCount,
+    clearInterval: (id: number) => clearedIntervals.push(id),
+    setTimeout: ((fn: () => void, ms = 0) => {
+      if (ms >= 500 && ms <= 5000) reconnectTimers++;
+      return setTimeout(fn, ms);
+    }) as typeof setTimeout,
+  });
+  await tick();
+  assert.equal(intervalCount, 1);
+  assert.equal(h.posted.filter((m) => m.t === "open").length, 1);
+
+  const statuses: any[] = [];
+  h.link.onServerStatus((s: any) => statuses.push(s));
+  h.fromWorker({ t: "open" });
+  h.text({ type: "server", state: { state: "connected" } });
+
+  h.link.setSuspended(true);
+  assert.deepEqual(plain(h.posted.at(-1)), { t: "suspend" });
+  assert.deepEqual(clearedIntervals, [1]);
+  assert.equal(statuses.some((s) => s.state === "disconnected"), false, "主动挂起不得触发 consoleLost");
+
+  // 重复挂起应为幂等，且挂起期间的 closed / open 事件均被忽略
+  h.link.setSuspended(true);
+  assert.equal(h.posted.filter((m) => m.t === "suspend").length, 1);
+  const timersBeforeClosed = reconnectTimers;
+  h.fromWorker({ t: "closed" });
+  h.fromWorker({ t: "open" });
+  assert.equal(reconnectTimers, timersBeforeClosed);
+  assert.equal(statuses.some((s) => s.state === "disconnected"), false);
+
+  h.link.setSuspended(false);
+  assert.deepEqual(plain(statuses.at(-1)), { state: "connecting" });
+  assert.equal(intervalCount, 2);
+  await tick();
+  assert.equal(h.posted.filter((m) => m.t === "open").length, 2);
+
+  // 未决的 url() 在挂起后才返回时应被取消，不再发送 open
+  let resolveUrl!: (u: string) => void;
+  const pendingUrl = linkHarness({
+    url: () => new Promise<string>((r) => { resolveUrl = r; }),
+  });
+  pendingUrl.link.setSuspended(true);
+  resolveUrl("ws://127.0.0.1:99/late");
+  await tick();
+  assert.equal(pendingUrl.posted.some((m) => m.t === "open"), false);
+});
+
+test("Worker：收到 suspend 时解绑通道、以 1000 关闭 WebSocket 并忽略过期回调", () => {
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://127.0.0.1:1/token" });
+  const ws = w.sockets[0];
+  const savedOnOpen = ws.onopen;
+  const savedOnMsg = ws.onmessage;
+  const savedOnClose = ws.onclose;
+  ws.readyState = 1;
+  ws.onopen();
+
+  w.toWorker({ t: "view", id: 1, canvas: { width: 16, height: 9, getContext: () => ({}) } });
+  w.toWorker({ t: "bind", ch: 5, id: 1 });
+
+  w.toWorker({ t: "suspend" });
+  assert.deepEqual(ws.closed, [1000, "suspended"]);
+  assert.equal(ws.onopen, null);
+  assert.equal(ws.onmessage, null);
+  assert.equal(ws.onclose, null);
+
+  const count = w.posted.length;
+  savedOnOpen?.();
+  savedOnMsg?.({ data: '{"type":"server"}' });
+  savedOnClose?.();
+  assert.equal(w.posted.length, count);
 });

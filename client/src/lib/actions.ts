@@ -1310,6 +1310,7 @@ export async function verifyAppLockPassword(password: string): Promise<LockVerif
   const res = await api.settings.verifyLockPassword(password);
   if (res.ok) {
     store.setAppLocked(false);
+    api.setConsoleSuspended?.(false);
     void loadDevices();
     void refreshSettings();
     void api.account?.state(false).then(store.setAccount).catch(() => {});

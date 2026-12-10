@@ -97,8 +97,11 @@ export class ConsoleLink {
   private readonly url: () => Promise<string>;
   private readonly worker: Worker;
   private connected = false;
+  private suspended = false;
+  private openGen = 0;
   private retries = 0;
   private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pinging = false;
   private nextId = 1;
   private nextCh = 1;
@@ -126,24 +129,65 @@ export class ConsoleLink {
       this.onClose();
     };
     void this.open();
-    setInterval(() => void this.ping(), PING_MS);
+    this.startPing();
+  }
+
+  private startPing() {
+    if (this.pingTimer !== null) return;
+    this.pingTimer = setInterval(() => void this.ping(), PING_MS);
+  }
+
+  private stopPing() {
+    if (this.pingTimer === null) return;
+    if (typeof clearInterval === "function") clearInterval(this.pingTimer);
+    this.pingTimer = null;
+  }
+
+  setSuspended(suspended: boolean): void {
+    if (suspended) {
+      if (this.suspended) return;
+      this.suspended = true;
+      this.openGen++;
+      this.stopPing();
+      if (this.reopenTimer !== null) {
+        clearTimeout(this.reopenTimer);
+        this.reopenTimer = null;
+      }
+      this.retries = 0;
+      this.resetConnectionState(false);
+      this.post({ t: "suspend" });
+      return;
+    }
+    const wasSuspended = this.suspended;
+    this.suspended = false;
+    this.startPing();
+    if (wasSuspended || !this.connected) {
+      this.retries = 0;
+      if (wasSuspended) this.setStatus({ state: "connecting" });
+      void this.open();
+    }
   }
 
   private async open() {
+    if (this.suspended) return;
     if (this.reopenTimer !== null) {
       clearTimeout(this.reopenTimer);
       this.reopenTimer = null;
     }
+    const gen = ++this.openGen;
     try {
-      this.post({ t: "open", url: await this.url() });
+      const url = await this.url();
+      if (this.suspended || gen !== this.openGen) return;
+      this.post({ t: "open", url });
     } catch (e) {
+      if (this.suspended || gen !== this.openGen) return;
       console.warn("can't get the console's address", e);
       this.reopen();
     }
   }
 
   private reopen() {
-    if (this.reopenTimer !== null) return;
+    if (this.suspended || this.reopenTimer !== null) return;
     const delay = Math.min(500 * 2 ** this.retries, RECONNECT_MAX_MS);
     this.retries++;
     this.reopenTimer = setTimeout(() => {
@@ -152,9 +196,9 @@ export class ConsoleLink {
     }, delay);
   }
 
-  private onClose() {
-    if (!this.connected && this.reopenTimer !== null) return;
+  private resetConnectionState(emitClosed: boolean) {
     this.connected = false;
+    this.pinging = false;
     this.rtt = null;
     for (const e of this.local) e.expired = true;
     this.local = [];
@@ -170,7 +214,15 @@ export class ConsoleLink {
     this.pending.clear();
     const chans = [...this.chans.values()];
     this.chans.clear();
-    for (const c of chans) if (c.sid !== null) c.onEvent({ type: "closed", reason: LOST, retry: true });
+    if (emitClosed) {
+      for (const c of chans) if (c.sid !== null) c.onEvent({ type: "closed", reason: LOST, retry: true });
+    }
+  }
+
+  private onClose() {
+    if (this.suspended) return;
+    if (!this.connected && this.reopenTimer !== null) return;
+    this.resetConnectionState(true);
     this.setStatus({ state: "disconnected", reason: LOST });
     this.reopen();
   }
@@ -213,7 +265,7 @@ export class ConsoleLink {
   }
 
   private async ping() {
-    if (!this.connected || this.pinging) return;
+    if (this.suspended || !this.connected || this.pinging) return;
     this.pinging = true;
     const t0 = performance.now();
     try {
@@ -230,6 +282,7 @@ export class ConsoleLink {
   private onWorker(m: FromWorker) {
     switch (m.t) {
       case "open": {
+        if (this.suspended) return;
         if (this.reopenTimer !== null) {
           clearTimeout(this.reopenTimer);
           this.reopenTimer = null;

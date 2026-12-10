@@ -177,6 +177,8 @@ const remoteWindow: RemoteWindowBridge = {
   open: (request) => invoke<void>("open_remote_session", { request }),
   ready: () => invoke<RemoteOpenRequest[]>("remote_window_ready"),
   onOpen: (cb) => unlistenLater(listen<RemoteOpenRequest>("remote-open-session", (e) => cb(e.payload))),
+  mainReady: () => invoke<void>("main_window_ready"),
+  onMainVisibility: (cb) => unlistenLater(listen<boolean>("main-visibility", (e) => cb(e.payload))),
   focusMain: (tab) => invoke<void>("focus_main_window", tab !== undefined ? { tab } : {}),
   takeMainTab: () => invoke<MainNavTab | null>("main_window_take_tab"),
   onMainNavigate: (cb) => unlistenLater(listen<MainNavTab>("main-navigate", (e) => cb(e.payload))),
@@ -211,6 +213,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   constructor() {
     super(() => invoke<string>("console_url"));
+  }
+
+  setConsoleSuspended(suspended: boolean) {
+    this.setSuspended(suspended);
   }
 
   localClipboardText() {

@@ -528,3 +528,43 @@ test("applySyncedDevices 更新设备列表并同步活动会话的 unlockPin", 
   assert.equal(h.sandbox.store.get().devices[0].alias, "Work PC");
   assert.equal(h.createdDesktops[0].unlockPin, "246810");
 });
+
+test("loadLockOnOpen 在无本地存储时也识别 __AIRHAND_LOCKED__", () => {
+  const createBox = (injected: unknown, stored?: string) => {
+    const box: any = {
+      console,
+      JSON,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Set,
+      Map,
+      Date,
+      __AIRHAND_LOCKED__: injected,
+      localStorage: {
+        getItem: (k: string) => (k === "airhand.lockOnOpen" && stored !== undefined ? stored : null),
+        setItem: () => {},
+      },
+      useCallback: (fn: unknown) => fn,
+      useSyncExternalStore: () => null,
+      fmtCode: (c: string) => c,
+      ENHANCE_LEVELS: ["off"],
+      SCROLL_STYLES: ["auto"],
+    };
+    loadLib("store.ts", box, ["loadLockOnOpen", "store"]);
+    return box;
+  };
+
+  const injectedBox = createBox(true);
+  assert.equal(injectedBox.loadLockOnOpen(), true);
+  assert.equal(injectedBox.store.get().appLocked, true);
+
+  const fallbackBox = createBox(false, "1");
+  assert.equal(fallbackBox.loadLockOnOpen(), true);
+
+  const unlockedBox = createBox(false);
+  assert.equal(unlockedBox.loadLockOnOpen(), false);
+});
