@@ -13,12 +13,7 @@ pub(super) const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
-pub(super) fn canonical_resolution((w, h): (u32, u32)) -> (u32, u32) {
-    // Bundled MttVDD 25.7.23 computes pixel_rate = hz * (height + 4)^2 + 1000 against its
-    // 550 MHz EDID cap, so tall portrait timings get pruned unless registered in landscape.
-    (w.max(h), w.min(h))
-}
-
+#[cfg(test)]
 pub(super) fn fits_mttvdd_edid(height: u32, hz: u32) -> bool {
     const MAX_PCLK_HZ: u64 = 550_000_000;
     const MAX_HSYNC_HZ: u64 = 255_000;
@@ -31,24 +26,107 @@ pub(super) fn fits_mttvdd_edid(height: u32, hz: u32) -> bool {
         && hz.saturating_mul(v_total) <= MAX_HSYNC_HZ
 }
 
+pub(super) fn fits_custom_edid(width: u32, height: u32, hz: u32) -> bool {
+    // MttVDD 25.7.23 dispinfo() computes pixel_rate = hz * (height + 4)^2 + 1000 and
+    // hsync = pixel_rate / (height + 4), while CreateTargetMode() uses 32-bit
+    // hz * width * height. Custom EDID 1.4 lifts range limits to 2550 MHz / 510 kHz,
+    // which also stays well below u32::MAX.
+    const MAX_PCLK_HZ: u64 = 2_550_000_000;
+    const MAX_HSYNC_HZ: u64 = 510_000;
+    let v_total = height as u64 + 4;
+    let hz = hz as u64;
+    let dispinfo_pclk = hz
+        .saturating_mul(v_total)
+        .saturating_mul(v_total)
+        .saturating_add(1000);
+    let dispinfo_hsync = hz.saturating_mul(v_total);
+    let target_pclk = hz
+        .saturating_mul(width as u64)
+        .saturating_mul(height as u64);
+    dispinfo_pclk <= MAX_PCLK_HZ && dispinfo_hsync <= MAX_HSYNC_HZ && target_pclk <= MAX_PCLK_HZ
+}
+
+pub(super) fn custom_edid() -> [u8; 256] {
+    // Derived from bundled MttVDD.dll (25.7.23) hardcodedEdid (EDID 1.3 + CEA-861),
+    // upgraded to EDID 1.4 with Range Limits +255 kHz offset (2550 MHz / 510 kHz).
+    #[rustfmt::skip]
+    let mut edid: [u8; 256] = [
+        // Block 0 (EDID 1.4 Base Block)
+        0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, // Header
+        0x36, 0x94, 0x37, 0x13,                         // Manufacturer/Product (MttVDD)
+        0xe7, 0x1e, 0xe7, 0x1e, 0x1c, 0x22,             // Serial, Week 28 / 2024
+        0x01, 0x04,                                     // EDID 1.4
+        0x80, 0x32, 0x1f, 0x78, 0x07,                   // Digital 8-bit, 50x31cm, gamma 2.2, Continuous Freq (bit 0 = 1)
+        0xee, 0x95, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, // Chromaticity
+        0x00, 0x00, 0x00,                               // Established timings
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, // Standard timings 1..4
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, // Standard timings 5..8
+        // DTD 1: 1920x1080@60Hz
+        0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58,
+        0x2c, 0x45, 0x00, 0x63, 0xc8, 0x10, 0x00, 0x00, 0x06,
+        // Descriptor 2 (0x48..0x5a): Display Range Limits (0xFD)
+        // offset_flags=0x08 (+255kHz max H), V=23..240Hz, H=15..510kHz, PCLK=2550MHz, Default GTF (0x00)
+        0x00, 0x00, 0x00, 0xfd, 0x08, 0x17, 0xf0, 0x0f, 0xff,
+        0xff, 0x00, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+        // Descriptor 3 (0x5a..0x6c): Dummy Descriptor (0x10)
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // Descriptor 4 (0x6c..0x7e): Monitor Name ("VDD by MTT\n  ")
+        0x00, 0x00, 0x00, 0xfc, 0x00, 0x56, 0x44, 0x44, 0x20,
+        0x62, 0x79, 0x20, 0x4d, 0x54, 0x54, 0x0a, 0x20, 0x20,
+        0x01,                                           // 1 extension block
+        0x00,                                           // Block 0 checksum placeholder
+
+        // Block 1 (CEA-861 Extension Block, matching MttVDD hardcodedEdid)
+        0x02, 0x03, 0x20, 0x40, 0xe6, 0x06, 0x0d, 0x01,
+        0xa2, 0xa2, 0x10, 0xe3, 0x05, 0xd8, 0x00, 0x67,
+        0xd8, 0x5d, 0xc4, 0x01, 0x6e, 0x80, 0x00, 0x68,
+        0x03, 0x0c, 0x00, 0x00, 0x00, 0x30, 0x00, 0x0b,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8c,
+    ];
+    let sum0 = edid[..127].iter().copied().fold(0u8, u8::wrapping_add);
+    edid[127] = 0u8.wrapping_sub(sum0);
+    edid
+}
+
+fn push_res(list: &mut Vec<(u32, u32, Vec<u32>)>, w: u32, h: u32, hz: u32) {
+    let hz = hz.clamp(24, 240);
+    if let Some((_, _, rates)) = list.iter_mut().find(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
+        if !rates.contains(&hz) && fits_custom_edid(w, h, hz) {
+            rates.push(hz);
+        }
+    } else {
+        let rates = if hz == 60 {
+            vec![60]
+        } else if fits_custom_edid(w, h, hz) {
+            vec![hz, 60]
+        } else {
+            vec![60]
+        };
+        list.push((w, h, rates));
+    }
+}
+
 fn build_resolutions(modes: &[Mode]) -> Vec<(u32, u32, Vec<u32>)> {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     for m in modes {
-        let (w, h) = canonical_resolution((m.width, m.height));
-        let hz = m.hz.clamp(24, 240);
-        if let Some((_, _, rates)) = list.iter_mut().find(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
-            if !rates.contains(&hz) {
-                rates.push(hz);
-            }
-        } else {
-            let rates = if hz == 60 {
-                vec![60]
-            } else if fits_mttvdd_edid(h, hz) {
-                vec![hz, 60]
-            } else {
-                vec![60, hz]
-            };
-            list.push((w, h, rates));
+        // Register the exact requested orientation first so Windows boots directly into native
+        // portrait when requested, followed by the swapped orientation for reload-free rotation
+        // and legacy fallback.
+        push_res(&mut list, m.width, m.height, m.hz);
+        if m.width != m.height {
+            push_res(&mut list, m.height, m.width, m.hz);
         }
     }
     for (w, h) in COMMON {
@@ -70,9 +148,7 @@ pub(super) fn resolutions_covered(
     written: &[(u32, u32)],
     requested: impl IntoIterator<Item = (u32, u32)>,
 ) -> bool {
-    requested
-        .into_iter()
-        .all(|res| written.contains(&canonical_resolution(res)))
+    requested.into_iter().all(|res| written.contains(&res))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +159,7 @@ pub(super) enum DisplayOrientation {
 
 pub(super) fn orientation_candidates(width: u32, height: u32) -> &'static [DisplayOrientation] {
     if height > width {
-        &[DisplayOrientation::Rotate90, DisplayOrientation::Default]
+        &[DisplayOrientation::Default, DisplayOrientation::Rotate90]
     } else {
         &[DisplayOrientation::Default]
     }
@@ -104,7 +180,12 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>) -> String {
+pub(super) fn settings_xml(
+    count: usize,
+    modes: &[Mode],
+    gpu_name: Option<&str>,
+    custom_edid: bool,
+) -> String {
     let count = count.clamp(1, airhand_proto::session::MAX_VIRTUAL_DISPLAYS);
     let list = build_resolutions(modes);
     let gpu = gpu_name
@@ -127,13 +208,13 @@ pub(super) fn settings_xml(count: usize, modes: &[Mode], gpu_name: Option<&str>)
         }
         out.push_str("        </resolution>\n");
     }
-    out.push_str(
-        "    </resolutions>\n    <options>\n        <CustomEdid>false</CustomEdid>\n\
+    out.push_str(&format!(
+        "    </resolutions>\n    <options>\n        <CustomEdid>{custom_edid}</CustomEdid>\n\
          \x20       <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n\
          \x20       <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n\
          \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
-         \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n",
-    );
+         \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n"
+    ));
     out
 }
 
@@ -264,6 +345,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_edid_has_valid_header_range_limits_and_checksums() {
+        let edid = custom_edid();
+        assert_eq!(edid.len(), 256);
+        assert_eq!(edid[..8], [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        assert_eq!(edid[8..12], [0x36, 0x94, 0x37, 0x13]);
+        assert_eq!(edid[18..20], [0x01, 0x04]);
+        assert_eq!(edid[0x4b], 0xfd);
+        assert_eq!(edid[0x4c], 0x08);
+        assert_eq!(edid[0x4d], 0x17);
+        assert_eq!(edid[0x4e], 0xf0);
+        assert_eq!(edid[0x4f], 0x0f);
+        assert_eq!(edid[0x50], 0xff);
+        assert_eq!(edid[0x51], 0xff);
+        assert_eq!(edid[0x52], 0x00);
+        assert_eq!(
+            edid[..128].iter().copied().fold(0u8, u8::wrapping_add),
+            0,
+            "Block 0 checksum invalid"
+        );
+        assert_eq!(
+            edid[128..].iter().copied().fold(0u8, u8::wrapping_add),
+            0,
+            "Block 1 checksum invalid"
+        );
+    }
+
+    #[test]
+    fn fits_custom_edid_supports_native_portrait_and_rejects_outliers() {
+        assert!(!fits_mttvdd_edid(3168, 60));
+        assert!(fits_custom_edid(1440, 3168, 60));
+        assert!(fits_custom_edid(1440, 3168, 120));
+        assert!(fits_custom_edid(1440, 3168, 144));
+        assert!(fits_custom_edid(1080, 2400, 60));
+        assert!(fits_custom_edid(1080, 2400, 120));
+        assert!(fits_custom_edid(1080, 2400, 144));
+        assert!(fits_custom_edid(1178, 2556, 120));
+        assert!(fits_custom_edid(1290, 2796, 120));
+        assert!(fits_custom_edid(2160, 3840, 120));
+        assert!(!fits_custom_edid(1440, 3168, 240));
+        assert!(!fits_custom_edid(2160, 3840, 240));
+        assert!(!fits_custom_edid(3840, 2160, 240));
+    }
+
+    #[test]
     fn settings_put_the_wanted_mode_first() {
         let xml = settings_xml(
             3,
@@ -280,25 +405,35 @@ mod tests {
                 },
             ],
             None,
+            true,
         );
         let first = xml.find("<width>").unwrap();
         assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
+        assert!(xml.contains("<width>1440</width>\n            <height>2560</height>"));
+        assert!(xml.contains("<width>1100</width>\n            <height>1800</height>"));
         assert_eq!(
             xml.matches("<width>2560</width>\n            <height>1440</height>")
                 .count(),
             1
         );
-        assert_eq!(xml.matches("<width>").count(), COMMON.len() + 1);
+        assert_eq!(xml.matches("<width>").count(), COMMON.len() + 3);
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>3</count>"));
+        assert!(xml.contains("<CustomEdid>true</CustomEdid>"));
         assert!(xml.contains("<friendlyname>default</friendlyname>"));
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(1, &[Mode::default()], Some("NVIDIA GeForce RTX 4070 & Co"));
+        let plain = settings_xml(
+            1,
+            &[Mode::default()],
+            Some("NVIDIA GeForce RTX 4070 & Co"),
+            false,
+        );
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
-            COMMON.len()
+            COMMON.len() + 1
         );
         assert!(plain.contains("<count>1</count>"));
+        assert!(plain.contains("<CustomEdid>false</CustomEdid>"));
         assert!(plain.contains("<friendlyname>NVIDIA GeForce RTX 4070 &amp; Co</friendlyname>"));
     }
 
@@ -316,6 +451,8 @@ mod tests {
         assert_eq!(lines.next(), Some("2"));
         assert_eq!(lines.next(), Some("2560, 1440, 144"));
         assert_eq!(lines.next(), Some("2560, 1440, 60"));
+        assert_eq!(lines.next(), Some("1440, 2560, 144"));
+        assert_eq!(lines.next(), Some("1440, 2560, 60"));
         assert!(txt.contains("1920, 1080, 60\n"));
 
         let clamped = option_txt(99, &[Mode { width: 1920, height: 1080, hz: 10 }]);
@@ -433,27 +570,33 @@ mod tests {
     }
 
     #[test]
-    fn portrait_modes_register_canonical_landscape_timings() {
+    fn portrait_modes_register_native_portrait_first_and_landscape_pair() {
         for hz in [60, 120] {
             let mode = Mode {
                 width: 1440,
                 height: 3168,
                 hz,
             };
-            let xml = settings_xml(1, &[mode], None);
+            let xml = settings_xml(1, &[mode], None, true);
             let first = xml.find("<width>").unwrap();
             assert!(
                 xml[first..].starts_with(
-                    "<width>3168</width>\n            <height>1440</height>"
+                    "<width>1440</width>\n            <height>3168</height>"
                 ),
                 "unexpected xml for {hz}Hz: {}",
                 &xml[first..]
             );
+            assert!(xml.contains("<width>3168</width>\n            <height>1440</height>"));
             let txt = option_txt(1, &[mode]);
-            assert_eq!(
-                txt.lines().nth(1),
-                Some(format!("3168, 1440, {hz}").as_str())
-            );
+            let lines: Vec<&str> = txt.lines().collect();
+            assert_eq!(lines[1], format!("1440, 3168, {hz}"));
+            if hz == 60 {
+                assert_eq!(lines[2], "3168, 1440, 60");
+            } else {
+                assert_eq!(lines[2], "1440, 3168, 60");
+                assert_eq!(lines[3], format!("3168, 1440, {hz}"));
+                assert_eq!(lines[4], "3168, 1440, 60");
+            }
         }
 
         let txt = option_txt(
@@ -477,9 +620,13 @@ mod tests {
             ],
         );
         let lines: Vec<&str> = txt.lines().collect();
-        assert_eq!(lines[1], "3168, 1440, 120");
-        assert_eq!(lines[2], "3168, 1440, 60");
+        assert_eq!(lines[1], "1440, 3168, 120");
+        assert_eq!(lines[2], "1440, 3168, 60");
+        assert_eq!(lines[3], "3168, 1440, 120");
+        assert_eq!(lines[4], "3168, 1440, 60");
+        assert_eq!(txt.matches("1440, 3168,").count(), 2);
         assert_eq!(txt.matches("3168, 1440,").count(), 2);
+        assert_eq!(txt.matches("1080, 1920, 60").count(), 1);
         assert_eq!(txt.matches("1920, 1080, 60").count(), 1);
     }
 
@@ -494,20 +641,34 @@ mod tests {
             }],
         );
         let lines: Vec<&str> = phone_240.lines().collect();
-        assert_eq!(lines[1], "3168, 1440, 60");
+        assert_eq!(lines[1], "1440, 3168, 60");
         assert_eq!(lines[2], "3168, 1440, 240");
+        assert_eq!(lines[3], "3168, 1440, 60");
 
-        let uhd_144 = option_txt(
+        let uhd_120 = option_txt(
             1,
             &[Mode {
                 width: 2160,
                 height: 3840,
-                hz: 144,
+                hz: 120,
             }],
         );
-        let lines: Vec<&str> = uhd_144.lines().collect();
-        assert_eq!(lines[1], "3840, 2160, 60");
-        assert_eq!(lines[2], "3840, 2160, 144");
+        let lines: Vec<&str> = uhd_120.lines().collect();
+        assert_eq!(lines[1], "2160, 3840, 120");
+        assert_eq!(lines[2], "2160, 3840, 60");
+        assert_eq!(lines[3], "3840, 2160, 120");
+
+        let uhd_240 = option_txt(
+            1,
+            &[Mode {
+                width: 2160,
+                height: 3840,
+                hz: 240,
+            }],
+        );
+        let lines: Vec<&str> = uhd_240.lines().collect();
+        assert_eq!(lines[1], "2160, 3840, 60");
+        assert_eq!(lines[2], "3840, 2160, 60");
 
         let phone_144 = option_txt(
             1,
@@ -518,8 +679,8 @@ mod tests {
             }],
         );
         let lines: Vec<&str> = phone_144.lines().collect();
-        assert_eq!(lines[1], "3168, 1440, 144");
-        assert_eq!(lines[2], "3168, 1440, 60");
+        assert_eq!(lines[1], "1440, 3168, 144");
+        assert_eq!(lines[2], "1440, 3168, 60");
 
         let qhd_144 = option_txt(
             1,
@@ -535,21 +696,22 @@ mod tests {
     }
 
     #[test]
-    fn resolutions_covered_matches_rotated_orientations() {
+    fn resolutions_covered_requires_exact_orientation() {
+        assert!(!resolutions_covered(&[(1920, 1080)], [(1080, 1920)]));
         let written = resolution_list(&[Mode {
             width: 1440,
             height: 3168,
             hz: 60,
         }]);
-        assert!(resolutions_covered(&written, [(1440, 3168), (3168, 1440), (1080, 1920)]));
+        assert!(resolutions_covered(&written, [(1440, 3168), (3168, 1440), (1920, 1080)]));
         assert!(!resolutions_covered(&written, [(1440, 3168), (1080, 2400)]));
     }
 
     #[test]
-    fn orientation_candidates_prefers_rotate90_for_portrait() {
+    fn orientation_candidates_prefers_default_for_portrait() {
         assert_eq!(
             orientation_candidates(1440, 3168),
-            &[DisplayOrientation::Rotate90, DisplayOrientation::Default]
+            &[DisplayOrientation::Default, DisplayOrientation::Rotate90]
         );
         assert_eq!(
             orientation_candidates(3168, 1440),

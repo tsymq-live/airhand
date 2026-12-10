@@ -1,16 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use tracing::{info, warn};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE, CR_SUCCESS,
 };
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID, POINTL};
 use windows::Win32::Graphics::Gdi::{
-    CDS_TYPE, ChangeDisplaySettingsExW, DEVMODE_DISPLAY_ORIENTATION, DEVMODEW, DISP_CHANGE,
-    DISP_CHANGE_SUCCESSFUL, DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
-    DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DMDO_90,
-    DMDO_DEFAULT, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODE_DISPLAY_ORIENTATION, DEVMODEW,
+    DISP_CHANGE, DISP_CHANGE_BADMODE, DISP_CHANGE_SUCCESSFUL, DISPLAYCONFIG_PATH_ACTIVE,
+    DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID,
+    DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION,
+    DMDO_90, DMDO_DEFAULT, EDS_ROTATEDMODE, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+    EnumDisplaySettingsExW, EnumDisplaySettingsW,
 };
 use windows::core::HSTRING;
 
@@ -520,7 +523,179 @@ fn to_win32_orientation(o: DisplayOrientation) -> DEVMODE_DISPLAY_ORIENTATION {
     }
 }
 
+fn to_ccd_rotation(o: DisplayOrientation) -> DISPLAYCONFIG_ROTATION {
+    match o {
+        DisplayOrientation::Default => DISPLAYCONFIG_ROTATION_IDENTITY,
+        DisplayOrientation::Rotate90 => DISPLAYCONFIG_ROTATION_ROTATE90,
+    }
+}
+
+fn devmode_matches(gdi_name: &str, width: u32, height: u32) -> bool {
+    current_devmode(gdi_name).is_some_and(|dm| dm.dmPelsWidth == width && dm.dmPelsHeight == height)
+}
+
+fn try_set_display_config(
+    gdi_name: &str,
+    width: u32,
+    height: u32,
+    hz: u32,
+    orientation: DisplayOrientation,
+) -> Result<bool> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE)?;
+    let Some(path_idx) = cfg.paths.iter().position(|p| {
+        active(p)
+            && source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+                .is_some_and(|n| n.eq_ignore_ascii_case(gdi_name))
+    }) else {
+        return Ok(false);
+    };
+    // With QDC_VIRTUAL_MODE_AWARE, sourceInfo stores (sourceModeInfoIdx:16, cloneGroupId:16)
+    // inside the 32-bit Anonymous.modeInfoIdx word.
+    let src_idx = (unsafe { cfg.paths[path_idx].sourceInfo.Anonymous.modeInfoIdx } >> 16) & 0xFFFF;
+    if src_idx == DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID {
+        return Ok(false);
+    }
+    if cfg
+        .modes
+        .get(src_idx as usize)
+        .is_none_or(|m| m.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+    {
+        return Ok(false);
+    }
+    let hz_candidates: &[Option<u32>] = if hz > 0 { &[Some(hz), None] } else { &[None] };
+    let flag_candidates = [
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_ALLOW_CHANGES,
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE,
+    ];
+    for &try_hz in hz_candidates {
+        for flags in flag_candidates {
+            let mut paths = cfg.paths.clone();
+            let mut modes = cfg.modes.clone();
+            unsafe {
+                modes[src_idx as usize].Anonymous.sourceMode.width = width;
+                modes[src_idx as usize].Anonymous.sourceMode.height = height;
+            }
+            let target = &mut paths[path_idx].targetInfo;
+            target.rotation = to_ccd_rotation(orientation);
+            // Clear both desktopModeInfoIdx and targetModeInfoIdx (0xFFFF each) so Windows picks
+            // the matching timing and desktop image mode for the requested dimensions.
+            target.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            target.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+            target.refreshRate = match try_hz {
+                Some(r) => DISPLAYCONFIG_RATIONAL {
+                    Numerator: r,
+                    Denominator: 1,
+                },
+                None => DISPLAYCONFIG_RATIONAL {
+                    Numerator: 0,
+                    Denominator: 0,
+                },
+            };
+            let r = unsafe { SetDisplayConfig(Some(&paths), Some(&modes), flags) };
+            if r == 0 && devmode_matches(gdi_name, width, height) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn find_enumerated_devmode(
+    name: &HSTRING,
+    width: u32,
+    height: u32,
+    hz: u32,
+    orientation: DEVMODE_DISPLAY_ORIENTATION,
+) -> Option<DEVMODEW> {
+    let mut best: Option<((u8, u8, u8, u32), DEVMODEW)> = None;
+    for i in 0u32.. {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe {
+            EnumDisplaySettingsExW(name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut dm, EDS_ROTATEDMODE)
+        }
+        .as_bool()
+        {
+            break;
+        }
+        let dm_orientation = unsafe { dm.Anonymous1.Anonymous2.dmDisplayOrientation };
+        if dm.dmPelsWidth == width && dm.dmPelsHeight == height && dm_orientation == orientation {
+            let score = (
+                u8::from(dm.dmBitsPerPel == 32),
+                u8::from(hz > 0 && dm.dmDisplayFrequency == hz),
+                u8::from(dm.dmDisplayFrequency == 60),
+                dm.dmDisplayFrequency,
+            );
+            if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+                best = Some((score, dm));
+            }
+        }
+    }
+    best.map(|(_, dm)| dm)
+}
+
+fn describe_enumerated_modes(name: &HSTRING) -> String {
+    let mut modes = Vec::new();
+    let mut seen = HashSet::new();
+    let mut extra = 0usize;
+    for i in 0u32.. {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe {
+            EnumDisplaySettingsExW(name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut dm, EDS_ROTATEDMODE)
+        }
+        .as_bool()
+        {
+            break;
+        }
+        let o = unsafe { dm.Anonymous1.Anonymous2.dmDisplayOrientation.0 };
+        let key = (dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, o);
+        if seen.insert(key) {
+            if modes.len() < 32 {
+                modes.push(format!("{}x{}@{}(o={o})", key.0, key.1, key.2));
+            } else {
+                extra += 1;
+            }
+        }
+    }
+    if modes.is_empty() {
+        return "none".into();
+    }
+    let mut out = modes.join(", ");
+    if extra > 0 {
+        out.push_str(&format!(" (+{extra} more)"));
+    }
+    out
+}
+
+fn try_change_settings(
+    gdi_name: &str,
+    name: &HSTRING,
+    dm: &DEVMODEW,
+    width: u32,
+    height: u32,
+) -> DISP_CHANGE {
+    let mut last = DISP_CHANGE_BADMODE;
+    for flags in [CDS_UPDATEREGISTRY, CDS_TYPE(0)] {
+        let r = unsafe { ChangeDisplaySettingsExW(name, Some(dm), None, flags, None) };
+        if r == DISP_CHANGE_SUCCESSFUL {
+            if devmode_matches(gdi_name, width, height) {
+                return DISP_CHANGE_SUCCESSFUL;
+            }
+            last = DISP_CHANGE_BADMODE;
+        } else {
+            last = r;
+        }
+    }
+    last
+}
+
 fn try_change_mode(
+    gdi_name: &str,
     name: &HSTRING,
     base: Option<&DEVMODEW>,
     width: u32,
@@ -528,27 +703,48 @@ fn try_change_mode(
     hz: u32,
     orientation: DEVMODE_DISPLAY_ORIENTATION,
 ) -> DISP_CHANGE {
+    if let Some(mut dm) = find_enumerated_devmode(name, width, height, hz, orientation) {
+        if let Some(b) = base
+            && b.dmFields.contains(DM_POSITION)
+        {
+            dm.Anonymous1.Anonymous2.dmPosition = unsafe { b.Anonymous1.Anonymous2.dmPosition };
+            dm.dmFields |= DM_POSITION;
+        }
+        let r = try_change_settings(gdi_name, name, &dm, width, height);
+        if r == DISP_CHANGE_SUCCESSFUL {
+            return r;
+        }
+    }
     let mut dm = base.copied().unwrap_or_default();
     dm.dmSize = size_of::<DEVMODEW>() as u16;
     dm.dmDriverExtra = 0;
     dm.dmPelsWidth = width;
     dm.dmPelsHeight = height;
     dm.Anonymous1.Anonymous2.dmDisplayOrientation = orientation;
+    let base_fields = dm.dmFields;
     if hz > 0 {
         dm.dmDisplayFrequency = hz;
-        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION | DM_DISPLAYFREQUENCY;
-        let r = unsafe { ChangeDisplaySettingsExW(name, Some(&dm), None, CDS_TYPE(0), None) };
+        dm.dmFields =
+            base_fields | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION | DM_DISPLAYFREQUENCY;
+        let r = try_change_settings(gdi_name, name, &dm, width, height);
         if r == DISP_CHANGE_SUCCESSFUL {
             return r;
         }
     }
-    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
-    unsafe { ChangeDisplaySettingsExW(name, Some(&dm), None, CDS_TYPE(0), None) }
+    dm.dmFields =
+        (base_fields | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION) & !DM_DISPLAYFREQUENCY;
+    try_change_settings(gdi_name, name, &dm, width, height)
 }
 
-fn restore_devmode(name: &HSTRING, prev: &DEVMODEW) {
+fn restore_devmode(gdi_name: &str, name: &HSTRING, prev: &DEVMODEW) {
+    let r = unsafe { ChangeDisplaySettingsExW(name, Some(prev), None, CDS_TYPE(0), None) };
+    if r == DISP_CHANGE_SUCCESSFUL && devmode_matches(gdi_name, prev.dmPelsWidth, prev.dmPelsHeight)
+    {
+        return;
+    }
     let orientation = unsafe { prev.Anonymous1.Anonymous2.dmDisplayOrientation };
     let _ = try_change_mode(
+        gdi_name,
         name,
         Some(prev),
         prev.dmPelsWidth,
@@ -558,87 +754,173 @@ fn restore_devmode(name: &HSTRING, prev: &DEVMODEW) {
     );
 }
 
+fn try_apply_candidate(
+    gdi_name: &str,
+    name: &HSTRING,
+    prev: Option<&DEVMODEW>,
+    width: u32,
+    height: u32,
+    hz: u32,
+    o: DisplayOrientation,
+) -> std::result::Result<(), DISP_CHANGE> {
+    match try_set_display_config(gdi_name, width, height, hz, o) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => tracing::debug!(gdi_name, width, height, ?o, "SetDisplayConfig failed: {e:#}"),
+    }
+    let r = try_change_mode(
+        gdi_name,
+        name,
+        prev,
+        width,
+        height,
+        hz,
+        to_win32_orientation(o),
+    );
+    if r == DISP_CHANGE_SUCCESSFUL {
+        Ok(())
+    } else {
+        Err(r)
+    }
+}
+
 pub(super) fn apply_mode_to(gdi_name: &str, cur_w: u32, cur_h: u32, mode: Mode) -> Result<()> {
     if (cur_w, cur_h) == (mode.width, mode.height) {
         return Ok(());
     }
     let prev = current_devmode(gdi_name);
     let name = HSTRING::from(gdi_name);
-    let mut last_err = DISP_CHANGE_SUCCESSFUL;
+    let mut last_err = DISP_CHANGE_BADMODE;
     for &o in orientation_candidates(mode.width, mode.height) {
-        let r = try_change_mode(
+        match try_apply_candidate(
+            gdi_name,
             &name,
             prev.as_ref(),
             mode.width,
             mode.height,
             mode.hz,
-            to_win32_orientation(o),
-        );
-        if r == DISP_CHANGE_SUCCESSFUL {
-            return Ok(());
-        }
-        last_err = r;
-    }
-    if mode.height > mode.width && (cur_w, cur_h) != (mode.height, mode.width) {
-        let r1 = try_change_mode(
-            &name,
-            prev.as_ref(),
-            mode.height,
-            mode.width,
-            mode.hz,
-            DMDO_DEFAULT,
-        );
-        if r1 == DISP_CHANGE_SUCCESSFUL {
-            let mid = current_devmode(gdi_name);
-            let r2 = try_change_mode(
-                &name,
-                mid.as_ref().or(prev.as_ref()),
-                mode.width,
-                mode.height,
-                mode.hz,
-                DMDO_90,
-            );
-            if r2 == DISP_CHANGE_SUCCESSFUL {
+            o,
+        ) {
+            Ok(()) => {
+                info!(
+                    gdi_name,
+                    width = mode.width,
+                    height = mode.height,
+                    hz = mode.hz,
+                    orientation = ?o,
+                    "switched virtual display mode"
+                );
                 return Ok(());
             }
-            if let Some(p) = prev.as_ref() {
-                restore_devmode(&name, p);
+            Err(r) => last_err = r,
+        }
+    }
+    if mode.height > mode.width
+        && (cur_w, cur_h) != (mode.height, mode.width)
+        && try_apply_candidate(
+            gdi_name,
+            &name,
+            prev.as_ref(),
+            mode.height,
+            mode.width,
+            mode.hz,
+            DisplayOrientation::Default,
+        )
+        .is_ok()
+    {
+        let mid = current_devmode(gdi_name);
+        match try_apply_candidate(
+            gdi_name,
+            &name,
+            mid.as_ref().or(prev.as_ref()),
+            mode.width,
+            mode.height,
+            mode.hz,
+            DisplayOrientation::Rotate90,
+        ) {
+            Ok(()) => {
+                info!(
+                    gdi_name,
+                    width = mode.width,
+                    height = mode.height,
+                    hz = mode.hz,
+                    orientation = ?DisplayOrientation::Rotate90,
+                    "switched virtual display mode via landscape intermediate"
+                );
+                return Ok(());
             }
-            last_err = r2;
+            Err(r) => {
+                if let Some(p) = prev.as_ref() {
+                    restore_devmode(gdi_name, &name, p);
+                }
+                last_err = r;
+            }
         }
     } else if mode.width >= mode.height
         && cur_h > cur_w
         && (cur_w, cur_h) != (mode.height, mode.width)
+        && try_apply_candidate(
+            gdi_name,
+            &name,
+            prev.as_ref(),
+            cur_h,
+            cur_w,
+            mode.hz,
+            DisplayOrientation::Default,
+        )
+        .is_ok()
     {
-        let r1 = try_change_mode(&name, prev.as_ref(), cur_h, cur_w, mode.hz, DMDO_DEFAULT);
-        if r1 == DISP_CHANGE_SUCCESSFUL {
-            let mid = current_devmode(gdi_name);
-            let r2 = try_change_mode(
-                &name,
-                mid.as_ref().or(prev.as_ref()),
-                mode.width,
-                mode.height,
-                mode.hz,
-                DMDO_DEFAULT,
-            );
-            if r2 == DISP_CHANGE_SUCCESSFUL {
+        let mid = current_devmode(gdi_name);
+        match try_apply_candidate(
+            gdi_name,
+            &name,
+            mid.as_ref().or(prev.as_ref()),
+            mode.width,
+            mode.height,
+            mode.hz,
+            DisplayOrientation::Default,
+        ) {
+            Ok(()) => {
+                info!(
+                    gdi_name,
+                    width = mode.width,
+                    height = mode.height,
+                    hz = mode.hz,
+                    orientation = ?DisplayOrientation::Default,
+                    "switched virtual display mode via portrait intermediate"
+                );
                 return Ok(());
             }
-            if let Some(p) = prev.as_ref() {
-                restore_devmode(&name, p);
+            Err(r) => {
+                if let Some(p) = prev.as_ref() {
+                    restore_devmode(gdi_name, &name, p);
+                }
+                last_err = r;
             }
-            last_err = r2;
         }
     }
-    ensure!(
-        last_err == DISP_CHANGE_SUCCESSFUL,
-        "can't set the virtual display {} to {}x{} ({})",
+    if let Some(p) = prev.as_ref()
+        && !devmode_matches(gdi_name, cur_w, cur_h)
+    {
+        restore_devmode(gdi_name, &name, p);
+    }
+    warn!(
+        gdi_name,
+        target_w = mode.width,
+        target_h = mode.height,
+        target_hz = mode.hz,
+        cur_w,
+        cur_h,
+        enumerated = %describe_enumerated_modes(&name),
+        "can't switch virtual display mode"
+    );
+    bail!(
+        "can't set the virtual display {} to {}x{} (last GDI status {})",
         gdi_name,
         mode.width,
         mode.height,
         last_err.0
     );
-    Ok(())
 }
 
 pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
