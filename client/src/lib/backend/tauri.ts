@@ -19,6 +19,10 @@ import type {
   GpuStatus,
   LockVerifyResult,
   LoginOutcome,
+  LogsBackend,
+  LogsExportResult,
+  LogSourceId,
+  LogsSnapshot,
   MainNavTab,
   OwnedDevice,
   PopoutFrames,
@@ -179,6 +183,20 @@ const remoteWindow: RemoteWindowBridge = {
   onDevicesChanged: (cb) => unlistenLater(listen<SavedDevice[]>("devices-changed", (e) => cb(e.payload))),
 };
 
+const logs: LogsBackend = {
+  read: (source?: LogSourceId, maxBytes?: number) =>
+    invoke<LogsSnapshot>("logs_read", {
+      ...(source !== undefined ? { source } : {}),
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+    }),
+  export: (source?: LogSourceId) =>
+    invoke<LogsExportResult>("logs_export", {
+      ...(source !== undefined ? { source } : {}),
+    }),
+  clear: () => invoke<LogsSnapshot>("logs_clear"),
+  reveal: (target) => invoke<void>("logs_reveal", { target }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
@@ -189,6 +207,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly gpuSettings = gpuSettings;
   readonly account = account;
   readonly settings = clientSettings;
+  readonly logs = logs;
 
   constructor() {
     super(() => invoke<string>("console_url"));

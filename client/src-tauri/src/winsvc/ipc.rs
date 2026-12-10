@@ -132,6 +132,7 @@ pub enum ToAgent {
     },
     RefreshGpus,
     RefreshDrivers,
+    ClearLogs,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -736,6 +737,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             .await
             {
                 warn!("can't refresh driver status: {e}");
+            }
+        }
+        ToAgent::ClearLogs => {
+            if let Err(e) =
+                tokio::task::spawn_blocking(crate::logs::clear_service_logs_in_agent).await
+            {
+                warn!("can't clear service logs: {e}");
             }
         }
     }

@@ -17,6 +17,7 @@ mod fullscreen;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
+mod logs;
 mod pointer;
 mod popout;
 mod single_instance;
@@ -2335,6 +2336,53 @@ fn settings_lock_app(app: AppHandle, state: tauri::State<'_, AppState>) -> bool 
     true
 }
 
+#[tauri::command]
+async fn logs_read(
+    state: tauri::State<'_, AppState>,
+    source: Option<String>,
+    max_bytes: Option<u64>,
+) -> Result<logs::LogsSnapshot, Problem> {
+    state.ensure_unlocked()?;
+    let service_mode = state.service_mode;
+    run_blocking_problem(move || logs::read_snapshot(service_mode, source.as_deref(), max_bytes))
+        .await
+}
+
+#[tauri::command]
+async fn logs_export(
+    state: tauri::State<'_, AppState>,
+    source: Option<String>,
+) -> Result<logs::LogsExportResult, Problem> {
+    state.ensure_unlocked()?;
+    let service_mode = state.service_mode;
+    run_blocking_problem(move || logs::export_logs(service_mode, source.as_deref())).await
+}
+
+#[tauri::command]
+async fn logs_clear(state: tauri::State<'_, AppState>) -> Result<logs::LogsSnapshot, Problem> {
+    state.ensure_unlocked()?;
+    let service_mode = state.service_mode;
+    #[cfg(windows)]
+    let cleared_service = if service_mode {
+        send_to_service(&state, winsvc::ipc::ToAgent::ClearLogs).is_ok()
+    } else {
+        false
+    };
+    run_blocking_problem(move || logs::clear_local_logs(service_mode)).await?;
+    #[cfg(windows)]
+    if cleared_service {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    run_blocking_problem(move || logs::read_snapshot(service_mode, None, None)).await
+}
+
+#[tauri::command]
+async fn logs_reveal(state: tauri::State<'_, AppState>, target: String) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
+    let service_mode = state.service_mode;
+    run_blocking_problem(move || logs::reveal(service_mode, &target)).await
+}
+
 pub fn run() {
     #[cfg(windows)]
     winsvc::forget_installer_env();
@@ -2349,9 +2397,11 @@ pub fn run() {
     if let Some(code) = host::virtual_display::cli() {
         std::process::exit(code);
     }
-    init_logging();
     #[cfg(windows)]
     let service_mode = winsvc::installed_here();
+    #[cfg(not(windows))]
+    let service_mode = false;
+    init_logging(service_mode);
     #[cfg(all(windows, not(debug_assertions)))]
     if !service_mode {
         winsvc::show_not_installed();
@@ -2361,8 +2411,6 @@ pub fn run() {
     if !service_mode {
         host::capture::ignore_gpu_preference();
     }
-    #[cfg(not(windows))]
-    let service_mode = false;
     let update_target = update::Target::detect(service_mode);
     let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
     let Some(instance) = single_instance::acquire(!background) else {
@@ -2489,6 +2537,10 @@ pub fn run() {
             settings_test_proxy,
             settings_host_action,
             settings_lock_app,
+            logs_read,
+            logs_export,
+            logs_clear,
+            logs_reveal,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2860,13 +2912,8 @@ fn record_login_item(s: login_item::State) {
     }
 }
 
-fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
+fn init_logging(service_mode: bool) {
+    logs::init(logs::LogRole::App, service_mode, false);
 }
 
 #[cfg(target_os = "linux")]

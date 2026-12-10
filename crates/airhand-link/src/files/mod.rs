@@ -132,9 +132,24 @@ impl Files {
 
     pub async fn await_ready(&self, wait: Duration) -> bool {
         let mut rx = self.0.pending.subscribe();
-        tokio::time::timeout(wait, rx.wait_for(Option::is_none))
+        let expected = *rx.borrow();
+        if expected.is_none() {
+            return true;
+        }
+        if tokio::time::timeout(wait, rx.wait_for(Option::is_none))
             .await
             .is_ok()
+        {
+            return true;
+        }
+        self.0.pending.send_if_modified(|p| {
+            let timed_out = *p == expected;
+            if timed_out {
+                *p = None;
+            }
+            timed_out
+        });
+        false
     }
 
     pub fn awaiting_ready(&self) -> bool {

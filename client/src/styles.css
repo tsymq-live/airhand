@@ -4031,3 +4031,229 @@ input[type="range"].settings-range {
   border-color: var(--md-primary);
   color: #ffffff;
 }
+.settings-about-trigger {
+  user-select: none;
+  cursor: default;
+}
+.log-modal {
+  width: min(880px, calc(100vw - 36px));
+  height: min(82vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px 22px 18px;
+}
+.log-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.log-modal-head h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.log-modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.log-usage-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #f1f4f8;
+  border: 1px solid #e1e6ec;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: #44505c;
+  font-variant-numeric: tabular-nums;
+}
+.log-close-btn {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #5f6368;
+  cursor: pointer;
+}
+.log-close-btn:hover {
+  background: #f1f3f4;
+  color: #1f2328;
+}
+.log-modal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #f7f9fb;
+  border: 1px solid #e8edf2;
+}
+.log-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: #52606d;
+}
+.log-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.log-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 9px;
+  background: #f1f4f8;
+  border: 1px solid #e2e7ed;
+}
+.log-pill {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.log-pill:hover {
+  color: #1f2328;
+}
+.log-pill.active {
+  background: #ffffff;
+  color: var(--md-primary);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+.log-search {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 160px;
+  display: flex;
+  align-items: center;
+}
+.log-search-icon {
+  position: absolute;
+  left: 9px;
+  color: #7b8794;
+  pointer-events: none;
+}
+.log-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid #dde3ea;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 12.5px;
+  outline: none;
+}
+.log-search input:focus {
+  border-color: var(--md-primary);
+}
+.log-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff8e6;
+  border: 1px solid #f4deb0;
+  color: #7c5206;
+  font-size: 12px;
+}
+.log-viewport {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  border-radius: 12px;
+  border: 1px solid #dfe5ec;
+  background: #11161d;
+  color: #dbe4ee;
+  padding: 10px 12px;
+  user-select: text;
+}
+.log-pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-line.warn {
+  color: #f6c967;
+}
+.log-line.error {
+  color: #ff8080;
+}
+.log-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #8b98a6;
+  font-size: 13px;
+}
+.log-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.log-status.ok {
+  background: #eefaf2;
+  border: 1px solid #c3e8cf;
+  color: #156c3b;
+}
+.log-status.error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+.log-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.log-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.log-foot-left,
+.log-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.log-export-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+

@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_link::debug::{HostPlatformDebug, HostPlatformSnapshot, HostStreamMetrics};
 use airhand_link::flow::Flow;
@@ -218,6 +218,50 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     result
 }
 
+struct BgTask<T>(Option<tokio::task::JoinHandle<T>>);
+
+impl<T> Default for BgTask<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> BgTask<T> {
+    fn is_running(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn start<F>(&mut self, fut: F)
+    where
+        F: std::future::Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.cancel();
+        self.0 = Some(tokio::spawn(fut));
+    }
+
+    fn cancel(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+
+    async fn next(&mut self) -> Result<T, tokio::task::JoinError> {
+        let Some(handle) = self.0.as_mut() else {
+            return std::future::pending().await;
+        };
+        let res = handle.await;
+        self.0 = None;
+        res
+    }
+}
+
+impl<T> Drop for BgTask<T> {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 struct Desktop {
     session_id: u64,
     identity: Option<(
@@ -239,11 +283,14 @@ struct Desktop {
     clip: ClipSync,
     clip_changes: watch::Receiver<u64>,
     clip_tick: Interval,
+    clip_offer: BgTask<Option<Arc<dyn airhand_link::files::Provider>>>,
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
     display_tick: Interval,
+    display_probe: BgTask<(Vec<DisplayInfo>, Option<String>)>,
     missing: (bool, bool),
     mic: Mic,
+    mic_probe: BgTask<mic::Status>,
     screens: Lease,
     privacy_changes: watch::Receiver<Privacy>,
     virtual_changes: watch::Receiver<u64>,
@@ -263,6 +310,8 @@ struct Desktop {
     gamepad_changes: watch::Receiver<gamepad::Status>,
     gamepad_sent: Option<gamepad::Status>,
     gamepad_tick: Interval,
+    gamepad_probe: BgTask<gamepad::Status>,
+    first_input_logged: bool,
     debug_state: Arc<Mutex<DesktopDebugState>>,
 }
 
@@ -288,16 +337,20 @@ impl Mic {
 
 enum Tick {
     Clipboard,
+    ClipFilesReady(Option<Arc<dyn airhand_link::files::Provider>>),
     Audio(Option<String>),
     Permissions,
     Displays,
+    DisplaysProbed(Vec<DisplayInfo>, Option<String>),
     Mic(mic::Status),
     MicCheck,
+    MicProbed(mic::Status),
     Privacy,
     VirtualDisplay,
     Awdl,
     Gamepad,
     GamepadCheck,
+    GamepadProbed(gamepad::Status),
 }
 
 impl Desktop {
@@ -317,6 +370,7 @@ impl Desktop {
             gamepad_changes: gamepad::status_changes(),
             gamepad_sent: None,
             gamepad_tick: ticker(GAMEPAD_CHECK),
+            gamepad_probe: BgTask::default(),
             out: senders.out,
             video: senders.video,
             audio: senders.audio,
@@ -331,9 +385,11 @@ impl Desktop {
             clip,
             clip_changes,
             clip_tick: ticker(clipboard::POLL),
+            clip_offer: BgTask::default(),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
+            display_probe: BgTask::default(),
             missing: (false, false),
             mic: Mic {
                 input: Arc::default(),
@@ -344,6 +400,7 @@ impl Desktop {
                 tick: ticker(MIC_CHECK),
                 _session: MicSession::new(session_id),
             },
+            mic_probe: BgTask::default(),
             privacy_changes: screens.privacy_changes(),
             virtual_changes: screens.virtual_display_changes(),
             display_changes: screens.display_changes(),
@@ -364,6 +421,7 @@ impl Desktop {
             }),
             awdl_told: false,
             presence,
+            first_input_logged: false,
             debug_state: {
                 let (hostname, os) = crate::sysinfo::host_identity();
                 Arc::new(Mutex::new(DesktopDebugState {
@@ -572,6 +630,88 @@ impl Desktop {
         self.debug_state.lock().unwrap().audio_enabled = true;
         Ok(())
     }
+
+    fn start_mic_probe(&mut self) {
+        if self.mic_probe.is_running() {
+            return;
+        }
+        let session_id = self.session_id;
+        self.mic_probe.start(async move {
+            let started = Instant::now();
+            let status = mic::probe(session_id).await;
+            if started.elapsed() > Duration::from_millis(500) {
+                warn!(
+                    session_id,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    state = ?status.0,
+                    "mic probe was slow"
+                );
+            }
+            status
+        });
+    }
+
+    fn start_gamepad_probe(&mut self) {
+        if self.gamepad_probe.is_running() {
+            return;
+        }
+        let session_id = self.session_id;
+        self.gamepad_probe.start(async move {
+            let started = Instant::now();
+            let status = tokio::task::spawn_blocking(gamepad::probe)
+                .await
+                .unwrap_or_else(|_| gamepad::status());
+            if started.elapsed() > Duration::from_millis(500) {
+                warn!(
+                    session_id,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    state = ?status.0,
+                    "gamepad probe was slow"
+                );
+            }
+            status
+        });
+    }
+
+    fn start_display_probe(&mut self) {
+        if self.display_probe.is_running() {
+            return;
+        }
+        let session_id = self.session_id;
+        self.display_probe.start(async move {
+            let started = Instant::now();
+            let res = tokio::task::spawn_blocking(|| {
+                super::unlock::observe_session_state();
+                (capture::displays(), virtual_display::filling_in())
+            })
+            .await
+            .unwrap_or_default();
+            if started.elapsed() > Duration::from_millis(500) {
+                warn!(
+                    session_id,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "display probe was slow"
+                );
+            }
+            res
+        });
+    }
+
+    fn start_clip_offer(&mut self, paths: Vec<std::path::PathBuf>) {
+        let session_id = self.session_id;
+        self.clip_offer.start(async move {
+            let started = Instant::now();
+            let provider = super::clip_provider(paths).await;
+            if started.elapsed() > Duration::from_secs(2) {
+                warn!(
+                    session_id,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "clipboard file provider was slow"
+                );
+            }
+            provider
+        });
+    }
 }
 
 impl Platform for Desktop {
@@ -656,14 +796,10 @@ impl Platform for Desktop {
         if start.audio {
             self.subscribe_audio()?;
         }
-        let status = mic::probe(self.session_id).await;
-        self.send_mic(status)?;
         self.send_privacy()?;
         self.send_virtual_display().await?;
-        let status = tokio::task::spawn_blocking(gamepad::probe)
-            .await
-            .unwrap_or_else(|_| gamepad::status());
-        self.send_gamepad(status)?;
+        self.start_mic_probe();
+        self.start_gamepad_probe();
         Ok(())
     }
 
@@ -697,6 +833,24 @@ impl Platform for Desktop {
                 }
                 if !events.is_empty() {
                     let displays = self.stream_displays();
+                    if !self.first_input_logged {
+                        self.first_input_logged = true;
+                        #[cfg(windows)]
+                        info!(
+                            session_id = self.session_id,
+                            displays = displays.len(),
+                            desktop = ?super::desktop::current_name(),
+                            secure = super::desktop::input_is_secure(),
+                            agent = crate::winsvc::is_agent(),
+                            "first remote input batch received"
+                        );
+                        #[cfg(not(windows))]
+                        info!(
+                            session_id = self.session_id,
+                            displays = displays.len(),
+                            "first remote input batch received"
+                        );
+                    }
                     self.injector.handle(events, &displays);
                 }
             }
@@ -760,10 +914,12 @@ impl Platform for Desktop {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
                     self.open_mic()?;
+                    if self.mic.lease.is_some() {
+                        self.mic_probe.cancel();
+                    }
                 } else if !enabled {
                     self.mic.lease = None;
-                    let status = mic::probe(self.session_id).await;
-                    self.send_mic(status)?;
+                    self.start_mic_probe();
                 }
             }
             Request::UnlockPin(pin) => {
@@ -822,12 +978,15 @@ impl Platform for Desktop {
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
             Ok(()) = self.clip_changes.changed() => Tick::Clipboard,
+            Ok(provider) = self.clip_offer.next() => Tick::ClipFilesReady(provider),
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
+            Ok((now, fill_in)) = self.display_probe.next() => Tick::DisplaysProbed(now, fill_in),
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
+            Ok(status) = self.mic_probe.next() => Tick::MicProbed(status),
             _ = self.privacy_changes.changed() => Tick::Privacy,
             _ = self.virtual_changes.changed() => Tick::VirtualDisplay,
             _ = self.display_changes.changed() => Tick::Displays,
@@ -836,6 +995,7 @@ impl Platform for Desktop {
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
+            Ok(status) = self.gamepad_probe.next() => Tick::GamepadProbed(status),
         }
     }
 
@@ -844,6 +1004,7 @@ impl Platform for Desktop {
         match tick {
             Tick::Clipboard => {
                 if !crate::client_settings::allow_clipboard_sync() {
+                    self.clip_offer.cancel();
                     self.clip.skip_current();
                     if let Some(f) = &self.files {
                         f.remote_cleared();
@@ -852,6 +1013,7 @@ impl Platform for Desktop {
                 }
                 match self.clip.poll() {
                     Some(Clip::Text(text)) => {
+                        self.clip_offer.cancel();
                         if let Some(f) = &self.files {
                             f.withdraw();
                         }
@@ -860,18 +1022,25 @@ impl Platform for Desktop {
                         }
                     }
                     Some(Clip::Image { png, .. }) => {
+                        self.clip_offer.cancel();
                         if let Some(f) = &self.files {
                             f.offer_image(png);
                         }
                     }
                     Some(Clip::Files(paths)) => {
-                        if let Some(f) = self.files.clone()
-                            && let Some(provider) = super::clip_provider(paths).await
-                        {
-                            f.offer(provider);
+                        if self.files.is_some() {
+                            self.start_clip_offer(paths);
                         }
                     }
                     None => {}
+                }
+            }
+            Tick::ClipFilesReady(provider) => {
+                if crate::client_settings::allow_clipboard_sync()
+                    && let Some(f) = &self.files
+                    && let Some(provider) = provider
+                {
+                    f.offer(provider);
                 }
             }
             Tick::Audio(failure) => {
@@ -894,12 +1063,9 @@ impl Platform for Desktop {
                 }
             }
             Tick::Displays => {
-                let (now, fill_in) = tokio::task::spawn_blocking(|| {
-                    super::unlock::observe_session_state();
-                    (capture::displays(), virtual_display::filling_in())
-                })
-                .await
-                .unwrap_or_default();
+                self.start_display_probe();
+            }
+            Tick::DisplaysProbed(now, fill_in) => {
                 if !now.is_empty() && now != self.displays {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
                     info!(session_id, ?now, view = ?next, "displays changed");
@@ -917,7 +1083,10 @@ impl Platform for Desktop {
                 self.send_gamepad(status)?;
             }
             Tick::GamepadCheck => {
-                let _ = tokio::task::spawn_blocking(gamepad::probe).await;
+                self.start_gamepad_probe();
+            }
+            Tick::GamepadProbed(status) => {
+                self.send_gamepad(status)?;
             }
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)
@@ -933,8 +1102,15 @@ impl Platform for Desktop {
             Tick::MicCheck => {
                 if self.mic.wanted {
                     self.open_mic()?;
+                    if self.mic.lease.is_some() {
+                        self.mic_probe.cancel();
+                    }
                 } else {
-                    let status = mic::probe(self.session_id).await;
+                    self.start_mic_probe();
+                }
+            }
+            Tick::MicProbed(status) => {
+                if self.mic.lease.is_none() {
                     self.send_mic(status)?;
                 }
             }
@@ -960,6 +1136,10 @@ impl Platform for Desktop {
 
     async fn stop(mut self) {
         self.injector.cancel();
+        self.clip_offer.cancel();
+        self.display_probe.cancel();
+        self.mic_probe.cancel();
+        self.gamepad_probe.cancel();
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
         }
