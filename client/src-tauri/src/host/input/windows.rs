@@ -1,6 +1,10 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use tracing::warn;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
@@ -14,14 +18,87 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::keymap::{self, Key};
+use crate::host::desktop::FollowOutcome;
 
 pub(crate) const INJECTED: usize = 0x4169_7248;
+const SEND_WARN_INTERVAL: Duration = Duration::from_secs(5);
+const RESPAWN_COOLDOWN: Duration = Duration::from_secs(2);
+
+enum WinOp {
+    AbsMove {
+        display: DisplayInfo,
+        x: f32,
+        y: f32,
+    },
+    Raw(INPUT),
+}
+
+struct CleanWorker {
+    tx: Option<mpsc::Sender<Vec<WinOp>>>,
+    busy: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CleanWorker {
+    fn spawn() -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Vec<WinOp>>();
+        let busy = Arc::new(AtomicBool::new(false));
+        let worker_busy = busy.clone();
+        let handle = std::thread::Builder::new()
+            .name("airhand-input-clean".into())
+            .spawn(move || {
+                let mut batch = Vec::new();
+                let mut last_send_warn = None;
+                while let Ok(ops) = rx.recv() {
+                    if let FollowOutcome::SetFailed { busy: true } =
+                        crate::host::desktop::follow_detailed()
+                    {
+                        worker_busy.store(true, Ordering::Release);
+                        break;
+                    }
+                    resolve_ops(ops, &mut batch);
+                    send_inputs(&batch, &mut last_send_warn);
+                    batch.clear();
+                }
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            busy,
+            handle: Some(handle),
+        })
+    }
+
+    fn needs_respawn(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
+            || self.handle.as_ref().is_some_and(|h| h.is_finished())
+    }
+
+    fn send(&self, ops: Vec<WinOp>) -> Result<(), Vec<WinOp>> {
+        match &self.tx {
+            Some(tx) => tx.send(ops).map_err(|e| e.0),
+            None => Err(ops),
+        }
+    }
+}
+
+impl Drop for CleanWorker {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct WinInjector {
     keys: HashSet<Key>,
     buttons: HashSet<MouseButton>,
+    ops: Vec<WinOp>,
     batch: Vec<INPUT>,
+    last_send_warn: Option<Instant>,
+    fallback_worker: Option<CleanWorker>,
+    last_respawn: Option<Instant>,
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -108,25 +185,76 @@ fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (i32, i32) {
     (nx.clamp(0, 65535), ny.clamp(0, 65535))
 }
 
+fn resolve_ops(ops: impl IntoIterator<Item = WinOp>, batch: &mut Vec<INPUT>) {
+    batch.clear();
+    for op in ops {
+        match op {
+            WinOp::AbsMove { display, x, y } => {
+                let (nx, ny) = to_absolute(&display, x, y);
+                batch.push(mouse(
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    nx,
+                    ny,
+                    0,
+                ));
+            }
+            WinOp::Raw(input) => batch.push(input),
+        }
+    }
+}
+
+fn send_inputs(batch: &[INPUT], last_send_warn: &mut Option<Instant>) {
+    if batch.is_empty() {
+        return;
+    }
+    let cb = std::mem::size_of::<INPUT>() as i32;
+    let mut failed: Option<(usize, u32, std::io::Error)> = None;
+    crate::host::dpi_aware(|| {
+        for chunk in batch.chunks(256) {
+            unsafe {
+                let sent = SendInput(chunk, cb);
+                if sent != chunk.len() as u32 && failed.is_none() {
+                    failed = Some((chunk.len(), sent, std::io::Error::last_os_error()));
+                }
+            }
+        }
+    });
+    if let Some((requested, sent, err)) = failed {
+        let now = Instant::now();
+        let should_warn =
+            last_send_warn.is_none_or(|prev| now.duration_since(prev) >= SEND_WARN_INTERVAL);
+        if should_warn {
+            *last_send_warn = Some(now);
+            warn!(
+                requested,
+                sent,
+                desktop = ?crate::host::desktop::current_name(),
+                secure = crate::host::desktop::input_is_secure(),
+                agent = crate::winsvc::is_agent(),
+                error = %err,
+                "SendInput did not deliver all events"
+            );
+        }
+    }
+}
+
 impl WinInjector {
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
-        self.batch.clear();
+        self.ops.clear();
         for ev in events {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
                     if !x.is_finite() || !y.is_finite() {
                         continue;
                     }
-                    let (nx, ny) = to_absolute(display, *x, *y);
-                    self.batch.push(mouse(
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                        nx,
-                        ny,
-                        0,
-                    ));
+                    self.ops.push(WinOp::AbsMove {
+                        display: display.clone(),
+                        x: *x,
+                        y: *y,
+                    });
                 }
                 InputEvent::MouseDelta { dx, dy } => {
-                    self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
+                    self.ops.push(WinOp::Raw(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0)));
                 }
                 InputEvent::MouseButton { button, down } => {
                     if !button.is_known() {
@@ -138,16 +266,20 @@ impl WinInjector {
                         self.buttons.remove(button);
                     }
                     let (f, data) = button_flags(*button, *down);
-                    self.batch.push(mouse(f, 0, 0, data));
+                    self.ops.push(WinOp::Raw(mouse(f, 0, 0, data)));
                 }
                 InputEvent::Wheel { dx, dy } => {
                     if *dy != 0 {
-                        self.batch
-                            .push(mouse(MOUSEEVENTF_WHEEL, 0, 0, *dy as i32 as u32));
+                        self.ops
+                            .push(WinOp::Raw(mouse(MOUSEEVENTF_WHEEL, 0, 0, *dy as i32 as u32)));
                     }
                     if *dx != 0 {
-                        self.batch
-                            .push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, *dx as i32 as u32));
+                        self.ops.push(WinOp::Raw(mouse(
+                            MOUSEEVENTF_HWHEEL,
+                            0,
+                            0,
+                            *dx as i32 as u32,
+                        )));
                     }
                 }
                 InputEvent::Key { code, down } => {
@@ -159,13 +291,16 @@ impl WinInjector {
                     } else if !self.keys.remove(&k) {
                         continue;
                     }
-                    self.batch.push(key_input(k, *down));
+                    self.ops.push(WinOp::Raw(key_input(k, *down)));
                 }
                 InputEvent::Text { text } => {
                     for unit in text.encode_utf16() {
-                        self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                        self.batch
-                            .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                        self.ops.push(WinOp::Raw(keybd(0, unit, KEYEVENTF_UNICODE)));
+                        self.ops.push(WinOp::Raw(keybd(
+                            0,
+                            unit,
+                            KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        )));
                     }
                 }
                 InputEvent::ReleaseAll => self.push_release_all(),
@@ -180,33 +315,82 @@ impl WinInjector {
 
     fn push_release_all(&mut self) {
         for k in std::mem::take(&mut self.keys) {
-            self.batch.push(key_input(k, false));
+            self.ops.push(WinOp::Raw(key_input(k, false)));
         }
         for b in std::mem::take(&mut self.buttons) {
             let (f, data) = button_flags(b, false);
-            self.batch.push(mouse(f, 0, 0, data));
+            self.ops.push(WinOp::Raw(mouse(f, 0, 0, data)));
         }
     }
 
     pub fn release_all(&mut self) {
-        self.batch.clear();
+        self.ops.clear();
         self.push_release_all();
         self.flush();
     }
 
     fn flush(&mut self) {
-        if self.batch.is_empty() {
+        if self.ops.is_empty() {
             return;
         }
-        crate::host::desktop::follow();
-        let cb = std::mem::size_of::<INPUT>() as i32;
-        crate::host::dpi_aware(|| {
-            for chunk in self.batch.chunks(256) {
-                unsafe {
-                    SendInput(chunk, cb);
+        if let Some(worker) = self.fallback_worker.as_ref()
+            && worker.needs_respawn()
+        {
+            self.fallback_worker = None;
+            if self
+                .last_respawn
+                .is_none_or(|prev| prev.elapsed() >= RESPAWN_COOLDOWN)
+            {
+                self.last_respawn = Some(Instant::now());
+                match CleanWorker::spawn() {
+                    Ok(fresh) => {
+                        warn!("clean input worker hit ERROR_BUSY; respawned clean input worker");
+                        self.fallback_worker = Some(fresh);
+                    }
+                    Err(e) => {
+                        warn!("failed to respawn clean input worker: {e}");
+                    }
                 }
             }
-        });
+        }
+        if let Some(worker) = self.fallback_worker.as_ref() {
+            let ops = std::mem::take(&mut self.ops);
+            match worker.send(ops) {
+                Ok(()) => return,
+                Err(ops) => {
+                    self.fallback_worker = None;
+                    self.ops = ops;
+                }
+            }
+        }
+        if matches!(
+            crate::host::desktop::follow_detailed(),
+            FollowOutcome::SetFailed { busy: true }
+        ) && self
+            .last_respawn
+            .is_none_or(|prev| prev.elapsed() >= RESPAWN_COOLDOWN)
+        {
+            self.last_respawn = Some(Instant::now());
+            match CleanWorker::spawn() {
+                Ok(worker) => {
+                    warn!(
+                        "input thread hit ERROR_BUSY switching desktops; delegating to a clean input worker thread"
+                    );
+                    let ops = std::mem::take(&mut self.ops);
+                    if let Err(ops) = worker.send(ops) {
+                        self.ops = ops;
+                    } else {
+                        self.fallback_worker = Some(worker);
+                        return;
+                    }
+                }
+                Err(e) => {
+                    warn!("failed to spawn clean input worker: {e}");
+                }
+            }
+        }
+        resolve_ops(self.ops.drain(..), &mut self.batch);
+        send_inputs(&self.batch, &mut self.last_send_warn);
         self.batch.clear();
     }
 }

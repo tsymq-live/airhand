@@ -55,7 +55,7 @@ unsafe impl Sync for SendHandle {}
 static GLOBALS: OnceLock<Globals> = OnceLock::new();
 
 pub fn run() -> i32 {
-    super::init_debug_logging();
+    crate::logs::init(crate::logs::LogRole::Service, true, true);
     let mut name: Vec<u16> = SERVICE_NAME.encode_utf16().chain([0]).collect();
     let table = [
         SERVICE_TABLE_ENTRYW {

@@ -31,6 +31,7 @@ markPlatform();
 
 const AuthDialog = lazy(() => import("./components/AuthDialog").then((m) => ({ default: m.AuthDialog })));
 const GridView = lazy(() => import("./components/GridView").then((m) => ({ default: m.GridView })));
+const LogViewerModal = lazy(() => import("./components/LogViewerModal").then((m) => ({ default: m.LogViewerModal })));
 const Popouts = lazy(() => import("./components/PopoutView").then((m) => ({ default: m.Popouts })));
 const SessionView = lazy(() => import("./components/SessionView").then((m) => ({ default: m.SessionView })));
 const TerminalView = lazy(() => import("./components/TerminalView").then((m) => ({ default: m.TerminalView })));
@@ -46,6 +47,7 @@ function Console() {
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
   const appLocked = useStore((s) => s.appLocked);
+  const logViewerOpen = useStore((s) => s.logViewerOpen);
   const keyboardSettings = useStore((s) => s.settings?.keyboard);
   const serverState = useStore((s) => s.server.state);
   const hasHostCode = useStore((s) => Boolean(s.settings?.host.code));
@@ -54,6 +56,7 @@ function Console() {
   const showAuthDialog = useStore((s) =>
     Boolean(s.authModal) || Boolean(s.account?.pendingTicket && !(s.account?.signedIn && s.account?.user)),
   );
+  const showLogViewer = logViewerOpen && !appLocked && Boolean(api.logs);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -256,6 +259,11 @@ function Console() {
       {showAuthDialog && (
         <Suspense fallback={null}>
           <AuthDialog />
+        </Suspense>
+      )}
+      {showLogViewer && (
+        <Suspense fallback={null}>
+          <LogViewerModal />
         </Suspense>
       )}
       <AppLockOverlay />

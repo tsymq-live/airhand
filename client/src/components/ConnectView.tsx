@@ -11,6 +11,7 @@ import {
 import { bestCodec } from "../lib/codec";
 import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
+import { createTapTrigger } from "../lib/logs";
 import { PAIRING_PROBLEMS, problemText, sessionStateText } from "../lib/messages";
 import { APP_VERSION, NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
@@ -64,6 +65,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   const tab = useStore((s) => s.homeTab);
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const updateAvailable = useStore((s) => s.update?.enabled && s.update.state === "available");
+  const aboutTapRef = useRef(createTapTrigger(5, 1500));
 
   useEffect(() => {
     const st = store.get();
@@ -101,7 +103,16 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
               <IconLock size={16} /><span className="home-about-text"><span className="home-about-title">{t("settings.security.lockNow")}</span></span>
             </button>
           )}
-          <button type="button" className="home-about" onClick={() => store.openSettings("about")}>
+          <button
+            type="button"
+            className="home-about settings-about-trigger"
+            onClick={() => {
+              store.openSettings("about");
+              if (api.logs && aboutTapRef.current.tap()) {
+                store.openLogViewer();
+              }
+            }}
+          >
             <IconInfo size={16} />
             <span className="home-about-text"><span className="home-about-title">{t("home.nav.about")}</span><span className="home-about-ver">v{app?.version ?? APP_VERSION}</span></span>
           </button>

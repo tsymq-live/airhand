@@ -543,7 +543,7 @@ async fn read_all(r: Readers) -> Result<()> {
             };
             match m {
                 ControllerDatagram::Ping { t } => {
-                    clock.lock().unwrap().stale(t, Instant::now());
+                    clock.lock().unwrap().observe_ping(t, Instant::now());
                 }
                 ControllerDatagram::Echo { t } => {
                     let _ = echoes.try_send((via, t));
@@ -636,7 +636,10 @@ async fn read_all(r: Readers) -> Result<()> {
                 ControllerMsg::Input { t, events } => {
                     let stale = clock.lock().unwrap().stale(t, Instant::now());
                     if !stale {
-                        released = false;
+                        if released {
+                            info!(session_id, "input stream recovered from late arrival");
+                            released = false;
+                        }
                         ControllerMsg::Input { t, events }
                     } else {
                         if !released {

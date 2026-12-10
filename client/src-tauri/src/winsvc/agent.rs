@@ -20,7 +20,7 @@ fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    super::init_debug_logging();
+    crate::logs::init(crate::logs::LogRole::HostAgent, true, true);
     crate::enable_dpi_awareness();
     crate::host::capture::ignore_gpu_preference();
 

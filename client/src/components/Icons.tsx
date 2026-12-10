@@ -63,6 +63,7 @@ export const IconMail = mk(<><rect x="3" y="5" width="18" height="14" rx="2" /><
 export const IconGlobe = mk(<><circle cx="12" cy="12" r="9" /><path d="M3.5 9h17M3.5 15h17" /><ellipse cx="12" cy="12" rx="4" ry="9" /></>);
 export const IconMoon = mk(<path d="M20.2 14.4A8.2 8.2 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6z" />);
 export const IconTrash = mk(<><path d="M4 7h16M9 7V4.8c0-.5.4-.8.8-.8h4.4c.4 0 .8.3.8.8V7M6.8 7l.8 11.4a1.6 1.6 0 0 0 1.6 1.6h5.6a1.6 1.6 0 0 0 1.6-1.6L17.2 7M10 11v5M14 11v5" /></>);
+export const IconDownload = mk(<><path d="M12 4v11M7.5 11.5L12 16l4.5-4.5M4.5 19.5h15" /></>);
 
 export const IconWinMinimize = () => win(<path d="M0 5h10" />);
 export const IconWinMaximize = () => win(<rect x="0.5" y="0.5" width="9" height="9" rx="1.2" />);

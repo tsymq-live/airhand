@@ -427,8 +427,43 @@ export interface Backend {
   readonly gpuSettings?: GpuSettings;
   readonly account?: AccountBackend;
   readonly settings?: ClientSettingsBackend;
+  readonly logs?: LogsBackend;
   onDeviceStatus(cb: (u: DeviceStatusUpdate) => void): () => void;
   onServerMeta(cb: (m: ServerMeta) => void): () => void;
+}
+
+export type LogSourceId = "all" | "app" | "host" | "service";
+
+export interface LogSourceSummary {
+  id: string;
+  path: string;
+  bytes: number;
+  maxBytes: number;
+  exists: boolean;
+}
+
+export interface LogsSnapshot {
+  source: string;
+  sources: LogSourceSummary[];
+  totalBytes: number;
+  maxBytes: number;
+  content: string;
+  truncated: boolean;
+  returnedBytes: number;
+  logDir: string;
+}
+
+export interface LogsExportResult {
+  path: string;
+  fileName: string;
+  bytes: number;
+}
+
+export interface LogsBackend {
+  read(source?: LogSourceId, maxBytes?: number): Promise<LogsSnapshot>;
+  export(source?: LogSourceId): Promise<LogsExportResult>;
+  clear(): Promise<LogsSnapshot>;
+  reveal(target: "logDir" | "lastExport"): Promise<void>;
 }
 
 export interface DisplaySettings {

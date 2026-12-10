@@ -80,6 +80,7 @@ interface State {
   cloud: CloudDevicesSnapshot | null;
   cloudLoading: boolean;
   cloudError: string | null;
+  logViewerOpen: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -165,6 +166,7 @@ let state: State = {
   cloud: null,
   cloudLoading: false,
   cloudError: null,
+  logViewerOpen: false,
 };
 
 const listeners = new Set<() => void>();
@@ -280,7 +282,7 @@ export const store = {
     if (localCursor !== prev.localCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   setAppLocked: (appLocked: boolean) => {
-    set({ appLocked });
+    set({ appLocked, ...(appLocked ? { logViewerOpen: false } : {}) });
     for (const s of state.sessions) {
       if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
         (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(appLocked);
@@ -382,6 +384,8 @@ export const store = {
   setConfirm: (confirm: Confirm) => set({ confirm }),
   openAuth: (mode: AuthModalMode = "login") => set({ authModal: mode }),
   closeAuth: () => set({ authModal: null }),
+  openLogViewer: () => set({ logViewerOpen: true }),
+  closeLogViewer: () => set({ logViewerOpen: false }),
 
   setAccount: (account: AccountState | null) =>
     set(

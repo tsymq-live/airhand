@@ -6,6 +6,7 @@ import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSe
 import { getLang, useT } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
+import { createTapTrigger } from "../lib/logs";
 import { APP_VERSION, OS } from "../lib/platform";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { sliderStyle } from "../lib/slider";
@@ -1560,12 +1561,19 @@ function AboutSettingsTab() {
   const server = useStore((s) => s.server);
   const status = useStore(serverStatus);
   const canUninstall = useStore((s) => Boolean(s.settings?.host.canUninstall));
+  const tapTriggerRef = useRef(createTapTrigger(5, 1500));
+
+  const onAboutTap = () => {
+    if (api.logs && tapTriggerRef.current.tap()) {
+      store.openLogViewer();
+    }
+  };
 
   return (
     <>
       <section className="settings-card">
-        <div className="settings-card-title">{t("home.nav.about")}</div>
-        <div className="settings-about-card">
+        <div className="settings-card-title settings-about-trigger" onClick={onAboutTap}>{t("home.nav.about")}</div>
+        <div className="settings-about-card settings-about-trigger" onClick={onAboutTap}>
           <Logo size={36} />
           <div className="settings-about-meta">
             <div className="settings-about-name">Airhand Plus</div>

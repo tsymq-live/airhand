@@ -722,3 +722,36 @@ async fn mismatched_offer_kind_rejected_before_consuming_fetch_seq() {
     }
     giver.close();
 }
+
+#[tokio::test]
+async fn await_ready_timeout_clears_pending_clip() {
+    let mut pair = pair(None).await;
+    pair.giver.offer_image(bytes::Bytes::from_static(b"png"));
+    let _offer = next_offer(&mut pair).await;
+    assert!(pair.giver.awaiting_ready());
+    assert!(!pair.giver.await_ready(Duration::from_millis(20)).await);
+    assert!(!pair.giver.awaiting_ready());
+    assert!(pair.giver.await_ready(Duration::from_millis(20)).await);
+}
+
+#[tokio::test]
+async fn await_ready_timeout_preserves_newer_offer() {
+    let mut pair = pair(None).await;
+    pair.giver.offer_image(bytes::Bytes::from_static(b"first"));
+    let _offer1 = next_offer(&mut pair).await;
+    assert!(pair.giver.awaiting_ready());
+
+    let giver = pair.giver.clone();
+    let waiter = tokio::spawn(async move { giver.await_ready(Duration::from_millis(40)).await });
+    tokio::task::yield_now().await;
+
+    pair.giver.offer_image(bytes::Bytes::from_static(b"second"));
+    let offer2 = next_offer(&mut pair).await;
+
+    assert!(!waiter.await.unwrap());
+    assert!(pair.giver.awaiting_ready());
+
+    offer2.ready();
+    assert!(pair.giver.await_ready(Duration::from_secs(2)).await);
+    assert!(!pair.giver.awaiting_ready());
+}
