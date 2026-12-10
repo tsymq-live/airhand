@@ -748,7 +748,9 @@ function GamepadTesterCard({ settings }: { settings: GamepadSettings }) {
 
   useEffect(() => {
     setInspected(gamepads.inspect());
-    const id = setInterval(() => setInspected(gamepads.inspect()), 33);
+    const id = setInterval(() => {
+      if (!document.hidden) setInspected(gamepads.inspect());
+    }, 33);
     return () => {
       clearInterval(id);
       if (rumbleTimerRef.current) clearTimeout(rumbleTimerRef.current);

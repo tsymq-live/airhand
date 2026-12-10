@@ -80,10 +80,13 @@ pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
     console_opening: AtomicBool,
+    console_ready: AtomicBool,
+    console_want_visible: AtomicBool,
+    console_visible: AtomicBool,
     remote_opening: AtomicBool,
     remote_queue: Mutex<RemoteQueue>,
     pending_main_tab: Mutex<Option<String>>,
-    webview_dirs: Mutex<Vec<(String, PathBuf)>>,
+    webview_dir: Mutex<Option<PathBuf>>,
     #[cfg_attr(not(windows), allow(dead_code))]
     service_mode: bool,
     console: tokio::sync::OnceCell<String>,
@@ -271,8 +274,16 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
-fn has_ui_window(app: &AppHandle) -> bool {
-    app.get_webview_window(CONSOLE).is_some() || app.get_webview_window(REMOTE).is_some()
+fn has_visible_ui_window(app: &AppHandle) -> bool {
+    if app.get_webview_window(REMOTE).is_some() {
+        return true;
+    }
+    if app.get_webview_window(CONSOLE).is_none() {
+        return false;
+    }
+    let state = app.state::<AppState>();
+    state.console_visible.load(Ordering::Acquire)
+        || state.console_want_visible.load(Ordering::Acquire)
 }
 
 pub(crate) fn emit_ui<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
@@ -284,41 +295,88 @@ pub(crate) fn emit_ui<S: Serialize + Clone>(app: &AppHandle, event: &str, payloa
     }
 }
 
-fn cleanup_window_dirs(app: &AppHandle, label: &str) {
-    let state = app.state::<AppState>();
-    let mut guard = state.webview_dirs.lock().unwrap();
-    let mut kept = Vec::with_capacity(guard.len());
-    let mut removed = Vec::new();
-    for (owner, dir) in guard.drain(..) {
-        if owner == label {
-            removed.push(dir);
-        } else {
-            kept.push((owner, dir));
-        }
+#[cfg(not(target_os = "macos"))]
+fn shared_webview_dir(state: &AppState) -> PathBuf {
+    let mut guard = state.webview_dir.lock().unwrap();
+    guard.get_or_insert_with(ephemeral::new_dir).clone()
+}
+
+fn reveal_console_window(app: &AppHandle, w: &tauri::WebviewWindow, notify_resume: bool) {
+    if EXITING.load(Ordering::Acquire) {
+        return;
     }
-    *guard = kept;
-    drop(guard);
-    for d in removed {
-        ephemeral::remove_in_background(d);
+    app.state::<AppState>()
+        .console_visible
+        .store(true, Ordering::Release);
+    #[cfg(target_os = "macos")]
+    show_in_dock(app, true);
+    if w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    if notify_resume {
+        let _ = app.emit_to(CONSOLE, "main-visibility", true);
     }
 }
 
-fn show_console_window(app: &AppHandle) {
+fn finish_console_ready(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.console_ready.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if EXITING.load(Ordering::Acquire) || !state.console_want_visible.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        reveal_console_window(app, &w, false);
+    }
+}
+
+fn hide_console_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.console_want_visible.store(false, Ordering::Release);
+    state.console_visible.store(false, Ordering::Release);
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        let _ = app.emit_to(CONSOLE, "main-visibility", false);
+        let _ = w.hide();
+    }
+    if !has_visible_ui_window(app) {
+        set_console_service(app, false);
+        #[cfg(target_os = "macos")]
+        show_in_dock(app, false);
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn reveal_remote_window(app: &AppHandle, w: &tauri::WebviewWindow) {
+    if EXITING.load(Ordering::Acquire) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
-    if let Some(w) = app.get_webview_window(CONSOLE) {
+    if w.is_minimized().unwrap_or(false) {
         let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+fn show_console_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.console_want_visible.store(true, Ordering::Release);
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        if state.console_ready.load(Ordering::Acquire) {
+            let was_visible = state.console_visible.load(Ordering::Acquire);
+            reveal_console_window(app, &w, !was_visible);
+        }
         return;
     }
-    if app
-        .state::<AppState>()
-        .console_opening
-        .swap(true, Ordering::AcqRel)
-    {
+    if state.console_opening.swap(true, Ordering::AcqRel) {
         return;
     }
+    state.console_ready.store(false, Ordering::Release);
+    state.console_visible.store(false, Ordering::Release);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -327,26 +385,21 @@ fn show_console_window(app: &AppHandle) {
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         // macOS 的 WKWebView 没有这个概念，隐私模式下不保存网页数据（WebKit 自己在系统临时目录里建的目录见 ephemeral）
         #[cfg(not(target_os = "macos"))]
-        let builder = {
-            let dir = ephemeral::new_dir();
-            app.state::<AppState>()
-                .webview_dirs
-                .lock()
-                .unwrap()
-                .push((CONSOLE.into(), dir.clone()));
-            builder.data_directory(dir)
-        };
+        let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
+        let locked = app.state::<AppState>().is_app_locked();
         let builder = builder
             .title(console_title())
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = {:?}; window.__AIRHAND_LOCKED__ = {};",
                 i18n::current().code(),
-                CONSOLE
+                CONSOLE,
+                locked,
             ))
             .inner_size(960.0, 620.0)
             .min_inner_size(760.0, 520.0)
             .maximizable(false)
             .center()
+            .visible(false)
             .incognito(true)
             .disable_drag_drop_handler()
             .background_color(tauri::window::Color(255, 255, 255, 255))
@@ -361,9 +414,30 @@ fn show_console_window(app: &AppHandle) {
         let built = builder.build();
         match built {
             Ok(w) => {
-                let _ = w.set_focus();
+                if EXITING.load(Ordering::Acquire) {
+                    let _ = w.destroy();
+                } else {
+                    let fallback_app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        let st = fallback_app.state::<AppState>();
+                        if !st.console_ready.load(Ordering::Acquire)
+                            && st.console_want_visible.load(Ordering::Acquire)
+                            && fallback_app.get_webview_window(CONSOLE).is_some()
+                        {
+                            finish_console_ready(&fallback_app);
+                        }
+                    });
+                }
             }
-            Err(e) => warn!("can't open the console: {e}"),
+            Err(e) => {
+                warn!("can't open the console: {e}");
+                let st = app.state::<AppState>();
+                st.console_want_visible.store(false, Ordering::Release);
+                if !has_visible_ui_window(&app) {
+                    set_console_service(&app, false);
+                }
+            }
         }
         app.state::<AppState>()
             .console_opening
@@ -373,12 +447,10 @@ fn show_console_window(app: &AppHandle) {
 
 fn show_remote_window(app: &AppHandle) {
     set_console_service(app, true);
-    #[cfg(target_os = "macos")]
-    show_in_dock(app, true);
     if let Some(w) = app.get_webview_window(REMOTE) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        if app.state::<AppState>().remote_queue.lock().unwrap().ready {
+            reveal_remote_window(app, &w);
+        }
         return;
     }
     if app
@@ -395,15 +467,7 @@ fn show_remote_window(app: &AppHandle) {
             WebviewWindowBuilder::new(&app, REMOTE, WebviewUrl::App("index.html".into()))
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         #[cfg(not(target_os = "macos"))]
-        let builder = {
-            let dir = ephemeral::new_dir();
-            app.state::<AppState>()
-                .webview_dirs
-                .lock()
-                .unwrap()
-                .push((REMOTE.into(), dir.clone()));
-            builder.data_directory(dir)
-        };
+        let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
         let builder = builder
             .title(remote_title())
             .initialization_script(format!(
@@ -416,6 +480,7 @@ fn show_remote_window(app: &AppHandle) {
             .maximizable(true)
             .resizable(true)
             .center()
+            .visible(false)
             .incognito(true)
             .disable_drag_drop_handler()
             .background_color(tauri::window::Color(17, 20, 23, 255))
@@ -430,12 +495,35 @@ fn show_remote_window(app: &AppHandle) {
         let built = builder.build();
         match built {
             Ok(w) => {
-                let _ = w.show();
-                let _ = w.set_focus();
+                if EXITING.load(Ordering::Acquire) {
+                    let _ = w.destroy();
+                } else {
+                    let fallback_app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        if EXITING.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let ready = fallback_app
+                            .state::<AppState>()
+                            .remote_queue
+                            .lock()
+                            .unwrap()
+                            .ready;
+                        if !ready && let Some(w) = fallback_app.get_webview_window(REMOTE) {
+                            reveal_remote_window(&fallback_app, &w);
+                        }
+                    });
+                }
             }
             Err(e) => {
                 warn!("can't open the remote window: {e}");
                 app.state::<AppState>().remote_queue.lock().unwrap().reset();
+                if !has_visible_ui_window(&app) {
+                    set_console_service(&app, false);
+                    #[cfg(target_os = "macos")]
+                    show_in_dock(&app, false);
+                }
             }
         }
         app.state::<AppState>()
@@ -548,8 +636,11 @@ fn trigger_gpu_refresh(app: &AppHandle) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
-    cleanup_window_dirs(app, CONSOLE);
-    if !has_ui_window(app) {
+    let state = app.state::<AppState>();
+    state.console_ready.store(false, Ordering::Release);
+    state.console_visible.store(false, Ordering::Release);
+    state.console_want_visible.store(false, Ordering::Release);
+    if !has_visible_ui_window(app) {
         set_console_service(app, false);
         #[cfg(target_os = "macos")]
         show_in_dock(app, false);
@@ -561,8 +652,7 @@ fn on_remote_destroyed(app: &AppHandle) {
     popout::close_all(app);
     #[cfg(target_os = "macos")]
     fullscreen::reset(app);
-    cleanup_window_dirs(app, REMOTE);
-    if !has_ui_window(app) {
+    if !has_visible_ui_window(app) {
         set_console_service(app, false);
         #[cfg(target_os = "macos")]
         show_in_dock(app, false);
@@ -915,9 +1005,7 @@ fn open_remote_session(
     };
     if emit_now {
         if let Some(w) = app.get_webview_window(REMOTE) {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
+            reveal_remote_window(&app, &w);
         }
         app.emit_to(REMOTE, "remote-open-session", &request)
             .map_err(Problem::failed)?;
@@ -928,8 +1016,17 @@ fn open_remote_session(
 }
 
 #[tauri::command]
-fn remote_window_ready(state: tauri::State<'_, AppState>) -> Vec<serde_json::Value> {
-    state.remote_queue.lock().unwrap().mark_ready()
+fn main_window_ready(app: AppHandle) {
+    finish_console_ready(&app);
+}
+
+#[tauri::command]
+fn remote_window_ready(app: AppHandle, state: tauri::State<'_, AppState>) -> Vec<serde_json::Value> {
+    let drained = state.remote_queue.lock().unwrap().mark_ready();
+    if let Some(w) = app.get_webview_window(REMOTE) {
+        reveal_remote_window(&app, &w);
+    }
+    drained
 }
 
 #[tauri::command]
@@ -938,10 +1035,8 @@ fn focus_main_window(
     state: tauri::State<'_, AppState>,
     tab: Option<String>,
 ) {
-    if let Some(w) = app.get_webview_window(CONSOLE) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+    if app.get_webview_window(CONSOLE).is_some() && state.console_ready.load(Ordering::Acquire) {
+        open_console(&app);
         if let Some(t) = tab {
             let _ = app.emit_to(CONSOLE, "main-navigate", &t);
         }
@@ -2461,10 +2556,13 @@ pub fn run() {
             hub: hub.clone(),
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
+            console_ready: AtomicBool::new(false),
+            console_want_visible: AtomicBool::new(false),
+            console_visible: AtomicBool::new(false),
             remote_opening: AtomicBool::new(false),
             remote_queue: Mutex::default(),
             pending_main_tab: Mutex::default(),
-            webview_dirs: Mutex::default(),
+            webview_dir: Mutex::default(),
             service_mode,
             console: Default::default(),
             updater: Default::default(),
@@ -2479,6 +2577,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             open_remote_session,
+            main_window_ready,
             remote_window_ready,
             focus_main_window,
             main_window_take_tab,
@@ -2709,14 +2808,19 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                match window.label() {
-                    CONSOLE => on_console_destroyed(window.app_handle()),
-                    REMOTE => on_remote_destroyed(window.app_handle()),
-                    _ => {}
-                }
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. }
+                if window.label() == CONSOLE && !EXITING.load(Ordering::Acquire) =>
+            {
+                api.prevent_close();
+                hide_console_window(window.app_handle());
             }
+            WindowEvent::Destroyed => match window.label() {
+                CONSOLE => on_console_destroyed(window.app_handle()),
+                REMOTE => on_remote_destroyed(window.app_handle()),
+                _ => {}
+            },
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");
@@ -2758,8 +2862,7 @@ pub fn run() {
             if let Some(w) = app.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
             }
-            let dirs = std::mem::take(&mut *state.webview_dirs.lock().unwrap());
-            for (_, d) in dirs {
+            if let Some(d) = state.webview_dir.lock().unwrap().take() {
                 ephemeral::remove_with_retry(&d, Duration::from_secs(3));
             }
             #[cfg(target_os = "macos")]
@@ -3041,16 +3144,18 @@ mod tests {
         assert!(should_auto_bind_host(&bound_empty_id, false));
     }
 
-    #[test]
-    fn app_lock_enforcement_and_redaction() {
-        let state = AppState {
+    fn test_app_state(app_locked: bool) -> AppState {
+        AppState {
             hub: status::new_hub(),
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
+            console_ready: AtomicBool::new(false),
+            console_want_visible: AtomicBool::new(false),
+            console_visible: AtomicBool::new(false),
             remote_opening: AtomicBool::new(false),
             remote_queue: Mutex::default(),
             pending_main_tab: Mutex::default(),
-            webview_dirs: Mutex::default(),
+            webview_dir: Mutex::default(),
             service_mode: false,
             console: Default::default(),
             updater: Default::default(),
@@ -3060,8 +3165,13 @@ mod tests {
                 None,
             )),
             bind_lock: tokio::sync::Mutex::new(()),
-            app_locked: AtomicBool::new(true),
-        };
+            app_locked: AtomicBool::new(app_locked),
+        }
+    }
+
+    #[test]
+    fn app_lock_enforcement_and_redaction() {
+        let state = test_app_state(true);
         assert!(state.is_app_locked());
         assert!(state.ensure_unlocked().is_err());
         assert_eq!(
@@ -3155,6 +3265,37 @@ mod tests {
         q.reset();
         assert!(!q.ready);
         assert!(q.pending.is_empty());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shared_webview_dir_reuses_single_ephemeral_directory() {
+        let state = test_app_state(false);
+        assert!(state.webview_dir.lock().unwrap().is_none());
+        let first = shared_webview_dir(&state);
+        let second = shared_webview_dir(&state);
+        assert_eq!(first, second);
+        let taken = state.webview_dir.lock().unwrap().take();
+        assert_eq!(taken, Some(first));
+        assert!(state.webview_dir.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn app_state_console_readiness_and_visibility_invariants() {
+        let state = test_app_state(false);
+        assert!(!state.console_opening.load(Ordering::Acquire));
+        assert!(!state.console_ready.load(Ordering::Acquire));
+        assert!(!state.console_want_visible.load(Ordering::Acquire));
+        assert!(!state.console_visible.load(Ordering::Acquire));
+
+        state.console_want_visible.store(true, Ordering::Release);
+        assert!(!state.console_ready.swap(true, Ordering::AcqRel));
+        assert!(state.console_ready.swap(true, Ordering::AcqRel));
+        state.console_visible.store(true, Ordering::Release);
+
+        state.console_want_visible.store(false, Ordering::Release);
+        state.console_visible.store(false, Ordering::Release);
+        assert!(state.console_ready.load(Ordering::Acquire));
     }
 }
 

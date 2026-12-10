@@ -387,6 +387,7 @@ export interface Backend {
   appInfo(): Promise<AppInfo>;
   serverStatus(): Promise<ServerState>;
   onServerStatus(cb: (s: ServerState) => void): () => void;
+  setConsoleSuspended?(suspended: boolean): void;
   setDecoderProfiles?(profiles: DecoderProfiles): void;
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView;
   connect(
@@ -913,6 +914,8 @@ export interface RemoteWindowBridge {
   open(req: RemoteOpenRequest): Promise<void>;
   ready(): Promise<RemoteOpenRequest[]>;
   onOpen(cb: (req: RemoteOpenRequest) => void): () => void;
+  mainReady?(): Promise<void>;
+  onMainVisibility?(cb: (visible: boolean) => void): () => void;
   focusMain(tab?: MainNavTab): Promise<void>;
   takeMainTab(): Promise<MainNavTab | null>;
   onMainNavigate(cb: (tab: MainNavTab) => void): () => void;

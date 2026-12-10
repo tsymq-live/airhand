@@ -89,9 +89,3 @@ pub fn remove_with_retry(path: &PathBuf, timeout: Duration) -> bool {
         }
     }
 }
-
-pub fn remove_in_background(path: PathBuf) {
-    std::thread::spawn(move || {
-        remove_with_retry(&path, Duration::from_secs(30));
-    });
-}

@@ -12,6 +12,7 @@ declare const self: DedicatedWorkerGlobalScope;
 
 export type ToWorker =
   | { t: "open"; url: string }
+  | { t: "suspend" }
   | { t: "close"; reason: string }
   | { t: "send"; text: string }
   | { t: "binary"; data: ArrayBuffer }
@@ -212,19 +213,27 @@ function send(data: string | ArrayBuffer) {
   ws.send(data);
 }
 
-function open(url: string) {
+function closeSocket(code: number, reason: string, detach: boolean) {
   const prev = ws;
-  ws = null;
-  clearFileQueue();
-  if (prev) {
+  if (detach) {
+    ws = null;
+    clearFileQueue();
+    for (const ch of [...chans.keys()]) unbind(ch);
+  }
+  if (!prev) return;
+  if (detach) {
     prev.onopen = null;
     prev.onmessage = null;
     prev.onclose = null;
-    try {
-      prev.close(1000, "reopening");
-    } catch {
-    }
   }
+  try {
+    prev.close(code, reason);
+  } catch {
+  }
+}
+
+function open(url: string) {
+  closeSocket(1000, "reopening", true);
   const s = new WebSocket(url);
   s.binaryType = "arraybuffer";
   ws = s;
@@ -327,8 +336,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "open":
       open(m.url);
       return;
+    case "suspend":
+      closeSocket(1000, "suspended", true);
+      return;
     case "close":
-      ws?.close(1013, m.reason);
+      closeSocket(1013, m.reason, false);
       return;
     case "send":
       send(m.text);
