@@ -568,3 +568,52 @@ test("loadLockOnOpen 在无本地存储时也识别 __AIRHAND_LOCKED__", () => {
   const unlockedBox = createBox(false);
   assert.equal(unlockedBox.loadLockOnOpen(), false);
 });
+
+test("能力配置不全局禁用 internal-toggle-maximize，远控窗口支持标题栏双击最大化/还原且账号弹层禁止拖拽", () => {
+  const capDir = new URL("../src-tauri/capabilities/", import.meta.url);
+  const files = fs.readdirSync(capDir).filter((f) => f.endsWith(".json"));
+  assert.equal(files.includes("default.json"), true);
+  assert.equal(files.includes("remote.json"), true);
+
+  const parsed = new Map<string, { windows?: string[]; permissions?: string[] }>();
+  for (const file of files) {
+    const cap = JSON.parse(fs.readFileSync(new URL(file, capDir), "utf8")) as {
+      windows?: string[];
+      permissions?: string[];
+    };
+    const perms = cap.permissions ?? [];
+    assert.equal(
+      perms.includes("core:window:deny-internal-toggle-maximize"),
+      false,
+      `${file} must not contain global deny core:window:deny-internal-toggle-maximize`,
+    );
+    parsed.set(file, cap);
+  }
+
+  const mainCap = parsed.get("default.json")!;
+  assert.deepEqual(mainCap.windows, ["main"]);
+  const mainPerms = mainCap.permissions ?? [];
+  assert.equal(mainPerms.includes("core:default"), false);
+  assert.equal(mainPerms.includes("core:window:default"), false);
+  assert.equal(mainPerms.includes("core:window:allow-internal-toggle-maximize"), false);
+  assert.equal(mainPerms.includes("core:window:allow-toggle-maximize"), false);
+  assert.equal(mainPerms.includes("core:event:default"), true);
+  assert.equal(mainPerms.includes("core:window:allow-start-dragging"), true);
+
+  const remoteCap = parsed.get("remote.json")!;
+  assert.deepEqual(remoteCap.windows, ["remote"]);
+  const remotePerms = remoteCap.permissions ?? [];
+  assert.equal(remotePerms.includes("core:window:allow-start-dragging"), true);
+  assert.equal(remotePerms.includes("core:window:allow-toggle-maximize"), true);
+  assert.equal(remotePerms.includes("core:window:allow-internal-toggle-maximize"), true);
+
+  const accountMenuSrc = fs.readFileSync(
+    new URL("../src/components/AccountMenu.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    accountMenuSrc,
+    /<div\s+className="popover app-menu account-menu"[^>]*data-tauri-drag-region="false"/,
+  );
+});
+
