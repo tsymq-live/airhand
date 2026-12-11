@@ -1,8 +1,6 @@
 import { closeTab, fmtCode } from "../lib/actions";
-import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { IS_REMOTE_WINDOW } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useSessionBadge, useSessionTitle, useStore } from "../lib/store";
 import { IconClose, IconGrid, IconPlus } from "./Icons";
@@ -30,7 +28,7 @@ export function GridView() {
         ))}
         <button
           className="tile add"
-          onClick={() => (IS_REMOTE_WINDOW && api.remoteWindow ? void api.remoteWindow.focusMain() : store.newTab())}
+          onClick={() => store.newTab()}
         >
           <IconPlus size={26} />
           <span>{t("grid.add")}</span>

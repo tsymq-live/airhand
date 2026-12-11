@@ -148,14 +148,14 @@ function TabStrip() {
         <div role="tab" aria-selected={view === "new"} className={`tab draft ${view === "new" ? "active" : ""}`} title={t("tabs.new")} onPointerDown={(e) => e.button === 0 && store.setView("new")} {...middleClickCloses("new")}>
           <span className="tab-icon">{draft.busy ? <span className="spinner tiny" /> : <IconMonitor size={15} />}</span>
           <span className="tab-title">{t("tabs.new")}</span>
-          {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
+          {(sessions.length > 0 || IS_REMOTE_WINDOW) && <CloseButton view="new" title={t("tabs.closeDraft")} />}
         </div>
       )}
       <button
         className="tab-add"
         title={t("tabs.newTip")}
         onMouseDown={keepFocus}
-        onClick={() => (IS_REMOTE_WINDOW && api.remoteWindow ? void api.remoteWindow.focusMain() : store.newTab())}
+        onClick={() => store.newTab()}
       >
         <IconPlus size={16} />
       </button>

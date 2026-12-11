@@ -58,9 +58,21 @@ function storeHarness() {
   vm.runInNewContext(js, sandbox);
   return sandbox as {
     store: {
+      get: () => {
+        view: string;
+        homeTab: string;
+        settingsTab: string;
+        draft: { fullHome?: boolean } | null;
+        sessions: unknown[];
+      };
       add: (s: unknown) => void;
-      remove: (id: string) => void;
+      remove: (id: string, createDraftIfEmpty?: boolean) => void;
       setDevices: (devices: unknown[], saved?: boolean) => void;
+      newTab: () => void;
+      openHome: (homeTab?: string) => void;
+      openSettings: (tab?: string) => void;
+      openAssist: () => void;
+      closeDraft: () => void;
     };
     useStore: <T>(select: (s: unknown) => T) => T;
     useSessionTitle: (s: unknown) => string;
@@ -189,3 +201,43 @@ test("源码回归检查：useStore selector 不在 getSnapshot 内分配新数�
     "ConnectView 不应包含默认的未分组筛选标签",
   );
 });
+
+test("store.newTab / openHome / openSettings / openAssist 的 fullHome 标记与 remove(id, false) 行为正确", () => {
+  const h = storeHarness();
+  const s1 = makeSession({ id: "s1", code: "123456" });
+  h.store.add(s1);
+  assert.equal(h.store.get().draft, null);
+
+  h.store.newTab();
+  assert.equal(h.store.get().view, "new");
+  assert.equal(Boolean(h.store.get().draft?.fullHome), false);
+
+  h.store.openHome("devices");
+  assert.equal(h.store.get().view, "new");
+  assert.equal(h.store.get().homeTab, "devices");
+  assert.equal(h.store.get().draft?.fullHome, true);
+
+  h.store.newTab();
+  assert.equal(h.store.get().view, "new");
+  assert.equal(Boolean(h.store.get().draft?.fullHome), false);
+
+  h.store.openSettings("security");
+  assert.equal(h.store.get().view, "new");
+  assert.equal(h.store.get().homeTab, "settings");
+  assert.equal(h.store.get().settingsTab, "security");
+  assert.equal(h.store.get().draft?.fullHome, true);
+
+  h.store.openAssist();
+  assert.equal(h.store.get().view, "new");
+  assert.equal(h.store.get().homeTab, "assist");
+  assert.equal(h.store.get().draft?.fullHome, true);
+
+  h.store.closeDraft();
+  assert.equal(h.store.get().draft, null);
+
+  h.store.remove("s1", false);
+  assert.equal(h.store.get().sessions.length, 0);
+  assert.equal(h.store.get().view, "new");
+  assert.equal(h.store.get().draft, null);
+});
+

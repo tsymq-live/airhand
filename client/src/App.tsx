@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 import { AppLockOverlay } from "./components/AppLockOverlay";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
+import { NewTabView } from "./components/NewTabView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
@@ -44,6 +45,7 @@ export function App() {
 
 function Console() {
   const view = useStore((s) => s.view);
+  const draft = useStore((s) => s.draft);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
   const appLocked = useStore((s) => s.appLocked);
@@ -94,6 +96,10 @@ function Console() {
       });
       void api.remoteWindow.ready().then((queued) => {
         void ready.then(() => {
+          if (queued.length === 0 && store.get().sessions.length === 0) {
+            store.newTab();
+            return;
+          }
           for (const req of queued) void openRemoteRequest(req);
         });
       });
@@ -234,6 +240,8 @@ function Console() {
             <Suspense fallback={null}>
               <SessionView key={active.id} s={active} />
             </Suspense>
+          ) : view === "new" && draft ? (
+            <NewTabView />
           ) : (
             <div className="stage">
               <div className="stage-overlay">
@@ -245,6 +253,11 @@ function Console() {
           )}
         </main>
         <ConfirmDialog />
+        {showAuthDialog && (
+          <Suspense fallback={null}>
+            <AuthDialog />
+          </Suspense>
+        )}
         <AppLockOverlay />
         {hasDesktop && (
           <Suspense fallback={null}>
@@ -256,6 +269,7 @@ function Console() {
   }
 
   const homeOnly = !immersive && !active && !(view === "grid" && hasDesktop) && sessions.length === 0;
+  const showQuickNewTab = !homeOnly && !active && !(view === "grid" && hasDesktop) && view === "new" && Boolean(draft && !draft.fullHome);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""} ${homeOnly ? "home-only" : ""}`}>
@@ -273,6 +287,8 @@ function Console() {
           <Suspense fallback={null}>
             <SessionView key={active.id} s={active} />
           </Suspense>
+        ) : showQuickNewTab ? (
+          <NewTabView />
         ) : (
           <ConnectView integratedChrome={homeOnly} />
         )}

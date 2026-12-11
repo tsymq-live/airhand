@@ -929,6 +929,17 @@ const en: Record<MsgKey, Msg> = {
   "logs.level.all": "All levels",
   "logs.level.warn": "WARN+",
   "logs.level.error": "ERROR",
+  "newTab.subtitle": "Pick a device for one-click access, or enter a 6-digit control code",
+  "newTab.openMain": "Open main console",
+  "newTab.devicesTitle": "Quick select device",
+  "newTab.codeTitle": "Connect with control code",
+  "newTab.emptyTitle": "No saved devices yet",
+  "newTab.emptyHint": "Enter a 6-digit control code on the right; connected devices appear here automatically",
+  "newTab.signInSync": "Sign in to sync devices",
+  "newTab.clearFilter": "Clear filter",
+  "newTab.shortcutEnter": "Press Enter to connect once all 6 digits are filled",
+  "newTab.clickConnect": "Click to connect",
+  "newTab.clickSwitch": "Click to switch to session",
 };
 
 export default en;
