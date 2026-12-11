@@ -94,7 +94,7 @@ export function AccountButton() {
       </button>
 
       {open && signedIn && user && (
-        <div className="popover app-menu account-menu" role="dialog" aria-label={t("account.title")}>
+        <div className="popover app-menu account-menu" role="dialog" aria-label={t("account.title")} data-tauri-drag-region="false">
           <div className="am-head account-head">
             <div className="account-avatar">
               {(user.displayName || user.username).slice(0, 1).toUpperCase()}
