@@ -435,7 +435,7 @@ struct VirtualDisplayPage: View {
                                     width: auto.width,
                                     height: auto.height,
                                     label: L.t("virtual_auto"),
-                                    selected: !session.matchScreenMode.enabled && session.virtualWidth == auto.width && session.virtualHeight == auto.height,
+                                    selected: !session.activeMatchScreenMode.enabled && session.virtualWidth == auto.width && session.virtualHeight == auto.height,
                                     active: s.active
                                 )
                             }
@@ -446,7 +446,7 @@ struct VirtualDisplayPage: View {
                                     width: p.width,
                                     height: p.height,
                                     label: "\(p.width)×\(p.height)",
-                                    selected: !session.matchScreenMode.enabled && session.virtualWidth == p.width && session.virtualHeight == p.height,
+                                    selected: !session.activeMatchScreenMode.enabled && session.virtualWidth == p.width && session.virtualHeight == p.height,
                                     active: s.active
                                 )
                             }
@@ -486,7 +486,7 @@ struct VirtualDisplayPage: View {
         .onChange(of: session.virtualHeight) { _, _ in
             syncInputs()
         }
-        .onChange(of: session.matchScreenMode) { _, _ in
+        .onChange(of: session.activeMatchScreenMode) { _, _ in
             syncInputs()
         }
     }
@@ -518,7 +518,7 @@ struct VirtualDisplayPage: View {
     }
 
     private func phonePresetButton(_ mode: PhoneScreenMode, active: Bool) -> some View {
-        let selected = session.matchScreenMode == mode
+        let selected = session.activeMatchScreenMode == mode
         let res = session.resolution(for: mode)
         let title = L.t(mode == .landscape ? "virtual_phone_landscape" : "virtual_phone_portrait")
         return Button {
@@ -553,7 +553,7 @@ struct VirtualDisplayPage: View {
     }
 
     private func syncInputs() {
-        if session.matchScreenMode.enabled {
+        if session.activeMatchScreenMode.enabled {
             wInput = ""
             hInput = ""
         } else {

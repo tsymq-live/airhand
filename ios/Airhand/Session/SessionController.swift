@@ -225,6 +225,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var autoRotate: Bool
     private var appliedOrientationMask: UIInterfaceOrientationMask?
     private var lastReportedBoundsSize: CGSize = .zero
+    private var pendingTransitionSize: CGSize?
     private var lastLinkedScreenMode: PhoneScreenMode = .off
     private var shownFrames = false
     private var gamepads: Gamepads!
@@ -249,6 +250,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UIDevice.current.userInterfaceIdiom == .phone {
             AppDelegate.orientationLock = desiredOrientationMask
         }
+        syncPortraitMode()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -697,10 +699,37 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             container.frame = CGRect(x: b.width - dw, y: 0, width: dw, height: b.height)
         }
         layoutVideo()
-        if b.width > 0 && b.height > 0 && b.size != lastReportedBoundsSize {
-            lastReportedBoundsSize = b.size
-            if let sz = ScreenMetrics.sessionSizePx(for: view) {
-                session.updateScreenSize(width: sz.width, height: sz.height)
+        if b.width > 0 && b.height > 0 {
+            if b.size != lastReportedBoundsSize {
+                lastReportedBoundsSize = b.size
+                if let sz = ScreenMetrics.sessionSizePx(for: view) {
+                    session.updateScreenSize(width: sz.width, height: sz.height)
+                }
+            }
+            if !isBeingDismissed {
+                if let target = pendingTransitionSize {
+                    if b.size == target {
+                        pendingTransitionSize = nil
+                        syncPortraitMode(for: b.size)
+                    }
+                } else {
+                    syncPortraitMode(for: b.size)
+                }
+            }
+        }
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        if !isBeingDismissed && size.width > 0 && size.height > 0 {
+            pendingTransitionSize = size
+            syncPortraitMode(for: size)
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                guard let self else { return }
+                self.pendingTransitionSize = nil
+                if !self.isBeingDismissed, let b = self.viewIfLoaded?.bounds.size, b.width > 0, b.height > 0 {
+                    self.syncPortraitMode(for: b)
+                }
             }
         }
     }
@@ -749,25 +778,53 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateCursorLayer()
     }
 
-    private func updateOrientation() {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        if autoRotate != app.settings.autoRotate {
-            autoRotate = app.settings.autoRotate
-            orientation.clearChoice()
+    private func effectiveLandscape(for size: CGSize? = nil) -> Bool {
+        if UIDevice.current.userInterfaceIdiom == .phone && !(autoRotate && orientation.chosen == nil) {
+            return orientation.landscape
         }
-        orientation.remoteOs(session.os)
-        let linked = session.linkedScreenMode
-        if linked != lastLinkedScreenMode {
-            lastLinkedScreenMode = linked
-            if linked.enabled {
-                orientation.set(landscape: linked.landscape)
-            } else {
+        if let size, size.width > 0, size.height > 0 {
+            return size.width >= size.height
+        }
+        if let b = viewIfLoaded?.bounds.size, b.width > 0, b.height > 0 {
+            return b.width >= b.height
+        }
+        if let scene = viewIfLoaded?.window?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            return scene.effectiveGeometry.interfaceOrientation.isLandscape
+        }
+        let mainBounds = UIScreen.main.bounds.size
+        return mainBounds.width >= mainBounds.height
+    }
+
+    private func syncPortraitMode(for size: CGSize? = nil) {
+        session.setPortraitMode(!effectiveLandscape(for: size))
+    }
+
+    private func updateOrientation() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let autoRotateChanged = autoRotate != app.settings.autoRotate
+            if autoRotateChanged {
+                autoRotate = app.settings.autoRotate
                 orientation.clearChoice()
             }
-        } else if linked.enabled {
-            orientation.set(landscape: linked.landscape)
+            orientation.remoteOs(session.os)
+            let linked = session.linkedScreenMode
+            if linked != lastLinkedScreenMode {
+                lastLinkedScreenMode = linked
+                if linked.enabled {
+                    orientation.set(landscape: linked.landscape)
+                } else {
+                    orientation.clearChoice()
+                }
+            } else if autoRotateChanged && linked.enabled {
+                orientation.set(landscape: linked.landscape)
+            }
+            applyOrientation()
         }
-        applyOrientation()
+        if pendingTransitionSize == nil {
+            syncPortraitMode()
+        }
     }
 
     private func applyOrientation() {
@@ -795,10 +852,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         orientation.toggle(currentLandscape: currentLandscape)
         applyOrientation()
-        if session.linkedScreenMode.enabled {
-            let nextMode: PhoneScreenMode = orientation.landscape ? .landscape : .portrait
-            lastLinkedScreenMode = nextMode
-            session.setMatchScreenMode(nextMode, activate: true)
+        pendingTransitionSize = nil
+        syncPortraitMode()
+        if orientation.landscape && session.linkedScreenMode == .portrait {
+            lastLinkedScreenMode = .landscape
+            session.setMatchScreenMode(.landscape, activate: true)
         }
     }
 
