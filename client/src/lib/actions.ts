@@ -456,7 +456,14 @@ export function cancelConnect() {
 
 export function closeDraft() {
   const st = store.get();
-  if (!st.draft || st.sessions.length === 0) return;
+  if (!st.draft) return;
+  if (st.sessions.length === 0) {
+    if (isRemoteWindow()) {
+      cancelConnect();
+      void Promise.all([devicesSaved(), cloudPrefsFlushed()]).then(() => api.frame?.destroy());
+    }
+    return;
+  }
   connectSeq++;
   const s = pending;
   pending = null;
@@ -467,10 +474,13 @@ export function closeDraft() {
 export function closeTab(view: string) {
   if (view === "new") closeDraft();
   else if (view !== "grid") {
-    const closing = store.get().sessions.find((s) => s.id === view);
+    const before = store.get();
+    const closing = before.sessions.find((s) => s.id === view);
     if (closing) void flushCloudPrefsSync(closing.code);
-    store.remove(view);
-    if (isRemoteWindow() && store.get().sessions.length === 0) {
+    const remote = isRemoteWindow();
+    const hadDraft = Boolean(before.draft);
+    store.remove(view, !remote);
+    if (remote && store.get().sessions.length === 0 && !hadDraft) {
       void Promise.all([devicesSaved(), cloudPrefsFlushed()]).then(() => api.frame?.destroy());
     }
   }
@@ -922,6 +932,7 @@ export function allowClose(): boolean {
     store.setConfirm({ kind: "close", sessions: n });
     return false;
   }
+  cancelConnect();
   if (unsaved > 0 || cloudPrefsTimers.size > 0 || inFlightCloudPrefs.size > 0) {
     void Promise.all([devicesSaved(), cloudPrefsFlushed()]).then(() => api.frame?.destroy());
     return false;
@@ -931,6 +942,7 @@ export function allowClose(): boolean {
 
 export async function quit() {
   store.setConfirm(null);
+  cancelConnect();
   for (const s of store.get().sessions) s.dispose();
   await Promise.all([devicesSaved(), cloudPrefsFlushed()]);
   await api.frame?.destroy();
@@ -1000,7 +1012,6 @@ export function handleConsoleShortcut(e: KeyboardEvent, allowDuringLive = false)
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
   } else if (key === "t") {
     if (e.shiftKey) reopenLast();
-    else if (isRemoteWindow() && api.remoteWindow) void api.remoteWindow.focusMain();
     else store.newTab();
   } else if (key === "w" && !e.shiftKey) {
     closeTab(st.view);

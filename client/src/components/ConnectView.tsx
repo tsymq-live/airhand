@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { CloudSavedDevice, Codec, DeviceGroup, HostSettingsAction, OwnedDevice, SavedDevice } from "../lib/api";
+import type { Codec, DeviceGroup, HostSettingsAction, SavedDevice } from "../lib/api";
 import { api, toProblem } from "../lib/api";
 import {
   cancelConnect, createCloudGroup, deleteCloudGroup, fmtCode, forgetDevice, loadCloudDevices,
@@ -9,7 +9,10 @@ import {
   unbindOwnedDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
-import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isLocalDevice, isValidUnlockPin, relativeTime } from "../lib/devices";
+import {
+  buildUnifiedDevices, cloudSavedTitle, ownedTitle, padCode, rowSessionOpts, type UnifiedDevice,
+} from "../lib/device-list";
+import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isValidUnlockPin, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { createTapTrigger } from "../lib/logs";
 import { PAIRING_PROBLEMS, accountErrorText, problemText, sanitizeServerAddress, sessionStateText } from "../lib/messages";
@@ -35,28 +38,6 @@ type SortMode = "default" | "name" | "status";
 const PAGE_SIZES = [10, 20, 50] as const;
 
 const isWindowsOrUnknownOs = (os: string) => os.trim() === "" || /windows|win10|win11/i.test(os);
-const padCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
-const ownedTitle = (d: OwnedDevice) => d.alias.trim() || d.liveName?.trim() || d.hostname || (d.code > 0 ? fmtCode(padCode(d.code)) : d.id);
-const cloudSavedTitle = (d: CloudSavedDevice) => d.alias.trim() || d.hostName || fmtCode(padCode(d.code));
-
-interface UnifiedDevice {
-  key: string; source: "owned" | "cloudSaved" | "local"; id: string; code: string;
-  title: string; hostname: string; os: string; groupId: string | null;
-  online: boolean | null; lastUsed: number | null;
-  owned?: OwnedDevice; cloudSaved?: CloudSavedDevice; local?: SavedDevice;
-}
-
-function rowSessionOpts(row: UnifiedDevice) {
-  if (row.source === "owned" && row.owned) {
-    const d = row.owned;
-    return { hostKey: d.hostKey || null, name: d.liveName || d.hostname, os: d.liveOs || d.os, pairing: null };
-  }
-  if (row.source === "cloudSaved" && row.cloudSaved) {
-    const d = row.cloudSaved;
-    return { hostKey: d.hostKey || null, resume: d.resumeToken, name: d.hostName, os: d.hostOs };
-  }
-  return undefined;
-}
 
 export function ConnectView({ integratedChrome = false }: { integratedChrome?: boolean }) {
   const t = useT();
@@ -194,64 +175,16 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     if (groupFilter !== "all" && !groups.some((g) => g.id === groupFilter)) setGroupFilter("all");
   }, [groups, groupFilter]);
 
-  const allRows = useMemo<UnifiedDevice[]>(() => {
-    const localIdentity = { deviceId: localDeviceId, code: localHostCode, hostKey: localHostKey };
-    const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
-    const localByCode = new Map(devices.map((d) => [d.code, d]));
-    const seen = new Set<string>();
-    const seenHostKeys = new Set<string>();
-    const list: UnifiedDevice[] = [];
-    if (signedIn && cloud) {
-      for (const d of cloud.ownedDevices) {
-        const code = padCode(d.code);
-        const hk = normKey(d.hostKey);
-        if (code) seen.add(code);
-        if (hk) seenHostKeys.add(hk);
-        if (isLocalDevice({ id: d.id, code, hostKey: d.hostKey }, localIdentity)) continue;
-        const local = code ? localByCode.get(code) : undefined;
-        list.push({
-          key: `owned:${d.id}`, source: "owned", id: d.id, code, title: ownedTitle(d),
-          hostname: d.liveName || d.hostname, os: d.liveOs || d.os, groupId: d.groupId,
-          online: d.online, lastUsed: local?.lastUsed ?? null, owned: d, local,
-        });
-      }
-      for (const d of cloud.savedDevices) {
-        const code = padCode(d.code);
-        const hk = normKey(d.hostKey);
-        if (isLocalDevice({ code, hostKey: d.hostKey }, localIdentity)) {
-          if (code) seen.add(code);
-          if (hk) seenHostKeys.add(hk);
-          continue;
-        }
-        if ((code && seen.has(code)) || (hk && seenHostKeys.has(hk))) continue;
-        if (code) seen.add(code);
-        if (hk) seenHostKeys.add(hk);
-        const local = code ? localByCode.get(code) : undefined;
-        list.push({
-          key: `saved:${d.id}`, source: "cloudSaved", id: d.id, code, title: cloudSavedTitle(d),
-          hostname: d.hostName, os: d.hostOs, groupId: d.groupId, online: null,
-          lastUsed: local?.lastUsed ?? null, cloudSaved: d, local,
-        });
-      }
-    }
-    for (const d of devices) {
-      const hk = normKey(d.hostKey);
-      if (
-        seen.has(d.code) ||
-        (hk && seenHostKeys.has(hk)) ||
-        isLocalDevice({ code: d.code, hostKey: d.hostKey }, localIdentity)
-      ) {
-        continue;
-      }
-      seen.add(d.code);
-      if (hk) seenHostKeys.add(hk);
-      list.push({
-        key: `local:${d.code}`, source: "local", id: d.code, code: d.code, title: deviceTitle(d),
-        hostname: d.name, os: d.os, groupId: null, online: null, lastUsed: d.lastUsed, local: d,
-      });
-    }
-    return list;
-  }, [signedIn, cloud, devices, localDeviceId, localHostCode, localHostKey]);
+  const allRows = useMemo<UnifiedDevice[]>(
+    () =>
+      buildUnifiedDevices({
+        signedIn,
+        cloud,
+        devices,
+        localIdentity: { deviceId: localDeviceId, code: localHostCode, hostKey: localHostKey },
+      }),
+    [signedIn, cloud, devices, localDeviceId, localHostCode, localHostKey],
+  );
 
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();

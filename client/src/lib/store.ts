@@ -36,6 +36,7 @@ export interface Draft {
   terminal: boolean;
   busy: boolean;
   error: Problem | null;
+  fullHome?: boolean;
 }
 
 export interface Recent {
@@ -144,6 +145,10 @@ function saveLocal(key: string, value: string) {
   }
 }
 
+function isInitialRemoteWindow(): boolean {
+  return (globalThis as { __AIRHAND_WINDOW__?: unknown }).__AIRHAND_WINDOW__ === "remote";
+}
+
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
   pairing: "",
@@ -157,7 +162,7 @@ let state: State = {
   view: "new",
   homeTab: "devices",
   settingsTab: "general",
-  draft: emptyDraft(),
+  draft: isInitialRemoteWindow() ? null : emptyDraft(),
   recent: [],
   devices: [],
   devicesSaved: false,
@@ -316,23 +321,35 @@ export const store = {
   },
   setHomeTab: (homeTab: HomeTab) => set({ homeTab }),
   setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),
+  openHome: (homeTab: HomeTab = "devices") =>
+    set({
+      homeTab,
+      draft: { ...(state.draft ?? emptyDraft()), fullHome: true },
+      view: "new",
+      immersive: false,
+    }),
   openSettings: (tab?: SettingsTab) =>
     set({
       homeTab: "settings",
       ...(tab ? { settingsTab: tab } : {}),
-      draft: state.draft ?? emptyDraft(),
+      draft: { ...(state.draft ?? emptyDraft()), fullHome: true },
       view: "new",
       immersive: false,
     }),
   openAssist: () =>
     set({
       homeTab: "assist",
-      draft: state.draft ?? emptyDraft(),
+      draft: { ...(state.draft ?? emptyDraft()), fullHome: true },
       view: "new",
       immersive: false,
     }),
 
-  newTab: () => set({ draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
+  newTab: () =>
+    set({
+      draft: state.draft ? { ...state.draft, fullHome: false } : emptyDraft(),
+      view: "new",
+      immersive: false,
+    }),
   patchDraft: (patch: Partial<Draft>) => {
     if (state.draft) set({ draft: { ...state.draft, ...patch } });
   },
@@ -366,7 +383,7 @@ export const store = {
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     });
   },
-  remove: (id: string) => {
+  remove: (id: string, createDraftIfEmpty = true) => {
     const idx = state.sessions.findIndex((s) => s.id === id);
     if (idx < 0) return;
     const s = state.sessions[idx];
@@ -379,7 +396,7 @@ export const store = {
     ].slice(0, MAX_RECENT);
     let { view, draft } = state;
     if (sessions.length === 0) {
-      draft = draft ?? emptyDraft();
+      if (createDraftIfEmpty) draft = draft ?? emptyDraft();
       view = "new";
     } else if (view === id) {
       view = sessions[idx]?.id ?? (draft ? "new" : sessions[idx - 1].id);

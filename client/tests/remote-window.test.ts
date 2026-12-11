@@ -256,6 +256,7 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
     ENHANCE_LEVELS: ["off", "low", "medium", "high"],
     SCROLL_STYLES: ["auto", "bar"],
     OS: "windows",
+    __AIRHAND_WINDOW__: opts.isRemoteWindow ? "remote" : "main",
     IS_REMOTE_WINDOW: opts.isRemoteWindow,
     DEFAULT_PRESET: "balanced",
     presetSettings: (_p: string, codec: string) => ({
@@ -355,6 +356,8 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
       "openSession",
       "openTerminal",
       "openRemoteRequest",
+      "closeDraft",
+      "cancelConnect",
       "closeTab",
       "initSettings",
       "applyFullscreen",
@@ -405,6 +408,7 @@ test("主窗口 openSession 与 openTerminal 委托给独立远控窗口，不�
 
 test("独立远控窗口 openRemoteRequest 先挂起等待服务器连上再发起连接，并支持同主机聚焦与重连", async () => {
   const h = remoteWindowHarness({ isRemoteWindow: true });
+  assert.equal(h.sandbox.store.get().draft, null);
 
   const openPromise = h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
   await tick();
@@ -447,33 +451,84 @@ test("独立远控窗口 openRemoteRequest 打开终端在连接失败时正确�
   assert.equal(h.createdTerminals[0].closedReason.kind, "pairingRequired");
 });
 
-test("独立远控窗口关闭最后一个标签时自动销毁窗口，按 Ctrl+T 聚焦主窗口", async () => {
+test("独立远控窗口按 Ctrl+T 打开窗口内新建标签引导页，关闭无草稿的最后一个会话立即销毁窗口，有草稿时保留并可在关闭草稿后销毁", async () => {
+  // 1. 无草稿标签时关闭最后一个会话 -> 不创建草稿并销毁窗口
+  {
+    const h = remoteWindowHarness({ isRemoteWindow: true });
+    h.sandbox.store.setServer({ state: "connected" });
+    await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
+    const id = h.createdDesktops[0].id;
+
+    h.sandbox.closeTab(id);
+    await tick();
+    assert.equal(h.sandbox.store.get().sessions.length, 0);
+    assert.equal(h.sandbox.store.get().draft, null);
+    assert.equal(h.getDestroyCalls(), 1);
+  }
+
+  // 2. 按 Ctrl+T 在当前远控窗口内创建新建连接标签，不唤起主窗口
+  {
+    const h = remoteWindowHarness({ isRemoteWindow: true });
+    h.sandbox.store.setServer({ state: "connected" });
+    await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
+    const id = h.createdDesktops[0].id;
+
+    assert.equal(
+      h.sandbox.handleConsoleShortcut(
+        {
+          ctrlKey: true,
+          altKey: false,
+          metaKey: false,
+          shiftKey: false,
+          key: "t",
+          code: "KeyT",
+        },
+        true,
+      ),
+      true,
+    );
+    assert.deepEqual(h.focusMainCalls, []);
+    assert.equal(h.sandbox.store.get().view, "new");
+    assert.ok(h.sandbox.store.get().draft);
+
+    // 关闭最后一个会话标签时因为已有新建标签，窗口留在新建标签页不销毁
+    h.sandbox.closeTab(id);
+    await tick();
+    assert.equal(h.sandbox.store.get().sessions.length, 0);
+    assert.equal(h.sandbox.store.get().view, "new");
+    assert.ok(h.sandbox.store.get().draft);
+    assert.equal(h.getDestroyCalls(), 0);
+
+    // 再关闭仅剩的新建标签 -> 销毁远控窗口
+    h.sandbox.closeTab("new");
+    await tick();
+    assert.equal(h.getDestroyCalls(), 1);
+  }
+});
+
+test("独立远控窗口内通过 openSession 与 openTerminal 直接建连，不走 remoteWindow.open 且失败时保留 draft 错误", async () => {
   const h = remoteWindowHarness({ isRemoteWindow: true });
   h.sandbox.store.setServer({ state: "connected" });
+  const quality = { fps: 60, bitrateKbps: 10000, maxShort: 1080, adaptive: true, codec: "h264" };
 
-  await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456" });
-  const id = h.createdDesktops[0].id;
+  h.sandbox.store.newTab();
+  await h.sandbox.openSession("222333", quality);
+  assert.equal(h.remoteOpenCalls.length, 0);
+  assert.equal(h.createdDesktops.length, 1);
+  assert.equal(h.sandbox.store.get().draft, null);
+  assert.equal(h.sandbox.store.get().view, h.createdDesktops[0].id);
 
-  assert.equal(
-    h.sandbox.handleConsoleShortcut(
-      {
-        ctrlKey: true,
-        altKey: false,
-        metaKey: false,
-        shiftKey: false,
-        key: "t",
-        code: "KeyT",
-      },
-      true,
-    ),
-    true,
-  );
-  assert.deepEqual(h.focusMainCalls, [undefined]);
-
-  h.sandbox.closeTab(id);
-  await tick();
-  assert.equal(h.sandbox.store.get().sessions.length, 0);
-  assert.equal(h.getDestroyCalls(), 1);
+  // 终端连接失败时停留在新建标签并保留错误信息
+  h.setNextTerminalOpenImpl(async () => {
+    throw { kind: "codeNotFound" };
+  });
+  h.sandbox.store.newTab();
+  await h.sandbox.openTerminal("444555");
+  assert.equal(h.remoteOpenCalls.length, 0);
+  assert.equal(h.createdTerminals.length, 1);
+  assert.equal(h.sandbox.store.get().view, "new");
+  assert.equal(h.sandbox.store.get().draft.busy, false);
+  assert.equal(h.sandbox.store.get().draft.error.kind, "codeNotFound");
 });
 
 test("initSettings 仅在主窗口触发 appLockOnOpen，独立远控窗口不重复锁屏", async () => {
@@ -617,3 +672,37 @@ test("能力配置不全局禁用 internal-toggle-maximize，远控窗口支持�
   );
 });
 
+test("源码回归检查：TitleBar + 按钮与 GridView 添加卡片打开窗口内引导页，且 App 在远控窗口渲染 NewTabView", () => {
+  const titleBarSrc = fs.readFileSync(
+    new URL("../src/components/TitleBar.tsx", import.meta.url),
+    "utf8",
+  );
+  const addIdx = titleBarSrc.indexOf('className="tab-add"');
+  assert.ok(addIdx > 0, "TitleBar.tsx 应包含 .tab-add 按钮");
+  const addSection = titleBarSrc.slice(addIdx, addIdx + 240);
+  assert.match(addSection, /onClick=\{\(\)\s*=>\s*store\.newTab\(\)\}/);
+  assert.doesNotMatch(addSection, /focusMain/);
+  assert.match(
+    titleBarSrc,
+    /\(sessions\.length\s*>\s*0\s*\|\|\s*IS_REMOTE_WINDOW\)\s*&&\s*<CloseButton view="new"/,
+  );
+
+  const gridSrc = fs.readFileSync(
+    new URL("../src/components/GridView.tsx", import.meta.url),
+    "utf8",
+  );
+  const tileAddIdx = gridSrc.indexOf('className="tile add"');
+  assert.ok(tileAddIdx > 0, "GridView.tsx 应包含 .tile.add 按钮");
+  const tileAddSection = gridSrc.slice(tileAddIdx, tileAddIdx + 160);
+  assert.match(tileAddSection, /onClick=\{\(\)\s*=>\s*store\.newTab\(\)\}/);
+  assert.doesNotMatch(tileAddSection, /focusMain/);
+
+  const appSrc = fs.readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const remoteSection = appSrc.slice(
+    appSrc.indexOf("if (IS_REMOTE_WINDOW)"),
+    appSrc.indexOf("const homeOnly ="),
+  );
+  assert.match(remoteSection, /view === "new" && draft \? \(\s*<NewTabView \/>/);
+  assert.match(remoteSection, /<AuthDialog \/>/);
+  assert.match(appSrc, /queued\.length === 0 && store\.get\(\)\.sessions\.length === 0/);
+});
