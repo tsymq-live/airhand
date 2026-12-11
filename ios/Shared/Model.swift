@@ -465,6 +465,237 @@ enum VirtualDisplayRes {
     }
 }
 
+struct PortraitAutoEffect: Equatable {
+    var virtualDisplayOn: Bool? = nil
+    var privacyOn: Bool? = nil
+}
+
+struct PortraitAutoState: Equatable {
+    var inPortrait: Bool = false
+    var active: Bool = false
+    var restoreVirtualActive: Bool = false
+    var restorePrivacyActive: Bool = false
+    var ownsVirtualEnable: Bool = false
+    var ownsVirtualResolution: Bool = false
+    var ownsPrivacyEnable: Bool = false
+    var pendingVirtualSync: Bool = false
+    var pendingPrivacySync: Bool = false
+
+    func effectiveMatchMode(base: PhoneScreenMode) -> PhoneScreenMode {
+        (active && ownsVirtualResolution) ? .portrait : base
+    }
+
+    func wantsVirtualOnConnect(baseVirtualWanted: Bool) -> Bool {
+        baseVirtualWanted || (active && (ownsVirtualEnable || restoreVirtualActive))
+    }
+
+    func wantsPrivacyOnConnect(basePrivacyWanted: Bool) -> Bool {
+        basePrivacyWanted || (active && (ownsPrivacyEnable || restorePrivacyActive))
+    }
+
+    func onOrientationChanged(
+        portrait: Bool,
+        eligible: Bool,
+        currentVirtualActive: Bool,
+        currentPrivacyActive: Bool,
+        baseMatchMode: PhoneScreenMode,
+        virtualState: VirtualDisplayState?,
+        privacyState: PrivacyState?
+    ) -> (PortraitAutoState, PortraitAutoEffect) {
+        guard eligible else {
+            return (PortraitAutoState(inPortrait: portrait), PortraitAutoEffect())
+        }
+        if portrait {
+            if inPortrait { return (self, PortraitAutoEffect()) }
+            if virtualState == .unavailable {
+                return (PortraitAutoState(inPortrait: true), PortraitAutoEffect())
+            }
+            let ownsVd = !currentVirtualActive
+            let ownsRes = !currentVirtualActive || baseMatchMode != .portrait
+            let privacyBlocked = privacyState != nil && privacyState?.usable == false
+            let ownsPriv = !currentPrivacyActive && !privacyBlocked
+            let needVdCmd = ownsVd || ownsRes
+            let vdOn: Bool?
+            let pendingVd: Bool
+            if needVdCmd {
+                if virtualState != nil {
+                    vdOn = true
+                    pendingVd = false
+                } else {
+                    vdOn = nil
+                    pendingVd = true
+                }
+            } else {
+                vdOn = nil
+                pendingVd = false
+            }
+            let privOn: Bool?
+            let pendingPriv: Bool
+            if ownsPriv {
+                if virtualState != nil && privacyState != nil {
+                    privOn = true
+                    pendingPriv = false
+                } else {
+                    privOn = nil
+                    pendingPriv = true
+                }
+            } else {
+                privOn = nil
+                pendingPriv = false
+            }
+            let next = PortraitAutoState(
+                inPortrait: true,
+                active: ownsVd || ownsRes || ownsPriv,
+                restoreVirtualActive: currentVirtualActive,
+                restorePrivacyActive: currentPrivacyActive,
+                ownsVirtualEnable: ownsVd,
+                ownsVirtualResolution: ownsRes,
+                ownsPrivacyEnable: ownsPriv,
+                pendingVirtualSync: pendingVd,
+                pendingPrivacySync: pendingPriv
+            )
+            return (next, PortraitAutoEffect(virtualDisplayOn: vdOn, privacyOn: privOn))
+        } else {
+            guard active else {
+                return (PortraitAutoState(inPortrait: false), PortraitAutoEffect())
+            }
+            let privOn: Bool? = (ownsPrivacyEnable && currentPrivacyActive) ? false : nil
+            let privacyStaysOn = ownsPrivacyEnable ? false : currentPrivacyActive
+            let vdOn: Bool?
+            if ownsVirtualEnable && !privacyStaysOn {
+                vdOn = currentVirtualActive ? false : nil
+            } else if ownsVirtualResolution {
+                vdOn = currentVirtualActive ? true : nil
+            } else {
+                vdOn = nil
+            }
+            return (
+                PortraitAutoState(inPortrait: false),
+                PortraitAutoEffect(virtualDisplayOn: vdOn, privacyOn: privOn)
+            )
+        }
+    }
+
+    func onConnectPrepared(sentVirtual: Bool, sentPrivacy: Bool) -> PortraitAutoState {
+        guard active else { return self }
+        var next = self
+        if sentVirtual { next.pendingVirtualSync = false }
+        if sentPrivacy { next.pendingPrivacySync = false }
+        return next
+    }
+
+    func onHostStatus(
+        eligible: Bool,
+        virtualState: VirtualDisplayState?,
+        privacyState: PrivacyState?
+    ) -> (PortraitAutoState, PortraitAutoEffect) {
+        guard active, eligible else { return (self, PortraitAutoEffect()) }
+        if virtualState == .unavailable {
+            return (PortraitAutoState(inPortrait: inPortrait), PortraitAutoEffect())
+        }
+        var next = self
+        if virtualState == .failed {
+            next.pendingVirtualSync = false
+            next.pendingPrivacySync = false
+        }
+        if privacyState == .failed {
+            next.pendingPrivacySync = false
+        }
+        if let privacyState, !privacyState.usable {
+            next.ownsPrivacyEnable = false
+            next.pendingPrivacySync = false
+        }
+        var vdOn: Bool? = nil
+        var privOn: Bool? = nil
+        if next.pendingVirtualSync, let virtualState, virtualState.usable {
+            next.pendingVirtualSync = false
+            if next.ownsVirtualEnable || next.ownsVirtualResolution {
+                vdOn = true
+            }
+        }
+        if next.pendingPrivacySync, let virtualState, virtualState.usable, let privacyState {
+            next.pendingPrivacySync = false
+            if next.ownsPrivacyEnable && privacyState.usable {
+                if !privacyState.active { privOn = true }
+            } else {
+                next.ownsPrivacyEnable = false
+            }
+        }
+        next.active = next.ownsVirtualEnable || next.ownsVirtualResolution || next.ownsPrivacyEnable
+        return (next, PortraitAutoEffect(virtualDisplayOn: vdOn, privacyOn: privOn))
+    }
+
+    func onIneligible() -> PortraitAutoState {
+        PortraitAutoState(inPortrait: inPortrait)
+    }
+
+    func onCloudPrefsRefreshed(
+        baseVirtualActive: Bool,
+        basePrivacyActive: Bool,
+        baseMatchMode: PhoneScreenMode
+    ) -> PortraitAutoState {
+        guard active else { return self }
+        let ownsVd = !baseVirtualActive
+        let ownsRes = !baseVirtualActive || baseMatchMode != .portrait
+        let ownsPriv = !basePrivacyActive
+        var next = self
+        next.active = ownsVd || ownsRes || ownsPriv
+        next.restoreVirtualActive = baseVirtualActive
+        next.restorePrivacyActive = basePrivacyActive
+        next.ownsVirtualEnable = ownsVd
+        next.ownsVirtualResolution = ownsRes
+        next.ownsPrivacyEnable = ownsPriv
+        next.pendingVirtualSync = pendingVirtualSync && (ownsVd || ownsRes)
+        next.pendingPrivacySync = pendingPrivacySync && ownsPriv
+        return next
+    }
+
+    func onManualPrivacy(on: Bool) -> PortraitAutoState {
+        guard active else { return self }
+        let nextOwnsVd = on ? false : ownsVirtualEnable
+        let nextActive = nextOwnsVd || ownsVirtualResolution
+        var next = self
+        next.active = nextActive
+        next.ownsVirtualEnable = nextOwnsVd
+        next.ownsPrivacyEnable = false
+        next.pendingPrivacySync = false
+        return next
+    }
+
+    func onManualVirtualDisplay(on: Bool, hasExplicitSize: Bool) -> PortraitAutoState {
+        guard active else { return self }
+        if !on { return PortraitAutoState(inPortrait: inPortrait) }
+        let nextOwnsRes = hasExplicitSize ? false : ownsVirtualResolution
+        var next = self
+        next.active = nextOwnsRes || ownsPrivacyEnable
+        next.ownsVirtualEnable = false
+        next.ownsVirtualResolution = nextOwnsRes
+        next.pendingVirtualSync = false
+        return next
+    }
+
+    func onManualVirtualResolution() -> PortraitAutoState {
+        guard active else { return self }
+        var next = self
+        next.active = ownsPrivacyEnable
+        next.ownsVirtualEnable = false
+        next.ownsVirtualResolution = false
+        next.pendingVirtualSync = false
+        return next
+    }
+
+    func onManualMatchScreenMode(activate: Bool) -> PortraitAutoState {
+        guard active else { return self }
+        let nextOwnsVd = activate ? false : ownsVirtualEnable
+        var next = self
+        next.active = nextOwnsVd || ownsPrivacyEnable
+        next.ownsVirtualEnable = nextOwnsVd
+        next.ownsVirtualResolution = false
+        next.pendingVirtualSync = false
+        return next
+    }
+}
+
 enum GamepadSupport: String, CaseIterable {
     case unsupported
     case noDriver

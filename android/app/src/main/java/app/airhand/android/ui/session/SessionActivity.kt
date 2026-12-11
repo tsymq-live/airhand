@@ -132,6 +132,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
             applyOrientation()
             reportScreenSize()
+            syncPortraitMode()
             val listener = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
                 val size = (right - left) to (bottom - top)
                 if (size.first > 0 && size.second > 0 && size != lastDecorSize) {
@@ -151,6 +152,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                         }
                         applyOrientation()
                         reportScreenSize()
+                        syncPortraitMode()
                     }
                 }
             }
@@ -164,6 +166,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                         applyOrientation()
                         reportScreenSize()
                     }
+                    syncPortraitMode()
                 }
             }
             lifecycleScope.launch {
@@ -176,6 +179,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                             orientation.clearChoice()
                         }
                         applyOrientation()
+                        syncPortraitMode()
                     }
                 }
             }
@@ -236,6 +240,19 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         return pads
     }
 
+    private fun effectiveLandscape(configOrientation: Int = resources.configuration.orientation): Boolean =
+        if (autoRotate && orientation.chosen == null) {
+            configOrientation == Configuration.ORIENTATION_LANDSCAPE
+        } else {
+            orientation.landscape
+        }
+
+    private fun syncPortraitMode(configOrientation: Int = resources.configuration.orientation) {
+        val s = session ?: return
+        if (AirhandApp.isTv(this) || s.viewOnly) return
+        s.setPortraitMode(!effectiveLandscape(configOrientation))
+    }
+
     private fun applyOrientation() {
         if (autoRotate && orientation.chosen == null) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
@@ -256,6 +273,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
             reportScreenSize()
+            syncPortraitMode(newConfig.orientation)
         }
     }
 
@@ -268,10 +286,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         orientation.toggle(currentLandscape)
         applyOrientation()
         val s = session
-        if (s != null && s.linkedScreenMode.value.enabled) {
-            val nextMode = if (orientation.landscape) PhoneScreenMode.LANDSCAPE else PhoneScreenMode.PORTRAIT
-            lastLinkedScreenMode = nextMode
-            s.setMatchScreenMode(nextMode, activate = true)
+        if (s != null) {
+            syncPortraitMode()
+            if (orientation.landscape && s.linkedScreenMode.value == PhoneScreenMode.PORTRAIT) {
+                lastLinkedScreenMode = PhoneScreenMode.LANDSCAPE
+                s.setMatchScreenMode(PhoneScreenMode.LANDSCAPE, activate = true)
+            }
         }
     }
 

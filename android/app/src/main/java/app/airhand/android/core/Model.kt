@@ -423,6 +423,227 @@ object VirtualDisplayRes {
     }
 }
 
+data class PortraitAutoEffect(
+    val virtualDisplayOn: Boolean? = null,
+    val privacyOn: Boolean? = null,
+)
+
+data class PortraitAutoState(
+    val inPortrait: Boolean = false,
+    val active: Boolean = false,
+    val restoreVirtualActive: Boolean = false,
+    val restorePrivacyActive: Boolean = false,
+    val ownsVirtualEnable: Boolean = false,
+    val ownsVirtualResolution: Boolean = false,
+    val ownsPrivacyEnable: Boolean = false,
+    val pendingVirtualSync: Boolean = false,
+    val pendingPrivacySync: Boolean = false,
+) {
+    fun effectiveMatchMode(base: PhoneScreenMode): PhoneScreenMode =
+        if (active && ownsVirtualResolution) PhoneScreenMode.PORTRAIT else base
+
+    fun wantsVirtualOnConnect(baseVirtualWanted: Boolean): Boolean =
+        baseVirtualWanted || (active && (ownsVirtualEnable || restoreVirtualActive))
+
+    fun wantsPrivacyOnConnect(basePrivacyWanted: Boolean): Boolean =
+        basePrivacyWanted || (active && (ownsPrivacyEnable || restorePrivacyActive))
+
+    fun onOrientationChanged(
+        portrait: Boolean,
+        eligible: Boolean,
+        currentVirtualActive: Boolean,
+        currentPrivacyActive: Boolean,
+        baseMatchMode: PhoneScreenMode,
+        virtualState: VirtualDisplayState?,
+        privacyState: PrivacyState?,
+    ): Pair<PortraitAutoState, PortraitAutoEffect> {
+        if (!eligible) {
+            return PortraitAutoState(inPortrait = portrait) to PortraitAutoEffect()
+        }
+        if (portrait) {
+            if (inPortrait) return this to PortraitAutoEffect()
+            if (virtualState == VirtualDisplayState.UNAVAILABLE) {
+                return PortraitAutoState(inPortrait = true) to PortraitAutoEffect()
+            }
+            val ownsVd = !currentVirtualActive
+            val ownsRes = !currentVirtualActive || baseMatchMode != PhoneScreenMode.PORTRAIT
+            val privacyBlocked = privacyState != null && !privacyState.usable
+            val ownsPriv = !currentPrivacyActive && !privacyBlocked
+            val needVdCmd = ownsVd || ownsRes
+            val vdOn: Boolean?
+            val pendingVd: Boolean
+            if (needVdCmd) {
+                if (virtualState != null) {
+                    vdOn = true
+                    pendingVd = false
+                } else {
+                    vdOn = null
+                    pendingVd = true
+                }
+            } else {
+                vdOn = null
+                pendingVd = false
+            }
+            val privOn: Boolean?
+            val pendingPriv: Boolean
+            if (ownsPriv) {
+                if (virtualState != null && privacyState != null) {
+                    privOn = true
+                    pendingPriv = false
+                } else {
+                    privOn = null
+                    pendingPriv = true
+                }
+            } else {
+                privOn = null
+                pendingPriv = false
+            }
+            val next = PortraitAutoState(
+                inPortrait = true,
+                active = ownsVd || ownsRes || ownsPriv,
+                restoreVirtualActive = currentVirtualActive,
+                restorePrivacyActive = currentPrivacyActive,
+                ownsVirtualEnable = ownsVd,
+                ownsVirtualResolution = ownsRes,
+                ownsPrivacyEnable = ownsPriv,
+                pendingVirtualSync = pendingVd,
+                pendingPrivacySync = pendingPriv,
+            )
+            return next to PortraitAutoEffect(virtualDisplayOn = vdOn, privacyOn = privOn)
+        } else {
+            if (!active) {
+                return PortraitAutoState(inPortrait = false) to PortraitAutoEffect()
+            }
+            val privOn = if (ownsPrivacyEnable && currentPrivacyActive) false else null
+            val privacyStaysOn = if (ownsPrivacyEnable) false else currentPrivacyActive
+            val vdOn = when {
+                ownsVirtualEnable && !privacyStaysOn -> if (currentVirtualActive) false else null
+                ownsVirtualResolution -> if (currentVirtualActive) true else null
+                else -> null
+            }
+            return PortraitAutoState(inPortrait = false) to PortraitAutoEffect(
+                virtualDisplayOn = vdOn,
+                privacyOn = privOn,
+            )
+        }
+    }
+
+    fun onConnectPrepared(sentVirtual: Boolean, sentPrivacy: Boolean): PortraitAutoState {
+        if (!active) return this
+        return copy(
+            pendingVirtualSync = if (sentVirtual) false else pendingVirtualSync,
+            pendingPrivacySync = if (sentPrivacy) false else pendingPrivacySync,
+        )
+    }
+
+    fun onHostStatus(
+        eligible: Boolean,
+        virtualState: VirtualDisplayState?,
+        privacyState: PrivacyState?,
+    ): Pair<PortraitAutoState, PortraitAutoEffect> {
+        if (!active || !eligible) return this to PortraitAutoEffect()
+        if (virtualState == VirtualDisplayState.UNAVAILABLE) {
+            return PortraitAutoState(inPortrait = inPortrait) to PortraitAutoEffect()
+        }
+        var next = this
+        if (virtualState == VirtualDisplayState.FAILED) {
+            next = next.copy(pendingVirtualSync = false, pendingPrivacySync = false)
+        }
+        if (privacyState == PrivacyState.FAILED) {
+            next = next.copy(pendingPrivacySync = false)
+        }
+        if (privacyState != null && !privacyState.usable) {
+            next = next.copy(ownsPrivacyEnable = false, pendingPrivacySync = false)
+        }
+        var vdOn: Boolean? = null
+        var privOn: Boolean? = null
+        if (next.pendingVirtualSync && virtualState != null && virtualState.usable) {
+            next = next.copy(pendingVirtualSync = false)
+            if (next.ownsVirtualEnable || next.ownsVirtualResolution) {
+                vdOn = true
+            }
+        }
+        if (next.pendingPrivacySync && virtualState != null && virtualState.usable && privacyState != null) {
+            next = next.copy(pendingPrivacySync = false)
+            if (next.ownsPrivacyEnable && privacyState.usable) {
+                if (!privacyState.active) privOn = true
+            } else {
+                next = next.copy(ownsPrivacyEnable = false)
+            }
+        }
+        next = next.copy(active = next.ownsVirtualEnable || next.ownsVirtualResolution || next.ownsPrivacyEnable)
+        return next to PortraitAutoEffect(virtualDisplayOn = vdOn, privacyOn = privOn)
+    }
+
+    fun onIneligible(): PortraitAutoState = PortraitAutoState(inPortrait = inPortrait)
+
+    fun onCloudPrefsRefreshed(
+        baseVirtualActive: Boolean,
+        basePrivacyActive: Boolean,
+        baseMatchMode: PhoneScreenMode,
+    ): PortraitAutoState {
+        if (!active) return this
+        val ownsVd = !baseVirtualActive
+        val ownsRes = !baseVirtualActive || baseMatchMode != PhoneScreenMode.PORTRAIT
+        val ownsPriv = !basePrivacyActive
+        return copy(
+            active = ownsVd || ownsRes || ownsPriv,
+            restoreVirtualActive = baseVirtualActive,
+            restorePrivacyActive = basePrivacyActive,
+            ownsVirtualEnable = ownsVd,
+            ownsVirtualResolution = ownsRes,
+            ownsPrivacyEnable = ownsPriv,
+            pendingVirtualSync = pendingVirtualSync && (ownsVd || ownsRes),
+            pendingPrivacySync = pendingPrivacySync && ownsPriv,
+        )
+    }
+
+    fun onManualPrivacy(on: Boolean): PortraitAutoState {
+        if (!active) return this
+        val nextOwnsVd = if (on) false else ownsVirtualEnable
+        val nextActive = nextOwnsVd || ownsVirtualResolution
+        return copy(
+            active = nextActive,
+            ownsVirtualEnable = nextOwnsVd,
+            ownsPrivacyEnable = false,
+            pendingPrivacySync = false,
+        )
+    }
+
+    fun onManualVirtualDisplay(on: Boolean, hasExplicitSize: Boolean): PortraitAutoState {
+        if (!active) return this
+        if (!on) return PortraitAutoState(inPortrait = inPortrait)
+        val nextOwnsRes = if (hasExplicitSize) false else ownsVirtualResolution
+        return copy(
+            active = nextOwnsRes || ownsPrivacyEnable,
+            ownsVirtualEnable = false,
+            ownsVirtualResolution = nextOwnsRes,
+            pendingVirtualSync = false,
+        )
+    }
+
+    fun onManualVirtualResolution(): PortraitAutoState {
+        if (!active) return this
+        return copy(
+            active = ownsPrivacyEnable,
+            ownsVirtualEnable = false,
+            ownsVirtualResolution = false,
+            pendingVirtualSync = false,
+        )
+    }
+
+    fun onManualMatchScreenMode(activate: Boolean): PortraitAutoState {
+        if (!active) return this
+        val nextOwnsVd = if (activate) false else ownsVirtualEnable
+        return copy(
+            active = nextOwnsVd || ownsPrivacyEnable,
+            ownsVirtualEnable = nextOwnsVd,
+            ownsVirtualResolution = false,
+            pendingVirtualSync = false,
+        )
+    }
+}
+
 enum class GamepadSupport(val wire: String) {
     UNSUPPORTED("unsupported"),
 

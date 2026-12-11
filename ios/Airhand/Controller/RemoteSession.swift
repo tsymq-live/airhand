@@ -54,6 +54,7 @@ final class RemoteSession {
     private(set) var virtualWidth = 0
     private(set) var virtualHeight = 0
     private(set) var matchScreenMode: PhoneScreenMode
+    private(set) var activeMatchScreenMode: PhoneScreenMode
     private(set) var screenSizePx: ScreenResolution?
     private(set) var linkedScreenMode: PhoneScreenMode = .off
     private(set) var clipboardSync: Bool
@@ -108,6 +109,7 @@ final class RemoteSession {
     @ObservationIgnored private var matchScreenTouched = false
     @ObservationIgnored private var lastSentVirtualRes: ScreenResolution?
     @ObservationIgnored private var screenResWork: DispatchWorkItem?
+    @ObservationIgnored private var portraitAuto = PortraitAutoState()
     @ObservationIgnored private var micPref = false
     @ObservationIgnored private var swapCtrlCommandPref: Bool?
     @ObservationIgnored private var preferredDisplayName: String?
@@ -152,6 +154,7 @@ final class RemoteSession {
         matchScreenTouched = merged?.virtualMatchScreen != nil
         let initialMatch: PhoneScreenMode = isViewOnly ? .off : (merged?.virtualMatchScreen ?? app.settings.matchPhoneScreen)
         matchScreenMode = initialMatch
+        activeMatchScreenMode = initialMatch
         screenSizePx = isViewOnly ? nil : ScreenMetrics.initialSizePx()
         let autoStartFromGlobalMatch = merged?.virtualMatchScreen == nil && app.settings.matchPhoneScreen.enabled && !isViewOnly && !initialOs.isPhone
         virtualDisplayWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
@@ -178,6 +181,10 @@ final class RemoteSession {
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
         }
+    }
+
+    private func syncEffectiveMatchMode() {
+        activeMatchScreenMode = portraitAuto.effectiveMatchMode(base: matchScreenMode)
     }
 
     private func syncLinkedScreenMode() {
@@ -284,7 +291,21 @@ final class RemoteSession {
             matchScreenMode = match
         }
         let autoStartFromGlobalMatch = !matchScreenTouched && app.settings.matchPhoneScreen.enabled && !viewOnly && !os.isPhone
-        virtualDisplayWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
+        let baseVirtualWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
+        let basePrivacyWanted = privacyPref
+        if portraitAuto.active {
+            portraitAuto = portraitAuto.onCloudPrefsRefreshed(
+                baseVirtualActive: baseVirtualWanted,
+                basePrivacyActive: basePrivacyWanted,
+                baseMatchMode: matchScreenMode
+            )
+            virtualDisplayWanted = portraitAuto.wantsVirtualOnConnect(baseVirtualWanted: baseVirtualWanted)
+            privacyWanted = portraitAuto.wantsPrivacyOnConnect(basePrivacyWanted: basePrivacyWanted)
+        } else {
+            virtualDisplayWanted = baseVirtualWanted
+            privacyWanted = basePrivacyWanted
+        }
+        syncEffectiveMatchMode()
         syncLinkedScreenMode()
         if let audio = latest.audio { audioOn = audio }
         if let avSync = latest.avSync { avSyncOn = avSync }
@@ -368,8 +389,11 @@ final class RemoteSession {
             }
             let h = client.handle
             let (settings, privacy, vd, withAudio) = DispatchQueue.main.sync {
+                let eligible = !self.viewOnly && !self.os.isPhone
+                let wantVirtual = eligible && self.portraitAuto.wantsVirtualOnConnect(baseVirtualWanted: self.virtualDisplayWanted)
+                let wantPriv = eligible && self.portraitAuto.wantsPrivacyOnConnect(basePrivacyWanted: self.privacyWanted)
                 let cfg: VirtualDisplayConfig?
-                if self.virtualDisplayWanted && !self.viewOnly && !self.os.isPhone {
+                if wantVirtual {
                     let res = self.effectiveVirtualResolution()
                     self.lastSentVirtualRes = res
                     cfg = VirtualDisplayConfig(on: true, width: res.width, height: res.height)
@@ -377,7 +401,8 @@ final class RemoteSession {
                     self.lastSentVirtualRes = nil
                     cfg = nil
                 }
-                return (self.currentSettings(), self.privacyWanted, cfg, self.audioOn && !self.background)
+                self.portraitAuto = self.portraitAuto.onConnectPrepared(sentVirtual: cfg != nil, sentPrivacy: wantPriv)
+                return (self.currentSettings(), wantPriv, cfg, self.audioOn && !self.background)
             }
             sentSettings = settings
             sentAudio = withAudio
@@ -598,8 +623,11 @@ final class RemoteSession {
                 self.displays = h.displays
                 self.currentDisplay = h.current
                 if h.platform.isPhone {
+                    self.portraitAuto = self.portraitAuto.onIneligible()
                     self.virtualDisplayWanted = false
+                    self.privacyWanted = self.privacyPref
                     self.lastSentVirtualRes = nil
+                    self.syncEffectiveMatchMode()
                 }
                 self.syncLinkedScreenMode()
                 if !h.hostname.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = h.hostname }
@@ -687,9 +715,13 @@ final class RemoteSession {
             let detail = e.str("detail")
             main {
                 let was = self.privacyState
-                self.privacyWanted = state.active
+                let wasActive = was?.active == true
                 self.privacyState = state
                 self.privacyDetail = detail
+                let (eff, pendingPriv, keepWanted) = self.applyPortraitHostStatus()
+                if eff.privacyOn != true && !pendingPriv && !(state == .off && !wasActive && keepWanted) {
+                    self.privacyWanted = state.active
+                }
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
             }
         case "virtualDisplay":
@@ -708,8 +740,9 @@ final class RemoteSession {
                 self.virtualDisplayDetail = detail
                 if state.active {
                     self.virtualDisplayWanted = true
-                    if self.matchScreenMode.enabled,
-                       let target = self.resolution(for: self.matchScreenMode),
+                    let effectiveMode = self.activeMatchScreenMode
+                    if effectiveMode.enabled,
+                       let target = self.resolution(for: effectiveMode),
                        target != self.lastSentVirtualRes,
                        !(state == .on && w == target.width && h == target.height) {
                         self.scheduleMatchScreenSync()
@@ -717,8 +750,11 @@ final class RemoteSession {
                 } else if state == .unavailable || state == .failed || (wasActive && state == .off) {
                     self.virtualDisplayWanted = false
                     self.lastSentVirtualRes = nil
-                    if self.privacyState == .starting { self.privacyWanted = false }
+                    if self.privacyState == .starting || (state != .off && !self.privacyPref && self.privacyState?.active != true) {
+                        self.privacyWanted = false
+                    }
                 }
+                _ = self.applyPortraitHostStatus()
                 self.syncLinkedScreenMode()
                 if state == .failed, was != .failed {
                     self.app?.show(L.t("virtual_failed", detail ?? "—"))
@@ -1007,10 +1043,66 @@ final class RemoteSession {
     }
 
     private func effectiveVirtualResolution() -> ScreenResolution {
-        if let res = resolution(for: matchScreenMode) {
+        if let res = resolution(for: activeMatchScreenMode) {
             return res
         }
         return ScreenResolution(width: virtualWidth, height: virtualHeight)
+    }
+
+    private func applyPortraitEffect(_ effect: PortraitAutoEffect) {
+        if effect.privacyOn == false { sendPrivacy(false) }
+        if let vdOn = effect.virtualDisplayOn { sendVirtualDisplay(vdOn) }
+        if effect.privacyOn == true { sendPrivacy(true) }
+    }
+
+    private func applyPortraitHostStatus() -> (PortraitAutoEffect, Bool, Bool) {
+        let eligible = !viewOnly && !os.isPhone
+        let (next, effect) = portraitAuto.onHostStatus(
+            eligible: eligible,
+            virtualState: virtualDisplayState,
+            privacyState: privacyState
+        )
+        portraitAuto = next
+        syncEffectiveMatchMode()
+        if effect.virtualDisplayOn == true { virtualDisplayWanted = true }
+        if effect.privacyOn == true { privacyWanted = true }
+        applyPortraitEffect(effect)
+        return (effect, next.pendingPrivacySync, next.active && next.ownsPrivacyEnable)
+    }
+
+    func setPortraitMode(_ portrait: Bool) {
+        guard !viewOnly else { return }
+        let eligible = !os.isPhone
+        let currentVdActive = virtualDisplayWanted || virtualDisplayState?.active == true
+        let currentPrivActive = privacyWanted || privacyState?.active == true
+        let (next, effect) = portraitAuto.onOrientationChanged(
+            portrait: portrait,
+            eligible: eligible,
+            currentVirtualActive: currentVdActive,
+            currentPrivacyActive: currentPrivActive,
+            baseMatchMode: matchScreenMode,
+            virtualState: virtualDisplayState,
+            privacyState: privacyState
+        )
+        portraitAuto = next
+        syncEffectiveMatchMode()
+        if portrait {
+            if next.active && (next.ownsVirtualEnable || next.ownsVirtualResolution) {
+                virtualDisplayWanted = true
+            }
+            if next.active && next.ownsPrivacyEnable {
+                privacyWanted = true
+            }
+        } else {
+            if effect.privacyOn == false { privacyWanted = false }
+            if effect.virtualDisplayOn == false { virtualDisplayWanted = false }
+        }
+        if effect.virtualDisplayOn != nil {
+            screenResWork?.cancel()
+            screenResWork = nil
+        }
+        applyPortraitEffect(effect)
+        syncLinkedScreenMode()
     }
 
     private func sendVirtualDisplay(_ on: Bool) {
@@ -1044,6 +1136,8 @@ final class RemoteSession {
         guard !viewOnly else { return }
         if let s = privacyState, !s.usable { return }
         if on && virtualDisplayState == .unavailable { return }
+        portraitAuto = portraitAuto.onManualPrivacy(on: on)
+        syncEffectiveMatchMode()
         if on && !(virtualDisplayWanted || virtualDisplayState?.active == true) {
             virtualDisplayPref = true
             virtualDisplayWanted = true
@@ -1064,11 +1158,13 @@ final class RemoteSession {
         }
         screenResWork?.cancel()
         screenResWork = nil
+        portraitAuto = portraitAuto.onManualMatchScreenMode(activate: activate)
         let changed = matchScreenMode != mode ||
             !matchScreenTouched ||
             (activate && (!virtualDisplayPref || !virtualDisplayWanted || !virtualDisplayTouched))
         matchScreenMode = mode
         matchScreenTouched = true
+        syncEffectiveMatchMode()
         if activate {
             virtualDisplayPref = true
             virtualDisplayWanted = true
@@ -1092,9 +1188,10 @@ final class RemoteSession {
     private func scheduleMatchScreenSync() {
         screenResWork?.cancel()
         screenResWork = nil
-        guard matchScreenMode.enabled, virtualDisplayWanted, !os.isPhone,
+        let effectiveMode = activeMatchScreenMode
+        guard effectiveMode.enabled, virtualDisplayWanted, !os.isPhone,
               let state = virtualDisplayState, state.usable,
-              let target = resolution(for: matchScreenMode) else {
+              let target = resolution(for: effectiveMode) else {
             return
         }
         if state == .on && virtualDisplayWidth == target.width && virtualDisplayHeight == target.height {
@@ -1103,10 +1200,11 @@ final class RemoteSession {
         }
         guard target != lastSentVirtualRes || !state.active else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.closed,
-                  self.matchScreenMode.enabled, self.virtualDisplayWanted, !self.os.isPhone,
+            guard let self, !self.closed else { return }
+            let currentMode = self.activeMatchScreenMode
+            guard currentMode.enabled, self.virtualDisplayWanted, !self.os.isPhone,
                   let st = self.virtualDisplayState, st.usable,
-                  let current = self.resolution(for: self.matchScreenMode), current == target,
+                  let current = self.resolution(for: currentMode), current == target,
                   current != self.lastSentVirtualRes || !st.active else {
                 return
             }
@@ -1121,6 +1219,8 @@ final class RemoteSession {
         if on && virtualDisplayState == .unavailable { return }
         screenResWork?.cancel()
         screenResWork = nil
+        let hasExplicitSize = width != nil && height != nil
+        portraitAuto = portraitAuto.onManualVirtualDisplay(on: on, hasExplicitSize: hasExplicitSize)
         if let width, let height {
             if matchScreenMode.enabled {
                 matchScreenMode = .off
@@ -1133,6 +1233,7 @@ final class RemoteSession {
         if !on && matchScreenMode.enabled {
             matchScreenTouched = true
         }
+        syncEffectiveMatchMode()
         let privWasOn = privacyWanted || privacyState?.active == true
         virtualDisplayPref = on
         virtualDisplayWanted = on
@@ -1149,11 +1250,12 @@ final class RemoteSession {
 
     func setVirtualResolution(width: Int, height: Int) {
         let wasMatching = matchScreenMode.enabled
+        screenResWork?.cancel()
+        screenResWork = nil
+        portraitAuto = portraitAuto.onManualVirtualResolution()
         if wasMatching {
             matchScreenMode = .off
             matchScreenTouched = true
-            screenResWork?.cancel()
-            screenResWork = nil
             if virtualDisplayWanted || virtualDisplayState?.active == true {
                 virtualDisplayPref = true
                 virtualDisplayWanted = true
@@ -1164,6 +1266,7 @@ final class RemoteSession {
         virtualWidth = clamped.width
         virtualHeight = clamped.height
         virtualDisplayTouched = true
+        syncEffectiveMatchMode()
         syncLinkedScreenMode()
         if virtualDisplayWanted || virtualDisplayState?.active == true {
             sendVirtualDisplay(true)

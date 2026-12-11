@@ -17,6 +17,8 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PhoneScreenMode
+import app.airhand.android.core.PortraitAutoEffect
+import app.airhand.android.core.PortraitAutoState
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
@@ -171,6 +173,8 @@ class RemoteSession(
         else (initialPrefs?.virtualMatchScreen ?: app.settings.value.matchPhoneScreen),
     )
 
+    val activeMatchScreenMode = MutableStateFlow(matchScreenMode.value)
+
     @Volatile
     private var matchScreenTouched = initialPrefs?.virtualMatchScreen != null
 
@@ -183,6 +187,7 @@ class RemoteSession(
     private var lastSentVirtualRes: Pair<Int, Int>? = null
     private val screenResLock = Any()
     private var screenResJob: Job? = null
+    private var portraitAuto = PortraitAutoState()
 
     @Volatile
     private var virtualDisplayWanted =
@@ -201,6 +206,10 @@ class RemoteSession(
             PhoneScreenMode.OFF
         },
     )
+
+    private fun syncEffectiveMatchModeLocked() {
+        activeMatchScreenMode.value = portraitAuto.effectiveMatchMode(matchScreenMode.value)
+    }
 
     private fun syncLinkedScreenMode() {
         val mode = matchScreenMode.value
@@ -310,7 +319,23 @@ class RemoteSession(
             !matchScreenTouched &&
                 app.settings.value.matchPhoneScreen.enabled &&
                 !viewOnly && !isTv && !os.isPhone
-        virtualDisplayWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
+        synchronized(screenResLock) {
+            val baseVirtualWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
+            val basePrivacyWanted = privacyPref
+            if (portraitAuto.active) {
+                portraitAuto = portraitAuto.onCloudPrefsRefreshed(
+                    baseVirtualActive = baseVirtualWanted,
+                    basePrivacyActive = basePrivacyWanted,
+                    baseMatchMode = matchScreenMode.value,
+                )
+                virtualDisplayWanted = portraitAuto.wantsVirtualOnConnect(baseVirtualWanted)
+                privacyWanted = portraitAuto.wantsPrivacyOnConnect(basePrivacyWanted)
+            } else {
+                virtualDisplayWanted = baseVirtualWanted
+                privacyWanted = basePrivacyWanted
+            }
+            syncEffectiveMatchModeLocked()
+        }
         syncLinkedScreenMode()
         latest.audio?.let { audioOn.value = it }
         latest.avSync?.let { avSyncOn.value = it }
@@ -452,15 +477,22 @@ class RemoteSession(
                 sentSettings = settings
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
-                val vd = if (virtualDisplayWanted && !viewOnly && !os.isPhone) {
-                    val res = effectiveVirtualResolution()
-                    lastSentVirtualRes = res
-                    VirtualDisplayConfig(on = true, width = res.first, height = res.second)
-                } else {
-                    lastSentVirtualRes = null
-                    null
+                val (wantPrivacy, vd) = synchronized(screenResLock) {
+                    val eligible = !viewOnly && !isTv && !os.isPhone
+                    val wantVirtual = eligible && portraitAuto.wantsVirtualOnConnect(virtualDisplayWanted)
+                    val wantPriv = eligible && portraitAuto.wantsPrivacyOnConnect(privacyWanted)
+                    val cfg = if (wantVirtual) {
+                        val res = effectiveVirtualResolution()
+                        lastSentVirtualRes = res
+                        VirtualDisplayConfig(on = true, width = res.first, height = res.second)
+                    } else {
+                        lastSentVirtualRes = null
+                        null
+                    }
+                    portraitAuto = portraitAuto.onConnectPrepared(sentVirtual = cfg != null, sentPrivacy = wantPriv)
+                    wantPriv to cfg
                 }
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, virtualDisplay = vd)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, wantPrivacy, virtualDisplay = vd)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -661,8 +693,13 @@ class RemoteSession(
                 hello.value = h
                 onHello()
                 if (h.platform.isPhone) {
-                    virtualDisplayWanted = false
-                    lastSentVirtualRes = null
+                    synchronized(screenResLock) {
+                        portraitAuto = portraitAuto.onIneligible()
+                        virtualDisplayWanted = false
+                        privacyWanted = privacyPref
+                        lastSentVirtualRes = null
+                        syncEffectiveMatchModeLocked()
+                    }
                 }
                 syncLinkedScreenMode()
                 displays.value = h.displays
@@ -744,10 +781,14 @@ class RemoteSession(
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
             "privacy" -> {
+                val wasActive = privacyState.value?.active == true
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
-                privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
+                val (eff, pendingPriv, keepWanted) = applyPortraitHostStatus()
+                if (eff.privacyOn != true && !pendingPriv && !(s == PrivacyState.OFF && !wasActive && keepWanted)) {
+                    privacyWanted = s.active
+                }
             }
             "virtualDisplay" -> {
                 val wasActive = virtualDisplayState.value?.active == true
@@ -761,9 +802,10 @@ class RemoteSession(
                 virtualDisplayState.value = s
                 if (s.active) {
                     virtualDisplayWanted = true
-                    val target = resolutionFor(matchScreenMode.value)
+                    val effectiveMode = activeMatchScreenMode.value
+                    val target = resolutionFor(effectiveMode)
                     if (
-                        matchScreenMode.value.enabled &&
+                        effectiveMode.enabled &&
                         target != null &&
                         target != lastSentVirtualRes &&
                         !(s == VirtualDisplayState.ON && w == target.first && h == target.second)
@@ -773,8 +815,11 @@ class RemoteSession(
                 } else if (s == VirtualDisplayState.UNAVAILABLE || s == VirtualDisplayState.FAILED || (wasActive && s == VirtualDisplayState.OFF)) {
                     virtualDisplayWanted = false
                     lastSentVirtualRes = null
-                    if (privacyState.value == PrivacyState.STARTING) privacyWanted = false
+                    if (privacyState.value == PrivacyState.STARTING || (s != VirtualDisplayState.OFF && !privacyPref && privacyState.value?.active != true)) {
+                        privacyWanted = false
+                    }
                 }
+                applyPortraitHostStatus()
                 syncLinkedScreenMode()
             }
             "gamepad" -> {
@@ -953,8 +998,74 @@ class RemoteSession(
     }
 
     private fun effectiveVirtualResolution(): Pair<Int, Int> {
-        resolutionFor(matchScreenMode.value)?.let { return it }
+        resolutionFor(activeMatchScreenMode.value)?.let { return it }
         return virtualWidth.value to virtualHeight.value
+    }
+
+    private fun applyPortraitEffect(effect: PortraitAutoEffect) {
+        if (effect.privacyOn == false) sendPrivacy(false)
+        when (effect.virtualDisplayOn) {
+            true -> sendVirtualDisplay(true)
+            false -> sendVirtualDisplay(false)
+            null -> Unit
+        }
+        if (effect.privacyOn == true) sendPrivacy(true)
+    }
+
+    private fun applyPortraitHostStatus(): Triple<PortraitAutoEffect, Boolean, Boolean> {
+        val (effect, pendingPriv, keepWanted) = synchronized(screenResLock) {
+            val eligible = !viewOnly && !isTv && !os.isPhone
+            val (next, eff) = portraitAuto.onHostStatus(
+                eligible = eligible,
+                virtualState = virtualDisplayState.value,
+                privacyState = privacyState.value,
+            )
+            portraitAuto = next
+            syncEffectiveMatchModeLocked()
+            if (eff.virtualDisplayOn == true) virtualDisplayWanted = true
+            if (eff.privacyOn == true) privacyWanted = true
+            Triple(eff, next.pendingPrivacySync, next.active && next.ownsPrivacyEnable)
+        }
+        applyPortraitEffect(effect)
+        return Triple(effect, pendingPriv, keepWanted)
+    }
+
+    fun setPortraitMode(portrait: Boolean) {
+        if (viewOnly || isTv) return
+        val effect = synchronized(screenResLock) {
+            val eligible = !os.isPhone
+            val currentVdActive = virtualDisplayWanted || virtualDisplayState.value?.active == true
+            val currentPrivActive = privacyWanted || privacyState.value?.active == true
+            val (next, eff) = portraitAuto.onOrientationChanged(
+                portrait = portrait,
+                eligible = eligible,
+                currentVirtualActive = currentVdActive,
+                currentPrivacyActive = currentPrivActive,
+                baseMatchMode = matchScreenMode.value,
+                virtualState = virtualDisplayState.value,
+                privacyState = privacyState.value,
+            )
+            portraitAuto = next
+            syncEffectiveMatchModeLocked()
+            if (portrait) {
+                if (next.active && (next.ownsVirtualEnable || next.ownsVirtualResolution)) {
+                    virtualDisplayWanted = true
+                }
+                if (next.active && next.ownsPrivacyEnable) {
+                    privacyWanted = true
+                }
+            } else {
+                if (eff.privacyOn == false) privacyWanted = false
+                if (eff.virtualDisplayOn == false) virtualDisplayWanted = false
+            }
+            if (eff.virtualDisplayOn != null) {
+                screenResJob?.cancel()
+                screenResJob = null
+            }
+            eff
+        }
+        applyPortraitEffect(effect)
+        syncLinkedScreenMode()
     }
 
     private fun sendVirtualDisplay(on: Boolean) {
@@ -993,6 +1104,10 @@ class RemoteSession(
         val s = privacyState.value
         if (s != null && !s.usable) return
         if (on && virtualDisplayState.value == VirtualDisplayState.UNAVAILABLE) return
+        synchronized(screenResLock) {
+            portraitAuto = portraitAuto.onManualPrivacy(on)
+            syncEffectiveMatchModeLocked()
+        }
         if (on && !(virtualDisplayWanted || virtualDisplayState.value?.active == true)) {
             virtualDisplayPref = true
             virtualDisplayWanted = true
@@ -1010,15 +1125,18 @@ class RemoteSession(
         if (viewOnly || isTv) return
         val s = virtualDisplayState.value
         if (mode.enabled && (s == VirtualDisplayState.UNAVAILABLE || os.isPhone)) return
+        val changed: Boolean
         synchronized(screenResLock) {
             screenResJob?.cancel()
             screenResJob = null
+            portraitAuto = portraitAuto.onManualMatchScreenMode(activate)
+            changed = matchScreenMode.value != mode ||
+                !matchScreenTouched ||
+                (activate && (!virtualDisplayPref || !virtualDisplayWanted || !virtualDisplayTouched))
+            matchScreenMode.value = mode
+            matchScreenTouched = true
+            syncEffectiveMatchModeLocked()
         }
-        val changed = matchScreenMode.value != mode ||
-            !matchScreenTouched ||
-            (activate && (!virtualDisplayPref || !virtualDisplayWanted || !virtualDisplayTouched))
-        matchScreenMode.value = mode
-        matchScreenTouched = true
         if (activate) {
             virtualDisplayPref = true
             virtualDisplayWanted = true
@@ -1042,8 +1160,9 @@ class RemoteSession(
     private fun scheduleMatchScreenSync() {
         if (viewOnly || isTv || closed) return
         val s = virtualDisplayState.value
-        if (!matchScreenMode.value.enabled || s == null || !s.active || os.isPhone) return
-        val target = resolutionFor(matchScreenMode.value) ?: return
+        val effectiveMode = activeMatchScreenMode.value
+        if (!effectiveMode.enabled || s == null || !s.active || os.isPhone) return
+        val target = resolutionFor(effectiveMode) ?: return
         if (target == lastSentVirtualRes) return
         if (s == VirtualDisplayState.ON &&
             virtualDisplayWidth.value == target.first &&
@@ -1055,10 +1174,11 @@ class RemoteSession(
             screenResJob?.cancel()
             screenResJob = scope.launch {
                 delay(SCREEN_RES_SETTLE_MS)
-                if (closed || !matchScreenMode.value.enabled) return@launch
+                val currentMode = activeMatchScreenMode.value
+                if (closed || !currentMode.enabled) return@launch
                 val state = virtualDisplayState.value ?: return@launch
                 if (!state.active || os.isPhone) return@launch
-                val latest = resolutionFor(matchScreenMode.value) ?: return@launch
+                val latest = resolutionFor(currentMode) ?: return@launch
                 if (latest == lastSentVirtualRes) return@launch
                 if (state == VirtualDisplayState.ON &&
                     virtualDisplayWidth.value == latest.first &&
@@ -1075,21 +1195,24 @@ class RemoteSession(
         if (viewOnly) return
         val s = virtualDisplayState.value
         if (on && s == VirtualDisplayState.UNAVAILABLE) return
+        val hasExplicitSize = width != null && height != null
         synchronized(screenResLock) {
             screenResJob?.cancel()
             screenResJob = null
-        }
-        if (width != null && height != null) {
-            val (w, h) = VirtualDisplayRes.clamp(width, height)
-            virtualWidth.value = w
-            virtualHeight.value = h
-            if (!isTv && matchScreenMode.value.enabled) {
-                matchScreenMode.value = PhoneScreenMode.OFF
+            portraitAuto = portraitAuto.onManualVirtualDisplay(on, hasExplicitSize = hasExplicitSize)
+            if (width != null && height != null) {
+                val (w, h) = VirtualDisplayRes.clamp(width, height)
+                virtualWidth.value = w
+                virtualHeight.value = h
+                if (!isTv && matchScreenMode.value.enabled) {
+                    matchScreenMode.value = PhoneScreenMode.OFF
+                    matchScreenTouched = true
+                }
+            }
+            if (!on && !isTv && matchScreenMode.value.enabled) {
                 matchScreenTouched = true
             }
-        }
-        if (!on && !isTv && matchScreenMode.value.enabled) {
-            matchScreenTouched = true
+            syncEffectiveMatchModeLocked()
         }
         val privWasOn = privacyWanted || privacyState.value?.active == true
         virtualDisplayPref = on
@@ -1112,17 +1235,19 @@ class RemoteSession(
         synchronized(screenResLock) {
             screenResJob?.cancel()
             screenResJob = null
-        }
-        virtualWidth.value = w
-        virtualHeight.value = h
-        virtualDisplayTouched = true
-        if (wasMatching) {
-            matchScreenMode.value = PhoneScreenMode.OFF
-            matchScreenTouched = true
-            if (virtualDisplayWanted || virtualDisplayState.value?.active == true) {
-                virtualDisplayPref = true
-                virtualDisplayWanted = true
+            portraitAuto = portraitAuto.onManualVirtualResolution()
+            virtualWidth.value = w
+            virtualHeight.value = h
+            virtualDisplayTouched = true
+            if (wasMatching) {
+                matchScreenMode.value = PhoneScreenMode.OFF
+                matchScreenTouched = true
+                if (virtualDisplayWanted || virtualDisplayState.value?.active == true) {
+                    virtualDisplayPref = true
+                    virtualDisplayWanted = true
+                }
             }
+            syncEffectiveMatchModeLocked()
         }
         syncLinkedScreenMode()
         if (virtualDisplayWanted || virtualDisplayState.value?.active == true) {

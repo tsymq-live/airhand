@@ -1574,7 +1574,7 @@ private fun VirtualDisplaySection(session: RemoteSession) {
     val vdH by session.virtualDisplayHeight.collectAsState()
     val prefW by session.virtualWidth.collectAsState()
     val prefH by session.virtualHeight.collectAsState()
-    val matchMode by session.matchScreenMode.collectAsState()
+    val matchMode by session.activeMatchScreenMode.collectAsState()
     val screenSize by session.screenSizePx.collectAsState()
     val s = state ?: return
 
