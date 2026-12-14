@@ -4,7 +4,7 @@
 
 ## Host (default)
 
-Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = connected). Menu items: server status, fixed **control code** (survives restarts/upgrades; retired after 180 days idle), **pairing code** (required for first-time peers unless bound to the same account with pairing-free access; pauses after 5 wrong guesses), connected controllers + **safety code** + **Disconnect all controllers**, **Change control code** (rotates pairing code & forgets peers), **Forget paired controllers**, **Show main window** (top item on macOS), **Start with Windows / Open at login**, **Lock screen when remote control ends** (`lock_on_end`, default on; waits 30 s on drop), **Allow remote terminal** (`remote_terminal`, default on), **Prevent automatic sleeping** (macOS), **Pause AirDrop during remote control** (macOS), **Encoding GPU**, **Language**, **Uninstall Airhand Plus…** (macOS), **Quit**.
+Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = connected). Menu items: server status, fixed **control code** (survives restarts/upgrades; retired after 180 days idle), **pairing code** (required for first-time peers unless bound to the same account with pairing-free access; pauses after 5 wrong guesses), connected controllers + **safety code** + **Disconnect all controllers**, **Change control code** (rotates pairing code & forgets peers), **Forget paired controllers**, **Show main window** (top item on macOS), **Start with Windows / Open at login**, **Lock screen when remote control ends** (`lock_on_end`, default off; waits 30 s on drop when enabled), **Allow remote terminal** (`remote_terminal`, default on), **Prevent automatic sleeping** (macOS), **Pause AirDrop during remote control** (macOS), **Encoding GPU**, **Language**, **Uninstall Airhand Plus…** (macOS), **Quit**.
 
 - **Linux**: uses AppIndicator (GNOME needs the AppIndicator extension); falls back to headless logging if unavailable.
 - **macOS**: requires **Screen & System Audio Recording** and **Accessibility** permissions (reopen after granting Screen Recording). **Open at login** enables once on first launch from `/Applications` or `~/Applications`. **Prevent automatic sleeping** keeps AC-powered Macs awake (even with lid closed, via standby virtual display) without altering system energy settings. **Pause AirDrop during remote control** installs a root helper (`app.airhandplus.awdl`) to disable `awdl0` on Wi-Fi while active (or set router 5 GHz to channel 149/44, 2.4 GHz to 6).
@@ -47,7 +47,7 @@ All persistent settings reside in `config.toml`:
 | `autostart` | Windows autostart toggle / macOS first-run login-item marker |
 | `language` | `"zh"` or `"en"` (unset follows OS) |
 | `privacy_mode` | `false` disables privacy mode on this host (default `true`) |
-| `lock_on_end`, `remote_terminal` | Host toggles (both default `true`) |
+| `lock_on_end`, `remote_terminal` | Host toggles (`lock_on_end` defaults to `false`, `remote_terminal` to `true`) |
 | `terminal_shell` | Custom shell command (Windows) or path (macOS/Linux; restart required) |
 | `prevent_sleep`, `pause_awdl` | macOS host toggles (default `false`; `pause_awdl` helper installs via menu) |
 | `update_channel`, `check_updates` | `"stable"`/`"prerelease"` and auto-check toggle (`true`) |
@@ -108,7 +108,7 @@ Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) 
 
 ### Privacy mode
 
-Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; disable per host via `privacy_mode = false`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first if `lock_on_end` is enabled ([macOS limitations](limitations.md#macos)).
+Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; disable per host via `privacy_mode = false`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([macOS limitations](limitations.md#macos)).
 
 ### Gamepads
 

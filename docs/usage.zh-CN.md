@@ -4,7 +4,7 @@
 
 ## 被控端（默认）
 
-运行后在托盘/菜单栏显示图标（灰 = 离线，彩 = 已连接）。菜单含：服务器状态、固定**控制码**（重启升级不变，闲置 180 天回收）、**配对码**（首次连接需输入，同账号绑定免配对除外；错 5 次暂停）、已连控制端与**安全码**及**断开所有控制端**、**更换控制码**（同步重置配对）、**忘掉已配对的控制端**、**显示主界面**（macOS 位于菜单最顶部）、**开机/登录自动启动**、**结束远程后锁屏**（`lock_on_end`，默认开，断线等 30 秒）、**允许远程终端**（`remote_terminal`，默认开）、**不自动睡眠**（macOS）、**远程控制时暂停隔空投送**（macOS）、**编码显卡**、**语言**、**卸载 Airhand Plus…**（macOS）、**退出**。
+运行后在托盘/菜单栏显示图标（灰 = 离线，彩 = 已连接）。菜单含：服务器状态、固定**控制码**（重启升级不变，闲置 180 天回收）、**配对码**（首次连接需输入，同账号绑定免配对除外；错 5 次暂停）、已连控制端与**安全码**及**断开所有控制端**、**更换控制码**（同步重置配对）、**忘掉已配对的控制端**、**显示主界面**（macOS 位于菜单最顶部）、**开机/登录自动启动**、**结束远程后锁屏**（`lock_on_end`，默认关；打开后断线等 30 秒）、**允许远程终端**（`remote_terminal`，默认开）、**不自动睡眠**（macOS）、**远程控制时暂停隔空投送**（macOS）、**编码显卡**、**语言**、**卸载 Airhand Plus…**（macOS）、**退出**。
 
 - **Linux**：托盘走 AppIndicator（原生 GNOME 需装扩展）；无库时后台无托盘运行并在 stderr 输出控制码。
 - **macOS**：需授“屏幕与系统录音”和“辅助功能”（录屏授权后重开）。**登录时自动启动**在首次从应用程序目录运行时默认开启一次。**不自动睡眠**在接电源期间保活（合盖依靠镜像虚拟屏）。**暂停隔空投送**安装 root 组件 `app.airhandplus.awdl` 在 Wi-Fi 远程期间关闭 `awdl0`（或将路由器 5 GHz 设信道 149/44、2.4 GHz 设 6）。
@@ -47,7 +47,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 | `autostart` | Windows 自启开关 / macOS 首次登录项标记 |
 | `language` | `"zh"` 或 `"en"`（缺省跟随系统） |
 | `privacy_mode` | 设 `false` 禁止开启防窥模式（默认 `true`） |
-| `lock_on_end`、`remote_terminal` | 结束锁屏、允许远程终端（默认均 `true`） |
+| `lock_on_end`、`remote_terminal` | 结束锁屏（默认 `false`）、允许远程终端（默认 `true`） |
 | `terminal_shell` | 自定义终端 shell 命令行（Windows）或路径（macOS/Linux，重启生效） |
 | `prevent_sleep`、`pause_awdl` | macOS 防休眠与暂停隔空投送开关（默认 `false`） |
 | `update_channel`、`check_updates` | `"stable"`/`"prerelease"` 与自动检查开关（`true`） |
@@ -108,7 +108,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 防窥模式
 
-工具栏盾牌（手机端菜单开关）黑屏物理显示器并屏蔽本地键鼠（Windows 全用户+MttVDD，macOS 需辅助功能；可在 `config.toml` 设 `privacy_mode = false` 禁用）。断开（或断线 30 秒，对方本地按键提前结束）时先锁屏再恢复显示器（[macOS 限制](limitations.zh-CN.md#macos)）。
+工具栏盾牌（手机端菜单开关）黑屏物理显示器并屏蔽本地键鼠（Windows 全用户+MttVDD，macOS 需辅助功能；可在 `config.toml` 设 `privacy_mode = false` 禁用）。断开（或断线 30 秒，对方本地按键提前结束）时恢复显示器；打开了**结束远程后锁屏**（默认关）时先锁屏再恢复（[macOS 限制](limitations.zh-CN.md#macos)）。
 
 ### 手柄
 

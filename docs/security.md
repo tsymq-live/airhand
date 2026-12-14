@@ -32,7 +32,7 @@ Sessions layer E2EE over relay TLS (`crates/airhand-proto/src/handshake.rs`):
 ## Privacy mode
 
 - Guards remote work by blanking local monitors and blocking local input (only after handshake confirmation). Opt out per host via `privacy_mode = false` in `config.toml`.
-- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), **locking the screen first** (`lock_on_end`, enabled by default) before restoring monitors.
+- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), restoring monitors; if `lock_on_end` is enabled (off by default) the screen is **locked first**.
 - Windows uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
 
 ## Remote terminal
