@@ -4,6 +4,7 @@ import app.airhand.android.R
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.core.Problem
 import app.airhand.android.core.SystemAction
 import org.junit.Assert.assertEquals
@@ -180,6 +181,14 @@ class MessagesTest {
                 assertNotNull("$lang 缺少系统操作 ${a.wire} 的文案 $name", s.strings[name])
             }
         }
+    }
+
+    @Test
+    fun languagePickerMatchesAndroidSettings() {
+        val file = File(repo, "android/app/src/main/res/xml/locales_config.xml")
+        val locales = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("locale")
+        val tags = (0 until locales.length).map { (locales.item(it) as Element).getAttribute("android:name") }
+        assertEquals(tags.toSet(), AppLanguage.entries.filterNot { it == AppLanguage.SYSTEM }.map { it.tag }.toSet())
     }
 
     @Test

@@ -1,6 +1,11 @@
 package app.airhand.android
 
 import android.app.Application
+import android.app.LocaleManager
+import android.content.res.Resources
+import android.os.Build
+import android.os.LocaleList
+import app.airhand.android.data.AppLanguage
 import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -72,6 +77,7 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
+        restoreLanguage()
         account = app.airhand.android.data.AccountManager(this, settings)
         devices = DeviceStore(this)
         hostCodes = HostCodeStore(this)
@@ -107,6 +113,48 @@ class AirhandApp : Application() {
             override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
         })
         appScope.launch { account.restore() }
+    }
+
+    /** Android 13 起只读写系统的应用语言，不能用当前显示的语言推断是否选了「跟随系统」。 */
+    var language: AppLanguage
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AppLanguage.of(getSystemService(LocaleManager::class.java)!!.applicationLocales[0]?.language)
+        } else settings.value.language
+        set(value) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                getSystemService(LocaleManager::class.java)!!.applicationLocales = LocaleList.forLanguageTags(value.tag)
+            } else {
+                settings.update { it.copy(language = value) }
+                updateLanguageResources()
+                HostService.refreshNotification()
+            }
+        }
+
+    private fun restoreLanguage() {
+        val saved = settings.value.language
+        if (saved == AppLanguage.SYSTEM) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // 系统升级后只迁移一次，系统里已经选过的语言优先。
+            if (getSystemService(LocaleManager::class.java)!!.applicationLocales.isEmpty) language = saved
+            settings.update { it.copy(language = AppLanguage.SYSTEM) }
+        } else {
+            updateLanguageResources()
+        }
+    }
+
+    /** 旧版 Android 只覆盖语言，不固定屏幕方向、字号、深色模式等其它配置。 */
+    internal fun languageOverride(): Configuration? {
+        val language = settings.value.language
+        if (language == AppLanguage.SYSTEM) return null
+        return Configuration().apply { setLocales(LocaleList.forLanguageTags(language.tag)) }
+    }
+
+    // Activity 外的提示（如终端、文件通知）也使用选中的语言。
+    @Volatile private var languageResources: Resources? = null
+    override fun getResources(): Resources = languageResources ?: super.getResources()
+
+    private fun updateLanguageResources() {
+        languageResources = languageOverride()?.let { createConfigurationContext(it).resources }
     }
 
     fun startSession(

@@ -7,7 +7,7 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import app.airhand.android.ui.AirhandActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -128,7 +128,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-class TerminalActivity : ComponentActivity() {
+class TerminalActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
     private var session: TerminalSession? = null
     private var keys: TerminalKeys? = null

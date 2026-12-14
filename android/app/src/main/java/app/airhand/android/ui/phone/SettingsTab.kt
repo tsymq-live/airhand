@@ -103,8 +103,10 @@ import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.Preset
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
+import androidx.compose.material.icons.outlined.Language
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AccountAuthRules
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -117,6 +119,8 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.IconBadge
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.languageName
+import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.SettingsCard
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
@@ -155,6 +159,7 @@ fun SettingsTab(
     val crashes by CrashLog.summary.collectAsState()
     val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
+    var language by rememberAppLanguage()
     var dialog by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = category != null) { category = null }
@@ -502,7 +507,12 @@ fun SettingsTab(
                         }
                     }
                     SettingsCategory.ABOUT -> {
-                        SectionTitle(stringResource(R.string.settings_data), Modifier.padding(top = 4.dp))
+                        SectionTitle(stringResource(R.string.settings_general), Modifier.padding(top = 4.dp))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Language, stringResource(R.string.settings_language), languageName(language)) { dialog = "language" }
+                        }
+
+                        SectionTitle(stringResource(R.string.settings_data))
                         SettingsCard(Modifier.padding(horizontal = 16.dp)) {
                             Item(
                                 Icons.Outlined.DeleteSweep,
@@ -599,6 +609,20 @@ fun SettingsTab(
             onConfirm = {
                 dialog = null
                 app.forgetPaired()
+            },
+        )
+        "language" -> ChoiceDialog(
+            title = stringResource(R.string.settings_language),
+            options = AppLanguage.entries,
+            selected = language,
+            label = { Text(languageName(it)) },
+            onDismiss = { dialog = null },
+            onSelect = {
+                dialog = null
+                if (it != language) {
+                    app.language = it
+                    language = it
+                }
             },
         )
         "preset" -> ChoiceDialog(

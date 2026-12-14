@@ -3,7 +3,10 @@ package app.airhand.android.ui.tv
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.activity.ComponentActivity
+import app.airhand.android.data.AppLanguage
+import app.airhand.android.ui.AirhandActivity
+import app.airhand.android.ui.languageName
+import app.airhand.android.ui.rememberAppLanguage
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -99,7 +102,7 @@ import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class TvActivity : ComponentActivity() {
+class TvActivity : AirhandActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AirhandApp.instance.updater.autoCheck()
@@ -624,6 +627,8 @@ private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
     val s = app.settings.value
     val acct by app.account.state.collectAsState()
     var name by remember { mutableStateOf(s.deviceName) }
+    val currentLanguage by rememberAppLanguage()
+    var language by remember(currentLanguage) { mutableStateOf(currentLanguage) }
     val defaultName = remember { SettingsStore.defaultDeviceName(ctx) }
     var tvAuthMode by remember { mutableStateOf<AuthModalMode?>(null) }
     val focusUpdater = focusUpdate && app.updater.enabled
@@ -650,8 +655,16 @@ private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
             value = name,
             emptyText = defaultName,
             supporting = stringResource(R.string.device_name_hint),
-            modifier = (if (focusUpdater) Modifier else Modifier.focusRequester(first)).focusProperties { down = save },
+            modifier = if (focusUpdater) Modifier else Modifier.focusRequester(first),
         ) { name = it }
+        Spacer(Modifier.height(12.dp))
+        TvOptions(stringResource(R.string.settings_language)) {
+            AppLanguage.entries.forEach { option ->
+                TvOption(languageName(option), language == option, Modifier.focusProperties { down = save }) {
+                    language = option
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvKey(
@@ -663,6 +676,7 @@ private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
                 app.updateSettings {
                     it.copy(deviceName = name.trim())
                 }
+                if (language != currentLanguage) app.language = language
                 onBack()
             }
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }

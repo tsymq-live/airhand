@@ -145,6 +145,19 @@ enum class TouchMode(val id: String) {
     }
 }
 
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
+
+    companion object {
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
 enum class ScaleMode(val id: String) {
     AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
@@ -168,6 +181,8 @@ data class Settings(
     val trustedFp: String = "",
     val trustedHosts: Map<String, String> = emptyMap(),
     val deviceName: String = "",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val preset: String = "balanced",
     val touchMode: TouchMode = TouchMode.AUTO,
     val audio: Boolean = true,
@@ -231,6 +246,7 @@ data class Settings(
             },
         )
         .put("deviceName", deviceName)
+        .put("language", language.tag.ifEmpty { null })
         .put("preset", preset)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
@@ -297,6 +313,7 @@ data class Settings(
                 trustedFp = trustedFp,
                 trustedHosts = parsedHosts,
                 deviceName = o.optString("deviceName", ""),
+                language = AppLanguage.of(o.optStringOrNull("language")),
                 preset = o.optString("preset", d.preset),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),

@@ -2,7 +2,6 @@ package app.airhand.android.ui
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
@@ -63,7 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AirhandActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
     override fun onCreate(savedInstanceState: Bundle?) {

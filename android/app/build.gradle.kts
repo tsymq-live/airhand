@@ -92,6 +92,10 @@ android {
         compose = true
         buildConfig = true
     }
+    // 应用内可以离线切换语言，即使从 App Bundle 安装也要带上完整的中英文资源。
+    bundle {
+        language { enableSplit = false }
+    }
     if (prebuiltJniLibs != null) {
         sourceSets["main"].jniLibs.directories.add(prebuiltJniLibs.absolutePath)
     }
@@ -118,6 +122,8 @@ android {
                 .withPropertyName("protocolFixture").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.files(fileTree("src/main/res") { include("values*/strings.xml") })
                 .withPropertyName("strings").withPathSensitivity(PathSensitivity.RELATIVE)
+            test.inputs.file("src/main/res/xml/locales_config.xml")
+                .withPropertyName("localesConfig").withPathSensitivity(PathSensitivity.RELATIVE)
         }
     }
 }

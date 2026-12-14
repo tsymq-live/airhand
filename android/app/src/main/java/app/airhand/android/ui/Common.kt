@@ -1,5 +1,11 @@
 package app.airhand.android.ui
 
+import androidx.compose.runtime.MutableState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.airhand.android.AirhandApp
+import app.airhand.android.data.AppLanguage
+
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -278,6 +284,24 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
 }
 
 fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).roundToInt() * step).coerceIn(min, max)
+
+/** 在系统设置里从「跟随系统」改为相同的语言时，Android 不一定会重建界面。 */
+@Composable
+internal fun rememberAppLanguage(): MutableState<AppLanguage> {
+    val app = AirhandApp.instance
+    val selected = remember { mutableStateOf(app.language) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { selected.value = app.language }
+    return selected
+}
+
+@Composable
+internal fun languageName(language: AppLanguage): String = stringResource(
+    when (language) {
+        AppLanguage.SYSTEM -> R.string.language_system
+        AppLanguage.ENGLISH -> R.string.language_english
+        AppLanguage.CHINESE -> R.string.language_chinese
+    },
+)
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
