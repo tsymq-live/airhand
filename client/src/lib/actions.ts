@@ -44,8 +44,10 @@ import {
 } from "./device-prefs";
 import * as devices from "./devices";
 import { gamepads, type GamepadSettings } from "./gamepad";
+import { pageFullscreen, setKeyboardLockCodes } from "./keyboard-lock";
 import { defaultKeyboardSettings, keyboardLockCodes, type KeyboardSettings } from "./keyboard-settings";
-import { IS_REMOTE_WINDOW, OS } from "./platform";
+import { OS, IS_REMOTE_WINDOW } from "./platform";
+import { relockPopouts } from "./popout";
 import { DEFAULT_PRESET, presetSettings } from "./presets";
 import { RemoteSession, sessionHotkeys } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -948,26 +950,18 @@ export async function quit() {
   await api.frame?.destroy();
 }
 
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
-const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-
 // macOS 桌面版只用窗口全屏：WKWebView 不支持键盘锁定，网页全屏没有用处，
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
-export async function syncKeyboardLock(fullscreen: boolean) {
-  if (!WEB_FULLSCREEN) return;
-  const kb = keyboardApi();
-  if (!kb) return;
-  if (!fullscreen) {
-    kb.unlock?.();
-    return;
+// 锁哪些键由设置 → 键盘里的透传规则决定（全屏、窗口接管、弹出窗口都一样），见 keyboard-lock.ts
+setKeyboardLockCodes(() => keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings()));
+
+/** 键盘设置变了：已经锁着键盘的窗口按新规则重新锁定 */
+export function refreshKeyboardLock() {
+  if (WEB_FULLSCREEN && typeof document !== "undefined") {
+    pageFullscreen(document).relock();
+    relockPopouts();
   }
-  const codes = keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings());
-  if (codes.length === 0) {
-    kb.unlock?.();
-    return;
-  }
-  await kb.lock?.(codes).catch(() => {});
 }
 
 const FULLSCREEN_SETTLE_MS = 1000;
@@ -982,13 +976,7 @@ export async function applyFullscreen(on: boolean) {
   fullscreenBusy = true;
   fullscreenSettledAt = performance.now();
   try {
-    if (WEB_FULLSCREEN && on) {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-      await syncKeyboardLock(true);
-    } else if (WEB_FULLSCREEN) {
-      await syncKeyboardLock(false);
-      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-    }
+    if (WEB_FULLSCREEN) await pageFullscreen(document).setImmersive(on);
     await api.setWindowFullscreen(on).catch(() => {});
   } finally {
     fullscreenSettledAt = performance.now();
@@ -1240,7 +1228,7 @@ function applySettingsSnapshot(snap: AllSettingsSnapshot) {
   if (snap.gamepad) gamepads.setSettings(snap.gamepad);
   disableClipboardSyncIfDisallowed(snap.security);
   if (!snap.security.hasLockPassword || !snap.security.appLockEnabled) store.setAppLocked(false);
-  if (store.get().immersive) void syncKeyboardLock(true);
+  refreshKeyboardLock();
 }
 
 export function initSettings(): () => void {
@@ -1287,7 +1275,7 @@ export async function refreshSettings(): Promise<AllSettingsSnapshot | null> {
 export async function saveKeyboardSettings(keyboard: KeyboardSettings): Promise<KeyboardSettings | null> {
   if (!api.settings) return null;
   const saved = patchSettingsSlice("keyboard", await api.settings.setKeyboard(keyboard));
-  if (store.get().immersive) await syncKeyboardLock(true);
+  refreshKeyboardLock();
   return saved;
 }
 

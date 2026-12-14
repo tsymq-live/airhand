@@ -20,7 +20,7 @@ import {
   openRemoteRequest,
   refreshCloudDevicesIfStale,
   refreshSettings,
-  syncKeyboardLock,
+  refreshKeyboardLock,
 } from "./lib/actions";
 import { api } from "./lib/api";
 import { registerNativeDecoders } from "./lib/codec";
@@ -200,8 +200,8 @@ function Console() {
   }, [immersive]);
 
   useEffect(() => {
-    if (immersive) void syncKeyboardLock(true);
-  }, [immersive, keyboardSettings]);
+    refreshKeyboardLock();
+  }, [keyboardSettings]);
 
   useEffect(() => {
     if (!appLockEnabled || autoLockMinutes <= 0 || appLocked) return;

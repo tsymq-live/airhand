@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
 
 const READY_TIMEOUT_MS = 5000;
@@ -9,7 +10,7 @@ const FULLSCREEN_SETTLE_MS = 1500;
 
 const WEB_FULLSCREEN = !(api.kind === "desktop" && OS === "mac");
 
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
+type KeyboardLock = { unlock?: () => void };
 
 let seq = 0;
 const opened = new Set<Popout>();
@@ -202,15 +203,7 @@ export class Popout {
     if (!this.ready || this.closed) return;
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
-    const doc = this.doc;
-    const keyboard = (this.win.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-    if (WEB_FULLSCREEN && on) {
-      if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
-    } else if (WEB_FULLSCREEN) {
-      keyboard?.unlock?.();
-      if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});
-    }
+    if (WEB_FULLSCREEN) await pageFullscreen(this.doc).setImmersive(on);
     if (this.closed) return;
     await api.popouts?.setFullscreen(this.label, on).catch(() => {});
     this.fsAt = performance.now();
@@ -263,5 +256,11 @@ export class Popout {
       }
     }
     this.onClosed?.();
+  }
+}
+
+export function relockPopouts() {
+  for (const p of opened) {
+    if (p.ready && !p.closed && p.doc) pageFullscreen(p.doc).relock();
   }
 }

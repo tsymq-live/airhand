@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { t, useT } from "../lib/i18n";
+import { pageFullscreen } from "../lib/keyboard-lock";
 import { sessionStateText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
@@ -13,9 +14,11 @@ import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 function TermHost({ s }: { s: TerminalSession }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    s.attach(ref.current!);
+    const host = ref.current!;
+    s.attach(host);
     s.focus();
-    return () => s.detach();
+    const unbind = pageFullscreen(host.ownerDocument).bind(host, "fullscreen");
+    return () => { unbind(); s.detach(); };
   }, [s]);
   return <div ref={ref} className="term-stage-host" />;
 }

@@ -31,6 +31,7 @@ import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput, physicalCode } from "./input";
+import type { ShortcutMode } from "./keyboard-lock";
 import {
   DEFAULT_MAC_KEYMAP,
   buildModifierMap,
@@ -219,6 +220,7 @@ export class RemoteSession implements GamepadTarget {
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   onPrefsChange: ((s: RemoteSession) => void) | null = null;
+  shortcutMode: ShortcutMode = "fullscreen";
 
   version = 0;
   private listeners = new Set<() => void>();
@@ -1713,6 +1715,7 @@ export class RemoteSession implements GamepadTarget {
     this.syncAudio();
     this.syncMic();
     this.syncGamepads();
+    this.emit();
   }
 
   updateSettings(s: QualitySettings, fromUser = true) {
@@ -1955,6 +1958,16 @@ export class RemoteSession implements GamepadTarget {
     this.onInputSettingsChange?.(this);
     this.markPrefsChanged();
     this.emit();
+  }
+
+  setShortcutMode(mode: ShortcutMode) {
+    if (this.shortcutMode === mode) return;
+    this.shortcutMode = mode;
+    this.emit();
+  }
+
+  get canCaptureKeyboard(): boolean {
+    return this.state === "live" && this.sid !== null && !this.disposed && !this.appLocked && this.hostPlatform !== "ios";
   }
 
   get isDisposed(): boolean { return this.disposed; }

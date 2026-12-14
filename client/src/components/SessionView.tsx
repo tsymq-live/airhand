@@ -24,6 +24,7 @@ import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 
 type Combo = { label: MsgKey; keys: string[] };
 const WINDOWS_COMBOS: Combo[] = [
@@ -177,6 +178,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
           {s.toolbarNotices.length > 0 && (
             <div className="menu-anchor">
               <button type="button" className={`tb-btn notice-pill ${menu === "notices" ? "on" : ""}`} title={t("notice.centerTitle")} onClick={() => toggleMenu("notices")}>
@@ -274,6 +276,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {s.hostActions.length > 0
                   ? s.hostActions.map((a) => <button key={a} className="dd-item" onClick={() => { s.sendSystem(a); closeMenu(); s.focus(); }}>{t(`action.${a}` as const)}</button>)
                   : combosFor(s.hostPlatform, s.hostOs).map((c) => <button key={c.label} className="dd-item" onClick={() => { s.sendCombo(c.keys); closeMenu(); s.focus(); }}>{t(c.label)}</button>)}
+                <ShortcutPicker s={s} />
                 {s.hostPlatform === "mac" && (
                   <><div className="dd-sep" /><MenuToggle label={t("session.swapCtrlCommand")} checked={s.swapCtrlCommand} onChange={(v) => { s.setSwapCtrlCommand(v); closeMenu(); s.focus(); }} /></>
                 )}

@@ -1892,6 +1892,19 @@ kbd {
 .dd-item.active { color: var(--md-primary); background: var(--md-primary-container); font-weight: 500; }
 .dd-item.toggle { cursor: pointer; }
 .dd-item.toggle.disabled { opacity: 0.45; cursor: default; }
+.shortcut-modes {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  width: min(294px, calc(100vw - 32px));
+}
+.shortcut-modes legend {
+  padding: 6px 10px 4px;
+}
+.shortcut-modes input {
+  cursor: pointer;
+}
 .dd-sep { height: 1px; margin: 5px 8px; background: #edf1ef; }
 .display-menu { width: 344px; }
 .dd-row { display: flex; align-items: center; gap: 4px; }

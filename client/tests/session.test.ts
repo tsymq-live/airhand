@@ -1706,3 +1706,27 @@ test("小数倍 DPR 下按四舍五入计算视口物理尺寸，避免 1 像素
   assert.equal(s.screen.style.width, `${2040 / 1.5}px`);
   assert.equal(s.screen.style.height, `${1148 / 1.5}px`);
 });
+
+test("系统快捷键默认仅全屏，窗口接管只属于当前连接，应用锁或不可交互时释放", () => {
+  const r1 = createRealSession();
+  const r2 = createRealSession();
+  const s = new r1.RemoteSession("482913", r1.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  const other = new r2.RemoteSession("482914", r2.q, { name: "Box2", os: "Windows 11", hostKey: "bb".repeat(32) });
+  assert.equal(s.shortcutMode, "fullscreen");
+  s.setShortcutMode("focus");
+  assert.equal(s.shortcutMode, "focus");
+  assert.equal(other.shortcutMode, "fullscreen");
+  s.state = "live";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.sid = 7;
+  assert.equal(s.canCaptureKeyboard, true);
+  s.setAppLocked(true);
+  assert.equal(s.canCaptureKeyboard, false);
+  s.setAppLocked(false);
+  assert.equal(s.canCaptureKeyboard, true);
+  s.hostPlatform = "ios";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.hostPlatform = "windows";
+  s.state = "reconnecting";
+  assert.equal(s.canCaptureKeyboard, false);
+});
