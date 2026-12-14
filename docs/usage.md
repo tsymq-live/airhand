@@ -104,6 +104,10 @@ Switch displays or enable **Show all displays at once** (up to 4 independent str
 
 With clipboard sync on, desktop apps (Windows, macOS, Linux/X11) also sync screenshots and **Copy image** bitmaps automatically as lossless PNGs (`≤32 MiB` encoded, `≤16,384 px` per side, `≤64 MiB` RGBA; obeys `AIRHAND_MAX_FILE_SIZE` over relay; file-manager PNG copies stay ordinary files; web/mobile/file-only clients receive `clipboard.png`). Files/folders copy lazily on paste (`AIRHAND_MAX_FILE_SIZE` over relay; unlimited on [direct path](architecture.md#direct-path)). Web console uploads via `Ctrl+V`/drop and downloads via banner (folder picker on Chrome/Edge, ≤1 GiB in-memory ZIP elsewhere). Android receives via clipboard / **Save to Downloads** and sends via **Share**; macOS uses **Airhand Plus → Receive files to…**. See [Limitations](limitations.md).
 
+### Mute host speakers
+
+Sound menu → **Mute host speakers** (session menu on phone/TV) mutes the host's default output without turning off remote playback; turning off playback or switching tabs does not unmute it. Off by default. Supported on Windows 11 (build 20348+), macOS, and Linux hosts (not view-only or mobile hosts). Last active controller releasing or disconnecting restores the prior mute state (reconnects re-request mute; brief audio may play in between). See [Limitations](limitations.md#general).
+
 ### Microphone
 
 Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) to **Airhand Plus Microphone** on Windows (`usbip-win2`), macOS 14.2+, or Linux (PipeWire). Exclusive to one controller at a time; Windows keeps the virtual mic attached silently between toggles until disconnect.

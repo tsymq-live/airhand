@@ -289,6 +289,7 @@ export type SessionEvent =
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
   | { type: "notice"; notice: RemoteNotice }
   | { type: "clipboard"; text: string }
+  | { type: "hostMute"; on: boolean; failed: boolean }
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   | { type: "virtualDisplay"; state: VirtualDisplayState; display: number | null; width: number; height: number; detail: string | null }
@@ -359,6 +360,7 @@ export type Command =
   | { cmd: "display"; sid: number; index: number }
   | { cmd: "view"; sid: number; streams: StreamView[] }
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "hostMute"; sid: number; on: boolean }
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "virtualDisplay"; sid: number; on: boolean; width?: number; height?: number }

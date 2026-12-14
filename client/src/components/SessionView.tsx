@@ -138,7 +138,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
-  const audioWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
+  const audioPlaybackWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
+  const audioWarn = audioPlaybackWarn || s.hostMuteFailed;
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
@@ -302,13 +303,27 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
 
           <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "audio" ? "on" : ""}`} title={audioWarn ? audioHint(s) : s.audioEnabled ? t("session.sound") : t("session.soundMuted")} onClick={() => toggleMenu("audio")}>
+            <button className={`tb-btn ${menu === "audio" ? "on" : ""}`} title={audioPlaybackWarn ? audioHint(s) : s.hostMuteFailed ? t("audio.hostMuteFailed") : s.audioEnabled ? t("session.sound") : t("session.soundMuted")} onClick={() => toggleMenu("audio")}>
               {s.audioEnabled ? <IconVolume size={16} /> : <IconVolumeOff size={16} />}<span>{t("session.sound")}</span>
               {audioWarn ? <span className="tb-dot warn" /> : s.audioEnabled && s.avSync && <span className="tb-dot" />}
             </button>
             {menu === "audio" && (
               <Dropdown onClose={closeMenu} className="audio-menu">
                 <MenuToggle checked={s.audioEnabled} onChange={(v) => s.setAudioEnabled(v)} label={<>{t("session.playSound")}<span className="muted small block">{audioHint(s)}</span></>} />
+                {s.hostMute !== null && (
+                  <MenuToggle
+                    checked={s.hostMute}
+                    onChange={(v) => s.setHostMute(v)}
+                    label={
+                      <>
+                        {t("session.hostMute")}
+                        <span className="muted small block" aria-live="polite">
+                          {t(s.hostMuteFailed ? "audio.hostMuteFailed" : "audio.hostMuteHint")}
+                        </span>
+                      </>
+                    }
+                  />
+                )}
                 <MenuToggle checked={s.avSync} disabled={!s.audioEnabled} onChange={(v) => s.setAvSync(v)} label={<>{t("session.avSync")}<span className="muted small block">{t("session.avSyncHint")}</span><span className="muted small block">{syncHint(s)}</span></>} />
                 {(s.isNoticeMuted("audioFailed") || s.isNoticeMuted("noOpus")) && (
                   <><div className="dd-sep" /><button type="button" className="dd-item" onClick={() => { s.unmuteNotice("audioFailed"); s.unmuteNotice("noOpus"); }}>{t("notice.restoreAudioNotice")}</button></>

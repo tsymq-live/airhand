@@ -1772,3 +1772,52 @@ test("自动防窥失败或缺少权限时单独提示，不顶掉其他提示",
   s.onEvent({ type: "privacy", state: "on", detail: null });
   assert.equal(s.privacyWarning, false);
 });
+
+test("被控端静音和声音播放独立；只在对方支持时发送，重连等待新会话确认支持", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  const sent = () => r.commands.filter((c) => c.cmd === "hostMute");
+  const report = (on: boolean, failed = false) => r.emit({ type: "hostMute", on, failed });
+
+  r.setDeferConnect(true);
+  let connecting = s.start();
+  r.resolveConnect();
+  await connecting;
+
+  s.setHostMute(true);
+  assert.deepEqual(sent(), []);
+  report(false);
+  assert.deepEqual(sent(), []);
+  s.setHostMute(true);
+  assert.deepEqual(sent(), [{ cmd: "hostMute", sid: 11, on: true }]);
+  report(true, true);
+  assert.equal(s.hostMuteFailed, true);
+  report(true);
+  assert.equal(s.hostMuteFailed, false);
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  assert.equal(s.hostMute, true);
+  assert.equal(sent().length, 1);
+
+  // 能力通知可以在 connect 返回前或后到达，两种顺序都只补发一次。
+  for (const [idx, early] of [true, false].entries()) {
+    const before = sent().length;
+    s.sid = null;
+    connecting = s.start();
+    assert.equal(s.hostMute, null);
+    if (early) report(false);
+    assert.equal(sent().length, before);
+    r.setDeferConnect(false);
+    r.resolveConnect();
+    await connecting;
+    if (!early) report(false);
+    report(true);
+    assert.deepEqual(sent().slice(before), [{ cmd: "hostMute", sid: 12 + idx, on: true }]);
+    r.setDeferConnect(true);
+  }
+
+  s.setHostMute(false);
+  report(false);
+  assert.deepEqual(sent().at(-1), { cmd: "hostMute", sid: 13, on: false });
+  assert.equal(s.audioEnabled, true);
+});

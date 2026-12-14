@@ -280,6 +280,7 @@ struct Desktop {
     pipelines: Vec<Option<Pipeline>>,
     injector: InjectorThread,
     sound: Option<AudioSubscription>,
+    host_mute: Option<audio::mute::Lease>,
     clip: ClipSync,
     clip_changes: watch::Receiver<u64>,
     clip_tick: Interval,
@@ -340,6 +341,7 @@ enum Tick {
     Clipboard,
     ClipFilesReady(Option<Arc<dyn airhand_link::files::Provider>>),
     Audio(Option<String>),
+    HostMute(bool),
     Permissions,
     Displays,
     DisplaysProbed(Vec<DisplayInfo>, Option<String>),
@@ -383,6 +385,7 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
             sound: None,
+            host_mute: None,
             clip,
             clip_changes,
             clip_tick: ticker(clipboard::POLL),
@@ -633,6 +636,16 @@ impl Desktop {
         Ok(())
     }
 
+    fn offer_host_mute(&self) -> Result<()> {
+        if audio::mute::supported() {
+            self.out.send(&HostMsg::HostMute {
+                on: false,
+                failed: false,
+            })?;
+        }
+        Ok(())
+    }
+
     fn start_mic_probe(&mut self) {
         if self.mic_probe.is_running() {
             return;
@@ -798,6 +811,7 @@ impl Platform for Desktop {
         if start.audio {
             self.subscribe_audio()?;
         }
+        self.offer_host_mute()?;
         self.send_virtual_display().await?;
         self.start_mic_probe();
         self.start_gamepad_probe();
@@ -904,6 +918,26 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::HostMute(on) => {
+                if !audio::mute::supported() {
+                    return Ok(());
+                }
+                if !on {
+                    self.host_mute = None;
+                    self.offer_host_mute()?;
+                } else if self.host_mute.is_none() {
+                    match audio::mute::Lease::acquire() {
+                        Ok(lease) => self.host_mute = Some(lease),
+                        Err(e) => {
+                            warn!("can't start muting the audio output: {e:#}");
+                            self.out.send(&HostMsg::HostMute {
+                                on: false,
+                                failed: true,
+                            })?;
+                        }
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 self.presence.confirmed(self.session_id, true);
                 self.privacy_at_start = false;
@@ -989,6 +1023,7 @@ impl Platform for Desktop {
             Ok(()) = self.clip_changes.changed() => Tick::Clipboard,
             Ok(provider) = self.clip_offer.next() => Tick::ClipFilesReady(provider),
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+            muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             Ok((now, fill_in)) = self.display_probe.next() => Tick::DisplaysProbed(now, fill_in),
@@ -1057,6 +1092,12 @@ impl Platform for Desktop {
                     Some(detail) => Notice::AudioFailed { detail },
                     None => Notice::AudioRecovered,
                 }))?;
+            }
+            Tick::HostMute(muted) => {
+                self.out.send(&HostMsg::HostMute {
+                    on: true,
+                    failed: !muted,
+                })?;
             }
             Tick::Permissions => {
                 let now = super::missing_permissions();

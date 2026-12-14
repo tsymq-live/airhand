@@ -1,3 +1,4 @@
+pub(super) mod mute;
 #[cfg(target_os = "linux")]
 pub(crate) mod pulse;
 #[cfg(target_os = "macos")]
@@ -336,6 +337,12 @@ fn capture_loop(shared: Arc<Shared>) {
     info!("audio capture started");
 
     while !shared.stop.load(Ordering::Acquire) {
+        // Windows 上静音时要改用音量调节之前的进程环回。订阅和包序号不变。
+        #[cfg(windows)]
+        if cap.as_ref().is_some_and(backend::Loopback::mode_changed) {
+            let _ = packetizer.flush(&mut emit);
+            cap = None;
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
             None => match backend::Loopback::open() {

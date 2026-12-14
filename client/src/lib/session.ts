@@ -188,6 +188,10 @@ export class RemoteSession implements GamepadTarget {
   zoom = 1;
   clipboardSync = true;
   audioEnabled = true;
+  /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
+  hostMute: boolean | null = null;
+  hostMuteFailed = false;
+  private hostMuteWanted = false;
   avSync = false;
   micState: MicState | null = null;
   micDetail: string | null = null;
@@ -616,6 +620,8 @@ export class RemoteSession implements GamepadTarget {
     this.activeToolbarNotices.clear();
     this.toastNotice = null;
     this.audioError = null;
+    this.hostMute = null;
+    this.hostMuteFailed = false;
     this.micState = null;
     this.micDetail = null;
     this.micOn = false;
@@ -693,6 +699,8 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
+    if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.syncMic();
     this.maybeSendAutoUnlock();
     this.emit();
@@ -870,6 +878,14 @@ export class RemoteSession implements GamepadTarget {
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         this.onEncoderChanged(ev.codec);
         break;
+      case "hostMute": {
+        const first = this.hostMute === null;
+        this.hostMute = ev.on;
+        this.hostMuteFailed = ev.failed;
+        if (first && this.hostMuteWanted && !ev.on) this.setHostMute(true);
+        else this.hostMuteWanted = ev.on;
+        break;
+      }
       case "mic":
         this.micState = ev.state;
         this.micDetail = ev.detail;
@@ -1678,6 +1694,12 @@ export class RemoteSession implements GamepadTarget {
     this.syncAudio();
     this.markPrefsChanged();
     this.emit();
+  }
+
+  setHostMute(on: boolean) {
+    if (this.hostMute === null || this.disposed) return;
+    this.hostMuteWanted = on;
+    if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
   }
 
   setAvSync(v: boolean) {

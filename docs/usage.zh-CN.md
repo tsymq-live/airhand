@@ -103,6 +103,10 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 开启剪贴板同步时，桌面端（Windows、macOS、Linux/X11）之间还会自动同步截图和**复制图片**位图（无损 PNG：编码后 ≤32 MiB、单边 ≤16,384 px、RGBA ≤64 MiB，经中转同受 `AIRHAND_MAX_FILE_SIZE` 约束；在文件管理器里复制 PNG 仍按普通文件传输；网页/手机/旧端按各自文件方式接收 `clipboard.png`）。文件/文件夹按需传输（经中转受 `AIRHAND_MAX_FILE_SIZE` 限制，[直连](architecture.zh-CN.md#直连)不限）。网页端按 `Ctrl+V`/拖放发送，点击顶部提示下载（非 FS API 浏览器限 ≤1 GiB ZIP）。Android 走剪贴板/保存到下载与系统分享；Mac 使用菜单栏**接收文件到…**。详见[已知限制](limitations.zh-CN.md)。
 
+### 被控端静音
+
+控制台**声音 → 被控端静音**（手机/电视端在会话菜单）可静音对方默认输出而不中断声音传输；关闭本机播放或切换标签页不会恢复对方外放。默认关闭。支持 Windows 11（系统内部版本 20348+）、macOS 与 Linux 被控端（不支持仅观看及手机被控端）。最后一台关闭或断开后恢复原静音状态（断线重连会重新请求，期间可能短暂出声）。详见[已知限制](limitations.zh-CN.md#通用)。
+
 ### 麦克风
 
 工具栏开关将本机麦克风（`getUserMedia` 降噪/回消 → 48 kHz 单声道 Opus）注入被控端 **Airhand Plus Microphone**（Windows `usbip-win2`、macOS 14.2+、Linux PipeWire），同一时刻独占一个控制端；Windows 会话期间静默保持连接。

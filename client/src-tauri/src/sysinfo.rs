@@ -89,11 +89,22 @@ fn raw_machine_id() -> Option<String> {
 }
 
 #[cfg(windows)]
+pub fn windows_build() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        reg_sz(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuild",
+        )
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+    })
+}
+
+#[cfg(windows)]
 fn os_name() -> String {
     let subkey = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let build: u32 = reg_sz(subkey, "CurrentBuild")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let build = windows_build();
     let product = reg_sz(subkey, "ProductName").unwrap_or_else(|| "Windows".into());
     let product = if build >= 22000 {
         product.replace("Windows 10", "Windows 11")

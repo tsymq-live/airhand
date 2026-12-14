@@ -906,6 +906,7 @@ private fun MainMenu(
     val video by session.videoSize.collectAsState()
     val encoder by session.encoder.collectAsState()
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
@@ -972,7 +973,7 @@ private fun MainMenu(
     ) {
         val cell = Modifier.weight(1f)
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
-        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
+        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn && audioOn) || hostMute?.on == true) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
@@ -1360,12 +1361,21 @@ private fun VideoCategoryPage(
 @Composable
 private fun AudioCategoryPage(session: RemoteSession) {
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     ToggleRow(
         title = stringResource(R.string.play_audio),
         desc = stringResource(R.string.play_audio_desc),
         checked = audioOn,
     ) { v -> session.setAudio(v) }
+    hostMute?.let {
+        ToggleRow(
+            title = stringResource(R.string.host_mute),
+            desc = stringResource(if (it.failed) R.string.host_mute_failed else R.string.host_mute_desc),
+            checked = it.on,
+            onChange = session::setHostMute,
+        )
+    }
     ToggleRow(
         title = stringResource(R.string.av_sync),
         desc = stringResource(R.string.av_sync_desc),

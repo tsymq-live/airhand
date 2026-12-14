@@ -107,6 +107,15 @@ pub enum HostMsg {
         #[n(0)]
         direct: bool,
     },
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
+    #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
 }
 
 impl std::fmt::Debug for HostMsg {
@@ -181,6 +190,11 @@ impl std::fmt::Debug for HostMsg {
             Self::MediaPath { direct } => f
                 .debug_struct("MediaPath")
                 .field("direct", direct)
+                .finish(),
+            Self::HostMute { on, failed } => f
+                .debug_struct("HostMute")
+                .field("on", on)
+                .field("failed", failed)
                 .finish(),
         }
     }
@@ -381,6 +395,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -691,6 +706,12 @@ pub enum ControllerMsg {
         #[n(0)]
         pin: String,
     },
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
+    #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -737,6 +758,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("UnlockPin")
                 .field("pin", &"[REDACTED]")
                 .finish(),
+            Self::HostMute { on } => f.debug_struct("HostMute").field("on", on).finish(),
         }
     }
 }
@@ -752,6 +774,7 @@ impl ControllerMsg {
             | Self::RequestKeyframe { .. }
             | Self::View { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }

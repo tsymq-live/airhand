@@ -88,7 +88,7 @@ flowchart LR
 
 ## 声音
 
-48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。控制台 Worker 按方向探测 WebCodecs，不支持或运行时报错时自动改用内置 `libopus-wasm`（`opus.ts`，初始化期间最多保留 100 ms 声音）。
+48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。控制台 Worker 按方向探测 WebCodecs，不支持或运行时报错时自动改用内置 `libopus-wasm`（`opus.ts`，初始化期间最多保留 100 ms 声音）。**被控端静音**独立于声音订阅持有一份主机输出静音租约（最后一份释放后恢复原状）：Windows 静音期间改用位于主音量之前的 WASAPI 进程环回（排除 Airhand Plus 进程树）；PulseAudio 按默认输出下的播放流分别监听混音；PipeWire 与 macOS 沿用原监视器 / ScreenCaptureKit。
 
 ### 麦克风
 

@@ -59,6 +59,7 @@ impl Place {
             | HostMsg::Clipboard { .. }
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)

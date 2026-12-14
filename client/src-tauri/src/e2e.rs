@@ -403,6 +403,7 @@ async fn e2e_roundtrip() {
                 rep.mic = Some(state);
             }
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::HostMute { on, failed } => println!("被控端静音: {on}, 失败: {failed}"),
             HostMsg::VirtualDisplay {
                 state,
                 display,

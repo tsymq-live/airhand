@@ -110,6 +110,9 @@ class RemoteSession(
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(initialPrefs?.audio ?: app.settings.value.audio)
+    data class HostMute(val on: Boolean, val failed: Boolean)
+    val hostMute = MutableStateFlow<HostMute?>(null)
+    @Volatile private var hostMuteWanted = false
     val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
     val clipboardSync = MutableStateFlow(initialPrefs?.clipboardSync ?: true)
 
@@ -511,6 +514,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    hostMute.value = null
                     lastSentVirtualRes = null
                     resetPrivacy()
                     resetVirtualDisplay()
@@ -589,6 +593,7 @@ class RemoteSession(
         handle = h
         sid = ok.getInt("sid")
         cursorSlots.clear()
+        hostMute.value = null
         resetPrivacy()
         resetVirtualDisplay()
         resetGamepads()
@@ -787,6 +792,13 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "hostMute" -> {
+                if (viewOnly) return
+                val state = HostMute(e.optBoolean("on"), e.optBoolean("failed"))
+                val first = hostMute.value == null
+                hostMute.value = state
+                if (first && hostMuteWanted && !state.on) setHostMute(true) else hostMuteWanted = state.on
+            }
             "privacy" -> {
                 val wasActive = privacyState.value?.active == true
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
@@ -995,6 +1007,12 @@ class RemoteSession(
         audioOn.value = on
         if (on) startAudio() else stopAudio()
         persistPrefs()
+    }
+
+    fun setHostMute(on: Boolean) {
+        if (viewOnly || hostMute.value == null) return
+        hostMuteWanted = on
+        command { Commands.hostMute(it, on) }
     }
 
     private fun sendPrivacy(on: Boolean) {

@@ -813,6 +813,18 @@ fn media_path_layout() {
 }
 
 #[test]
+fn host_mute_layout() {
+    golden(ControllerMsg::HostMute { on: true }, "821181f5");
+    golden(
+        HostMsg::HostMute {
+            on: true,
+            failed: false,
+        },
+        "821682f5f4",
+    );
+}
+
+#[test]
 fn session_debug_signal_layout() {
     let req = ServerMsg::SessionDebugRequest {
         req_id: 42,

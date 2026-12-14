@@ -120,6 +120,8 @@ pub enum Request {
     Clipboard(String),
     ClipboardFiles(crate::files::RemoteOffer),
     Audio(bool),
+    /// 让被控端的默认输出静音，不改变声音订阅
+    HostMute(bool),
     Mic(bool),
     Privacy(bool),
     VirtualDisplay {
@@ -141,6 +143,7 @@ impl std::fmt::Debug for Request {
             Self::Clipboard(v) => f.debug_tuple("Clipboard").field(v).finish(),
             Self::ClipboardFiles(v) => f.debug_tuple("ClipboardFiles").field(v).finish(),
             Self::Audio(v) => f.debug_tuple("Audio").field(v).finish(),
+            Self::HostMute(v) => f.debug_tuple("HostMute").field(v).finish(),
             Self::Mic(v) => f.debug_tuple("Mic").field(v).finish(),
             Self::Privacy(v) => f.debug_tuple("Privacy").field(v).finish(),
             Self::VirtualDisplay { on, width, height } => f

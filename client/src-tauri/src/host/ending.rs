@@ -251,6 +251,7 @@ pub fn shutdown() {
         info!("stopping with a remote control going on");
         let _ = lock();
     }
+    super::audio::mute::shutdown();
 }
 
 #[cfg(windows)]

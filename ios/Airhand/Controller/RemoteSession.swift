@@ -36,6 +36,9 @@ final class RemoteSession {
     private(set) var notices: [String: Notice] = [:]
     private(set) var videoSize: CGSize?
     private(set) var audioOn: Bool
+    private(set) var hostMute: Bool?
+    private(set) var hostMuteFailed = false
+    @ObservationIgnored private var hostMuteWanted = false
     private(set) var avSyncOn: Bool
     var mouseLock = false
     private(set) var audioError: String?
@@ -420,6 +423,8 @@ final class RemoteSession {
                 main {
                     self.lastSentVirtualRes = nil
                     self.stats = nil
+                    self.hostMute = nil
+                    self.hostMuteFailed = false
                     self.privacyState = nil
                     self.privacyDetail = nil
                     self.virtualDisplayState = nil
@@ -503,6 +508,8 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
+            self.hostMute = nil
+            self.hostMuteFailed = false
             self.privacyState = nil
             self.privacyDetail = nil
             self.virtualDisplayState = nil
@@ -710,6 +717,16 @@ final class RemoteSession {
                     self.stopMic()
                 }
             }
+        case "hostMute":
+            let on = e.bool("on"), failed = e.bool("failed")
+            main {
+                guard !self.viewOnly else { return }
+                let first = self.hostMute == nil
+                self.hostMute = on
+                self.hostMuteFailed = failed
+                if first && self.hostMuteWanted && !on { self.setHostMute(true) }
+                else { self.hostMuteWanted = on }
+            }
         case "privacy":
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
@@ -915,6 +932,12 @@ final class RemoteSession {
         }
         command { Commands.display($0, index) }
         persistPrefs()
+    }
+
+    func setHostMute(_ on: Bool) {
+        guard !viewOnly, hostMute != nil else { return }
+        hostMuteWanted = on
+        command { Commands.hostMute($0, on) }
     }
 
     func setAudio(_ on: Bool) {

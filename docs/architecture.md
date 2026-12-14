@@ -88,7 +88,7 @@ Event-driven capture paced by capture timestamps (`pace.rs`) with up to 8 still-
 
 ## Audio
 
-48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). The console Worker probes WebCodecs and falls back per-direction to bundled `libopus-wasm` when unavailable or failing at runtime (`opus.ts`, buffering up to 100 ms during warmup). Only the active focused tab plays/captures audio.
+48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). The console Worker probes WebCodecs and falls back per-direction to bundled `libopus-wasm` when unavailable or failing at runtime (`opus.ts`, buffering up to 100 ms during warmup). Only the active focused tab plays/captures audio. **Mute host speakers** holds an independent host output mute lease (restored when the last lease drops): while muted, Windows switches capture to pre-master-volume WASAPI process loopback (excluding Airhand Plus's process tree), PulseAudio mixes per-sink-input monitor streams, and PipeWire/macOS keep using the sink monitor / ScreenCaptureKit.
 
 ### Microphone
 

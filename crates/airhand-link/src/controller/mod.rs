@@ -137,6 +137,11 @@ pub enum Command {
         sid: u32,
         enabled: bool,
     },
+    /// 只静音被控端的默认输出，和本机要不要播放声音无关
+    HostMute {
+        sid: u32,
+        on: bool,
+    },
     Mic {
         sid: u32,
         enabled: bool,
@@ -243,6 +248,11 @@ impl std::fmt::Debug for Command {
                 .debug_struct("Audio")
                 .field("sid", sid)
                 .field("enabled", enabled)
+                .finish(),
+            Self::HostMute { sid, on } => f
+                .debug_struct("HostMute")
+                .field("sid", sid)
+                .field("on", on)
                 .finish(),
             Self::Mic { sid, enabled } => f
                 .debug_struct("Mic")
@@ -353,6 +363,7 @@ impl Command {
             | Command::Display { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
+            | Command::HostMute { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::VirtualDisplay { sid, .. }
@@ -951,6 +962,7 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
             Command::VirtualDisplay {
                 sid,
                 on,

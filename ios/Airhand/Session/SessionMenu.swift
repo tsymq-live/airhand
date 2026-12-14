@@ -157,6 +157,17 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
             }
+            if session.hostMute != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                Toggle(isOn: Binding(get: { session.hostMute == true }, set: { session.setHostMute($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L.t("host_mute")).foregroundStyle(Theme.text)
+                        Text(L.t(session.hostMuteFailed ? "host_mute_failed" : "host_mute_desc"))
+                            .font(.footnote).foregroundStyle(Theme.sub)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+            }
             if let vd = session.virtualDisplayState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { VirtualDisplayPage(session: session) } label: {

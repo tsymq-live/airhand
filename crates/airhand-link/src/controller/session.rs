@@ -243,6 +243,8 @@ pub enum SessionEvent {
         state: MicState,
         detail: Option<String>,
     },
+    /// 本会话请求静音被控端的状态；不支持时不发
+    HostMute { on: bool, failed: bool },
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
@@ -884,6 +886,10 @@ pub(super) async fn run(
                         MicState::Unsupported
                     };
                     out.event(SessionEvent::Mic { state, detail })
+                        .map_err(|_| ui_closed())?;
+                }
+                HostMsg::HostMute { on, failed } => {
+                    out.event(SessionEvent::HostMute { on, failed })
                         .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Privacy { state, detail } => {
@@ -1590,6 +1596,14 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "unlock", "state": "blocked", "detail": "UAC prompt active" })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::HostMute {
+                on: true,
+                failed: false,
+            })
+            .unwrap(),
+            json!({ "type": "hostMute", "on": true, "failed": false })
         );
     }
 }
