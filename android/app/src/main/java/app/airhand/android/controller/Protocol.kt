@@ -35,26 +35,26 @@ object Media {
         val inFrame: Boolean = false,
     )
 
-    fun headerLen(b: ByteArray): Int {
-        val min = if (b.isNotEmpty() && (b[0].toInt() and 0xff) == VIDEO) VIDEO_HEADER else HEADER
-        if (b.size < min) return 0
+    fun headerLen(b: ByteArray, size: Int = b.size): Int {
+        val min = if (size > 0 && (b[0].toInt() and 0xff) == VIDEO) VIDEO_HEADER else HEADER
+        if (size < min) return 0
         val n = b[3].toInt() and 0xff
-        return if (n >= min && n <= b.size) n else 0
+        return if (n >= min && n <= size) n else 0
     }
 
-    fun kind(b: ByteArray): Int = if (headerLen(b) == 0) 0 else b[0].toInt() and 0xff
+    fun kind(b: ByteArray, size: Int = b.size): Int = if (headerLen(b, size) == 0) 0 else b[0].toInt() and 0xff
 
-    fun payload(b: ByteArray): Int = headerLen(b).takeIf { it > 0 } ?: b.size
+    fun payload(b: ByteArray, size: Int = b.size): Int = headerLen(b, size).takeIf { it > 0 } ?: size
 
     private fun le(b: ByteArray): ByteBuffer = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
     private fun ByteBuffer.u16(i: Int) = getShort(i).toInt() and 0xffff
 
-    fun seq(b: ByteArray): Int = if (b.size < HEADER) 0 else le(b).getInt(4)
+    fun seq(b: ByteArray, size: Int = b.size): Int = if (size < HEADER) 0 else le(b).getInt(4)
 
-    fun stream(b: ByteArray): Int = if (b.size < HEADER) 0 else b[12].toInt() and 0xff
+    fun stream(b: ByteArray, size: Int = b.size): Int = if (size < HEADER) 0 else b[12].toInt() and 0xff
 
-    fun video(b: ByteArray): Video? {
-        if (headerLen(b) == 0) return null
+    fun video(b: ByteArray, size: Int = b.size): Video? {
+        if (headerLen(b, size) == 0) return null
         val bb = le(b)
         return Video(
             seq = bb.getInt(4),

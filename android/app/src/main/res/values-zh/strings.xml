@@ -306,6 +306,8 @@
     <string name="hud_stall">卡顿帧</string>
     <string name="clipboard_received">已复制对方的剪贴板内容</string>
     <string name="audio_playback_failed">无法播放声音：%1$s</string>
+    <string name="decoder_fallback">%1$s 解码失败，本次连接已切换到 %2$s。</string>
+    <string name="decoder_failed">%1$s 解码失败，请尝试在「画质」里降低分辨率。</string>
     <string name="menu_keyboard">键盘</string>
     <string name="menu_shortcuts">快捷键</string>
     <string name="swap_ctrl_command">互换 Ctrl 和 ⌘ Command</string>
@@ -526,7 +528,8 @@
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
     <string name="g_long_press">长按</string>
-    <string name="g_tap_then_drag">点一下再按住拖</string>
+    <string name="g_hold_release">长按后松手</string>
+    <string name="g_hold_slide">长按后滑动</string>
     <string name="g_two_tap">双指点击</string>
     <string name="g_two_slide">双指拖动</string>
     <string name="g_pinch">双指捏合</string>

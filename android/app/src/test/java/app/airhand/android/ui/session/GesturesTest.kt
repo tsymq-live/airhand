@@ -9,6 +9,7 @@ import org.junit.Test
 class GesturesTest {
     private val log = ArrayList<String>()
     private val timers = FakeTimers()
+    private var haptics = 0
     private lateinit var g: Gestures
 
     private val out = object : Gestures.Out {
@@ -36,7 +37,9 @@ class GesturesTest {
 
         override fun pan(dx: Float, dy: Float) {}
         override fun follow() {}
-        override fun haptic() {}
+        override fun haptic() {
+            haptics++
+        }
         override fun ripple(x: Float, y: Float) {}
         override fun toggleKeyboard() {
             log += "keyboard"
@@ -137,26 +140,39 @@ class GesturesTest {
     }
 
     @Test
-    fun trackpadLongPressIsARightClick() {
+    fun trackpadHoldThenReleaseIsARightClick() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
-        timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(100f, 100f), 600)
+        timers.advance(Gestures.TAP_MS)
+        assertEquals(1, haptics)
+        assertTrue(buttons().isEmpty())
+        g.up(p(100f, 100f), Gestures.TAP_MS + 50)
         assertEquals(listOf("right down", "right up"), buttons())
     }
 
     @Test
-    fun trackpadTapThenHoldDrags() {
+    fun trackpadHoldThenSlideDragsWithoutClickingFirst() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        timers.advance(Gestures.TAP_MS)
+        g.move(listOf(p(160f, 100f)), Gestures.TAP_MS + 40)
+        g.move(listOf(p(220f, 100f)), Gestures.TAP_MS + 90)
+        g.up(p(220f, 100f), Gestures.TAP_MS + 140)
+        assertEquals(1, haptics)
+        assertEquals(listOf("left down", "left up"), buttons())
+        val i = log.indexOf("left down")
+        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
+    }
+
+    @Test
+    fun trackpadTapThenSlideMovesWithoutDragging() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.up(p(100f, 100f), 60)
         g.down(p(102f, 101f), 150)
         g.move(listOf(p(160f, 101f)), 200)
-        g.move(listOf(p(220f, 101f)), 250)
-        g.up(p(220f, 101f), 300)
-        assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        val i = log.indexOfLast { it == "left down" }
-        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
+        g.up(p(160f, 101f), 250)
+        assertEquals(listOf("left down", "left up"), buttons())
     }
 
     @Test
@@ -247,6 +263,7 @@ class GesturesTest {
         g.down(p(250f, 125f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
         g.up(p(250f, 125f), 600)
+        assertEquals(1, haptics)
         assertEquals(listOf("right down", "right up"), buttons())
         assertEquals(0.25f, g.cursorX, 0.001f)
     }
@@ -386,6 +403,7 @@ class GesturesTest {
     fun gameKeysRestingThumbNeitherRightClicksNorClicks() {
         for (m in listOf(Gestures.Mode.TOUCH, Gestures.Mode.TRACKPAD)) {
             log.clear()
+            haptics = 0
             g.mode = m
             g.relative = true
             g.lookGain = 1f
@@ -393,6 +411,7 @@ class GesturesTest {
             g.down(p(500f, 250f), t0)
             timers.advance(Gestures.LONG_PRESS_MS + 500)
             g.up(p(500f, 250f), timers.now)
+            assertEquals("$m haptics", 0, haptics)
             assertTrue("$m: $log", buttons().isEmpty())
         }
     }

@@ -93,19 +93,19 @@ class AudioPlayer(
 
             while (running) {
                 drain()
-                repeat(8) {
-                    val p = queue.peek() ?: return@repeat
+                for (i in 0 until 8) {
+                    val p = queue.peek() ?: break
                     val index = dec.dequeueInputBuffer(0)
-                    if (index < 0) return@repeat
+                    if (index < 0) break
                     val packet = queue.poll() ?: p
                     if (packet.length <= 0 || packet.offset < 0 || packet.offset > packet.data.size - packet.length) {
                         dec.queueInputBuffer(index, 0, 0, packet.ptsUs, 0)
-                        return@repeat
+                        continue
                     }
                     val inBuf = dec.getInputBuffer(index)
                     if (inBuf == null || inBuf.capacity() < packet.length) {
                         dec.queueInputBuffer(index, 0, 0, packet.ptsUs, 0)
-                        return@repeat
+                        continue
                     }
                     inBuf.clear()
                     inBuf.put(packet.data, packet.offset, packet.length)

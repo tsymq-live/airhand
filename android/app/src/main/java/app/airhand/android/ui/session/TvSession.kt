@@ -104,6 +104,14 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     var hint by remember { mutableStateOf(true) }
     var confirmExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val failedDecoder by session.decoderFailure.collectAsState()
+    LaunchedEffect(failedDecoder) {
+        failedDecoder?.let {
+            val next = session.quality.value.codec
+            toast = if (it == next) ctx.getString(R.string.decoder_failed, it.label)
+            else ctx.getString(R.string.decoder_fallback, it.label, next.label)
+        }
+    }
     val root = remember { FocusRequester() }
 
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }

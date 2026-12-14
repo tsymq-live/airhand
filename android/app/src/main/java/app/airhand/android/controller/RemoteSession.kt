@@ -94,7 +94,8 @@ class RemoteSession(
         app.account.resolveCloudPrefs(code, this.hostKey ?: saved?.hostKey),
     )
     private val initialVirtualRes = VirtualDisplayRes.sanitize(initialPrefs?.virtualWidth, initialPrefs?.virtualHeight)
-    private val defaultCodec = VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264
+    private val selection by lazy { CodecSelection(VideoDecoder.decodable) }
+    val decoderFailure = MutableStateFlow<Codec?>(null)
 
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
@@ -243,11 +244,7 @@ class RemoteSession(
 
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        initialPrefs?.quality?.let { q ->
-            if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
-        } ?: Preset.of(app.settings.value.preset).quality(defaultCodec),
-    )
+    val quality = MutableStateFlow(initialPrefs?.quality ?: Preset.of(app.settings.value.preset).quality(Codec.H264))
 
     private fun exportPrefs(): DevicePrefs {
         val hasVirtual = virtualDisplayTouched || virtualDisplayPref || (virtualWidth.value > 0 && virtualHeight.value > 0)
@@ -351,7 +348,7 @@ class RemoteSession(
         }
         latest.displayName?.let { preferredDisplayName = it }
         latest.quality?.let { q ->
-            quality.value = if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
+            quality.value = if (q.codec in VideoDecoder.decodable) q else q.copy(codec = pickCodec(Codec.PRIORITY))
         }
     }
 
@@ -406,14 +403,17 @@ class RemoteSession(
     private val wake = Object()
     private var woken = false
 
-    private val failedDecoders = java.util.Collections.synchronizedSet(HashSet<Codec>())
     private val sync = AvSync()
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        onError = ::onDecoderError,
+        rejected = { selection.rejected(it) },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
-        onStats = { decoderStats.value = it },
-        onCodecFailed = { c -> onCodecFailed(c) },
+        onStats = {
+            decoderStats.value = it
+            if (it?.decodeMs != null && it.codec == Codec.H264) decoderFailure.compareAndSet(Codec.H264, null)
+        },
     )
 
     @Volatile
@@ -461,6 +461,12 @@ class RemoteSession(
     private fun run() {
         client.acquire()
         try {
+            val resolvedCodec = if (initialPrefs?.quality != null && quality.value.codec in VideoDecoder.decodable) {
+                quality.value.codec
+            } else {
+                pickCodec(Codec.PRIORITY)
+            }
+            if (quality.value.codec != resolvedCodec) quality.value = quality.value.copy(codec = resolvedCodec)
             var attempts = 0
             while (!closed) {
                 val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
@@ -610,51 +616,53 @@ class RemoteSession(
     }
 
     private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
+        val buffers = VideoBuffers()
+        var spare: ByteArray? = null
+        val videoBytes = IntArray(1)
+        val ack: (Int, Int) -> Unit = { stream, seq -> Native.ctlAckStream(h, sid, stream, seq) }
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
-            val b = Native.ctlPollSession(h, sid, 250) ?: return Problem("sessionEnded") to true
+            if (spare == null) spare = buffers.borrow()
+            val b = Native.ctlPollSession(h, sid, 250, spare, videoBytes) ?: return Problem("sessionEnded") to true
             if (b.isEmpty()) continue
-            if (b[0] == '{'.code.toByte()) {
+            val pooled = b === spare
+            val size = if (pooled) videoBytes[0] else b.size
+            if (!pooled && b[0] == '{'.code.toByte()) {
                 val e = runCatching { JSONObject(String(b, Charsets.UTF_8)) }.getOrNull() ?: continue
                 if (e.optString("type") == "closed") {
                     Native.ctlCall(h, Commands.disconnect(sid).toString())
                     return Problem.parse(e.optJSONObject("reason")) to e.optBoolean("retry", true)
                 }
                 handleEvent(e)
+            } else if (Media.kind(b, size) == Media.VIDEO) {
+                val v = Media.video(b, size) ?: run {
+                    ack(Media.stream(b, size), Media.seq(b, size))
+                    continue
+                }
+                if (v.stream != 0) {
+                    ack(v.stream, v.seq)
+                    continue
+                }
+                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
+                if (pooled) spare = null
+                decoder.submit(
+                    VideoPacket(
+                        header = v,
+                        data = b,
+                        size = size,
+                        owner = if (pooled) buffers else null,
+                        acknowledge = ack,
+                    ),
+                )
             } else {
-                handlePacket(h, sid, b)
+                handlePacket(b)
             }
         }
         return null
     }
 
-    private fun handlePacket(h: Long, sid: Int, b: ByteArray) {
+    private fun handlePacket(b: ByteArray) {
         when (Media.kind(b)) {
-            Media.VIDEO -> {
-                val v = Media.video(b) ?: run {
-                    Native.ctlAckStream(h, sid, Media.stream(b), Media.seq(b))
-                    return
-                }
-                if (v.stream != 0) {
-                    Native.ctlAckStream(h, sid, v.stream, v.seq)
-                    return
-                }
-                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
-                decoder.submit(
-                    VideoPacket(
-                        seq = v.seq,
-                        key = v.key,
-                        codec = v.codec,
-                        width = v.width,
-                        height = v.height,
-                        ptsUs = v.captureUs,
-                        data = b,
-                        offset = Media.payload(b),
-                        length = b.size - Media.payload(b),
-                        ack = { Native.ctlAckStream(h, sid, v.stream, v.seq) },
-                    ),
-                )
-            }
             Media.CURSOR -> {
                 val c = Media.cursor(b)
                 val s = c.shape
@@ -705,8 +713,7 @@ class RemoteSession(
                 displays.value = h.displays
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
-                val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best), fromUser = false) else refreshSettings()
+                negotiate(codecs)
                 if (!virtualDisplayWanted && virtualDisplayState.value?.active != true) {
                     preferredDisplayName?.takeIf { it.isNotBlank() }?.let { wanted ->
                         val match = h.displays.firstOrNull { it.name == wanted }
@@ -876,7 +883,7 @@ class RemoteSession(
 
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
-        return if (background) q.copy(fps = BACKGROUND_FPS) else q
+        return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     private fun decodableMaxShort(q: Quality): Int {
@@ -902,6 +909,7 @@ class RemoteSession(
         if (currentSettings() != sentSettings) sendSettings()
     }
 
+    @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
         sentSettings = s
@@ -925,9 +933,10 @@ class RemoteSession(
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
+    @Synchronized
     fun setQuality(q: Quality, fromUser: Boolean = true) {
-        quality.value = q
-        sendSettings()
+        quality.value = q.copy(codec = quality.value.codec)
+        refreshSettings()
         if (fromUser) persistPrefs()
     }
 
@@ -943,36 +952,34 @@ class RemoteSession(
         }
     }
 
-    fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
+    fun usableCodecs(): List<Codec> = selection.available(hello.value?.codecs ?: emptyList())
 
-    private fun usableCodecs(host: List<Codec>): List<Codec> =
-        Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable && !failedDecoders.contains(it) }
+    private fun pickCodec(host: List<Codec>) = selection.pick(host, Codec.fromWire(_preferredCodec.value))
 
-    private fun pickCodec(host: List<Codec>): Codec {
-        val usable = usableCodecs(host)
-        val preferred = Codec.fromWire(_preferredCodec.value ?: "")
-        return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+    @Synchronized
+    private fun negotiate(host: List<Codec>) {
+        quality.value = quality.value.copy(codec = pickCodec(host))
+        refreshSettings()
     }
 
-    private fun onCodecFailed(c: Codec) {
-        if (c == Codec.H264 || !failedDecoders.add(c)) return
-        Log.w(TAG, "${c.label} decoder failed repeatedly before first frame, falling back")
-        scope.launch {
-            val host = hello.value?.codecs ?: return@launch
-            val next = pickCodec(host)
-            if (quality.value.codec != next) {
-                setQuality(quality.value.copy(codec = next), fromUser = false)
-            }
-        }
+    @Synchronized
+    private fun onDecoderError(codec: Codec, why: String) {
+        // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
+        if (codec != quality.value.codec && codec != Codec.H264) return
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
+        quality.value = quality.value.copy(codec = next)
+        decoderFailure.value = codec
+        refreshSettings()
     }
 
+    @Synchronized
     fun setCodec(c: Codec?) {
         _preferredCodec.value = c?.wire ?: ""
-        val host = hello.value?.codecs
-        if (host != null) {
-            val next = pickCodec(host)
-            if (quality.value.codec != next) setQuality(quality.value.copy(codec = next), fromUser = false)
-        }
+        if (c != null) selection.retry(c)
+        decoderFailure.value = null
+        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        command { Commands.keyframe(it) }
         persistPrefs()
     }
 

@@ -44,7 +44,7 @@ final class Gestures {
     private var kind = Kind.none
     private var startX: CGFloat = 0, startY: CGFloat = 0, startT: Double = 0
     private var lastX: CGFloat = 0, lastY: CGFloat = 0, lastT: Double = 0
-    private var moved = false, longFired = false, dragging = false, looking = false, doubleTapDrag = false
+    private var moved = false, touchRightClicked = false, dragging = false, looking = false
     private var longTimer: DispatchWorkItem?
     private var pendingDown = false
     private var downTimer: DispatchWorkItem?
@@ -58,9 +58,8 @@ final class Gestures {
     private var flingTimer: DispatchWorkItem?
     private var touchIds: [Int: Int] = [:]
     private var touchPos: [Int: CGPoint] = [:]
-    private var lastTapT: Double = -10_000, lastTapX: CGFloat = 0, lastTapY: CGFloat = 0
 
-    static let longPressMs = 450.0, tapMs = 350.0, doubleTapMs = 300.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
+    static let longPressMs = 450.0, tapMs = 350.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
     static let wheelPerPx: CGFloat = 9
     private static let frameMs: CGFloat = 16, flingMin: CGFloat = 0.6, flingStop: CGFloat = 0.05, flingDecay: CGFloat = 0.93
 
@@ -89,12 +88,11 @@ final class Gestures {
         maxFingers = 1
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
-        moved = false; longFired = false; dragging = false; looking = false; doubleTapDrag = false
+        moved = false; touchRightClicked = false; dragging = false; looking = false
         switch mode {
         case .multitouch: break
         case .trackpad:
-            doubleTapDrag = t - lastTapT < Self.doubleTapMs && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
-            if !doubleTapDrag { longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() } }
+            longTimer = after(Self.tapMs) { [weak self] in self?.onLongPress() }
         case .touch:
             if !relative, let r = out.toRemote(p.pt) {
                 setCursor(r.x, r.y)
@@ -122,14 +120,12 @@ final class Gestures {
     private func onLongPress() {
         longTimer = nil
         guard kind == .one, !moved, !turning, let out else { return }
-        longFired = true
         out.haptic()
-        switch mode {
-        case .trackpad: click("right")
-        case .touch:
+        // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
+        if mode == .touch {
+            touchRightClicked = true
             out.ripple(CGPoint(x: startX, y: startY))
             click("right")
-        default: break
         }
     }
 
@@ -195,14 +191,13 @@ final class Gestures {
             longTimer?.cancel(); longTimer = nil
             switch mode {
             case .trackpad:
-                if doubleTapDrag {
-                    out.haptic()
+                if !turning && t - startT >= Self.tapMs {
                     if !relative { out.move(cursorX, cursorY) }
                     out.button("left", true)
                     dragging = true
                 }
             case .touch:
-                if !longFired {
+                if !touchRightClicked {
                     if relative && lookGain != nil {
                         looking = true
                     } else {
@@ -327,14 +322,13 @@ final class Gestures {
             case .trackpad:
                 if dragging {
                     out.button("left", false)
-                } else if !moved && !longFired && t - startT < Self.tapMs {
-                    click("left")
-                    lastTapT = t; lastTapX = p.x; lastTapY = p.y
+                } else if !moved && (!turning || t - startT < Self.tapMs) {
+                    click(t - startT < Self.tapMs ? "left" : "right")
                 }
             case .touch:
                 if dragging {
                     out.button("left", false)
-                } else if !longFired && !looking && !(turning && t - startT >= Self.tapMs) {
+                } else if !touchRightClicked && !looking && !(turning && t - startT >= Self.tapMs) {
                     out.ripple(CGPoint(x: startX, y: startY))
                     click("left")
                 }

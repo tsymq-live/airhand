@@ -184,6 +184,8 @@ fun PhoneSession(
     val notices by session.notices.collectAsState()
     val guestThrottled by session.guestThrottled.collectAsState()
     val audioError by session.audioError.collectAsState()
+    val failedDecoder by session.decoderFailure.collectAsState()
+    val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
     val virtualDisplay by session.virtualDisplayState.collectAsState()
@@ -322,6 +324,10 @@ fun PhoneSession(
         val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
+                failedDecoder?.let {
+                    "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
+                    else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
+                },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
                 (VIRTUAL_NOTICE to ctx.getString(R.string.virtual_failed, virtualDisplayDetail ?: "—")).takeIf { virtualDisplay == VirtualDisplayState.FAILED },
             ).filter { it.first !in dismissed }
@@ -1788,8 +1794,8 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
         R.string.g_tap to R.string.g_left_click,
-        R.string.g_long_press to R.string.g_right_click,
-        R.string.g_tap_then_drag to R.string.g_drag,
+        R.string.g_hold_release to R.string.g_right_click,
+        R.string.g_hold_slide to R.string.g_drag,
         R.string.g_two_tap to R.string.g_right_click,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom,

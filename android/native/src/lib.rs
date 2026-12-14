@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use airhand_proto::media::Kind;
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
@@ -212,16 +213,40 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
     h: jlong,
     sid: jint,
     timeout_ms: jint,
+    video: JByteArray,
+    video_size: JIntArray,
 ) -> jbyteArray {
     guard(std::ptr::null_mut(), || {
         let Some(c) = ctl(h) else {
             return std::ptr::null_mut();
         };
         match c.poll_session(sid as u32, timeout(timeout_ms)) {
-            ctl::Pop::Item(b) => env
-                .byte_array_from_slice(&b)
-                .map(|a| a.into_raw())
-                .unwrap_or(std::ptr::null_mut()),
+            ctl::Pop::Item(b) => {
+                if Kind::of(&b) == Some(Kind::Video)
+                    && !video.is_null()
+                    && !video_size.is_null()
+                    && let (Ok(cap), Ok(size_len), Ok(len_i32)) = (
+                        env.get_array_length(&video),
+                        env.get_array_length(&video_size),
+                        jint::try_from(b.len()),
+                    )
+                    && cap >= 0
+                    && size_len > 0
+                    && b.len() <= cap as usize
+                {
+                    // SAFETY: u8 and i8 have identical size and alignment.
+                    let signed =
+                        unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<i8>(), b.len()) };
+                    if env.set_byte_array_region(&video, 0, signed).is_ok()
+                        && env.set_int_array_region(&video_size, 0, &[len_i32]).is_ok()
+                    {
+                        return video.into_raw();
+                    }
+                }
+                env.byte_array_from_slice(&b)
+                    .map(|a| a.into_raw())
+                    .unwrap_or(std::ptr::null_mut())
+            }
             ctl::Pop::Timeout => env
                 .new_byte_array(0)
                 .map(|a| a.into_raw())

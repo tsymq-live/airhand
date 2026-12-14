@@ -95,7 +95,6 @@ final class RemoteSession {
     @ObservationIgnored let sync = AvSync()
     @ObservationIgnored private(set) var decoder: VideoDecoder!
     @ObservationIgnored private var audio: AudioPlayer?
-    @ObservationIgnored private var audioToken: Int64 = 0
     @ObservationIgnored private let audioLock = NSLock()
     @ObservationIgnored private var mic: MicCapture?
     @ObservationIgnored private var sender: InputSender!
@@ -165,7 +164,7 @@ final class RemoteSession {
         swapCtrlCommandPref = merged?.swapCtrlCommand
         preferredDisplayName = merged?.displayName
         prefsUpdatedAt = merged?.updatedAt ?? 0
-        let fallbackCodec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
+        let fallbackCodec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(preferredCodec))
         if let savedQuality = merged?.quality {
             var q = savedQuality
             if !VideoDecoder.decodable.contains(q.codec) { q.codec = fallbackCodec }
@@ -602,7 +601,7 @@ final class RemoteSession {
                 audioLock.lock()
                 let a = audio
                 audioLock.unlock()
-                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.subdata(in: hl..<b.count), arrivedNs: Clock.nowNs))
+                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.dropFirst(hl), arrivedNs: Clock.nowNs))
             default: break
             }
         }
@@ -864,12 +863,15 @@ final class RemoteSession {
         }
     }
 
-    private func pickCodec(_ host: [Codec]) -> Codec {
-        let usable = Codec.priority.filter {
-            host.contains($0) && VideoDecoder.decodable.contains($0) && !failedDecoders.contains($0)
-        }
-        if let p = Codec.fromWire(preferredCodec), usable.contains(p) { return p }
+    static func preferredCodec(local: [Codec], host: [Codec]? = nil, preferred: Codec?) -> Codec {
+        let usable = Codec.priority.filter { local.contains($0) && (host?.contains($0) ?? true) }
+        if let p = preferred, usable.contains(p) { return p }
         return usable.first ?? .h264
+    }
+
+    private func pickCodec(_ host: [Codec]) -> Codec {
+        let local = VideoDecoder.decodable.filter { !failedDecoders.contains($0) }
+        return Self.preferredCodec(local: local, host: host, preferred: Codec.fromWire(preferredCodec))
     }
 
     private func onCodecFailed(_ c: Codec) {
@@ -935,32 +937,20 @@ final class RemoteSession {
             return
         }
         let token = sync.reset()
-        audioToken = token
         sync.setEnabled(avSyncOn)
+        let player: AudioPlayer
+        do {
+            player = try AudioPlayer(sync: sync, token: token)
+        } catch {
+            sync.setEnabled(false)
+            audioLock.unlock()
+            decoder.refreshTiming()
+            main { self.audioError = error.localizedDescription }
+            return
+        }
+        audio = player
         audioLock.unlock()
-
-        let player = AudioPlayer(sync: sync, token: token) { [weak self] error in
-            guard let self else { return }
-            self.audioLock.lock()
-            if self.audioToken == token {
-                self.audio = nil
-                self.audioToken = self.sync.reset()
-                self.sync.setEnabled(false)
-            }
-            self.audioLock.unlock()
-            self.decoder.refreshTiming()
-            self.main { self.audioError = error }
-        }
-
-        audioLock.lock()
-        if !closed && !background && audioOn && audio == nil && audioToken == token {
-            audio = player
-            audioLock.unlock()
-            main { self.audioError = nil }
-        } else {
-            audioLock.unlock()
-            player.release()
-        }
+        main { self.audioError = nil }
         if tell { command { Commands.audio($0, true) } }
     }
 
@@ -969,7 +959,7 @@ final class RemoteSession {
         audioLock.lock()
         let a = audio
         audio = nil
-        audioToken = sync.reset()
+        _ = sync.reset()
         audioLock.unlock()
         a?.release()
         sync.setEnabled(false)
