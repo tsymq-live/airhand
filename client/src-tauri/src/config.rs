@@ -124,13 +124,53 @@ impl HwEncoderPref {
     }
 }
 
+/// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPolicy {
+    Disabled,
+    #[default]
+    Manual,
+    Automatic,
+}
+
+impl PrivacyPolicy {
+    fn from_doc(doc: &DocumentMut) -> Self {
+        if doc.get("privacy_mode").and_then(Item::as_bool) == Some(false) {
+            Self::Disabled
+        } else if doc.get("privacy_on_start").and_then(Item::as_bool) == Some(true) {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+
+    pub const fn from_flags(privacy_mode: bool, privacy_on_start: bool) -> Self {
+        if !privacy_mode {
+            Self::Disabled
+        } else if privacy_on_start {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+
+    pub const fn is_allowed(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub const fn is_automatic(self) -> bool {
+        matches!(self, Self::Automatic)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub server: String,
     pub server_fp: String,
     pub autostart: bool,
     pub language: Option<Lang>,
-    pub privacy_mode: bool,
+    pub privacy_policy: PrivacyPolicy,
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub terminal_shell: Option<String>,
@@ -160,7 +200,7 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
-            privacy_mode: true,
+            privacy_policy: PrivacyPolicy::Manual,
             lock_on_end: false,
             remote_terminal: true,
             terminal_shell: None,
@@ -269,9 +309,7 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
-    if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
-        s.privacy_mode = v;
-    }
+    s.privacy_policy = PrivacyPolicy::from_doc(&doc);
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
     }
@@ -887,8 +925,8 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
-    if let Some(on) = old.get("privacy_mode").and_then(Item::as_bool) {
-        put_privacy_mode(&mut doc, on);
+    if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
+        put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -1571,24 +1609,28 @@ pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     })
 }
 
-pub fn save_privacy_mode(on: bool) -> Result<()> {
-    save_setting("privacy_mode", toml_edit::value(on), privacy_mode_note)
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    edit(|doc| {
+        put_privacy_policy(doc, policy);
+        Ok(())
+    })
 }
 
-fn put_privacy_mode(doc: &mut DocumentMut, on: bool) {
-    put_setting(
-        doc,
-        "privacy_mode",
-        toml_edit::value(on),
-        privacy_mode_note,
-    );
-}
-
-fn privacy_mode_note() -> String {
-    tr!(
-        "# 允许防窥模式：控制端可在远程会话中开启防窥（被控端黑屏并屏蔽本地键鼠输入）\n",
-        "# Allow privacy mode: controllers can black out this computer's displays and block local input during a session\n"
-    )
+fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
+    let allowed = policy.is_allowed();
+    let automatic = policy.is_automatic();
+    put_setting(doc, "privacy_mode", toml_edit::value(allowed), || {
+        tr!(
+            "# 允许防窥模式（设置 → 安全设置）。false 同时禁止手动和自动开启\n",
+            "# Allow privacy mode (Settings → Security). false blocks both manual and automatic activation\n"
+        )
+    });
+    put_setting(doc, "privacy_on_start", toml_edit::value(automatic), || {
+        tr!(
+            "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
+            "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
 }
 
 fn parse_display(doc: &DocumentMut) -> DisplaySettings {
@@ -3714,7 +3756,7 @@ mod tests {
         let sealed = secret::seal_bytes(proxy.password.as_bytes(), secret::Kind::ProxyPassword)
             .unwrap();
         write_proxy_in_doc(&mut doc, &proxy, Some(&sealed)).unwrap();
-        put_privacy_mode(&mut doc, false);
+        put_privacy_policy(&mut doc, PrivacyPolicy::Disabled);
 
         std::fs::write(&file, doc.to_string()).unwrap();
         let raw = std::fs::read_to_string(&file).unwrap();
@@ -3727,7 +3769,7 @@ mod tests {
         assert_eq!(parsed.gamepad, gp_clean);
         assert_eq!(parsed.security, sec_clean);
         assert_eq!(parsed.proxy, proxy);
-        assert!(!parsed.privacy_mode);
+        assert_eq!(parsed.privacy_policy, PrivacyPolicy::Disabled);
 
         let regen = regenerate(Some(&raw)).unwrap().to_string();
         let after = parse(&regen).unwrap();
@@ -3736,13 +3778,40 @@ mod tests {
         assert_eq!(after.gamepad, gp_clean);
         assert_eq!(after.security, sec_clean);
         assert_eq!(after.proxy, proxy);
-        assert!(!after.privacy_mode);
+        assert_eq!(after.privacy_policy, PrivacyPolicy::Disabled);
 
         let out_of_range = "[gamepad]\nrumble_enabled = true\nrumble_intensity = 999\ndeadzone = -5\n";
         let clamped = parse(out_of_range).unwrap().gamepad;
         assert!(clamped.rumble_enabled);
         assert_eq!(clamped.rumble_intensity, 100);
         assert_eq!(clamped.deadzone, 0);
+    }
+
+    #[test]
+    fn privacy_policy_preserves_the_old_permission_and_defaults_to_manual() {
+        use PrivacyPolicy::*;
+        let policy = |s: &str| parse(s).unwrap().privacy_policy;
+        assert_eq!(policy(&template()), Manual);
+        assert_eq!(policy("privacy_mode = true"), Manual);
+        assert_eq!(policy("privacy_mode = false"), Disabled);
+        assert_eq!(policy("privacy_on_start = true"), Automatic);
+        assert_eq!(policy("privacy_on_start = 'true'"), Manual);
+        let conflict = "privacy_mode = false\nprivacy_on_start = true\n[code]\n";
+        assert_eq!(policy(conflict), Disabled);
+        assert_eq!(
+            policy(&regenerate(Some(conflict)).unwrap().to_string()),
+            Disabled
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        for p in [Automatic, Disabled, Manual] {
+            put_privacy_policy(&mut doc, p);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_mode = ").count(), 1);
+            assert_eq!(text.matches("privacy_on_start = ").count(), 1);
+            assert_eq!(policy(&text), p);
+            assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
     }
 
     #[test]

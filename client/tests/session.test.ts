@@ -1753,3 +1753,22 @@ test("媒体路径初始为空，收到统计后更新，重连时重置", async
   await s.start();
   assert.equal(s.stats.direct, null);
 });
+
+test("自动防窥失败或缺少权限时单独提示，不顶掉其他提示", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  await s.start();
+  s.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
+  s.onEvent({ type: "privacy", state: "unavailable", detail: null });
+  assert.equal(s.privacyWarning, false);
+  s.onEvent({ type: "privacy", state: "unavailable", detail: "privacy mode is unavailable" });
+  assert.equal(s.privacyWarning, true);
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
+  s.dismissPrivacyWarning();
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
+  s.onEvent({ type: "privacy", state: "failed", detail: "timed out" });
+  assert.equal(s.privacyWarning, true);
+  s.onEvent({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWarning, false);
+});

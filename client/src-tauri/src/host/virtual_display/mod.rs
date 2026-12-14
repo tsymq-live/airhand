@@ -24,6 +24,9 @@ use airhand_proto::session::{
 };
 use tokio::sync::watch;
 
+use crate::config::PrivacyPolicy;
+use crate::host::ending;
+
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
 const HAS_VIRTUAL_DISPLAY: bool = cfg!(any(windows, target_os = "macos"));
 
@@ -96,6 +99,7 @@ struct Hub {
 
 #[derive(Default)]
 struct Wanted {
+    policy: PrivacyPolicy,
     sessions: HashSet<u64>,
     holders: HashSet<u64>,
     linger: Option<Instant>,
@@ -196,6 +200,15 @@ impl Wanted {
         used.iter().position(|&u| !u)
     }
 
+    fn set_policy(&mut self, policy: PrivacyPolicy) {
+        self.policy = policy;
+        // 手动和自动之间切换不改变本次开关。禁止则马上撤销，包括等待重连的防窥。
+        if policy == PrivacyPolicy::Disabled {
+            self.apply_force_release_privacy();
+            self.failed = None;
+        }
+    }
+
     fn apply_set_virtual(
         &mut self,
         sid: u64,
@@ -242,15 +255,11 @@ impl Wanted {
         }
     }
 
-    fn apply_set_privacy(
-        &mut self,
-        sid: u64,
-        on: bool,
-        possible: bool,
-        is_allowed: bool,
-        now: Instant,
-    ) {
-        if !possible || !is_allowed || !self.sessions.contains(&sid) {
+    fn apply_set_privacy(&mut self, sid: u64, on: bool, possible: bool, now: Instant) {
+        if !possible
+            || self.policy == PrivacyPolicy::Disabled
+            || !self.sessions.contains(&sid)
+        {
             return;
         }
         self.failed = None;
@@ -281,16 +290,26 @@ impl Wanted {
         }
     }
 
-    fn apply_start(
+    /// `requested` 是控制端握手里带的重连状态，不是用户刚刚操作了开关。
+    fn start_privacy(
         &mut self,
         sid: u64,
+        first: bool,
         vd: Option<VirtualDisplayConfig>,
-        privacy: bool,
+        requested: bool,
         possible: bool,
-        is_allowed: bool,
         now: Instant,
     ) {
-        if privacy && possible && is_allowed {
+        if first {
+            self.failed = None;
+        }
+        let want = match self.policy {
+            PrivacyPolicy::Disabled => false,
+            PrivacyPolicy::Manual => requested,
+            // 这一轮的实际状态优先于重连时可能过期的开关。
+            PrivacyPolicy::Automatic => first || self.privacy(now),
+        };
+        if want && possible {
             self.linger = None;
             self.linger_virtual = None;
         }
@@ -299,8 +318,27 @@ impl Wanted {
         {
             self.apply_set_virtual(sid, true, cfg.width, cfg.height, now);
         }
-        if privacy {
-            self.apply_set_privacy(sid, true, possible, is_allowed, now);
+        if !want {
+            return;
+        }
+        if !possible {
+            self.failed = Some("privacy mode is unavailable".into());
+            return;
+        }
+        self.apply_set_privacy(sid, true, possible, now);
+    }
+
+    fn leave(&mut self, sid: u64, now: Instant) {
+        self.sessions.remove(&sid);
+        self.privacy_auto_virtuals.remove(&sid);
+        self.virtual_failed.remove(&sid);
+        let had_virtual = self.virtuals.remove(&sid);
+        if self.holders.remove(&sid) && self.holders.is_empty() {
+            self.linger = Some(now + PRIVACY_HOLD_MAX);
+            self.linger_virtual = had_virtual;
+        }
+        if self.sessions.is_empty() {
+            self.idle_since = Some(now);
         }
     }
 
@@ -386,7 +424,10 @@ impl Wanted {
 }
 
 static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
-    wants: Mutex::default(),
+    wants: Mutex::new(Wanted {
+        policy: crate::config::settings().privacy_policy,
+        ..Default::default()
+    }),
     wake: Condvar::new(),
     privacy: watch::Sender::new(Privacy {
         state: PrivacyState::Unavailable,
@@ -396,46 +437,39 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     virtual_changes: watch::Sender::new(0),
 });
 
-static PRIVACY_ALLOWED: LazyLock<std::sync::atomic::AtomicBool> =
-    LazyLock::new(|| std::sync::atomic::AtomicBool::new(crate::config::settings().privacy_mode));
-
 pub fn supports_privacy() -> bool {
     HAS_PRIVACY
 }
 
+pub fn policy() -> PrivacyPolicy {
+    HUB.wants.lock().unwrap_or_else(|e| e.into_inner()).policy
+}
+
 pub fn allowed() -> bool {
-    PRIVACY_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+    policy().is_allowed()
 }
 
-pub fn set_allowed(on: bool) {
-    PRIVACY_ALLOWED.store(on, std::sync::atomic::Ordering::Release);
-    if !on {
-        force_release_privacy();
-        return;
-    }
-    let w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
+pub fn on_start() -> bool {
+    policy().is_automatic()
+}
+
+pub fn set_policy(policy: PrivacyPolicy) {
+    let mut w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
+    w.set_policy(policy);
     publish(&w);
-}
-
-pub fn save_allowed(hub: &crate::status::StatusHub, on: bool) {
-    match crate::config::save_privacy_mode(on) {
-        Ok(()) => set_allowed(on),
-        Err(e) => tracing::warn!("can't save privacy_mode: {e:#}"),
-    }
-    let current = allowed();
-    hub.send_modify(|s| s.host.privacy_mode = Some(current));
+    publish_virtual();
+    w.poke();
 }
 
 pub(super) fn publish_virtual() {
     HUB.virtual_changes.send_modify(|g| *g = g.wrapping_add(1));
 }
 
-fn publish(w: &Wanted) {
-    let now = Instant::now();
-    let (state, detail) = if !w.privacy_possible() {
-        (PrivacyState::Unavailable, None)
-    } else if !allowed() {
+fn privacy_status_with(w: &Wanted, possible: bool, now: Instant) -> Privacy {
+    let (state, detail) = if w.policy == PrivacyPolicy::Disabled {
         (PrivacyState::NotAllowed, None)
+    } else if !possible {
+        (PrivacyState::Unavailable, w.failed.clone())
     } else if w.privacy(now) {
         (
             if w.on {
@@ -450,7 +484,16 @@ fn publish(w: &Wanted) {
     } else {
         (PrivacyState::Off, None)
     };
-    let p = Privacy { state, detail };
+    Privacy { state, detail }
+}
+
+#[cfg(test)]
+fn privacy_status(w: &Wanted, now: Instant) -> Privacy {
+    privacy_status_with(w, w.privacy_possible(), now)
+}
+
+fn publish(w: &Wanted) {
+    let p = privacy_status_with(w, w.privacy_possible(), Instant::now());
     HUB.privacy.send_if_modified(|old| {
         let changed = *old != p;
         *old = p;
@@ -573,15 +616,63 @@ pub fn join(session_id: u64) -> Lease {
 }
 
 impl Lease {
+    /// Windows 在确认握手之前不要先唤醒可能要隔离的显示器。
+    pub(super) fn defer_wake(&self, requested: bool) -> bool {
+        if !HAS_PRIVACY {
+            return false;
+        }
+        match HUB.wants.lock().unwrap().policy {
+            PrivacyPolicy::Disabled => false,
+            PrivacyPolicy::Manual => requested,
+            PrivacyPolicy::Automatic => true,
+        }
+    }
+
+    /// 登记确认、自动防窥与重连状态在同一把锁内完成，确保并发桌面会话看到一致的本轮状态。
+    pub(super) fn confirm_desktop(
+        &self,
+        presence: &ending::Slot,
+        virtual_display: Option<VirtualDisplayConfig>,
+        requested: bool,
+    ) {
+        let now = Instant::now();
+        let mut w = HUB.wants.lock().unwrap();
+        let first = presence.confirmed(self.session_id, true);
+        if !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        let possible = w.privacy_possible();
+        if HAS_PRIVACY {
+            w.start_privacy(
+                self.session_id,
+                first,
+                virtual_display,
+                requested,
+                possible,
+                now,
+            );
+        } else if HAS_VIRTUAL_DISPLAY
+            && let Some(cfg) = virtual_display
+            && cfg.on
+        {
+            w.apply_set_virtual(self.session_id, true, cfg.width, cfg.height, now);
+        }
+        publish(&w);
+        publish_virtual();
+        w.poke();
+    }
+
     pub fn set_privacy(&self, on: bool) {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         let possible = w.privacy_possible();
-        let is_allowed = allowed();
-        if !possible || !is_allowed || !w.sessions.contains(&self.session_id) {
+        if !possible
+            || w.policy == PrivacyPolicy::Disabled
+            || !w.sessions.contains(&self.session_id)
+        {
             return;
         }
-        w.apply_set_privacy(self.session_id, on, possible, is_allowed, now);
+        w.apply_set_privacy(self.session_id, on, possible, now);
         tracing::info!(
             session_id = self.session_id,
             on,
@@ -605,27 +696,6 @@ impl Lease {
             width,
             height,
             "the controller updated virtual display"
-        );
-        publish(&w);
-        publish_virtual();
-        w.poke();
-    }
-
-    pub fn apply_start(&self, virtual_display: Option<VirtualDisplayConfig>, privacy: bool) {
-        let now = Instant::now();
-        let mut w = HUB.wants.lock().unwrap();
-        if !w.sessions.contains(&self.session_id) {
-            return;
-        }
-        let possible = w.privacy_possible();
-        let is_allowed = allowed();
-        w.apply_start(
-            self.session_id,
-            virtual_display,
-            privacy,
-            possible,
-            is_allowed,
-            now,
         );
         publish(&w);
         publish_virtual();
@@ -663,19 +733,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
-        w.sessions.remove(&self.session_id);
-        w.privacy_auto_virtuals.remove(&self.session_id);
-        w.virtual_failed.remove(&self.session_id);
-        let had_virtual = w.virtuals.remove(&self.session_id);
-        if w.holders.remove(&self.session_id) && w.holders.is_empty() {
-            w.linger = Some(now + PRIVACY_HOLD_MAX);
-            w.linger_virtual = had_virtual;
-        }
-        if w.sessions.is_empty() {
-            w.idle_since = Some(now);
-        }
+        w.leave(self.session_id, Instant::now());
         publish(&w);
         publish_virtual();
         w.poke();
@@ -855,8 +914,15 @@ mod tests {
     use super::*;
 
     fn usable_wanted(sids: &[u64]) -> Wanted {
+        usable_wanted_with(PrivacyPolicy::Manual, sids)
+    }
+
+    fn usable_wanted_with(policy: PrivacyPolicy, sids: &[u64]) -> Wanted {
         let mut w = Wanted {
+            policy,
             usable: true,
+            #[cfg(target_os = "macos")]
+            curtain: true,
             ..Wanted::default()
         };
         for &sid in sids {
@@ -889,7 +955,7 @@ mod tests {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2]);
 
-        w.apply_set_privacy(1, true, true, true, now);
+        w.apply_set_privacy(1, true, true, now);
         assert!(w.holders.contains(&1));
         assert_eq!(
             w.virtuals.get(&1),
@@ -901,13 +967,13 @@ mod tests {
             })
         );
 
-        w.apply_set_privacy(1, false, true, true, now);
+        w.apply_set_privacy(1, false, true, now);
         assert!(w.holders.is_empty());
         assert!(w.virtuals.contains_key(&1));
 
         w.apply_set_virtual(2, true, 2560, 1440, now);
         assert_eq!(w.virtuals.get(&2).map(|v| v.slot), Some(1));
-        w.apply_set_privacy(1, true, true, true, now);
+        w.apply_set_privacy(1, true, true, now);
         w.apply_set_virtual(1, false, 0, 0, now);
         assert!(!w.holders.contains(&1));
         assert!(!w.virtuals.contains_key(&1));
@@ -939,22 +1005,18 @@ mod tests {
     fn reconnect_with_privacy_reuses_lingering_slot() {
         let now = Instant::now();
         let mut w = usable_wanted(&[1]);
-        w.apply_set_privacy(1, true, true, true, now);
-        let sv = w.virtuals.remove(&1);
-        w.holders.remove(&1);
-        w.sessions.remove(&1);
-        w.linger = Some(now + PRIVACY_HOLD_MAX);
-        w.linger_virtual = sv;
+        w.apply_set_privacy(1, true, true, now);
+        w.leave(1, now);
 
         w.sessions.insert(2);
-        w.apply_start(
+        w.start_privacy(
             2,
+            false,
             Some(VirtualDisplayConfig {
                 on: true,
                 width: 2560,
                 height: 1440,
             }),
-            true,
             true,
             true,
             now,
@@ -974,11 +1036,79 @@ mod tests {
     }
 
     #[test]
+    fn automatic_privacy_is_shared_and_respects_a_manual_stop() {
+        let now = Instant::now();
+        let mut w = usable_wanted_with(PrivacyPolicy::Automatic, &[1, 2, 3, 4]);
+        w.start_privacy(1, true, None, false, true, now);
+        assert_eq!(privacy_status_with(&w, true, now).state, PrivacyState::Starting);
+        w.on = true;
+        w.start_privacy(2, false, None, false, true, now);
+        w.leave(1, now);
+        assert_eq!(w.holders, HashSet::from([2]));
+        assert_eq!(privacy_status_with(&w, true, now).state, PrivacyState::On);
+        w.leave(2, now);
+        assert!(w.linger.is_some());
+        // 断线回来，哪怕控制端没来得及收到 on，也不能露出本机画面。
+        w.start_privacy(3, false, None, false, true, now);
+        assert!(w.linger.is_none());
+        assert_eq!(w.holders, HashSet::from([3]));
+        w.apply_set_privacy(3, false, true, now);
+        w.on = false;
+        w.leave(3, now);
+        w.start_privacy(4, false, None, true, true, now); // 过期的重连状态
+        assert_eq!(privacy_status_with(&w, true, now).state, PrivacyState::Off);
+        w.leave(4, now);
+        w.sessions.insert(5);
+        w.start_privacy(5, true, None, false, true, now);
+        assert_eq!(w.holders, HashSet::from([5]));
+    }
+
+    #[test]
+    fn privacy_policy_changes_do_not_start_privacy_or_bypass_a_denial() {
+        let now = Instant::now();
+        let mut w = usable_wanted_with(PrivacyPolicy::Manual, &[1, 2, 3, 4]);
+        w.start_privacy(1, true, None, false, true, now);
+        w.set_policy(PrivacyPolicy::Automatic);
+        w.start_privacy(2, false, None, false, true, now);
+        assert!(!w.privacy(now));
+        w.apply_set_privacy(1, true, true, now);
+        w.set_policy(PrivacyPolicy::Manual);
+        assert!(w.privacy(now));
+        w.leave(1, now);
+        w.start_privacy(3, false, None, true, true, now); // 手动模式仍按握手重连
+        assert_eq!(w.holders, HashSet::from([3]));
+        w.set_policy(PrivacyPolicy::Disabled);
+        assert!(!w.privacy(now));
+        w.start_privacy(4, true, None, true, true, now);
+        w.apply_set_privacy(4, true, true, now);
+        assert!(!w.privacy(now));
+        assert_eq!(privacy_status_with(&w, true, now).state, PrivacyState::NotAllowed);
+        w.set_policy(PrivacyPolicy::Manual);
+        assert_eq!(privacy_status_with(&w, true, now).state, PrivacyState::Off);
+    }
+
+    #[test]
+    fn unavailable_privacy_only_warns_after_an_attempt() {
+        let now = Instant::now();
+        let mut w = Wanted {
+            sessions: HashSet::from([1]),
+            policy: PrivacyPolicy::Automatic,
+            ..Default::default()
+        };
+        assert!(privacy_status(&w, now).detail.is_none());
+        w.start_privacy(1, true, None, false, false, now);
+        let status = privacy_status(&w, now);
+        assert_eq!(status.state, PrivacyState::Unavailable);
+        assert!(status.detail.is_some());
+        assert!(!w.privacy(now));
+    }
+
+    #[test]
     fn disallowing_privacy_force_releases_active_holders() {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2]);
         w.apply_set_virtual(2, true, 1920, 1080, now);
-        w.apply_set_privacy(1, true, true, true, now);
+        w.apply_set_privacy(1, true, true, now);
         assert!(w.holders.contains(&1));
         assert!(w.virtuals.contains_key(&1));
         assert!(w.privacy_auto_virtuals.contains(&1));
@@ -997,7 +1127,7 @@ mod tests {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2]);
         w.apply_set_virtual(2, true, 2560, 1440, now);
-        w.apply_set_privacy(1, true, true, true, now);
+        w.apply_set_privacy(1, true, true, now);
         assert!(w.virtuals.contains_key(&1));
         assert!(w.virtuals.contains_key(&2));
 

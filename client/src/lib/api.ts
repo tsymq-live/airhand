@@ -492,6 +492,7 @@ export interface SecuritySettingsView {
   lockOnEnd: boolean;
   remoteTerminal: boolean;
   privacyMode: boolean;
+  privacyOnStart: boolean;
   pairingUpdatedAt: number;
 }
 
@@ -508,6 +509,7 @@ export interface SecuritySettingsPatch {
   lockOnEnd: boolean;
   remoteTerminal: boolean;
   privacyMode: boolean;
+  privacyOnStart: boolean;
 }
 
 export interface LockVerifyResult {

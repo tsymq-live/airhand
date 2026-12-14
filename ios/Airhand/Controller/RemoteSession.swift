@@ -715,6 +715,7 @@ final class RemoteSession {
             let detail = e.str("detail")
             main {
                 let was = self.privacyState
+                let previousDetail = self.privacyDetail
                 let wasActive = was?.active == true
                 self.privacyState = state
                 self.privacyDetail = detail
@@ -723,6 +724,9 @@ final class RemoteSession {
                     self.privacyWanted = state.active
                 }
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
+                if state == .unavailable, detail != nil, was != state || previousDetail != detail {
+                    self.app?.show(L.t(self.os == .mac ? "privacy_unavailable_mac" : "privacy_unavailable"))
+                }
             }
         case "virtualDisplay":
             let state = VirtualDisplayState.fromWire(e.str("state"))

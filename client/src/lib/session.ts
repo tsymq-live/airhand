@@ -195,6 +195,8 @@ export class RemoteSession implements GamepadTarget {
   micError: MicError | null = null;
   privacyState: PrivacyState | null = null;
   privacyDetail: string | null = null;
+  /** 自动开启可能失败，此时用户没有打开防窥菜单。单独提示，不覆盖其他问题。 */
+  privacyWarning = false;
   privacyWanted = false;
   virtualDisplayState: VirtualDisplayState | null = null;
   virtualDisplayIndex: number | null = null;
@@ -471,6 +473,12 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  dismissPrivacyWarning() {
+    if (!this.privacyWarning) return;
+    this.privacyWarning = false;
+    this.emit();
+  }
+
   dismissToast(id?: number) {
     if (!this.toastNotice) return;
     if (id !== undefined && this.toastNotice.id !== id) return;
@@ -613,6 +621,7 @@ export class RemoteSession implements GamepadTarget {
     this.micOn = false;
     this.privacyState = null;
     this.privacyDetail = null;
+    this.privacyWarning = false;
     this.virtualDisplayState = null;
     this.virtualDisplayIndex = null;
     this.virtualDisplayWidth = 0;
@@ -869,6 +878,7 @@ export class RemoteSession implements GamepadTarget {
       case "privacy":
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
+        this.privacyWarning = ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
       case "virtualDisplay": {
@@ -1536,6 +1546,7 @@ export class RemoteSession implements GamepadTarget {
     this.command({ cmd: "privacy", sid: this.sid, on });
     this.privacyState = on ? "starting" : "off";
     this.privacyDetail = null;
+    this.privacyWarning = false;
   }
 
   private sendVirtualDisplay(on: boolean) {

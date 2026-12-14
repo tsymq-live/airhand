@@ -53,6 +53,8 @@ pub struct HostStatus {
     #[serde(default)]
     pub privacy_mode: Option<bool>,
     #[serde(default)]
+    pub privacy_on_start: Option<bool>,
+    #[serde(default)]
     pub dnd_active: bool,
     #[serde(default)]
     pub pairing_updated_at: u64,
@@ -80,6 +82,7 @@ impl Default for HostStatus {
             allow_remote_control: None,
             allow_clipboard_sync: None,
             privacy_mode: None,
+            privacy_on_start: None,
             dnd_active: false,
             pairing_updated_at: 0,
             gpu: None,

@@ -385,10 +385,10 @@
     <string name="privacy_starting">Switching to virtual display…</string>
     <string name="privacy_starting_mac">Turning on</string>
     <string name="privacy_on">Active: remote blanked and input locked; auto-restores 30s after disconnect</string>
-    <string name="privacy_failed">Privacy mode failed (%1$s); remote restored</string>
+    <string name="privacy_failed">Privacy mode is off. The remote screen may still be visible (%1$s)</string>
     <string name="privacy_unavailable">Requires all-users install and virtual display driver on remote PC</string>
-    <string name="privacy_unavailable_mac">Remote Mac needs Accessibility permission in System Settings → Privacy &amp; Security</string>
-    <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
+    <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Accessibility for Airhand Plus in System Settings → Privacy &amp; Security on that Mac</string>
+    <string name="privacy_not_allowed">Privacy mode is disabled on the remote computer</string>
     <string name="privacy_note">Disconnect remote network or reboot to cancel locally</string>
     <string name="gamepads">Gamepads</string>
     <string name="gamepad_toggle">Plug gamepads into the remote computer</string>

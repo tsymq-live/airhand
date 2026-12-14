@@ -46,7 +46,8 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 | `[server_trust]` | TOFU 记住的服务器指纹（删掉可重新信任） |
 | `autostart` | Windows 自启开关 / macOS 首次登录项标记 |
 | `language` | `"zh"` 或 `"en"`（缺省跟随系统） |
-| `privacy_mode` | 设 `false` 禁止开启防窥模式（默认 `true`） |
+| `privacy_mode` | 设 `false` 同时禁止手动与自动开启防窥模式（默认 `true`） |
+| `privacy_on_start` | 设 `true` 在开始远程桌面控制时自动尝试开启防窥（默认 `false`，受 `privacy_mode = false` 约束） |
 | `lock_on_end`、`remote_terminal` | 结束锁屏（默认 `false`）、允许远程终端（默认 `true`） |
 | `terminal_shell` | 自定义终端 shell 命令行（Windows）或路径（macOS/Linux，重启生效） |
 | `prevent_sleep`、`pause_awdl` | macOS 防休眠与暂停隔空投送开关（默认 `false`） |
@@ -108,7 +109,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 防窥模式
 
-工具栏盾牌（手机端菜单开关）黑屏物理显示器并屏蔽本地键鼠（Windows 全用户+MttVDD，macOS 需辅助功能；可在 `config.toml` 设 `privacy_mode = false` 禁用）。断开（或断线 30 秒，对方本地按键提前结束）时恢复显示器；打开了**结束远程后锁屏**（默认关）时先锁屏再恢复（[macOS 限制](limitations.zh-CN.md#macos)）。
+工具栏盾牌（手机端菜单开关）黑屏物理显示器并屏蔽本地键鼠（Windows 全用户+MttVDD，macOS 需辅助功能；可在**设置 → 安全设置**或 `config.toml` 选择**禁止使用** `privacy_mode = false`、默认**手动开启**，或**远程桌面连接时自动开启** `privacy_on_start = true`）。断开（或断线 30 秒，对方本地按键提前结束）时恢复显示器；打开了**结束远程后锁屏**（默认关）时先锁屏再恢复（[macOS 限制](limitations.zh-CN.md#macos)）。
 
 ### 手柄
 

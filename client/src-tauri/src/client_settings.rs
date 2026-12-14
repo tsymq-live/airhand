@@ -490,6 +490,8 @@ pub struct SecuritySettingsView {
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub privacy_mode: bool,
+    #[serde(default)]
+    pub privacy_on_start: bool,
     pub pairing_updated_at: u64,
 }
 
@@ -508,6 +510,8 @@ pub struct SecuritySettingsPatch {
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub privacy_mode: bool,
+    #[serde(default)]
+    pub privacy_on_start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

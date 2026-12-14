@@ -201,6 +201,7 @@ function webSecurityView(sec: StoredWebSecurity): SecuritySettingsView {
     lockOnEnd: false,
     remoteTerminal: false,
     privacyMode: false,
+    privacyOnStart: false,
     pairingUpdatedAt: 0,
   };
 }

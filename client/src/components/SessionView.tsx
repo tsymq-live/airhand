@@ -410,12 +410,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
         {!live && <SessionStatusOverlay s={s} />}
 
-        {s.blockingNotice && (
-          <div className="notice">
-            <IconWarn size={16} /><span className="notice-body">{noticeText(s.blockingNotice)}</span>
-            <button type="button" className="notice-close" aria-label={t("notice.dismiss")} onClick={() => s.dismissBlockingNotice()}><IconClose size={14} /></button>
-          </div>
-        )}
+        {(() => {
+          const privacyNotice = s.privacyWarning ? privacyHint(s) : null;
+          if (privacyNotice) {
+            return (
+              <div className="notice">
+                <IconWarn size={16} /><span className="notice-body" role="alert">{privacyNotice}</span>
+                <button type="button" className="notice-close" aria-label={t("notice.dismiss")} onClick={() => { s.dismissPrivacyWarning(); s.focus(); }}><IconClose size={14} /></button>
+              </div>
+            );
+          }
+          if (s.blockingNotice) {
+            return (
+              <div className="notice">
+                <IconWarn size={16} /><span className="notice-body">{noticeText(s.blockingNotice)}</span>
+                <button type="button" className="notice-close" aria-label={t("notice.dismiss")} onClick={() => s.dismissBlockingNotice()}><IconClose size={14} /></button>
+              </div>
+            );
+          }
+          return null;
+        })()}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
           <div className="files-bar">

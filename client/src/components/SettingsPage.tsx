@@ -1040,7 +1040,7 @@ const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsP
   allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
   autoLockMinutes: s.autoLockMinutes, appLockOnOpen: s.appLockOnOpen, lockOnEnd: s.lockOnEnd,
-  remoteTerminal: s.remoteTerminal, privacyMode: s.privacyMode, ...partial,
+  remoteTerminal: s.remoteTerminal, privacyMode: s.privacyMode, privacyOnStart: s.privacyOnStart, ...partial,
 });
 
 function SecuritySettingsTab() {
@@ -1196,7 +1196,25 @@ function SecuritySettingsTab() {
             <SwitchRow label={t("settings.security.lockOnEnd")} checked={sec.lockOnEnd} disabled={busy} onChange={(v) => updateSec({ lockOnEnd: v })} />
             <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
             {host?.supportsPrivacyMode && (
-              <SwitchRow label={t("settings.security.privacyMode")} hint={t("settings.security.privacyModeHint")} checked={sec.privacyMode} disabled={busy} onChange={(v) => updateSec({ privacyMode: v })} />
+              <div className="am-row am-stack">
+                <div className="am-row-line">
+                  <span className="am-label">{t("settings.security.privacyMode")}</span>
+                  <select
+                    className="settings-select"
+                    value={!sec.privacyMode ? "disabled" : sec.privacyOnStart ? "automatic" : "manual"}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      updateSec({ privacyMode: v !== "disabled", privacyOnStart: v === "automatic" });
+                    }}
+                  >
+                    <option value="disabled">{t("settings.security.privacyDisabled")}</option>
+                    <option value="manual">{t("settings.security.privacyManual")}</option>
+                    <option value="automatic">{t("settings.security.privacyAutomatic")}</option>
+                  </select>
+                </div>
+                <div className="am-hint">{t(sec.privacyMode && sec.privacyOnStart ? "settings.security.privacyAutomaticHint" : "settings.security.privacyModeHint")}</div>
+              </div>
             )}
           </div>
         </section>

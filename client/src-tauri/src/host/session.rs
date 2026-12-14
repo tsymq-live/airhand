@@ -9,8 +9,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    VirtualDisplayConfig, VirtualDisplayState, stricter_short,
+    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyState, QualitySettings,
+    StreamView, VirtualDisplayConfig, VirtualDisplayState, stricter_short,
 };
 
 #[derive(Default)]
@@ -298,6 +298,7 @@ struct Desktop {
     privacy_sent: Option<Privacy>,
     virtual_sent: Option<VirtualSent>,
     privacy_at_start: bool,
+    wake_deferred: bool,
     virtual_at_start: Option<VirtualDisplayConfig>,
     auto_switched_virtual: Option<String>,
     _awake: Option<Awake>,
@@ -408,6 +409,7 @@ impl Desktop {
             privacy_sent: None,
             virtual_sent: None,
             privacy_at_start: false,
+            wake_deferred: false,
             virtual_at_start: None,
             auto_switched_virtual: None,
             _awake: None,
@@ -734,8 +736,8 @@ impl Platform for Desktop {
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
         self.virtual_at_start = start.virtual_display;
-        let dark = start.privacy && cfg!(windows);
-        if !dark {
+        self.wake_deferred = cfg!(windows) && self.screens.defer_wake(start.privacy);
+        if !self.wake_deferred {
             power::wake_display();
         }
         let (mut displays, codecs, env_notice) = tokio::task::spawn_blocking(|| {
@@ -796,7 +798,6 @@ impl Platform for Desktop {
         if start.audio {
             self.subscribe_audio()?;
         }
-        self.send_privacy()?;
         self.send_virtual_display().await?;
         self.start_mic_probe();
         self.start_gamepad_probe();
@@ -807,12 +808,17 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
-        self.presence.confirmed(self.session_id);
-        self.gamepads.confirmed();
-        if self.virtual_at_start.is_some_and(|v| v.on) || self.privacy_at_start {
-            self.screens
-                .apply_start(self.virtual_at_start, self.privacy_at_start);
+        self.screens
+            .confirm_desktop(&self.presence, self.virtual_at_start, self.privacy_at_start);
+        if self.wake_deferred
+            && self.screens.privacy().is_some_and(|p| {
+                matches!(p.state, PrivacyState::Off | PrivacyState::NotAllowed)
+            })
+        {
+            power::wake_display();
         }
+        self.privacy_changes.mark_changed();
+        self.gamepads.confirmed();
         #[cfg(target_os = "macos")]
         {
             self._wifi = Some(crate::awdl::session());
@@ -899,11 +905,12 @@ impl Platform for Desktop {
                 }
             }
             Request::Privacy(on) => {
-                self.presence.confirmed(self.session_id);
+                self.presence.confirmed(self.session_id, true);
+                self.privacy_at_start = false;
                 self.screens.set_privacy(on);
             }
             Request::VirtualDisplay { on, width, height } => {
-                self.presence.confirmed(self.session_id);
+                self.presence.confirmed(self.session_id, true);
                 if !on {
                     self.auto_switched_virtual = None;
                 }
@@ -924,10 +931,12 @@ impl Platform for Desktop {
             }
             Request::UnlockPin(pin) => {
                 let pin = super::unlock::PinBuf::new(pin);
-                self.presence.confirmed(self.session_id);
+                self.presence.confirmed(self.session_id, true);
                 let out = self.out.clone();
                 let mut privacy_rx = self.screens.privacy_changes();
                 let wait_privacy = self.privacy_at_start
+                    || self.wake_deferred
+                    || virtual_display::on_start()
                     || privacy_rx.borrow_and_update().state
                         == airhand_proto::session::PrivacyState::Starting;
                 tokio::spawn(async move {
@@ -987,7 +996,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             Ok(status) = self.mic_probe.next() => Tick::MicProbed(status),
-            _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if self.identity.is_none() => Tick::Privacy,
             _ = self.virtual_changes.changed() => Tick::VirtualDisplay,
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,

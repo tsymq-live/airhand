@@ -31,7 +31,7 @@
 
 ## 防窥模式
 
-- 确认握手后生效，物理屏黑屏并屏蔽本机键鼠；在 `config.toml` 设 `privacy_mode = false` 可禁用。
+- 确认握手后生效，物理屏黑屏并屏蔽本机键鼠；可在**设置 → 安全设置**或 `config.toml` 配置 `privacy_mode` 与 `privacy_on_start`（禁用、手动或连接时自动开启）。
 - 会话正常结束或断线 30 秒后（期间本机输入则立即结束）恢复显示器；打开 `lock_on_end`（默认 `false`）时**先锁屏再恢复**。
 - Windows 使用临时 CCD 配置（不写入显示数据库）并在崩溃重启后恢复；macOS 使用进程级 gamma 表、排除采集的黑窗和 `CGEventTap`（退出即恢复；不拦截安全输入密码框及本机程序合成事件，见[已知限制](limitations.zh-CN.md#macos)）。
 

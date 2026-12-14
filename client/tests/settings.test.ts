@@ -43,6 +43,7 @@ function mkSnapshot(
       lockOnEnd: false,
       remoteTerminal: true,
       privacyMode: false,
+      privacyOnStart: false,
       pairingUpdatedAt: 0,
       ...securityOver,
     },
@@ -733,6 +734,7 @@ test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性
     lockOnEnd: false,
     remoteTerminal: true,
     privacyMode: false,
+    privacyOnStart: false,
   });
   h.sandbox.lockApp();
   assert.equal(h.sandbox.store.get().appLocked, true);
@@ -751,6 +753,7 @@ test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性
     lockOnEnd: false,
     remoteTerminal: true,
     privacyMode: false,
+    privacyOnStart: false,
   });
   assert.equal(h.sandbox.store.get().appLocked, false);
 

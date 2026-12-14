@@ -46,7 +46,8 @@ All persistent settings reside in `config.toml`:
 | `[server_trust]` | Learned TOFU relay fingerprint (delete to re-trust) |
 | `autostart` | Windows autostart toggle / macOS first-run login-item marker |
 | `language` | `"zh"` or `"en"` (unset follows OS) |
-| `privacy_mode` | `false` disables privacy mode on this host (default `true`) |
+| `privacy_mode` | `false` blocks both manual and automatic privacy mode on this host (default `true`) |
+| `privacy_on_start` | `true` enables privacy mode automatically when desktop control starts (default `false`; requires `privacy_mode != false`) |
 | `lock_on_end`, `remote_terminal` | Host toggles (`lock_on_end` defaults to `false`, `remote_terminal` to `true`) |
 | `terminal_shell` | Custom shell command (Windows) or path (macOS/Linux; restart required) |
 | `prevent_sleep`, `pause_awdl` | macOS host toggles (default `false`; `pause_awdl` helper installs via menu) |
@@ -109,7 +110,7 @@ Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) 
 
 ### Privacy mode
 
-Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; disable per host via `privacy_mode = false`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([macOS limitations](limitations.md#macos)).
+Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; Settings → Security or `config.toml` can choose **Disallow** via `privacy_mode = false`, **Turn on manually** by default, or **Turn on when remote desktop starts** via `privacy_on_start = true`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([macOS limitations](limitations.md#macos)).
 
 ### Gamepads
 

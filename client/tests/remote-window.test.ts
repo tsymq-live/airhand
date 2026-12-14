@@ -45,6 +45,7 @@ function mkSettingsSnap(overSecurity: Record<string, unknown> = {}) {
       lockOnEnd: false,
       remoteTerminal: true,
       privacyMode: false,
+      privacyOnStart: false,
       pairingUpdatedAt: 0,
       ...overSecurity,
     },

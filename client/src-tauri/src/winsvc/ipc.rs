@@ -120,6 +120,8 @@ pub enum ToAgent {
         lock_on_end: bool,
         remote_terminal: bool,
         privacy_mode: bool,
+        #[serde(default)]
+        privacy_on_start: bool,
     },
     SaveLockPasswordHash {
         hash: Option<String>,
@@ -665,10 +667,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             lock_on_end,
             remote_terminal,
             privacy_mode,
+            privacy_on_start,
         } => {
             let hub = hub.clone();
             let cmds = cmds.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let policy =
+                    crate::config::PrivacyPolicy::from_flags(privacy_mode, privacy_on_start);
                 if let Err(e) = crate::config::save_security(&security) {
                     warn!("can't save security settings: {e:#}");
                 }
@@ -678,8 +683,8 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 if let Err(e) = crate::config::save_remote_terminal(remote_terminal) {
                     warn!("can't save remote_terminal: {e:#}");
                 }
-                if let Err(e) = crate::config::save_privacy_mode(privacy_mode) {
-                    warn!("can't save privacy_mode: {e:#}");
+                if let Err(e) = crate::config::save_privacy_policy(policy) {
+                    warn!("can't save privacy_policy: {e:#}");
                 }
                 crate::host::apply_security_settings(
                     &hub,
@@ -687,7 +692,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                     &security,
                     lock_on_end,
                     remote_terminal,
-                    privacy_mode,
+                    policy,
                 );
             })
             .await;
