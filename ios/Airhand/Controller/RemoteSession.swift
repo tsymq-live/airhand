@@ -419,6 +419,7 @@ final class RemoteSession {
                 sid = -1
                 main {
                     self.lastSentVirtualRes = nil
+                    self.stats = nil
                     self.privacyState = nil
                     self.privacyDetail = nil
                     self.virtualDisplayState = nil

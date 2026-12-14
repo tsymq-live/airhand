@@ -395,7 +395,7 @@ async fn e2e_roundtrip() {
                 }
             }
             HostMsg::Bye(reason) => panic!("意外的 Bye: {reason:?}"),
-            HostMsg::Direct(_) => {}
+            HostMsg::Direct(_) | HostMsg::MediaPath { .. } => {}
             HostMsg::Files(_) => {}
             HostMsg::Displays { .. } => {}
             HostMsg::Mic { state, detail } => {

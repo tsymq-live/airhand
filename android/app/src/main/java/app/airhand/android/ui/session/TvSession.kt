@@ -295,7 +295,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.let { "${it.fps.roundToInt()} fps" },
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
-        stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
         safety?.let { stringResource(R.string.session_safety, it) },
     )
     Text(

@@ -805,6 +805,14 @@ fn unlock_layout() {
 }
 
 #[test]
+fn media_path_layout() {
+    golden(HostMsg::MediaPath { direct: true }, "821481f5");
+    let wire = framing::to_vec(&HostMsg::MediaPath { direct: false });
+    let decoded: HostMsg = framing::decode_known(&wire).unwrap();
+    assert!(matches!(decoded, HostMsg::MediaPath { direct: false }));
+}
+
+#[test]
 fn session_debug_signal_layout() {
     let req = ServerMsg::SessionDebugRequest {
         req_id: 42,

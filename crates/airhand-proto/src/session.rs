@@ -101,6 +101,12 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 画面和声音当前用哪条路。初始走中转，直连接上和每次换路时从可靠控制通道同步。
+    #[n(20)]
+    MediaPath {
+        #[n(0)]
+        direct: bool,
+    },
 }
 
 impl std::fmt::Debug for HostMsg {
@@ -171,6 +177,10 @@ impl std::fmt::Debug for HostMsg {
                 .debug_struct("Unlock")
                 .field("state", state)
                 .field("detail", detail)
+                .finish(),
+            Self::MediaPath { direct } => f
+                .debug_struct("MediaPath")
+                .field("direct", direct)
                 .finish(),
         }
     }
@@ -369,6 +379,7 @@ impl HostMsg {
             | HostMsg::Cursor { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
+            | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }

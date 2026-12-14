@@ -283,6 +283,7 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
     }
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }

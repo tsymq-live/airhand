@@ -182,7 +182,7 @@ const en: Record<MsgKey, Msg> = {
   "session.sync": "Sync +{ms} ms",
   "session.direct": "Direct",
   "session.relayed": "Relayed",
-  "session.pathTitle": "Direct bypasses the server; Relayed uses it. Lower latency wins",
+  "session.pathTitle": "Current video and audio path. Even on Direct, the relay carries a copy of control messages. Latency uses the first ping reply.",
   "session.switchSession": "Switch connection",
   "session.switchDisplay": "Switch display",
   "session.display": "Display {n}",

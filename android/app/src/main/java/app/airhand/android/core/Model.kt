@@ -160,6 +160,9 @@ data class Notice(
     val active: Boolean = false,
 )
 
+/**
+ * `direct`：被控端当前是否选用直连传输画面和声音，静止画面也会更新。
+ */
 data class Stats(
     val fps: Float,
     val kbps: Float,

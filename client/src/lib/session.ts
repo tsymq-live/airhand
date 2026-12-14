@@ -80,7 +80,12 @@ export interface Stats {
   width: number;
   height: number;
   decodeMs: number;
-  direct: boolean;
+  /** 当前媒体选路；本次连接还没收到统计时不显示 */
+  direct: boolean | null;
+}
+
+function initialStats(): Stats {
+  return { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: null };
 }
 
 export interface EncoderState {
@@ -161,7 +166,7 @@ export class RemoteSession implements GamepadTarget {
   hostPlatform: Platform | null = null;
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats = initialStats();
   blockingNotice: SessionNotice | null = null;
   toastNotice: ToastNotice | null = null;
   toolbarNoticeSeq = 0;
@@ -596,6 +601,7 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.stats = initialStats();
     this.unlockSentSid = null;
     this.cursorSlots.clear();
     this.blockingNotice = null;

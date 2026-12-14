@@ -1730,3 +1730,26 @@ test("系统快捷键默认仅全屏，窗口接管只属于当前连接，应�
   s.state = "reconnecting";
   assert.equal(s.canCaptureKeyboard, false);
 });
+
+test("媒体路径初始为空，收到统计后更新，重连时重置", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  assert.equal(s.stats.direct, null);
+  await s.start();
+  r.emit({
+    type: "stats",
+    fps: 60,
+    kbps: 4000,
+    rttMs: 12,
+    jitterMs: 1,
+    stallPct: 0,
+    width: 1920,
+    height: 1080,
+    frames: 60,
+    direct: true,
+  });
+  assert.equal(s.stats.direct, true);
+  s.sid = null;
+  await s.start();
+  assert.equal(s.stats.direct, null);
+});
