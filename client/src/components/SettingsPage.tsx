@@ -15,6 +15,7 @@ import { serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { breakablePath, CopyButton, GpuGroup, LangSwitch, UpdateGroup } from "./AppMenu";
 import { IconController, IconCpu, IconEye, IconEyeOff, IconGlobe, IconInfo, IconKeyboard, IconLock, IconLogout, IconMoon, IconRefresh, IconServer, IconSettings, IconShield, IconTrash, IconUser, IconUserPlus, IconVirtualScreen, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
+import { ToolbarPositionPicker } from "./SessionToolbar";
 
 const MOD_ONLY_CODES = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
 const AUTO_LOCK_OPTIONS = [0, 1, 5, 10, 15, 30, 60] as const;
@@ -238,6 +239,13 @@ function GeneralSettingsTab() {
             <div className="segmented lang-switch" role="group" aria-label={t("scale.scrollStyle")}>
               {SCROLL_STYLES.map((m) => <button key={m} type="button" className={scrollStyle === m ? "active" : ""} onClick={() => store.setScrollStyle(m)}>{t(`scroll.${m}`)}</button>)}
             </div>
+          </div>
+          <div className="am-row am-stack">
+            <div className="am-row-line">
+              <span className="am-label">{t("toolbar.position")}</span>
+              <ToolbarPositionPicker />
+            </div>
+            <div className="am-hint">{t("toolbar.hint")}</div>
           </div>
         </div>
       </section>

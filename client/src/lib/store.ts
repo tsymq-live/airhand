@@ -20,6 +20,7 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
+import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
 export type Session = RemoteSession | TerminalSession;
 
@@ -73,6 +74,7 @@ interface State {
   gpu: GpuStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  toolbarEdge: ToolbarEdge;
   enhance: EnhanceLevel;
   localCursor: boolean;
   systemCursor: boolean;
@@ -92,6 +94,16 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SYSTEM_CURSOR_KEY = "airhand.systemCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
+const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+
+function loadToolbarEdge(): ToolbarEdge {
+  try {
+    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
+  } catch {
+    return "top";
+  }
+}
 
 export function loadEnhance(): EnhanceLevel {
   try {
@@ -176,6 +188,7 @@ let state: State = {
   gpu: null,
   decoders: ["h264"],
   immersive: false,
+  toolbarEdge: loadToolbarEdge(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   systemCursor: loadSystemCursor(),
@@ -283,6 +296,11 @@ export const store = {
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
+    if (toolbarEdge === state.toolbarEdge) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
+    set({ toolbarEdge });
+  },
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance !== state.enhance) updateDisplay({ enhance }, ENHANCE_KEY, enhance, "refreshLayout");
   },

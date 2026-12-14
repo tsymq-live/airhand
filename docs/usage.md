@@ -85,7 +85,7 @@ System uninstall deletes all app-private files ([Where the data is stored](andro
 
 ## Controller
 
-Tray → **Show main window** (or double-click Windows tray icon). Browser-style draggable tabs + **Multi-screen overview** (≥2 sessions), **New connection** (`+` / `Ctrl+T`), **Accounts & cloud sync** (password/ticket/OAuth, host binding, groups, live status, guest throttling notice), and **My devices** (one-click reconnect, offline auto-wait). Shortcuts: `Ctrl+W` close, `Ctrl+Tab`/`1–9` switch, `Ctrl+Shift+T` reopen; fullscreen hides tab bar, reveals sliding toolbar at top edge, and locks OS shortcuts where supported. **Server status** pill lets you inspect/pin TOFU or change `server`/`server_fp` live.
+Tray → **Show main window** (or double-click Windows tray icon). Browser-style draggable tabs + **Multi-screen overview** (≥2 sessions), **New connection** (`+` / `Ctrl+T`), **Accounts & cloud sync** (password/ticket/OAuth, host binding, groups, live status, guest throttling notice), and **My devices** (one-click reconnect, offline auto-wait). Shortcuts: `Ctrl+W` close, `Ctrl+Tab`/`1–9` switch, `Ctrl+Shift+T` reopen; fullscreen hides tab bar, reveals the sliding toolbar at your chosen edge (top by default; configurable to top/bottom/left/right via the position button next to **Exit full screen** or **Settings → General**, shared across remote desktops, terminals, and separate display windows), and locks OS shortcuts where supported. **Server status** pill lets you inspect/pin TOFU or change `server`/`server_fp` live.
 
 - **Quality & view**: Presets from Data saver (`720p/24/1.2M`) to Original (`native/60/30M`) or custom `15–120 fps`, `0.5–100 Mbps`, codec (`AV1 > HEVC > H.264`), adaptive bitrate; **View style** (`Fit window`, `1:1`, `150%–400%` zoom) with **Auto / Scrollbar / Edge scroll**; **Enhance** (Off/Low/Med/High WebGL2 Catmull-Rom + luma sharpening); **Swap Ctrl and ⌘ Command** per Mac host.
 - **Updates**: see [Updates](#updates); **Android / iOS**: see [Android](android.md#updates) / [iOS](ios.md#updates).
@@ -96,7 +96,7 @@ Remembered per device: **Auto** (absolute local cursor; auto-locks to relative m
 
 ### Multiple displays
 
-Switch displays or enable **Show all displays at once** (up to 4 independent streams arranged by remote layout) or pop individual displays into separate windows (toolbar controls stay on main window).
+Switch displays or enable **Show all displays at once** (up to 4 independent streams arranged by remote layout) or pop individual displays into separate windows (toolbar controls stay on main window; in full screen, the popout toolbar appears at your chosen screen edge).
 
 ### Copying and pasting files
 

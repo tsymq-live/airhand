@@ -14,15 +14,16 @@ import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconExpand,
+  IconChevron, IconClipboard, IconClose, IconController, IconCpu,
   IconFit, IconGamepad, IconKeyboard, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
-  IconShield, IconShieldOff, IconShrink, IconSliders, IconVirtualScreen,
+  IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
   IconVolume, IconVolumeOff, IconWarn,
 } from "./Icons";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
-import { CanvasHost, SessionStatusOverlay, useToolbarReveal } from "./SessionShared";
+import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 
 type Combo = { label: MsgKey; keys: string[] };
 const WINDOWS_COMBOS: Combo[] = [
@@ -73,8 +74,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
   const [dropping, setDropping] = useState(false);
-  const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
   const closeMenu = useCallback(() => { setMenu(null); s.focus(); }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
   const liveState = s.state === "live";
@@ -142,18 +141,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={immersive}>
         <div className="addr">
           {immersive && multi ? (
             <div className="menu-anchor addr-switch">
               <button className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`} title={t("session.switchSession")} onClick={() => toggleMenu("sessions")}>
-                <span className={`dot ${s.state}`} /><span className="host">{title}</span><IconChevron size={14} />
+                <span className={`dot ${s.state}`} /><span className="host" title={title}>{title}</span><IconChevron size={14} />
               </button>
               {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
             </div>
           ) : (
-            <div className="addr-title"><span className={`dot ${s.state}`} /><span className="host">{title}</span></div>
+            <div className="addr-title"><span className={`dot ${s.state}`} /><span className="host" title={title}>{title}</span></div>
           )}
           <span className="addr-code" title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}>{fmtCode(s.code)}</span>
           <div className="addr-stats">
@@ -386,11 +384,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
 
-          <button className={`tb-btn ${immersive ? "on" : ""}`} title={t(immersive ? "session.exitFullscreen" : "session.fullscreen")} onClick={fullscreen}>
-            {immersive ? <IconShrink size={16} /> : <IconExpand size={16} />}<span>{t("session.fullscreen")}</span>
-          </button>
+          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
         </div>
-      </header>
+      </SessionToolbar>
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}

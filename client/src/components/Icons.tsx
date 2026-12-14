@@ -1,5 +1,6 @@
 import type { ReactNode, SVGProps } from "react";
 import { resolveDeviceIcon, type DeviceForm, type OsBrand } from "../lib/device-icon";
+import type { ToolbarEdge } from "../lib/toolbar";
 
 type P = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -33,6 +34,11 @@ export const IconShield = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.
 export const IconShieldOff = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6zM9 12h6" /></>);
 export const IconExpand = mk(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = mk(<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
+export const IconToolbar = ({ edge, ...p }: P & { edge: ToolbarEdge }) =>
+  base(p, <>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path strokeWidth={2.5} d={{ top: "M8 8h8", bottom: "M8 16h8", left: "M7 9v6", right: "M17 9v6" }[edge]} />
+  </>);
 export const IconPower = mk(<path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />);
 export const IconRefresh = mk(<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);
 export const IconChevron = mk(<path d="M6 9l6 6 6-6" />);
