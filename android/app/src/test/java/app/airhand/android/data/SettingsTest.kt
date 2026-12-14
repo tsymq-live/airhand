@@ -114,4 +114,16 @@ class SettingsTest {
         assertEquals(null, SecretFile.decryptWithKey(tampered, key))
         assertEquals(null, SecretFile.decryptWithKey("not-encrypted", key))
     }
+
+    @Test
+    fun tvDefaultsToAutoCropAndKeepsSavedModes() {
+        assertEquals(ScaleMode.AUTO, Settings().tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject()).tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject().put("tvScale", "unknown")).tvScale)
+        assertEquals(ScaleMode.FIT, Settings.parse(JSONObject().put("tvScale", "fit")).tvScale)
+        for (mode in ScaleMode.entries) {
+            assertEquals(mode, Settings.parse(Settings(tvScale = mode).toJson()).tvScale)
+        }
+        assertEquals("auto", DevicePrefs.parse(JSONObject().put("tvScale", "auto"))?.tvScale)
+    }
 }

@@ -146,10 +146,10 @@ enum class TouchMode(val id: String) {
 }
 
 enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -173,7 +173,7 @@ data class Settings(
     val audio: Boolean = true,
     val avSync: Boolean = false,
     val codec: String = "",
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     val navKeys: Boolean = true,
     val showStats: Boolean = false,
     val autoRotate: Boolean = false,
@@ -445,7 +445,7 @@ data class DevicePrefs(
 
     companion object {
         private val TOUCH_MODES = setOf("trackpad", "touch")
-        private val TV_SCALES = setOf("fit", "fill", "stretch")
+        private val TV_SCALES = setOf("auto", "fit", "fill", "stretch")
 
         private fun optRoundedInt(o: JSONObject, key: String): Int? {
             val n = o.opt(key) as? Number ?: return null

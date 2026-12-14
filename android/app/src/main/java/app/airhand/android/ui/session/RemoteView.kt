@@ -37,6 +37,8 @@ import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.WheelMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -171,13 +173,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
+    private val _videoSurface = MutableStateFlow<Surface?>(null)
+    internal val videoSurface = _videoSurface.asStateFlow()
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         host.onSurface(holder.surface)
+        _videoSurface.value = holder.surface
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        _videoSurface.value = null
         host.onSurface(null)
     }
 
@@ -192,16 +199,22 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (keep) zoomAround(cx, cy) else fit()
     }
 
-    var scaleMode = ScaleMode.FIT
-        set(v) {
-            if (field == v) return
-            field = v
-            fit()
-        }
+    private var scaleMode = ScaleMode.FIT
+    private var tvCrop = TvCrop.FULL
+
+    internal fun setTvScale(mode: ScaleMode, crop: TvCrop = TvCrop.FULL) {
+        if (scaleMode == mode && tvCrop == crop) return
+        scaleMode = mode
+        tvCrop = crop
+        fit()
+    }
 
     fun fit() {
         if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
-        if (scaleMode == ScaleMode.STRETCH) {
+        if (scaleMode == ScaleMode.AUTO) {
+            val frame = tvCrop.frame(videoW, videoH, width, height)
+            content.set(frame.left, frame.top, frame.left + frame.width, frame.top + frame.height)
+        } else if (scaleMode == ScaleMode.STRETCH) {
             content.set(0f, 0f, width.toFloat(), height.toFloat())
         } else {
             val sx = width.toFloat() / videoW
@@ -212,7 +225,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             content.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
         }
         rel = 1f
-        clamp()
+        if (scaleMode != ScaleMode.AUTO) clamp()
         apply()
     }
 

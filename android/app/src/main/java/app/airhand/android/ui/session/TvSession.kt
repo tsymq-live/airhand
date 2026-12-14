@@ -82,6 +82,7 @@ import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 @Composable
@@ -114,8 +115,16 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     }
     val root = remember { FocusRequester() }
 
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(tvScale) { view.scaleMode = tvScale }
+    LaunchedEffect(view, video, current, phase, tvScale) {
+        view.setTvScale(tvScale)
+        video?.let { view.setVideoSize(it.first, it.second) }
+        if (tvScale == ScaleMode.AUTO && phase == RemoteSession.Phase.Live && video != null) {
+            view.videoSurface.collectLatest { source ->
+                if (source == null) view.setTvScale(ScaleMode.AUTO)
+                else watchTvCrop(source) { view.setTvScale(ScaleMode.AUTO, it) }
+            }
+        }
+    }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {
             hint = true
@@ -417,6 +426,7 @@ private fun TvMenu(
 @Composable
 fun scaleName(m: ScaleMode): String = stringResource(
     when (m) {
+        ScaleMode.AUTO -> R.string.tv_scale_auto
         ScaleMode.FIT -> R.string.tv_scale_fit
         ScaleMode.FILL -> R.string.tv_scale_fill
         ScaleMode.STRETCH -> R.string.tv_scale_stretch
