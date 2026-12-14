@@ -61,3 +61,66 @@ test("打的字：换行变成回车，Ctrl 换成控制字符，Alt 前面加 E
   assert.equal(keys.text("好", { ctrl: true }), "好");
   assert.equal(keys.text("A", { shift: true }), "A");
 });
+
+function loadTerminal(android = true) {
+  const active = { type: "normal", baseY: 4, viewportY: 4, cursorX: 0, cursorY: 0 };
+  const messages: unknown[] = [];
+  const events: string[] = [];
+  const writes: string[] = [];
+  let cursorBlink = false;
+  const noop = () => {};
+  class Terminal {
+    constructor(options: { cursorBlink: boolean }) {
+      cursorBlink = options.cursorBlink;
+    }
+    textarea = { setAttribute: noop, dispatchEvent: (e: Event) => events.push(e.type) };
+    unicode = {};
+    element = { querySelector: noop };
+    buffer = { active };
+    loadAddon = noop;
+    open = noop;
+    reset = noop;
+    write = (s: string) => writes.push(s);
+    onBell = noop;
+    onCursorMove = noop;
+    onScroll = noop;
+    onResize = noop;
+    onData = noop;
+  }
+  type Bridge = { begin(id: number, offset: number): void; reset(): void };
+  const window = {
+    addEventListener: noop,
+    AirhandAndroid: android ? { post: (s: string) => messages.push(JSON.parse(s)) } : undefined,
+    airhand: undefined as Bridge | undefined,
+  };
+  runInNewContext(readFileSync(new URL("../mobile-terminal/terminal.js", import.meta.url), "utf8"), {
+    Terminal,
+    Unicode11Addon: { Unicode11Addon: class {} },
+    ResizeObserver: class { observe = noop; },
+    window,
+    URLSearchParams,
+    FocusEvent: Event,
+    location: { search: "" },
+    document: { getElementById: () => ({ addEventListener: noop }) },
+    setTimeout: noop,
+    clearTimeout: noop,
+  });
+  return { messages, bridge: window.airhand!, cursorBlink, events, writes };
+}
+
+test("Android：不抢键盘焦点也启动闪烁光标，接回会话时保留远端的光标模式", () => {
+  const { bridge, cursorBlink, events, writes } = loadTerminal();
+  assert.equal(cursorBlink, true);
+  assert.deepEqual(events, ["focus"]);
+  bridge.begin(1, 0);
+  bridge.begin(2, 42);
+  assert.deepEqual(writes, []);
+  bridge.reset();
+  assert.deepEqual(writes, ["\x1b[?12;25h"]);
+
+  const ios = loadTerminal(false);
+  ios.bridge.reset();
+  assert.equal(ios.cursorBlink, false);
+  assert.deepEqual(ios.events, []);
+  assert.deepEqual(ios.writes, []);
+});

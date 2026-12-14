@@ -29,7 +29,7 @@
 - Sleeping Macs cannot be woken remotely; [Prevent automatic sleeping](usage.md#host-default) works on AC power only (closed-lid virtual display uses private `CGVirtualDisplay` and must exist before lid close).
 - Privacy mode cannot hide the mouse/lock screen on displays without gamma tables (AirPlay/Sidecar/DisplayLink or macOS 26 on M5 Pro/Max / MacBook Neo), nor block secure-input password fields, synthetic events, power button, or local speakers.
 - **Pause AirDrop (AWDL)**: root LaunchDaemon (`app.airhandplus.awdl`) requires admin auth to install/remove, cannot control a peer iPhone/iPad's AWDL, and may briefly hitch if Finder AirDrop or Universal Control keeps re-enabling AWDL.
-- No AV1 hardware encode (uses HEVC); WKWebView cannot lock `⌘Tab`/`⌘Space` in fullscreen; older macOS WKWebView may lack Opus audio decode; receiving clipboard files uses **Airhand Plus → Receive files to…** (Finder paste is local).
+- No AV1 hardware encode (uses HEVC); WKWebView cannot lock `⌘Tab`/`⌘Space` in fullscreen; older WKWebView lacking Opus encode/decode automatically uses bundled `libopus-wasm` fallback (mic still needs OS permission); receiving clipboard files uses **Airhand Plus → Receive files to…** (Finder paste is local).
 
 ## Linux
 

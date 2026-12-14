@@ -67,7 +67,7 @@ Both ends connect outbound to the server (no public IP or open client ports need
 
 ## Quick start
 
-Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for website/accounts/admin) open; Rust, Node.js 20+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
+Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for website/accounts/admin) open; Rust, Node.js 22.18+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
 
 ### 1. Deploy the relay server
 

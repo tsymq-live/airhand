@@ -88,11 +88,11 @@ Event-driven capture paced by capture timestamps (`pace.rs`) with up to 8 still-
 
 ## Audio
 
-48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). Only the active focused tab plays/captures audio.
+48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). The console Worker probes WebCodecs and falls back per-direction to bundled `libopus-wasm` when unavailable or failing at runtime (`opus.ts`, buffering up to 100 ms during warmup). Only the active focused tab plays/captures audio.
 
 ### Microphone
 
-48 kHz mono Opus (32 kbps, AEC/NS/AGC) in the console Worker (`mic.ts`, `mic-worklet.ts`, `mic-encoder.ts`) → binary WS → RED datagrams → `MicSink` (60 ms buffer, 40 ms device queue). Host uses `Airhand Plus Microphone`: UAC 1.0 USB device (`airhand-dock` + `usbip-win2`) on Windows, `CATapMuted` Core Audio tap on macOS 14.2+, or PipeWire `Audio/Source` on Linux.
+48 kHz mono Opus (32 kbps, AEC/NS/AGC) in the console Worker (`mic.ts`, `mic-worklet.ts`, `mic-encoder.ts` via WebCodecs or `libopus-wasm`) → binary WS → RED datagrams → `MicSink` (60 ms buffer, 40 ms device queue). Host uses `Airhand Plus Microphone`: UAC 1.0 USB device (`airhand-dock` + `usbip-win2`) on Windows, `CATapMuted` Core Audio tap on macOS 14.2+, or PipeWire `Audio/Source` on Linux.
 
 ## Gamepads
 

@@ -10,7 +10,7 @@
 
 | 系统 | 需要 |
 |---|---|
-| 所有系统 | stable Rust（edition 2024）、Node.js 20+、CMake（编译 libopus） |
+| 所有系统 | stable Rust（edition 2024）、Node.js 22.18+、CMake（编译 libopus） |
 | Windows | Windows 10/11（缺失 WebView2 时安装程序自动下载） |
 | macOS | macOS 13+、含 macOS 14.2+ SDK 的 Xcode 命令行工具（`xcode-select --install`）、CMake（`brew install cmake`） |
 | Linux | Tauri/GTK、PulseAudio、PipeWire 与 GStreamer 开发库及插件： |

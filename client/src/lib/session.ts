@@ -365,13 +365,15 @@ export class RemoteSession implements GamepadTarget {
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.noOpus = true;
+      this.audioEnabled = false;
+      this.syncAudio();
       if (!this.noOpusToastShown && !this.mutedNotices.has("noOpus")) {
         this.noOpusToastShown = true;
         this.pushToast({ kind: "noOpus" }, { action: "muteAudio", mutable: "noOpus" });
       }
       this.emit();
     };
-    this.mic.onEnded = () => this.micFailed("noDevice");
+    this.mic.onEnded = (error) => this.micFailed(error);
   }
 
   exportPrefs(): DevicePrefs {
@@ -1648,6 +1650,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.audioEnabled === v) return;
     this.audioEnabled = v;
     if (v) {
+      this.noOpus = false;
       this.audioToastShown = false;
       this.noOpusToastShown = false;
     } else if (this.toastNotice?.notice.kind === "audioFailed" || this.toastNotice?.notice.kind === "noOpus") {

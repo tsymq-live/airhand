@@ -10,11 +10,13 @@ declare class AudioWorkletProcessor {
 export type PlayerMessage =
   | { type: "pcm"; planes: Float32Array[]; start: boolean; hostUs: number }
   | { type: "extra"; ms: number }
+  | { type: "unsupported" }
   | { type: "reset" };
 
 export type ControlMessage = { type: "port"; port: MessagePort } | { type: "close" };
 
 export type WorkletMessage =
+  | { type: "unsupported" }
   | ({ type: "stats" } & JitterStats)
   | { type: "clock"; ctxTime: number; hostUs: number; appliedMs: number };
 
@@ -47,6 +49,7 @@ class AirhandAudio extends AudioWorkletProcessor {
         const m = e.data;
         if (m.type === "pcm") this.jb.push(m.planes, m.start, m.hostUs, currentTime * 1000);
         else if (m.type === "extra") this.jb.setExtraMs(m.ms);
+        else if (m.type === "unsupported") this.post(m);
         else this.jb.reset();
       };
     };

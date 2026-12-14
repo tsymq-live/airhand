@@ -67,7 +67,7 @@ flowchart LR
 
 ## 快速开始
 
-准备：开放 **UDP 4433**（启用官网/账号/管理后台需开放 **TCP 8091**）的 Docker 宿主机；构建客户端需 Rust、Node.js 20+ 与 CMake（[依赖](docs/building.zh-CN.md#依赖)）。
+准备：开放 **UDP 4433**（启用官网/账号/管理后台需开放 **TCP 8091**）的 Docker 宿主机；构建客户端需 Rust、Node.js 22.18+ 与 CMake（[依赖](docs/building.zh-CN.md#依赖)）。
 
 ### 1. 部署中转服务器
 

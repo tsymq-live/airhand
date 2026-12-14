@@ -10,7 +10,7 @@ Clients bake in the **relay address and cert fingerprint** as defaults; [deploy 
 
 | System | Needs |
 |---|---|
-| All | Stable Rust (edition 2024), Node.js 20+, CMake (for libopus) |
+| All | Stable Rust (edition 2024), Node.js 22.18+, CMake (for libopus) |
 | Windows | Windows 10/11 (installer fetches WebView2 if absent) |
 | macOS | macOS 13+, Xcode CLI tools with macOS 14.2+ SDK (`xcode-select --install`), CMake (`brew install cmake`) |
 | Linux | Tauri/GTK, PulseAudio, PipeWire, and GStreamer dev libs & plugins: |

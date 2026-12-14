@@ -39,10 +39,12 @@
   var PAD_X = 4;
   var PAD_Y = 2;
 
+  var android = !!window.AirhandAndroid;
+
   function post(msg) {
     var s = JSON.stringify(msg);
     try {
-      if (window.AirhandAndroid) {
+      if (android) {
         window.AirhandAndroid.post(s);
       } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.airhand) {
         window.webkit.messageHandlers.airhand.postMessage(s);
@@ -61,7 +63,7 @@
 
   var term = new Terminal({
     allowProposedApi: true,
-    cursorBlink: false,
+    cursorBlink: android,
     cursorInactiveStyle: "block",
     fontFamily:
       'ui-monospace, Menlo, "SF Mono", "Roboto Mono", "Droid Sans Mono", "Noto Sans Mono", "Cascadia Mono", monospace',
@@ -79,6 +81,8 @@
     term.textarea.setAttribute("inputmode", "none");
     term.textarea.readOnly = true;
     term.textarea.tabIndex = -1;
+    // xterm.js 首次获焦才初始化光标，获焦时才闪烁。只通知 xterm，不调用 focus() 抢原生输入框的焦点。
+    if (android) term.textarea.dispatchEvent(new FocusEvent("focus"));
   }
   var screen = term.element.querySelector(".xterm-screen") || term.element;
 
@@ -376,6 +380,8 @@
     },
     reset: function () {
       term.reset();
+      // xterm.reset() 会保留上个程序关闭闪烁或隐藏光标的设置。只在新开终端时恢复，不干扰断线重连。
+      if (android) term.write("\x1b[?12;25h");
     },
     key: function (name, mods) {
       var s = AirhandKeys.key(name, mods, term.modes.applicationCursorKeysMode);

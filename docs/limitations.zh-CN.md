@@ -29,7 +29,7 @@
 - 已睡眠 Mac 无法远程唤醒；[不自动睡眠](usage.zh-CN.md#被控端默认)仅在接电源时有效（合盖虚拟屏依赖私有 `CGVirtualDisplay`，须在合盖前建立）。
 - 防窥对无 gamma 表显示器（AirPlay/随航/DisplayLink 或 M5 Pro/Max / MacBook Neo 上 macOS 26）无法遮挡指针或锁屏，且不拦截安全输入密码框、程序合成输入、电源键与本地扬声器。
 - **暂停隔空投送（AWDL）**：root LaunchDaemon（`app.airhandplus.awdl`）装卸需管理员密码，无法控制对端 iOS 设备 AWDL；Finder 隔空投送或通用控制反复拉起时偶有短卡顿。
-- 无 AV1 硬编（改用 HEVC）；WKWebView 全屏无法锁 `⌘Tab`/`⌘空格`；旧版 macOS WKWebView 可能无 Opus 解码；接收文件需用菜单栏 **Airhand Plus → 接收文件到…**。
+- 无 AV1 硬编（改用 HEVC）；WKWebView 全屏无法锁 `⌘Tab`/`⌘空格`；旧版 WKWebView 缺少 Opus 编解码时自动改用内置 `libopus-wasm`（麦克风仍需系统授权）；接收文件需用菜单栏 **Airhand Plus → 接收文件到…**。
 
 ## Linux
 

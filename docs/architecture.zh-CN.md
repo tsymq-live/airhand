@@ -88,11 +88,11 @@ flowchart LR
 
 ## 声音
 
-48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。
+48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。控制台 Worker 按方向探测 WebCodecs，不支持或运行时报错时自动改用内置 `libopus-wasm`（`opus.ts`，初始化期间最多保留 100 ms 声音）。
 
 ### 麦克风
 
-Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 编 48 kHz 单声道 Opus（32 kbps，开回声消除）经二进制 WS 与 RED 数据报发至被控端 `MicSink`（60 ms 缓冲 / 40 ms 设备队列），注入 `Airhand Plus Microphone`（Windows `airhand-dock` + `usbip-win2`、macOS 14.2+ `CATapMuted`、Linux PipeWire `Audio/Source`）。
+Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 或 `libopus-wasm` 编 48 kHz 单声道 Opus（32 kbps，开回声消除）经二进制 WS 与 RED 数据报发至被控端 `MicSink`（60 ms 缓冲 / 40 ms 设备队列），注入 `Airhand Plus Microphone`（Windows `airhand-dock` + `usbip-win2`、macOS 14.2+ `CATapMuted`、Linux PipeWire `Audio/Source`）。
 
 ## 手柄
 

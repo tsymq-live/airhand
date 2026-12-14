@@ -9,6 +9,10 @@ export const AUDIO = 3;
 export const RAW_VIDEO = 4;
 export const RAW_PIX_NV12 = 1;
 
+export const AUDIO_RATE = 48000;
+export const AUDIO_FRAME = 960;
+export const AUDIO_CHANNELS = 2;
+
 const CODECS: Codec[] = ["h264", "h265", "av1"];
 
 export interface VideoHeader {
