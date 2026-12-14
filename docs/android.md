@@ -52,7 +52,9 @@ Checks GitHub Releases (`Stable` default or `Pre-release`, max every 6 h automat
 ## TV
 
 - Left: number-key / on-screen code entry. Right: recent devices + cloud **My Bound Hosts / Cloud Devices** with live status (hold OK / Menu to delete). Top-right: account badge & Settings.
-- Fullscreen playback with sound; **OK / Menu** opens side menu (audio, A/V sync, displays, quality, codec, fit/fill/stretch, stats, disconnect). **Left/Right** switches displays; **Back** confirms exit. Connected gamepads work with **Select + Start** to open the menu.
+- **Settings**: moving with arrow keys never pops up the keyboard. Press OK to edit the device name, then choose **Save** on the settings page (also includes TV account sign-in/sync and [updates](#updates); opening Settings from a new-version notice focuses the update button directly).
+- Fullscreen playback with sound; **OK / Menu** opens the side menu (audio, A/V sync, displays, quality, fit/fill/stretch, stats, disconnect). **Left/Right** switches displays; **Back** confirms exit. Connected gamepads work with **Select + Start** to open the menu.
+- **Quality**: move up/down between rows and left/right between options, then press OK to apply and save for future sessions (preset, resolution, FPS, bitrate, adaptive bitrate, and codec, without opening a keyboard).
 
 ## Where the data is stored
 

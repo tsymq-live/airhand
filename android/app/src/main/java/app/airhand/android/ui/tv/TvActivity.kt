@@ -8,10 +8,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,12 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -62,7 +66,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,11 +81,13 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.LocalDeviceIdentity
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.UnifiedDevice
 import app.airhand.android.data.mergeUnifiedDevices
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.AuthDialog
 import app.airhand.android.ui.AuthModalMode
+import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
@@ -98,8 +106,10 @@ class TvActivity : ComponentActivity() {
         setContent {
             AirhandTheme(dark = true) {
                 var settings by remember { mutableStateOf(false) }
+                var focusUpdate by remember { mutableStateOf(false) }
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                    if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
+                    if (settings) TvSettings(focusUpdate = focusUpdate, onBack = { settings = false })
+                    else TvHome(onSettings = { update -> focusUpdate = update; settings = true })
                 }
             }
         }
@@ -107,7 +117,7 @@ class TvActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TvHome(onSettings: () -> Unit) {
+private fun TvHome(onSettings: (Boolean) -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val server by app.controller.server.collectAsState()
@@ -307,9 +317,10 @@ private fun TvHome(onSettings: () -> Unit) {
                     }
                 }
                 val update by app.updater.state.collectAsState()
+                val hasUpdate = update is UpdateState.Available
                 val settingsLabel = (update as? UpdateState.Available)?.let { stringResource(R.string.update_found, it.release.version) }
                     ?: stringResource(R.string.tab_settings)
-                TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = update is UpdateState.Available, wide = true) { onSettings() }
+                TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = hasUpdate, wide = true) { onSettings(hasUpdate) }
             }
             Spacer(Modifier.height(16.dp))
             val unifiedDevices = mergeUnifiedDevices(
@@ -606,14 +617,18 @@ private fun TvKey(
 }
 
 @Composable
-private fun TvSettings(onBack: () -> Unit) {
+private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
     val app = AirhandApp.instance
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s = app.settings.value
     val acct by app.account.state.collectAsState()
     var name by remember { mutableStateOf(s.deviceName) }
+    val defaultName = remember { SettingsStore.defaultDeviceName(ctx) }
     var tvAuthMode by remember { mutableStateOf<AuthModalMode?>(null) }
+    val focusUpdater = focusUpdate && app.updater.enabled
     val first = remember { FocusRequester() }
+    val save = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     BackHandler(onBack = onBack)
 
@@ -624,20 +639,27 @@ private fun TvSettings(onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 96.dp, vertical = 28.dp),
     ) {
-        Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.width(24.dp))
+            Text(stringResource(R.string.tv_edit_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        TvTextSetting(
+            title = stringResource(R.string.device_name),
             value = name,
-            onValueChange = { name = it },
-            label = { Text(stringResource(R.string.device_name)) },
-            placeholder = { Text(app.settings.deviceName()) },
-            supportingText = { Text(stringResource(R.string.device_name_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().focusRequester(first),
-        )
+            emptyText = defaultName,
+            supporting = stringResource(R.string.device_name_hint),
+            modifier = (if (focusUpdater) Modifier else Modifier.focusRequester(first)).focusProperties { down = save },
+        ) { name = it }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            TvKey(stringResource(R.string.save), accent = true, wide = true) {
+            TvKey(
+                stringResource(R.string.save),
+                modifier = Modifier.focusRequester(save),
+                accent = true,
+                wide = true,
+            ) {
                 app.updateSettings {
                     it.copy(deviceName = name.trim())
                 }
@@ -690,7 +712,7 @@ private fun TvSettings(onBack: () -> Unit) {
                 }
             }
         }
-        if (app.updater.enabled) TvUpdate()
+        if (app.updater.enabled) TvUpdate(if (focusUpdater) Modifier.focusRequester(first) else Modifier)
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
@@ -708,8 +730,66 @@ private fun TvSettings(onBack: () -> Unit) {
     }
 }
 
+/** 浏览时只聚焦普通按钮。按确认才创建输入框；完成后只改草稿，整页保存时再一起应用。 */
 @Composable
-private fun TvUpdate() {
+private fun TvTextSetting(
+    title: String,
+    value: String,
+    supporting: String,
+    modifier: Modifier = Modifier,
+    emptyText: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    validate: (String) -> String? = { null },
+    onChange: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val fg = if (focused) colors.background else colors.onSurface
+    val error = validate(value)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (focused) Color.White else colors.surfaceContainerHigh)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(role = Role.Button) { editing = true }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(title, color = fg, style = MaterialTheme.typography.titleMedium)
+            Text(
+                error ?: value.ifBlank { emptyText },
+                color = if (error != null) colors.error else fg.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(Icons.Outlined.Edit, null, tint = fg)
+    }
+    if (editing) {
+        EditTextDialog(
+            title = title,
+            initial = value,
+            supporting = supporting,
+            placeholder = emptyText,
+            keyboardType = keyboardType,
+            validate = validate,
+            confirmLabel = stringResource(R.string.tv_done),
+            onDismiss = { editing = false },
+            onSave = {
+                onChange(it.trim())
+                editing = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TvUpdate(actionModifier: Modifier) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val updater = app.updater
@@ -721,14 +801,14 @@ private fun TvUpdate() {
     Spacer(Modifier.height(8.dp))
     Text(Messages.update(ctx, state), color = if (state is UpdateState.Failed) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val action = when {
             state is UpdateState.Installing -> stringResource(R.string.update_continue)
             release != null && updater.canInstall -> stringResource(R.string.update_install, release.version)
             release != null -> stringResource(R.string.update_download, release.version)
             else -> stringResource(R.string.update_check)
         }
-        TvKey(action, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
+        TvKey(action, actionModifier, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
             if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
         }
         val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease

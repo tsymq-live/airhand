@@ -243,6 +243,11 @@
     <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
     <string name="preset_native">原画</string>
     <string name="preset_native_desc">原始分辨率 · 60 fps · 30 Mbps</string>
+    <string name="quality_custom">自定义</string>
+    <string name="quality_native">原画</string>
+    <string name="quality_adaptive">自适应码率</string>
+    <string name="quality_auto">自动</string>
+    <string name="quality_live_hint">当前请求 %1$s。修改会记为下次连接的偏好，自动回退不改变你的选择。</string>
     <string name="codec">编码格式</string>
     <string name="encoder_info">正在使用 %1$s %2$d×%3$d（%4$s，%5$s）</string>
     <string name="session_connecting">正在连接 %1$s…</string>
@@ -597,6 +602,10 @@
     <string name="tv_enter_code_hint">用遥控器的数字键或下面的键盘输入 6 位控制码</string>
     <string name="tv_recent">最近连接</string>
     <string name="tv_recent_empty">连接过的设备会显示在这里</string>
+    <string name="tv_edit_hint">按确认键编辑，改好后选择“保存”</string>
+    <string name="tv_done">完成</string>
+    <string name="tv_quality_preset">预设</string>
+    <string name="tv_quality_hint">方向键选择 · 确认键应用</string>
     <string name="tv_session_hint">按 确认键 打开菜单 · 返回键 断开</string>
     <string name="tv_sound">声音</string>
     <string name="tv_info">显示连接信息</string>

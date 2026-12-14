@@ -41,6 +41,8 @@ data class Quality(
             val codec = (o.opt("codec") as? String)?.let(Codec::fromWire) ?: Codec.H264
             return Quality(fps, kbps, maxShort, adaptive, codec)
         }
+
+        fun mbps(kbps: Int): String = if (kbps % 1000 == 0) "${kbps / 1000}" else "%.1f".format(java.util.Locale.US, kbps / 1000f)
     }
 }
 

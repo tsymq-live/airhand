@@ -250,6 +250,11 @@
     <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
     <string name="preset_native">Original</string>
     <string name="preset_native_desc">Native resolution · 60 fps · 30 Mbps</string>
+    <string name="quality_custom">Custom</string>
+    <string name="quality_native">Native</string>
+    <string name="quality_adaptive">Adaptive bitrate</string>
+    <string name="quality_auto">Auto</string>
+    <string name="quality_live_hint">Requesting %1$s. Changes are saved for future sessions. Automatic fallback never changes your preference.</string>
     <string name="codec">Video format</string>
     <string name="encoder_info">Using %1$s %2$d×%3$d (%4$s, %5$s)</string>
     <string name="session_connecting">Connecting to %1$s…</string>
@@ -604,6 +609,10 @@
     <string name="tv_enter_code_hint">Use the remote\'s number keys or the keypad below</string>
     <string name="tv_recent">Recent</string>
     <string name="tv_recent_empty">Devices you connect to show up here</string>
+    <string name="tv_edit_hint">Press OK to edit, then select Save to apply your changes</string>
+    <string name="tv_done">Done</string>
+    <string name="tv_quality_preset">Preset</string>
+    <string name="tv_quality_hint">Use the arrows to choose · OK to apply</string>
     <string name="tv_session_hint">Press OK for the menu · Back to disconnect</string>
     <string name="tv_sound">Sound</string>
     <string name="tv_info">Connection info</string>

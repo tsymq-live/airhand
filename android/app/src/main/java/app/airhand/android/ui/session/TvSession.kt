@@ -27,7 +27,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.SportsEsports
-import androidx.compose.material.icons.outlined.VideoSettings
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Info
@@ -81,6 +80,7 @@ import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -320,8 +320,6 @@ private fun TvMenu(
     val prefH by session.virtualHeight.collectAsState()
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
-    val app = AirhandApp.instance
-    val settings by app.settings.flow.collectAsState()
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(50)
@@ -370,21 +368,22 @@ private fun TvMenu(
                 }
             }
         }
-        val preset = Preset.match(q) ?: Preset.DEFAULT
-        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {
-            val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
-            session.setQuality(next.quality(q.codec))
-        }
-        if (hello != null) {
-            val usable = session.usableCodecs().reversed()
-            val prefCodec by session.preferredCodec.collectAsState()
-            val chosen = Codec.fromWire(prefCodec)?.takeIf { it in usable }
-            val choices = listOf<Codec?>(null) + usable
-            TvMenuItem(
-                Icons.Outlined.VideoSettings,
-                stringResource(R.string.codec),
-                chosen?.label ?: stringResource(R.string.codec_auto_value, q.codec.label),
-            ) { session.setCodec(choices[(choices.indexOf(chosen) + 1) % choices.size]) }
+        var showQuality by remember { mutableStateOf(false) }
+        val prefCodec by session.preferredCodec.collectAsState()
+        TvMenuItem(
+            Icons.Outlined.HighQuality,
+            stringResource(R.string.menu_quality),
+            Preset.match(q)?.let { presetName(it) } ?: stringResource(R.string.quality_custom),
+        ) { showQuality = true }
+        if (showQuality) {
+            TvQualityDialog(
+                q = q,
+                preferred = Codec.fromWire(prefCodec),
+                available = if (hello != null) session.usableCodecs() else emptyList(),
+                onQuality = session::setQuality,
+                onCodec = session::setCodec,
+                onDismiss = { showQuality = false },
+            )
         }
         val curScale by session.tvScale.collectAsState()
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(curScale)) {
