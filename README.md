@@ -17,7 +17,7 @@ Airhand Plus combines **host** and **controller** in one binary. Devices connect
 - **Zero lag buildup**: In-flight cap `≈ bitrate × (RTT + 50 ms)` skips to the latest frame on congestion; bitrate adapts per ACK from queueing delay and bandwidth.
 - **Direct path & edge routing**: NAT hole-punching bypasses the relay when direct is faster/equal and fails back seamlessly; multi-node setups probe edge relays and authenticate with short-lived Ed25519 tickets.
 - **QUIC + BBR & per-frame streams**: Control, audio, and video use separate queues/lanes. Lost video streams are abandoned and recovered via LTR frames (Windows H.264, NVIDIA AV1) or keyframes instead of stalling later frames.
-- **Local pointer & idle efficiency**: Mirrored cursor shapes move with zero lag; static desktops send 0 frames; background tabs drop to 5 fps.
+- **Local pointer & idle efficiency**: Mirrored cursor shapes move with zero lag; static desktops send 0 frames; background tabs drop to 5 fps with a proportionally scaled bitrate cap (100 kbps min).
 
 See [How it works → Video](docs/architecture.md#video).
 

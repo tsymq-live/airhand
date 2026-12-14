@@ -91,6 +91,7 @@ export interface EncoderState {
 }
 
 const BACKGROUND_FPS = 5;
+const MIN_BITRATE_KBPS = 100;
 const CODEC_SWITCH_TIMEOUT_MS = 6000;
 const HOST_FALLBACK_SETTLE_MS = 1200;
 const MAX_STREAMS = 4;
@@ -1736,7 +1737,11 @@ export class RemoteSession implements GamepadTarget {
     const s = { ...this.settings };
     delete s.drawCursor;
     if (this.input.mode === "game") s.drawCursor = true;
-    if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
+    if (!this.visible && !this.popouts.size && s.fps > BACKGROUND_FPS) {
+      // 保持每帧的字节预算不变：只降帧率时，恒定码率编码器会把静止画面的补帧也填得很大。
+      s.bitrateKbps = Math.max(MIN_BITRATE_KBPS, Math.round((s.bitrateKbps * BACKGROUND_FPS) / s.fps));
+      s.fps = BACKGROUND_FPS;
+    }
     return s;
   }
 

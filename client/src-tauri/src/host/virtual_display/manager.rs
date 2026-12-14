@@ -272,8 +272,13 @@ fn run() {
                     })
                     .collect();
                 modes.push(mode);
-                info!(wanted_count, ?modes, "enabling the virtual display");
-                let gpu_name = crate::host::gpu::preferred_vdd_gpu_name();
+                let gpu_name = crate::host::gpu::resolve_vdd_gpu_name();
+                info!(
+                    wanted_count,
+                    ?modes,
+                    gpu = gpu_name.as_deref().unwrap_or("default"),
+                    "enabling the virtual display"
+                );
                 match device::write_settings(wanted_count, &modes, gpu_name.as_deref()) {
                     Ok(res) => {
                         written_count = wanted_count;

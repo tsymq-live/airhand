@@ -62,29 +62,44 @@ pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }
 
+/// 启动时只自动请求一次。先请求屏幕录制，再请求辅助功能，避免两个系统提示抢在一起。
 pub fn request_permissions() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let p = permissions();
-        tracing::info!(screen = p.screen, input = p.input, "macOS permissions");
-        unsafe {
-            if !p.screen {
-                CGRequestScreenCaptureAccess();
-            }
-            if !p.input {
-                let key = &*(kAXTrustedCheckOptionPrompt as *const CFString);
-                let options = CFDictionary::<CFString, CFBoolean>::from_slices(
-                    &[key],
-                    &[CFBoolean::new(true)],
-                );
-                AXIsProcessTrustedWithOptions(
-                    objc2_core_foundation::CFRetained::as_ptr(&options)
-                        .as_ptr()
-                        .cast(),
-                );
-            }
+    ONCE.call_once(|| request_screen_then(request_input_if_needed));
+}
+
+/// 等 AppKit 处理完启动事件再请求。部分系统上只调 CGRequestScreenCaptureAccess
+/// 并不会把 App 列在“屏幕与系统录音”里，未获授权时再用实际采集所用的 ScreenCaptureKit 请求。
+fn request_screen_then(next: fn()) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        if screen_allowed() || unsafe { CGRequestScreenCaptureAccess() } {
+            next();
+        } else {
+            super::sck::request_access(next);
         }
     });
+}
+
+fn request_input_if_needed() {
+    if crate::EXITING.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let p = permissions();
+    tracing::info!(screen = p.screen, input = p.input, "macOS permissions");
+    if !p.input {
+        unsafe {
+            let key = &*(kAXTrustedCheckOptionPrompt as *const CFString);
+            let options = CFDictionary::<CFString, CFBoolean>::from_slices(
+                &[key],
+                &[CFBoolean::new(true)],
+            );
+            AXIsProcessTrustedWithOptions(
+                objc2_core_foundation::CFRetained::as_ptr(&options)
+                    .as_ptr()
+                    .cast(),
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,10 +109,14 @@ pub enum PrivacyPane {
 }
 
 pub fn open_privacy_settings(pane: PrivacyPane) {
-    let anchor = match pane {
-        PrivacyPane::ScreenRecording => "Privacy_ScreenCapture",
-        PrivacyPane::Accessibility => "Privacy_Accessibility",
-    };
+    match pane {
+        // 用户主动点了“打开设置”：如果启动时没登记上，先重试再让系统设置加载列表。
+        PrivacyPane::ScreenRecording => request_screen_then(|| open_pane("Privacy_ScreenCapture")),
+        PrivacyPane::Accessibility => open_pane("Privacy_Accessibility"),
+    }
+}
+
+fn open_pane(anchor: &str) {
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
     std::thread::spawn(move || {
         if let Err(e) = std::process::Command::new("/usr/bin/open")

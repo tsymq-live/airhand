@@ -84,7 +84,7 @@ flowchart LR
 
 ## 画面
 
-按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。
+按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。不可见且无弹出窗口的后台标签会限制到最多 5 fps 并同比降低码率上限（最低 100 kbps），切回可见后恢复原画质。
 
 ## 声音
 

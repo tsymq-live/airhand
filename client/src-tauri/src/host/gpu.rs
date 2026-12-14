@@ -469,11 +469,87 @@ pub(crate) fn resolved_windows_target() -> ResolvedWindowsGpu {
     platform::resolved_target()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_auto_vdd_gpu<'a, T>(
+    adapters: &'a [(String, T)],
+    mut probe: impl FnMut(&T, airhand_proto::session::Codec) -> Result<bool>,
+) -> Option<&'a str> {
+    if adapters.len() < 2 {
+        return None;
+    }
+    for codec in [
+        airhand_proto::session::Codec::AV1,
+        airhand_proto::session::Codec::H265,
+    ] {
+        for (name, adapter) in adapters {
+            if name.trim().is_empty() {
+                continue;
+            }
+            match probe(adapter, codec) {
+                Ok(true) => {
+                    tracing::debug!(gpu = name, ?codec, "virtual display GPU probe succeeded");
+                    return Some(name.as_str());
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::debug!(gpu = name, ?codec, "virtual display GPU probe failed: {e:#}");
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn detect_auto_vdd_gpu() -> Result<Option<String>> {
+    static PROBE: Mutex<()> = Mutex::new(());
+    let _guard = PROBE
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("a virtual display GPU probe is still running"))?;
+    let adapters = crate::host::capture::hardware_adapters()?;
+    Ok(select_auto_vdd_gpu(&adapters, crate::host::encoder::mf::probe_adapter).map(str::to_owned))
+}
+
 #[cfg(windows)]
 pub(crate) fn preferred_vdd_gpu_name() -> Option<String> {
     match resolved_windows_target() {
         ResolvedWindowsGpu::Target(t) if !t.raw_name.is_empty() => Some(t.raw_name),
         _ => None,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn resolve_vdd_gpu_name() -> Option<String> {
+    match resolved_windows_target() {
+        ResolvedWindowsGpu::Target(t) if !t.raw_name.is_empty() => Some(t.raw_name),
+        ResolvedWindowsGpu::Target(_) | ResolvedWindowsGpu::Software => None,
+        ResolvedWindowsGpu::Auto => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("airhand-display-gpu".into())
+                .spawn(move || {
+                    let _ = tx.send(detect_auto_vdd_gpu());
+                });
+            if let Err(e) = spawned {
+                warn!("can't spawn virtual display GPU probe thread: {e}");
+                return None;
+            }
+            match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+                Ok(Ok(gpu)) => gpu,
+                Ok(Err(e)) => {
+                    warn!(
+                        "can't select the virtual display GPU ({e:#}), using the driver's default"
+                    );
+                    None
+                }
+                Err(_) => {
+                    warn!(
+                        "waiting for the virtual display GPU probe timed out, using the driver's default"
+                    );
+                    None
+                }
+            }
+        }
     }
 }
 
@@ -1566,5 +1642,37 @@ Device Minor: \t 1
             true,
             Some(&status(GpuPreference::Auto, Vec::new())),
         ));
+    }
+
+    #[test]
+    fn auto_vdd_gpu_skips_probe_without_multiple_adapters() {
+        let single = [("GPU".into(), ())];
+        for list in [&single[..], &single[..0]] {
+            assert_eq!(
+                select_auto_vdd_gpu(list, |_, _| panic!("unexpected probe")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn auto_vdd_gpu_prefers_av1_across_all_gpus_then_hevc() {
+        use airhand_proto::session::Codec;
+
+        let adapters = [("RTX 3090".into(), 1), ("RTX 4080".into(), 2)];
+        let gpu = select_auto_vdd_gpu(&adapters, |&id, codec| {
+            Ok(codec == Codec::H265 || (id == 2 && codec == Codec::AV1))
+        });
+        assert_eq!(gpu, Some("RTX 4080"));
+
+        let gpu = select_auto_vdd_gpu(&adapters, |&id, codec| {
+            if codec == Codec::AV1 {
+                anyhow::bail!("registered but unusable");
+            }
+            Ok(id == 1 && codec == Codec::H265)
+        });
+        assert_eq!(gpu, Some("RTX 3090"));
+
+        assert_eq!(select_auto_vdd_gpu(&adapters, |_, _| Ok(false)), None);
     }
 }
