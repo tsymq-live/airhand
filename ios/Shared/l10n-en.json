@@ -246,7 +246,7 @@
   "tips_trackpad": "Trackpad mode",
   "tips_touch": "Touch mode",
   "tips_phone": "Controlling a phone",
-  "tips_menu": "Use the quick buttons on the right edge or swipe left from the right edge for the menu. You can switch to the floating ball and toggle the virtual scrollbar or mouse buttons in Settings.",
+  "tips_menu": "Use the quick buttons on the right edge or swipe left from the right edge for the menu. You can switch to the floating ball (which shrinks to a thin line at the edge when idle—hover to expand, or tap/drag the button or line) and toggle the virtual scrollbar or mouse buttons in Settings.",
   "g_slide": "One-finger slide",
   "g_tap": "Tap",
   "g_long_press": "Long press",

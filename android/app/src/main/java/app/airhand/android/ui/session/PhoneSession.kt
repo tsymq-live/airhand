@@ -3,16 +3,21 @@ package app.airhand.android.ui.session
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,12 +38,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -89,13 +96,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,12 +111,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
@@ -317,6 +326,7 @@ fun PhoneSession(
 
         val live = phase == RemoteSession.Phase.Live && video != null
         val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
@@ -412,7 +422,8 @@ fun PhoneSession(
             if (settings.floatingBall) {
                 MenuHandle(
                     bottomInset = barBottom + keysBar + navBar,
-                    doubleTapKeyboard = settings.doubleTapKeyboard,
+                    keepOpen = menu || showTips || showGameTips,
+                    doubleTapKeyboard = !session.viewOnly && settings.doubleTapKeyboard,
                     onClick = ::openDrawer,
                     onDoubleTap = {
                         keyboardTab = KeyboardTab.IME
@@ -513,7 +524,7 @@ fun PhoneSession(
             GestureTips(gm, onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
-        } else if (showGame && GAME_TIPS !in settings.tipsSeen) {
+        } else if (showGameTips) {
             GameTips(onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + GAME_TIPS) }
             })
@@ -702,73 +713,99 @@ private const val PRIVACY_NOTICE = "privacy"
 
 private const val VIRTUAL_NOTICE = "virtualDisplay"
 
+/** 松手贴到最近的左 / 右边缘，闲置后收成一条线。线和圆钮共用同一套单击、双击、拖动手势。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
+    keepOpen: Boolean,
     doubleTapKeyboard: Boolean,
     onClick: () -> Unit,
     onDoubleTap: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val currentClick by rememberUpdatedState(onClick)
-    val currentDoubleTap by rememberUpdatedState(onDoubleTap)
-    var side by rememberSaveable { mutableFloatStateOf(1f) }
+    var right by rememberSaveable { mutableStateOf(true) }
     var fy by rememberSaveable { mutableFloatStateOf(0.35f) }
-    var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val size = 48.dp
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(bottom = bottomInset),
+            // safeDrawing 已包含输入法高度，和键盘上方的按键栏取并集，横屏时不重复扣掉键盘。
+            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = bottomInset))),
     ) {
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
-        val sPx = with(density) { size.toPx() }
-        val margin = with(density) { 8.dp.toPx() }
-        val restX = if (side < 0.5f) margin else wPx - sPx - margin
-        val restY = (fy * (hPx - sPx)).coerceIn(0f, (hPx - sPx).coerceAtLeast(0f))
-        val (x, y) = drag ?: (restX to restY)
+        val maxX = with(density) { (maxWidth - size).toPx().coerceAtLeast(0f) }
+        val maxY = with(density) { (maxHeight - size).toPx().coerceAtLeast(0f) }
+        val margin = ((maxWidth - size) / 2).coerceIn(0.dp, 8.dp)
+        val restX = with(density) { if (right) maxX - margin.toPx() else margin.toPx() }
+        val rest = Offset(restX, fy * maxY)
+        var drag by remember(maxX, maxY) { mutableStateOf<Offset?>(null) }
+        val busy = keepOpen || hovered || pressed || focused || drag != null
+        var collapsed by remember { mutableStateOf(false) }
+        LaunchedEffect(busy) {
+            collapsed = false
+            if (!busy) {
+                delay(1800)
+                collapsed = true
+            }
+        }
+        val reveal by animateFloatAsState(if (collapsed) 0f else 1f, tween(160), label = "menu")
+        val progress = if (drag == null) reveal else 1f
+        val width = lerp(4.dp, size, progress)
+        // 展开时热区一直延伸到边缘，否则指针停在细线上会反复触发展开和收起。
+        val gap = if (drag == null) margin * progress else 0.dp
+        val hitWidth = maxOf(24.dp, width + gap)
+        val x = if (right) with(density) { (maxWidth - hitWidth).toPx() } else 0f
         Box(
             Modifier
-                .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .size(size)
-                .alpha(if (drag != null) 1f else 0.72f)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                .pointerInput(wPx, hPx) {
+                .offset { IntOffset((drag?.x ?: x).roundToInt(), (drag?.y ?: rest.y).roundToInt()) }
+                .size(hitWidth, size)
+                .systemGestureExclusion()
+                .pointerInput(maxX, maxY, rest) {
                     detectDragGestures(
-                        onDragStart = { drag = restX to restY },
+                        onDragStart = { drag = rest },
                         onDragEnd = {
-                            val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + sPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > sPx) (dy / (hPx - sPx)).coerceIn(0f, 1f) else 0f
+                            val pos = drag ?: return@detectDragGestures
+                            right = pos.x >= maxX / 2
+                            if (maxY > 0f) fy = pos.y / maxY
                             drag = null
                         },
                         onDragCancel = { drag = null },
                     ) { change, amount ->
                         change.consume()
-                        val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
+                        val pos = (drag ?: rest) + amount
+                        drag = Offset(pos.x.coerceIn(0f, maxX), pos.y.coerceIn(0f, maxY))
                     }
                 }
-                .then(
-                    if (doubleTapKeyboard) {
-                        Modifier.pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { currentClick() },
-                                onDoubleTap = { currentDoubleTap() },
-                            )
-                        }
-                    } else {
-                        Modifier.clickable(onClick = currentClick)
-                    },
+                .combinedClickable(
+                    interactionSource = interaction, indication = null, role = Role.Button,
+                    onClick = onClick, onDoubleClick = if (doubleTapKeyboard) onDoubleTap else null,
                 ),
-            contentAlignment = Alignment.Center,
+            contentAlignment = if (right) Alignment.CenterEnd else Alignment.CenterStart,
         ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF5FBF7)), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(painterResource(R.drawable.ic_airhand_logo), stringResource(R.string.menu), Modifier.size(22.dp))
+            Box(
+                Modifier.offset(x = if (right) -gap else gap)
+                    .size(width, size)
+                    .alpha(if (pressed || drag != null || focused) 1f else 0.72f)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(30.dp, lerp(40.dp, 30.dp, progress)).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF5FBF7)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.foundation.Image(
+                        painterResource(R.drawable.ic_airhand_logo),
+                        stringResource(R.string.menu),
+                        Modifier.size(22.dp),
+                        alpha = progress,
+                    )
+                }
             }
         }
     }
