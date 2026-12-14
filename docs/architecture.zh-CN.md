@@ -80,7 +80,7 @@ flowchart LR
 
 - **防熄屏与唤醒**：Windows 持有 `PowerRequestDisplayRequired`/`SystemRequired`；macOS 持有 IOKit 电源断言（含 `PreventSystemSleep`），通过 `IOPMAssertionDeclareUserActivity` 唤醒并在 `CGSSessionScreenIsLocked` 变化时重建采集。
 - **虚拟显示器**：Windows 用 `plan.rs`（`QueryDisplayConfig` + `CM_Locate_DevNodeW` 断连检测）控制 MttVDD（`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`）补屏与自定义虚拟屏；macOS 在合盖前创建镜像 `CGVirtualDisplay*`（`mac.rs`/`mac.m` 配合子进程 `ModeWatch` 校正 HiDPI）并为无屏主机补屏。
-- **防窥与退出锁屏**：Windows 启用纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）+ 低级钩子（`block.rs`）；macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器**。
+- **防窥与退出锁屏**：Windows 支持纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）或隐私屏保（`privacy_saver = true`，`saver.rs`/`saver/cover.rs` 每屏置顶不激活穿透窗并在显示前校验 `WDA_EXCLUDEFROMCAPTURE`，等钩子与全部窗口合成后再回报 `on`，切安全桌面暂回 `starting`，托盘解码后的 PNG 仅写固定 `airhand-privacy.png`）+ 共用低级钩子（`block.rs`）；macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器或撤掉屏保**。
 
 ## 画面
 
@@ -108,4 +108,4 @@ Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 或 `lib
 
 ## 磁盘上的文件
 
-桌面端仅持久化 `config.toml`，日志写 stderr 或 `OutputDebugString`；控制台关闭时不创建 WebView（打开时使用临时隐私目录并在退出清理）；单实例依赖内核锁（互斥量/抽象 Unix 套接字/Mach 端口）；Linux 运行时文件与 FUSE 位于 `$XDG_RUNTIME_DIR`；网页控制台在 `web/data/` 存证书、内存存浏览器会话。
+桌面端仅持久化 `config.toml`（Windows 自定义防窥图片同目录保存为 `airhand-privacy.png`），日志写 stderr 或 `OutputDebugString`；控制台关闭时不创建 WebView（打开时使用临时隐私目录并在退出清理）；单实例依赖内核锁（互斥量/抽象 Unix 套接字/Mach 端口）；Linux 运行时文件与 FUSE 位于 `$XDG_RUNTIME_DIR`；网页控制台在 `web/data/` 存证书、内存存浏览器会话。

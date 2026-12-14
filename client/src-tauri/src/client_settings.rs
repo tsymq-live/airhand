@@ -790,6 +790,8 @@ pub struct HostRuntimeView {
     pub pause_awdl: Option<bool>,
     pub supports_privacy_mode: bool,
     #[serde(default)]
+    pub privacy_settings: Option<crate::status::PrivacySettings>,
+    #[serde(default)]
     pub permissions: Option<HostPermissionsView>,
     #[serde(default)]
     pub windows_to_go: bool,

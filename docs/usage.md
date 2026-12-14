@@ -24,7 +24,7 @@ Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.tom
 
 Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; when another `Root\MttVDD` device such as Sunshine is present, creates an isolated device instance that reuses/coexists with it and temporarily leases `VDDPATH` on enable):
 - **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
-- **Privacy mode**: blanks physical monitors and blocks local input ([Privacy mode](#privacy-mode)).
+- **Physical display isolation**: default [Privacy mode](#privacy-mode) method that blanks physical monitors and blocks local input (the alternative privacy screen needs no driver).
 - Settings live in `%ProgramData%\AirhandPlus\VirtualDisplay`. Set Windows lid action to "Do nothing" to operate closed laptops.
 
 Release builds refuse to run uninstalled; `npm run tauri dev` runs in-process with `config.toml` in `target/debug/`.
@@ -35,7 +35,7 @@ Release builds check GitHub Releases (`Stable` default or `Pre-release`; every 6
 
 ## Configuration file
 
-All persistent settings reside in `config.toml`:
+All persistent settings reside in `config.toml` (Windows also stores an optional privacy screen image next to it as `airhand-privacy.png`):
 - **Windows**: install directory (`Program Files\Airhand Plus` or `%LOCALAPPDATA%\Programs\Airhand Plus`)
 - **macOS**: `~/Library/Application Support/app.airhandplus.client/config.toml`
 - **Linux**: `${XDG_CONFIG_HOME:-~/.config}/airhand-plus/config.toml`
@@ -47,6 +47,7 @@ All persistent settings reside in `config.toml`:
 | `autostart` | Windows autostart toggle / macOS first-run login-item marker |
 | `language` | `"zh"` or `"en"` (unset follows OS) |
 | `privacy_mode` | `false` blocks both manual and automatic privacy mode on this host (default `true`) |
+| `privacy_saver` | Windows: `false` (default) for physical display isolation, `true` for the privacy screen (Settings → Security; does not override `privacy_mode`) |
 | `privacy_on_start` | `true` enables privacy mode automatically when desktop control starts (default `false`; requires `privacy_mode != false`) |
 | `lock_on_end`, `remote_terminal` | Host toggles (`lock_on_end` defaults to `false`, `remote_terminal` to `true`) |
 | `terminal_shell` | Custom shell command (Windows) or path (macOS/Linux; restart required) |
@@ -114,7 +115,7 @@ Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) 
 
 ### Privacy mode
 
-Toolbar shield (mobile menu switch) blanks remote physical displays and blocks remote input (Windows all-users + MttVDD, or macOS with Accessibility; Settings → Security or `config.toml` can choose **Disallow** via `privacy_mode = false`, **Turn on manually** by default, or **Turn on when remote desktop starts** via `privacy_on_start = true`). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([macOS limitations](limitations.md#macos)).
+Toolbar shield (mobile menu switch) hides the remote desktop locally and blocks remote input (Settings → Security or `config.toml` can choose **Disallow** via `privacy_mode = false`, **Turn on manually** by default, or **Turn on when remote desktop starts** via `privacy_on_start = true`). On **Windows hosts**, choose **Privacy method** in **Settings → Security**: **Physical display isolation** (default, requires all-users + MttVDD, blanks physical monitors cleanly including lock screen and UAC prompts, though switching may move windows) or **Privacy screen** (Windows 10 2004+, no driver required, keeps display layout/resolution intact with a black screen or optional ≤32 MiB PNG/JPEG/WebP image saved as `airhand-privacy.png` next to `config.toml`; disconnect wireless extensions first; does not cover the lock screen, UAC prompts, cursor, or some topmost windows). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([limitations](limitations.md)).
 
 ### Gamepads
 

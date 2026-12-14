@@ -322,7 +322,7 @@ export class RemoteSession implements GamepadTarget {
       this.virtualDisplayTouched = true;
     }
     this.virtualDisplayPref = extra?.virtualDisplay?.on ?? p?.virtualDisplay ?? false;
-    this.virtualDisplayWanted = Boolean(extra?.virtualDisplay?.on || p?.virtualDisplay || this.privacyPref);
+    this.virtualDisplayWanted = Boolean(extra?.virtualDisplay?.on || p?.virtualDisplay);
     this.virtualWidth = extra?.virtualDisplay ? extraVdRes.width : savedVdRes.width;
     this.virtualHeight = extra?.virtualDisplay ? extraVdRes.height : savedVdRes.height;
     this.initialVirtualDisplay = Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
@@ -1578,16 +1578,8 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setPrivacy(on: boolean) {
-    if (on && this.virtualDisplayState === "unavailable") return;
-    let autoVirtualChanged = false;
-    if (on && !(this.virtualDisplayWanted || this.virtualDisplayState === "on" || this.virtualDisplayState === "starting")) {
-      autoVirtualChanged = true;
-      this.virtualDisplayPref = true;
-      this.virtualDisplayWanted = true;
-      this.virtualDisplayTouched = true;
-      this.sendVirtualDisplay(true);
-    }
-    const changed = this.privacyPref !== on || this.privacyWanted !== on || autoVirtualChanged;
+    if (on && (this.privacyState === "unavailable" || this.privacyState === "notAllowed")) return;
+    const changed = this.privacyPref !== on || this.privacyWanted !== on;
     this.privacyPref = on;
     this.privacyWanted = on;
     this.sendPrivacy(on);

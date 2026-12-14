@@ -1406,12 +1406,14 @@ test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防�
   s.setVirtualDisplay(false);
   r.commands.length = 0;
   s.setPrivacy(true);
-  assert.deepEqual(r.commands, [
-    { cmd: "virtualDisplay", sid: 12, on: true, width: 2560, height: 1440 },
-    { cmd: "privacy", sid: 12, on: true },
-  ]);
-  assert.equal(s.virtualDisplayWanted, true);
+  assert.deepEqual(r.commands, [{ cmd: "privacy", sid: 12, on: true }]);
+  assert.equal(s.virtualDisplayWanted, false);
   assert.equal(s.privacyWanted, true);
+
+  r.emit({ type: "virtualDisplay", state: "unavailable", index: null, width: 0, height: 0, detail: null });
+  r.commands.length = 0;
+  s.setPrivacy(true);
+  assert.deepEqual(r.commands, [{ cmd: "privacy", sid: 12, on: true }]);
 
   r.emit({ type: "virtualDisplay", state: "on", index: 2, width: 2560, height: 1440, detail: null });
   r.emit({ type: "privacy", state: "on", detail: null });

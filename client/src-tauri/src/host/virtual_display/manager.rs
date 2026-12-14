@@ -6,10 +6,10 @@ use tracing::{info, warn};
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
 use super::{
-    ActiveVirtual, HUB, Mode, device, fail, fail_all_pending_virtual, publish_virtual, topology,
-    vdd_path,
+    ActiveVirtual, HUB, Mode, device, fail, fail_all_pending_virtual, publish_virtual, saver,
+    topology, vdd_path,
 };
-use crate::host::desktop;
+use crate::host::{capture, desktop, dpi_aware};
 
 const BUSY: Duration = Duration::from_millis(500);
 const WATCH: Duration = Duration::from_secs(1);
@@ -18,15 +18,15 @@ const APPEAR: Duration = Duration::from_secs(15);
 const LOOK_TRIES: u32 = 10;
 const MAX_FAILURES: u32 = 4;
 
-pub(super) fn spawn() {
+pub(super) fn spawn() -> bool {
     if let Err(e) = std::thread::Builder::new()
         .name("airhand-virtual-display".into())
         .spawn(run)
     {
         warn!("can't start the virtual display manager: {e}");
-        let mut w = HUB.wants.lock().unwrap();
-        w.running = false;
+        return false;
     }
+    true
 }
 
 fn bump() {
@@ -37,7 +37,6 @@ fn run() {
     info!("virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
-    let mut blocker_started_at: Option<Instant> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
     let mut extend_failures = 0u32;
@@ -53,7 +52,7 @@ fn run() {
     let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
-        let (privacy, sessions, stopping, slot_reqs, slot_gens) = {
+        let (privacy, sessions, stopping, slot_reqs, slot_gens, screen, usable) = {
             let w = HUB.wants.lock().unwrap();
             let (slot_reqs, slot_gens) = if w.stopping {
                 (BTreeMap::new(), BTreeMap::new())
@@ -64,11 +63,13 @@ fn run() {
                 )
             };
             (
-                w.privacy(now),
+                w.privacy(now) && !w.active_saver,
                 w.sessions(now),
                 w.stopping,
                 slot_reqs,
                 slot_gens,
+                w.wants_saver(now),
+                w.usable,
             )
         };
         let (privacy, sessions) = if stopping {
@@ -76,12 +77,42 @@ fn run() {
         } else {
             (privacy, sessions)
         };
-        if privacy && blocker.is_none() {
-            blocker = Some(Blocker::start());
-            blocker_started_at = Some(now);
-        } else if !privacy {
+        if !privacy || !usable {
             blocker = None;
-            blocker_started_at = None;
+        }
+        // 上一次隔离还没恢复完时先恢复。屏保自带消息循环，期间既不要求驱动也不执行任何 VDD 操作。
+        if screen && (!usable || !plan.isolated) {
+            let result = dpi_aware(saver::run);
+            let mut w = HUB.wants.lock().unwrap();
+            w.on = false;
+            if let Err(e) = result
+                && w.wants_saver(Instant::now())
+            {
+                w.apply_fail_privacy(capture::wire_detail(&e));
+            }
+            super::publish(&w);
+            super::publish_virtual();
+            continue;
+        }
+        if !usable {
+            if stopping {
+                break;
+            }
+            wait(IDLE);
+            continue;
+        }
+        if privacy && blocker.is_none() {
+            match Blocker::start() {
+                Ok(b) => blocker = Some(b),
+                Err(e) => {
+                    fail(capture::wire_detail(&e));
+                    continue;
+                }
+            }
+        }
+        if blocker.as_ref().is_some_and(|b| !b.running()) {
+            fail("the local input hooks stopped".into());
+            continue;
         }
         desktop::follow();
         let facts = device::enabled().and_then(topology::facts);
@@ -107,8 +138,14 @@ fn run() {
                 } else if look_failures.is_multiple_of(LOOK_TRIES) {
                     warn!("can't look at the displays: {e:#}");
                 }
-                if stopping || !device::usable() {
+                if stopping {
                     break;
+                }
+                if !device::usable() {
+                    let mut w = HUB.wants.lock().unwrap();
+                    w.set_usable(false);
+                    super::publish(&w);
+                    continue;
                 }
                 wait(if look_failures < LOOK_TRIES {
                     BUSY
@@ -446,17 +483,18 @@ fn run() {
                 }
             }
         }
-        let blocker_ready = blocker.as_ref().is_some_and(Blocker::ready);
-        let blocker_timed_out = !stopping
-            && !blocker_ready
-            && blocker_started_at.is_some_and(|t| now.duration_since(t) > APPEAR)
-            && HUB.wants.lock().unwrap().privacy(now);
-        if blocker_timed_out {
-            fail("can't block the local keyboard and mouse".into());
+        if blocker.as_ref().is_some_and(|b| !b.running()) {
+            fail("the local input hooks stopped".into());
+            continue;
         }
+        let blocker_running = blocker.as_ref().is_some_and(Blocker::running);
         let on_changed = {
             let mut w = HUB.wants.lock().unwrap();
-            let on = plan.isolated && step == Step::Idle && w.privacy(now) && blocker_ready;
+            let on = plan.isolated
+                && step == Step::Idle
+                && w.privacy(now)
+                && !w.active_saver
+                && blocker_running;
             let changed = w.on != on;
             if changed {
                 w.on = on;
@@ -495,13 +533,13 @@ fn run() {
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
     w.on = false;
-    w.usable = device::usable();
+    w.set_usable(device::usable());
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
 }
 
-fn wait(period: Duration) {
+pub(super) fn wait(period: Duration) {
     let mut w = HUB.wants.lock().unwrap();
     if w.stopping {
         drop(w);

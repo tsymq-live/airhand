@@ -1777,7 +1777,6 @@ private fun VirtualDisplaySection(session: RemoteSession) {
 private fun Privacy(session: RemoteSession, os: OsKind) {
     val state by session.privacyState.collectAsState()
     val detail by session.privacyDetail.collectAsState()
-    val virtualDisplay by session.virtualDisplayState.collectAsState()
     val s = state ?: run {
         Text(
             stringResource(R.string.session_reconnecting),
@@ -1788,29 +1787,20 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         return
     }
     val mac = os == OsKind.MAC
-    val usable = s.usable && virtualDisplay != VirtualDisplayState.UNAVAILABLE
-    val hint = when {
-        s == PrivacyState.UNAVAILABLE || virtualDisplay == VirtualDisplayState.UNAVAILABLE ->
+    val usable = s.usable
+    val hint = when (s) {
+        PrivacyState.UNAVAILABLE ->
             stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
-        s == PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
-        s == PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
-        s == PrivacyState.ON -> stringResource(R.string.privacy_on)
-        s == PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
-        else -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
+        PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
+        PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
+        PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
+        PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }
     ListItem(
         headlineContent = { Text(stringResource(R.string.privacy_toggle)) },
         supportingContent = {
-            Column {
-                Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
-                if (usable && !s.active) {
-                    Text(
-                        stringResource(R.string.privacy_need_virtual),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
         trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = usable) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),

@@ -31,9 +31,10 @@ Sessions layer E2EE over relay TLS (`crates/airhand-proto/src/handshake.rs`):
 
 ## Privacy mode
 
-- Guards remote work by blanking local monitors and blocking local input (only after handshake confirmation). Configure per host in Settings → Security (`privacy_mode` and `privacy_on_start` in `config.toml`, including Disallow or automatic on start).
-- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), restoring monitors; if `lock_on_end` is enabled (off by default) the screen is **locked first**.
-- Windows uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
+- Guards remote work by hiding the local desktop and blocking local input (only after handshake confirmation). Configure per host in Settings → Security (`privacy_mode`, `privacy_on_start`, and Windows `privacy_saver` in `config.toml`, including Disallow or automatic on start).
+- The Windows privacy screen (`privacy_saver = true`) covers only the ordinary desktop (lock screen and UAC prompts may remain visible; choose physical display isolation for stronger protection). Optional custom images are re-encoded in the tray WebView and stored at a fixed `airhand-privacy.png` path next to `config.toml` (readable/replaceable by local users on all-user installs — avoid sensitive images).
+- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), restoring monitors/covers; if `lock_on_end` is enabled (off by default) the screen is **locked first**.
+- Windows isolation uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
 
 ## Remote terminal
 

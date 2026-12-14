@@ -97,7 +97,7 @@ fn encode(image: &ImageData<'_>) -> Option<Clip> {
     }
 }
 
-fn decode(data: &[u8]) -> Option<ImageData<'static>> {
+pub(crate) fn decode(data: &[u8]) -> Option<ImageData<'static>> {
     if data.len() > MAX_CLIPBOARD_PNG {
         return None;
     }

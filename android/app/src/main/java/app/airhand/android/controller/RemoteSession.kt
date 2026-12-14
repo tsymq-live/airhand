@@ -1128,17 +1128,9 @@ class RemoteSession(
         if (viewOnly) return
         val s = privacyState.value
         if (s != null && !s.usable) return
-        if (on && virtualDisplayState.value == VirtualDisplayState.UNAVAILABLE) return
         synchronized(screenResLock) {
             portraitAuto = portraitAuto.onManualPrivacy(on)
             syncEffectiveMatchModeLocked()
-        }
-        if (on && !(virtualDisplayWanted || virtualDisplayState.value?.active == true)) {
-            virtualDisplayPref = true
-            virtualDisplayWanted = true
-            virtualDisplayTouched = true
-            syncLinkedScreenMode()
-            sendVirtualDisplay(true)
         }
         privacyPref = on
         privacyWanted = on

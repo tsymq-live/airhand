@@ -101,6 +101,7 @@ const clientSettings: ClientSettingsBackend = {
   setKeyboard: (keyboard) => invoke<KeyboardSettings>("settings_set_keyboard", { keyboard }),
   setGamepad: (gamepad) => invoke<GamepadSettings>("settings_set_gamepad", { gamepad }),
   setSecurity: (patch) => invoke<SecuritySettingsView>("settings_set_security", { patch }),
+  setPrivacyMethod: (change) => invoke<void>("settings_set_privacy_method", { change }),
   setLockPassword: (currentPassword, newPassword) =>
     invoke<SecuritySettingsView>("settings_set_lock_password", { currentPassword, newPassword }),
   verifyLockPassword: (password) => invoke<LockVerifyResult>("settings_verify_lock_password", { password }),

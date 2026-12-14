@@ -1920,6 +1920,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
                 prevent_sleep: st.host.prevent_sleep,
                 pause_awdl,
                 supports_privacy_mode: host::virtual_display::supports_privacy(),
+                privacy_settings: st.host.privacy_settings,
                 permissions,
                 windows_to_go,
                 can_uninstall,
@@ -2145,6 +2146,37 @@ async fn settings_set_security(
 
     emit_settings_changed(&app, &state);
     Ok(snapshot_settings(&state).security)
+}
+
+#[tauri::command]
+async fn settings_set_privacy_method(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    change: status::PrivacySettingsChange,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
+    #[cfg(windows)]
+    {
+        if state.service_mode {
+            send_to_service(&state, winsvc::ipc::ToAgent::SetPrivacySettings { change })?;
+            return Ok(());
+        }
+        let hub = state.hub.clone();
+        run_blocking_problem(move || {
+            host::virtual_display::saver::set(&hub, change);
+            Ok(())
+        })
+        .await?;
+        emit_settings_changed(&app, &state);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, change);
+        Err(Problem::failed(
+            "privacy screen settings are only available on Windows",
+        ))
+    }
 }
 
 #[tauri::command]
@@ -2643,6 +2675,7 @@ pub fn run() {
             settings_set_keyboard,
             settings_set_gamepad,
             settings_set_security,
+            settings_set_privacy_method,
             settings_set_lock_password,
             settings_verify_lock_password,
             settings_set_proxy,
@@ -3234,6 +3267,7 @@ mod tests {
             prevent_sleep: Some(false),
             pause_awdl: None,
             supports_privacy_mode: false,
+            privacy_settings: None,
             permissions: None,
             windows_to_go: false,
             can_uninstall: false,

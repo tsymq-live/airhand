@@ -3667,6 +3667,23 @@ input[type="range"]:disabled::-moz-range-thumb { cursor: not-allowed; }
   font-size: 11px;
   font-weight: 500;
 }
+.privacy-choices {
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.privacy-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--md-on-surface);
+  cursor: pointer;
+}
+.privacy-choices input[type="radio"] {
+  margin: 0;
+  accent-color: var(--md-primary);
+}
 .settings-pw-form {
   display: flex;
   flex-direction: column;

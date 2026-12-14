@@ -171,6 +171,8 @@ pub struct Settings {
     pub autostart: bool,
     pub language: Option<Lang>,
     pub privacy_policy: PrivacyPolicy,
+    #[cfg(windows)]
+    pub privacy_saver: bool,
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub terminal_shell: Option<String>,
@@ -201,6 +203,8 @@ impl Default for Settings {
             autostart: true,
             language: None,
             privacy_policy: PrivacyPolicy::Manual,
+            #[cfg(windows)]
+            privacy_saver: false,
             lock_on_end: false,
             remote_terminal: true,
             terminal_shell: None,
@@ -310,6 +314,10 @@ fn parse(text: &str) -> Result<Settings> {
         s.autostart = v;
     }
     s.privacy_policy = PrivacyPolicy::from_doc(&doc);
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver").and_then(|v| v.as_bool()) {
+        s.privacy_saver = v;
+    }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
     }
@@ -927,6 +935,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
         put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
+        put_privacy_saver(&mut doc, on);
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -1629,6 +1641,24 @@ fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
         tr!(
             "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
             "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver", toml_edit::value(on), || {
+        tr!(
+            "# Windows 防窥方式：true 隐私屏保，false 物理屏幕隔离（虚拟显示器）。在设置 → 安全设置里切换\n",
+            "# Windows privacy method: true for privacy screen, false for physical display isolation (virtual display). Set in Settings → Security\n"
         )
     });
 }
@@ -3812,6 +3842,24 @@ mod tests {
             assert_eq!(policy(&text), p);
             assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_method_does_not_grant_permission() {
+        assert!(!parse(&template()).unwrap().privacy_saver);
+        let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
+        put_privacy_saver(&mut doc, true);
+        let text = doc.to_string();
+        let settings = parse(&text).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(settings.privacy_saver);
+        let again = regenerate(Some(&text)).unwrap();
+        assert!(parse(&again.to_string()).unwrap().privacy_saver);
+        put_privacy_saver(&mut doc, false);
+        let settings = parse(&doc.to_string()).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(!settings.privacy_saver);
     }
 
     #[test]

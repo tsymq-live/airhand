@@ -558,7 +558,7 @@ const virtualActive = (s: RemoteSession) => s.virtualDisplayWanted || s.virtualD
 const virtualUsable = (s: RemoteSession) => s.virtualDisplayState !== null && s.virtualDisplayState !== "unavailable";
 const privacyActive = (s: RemoteSession) => s.privacyState === "on" || s.privacyState === "starting";
 const privacyUsable = (s: RemoteSession) =>
-  s.privacyState !== null && s.privacyState !== "unavailable" && s.privacyState !== "notAllowed" && s.virtualDisplayState !== "unavailable";
+  s.privacyState !== null && s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
 
 function virtualHint(s: RemoteSession): string {
   switch (s.virtualDisplayState) {
@@ -572,7 +572,6 @@ function virtualHint(s: RemoteSession): string {
 
 function privacyHint(s: RemoteSession): string {
   const mac = s.hostPlatform === "mac";
-  if (s.virtualDisplayState === "unavailable" && s.privacyState === "unavailable") return t(mac ? "privacy.unavailableMac" : "privacy.unavailable");
   switch (s.privacyState) {
     case "unavailable": return t(mac ? "privacy.unavailableMac" : "privacy.unavailable");
     case "notAllowed": return t("privacy.notAllowed");
@@ -645,7 +644,7 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
         <>
           <MenuToggle
             checked={pOn} disabled={!pOk} onChange={(v) => s.setPrivacy(v)}
-            label={<>{t("privacy.toggle")}<span className="muted small block">{privacyHint(s)}</span>{pOk && !pOn && <span className="muted small block">{t("privacy.needVirtual")}</span>}</>}
+            label={<>{t("privacy.toggle")}<span className="muted small block">{privacyHint(s)}</span></>}
           />
           {pOk && <div className="dd-foot muted small">{t("privacy.note")}</div>}
         </>

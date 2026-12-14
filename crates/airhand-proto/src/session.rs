@@ -317,16 +317,16 @@ open_enum! {
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
-        /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
+        /// 这台被控端还不能开：Windows 所选方式需要的驱动、系统版本或权限不满足；
         /// macOS 没有允许 Airhand 使用"辅助功能"（挡住本机的键盘鼠标要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
         /// 能开，现在关着
         Off = 2 => "off",
-        /// 正在打开（Windows 换成虚拟显示器要几秒钟）
+        /// 正在打开或等待恢复（Windows 隐私屏保无法覆盖安全桌面）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面，本机的键盘鼠标不起作用
+        /// 开着：本机桌面已隔离或遮盖，本机的键盘鼠标不起作用
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",

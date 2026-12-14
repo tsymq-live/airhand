@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
+import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type PrivacySettings, type PrivacySettingsChange, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
 import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveGamepadSettings, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings } from "../lib/actions";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSettings, type InspectedPad } from "../lib/gamepad";
-import { getLang, useT } from "../lib/i18n";
+import { getLang, useT, type MsgKey } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
 import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
 import { createTapTrigger } from "../lib/logs";
@@ -1216,6 +1216,7 @@ function SecuritySettingsTab() {
                 <div className="am-hint">{t(sec.privacyMode && sec.privacyOnStart ? "settings.security.privacyAutomaticHint" : "settings.security.privacyModeHint")}</div>
               </div>
             )}
+            {host?.privacySettings && sec.privacyMode && <PrivacyMethodRows value={host.privacySettings} disabled={busy} />}
           </div>
         </section>
       )}
@@ -1582,6 +1583,135 @@ function ProxySettingsTab() {
         </div>
       </div>
     </section>
+  );
+}
+
+async function privacyImage(file: File): Promise<string> {
+  const limit = 32 * 1024 * 1024;
+  if (file.size > limit || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error();
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  try {
+    const { width, height } = bitmap;
+    const scale = Math.min(1, 3840 / Math.max(width, height), Math.sqrt((3840 * 2160) / (width * height)));
+    canvas.width = Math.max(1, Math.floor(width * scale));
+    canvas.height = Math.max(1, Math.floor(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error();
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  } finally {
+    bitmap.close();
+  }
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!png || png.size > limit) throw new Error();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(png);
+  });
+}
+
+function PrivacyMethodRows({ value, disabled }: { value: PrivacySettings; disabled: boolean }) {
+  const t = useT();
+  const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<number | null>(null);
+  const [reading, setReading] = useState(false);
+  const [message, setMessage] = useState<MsgKey | null>(null);
+  const busy = disabled || reading || pending !== null;
+
+  useEffect(() => {
+    if (pending === null) return;
+    if (value.revision !== pending) {
+      setPending(null);
+      setMessage(value.failed ? "settings.security.privacySaveFailed" : "settings.security.privacySaved");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPending(null);
+      setMessage("settings.security.privacySaveFailed");
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [pending, value.revision, value.failed]);
+
+  const save = (change: PrivacySettingsChange) => {
+    setMessage(null);
+    const setMethod = api.settings?.setPrivacyMethod;
+    if (!setMethod) {
+      setMessage("settings.security.privacySaveFailed");
+      return;
+    }
+    setPending(value.revision);
+    void setMethod(change).catch(() => {
+      setPending(null);
+      setMessage("settings.security.privacySaveFailed");
+    });
+  };
+
+  const choose = async (file: File) => {
+    setReading(true);
+    setMessage(null);
+    try {
+      save({ image: await privacyImage(file) });
+    } catch {
+      setMessage("settings.security.privacyInvalid");
+    } finally {
+      setReading(false);
+    }
+  };
+
+  return (
+    <div className="am-row am-stack" aria-busy={busy}>
+      <div className="am-row-line">
+        <span className="am-label" id={id}>{t("settings.security.privacyMethod")}</span>
+        <div className="sp-tools privacy-choices" role="radiogroup" aria-labelledby={id} aria-describedby={`${id}-hint`}>
+          {[false, true].map((saver) => (
+            <label key={String(saver)} htmlFor={`${id}-${saver}`}>
+              <input
+                id={`${id}-${saver}`}
+                type="radio"
+                name="privacy_saver"
+                checked={value.saver === saver}
+                aria-disabled={busy}
+                onChange={() => { if (!busy) save({ saver }); }}
+              />
+              <span>{t(saver ? "settings.security.privacySaver" : "settings.security.privacyIsolate")}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+      <div className="am-hint" id={`${id}-hint`}>
+        {t(value.saver ? "settings.security.privacySaverHint" : value.vddUsable ? "settings.security.privacyIsolateHint" : "settings.security.privacyNoDriver")}
+      </div>
+      {value.saver && (
+        <div className="sp-tools privacy-choices">
+          <span className="am-hint">{t(value.image ? "settings.security.privacyCustom" : "settings.security.privacyBlack")}</span>
+          <input
+            ref={picker}
+            hidden
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void choose(file);
+            }}
+          />
+          <button type="button" className="chip-btn" disabled={busy} onClick={() => picker.current?.click()}>
+            {t("settings.security.privacyChoose")}
+          </button>
+          {value.image && (
+            <button type="button" className="chip-btn" disabled={busy} onClick={() => save({ image: null })}>
+              {t("settings.security.privacyClear")}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="am-hint" role="status">
+        {busy ? t("settings.security.privacySaving") : message ? t(message) : t("settings.security.privacyNext")}
+      </div>
+    </div>
   );
 }
 

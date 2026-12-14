@@ -297,6 +297,10 @@ impl HostService {
         let dnd_active = crate::client_settings::is_dnd_active_now();
         let initial_binding = config::host_binding(&config::link().server);
         let bound_account = initial_binding.as_ref().map(to_bound_account);
+        #[cfg(windows)]
+        let privacy_settings = virtual_display::saver::settings();
+        #[cfg(not(windows))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
@@ -306,7 +310,8 @@ impl HostService {
                 || s.host.privacy_mode != privacy_mode
                 || s.host.privacy_on_start != privacy_on_start
                 || s.host.dnd_active != dnd_active
-                || s.host.bound_account != bound_account;
+                || s.host.bound_account != bound_account
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
@@ -316,6 +321,7 @@ impl HostService {
             s.host.privacy_on_start = privacy_on_start;
             s.host.dnd_active = dnd_active;
             s.host.bound_account = bound_account;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

@@ -602,15 +602,12 @@ struct PrivacyPage: View {
     var body: some View {
         List {
             if let s = session.privacyState {
-                let usable = s.usable && session.virtualDisplayState != .unavailable
+                let usable = s.usable
                 Section {
                     Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L.t("privacy_toggle"))
                             Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
-                            if usable && !s.active {
-                                Text(L.t("privacy_need_virtual")).font(.caption2).foregroundStyle(Theme.faint)
-                            }
                         }
                     }
                     .disabled(!usable)
@@ -626,9 +623,6 @@ struct PrivacyPage: View {
 
     private func hint(_ s: PrivacyState) -> String {
         let mac = session.os == .mac
-        if session.virtualDisplayState == .unavailable {
-            return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
-        }
         switch s {
         case .unavailable: return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
         case .notAllowed: return L.t("privacy_not_allowed")

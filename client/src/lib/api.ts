@@ -593,6 +593,16 @@ export interface HostPermissionsView {
   input: boolean;
 }
 
+export interface PrivacySettings {
+  saver: boolean;
+  image: boolean;
+  revision: number;
+  failed: boolean;
+  vddUsable?: boolean;
+}
+
+export type PrivacySettingsChange = { saver: boolean } | { image: string | null };
+
 export interface HostRuntimeView {
   code: number | null;
   hostKey?: string | null;
@@ -610,6 +620,7 @@ export interface HostRuntimeView {
   preventSleep: boolean | null;
   pauseAwdl: boolean | null;
   supportsPrivacyMode: boolean;
+  privacySettings?: PrivacySettings | null;
   permissions?: HostPermissionsView | null;
   windowsToGo?: boolean;
   canUninstall?: boolean;
@@ -648,6 +659,7 @@ export interface ClientSettingsBackend {
   setKeyboard(keyboard: KeyboardSettings): Promise<KeyboardSettings>;
   setGamepad(gamepad: GamepadSettings): Promise<GamepadSettings>;
   setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
+  setPrivacyMethod?(change: PrivacySettingsChange): Promise<void>;
   setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
   verifyLockPassword(password: string): Promise<LockVerifyResult>;
   lockApp?(): Promise<boolean>;

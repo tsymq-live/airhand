@@ -62,6 +62,38 @@ pub struct HostStatus {
     pub gpu: Option<crate::host::gpu::GpuStatus>,
     #[serde(default)]
     pub drivers: Option<crate::host::drivers::DriversStatus>,
+    /// Windows：被控端选择的防窥方式与自定义背景状态（图片内容不入状态）。
+    #[serde(default)]
+    pub privacy_settings: Option<PrivacySettings>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacySettings {
+    pub saver: bool,
+    pub image: bool,
+    /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
+    pub revision: u32,
+    pub failed: bool,
+    /// Windows 上当前是否满足物理屏幕隔离条件（驱动 + 管理员/服务权限）。
+    #[serde(default)]
+    pub vdd_usable: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacySettingsChange {
+    Saver(bool),
+    Image(Option<String>),
+}
+
+impl std::fmt::Debug for PrivacySettingsChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Saver(on) => write!(f, "Saver({on})"),
+            Self::Image(data) => write!(f, "Image({})", data.is_some()),
+        }
+    }
 }
 
 impl Default for HostStatus {
@@ -87,6 +119,7 @@ impl Default for HostStatus {
             pairing_updated_at: 0,
             gpu: None,
             drivers: None,
+            privacy_settings: None,
         }
     }
 }

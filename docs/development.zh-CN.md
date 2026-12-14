@@ -17,7 +17,7 @@ cargo +nightly fuzz run signal                     # crates/airhand-proto/fuzz/�
 ```
 
 硬件/端到端测试（`client/src-tauri/`，`--ignored --nocapture`）：
-- `ltr_probe`、`loopback_captures_tone`、`mic_reaches_airhand_microphone`（`AIRHAND_TEST_MIC_SERIAL=...`）、`plugs_a_virtual_gamepad`、`native_mic_cleanup`、`list_displays`、`blanks_and_restores`、`gamma_is_not_captured`、`clipfiles --test-threads=1`。
+- `ltr_probe`、`loopback_captures_tone`、`mic_reaches_airhand_microphone`（`AIRHAND_TEST_MIC_SERIAL=...`）、`plugs_a_virtual_gamepad`、`native_mic_cleanup`、`list_displays`、`privacy_screen_is_not_captured`、`blanks_and_restores`、`gamma_is_not_captured`、`clipfiles --test-threads=1`。
 - 配合本地 `airhand-server`（`AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &`）：`e2e_roundtrip`、`e2e_reconnect`、`e2e_multi_display`、`e2e_mic`、`e2e_terminal`。
 - `android/native/`：`cargo run --example probe -- <控制码> 8 --tap 0.5,0.5 --text hello --audio --pairing <配对码>`（亦可用 `--pinch --action QuickSettings`）。
 - macOS 无“屏幕与系统录音”或“辅助功能”权限时相关用例自动跳过。

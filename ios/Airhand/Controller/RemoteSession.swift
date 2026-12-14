@@ -1153,16 +1153,8 @@ final class RemoteSession {
     func setPrivacy(_ on: Bool) {
         guard !viewOnly else { return }
         if let s = privacyState, !s.usable { return }
-        if on && virtualDisplayState == .unavailable { return }
         portraitAuto = portraitAuto.onManualPrivacy(on: on)
         syncEffectiveMatchMode()
-        if on && !(virtualDisplayWanted || virtualDisplayState?.active == true) {
-            virtualDisplayPref = true
-            virtualDisplayWanted = true
-            virtualDisplayTouched = true
-            syncLinkedScreenMode()
-            sendVirtualDisplay(true)
-        }
         privacyPref = on
         privacyWanted = on
         sendPrivacy(on)
