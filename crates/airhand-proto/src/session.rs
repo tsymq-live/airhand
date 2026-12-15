@@ -343,6 +343,8 @@ open_enum! {
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -1449,8 +1451,13 @@ mod tests {
             json!(["noDriver", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

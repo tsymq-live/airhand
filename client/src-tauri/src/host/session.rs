@@ -1042,12 +1042,20 @@ impl Platform for Desktop {
                                 break;
                             }
                         }
-                        if privacy_rx.borrow().state == airhand_proto::session::PrivacyState::On {
+                        if matches!(
+                            privacy_rx.borrow().state,
+                            airhand_proto::session::PrivacyState::On
+                                | airhand_proto::session::PrivacyState::ScreenOnly
+                        ) {
                             tokio::time::sleep(Duration::from_millis(300)).await;
                         }
                     }
                     let dark = cfg!(windows)
-                        && privacy_rx.borrow().state == airhand_proto::session::PrivacyState::On;
+                        && matches!(
+                            privacy_rx.borrow().state,
+                            airhand_proto::session::PrivacyState::On
+                                | airhand_proto::session::PrivacyState::ScreenOnly
+                        );
                     let outcome = super::unlock::trigger(pin, dark).await;
                     let _ = out.send(&HostMsg::Unlock {
                         state: outcome.state,

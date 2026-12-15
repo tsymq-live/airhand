@@ -998,7 +998,11 @@ mod tests {
         crate::host::ending::set_lock_on_end(false);
 
         // 托盘和服务只交换方式、有没有图片和保存结果，状态中没有图片内容。
-        let privacy = status::PrivacySettings::default();
+        let privacy = status::PrivacySettings {
+            saver: true,
+            saver_usb: Some(false),
+            ..Default::default()
+        };
         hub.send_modify(|s| s.host.privacy_settings = Some(privacy));
         assert_eq!(next().await.host.privacy_settings, Some(privacy));
         send_line(
@@ -1012,6 +1016,20 @@ mod tests {
         let saved = next().await.host.privacy_settings.unwrap();
         assert!(saved.failed && !saved.image);
         assert_eq!(saved.revision, 1);
+        for on in [true, false] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: status::PrivacySettingsChange::SaverUsb(on),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.saver_usb, Some(on));
+            assert_eq!(saved.saver, privacy.saver);
+        }
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

@@ -359,12 +359,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <div className="menu-anchor">
               <button
                 className={`tb-btn ${menu === "privacy" || virtualActive(s) || privacyActive(s) ? "on" : ""}`}
-                title={privacyActive(s) ? t("session.privacyOn") : virtualActive(s) ? t("session.virtualOn") : t("session.virtualPrivacy")}
+                title={s.privacyState === "screenOnly" ? t("privacy.screenOnly") : privacyActive(s) ? t("session.privacyOn") : virtualActive(s) ? t("session.virtualOn") : t("session.virtualPrivacy")}
                 onClick={() => toggleMenu("privacy")}
               >
                 {privacyActive(s) ? <IconShield size={16} /> : virtualActive(s) ? <IconVirtualScreen size={16} /> : <IconShieldOff size={16} />}
                 <span>{privacyActive(s) ? t("session.privacyShortOn") : t("session.virtualPrivacyShort")}</span>
-                {s.privacyState === "failed" || s.virtualDisplayState === "failed" ? <span className="tb-dot warn" /> : (privacyActive(s) || virtualActive(s)) && <span className="tb-dot" />}
+                {s.privacyState === "failed" || s.privacyState === "screenOnly" || s.virtualDisplayState === "failed" ? <span className="tb-dot warn" /> : (privacyActive(s) || virtualActive(s)) && <span className="tb-dot" />}
               </button>
               {menu === "privacy" && <VirtualPrivacyMenu s={s} onClose={closeMenu} />}
             </div>
@@ -567,7 +567,8 @@ function micHint(s: RemoteSession): string {
 
 const virtualActive = (s: RemoteSession) => s.virtualDisplayWanted || s.virtualDisplayState === "on" || s.virtualDisplayState === "starting";
 const virtualUsable = (s: RemoteSession) => s.virtualDisplayState !== null && s.virtualDisplayState !== "unavailable";
-const privacyActive = (s: RemoteSession) => s.privacyState === "on" || s.privacyState === "starting";
+const privacyActive = (s: RemoteSession) =>
+  s.privacyState === "on" || s.privacyState === "screenOnly" || s.privacyState === "starting";
 const privacyUsable = (s: RemoteSession) =>
   s.privacyState !== null && s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
 
@@ -588,6 +589,7 @@ function privacyHint(s: RemoteSession): string {
     case "notAllowed": return t("privacy.notAllowed");
     case "starting": return t(mac ? "privacy.startingMac" : "privacy.starting");
     case "on": return t("privacy.on");
+    case "screenOnly": return t("privacy.screenOnly");
     case "failed": return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default: return t(mac ? "privacy.offMac" : "privacy.off");
   }

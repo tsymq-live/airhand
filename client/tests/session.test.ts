@@ -820,6 +820,11 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   h.event({ type: "privacy", state: "on", detail: null });
   assert.equal(s.privacyWanted, true);
 
+  // USB HID 就绪后只遮屏，不宣称已拦截本机键鼠；重连保持开启。
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  assert.equal(s.privacyWanted, true);
+
   await s.start();
   assert.equal(opts.privacy, true);
   assert.equal(s.privacyState, null);
@@ -1770,6 +1775,8 @@ test("自动防窥失败或缺少权限时单独提示，不顶掉其他提示",
   assert.equal(s.privacyWarning, false);
   assert.equal(s.blockingNotice?.kind, "noDisplays");
   s.onEvent({ type: "privacy", state: "failed", detail: "timed out" });
+  assert.equal(s.privacyWarning, true);
+  s.onEvent({ type: "privacy", state: "screenOnly", detail: null });
   assert.equal(s.privacyWarning, true);
   s.onEvent({ type: "privacy", state: "on", detail: null });
   assert.equal(s.privacyWarning, false);

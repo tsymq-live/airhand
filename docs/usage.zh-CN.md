@@ -15,7 +15,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 - **安装目录**：`C:\Program Files\Airhand Plus`
 - **被控端**：`AirhandPlus` SYSTEM 服务（可控锁屏、登录界面与 UAC 确认框）
 - **自动启动**：开机启动
-- **默认免确认安装**：双击安装程序不再额外弹出欢迎页、路径选择页与驱动确认框，默认安装主程序/系统服务、虚拟显示器驱动 **MttVDD**（x64）与虚拟 USB 设备驱动 **usbip-win2**（Windows 10 1903+ x64），完成后直接展示各组件安装结果页。装有 `usbip-win2` 时 Windows 会话会接入虚拟 USB HID 键鼠（无驱动、设备未就绪、防窥挂钩、直接发送文字及多屏绝对定位自动回退 `SendInput`）。
+- **默认免确认安装**：双击安装程序不再额外弹出欢迎页、路径选择页与驱动确认框，默认安装主程序/系统服务、虚拟显示器驱动 **MttVDD**（x64）与虚拟 USB 设备驱动 **usbip-win2**（Windows 10 1903+ x64），完成后直接展示各组件安装结果页。装有 `usbip-win2` 时 Windows 会话会接入虚拟 USB HID 键鼠并优先使用，无驱动、设备未就绪、拦截本机键鼠期间、直接发送文字及多屏绝对定位自动回退 `SendInput`（要在隐私屏保下使用 USB HID 见[防窥模式](#防窥模式)）。
 - **命令行可选开关**：`/P`（被动安装；本机已有安装时自动转发为 `/S /UPDATE` 静默升级；首次安装时若未曾安装 MttVDD 则不触发其系统签名弹窗）、`/S`（静默安装，应用内自动更新默认使用 `/S /UPDATE`）、`/VDD`（`/P` 或 `/S` 时强制安装 MttVDD）、`/NOVDD`（跳过 MttVDD）、`/NOUSBIP`（跳过 `usbip-win2`；跳过后仍可用 `SendInput` 控制键鼠，仅手柄与麦克风转发不可用）。
 
 托盘控制 `AirhandPlus` 服务，**退出**会停服务；`config.toml` 在安装目录需管理员编辑。升级自动保留原有安装位置、`config.toml` 与托盘开启状态。
@@ -24,7 +24,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 
 随安装包内置 **MttVDD**（x64；默认自动安装，也可事后管理员运行 `airhand-plus.exe --install-vdd`；若已装 Sunshine 等其他 `Root\MttVDD` 驱动，会创建独立设备实例复用并共存，启用时临时切换 `VDDPATH` 后自动恢复）：
 - **熄屏被控**：无物理显示器时自动启用虚拟屏，物理屏恢复 2 秒或断开 30 秒后关闭。
-- **物理屏幕隔离**：默认的[防窥方式](#防窥模式)，物理屏无信号并屏蔽本机键鼠（另一种方式“隐私屏保”不需要驱动）。
+- **物理屏幕隔离**：可选的[防窥方式](#防窥模式)，物理屏无信号并屏蔽本机键鼠（隐私屏保不需要虚拟显示器驱动）。
 - 配置存 `%ProgramData%\AirhandPlus\VirtualDisplay`；笔记本合盖使用需将系统合盖设为“不采取任何操作”。
 
 发布版禁止未安装直接运行；`npm run tauri dev` 在 `target/debug/` 下运行。
@@ -47,7 +47,8 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 | `autostart` | Windows 自启开关 / macOS 首次登录项标记 |
 | `language` | `"zh"` 或 `"en"`（缺省跟随系统） |
 | `privacy_mode` | 设 `false` 同时禁止手动与自动开启防窥模式（默认 `true`） |
-| `privacy_saver` | Windows：设 `false`（默认）用物理屏幕隔离，设 `true` 用隐私屏保（可在设置 → 安全设置切换，不改变 `privacy_mode` 权限） |
+| `privacy_saver` | Windows：设 `true` 用隐私屏保，设 `false` 用物理屏幕隔离（未设置时 Windows 10 2004+ 默认屏保、更早版本默认隔离；可在设置 → 安全设置切换，不改变 `privacy_mode` 权限） |
+| `privacy_saver_usb` | Windows 隐私屏保：`true` 时优先使用 USB HID 并放开本机键鼠（默认 `false`，拦截本机键鼠；不影响物理屏幕隔离） |
 | `privacy_on_start` | 设 `true` 在开始远程桌面控制时自动尝试开启防窥（默认 `false`，受 `privacy_mode = false` 约束） |
 | `lock_on_end`、`remote_terminal` | 结束锁屏（默认 `false`）、允许远程终端（默认 `true`） |
 | `terminal_shell` | 自定义终端 shell 命令行（Windows）或路径（macOS/Linux，重启生效） |
@@ -115,7 +116,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 防窥模式
 
-工具栏盾牌（手机端菜单开关）隐藏远端桌面并屏蔽本地键鼠（可在**设置 → 安全设置**或 `config.toml` 选择**禁止使用** `privacy_mode = false`、默认**手动开启**，或**远程桌面连接时自动开启** `privacy_on_start = true`）。**Windows 被控端**可在**设置 → 安全设置 → 防窥方式**选择：**物理屏幕隔离**（默认，需全用户安装+MttVDD，切至虚拟屏使物理屏无信号，可隐藏锁屏与 UAC 但可能改变窗口布局）或**隐私屏保**（Windows 10 2004+ 免驱动，不改分辨率与屏幕排列，支持纯黑或 ≤32 MiB PNG/JPEG/WebP 自定义图片并同目录保存为 `airhand-privacy.png`；使用扩展屏时需先断开扩展屏；不遮挡锁屏、UAC、光标及部分置顶窗口）。断开（或断线 30 秒，对方本地按键提前结束）时恢复显示器；打开了**结束远程后锁屏**（默认关）时先锁屏再恢复（[已知限制](limitations.zh-CN.md)）。
+工具栏盾牌（手机端菜单开关）隐藏远端桌面并默认屏蔽本地键鼠（可在**设置 → 安全设置**或 `config.toml` 选择**禁止使用** `privacy_mode = false`、默认**手动开启**，或**远程桌面连接时自动开启** `privacy_on_start = true`）。**Windows 被控端**可在**设置 → 安全设置 → 防窥方式**选择：**隐私屏保**（Windows 10 2004 起默认，免驱动，不改分辨率与屏幕排列，支持纯黑或 ≤32 MiB PNG/JPEG/WebP 自定义图片并同目录保存为 `airhand-privacy.png`；使用自定义虚拟屏时需先关闭；不遮挡锁屏、UAC、光标及部分置顶窗口）或**物理屏幕隔离**（较早版本默认，需全用户安装+MttVDD，切至虚拟屏使物理屏无信号，可隐藏锁屏与 UAC 但可能改变窗口布局）。选择**隐私屏保**后可额外勾选**优先使用 USB HID 键鼠**（`privacy_saver_usb = true`，需装有 `usbip-win2`）：USB 就绪后屏保仅遮挡画面、本机键鼠也能操作，并向控制端发出提示（`screenOnly`）；设备掉线、等待重连或切到安全桌面时恢复拦截并改用兼容输入。断开（或断线 30 秒，对方本地按键提前结束）时恢复显示器；打开了**结束远程后锁屏**（默认关）时先锁屏再恢复（[已知限制](limitations.zh-CN.md)）。
 
 ### 手柄
 

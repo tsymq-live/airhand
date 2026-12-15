@@ -31,8 +31,9 @@
 
 ## 防窥模式
 
-- 确认握手后生效，隐藏本机桌面并屏蔽本机键鼠；可在**设置 → 安全设置**或 `config.toml` 配置 `privacy_mode`、`privacy_on_start` 及 Windows `privacy_saver`（禁用、手动或连接时自动开启）。
-- Windows 隐私屏保（`privacy_saver = true`）仅遮盖普通桌面（锁屏与 UAC 界面仍可能可见；强保护请选择物理屏幕隔离）。可选自定义图片由托盘 WebView 转码后经固定文件名 `airhand-privacy.png` 保存在安装目录旁（全用户安装时本机其他用户可读写更换，请勿使用敏感图片）。
+- 确认握手后生效，隐藏本机桌面并默认屏蔽本机键鼠；可在**设置 → 安全设置**或 `config.toml` 配置 `privacy_mode`、`privacy_on_start` 及 Windows `privacy_saver` / `privacy_saver_usb`（禁用、手动或连接时自动开启）。
+- Windows 隐私屏保（`privacy_saver = true`，Windows 10 2004 起默认）仅遮盖普通桌面（锁屏与 UAC 界面仍可能可见；强保护请选择物理屏幕隔离）。可选自定义图片由托盘 WebView 转码后经固定文件名 `airhand-privacy.png` 保存在安装目录旁（全用户安装时本机其他用户可读写更换，请勿使用敏感图片）。
+- 隐私屏保下的“优先使用 USB HID 键鼠”（`privacy_saver_usb`，默认 `false`）启用后，USB HID 就绪时本机键鼠也能操作，控制端会收到提示（`screenOnly`）；需要始终阻止本机操作时请保持关闭。
 - 会话正常结束或断线 30 秒后（期间本机输入则立即结束）恢复显示器或撤掉屏保；打开 `lock_on_end`（默认 `false`）时**先锁屏再恢复**。
 - Windows 物理隔离使用临时 CCD 配置（不写入显示数据库）并在崩溃重启后恢复；macOS 使用进程级 gamma 表、排除采集的黑窗和 `CGEventTap`（退出即恢复；不拦截安全输入密码框及本机程序合成事件，见[已知限制](limitations.zh-CN.md#macos)）。
 

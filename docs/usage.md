@@ -15,7 +15,7 @@ The Windows installer always runs as **administrator** (`perMachine`) for all us
 - **Install dir**: `C:\Program Files\Airhand Plus`
 - **Host**: `AirhandPlus` SYSTEM service (can control lock screen, sign-in screen, and UAC prompts)
 - **Autostart**: at boot
-- **Prompt-free default install**: interactive setup skips welcome, directory, and driver confirmation prompts, installs the app/service, **MttVDD** virtual display driver (x64), and **usbip-win2** virtual USB device driver (Windows 10 1903+ x64) by default, and finishes by displaying per-component installation results. With `usbip-win2`, Windows hosts plug a virtual USB HID keyboard/mouse on session start (falling back automatically to `SendInput` when missing, during privacy hooks, for Unicode text, or for multi-monitor absolute moves).
+- **Prompt-free default install**: interactive setup skips welcome, directory, and driver confirmation prompts, installs the app/service, **MttVDD** virtual display driver (x64), and **usbip-win2** virtual USB device driver (Windows 10 1903+ x64) by default, and finishes by displaying per-component installation results. With `usbip-win2`, Windows hosts plug a virtual USB HID keyboard/mouse on session start (preferring USB HID once ready, falling back automatically to `SendInput` when missing, not ready yet, while blocking local input, for Unicode text, or for multi-monitor absolute moves; to use USB HID with the privacy screen, see [Privacy mode](#privacy-mode)).
 - **Optional switches**: `/P` (passive; forwards to `/S /UPDATE` silent upgrade when already installed, otherwise skips first-time MttVDD prompt), `/S` (silent; in-app auto-updates use `/S /UPDATE`), `/VDD` (force MttVDD under `/P`/`/S`), `/NOVDD` (skip MttVDD), `/NOUSBIP` (skip usbip-win2; ordinary keyboard/mouse control still works via `SendInput`, while gamepads and mic require the driver).
 
 Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.toml` sits in `Program Files\Airhand Plus` (edit as admin). Upgrades preserve the install directory, `config.toml`, and open tray state.
@@ -24,7 +24,7 @@ Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.tom
 
 Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; when another `Root\MttVDD` device such as Sunshine is present, creates an isolated device instance that reuses/coexists with it and temporarily leases `VDDPATH` on enable):
 - **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
-- **Physical display isolation**: default [Privacy mode](#privacy-mode) method that blanks physical monitors and blocks local input (the alternative privacy screen needs no driver).
+- **Physical display isolation**: optional [Privacy mode](#privacy-mode) method that blanks physical monitors and blocks local input (the privacy screen needs no virtual display driver).
 - Settings live in `%ProgramData%\AirhandPlus\VirtualDisplay`. Set Windows lid action to "Do nothing" to operate closed laptops.
 
 Release builds refuse to run uninstalled; `npm run tauri dev` runs in-process with `config.toml` in `target/debug/`.
@@ -47,7 +47,8 @@ All persistent settings reside in `config.toml` (Windows also stores an optional
 | `autostart` | Windows autostart toggle / macOS first-run login-item marker |
 | `language` | `"zh"` or `"en"` (unset follows OS) |
 | `privacy_mode` | `false` blocks both manual and automatic privacy mode on this host (default `true`) |
-| `privacy_saver` | Windows: `false` (default) for physical display isolation, `true` for the privacy screen (Settings → Security; does not override `privacy_mode`) |
+| `privacy_saver` | Windows: `true` for the privacy screen, `false` for physical display isolation (defaults to the privacy screen on Windows 10 2004+, isolation on earlier versions; Settings → Security; does not override `privacy_mode`) |
+| `privacy_saver_usb` | Windows privacy screen: `true` prefers USB HID and lets local input work when ready (`false` by default, blocking local input; does not affect physical display isolation) |
 | `privacy_on_start` | `true` enables privacy mode automatically when desktop control starts (default `false`; requires `privacy_mode != false`) |
 | `lock_on_end`, `remote_terminal` | Host toggles (`lock_on_end` defaults to `false`, `remote_terminal` to `true`) |
 | `terminal_shell` | Custom shell command (Windows) or path (macOS/Linux; restart required) |
@@ -116,7 +117,7 @@ Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) 
 
 ### Privacy mode
 
-Toolbar shield (mobile menu switch) hides the remote desktop locally and blocks remote input (Settings → Security or `config.toml` can choose **Disallow** via `privacy_mode = false`, **Turn on manually** by default, or **Turn on when remote desktop starts** via `privacy_on_start = true`). On **Windows hosts**, choose **Privacy method** in **Settings → Security**: **Physical display isolation** (default, requires all-users + MttVDD, blanks physical monitors cleanly including lock screen and UAC prompts, though switching may move windows) or **Privacy screen** (Windows 10 2004+, no driver required, keeps display layout/resolution intact with a black screen or optional ≤32 MiB PNG/JPEG/WebP image saved as `airhand-privacy.png` next to `config.toml`; disconnect wireless extensions first; does not cover the lock screen, UAC prompts, cursor, or some topmost windows). Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([limitations](limitations.md)).
+Toolbar shield (mobile menu switch) hides the remote desktop locally and by default blocks remote input (Settings → Security or `config.toml` can choose **Disallow** via `privacy_mode = false`, **Turn on manually** by default, or **Turn on when remote desktop starts** via `privacy_on_start = true`). On **Windows hosts**, choose **Privacy method** in **Settings → Security**: **Privacy screen** (default on Windows 10 2004+, no driver required, keeps display layout/resolution intact with a black screen or optional ≤32 MiB PNG/JPEG/WebP image saved as `airhand-privacy.png` next to `config.toml`; disconnect custom virtual displays first; does not cover the lock screen, UAC prompts, cursor, or some topmost windows) or **Physical display isolation** (default on earlier Windows versions, requires all-users + MttVDD, blanks physical monitors cleanly including lock screen and UAC prompts, though switching may move windows). Under **Privacy screen**, you can also opt into **Prefer USB HID keyboard and mouse** (`privacy_saver_usb = true`, requires `usbip-win2`): once USB HID is ready, the screen stays covered while local input also works and controllers see a warning (`screenOnly`), falling back to local input blocking + software input if USB is lost, waiting to reconnect, or on the secure desktop. Turns off automatically on disconnect (or 30 s after drop, sooner on remote local input), locking the remote screen first only if `lock_on_end` is enabled (off by default) ([limitations](limitations.md)).
 
 ### Gamepads
 

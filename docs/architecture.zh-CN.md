@@ -74,13 +74,13 @@ flowchart LR
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、防窥钩子拦截、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
 
 ### 虚拟显示器、防窥模式、不熄屏
 
 - **防熄屏与唤醒**：Windows 持有 `PowerRequestDisplayRequired`/`SystemRequired`；macOS 持有 IOKit 电源断言（含 `PreventSystemSleep`），通过 `IOPMAssertionDeclareUserActivity` 唤醒并在 `CGSSessionScreenIsLocked` 变化时重建采集。
 - **虚拟显示器**：Windows 用 `plan.rs`（`QueryDisplayConfig` + `CM_Locate_DevNodeW` 断连检测）控制 MttVDD（`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`）补屏与自定义虚拟屏；macOS 在合盖前创建镜像 `CGVirtualDisplay*`（`mac.rs`/`mac.m` 配合子进程 `ModeWatch` 校正 HiDPI）并为无屏主机补屏。
-- **防窥与退出锁屏**：Windows 支持纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）或隐私屏保（`privacy_saver = true`，`saver.rs`/`saver/cover.rs` 每屏置顶不激活穿透窗并在显示前校验 `WDA_EXCLUDEFROMCAPTURE`，等钩子与全部窗口合成后再回报 `on`，切安全桌面暂回 `starting`，托盘解码后的 PNG 仅写固定 `airhand-privacy.png`）+ 共用低级钩子（`block.rs`）；macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器或撤掉屏保**。
+- **防窥与退出锁屏**：Windows 10 2004 起默认隐私屏保（`privacy_saver = true`，`saver.rs`/`saver/cover.rs` 每屏置顶不激活穿透窗并在显示前校验 `WDA_EXCLUDEFROMCAPTURE`，等钩子与全部窗口合成后再回报 `on`，切安全桌面暂回 `starting`，托盘解码后的 PNG 仅写固定 `airhand-privacy.png`）；物理屏幕隔离（`privacy_saver = false`）保持纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）。两者默认都用共用低级钩子（`block.rs`）拦截本机键鼠；仅隐私屏保并勾选 `privacy_saver_usb = true` 时，才在普通桌面、有防窥会话且 USB HID 已就绪（`input::usb_ready()`）时撤掉钩子并报告 `PrivacyState::ScreenOnly`，掉线/重连/安全桌面立即恢复拦截且按下键仍按原路松开。macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器或撤掉屏保**。
 
 ## 画面
 

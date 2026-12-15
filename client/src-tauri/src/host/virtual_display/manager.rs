@@ -85,6 +85,7 @@ fn run() {
             let result = dpi_aware(saver::run);
             let mut w = HUB.wants.lock().unwrap();
             w.on = false;
+            w.screen_only = false;
             if let Err(e) = result
                 && w.wants_saver(Instant::now())
             {

@@ -71,6 +71,9 @@ pub struct HostStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PrivacySettings {
     pub saver: bool,
+    /// 旧版服务没有这项，托盘不显示它无法保存的选项。
+    #[serde(default)]
+    pub saver_usb: Option<bool>,
     pub image: bool,
     /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
     pub revision: u32,
@@ -84,6 +87,7 @@ pub struct PrivacySettings {
 #[serde(rename_all = "camelCase")]
 pub enum PrivacySettingsChange {
     Saver(bool),
+    SaverUsb(bool),
     Image(Option<String>),
 }
 
@@ -91,6 +95,7 @@ impl std::fmt::Debug for PrivacySettingsChange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Saver(on) => write!(f, "Saver({on})"),
+            Self::SaverUsb(on) => write!(f, "SaverUsb({on})"),
             Self::Image(data) => write!(f, "Image({})", data.is_some()),
         }
     }
@@ -148,4 +153,22 @@ pub type StatusHub = Arc<watch::Sender<AppStatus>>;
 
 pub fn new_hub() -> StatusHub {
     Arc::new(watch::Sender::new(AppStatus::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_settings_saver_usb_compat_and_change_json() {
+        let legacy: PrivacySettings =
+            serde_json::from_str(r#"{"saver":true,"image":false,"revision":0,"failed":false}"#)
+                .unwrap();
+        assert!(legacy.saver);
+        assert_eq!(legacy.saver_usb, None);
+        assert_eq!(
+            serde_json::to_value(PrivacySettingsChange::SaverUsb(true)).unwrap(),
+            serde_json::json!({"saverUsb": true}),
+        );
+    }
 }

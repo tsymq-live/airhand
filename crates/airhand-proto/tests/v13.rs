@@ -498,6 +498,13 @@ fn session_messages_layout() {
     );
     golden(
         HostMsg::Privacy {
+            state: PrivacyState::ScreenOnly,
+            detail: None,
+        },
+        "820b8106",
+    );
+    golden(
+        HostMsg::Privacy {
             state: PrivacyState::Failed,
             detail: Some("x".into()),
         },

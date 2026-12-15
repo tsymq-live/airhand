@@ -908,8 +908,8 @@ export class RemoteSession implements GamepadTarget {
         if (this.viewOnly) return;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
-        this.privacyWarning = ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
-        this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
+        this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
         break;
       case "virtualDisplay": {
         if (this.viewOnly) return;
@@ -1644,7 +1644,7 @@ export class RemoteSession implements GamepadTarget {
       this.virtualWidth = res.width;
       this.virtualHeight = res.height;
     }
-    const privWasOn = this.privacyWanted || this.privacyState === "on" || this.privacyState === "starting";
+    const privWasOn = this.privacyWanted || this.privacyState === "on" || this.privacyState === "screenOnly" || this.privacyState === "starting";
     const changed = this.virtualDisplayPref !== on || this.virtualDisplayWanted !== on || resChanged || (!on && privWasOn);
     this.virtualDisplayPref = on;
     this.virtualDisplayWanted = on;

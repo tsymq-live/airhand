@@ -395,11 +395,12 @@
     <string name="match_phone_screen_landscape_desc">Start desktop sessions with a landscape phone-resolution virtual display</string>
     <string name="match_phone_screen_portrait_desc">Start desktop sessions with a portrait phone-resolution virtual display</string>
     <string name="privacy_toggle">Privacy mode</string>
-    <string name="privacy_off">Isolates remote monitors or covers them with a privacy screen, as set on the host, and blocks local input. The privacy screen can\'t hide the lock screen or UAC prompts</string>
+    <string name="privacy_off">Isolates remote monitors or covers them with a privacy screen, as set on the host. The privacy screen doesn\'t hide the lock screen or UAC prompts, or block local input when using USB HID</string>
     <string name="privacy_off_mac">Uses virtual display to blank remote Mac and lock input; restores after disconnect</string>
     <string name="privacy_starting">Waiting for privacy mode. The privacy screen doesn\'t cover the lock screen or UAC prompts</string>
     <string name="privacy_starting_mac">Turning on</string>
     <string name="privacy_on">On: remote keyboard and mouse are disabled; auto-restores 30s after disconnect</string>
+    <string name="privacy_screen_only">Privacy screen on. USB HID is preferred, so the keyboard and mouse at the remote computer still work</string>
     <string name="privacy_failed">Privacy mode is off. The remote screen may still be visible (%1$s)</string>
     <string name="privacy_unavailable">The selected method is unavailable. Isolation requires all-users install with the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → Security on the host</string>
     <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Accessibility for Airhand Plus in System Settings → Privacy &amp; Security on that Mac</string>

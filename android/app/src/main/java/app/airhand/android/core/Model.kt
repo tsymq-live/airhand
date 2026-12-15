@@ -315,9 +315,11 @@ enum class PrivacyState(val wire: String) {
     STARTING("starting"),
     ON("on"),
 
-    FAILED("failed");
+    FAILED("failed"),
 
-    val active get() = this == ON || this == STARTING
+    SCREEN_ONLY("screenOnly");
+
+    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
 
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED
 

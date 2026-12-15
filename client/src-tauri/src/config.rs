@@ -173,6 +173,9 @@ pub struct Settings {
     pub privacy_policy: PrivacyPolicy,
     #[cfg(windows)]
     pub privacy_saver: bool,
+    /// 仅隐私屏保：允许 USB HID 就绪时放开本机键鼠。必须在被控端明确选择。
+    #[cfg(windows)]
+    pub privacy_saver_usb: bool,
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub terminal_shell: Option<String>,
@@ -204,7 +207,9 @@ impl Default for Settings {
             language: None,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
-            privacy_saver: false,
+            privacy_saver: crate::host::virtual_display::saver::supported(),
+            #[cfg(windows)]
+            privacy_saver_usb: false,
             lock_on_end: false,
             remote_terminal: true,
             terminal_shell: None,
@@ -317,6 +322,10 @@ fn parse(text: &str) -> Result<Settings> {
     #[cfg(windows)]
     if let Some(v) = doc.get("privacy_saver").and_then(|v| v.as_bool()) {
         s.privacy_saver = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver_usb").and_then(|v| v.as_bool()) {
+        s.privacy_saver_usb = v;
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
@@ -939,6 +948,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     #[cfg(windows)]
     if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
         put_privacy_saver(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver_usb").and_then(Item::as_bool) {
+        put_privacy_saver_usb(&mut doc, on);
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -1657,8 +1670,26 @@ pub fn save_privacy_saver(on: bool) -> Result<()> {
 fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "privacy_saver", toml_edit::value(on), || {
         tr!(
-            "# Windows 防窥方式：true 隐私屏保，false 物理屏幕隔离（虚拟显示器）。在设置 → 安全设置里切换\n",
-            "# Windows privacy method: true for privacy screen, false for physical display isolation (virtual display). Set in Settings → Security\n"
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）。在设置 → 安全设置里切换\n",
+            "# Windows privacy method: true for privacy screen (default since Windows 10 2004), false for physical display isolation (virtual display). Set in Settings → Security\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver_usb(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver_usb(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver_usb(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver_usb", toml_edit::value(on), || {
+        tr!(
+            "# 隐私屏保优先使用 USB HID 键鼠（默认关闭）。使用时本机键盘鼠标也能操作\n",
+            "# Prefer USB HID with the privacy screen (off by default). The local keyboard and mouse also work while in use\n"
         )
     });
 }
@@ -3847,19 +3878,34 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn privacy_method_does_not_grant_permission() {
-        assert!(!parse(&template()).unwrap().privacy_saver);
+        let defaults = parse(&template()).unwrap();
+        assert_eq!(
+            defaults.privacy_saver,
+            crate::sysinfo::windows_build() >= 19041
+        );
+        assert!(!defaults.privacy_saver_usb);
+        let invalid = parse("privacy_saver_usb = 'true'").unwrap();
+        assert!(!invalid.privacy_saver_usb);
         let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
         put_privacy_saver(&mut doc, true);
+        put_privacy_saver_usb(&mut doc, true);
         let text = doc.to_string();
         let settings = parse(&text).unwrap();
         assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
         assert!(settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
         let again = regenerate(Some(&text)).unwrap();
-        assert!(parse(&again.to_string()).unwrap().privacy_saver);
+        let reparsed = parse(&again.to_string()).unwrap();
+        assert!(reparsed.privacy_saver);
+        assert!(reparsed.privacy_saver_usb);
         put_privacy_saver(&mut doc, false);
-        let settings = parse(&doc.to_string()).unwrap();
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        let settings = parse(&again.to_string()).unwrap();
         assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
         assert!(!settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        put_privacy_saver_usb(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().privacy_saver_usb);
     }
 
     #[test]

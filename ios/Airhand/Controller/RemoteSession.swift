@@ -759,6 +759,7 @@ final class RemoteSession {
                 if eff.privacyOn != true && !pendingPriv && !(state == .off && !wasActive && keepWanted) {
                     self.privacyWanted = state.active
                 }
+                if state == .screenOnly, was != state { self.app?.show(L.t("privacy_screen_only")) }
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
                 if state == .unavailable, detail != nil, was != state || previousDetail != detail {
                     self.app?.show(L.t(self.os == .mac ? "privacy_unavailable_mac" : "privacy_unavailable"))

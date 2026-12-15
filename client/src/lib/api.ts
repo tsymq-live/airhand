@@ -239,7 +239,7 @@ export type MicState =
   | "preparing"
   | "noDriver";
 
-export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed" | "screenOnly";
 
 export type VirtualDisplayState = "unavailable" | "off" | "starting" | "on" | "failed";
 
@@ -598,13 +598,14 @@ export interface HostPermissionsView {
 
 export interface PrivacySettings {
   saver: boolean;
+  saverUsb?: boolean | null;
   image: boolean;
   revision: number;
   failed: boolean;
   vddUsable?: boolean;
 }
 
-export type PrivacySettingsChange = { saver: boolean } | { image: string | null };
+export type PrivacySettingsChange = { saver: boolean } | { saverUsb: boolean } | { image: string | null };
 
 export interface HostRuntimeView {
   code: number | null;

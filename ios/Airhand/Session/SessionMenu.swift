@@ -629,6 +629,7 @@ struct PrivacyPage: View {
         case .notAllowed: return L.t("privacy_not_allowed")
         case .starting: return L.t(mac ? "privacy_starting_mac" : "privacy_starting")
         case .on: return L.t("privacy_on")
+        case .screenOnly: return L.t("privacy_screen_only")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
         }

@@ -121,6 +121,12 @@ struct Wanted {
     usable: bool,
     #[cfg(windows)]
     saver: bool,
+    /// 仅屏保：被控端明确允许 USB HID 可用时放开本机键鼠。
+    #[cfg(windows)]
+    saver_usb: bool,
+    /// 当前屏保实际放开了本机键鼠，不能对控制端报告已拦截。
+    #[cfg(windows)]
+    screen_only: bool,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     curtain: bool,
     #[cfg(windows)]
@@ -497,6 +503,8 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
         policy: crate::config::settings().privacy_policy,
         #[cfg(windows)]
         saver: crate::config::settings().privacy_saver,
+        #[cfg(windows)]
+        saver_usb: crate::config::settings().privacy_saver_usb,
         ..Default::default()
     }),
     wake: Condvar::new(),
@@ -542,14 +550,13 @@ fn privacy_status_with(w: &Wanted, possible: bool, now: Instant) -> Privacy {
     } else if !possible {
         (PrivacyState::Unavailable, w.failed.clone())
     } else if w.privacy(now) {
-        (
-            if w.on {
-                PrivacyState::On
-            } else {
-                PrivacyState::Starting
-            },
-            None,
-        )
+        let state = match w.on {
+            false => PrivacyState::Starting,
+            #[cfg(windows)]
+            true if w.active_saver && w.screen_only => PrivacyState::ScreenOnly,
+            true => PrivacyState::On,
+        };
+        (state, None)
     } else if let Some(d) = &w.failed {
         (PrivacyState::Failed, Some(d.clone()))
     } else {
@@ -1002,6 +1009,37 @@ mod tests {
             w.sessions.insert(sid);
         }
         w
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_reports_actual_input_protection_not_the_preference() {
+        if !saver::supported() {
+            return;
+        }
+        let now = Instant::now();
+        let mut w = Wanted {
+            policy: PrivacyPolicy::Manual,
+            running: true,
+            saver: true,
+            saver_usb: true,
+            sessions: HashSet::from([1]),
+            ..Default::default()
+        };
+        w.apply_set_privacy(1, true, true, now);
+        assert!(w.wants_saver(now));
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.on = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.screen_only = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::ScreenOnly);
+        w.on = false; // 安全桌面
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.screen_only = false; // 设备已断开，回到普通桌面后继续拦截
+        w.on = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.apply_set_privacy(1, false, true, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Off);
     }
 
     #[cfg(windows)]

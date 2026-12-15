@@ -348,10 +348,11 @@ enum PrivacyState: String, CaseIterable {
     case starting
     case on
     case failed
+    case screenOnly
 
     static func fromWire(_ s: String?) -> PrivacyState { s.flatMap(PrivacyState.init(rawValue:)) ?? .unavailable }
 
-    var active: Bool { self == .on || self == .starting }
+    var active: Bool { self == .on || self == .screenOnly || self == .starting }
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 

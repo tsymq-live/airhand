@@ -1666,7 +1666,7 @@ function PrivacyMethodRows({ value, disabled }: { value: PrivacySettings; disabl
       <div className="am-row-line">
         <span className="am-label" id={id}>{t("settings.security.privacyMethod")}</span>
         <div className="sp-tools privacy-choices" role="radiogroup" aria-labelledby={id} aria-describedby={`${id}-hint`}>
-          {[false, true].map((saver) => (
+          {[true, false].map((saver) => (
             <label key={String(saver)} htmlFor={`${id}-${saver}`}>
               <input
                 id={`${id}-${saver}`}
@@ -1684,6 +1684,23 @@ function PrivacyMethodRows({ value, disabled }: { value: PrivacySettings; disabl
       <div className="am-hint" id={`${id}-hint`}>
         {t(value.saver ? "settings.security.privacySaverHint" : value.vddUsable ? "settings.security.privacyIsolateHint" : "settings.security.privacyNoDriver")}
       </div>
+      {value.saver && value.saverUsb != null && (
+        <div className="am-stack">
+          <label htmlFor={`${id}-saver-usb`}>
+            <input
+              id={`${id}-saver-usb`}
+              type="checkbox"
+              name="privacy_saver_usb"
+              checked={value.saverUsb}
+              aria-describedby={`${id}-usb-hint`}
+              aria-disabled={busy}
+              onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
+            />
+            <span>{" "}{t("settings.security.privacySaverUsb")}</span>
+          </label>
+          <div className="am-hint" id={`${id}-usb-hint`}>{t("settings.security.privacySaverUsbHint")}</div>
+        </div>
+      )}
       {value.saver && (
         <div className="sp-tools privacy-choices">
           <span className="am-hint">{t(value.image ? "settings.security.privacyCustom" : "settings.security.privacyBlack")}</span>
