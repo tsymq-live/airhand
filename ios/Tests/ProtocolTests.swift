@@ -118,6 +118,10 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(t["terminal"] as? Bool, true)
         let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
         XCTAssertNil(d["terminal"])
+        XCTAssertNil(d["viewOnly"])
+        let v = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: true, viewOnly: true)
+        XCTAssertEqual(v["viewOnly"] as? Bool, true)
+        XCTAssertNil(v["terminal"])
     }
 
     func testVirtualDisplayConnectOption() {

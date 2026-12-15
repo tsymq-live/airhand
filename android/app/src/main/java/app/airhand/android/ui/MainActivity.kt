@@ -109,7 +109,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
     var assistCode by rememberSaveable { mutableStateOf("") }
     var connectError by remember { mutableStateOf<Pair<String?, String>?>(null) }
-    var askPairing by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
+    var askPairing by remember { mutableStateOf<Triple<String, Problem, RemoteSession.Mode?>?>(null) }
     var replacingTerminal by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
     var closingTerminal by remember { mutableStateOf(false) }
 
@@ -144,7 +144,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val s = session ?: return@LaunchedEffect
         if (phase is RemoteSession.Phase.Failed) {
             connectError = s.code to Messages.problem(ctx, phase.reason)
-            if (phase.reason.needsPairing) askPairing = Triple(s.code, phase.reason, false)
+            if (phase.reason.needsPairing) askPairing = Triple(s.code, phase.reason, s.mode)
             app.endSession(s)
         }
         if (phase is RemoteSession.Phase.Live) {
@@ -157,7 +157,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val t = terminal ?: return@LaunchedEffect
         if (termPhase is RemoteSession.Phase.Failed) {
             connectError = t.code to Messages.problem(ctx, termPhase.reason)
-            if (termPhase.reason.needsPairing) askPairing = Triple(t.code, termPhase.reason, true)
+            if (termPhase.reason.needsPairing) askPairing = Triple(t.code, termPhase.reason, null)
             app.endTerminal(t)
         }
         if (termPhase is RemoteSession.Phase.Live) {
@@ -166,16 +166,21 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    fun connect(c: String, knownHostKey: String? = null, knownResume: String? = null) {
+    fun connect(
+        c: String,
+        mode: RemoteSession.Mode = RemoteSession.Mode.CONTROL,
+        knownHostKey: String? = null,
+        knownResume: String? = null,
+    ) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             connectError = c to ctx.getString(R.string.problem_invalid_code)
             return
         }
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        if (cur != null && cur.code == parsed && cur.mode == mode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         connectError = null
-        app.startSession(parsed, viewOnly = false, hostKey = knownHostKey, resume = knownResume)
+        app.startSession(parsed, mode, hostKey = knownHostKey, resume = knownResume)
         focus.clearFocus()
     }
 
@@ -295,7 +300,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     onCodeChange = { assistCode = it },
                     connectError = connectError,
                     onClearConnectError = { connectError = null },
-                    onConnect = { c -> connect(c) },
+                    onConnect = { c, mode -> connect(c, mode) },
                     onOpenTerminal = { c -> openTerminal(c) },
                     onCloseTerminal = { closingTerminal = true },
                 )
@@ -304,7 +309,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     modifier = m,
                     snackbar = snackbar,
                     connectError = connectError,
-                    onConnect = { c, hk, res -> connect(c, knownHostKey = hk, knownResume = res) },
+                    onConnect = { c, mode, hk, res -> connect(c, mode, knownHostKey = hk, knownResume = res) },
                     onOpenTerminal = { c, hk, res -> openTerminal(c, knownHostKey = hk, knownResume = res) },
                     onCloseTerminal = { closingTerminal = true },
                     onGoAssist = { selectTab(MainActivity.TAB_SHARE) },
@@ -315,7 +320,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    askPairing?.let { (c, p, term) ->
+    askPairing?.let { (c, p, mode) ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
@@ -329,10 +334,10 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             onSave = {
                 askPairing = null
                 connectError = null
-                if (term) {
+                if (mode == null) {
                     app.startTerminal(c, pairing = it.filter(Char::isDigit))
                 } else {
-                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                    app.startSession(c, mode, pairing = it.filter(Char::isDigit))
                 }
             },
         )

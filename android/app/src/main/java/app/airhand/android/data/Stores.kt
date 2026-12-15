@@ -206,6 +206,7 @@ data class Settings(
     val checkUpdates: Boolean = true,
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
     val preferTerminal: Boolean = false,
+    val preferViewOnly: Boolean = false,
     val floatingBall: Boolean = false,
     val virtualScrollbar: Boolean = true,
     val virtualMouseButtons: Boolean = true,
@@ -270,6 +271,7 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("preferViewOnly", preferViewOnly)
         .put("floatingBall", floatingBall)
         .put("virtualScrollbar", virtualScrollbar)
         .put("virtualMouseButtons", virtualMouseButtons)
@@ -338,6 +340,7 @@ data class Settings(
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 floatingBall = o.optBoolean("floatingBall", d.floatingBall),
                 virtualScrollbar = o.optBoolean("virtualScrollbar", d.virtualScrollbar),
                 virtualMouseButtons = o.optBoolean("virtualMouseButtons", d.virtualMouseButtons),

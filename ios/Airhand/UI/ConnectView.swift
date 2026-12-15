@@ -263,6 +263,7 @@ struct ConnectView: View {
 
     @ViewBuilder
     private func ownedMenu(_ d: OwnedDevice) -> some View {
+        Button { app.connect(code: d.code, hostKey: d.hostKey, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
         Button { openTerminal(d.code, hostKey: d.hostKey) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
         Button { cloudNameInput = d.alias ?? ""; renamingOwned = d } label: { Label(L.t("rename"), systemImage: "pencil") }
         Button { movingTarget = (true, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
@@ -275,6 +276,7 @@ struct ConnectView: View {
 
     @ViewBuilder
     private func savedMenu(_ d: CloudSavedDevice) -> some View {
+        Button { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
         Button { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
         Button { cloudNameInput = d.alias; renamingCloudSaved = d } label: { Label(L.t("rename"), systemImage: "pencil") }
         Button { movingTarget = (false, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
@@ -531,6 +533,7 @@ struct ConnectView: View {
                 onDelete: { deleting = d }
             )
             .contextMenu {
+                Button { app.connect(code: d.code, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
                 Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
                 Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                 Button {
@@ -700,7 +703,8 @@ struct LiveSessionCard: View {
                 DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 40, onAccent: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
-                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
+                    Text(session.viewOnly ? "\(L.t("view_only")) · \(L.t("session_live_card"))" : L.t("session_live_card"))
+                        .font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
                 Spacer()
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
@@ -805,6 +809,7 @@ struct DeviceRow: View {
                 .accessibilityLabel(L.t("terminal_open"))
                 if onRename != nil || onCopyCode != nil || onDelete != nil {
                     Menu {
+                        Button { app.connect(code: device.code, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
                         Button { openTerminal(device.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
                         if let onRename {
                             Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
@@ -878,7 +883,7 @@ struct PairingSheet: View {
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code)
         } else {
-            app.connect(code: request.code, pairing: code)
+            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly)
         }
     }
 }

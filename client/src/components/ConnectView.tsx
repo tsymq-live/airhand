@@ -164,7 +164,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 
   const openSessions = useMemo(() => {
     const map = new Map<string, RemoteSession>();
-    for (const s of sessions) if (isDesktop(s) && !map.has(s.code)) map.set(s.code, s);
+    for (const s of sessions) if (isDesktop(s) && !s.viewOnly && !map.has(s.code)) map.set(s.code, s);
     return map;
   }, [sessions]);
 
@@ -368,6 +368,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                   key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
                   groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
                   onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
+                  onViewOnly={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true }); }}
                   onTerminal={() => { setMenuRowKey(null); if (row.code) void openTerminal(row.code, rowSessionOpts(row)); }}
                   onStartEdit={() => { setMenuRowKey(null); setEditingRowKey(row.key); }}
                   onConfigurePin={() => { setMenuRowKey(null); setPinRow(row); }}
@@ -406,12 +407,12 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 }
 
 function DeviceTableRow({
-  row, session, groups, disabled, editing, menuOpen, onConnect, onTerminal,
+  row, session, groups, disabled, editing, menuOpen, onConnect, onViewOnly, onTerminal,
   onStartEdit, onConfigurePin, onCommitEdit, onCancelEdit, onToggleMenu, onCloseMenu, onMoveGroup, onRemove,
 }: {
   row: UnifiedDevice; session: RemoteSession | undefined; groups: DeviceGroup[];
   disabled: boolean; editing: boolean; menuOpen: boolean;
-  onConnect: () => void; onTerminal: () => void; onStartEdit: () => void; onConfigurePin: () => void;
+  onConnect: () => void; onViewOnly: () => void; onTerminal: () => void; onStartEdit: () => void; onConfigurePin: () => void;
   onCommitEdit: (value: string) => void; onCancelEdit: () => void; onToggleMenu: () => void;
   onCloseMenu: () => void; onMoveGroup: (groupId: string | null) => void; onRemove: () => void;
 }) {
@@ -419,6 +420,7 @@ function DeviceTableRow({
   useSession(session);
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !disabled && validCode && row.online !== false;
+  const canViewOnly = !disabled && validCode && row.online !== false;
   const canTerminal = !disabled && validCode && row.online !== false;
   const rowConnectHint = canConnect && !editing ? t(session ? "home.doubleClickSwitch" : "home.doubleClickConnect") : undefined;
 
@@ -483,6 +485,7 @@ function DeviceTableRow({
           </button>
           {menuOpen && (
             <Popover className="dropdown dl-row-menu" onClose={onCloseMenu}>
+              <button type="button" className="dd-item" disabled={!canViewOnly} onClick={onViewOnly}><span className="dd-main"><IconEye size={15} /><span>{t("connect.viewOnly")}</span></span></button>
               <button type="button" className="dd-item" disabled={!canTerminal} onClick={onTerminal}><span className="dd-main"><IconTerminal size={15} /><span>{t("devices.terminal")}</span></span></button>
               <button type="button" className="dd-item" onClick={onStartEdit}><span className="dd-main"><IconPencil size={14} /><span>{t("devices.rename")}</span></span></button>
               {row.code.length === 6 && isWindowsOrUnknownOs(row.os) && (
@@ -740,6 +743,12 @@ function HostCodeSection() {
                   <li key={c.id} className="assist-controller-item">
                     <span className="assist-controller-main">
                       <span className="assist-controller-name ellipsis" title={displayName}>{displayName}</span>
+                      {c.viewOnly && (
+                        <span className="badge soft">
+                          <IconEye size={11} />
+                          <span>{t("connect.viewOnly")}</span>
+                        </span>
+                      )}
                       {c.terminal && (
                         <span className="badge soft">
                           <IconTerminal size={11} />
@@ -902,8 +911,9 @@ function RemoteAssistPage() {
   };
 
   const connect = () => ready && !busy && online && void openSession(code, presetSettings(DEFAULT_PRESET, codec), { pairing: pairingReady ? pairing : null });
+  const connectViewOnly = () => ready && !busy && online && void openSession(code, presetSettings(DEFAULT_PRESET, codec), { pairing: pairingReady ? pairing : null, viewOnly: true });
   const connectTerminal = () => ready && !busy && online && void openTerminal(code, { pairing: pairingReady ? pairing : null });
-  const enter = () => (draft.terminal ? connectTerminal() : connect());
+  const enter = () => (draft.mode === "terminal" ? connectTerminal() : draft.mode === "viewOnly" ? connectViewOnly() : connect());
 
   return (
     <div className="assist-page">
@@ -972,11 +982,14 @@ function RemoteAssistPage() {
 
           <div className="nt-actions">
             <button type="button" className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
-              {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
+              {busy && draft.mode === "desktop" ? <span className="spinner" /> : <IconBolt size={18} />}
               <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
             </button>
+            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.viewOnlyTip")} onClick={connectViewOnly}>
+              {busy && draft.mode === "viewOnly" ? <span className="spinner" /> : <IconEye size={18} />}<span>{t("connect.viewOnly")}</span>
+            </button>
             <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
-              {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
+              {busy && draft.mode === "terminal" ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
             </button>
             {busy && (
               <button type="button" className="ghost-btn" onClick={cancelConnect}>

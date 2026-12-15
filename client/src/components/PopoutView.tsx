@@ -39,7 +39,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   useT();
   const appLocked = useStore((st) => st.appLocked);
   const host = useSessionTitle(s);
-  const title = `${host} · ${t("session.display", { n: display + 1 })}`;
+  const title = `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   useEffect(() => p.setTitle(title), [p, title]);
   useEffect(() => {
     p.host.style.visibility = appLocked ? "hidden" : "";

@@ -73,6 +73,7 @@ struct AppSettings: Codable, Equatable {
     var checkUpdates: Bool = true
     var terminalFont: Int = 13
     var preferTerminal: Bool = false
+    var preferViewOnly: Bool = false
     var floatingBall: Bool = false
     var virtualScrollbar: Bool = true
     var virtualMouseButtons: Bool = true
@@ -117,6 +118,7 @@ struct AppSettings: Codable, Equatable {
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
         terminalFont = (try? c.decode(Int.self, forKey: .terminalFont)).flatMap { (8...28).contains($0) ? $0 : nil } ?? d.terminalFont
         preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
+        preferViewOnly = (try? c.decode(Bool.self, forKey: .preferViewOnly)) ?? d.preferViewOnly
         floatingBall = (try? c.decode(Bool.self, forKey: .floatingBall)) ?? d.floatingBall
         virtualScrollbar = (try? c.decode(Bool.self, forKey: .virtualScrollbar)) ?? d.virtualScrollbar
         virtualMouseButtons = (try? c.decode(Bool.self, forKey: .virtualMouseButtons)) ?? d.virtualMouseButtons
@@ -354,6 +356,28 @@ struct HostLive: Codable, Equatable {
         var ip: String
         var safety: String
         var justPaired: Bool
+        var viewOnly: Bool = false
+
+        init(id: String, key: String, name: String, ip: String, safety: String, justPaired: Bool, viewOnly: Bool = false) {
+            self.id = id
+            self.key = key
+            self.name = name
+            self.ip = ip
+            self.safety = safety
+            self.justPaired = justPaired
+            self.viewOnly = viewOnly
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            key = try c.decode(String.self, forKey: .key)
+            name = try c.decode(String.self, forKey: .name)
+            ip = try c.decode(String.self, forKey: .ip)
+            safety = try c.decode(String.self, forKey: .safety)
+            justPaired = try c.decode(Bool.self, forKey: .justPaired)
+            viewOnly = (try? c.decodeIfPresent(Bool.self, forKey: .viewOnly)) ?? false
+        }
     }
 
     var running = false

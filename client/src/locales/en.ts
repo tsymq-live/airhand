@@ -115,6 +115,8 @@ const en: Record<MsgKey, Msg> = {
   "connect.pairingHint": "6-digit pairing code from the remote's Remote Assist page or tray menu; remembered once paired",
   "connect.terminal": "Terminal",
   "connect.terminalTip": "Open a remote shell without streaming the screen (ideal for claude, codex, pi)",
+  "connect.viewOnly": "View only",
+  "connect.viewOnlyTip": "Watch and listen without controlling the remote device or syncing the clipboard.",
   "devices.noMatch": "No matching devices",
   "devices.rename": "Rename",
   "devices.forget": "Remove from My devices",

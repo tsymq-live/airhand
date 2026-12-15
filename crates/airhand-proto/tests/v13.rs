@@ -1,5 +1,5 @@
 use airhand_proto::handshake::{
-    ControllerIntro, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal,
+    ControllerIntro, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal, SessionMode,
 };
 use airhand_proto::media::{VIDEO_HEADER_LEN, VideoHeader};
 use airhand_proto::minicbor::{Decode, Encode};
@@ -297,7 +297,7 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: false,
-            terminal: false,
+            mode: SessionMode::Desktop,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f580f4f4",
@@ -311,7 +311,7 @@ fn signal_and_handshake_layout() {
             audio: false,
             view: vec![],
             privacy: false,
-            terminal: true,
+            mode: SessionMode::Terminal,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f480f4f5",
@@ -324,8 +324,27 @@ fn signal_and_handshake_layout() {
             settings: QualitySettings::default(),
             audio: true,
             view: vec![],
+            privacy: false,
+            mode: SessionMode::ViewOnly,
+            virtual_display: None,
+        },
+        "8803625043615786181e190fa0190438f500f4f580f403",
+    );
+    let unknown_mode = [
+        0x88, 0x03, 0x62, 0x50, 0x43, 0x61, 0x57, 0x86, 0x18, 0x1e, 0x19, 0x0f, 0xa0, 0x19, 0x04,
+        0x38, 0xf5, 0x00, 0xf4, 0xf5, 0x80, 0xf4, 0x18, 0x63,
+    ];
+    assert!(framing::decode_known::<ControllerIntro>(&unknown_mode).is_err());
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
             privacy: true,
-            terminal: false,
+            mode: SessionMode::Desktop,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f580f5f4",
@@ -762,7 +781,7 @@ fn virtual_display_layout() {
         audio: false,
         view: vec![],
         privacy: false,
-        terminal: false,
+        mode: SessionMode::Desktop,
         virtual_display: None,
     };
     let wire_none = framing::to_vec(&intro_none);

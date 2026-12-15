@@ -159,19 +159,19 @@ class AirhandApp : Application() {
 
     fun startSession(
         code: String,
-        viewOnly: Boolean,
+        mode: RemoteSession.Mode,
         pairing: String? = null,
         hostKey: String? = null,
         resume: String? = null,
     ): RemoteSession {
-        android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
+        android.util.Log.i("airhand", "connecting to $code ($mode)")
         _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(
             this,
             code,
             resume ?: saved?.resume,
-            viewOnly,
+            mode,
             hostKey ?: saved?.hostKey,
             pairing,
         )

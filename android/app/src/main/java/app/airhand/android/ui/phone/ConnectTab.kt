@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Support
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -103,7 +104,7 @@ fun ConnectTab(
     modifier: Modifier,
     snackbar: SnackbarHostState,
     connectError: Pair<String?, String>?,
-    onConnect: (String, String?, String?) -> Unit,
+    onConnect: (String, RemoteSession.Mode, String?, String?) -> Unit,
     onOpenTerminal: (String, String?, String?) -> Unit,
     onCloseTerminal: () -> Unit,
     onGoAssist: () -> Unit,
@@ -147,6 +148,8 @@ fun ConnectTab(
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
     val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
     val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
+    val settings by app.settings.flow.collectAsState()
+    val desktopMode = if (settings.preferViewOnly) RemoteSession.Mode.VIEW_ONLY else RemoteSession.Mode.CONTROL
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -233,6 +236,7 @@ fun ConnectTab(
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
+                    status = stringResource(if (s.viewOnly) R.string.view_only else R.string.session_active),
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
                 )
@@ -445,7 +449,10 @@ fun ConnectTab(
                             waiting = waiting,
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
-                                if (!waiting && !connecting) onConnect(d.code, d.hostKey, null)
+                                if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, null)
+                            },
+                            onViewOnly = {
+                                if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, null)
                             },
                             onTerminal = {
                                 if (termWaitingCode != d.code && termBusyCode != d.code) {
@@ -479,7 +486,10 @@ fun ConnectTab(
                             waiting = waiting,
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
-                                if (!waiting && !connecting) onConnect(d.code, d.hostKey, d.resume)
+                                if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, d.resume)
+                            },
+                            onViewOnly = {
+                                if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, d.resume)
                             },
                             onTerminal = {
                                 if (termWaitingCode != d.code && termBusyCode != d.code) {
@@ -507,7 +517,11 @@ fun ConnectTab(
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
                                 if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                onConnect(d.code, null, null)
+                                onConnect(d.code, desktopMode, null, null)
+                            },
+                            onViewOnly = {
+                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, null, null)
                             },
                             onTerminal = {
                                 if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
@@ -697,6 +711,7 @@ private fun CloudDeviceRow(
     waiting: Boolean,
     error: String? = null,
     onClick: () -> Unit,
+    onViewOnly: () -> Unit,
     onTerminal: () -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
@@ -784,6 +799,14 @@ private fun CloudDeviceRow(
                     Icon(Icons.Outlined.MoreVert, stringResource(R.string.more))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.view_only)) },
+                        leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                        onClick = {
+                            menu = false
+                            onViewOnly()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.terminal_open)) },
                         leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
@@ -984,6 +1007,7 @@ private fun DeviceRow(
     waiting: Boolean,
     error: String?,
     onClick: () -> Unit,
+    onViewOnly: () -> Unit,
     onTerminal: () -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
@@ -1059,6 +1083,11 @@ private fun DeviceRow(
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.view_only)) },
+                                leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                                onClick = { menu = false; onViewOnly() },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.terminal_open)) },
                                 leadingIcon = { Icon(Icons.Outlined.Terminal, null) },

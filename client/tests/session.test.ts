@@ -1823,3 +1823,93 @@ test("被控端静音和声音播放独立；只在对方支持时发送，重�
   assert.deepEqual(sent().at(-1), { cmd: "hostMute", sid: 13, on: false });
   assert.equal(s.audioEnabled, true);
 });
+
+test("仅观看模式抑制控制权限、提示与控制状态变更，但保留设备原偏好并允许本端声音开关", async () => {
+  const r = createRealSession(
+    {
+      prefs: {
+        clipboardSync: true,
+        gamepad: true,
+        mouse: "game",
+        audio: true,
+        privacy: true,
+        virtualDisplay: true,
+      },
+    },
+    { extra: { viewOnly: true } },
+  );
+  const s = r.session;
+  assert.equal(s.viewOnly, true);
+  assert.equal(s.canCaptureKeyboard, false);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.gamepadEnabled, false);
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.virtualDisplayWanted, false);
+  assert.equal(s.mouseMode, "desktop");
+
+  const savedPrefs = plain(s.exportPrefs());
+  assert.equal(savedPrefs.clipboardSync, true);
+  assert.equal(savedPrefs.gamepad, true);
+  assert.equal(savedPrefs.mouse, "game");
+  assert.equal(savedPrefs.privacy, true);
+  assert.equal(savedPrefs.virtualDisplay, true);
+
+  await s.start();
+  assert.equal(r.connectCalls.length, 1);
+  assert.equal(r.connectCalls[0].opts.viewOnly, true);
+  assert.equal(Boolean(r.connectCalls[0].opts.privacy), false);
+  assert.equal(Boolean(r.connectCalls[0].opts.virtualDisplay), false);
+  assert.equal(r.connectCalls[0].clipboard, false);
+
+  r.emit({
+    type: "hello",
+    hostname: "iPhone",
+    os: "iOS 18",
+    platform: "ios",
+    actions: ["home"],
+    version: 3,
+    maxStreams: 1,
+    displays: [{ index: 0, width: 1200, height: 800, left: 0, top: 0, primary: true, scale: 1 }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  });
+  assert.deepEqual(plain(s.toolbarNotices), []);
+
+  r.emit({ type: "hostMute", on: false, failed: false });
+  r.emit({ type: "mic", state: "ready", detail: null });
+  r.emit({ type: "privacy", state: "on", detail: null });
+  r.emit({ type: "virtualDisplay", state: "on", display: 1, width: 1920, height: 1080 });
+  r.emit({ type: "gamepad", state: "ready", detail: null });
+  r.emit({ type: "clipboardFiles", clip: 1, items: [] });
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+
+  assert.equal(s.hostMute, null);
+  assert.equal(s.micState, null);
+  assert.equal(s.privacyState, null);
+  assert.equal(s.virtualDisplayState, null);
+  assert.equal(s.gamepadState, null);
+  assert.equal(s.remoteFiles, null);
+  assert.equal(s.blockingNotice, null);
+  assert.deepEqual(plain(s.toolbarNotices), []);
+
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(true);
+  s.setHostMute(true);
+  s.setMicEnabled(true);
+  s.setPrivacy(true);
+  s.setVirtualDisplay(true);
+  s.setMouseMode("game");
+  s.sendSystem("ctrlAltDel");
+  s.sendCombo(["Control", "c"]);
+  s.sendText("blocked");
+  assert.deepEqual(
+    plain(r.commands.filter((c) => ["mic", "hostMute", "privacy", "virtualDisplay", "system", "unlock"].includes(c.cmd))),
+    [],
+  );
+
+  s.setAudioEnabled(false);
+  assert.equal(s.audioEnabled, false);
+  s.setAudioEnabled(true);
+  assert.equal(s.audioEnabled, true);
+});

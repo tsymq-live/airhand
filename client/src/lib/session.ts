@@ -148,6 +148,7 @@ export class RemoteSession implements GamepadTarget {
   readonly kind = "desktop" as const;
   readonly id = `s${nextId++}`;
   readonly code: string;
+  readonly viewOnly: boolean;
   readonly screen: HTMLDivElement;
 
   state: SessionState = "connecting";
@@ -217,6 +218,9 @@ export class RemoteSession implements GamepadTarget {
   private micPref = false;
   private displayPref: string | null = null;
   private prefsUpdatedAt = 0;
+  private readonly savedClipboardSync: boolean;
+  private readonly savedGamepadEnabled: boolean;
+  private readonly savedMouseMode: MouseMode;
   gamepadState: GamepadSupport | null = null;
   gamepadDetail: string | null = null;
   gamepadEnabled = true;
@@ -301,8 +305,9 @@ export class RemoteSession implements GamepadTarget {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs" | "unlockPin">,
     pairing?: string | null,
-    extra?: { virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean },
+    extra?: { virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean; viewOnly?: boolean },
   ) {
+    this.viewOnly = Boolean(extra?.viewOnly);
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
@@ -311,27 +316,30 @@ export class RemoteSession implements GamepadTarget {
       this.hostName = saved.name;
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
-      this.unlockPin = saved.unlockPin && isValidUnlockPin(saved.unlockPin) ? saved.unlockPin : null;
+      this.unlockPin = !this.viewOnly && saved.unlockPin && isValidUnlockPin(saved.unlockPin) ? saved.unlockPin : null;
     }
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
-    this.privacyWanted = this.privacyPref;
+    this.privacyWanted = !this.viewOnly && this.privacyPref;
     const savedVdRes = clampVirtualRes(p?.virtualWidth, p?.virtualHeight);
     const extraVdRes = clampVirtualRes(extra?.virtualDisplay?.width, extra?.virtualDisplay?.height);
     if (p?.virtualDisplay !== undefined || savedVdRes.width > 0) {
       this.virtualDisplayTouched = true;
     }
     this.virtualDisplayPref = extra?.virtualDisplay?.on ?? p?.virtualDisplay ?? false;
-    this.virtualDisplayWanted = Boolean(extra?.virtualDisplay?.on || p?.virtualDisplay);
+    this.virtualDisplayWanted = !this.viewOnly && Boolean(extra?.virtualDisplay?.on || p?.virtualDisplay);
     this.virtualWidth = extra?.virtualDisplay ? extraVdRes.width : savedVdRes.width;
     this.virtualHeight = extra?.virtualDisplay ? extraVdRes.height : savedVdRes.height;
-    this.initialVirtualDisplay = Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
+    this.initialVirtualDisplay = !this.viewOnly && Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
     this.audioEnabled = p?.audio ?? true;
     this.avSync = p?.avSync ?? false;
     this.micPref = p?.mic ?? false;
-    this.micEnabled = this.micPref;
-    this.clipboardSync = p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
-    this.gamepadEnabled = p?.gamepad ?? true;
+    this.micEnabled = !this.viewOnly && this.micPref;
+    this.savedClipboardSync = p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
+    this.clipboardSync = !this.viewOnly && this.savedClipboardSync;
+    this.savedGamepadEnabled = p?.gamepad ?? true;
+    this.gamepadEnabled = !this.viewOnly && this.savedGamepadEnabled;
+    this.savedMouseMode = p?.mouse ?? saved?.mouse ?? "auto";
     this.scaleMode = p?.scaleMode === "native" ? "native" : "fit";
     this.zoom =
       this.scaleMode === "native" && typeof p?.zoom === "number" && Number.isFinite(p.zoom)
@@ -374,7 +382,7 @@ export class RemoteSession implements GamepadTarget {
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
     this.swapCtrlCommand = p?.swapCtrlCommand ?? saved?.swapCtrlCommand ?? false;
-    this.input.setMode(p?.mouse ?? saved?.mouse ?? "auto", false);
+    this.input.setMode(this.viewOnly ? "desktop" : this.savedMouseMode, false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.noOpus = true;
@@ -394,14 +402,14 @@ export class RemoteSession implements GamepadTarget {
     delete quality.drawCursor;
     const out: DevicePrefs = {
       quality,
-      mouse: this.input.mode,
+      mouse: this.viewOnly ? this.savedMouseMode : this.input.mode,
       swapCtrlCommand: this.swapCtrlCommand,
       privacy: this.privacyPref,
       audio: this.audioEnabled,
       avSync: this.avSync,
       mic: this.micPref,
-      clipboardSync: this.clipboardSync,
-      gamepad: this.gamepadEnabled,
+      clipboardSync: this.viewOnly ? this.savedClipboardSync : this.clipboardSync,
+      gamepad: this.viewOnly ? this.savedGamepadEnabled : this.gamepadEnabled,
       scaleMode: this.scaleMode,
       zoom: this.zoom,
       allDisplays: this.allDisplays,
@@ -535,7 +543,8 @@ export class RemoteSession implements GamepadTarget {
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number } | null) {
     const input = new RemoteInput(
       screen,
-      () => this.sid !== null && !this.disposed && !this.appLocked,
+      // 入队和发送时都检查，包括失焦时的 releaseAll、菜单快捷键以及所有弹出窗口。
+      () => !this.viewOnly && this.sid !== null && !this.disposed && !this.appLocked,
       (events) => {
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
@@ -572,9 +581,10 @@ export class RemoteSession implements GamepadTarget {
     input.onLocalConsoleShortcut = (e) => sessionHotkeys.onConsoleShortcut?.(e);
     input.onLocalFullscreen = () => sessionHotkeys.onToggleFullscreen?.();
     input.onReleaseAll = () => {
-      if (this.gamepadClaimed) gamepads.resync(this);
+      if (!this.viewOnly && this.gamepadClaimed) gamepads.resync(this);
     };
     input.onMouseMode = (mode) => {
+      if (this.viewOnly) return;
       for (const other of this.inputs) if (other !== input && other.mode !== mode) other.setMode(mode, false);
       this.pushSettings();
       this.emit();
@@ -601,7 +611,7 @@ export class RemoteSession implements GamepadTarget {
   getVersion = () => this.version;
 
   private emit() {
-    const live = this.state === "live" && !this.disposed && !this.appLocked;
+    const live = !this.viewOnly && this.state === "live" && !this.disposed && !this.appLocked;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -655,9 +665,10 @@ export class RemoteSession implements GamepadTarget {
           settings: sent,
           audio,
           view,
-          privacy: this.privacyWanted,
+          privacy: !this.viewOnly && this.privacyWanted,
+          ...(this.viewOnly ? { viewOnly: true } : {}),
           ...(nativeDecode.length ? { nativeDecode } : {}),
-          ...(this.virtualDisplayWanted
+          ...(!this.viewOnly && this.virtualDisplayWanted
             ? {
                 virtualDisplay: {
                   on: true,
@@ -669,7 +680,7 @@ export class RemoteSession implements GamepadTarget {
         },
         this.view,
         onEvent,
-        this.clipboardSync,
+        !this.viewOnly && this.clipboardSync,
       );
     } catch (e) {
       if (!this.attempt.accepts(gen) || this.disposed) return;
@@ -700,7 +711,7 @@ export class RemoteSession implements GamepadTarget {
     this.applySyncState();
     this.syncAudio();
     // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
-    if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
+    if (!this.viewOnly && this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.syncMic();
     this.maybeSendAutoUnlock();
     this.emit();
@@ -840,7 +851,7 @@ export class RemoteSession implements GamepadTarget {
           this.pushSettings();
         }
         this.hostActions = ev.actions;
-        if (ev.platform === "ios") this.addToolbarNotice({ kind: "iosViewOnly" }, true);
+        if (ev.platform === "ios" && !this.viewOnly) this.addToolbarNotice({ kind: "iosViewOnly" }, true);
         this.hostVersion = ev.version;
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         this.setShown(ev.displays, ev.current, ev.shown);
@@ -852,7 +863,7 @@ export class RemoteSession implements GamepadTarget {
         }
         this.layout();
         this.updateView();
-        this.maybeSendAutoUnlock();
+        if (!this.viewOnly) this.maybeSendAutoUnlock();
         break;
       case "displays":
         if (ev.displays.length > 0 && this.blockingNotice?.kind === "noDisplays") this.blockingNotice = null;
@@ -879,6 +890,7 @@ export class RemoteSession implements GamepadTarget {
         this.onEncoderChanged(ev.codec);
         break;
       case "hostMute": {
+        if (this.viewOnly) return;
         const first = this.hostMute === null;
         this.hostMute = ev.on;
         this.hostMuteFailed = ev.failed;
@@ -887,17 +899,20 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "mic":
+        if (this.viewOnly) return;
         this.micState = ev.state;
         this.micDetail = ev.detail;
         this.syncMic();
         break;
       case "privacy":
+        if (this.viewOnly) return;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
         this.privacyWarning = ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
       case "virtualDisplay": {
+        if (this.viewOnly) return;
         const wasActive = this.virtualDisplayState === "on" || this.virtualDisplayState === "starting";
         this.virtualDisplayState = ev.state;
         this.virtualDisplayIndex = ev.display ?? null;
@@ -913,6 +928,7 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "unlock":
+        if (this.viewOnly) return;
         if (ev.state === "unlocked") {
           this.unlockFailedPin = null;
           this.pushToast({ kind: "unlockSucceeded" });
@@ -933,6 +949,7 @@ export class RemoteSession implements GamepadTarget {
         }
         return;
       case "gamepad": {
+        if (this.viewOnly) return;
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
         this.gamepadDetail = ev.detail;
@@ -944,9 +961,11 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "rumble":
+        if (this.viewOnly) return;
         gamepads.rumble(this, ev.pad, ev.large, ev.small);
         return;
       case "clipboardFiles":
+        if (this.viewOnly) return;
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
       case "fileError":
@@ -954,6 +973,10 @@ export class RemoteSession implements GamepadTarget {
         break;
       case "notice": {
         const n = ev.notice;
+        if (this.viewOnly && n.kind === "missingPermissions" && n.input && !n.screen) {
+          if (this.blockingNotice?.kind === "missingPermissions") this.blockingNotice = null;
+          return;
+        }
         if (n.kind === "captureRecovered" || n.kind === "audioRecovered") {
           if (n.kind === "audioRecovered") {
             this.audioError = null;
@@ -1108,6 +1131,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private onCursor(pkt: Uint8Array) {
+    if (this.viewOnly) return; // 对方把真实光标画在画面里，不跟随本机指针。
     const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
     const c = media.cursorHeader(dv);
     const rgba = media.payload(pkt, dv);
@@ -1140,6 +1164,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+    if (this.viewOnly) return "default";
     if (input.mode === "game") return input.relative ? "none" : "default";
     if (!this.cursorVisible || input.relative) return input.relative ? "none" : "default";
     if (this.cursorInFrame && !store.get().localCursor) return "none";
@@ -1506,7 +1531,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setGamepadEnabled(v: boolean) {
-    if (this.gamepadEnabled === v) return;
+    if (this.viewOnly || this.gamepadEnabled === v) return;
     this.gamepadEnabled = v;
     if (!v && this.gamepadState !== null) {
       this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
@@ -1522,7 +1547,7 @@ export class RemoteSession implements GamepadTarget {
 
   private syncGamepads() {
     const want =
-      this.foreground && this.interactive && !this.appLocked && this.sid !== null && !this.disposed && this.gamepadState !== null;
+      !this.viewOnly && this.foreground && this.interactive && !this.appLocked && this.sid !== null && !this.disposed && this.gamepadState !== null;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1530,6 +1555,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   gamepadInput(events: InputEvent[], urgent: boolean) {
+    if (this.viewOnly) return;
     if (this.gamepadSendable) {
       this.enqueue(events, urgent);
       return;
@@ -1548,6 +1574,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setMicEnabled(v: boolean) {
+    if (this.viewOnly) return;
     const changed = this.micPref !== v || this.micEnabled !== v;
     this.micPref = v;
     this.micEnabled = v;
@@ -1578,6 +1605,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setPrivacy(on: boolean) {
+    if (this.viewOnly) return;
     if (on && (this.privacyState === "unavailable" || this.privacyState === "notAllowed")) return;
     const changed = this.privacyPref !== on || this.privacyWanted !== on;
     this.privacyPref = on;
@@ -1588,6 +1616,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setUnlockPin(pin: string | null) {
+    if (this.viewOnly) return;
     const valid = pin !== null && isValidUnlockPin(pin) ? pin : null;
     if (valid === this.unlockPin) return;
     this.unlockPin = valid;
@@ -1598,7 +1627,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private maybeSendAutoUnlock() {
-    if (this.disposed || this.sid === null || this.hostPlatform !== "windows") return;
+    if (this.viewOnly || this.disposed || this.sid === null || this.hostPlatform !== "windows") return;
     if (!this.unlockPin || !isValidUnlockPin(this.unlockPin)) return;
     if (this.unlockSentSid === this.sid || this.unlockFailedPin === this.unlockPin) return;
     this.unlockSentSid = this.sid;
@@ -1606,6 +1635,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setVirtualDisplay(on: boolean, width?: number, height?: number) {
+    if (this.viewOnly) return;
     if (on && this.virtualDisplayState === "unavailable") return;
     let resChanged = false;
     if (width !== undefined && height !== undefined) {
@@ -1630,6 +1660,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setVirtualResolution(width: number, height: number) {
+    if (this.viewOnly) return;
     const res = clampVirtualRes(width, height);
     const changed = this.virtualWidth !== res.width || this.virtualHeight !== res.height || !this.virtualDisplayTouched;
     this.virtualWidth = res.width;
@@ -1648,7 +1679,7 @@ export class RemoteSession implements GamepadTarget {
 
   private syncMic() {
     const want =
-      this.micEnabled && this.foreground && !this.appLocked && this.sid !== null && !this.disposed
+      !this.viewOnly && this.micEnabled && this.foreground && !this.appLocked && this.sid !== null && !this.disposed
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -1689,7 +1720,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setHostMute(on: boolean) {
-    if (this.hostMute === null || this.disposed) return;
+    if (this.viewOnly || this.hostMute === null || this.disposed) return;
     this.hostMuteWanted = on;
     if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
   }
@@ -1727,8 +1758,9 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setInteractive(v: boolean) {
+    // 主画面仍可放大、滚动、增强；仅关闭发往对方的输入。
     this.interactive = v;
-    this.input.interactive = v && !this.appLocked;
+    this.input.interactive = v && !this.appLocked && !this.viewOnly;
     if (!v || this.appLocked) this.releaseAll();
     this.syncGamepads();
     this.layout();
@@ -1737,8 +1769,8 @@ export class RemoteSession implements GamepadTarget {
   setAppLocked(locked: boolean) {
     if (this.appLocked === locked) return;
     this.appLocked = locked;
-    this.input.interactive = this.interactive && !locked;
-    const live = this.state === "live" && !this.disposed && !locked;
+    this.input.interactive = this.interactive && !locked && !this.viewOnly;
+    const live = !this.viewOnly && this.state === "live" && !this.disposed && !locked;
     for (const d of this.popouts.values()) d.input.interactive = live;
     if (locked) {
       for (const inp of this.inputs) inp.releaseAll();
@@ -1773,7 +1805,7 @@ export class RemoteSession implements GamepadTarget {
   private effectiveSettings(): QualitySettings {
     const s = { ...this.settings };
     delete s.drawCursor;
-    if (this.input.mode === "game") s.drawCursor = true;
+    if (this.viewOnly || this.input.mode === "game") s.drawCursor = true;
     if (!this.visible && !this.popouts.size && s.fps > BACKGROUND_FPS) {
       // 保持每帧的字节预算不变：只降帧率时，恒定码率编码器会把静止画面的补帧也填得很大。
       s.bitrateKbps = Math.max(MIN_BITRATE_KBPS, Math.round((s.bitrateKbps * BACKGROUND_FPS) / s.fps));
@@ -1909,7 +1941,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setClipboardSync(v: boolean) {
-    if (this.disposed || this.clipboardSync === v) return;
+    if (this.viewOnly || this.disposed || this.clipboardSync === v) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
     this.markPrefsChanged();
@@ -1917,7 +1949,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   offerFiles(files: LocalFiles): boolean {
-    if (this.sid === null || !this.clipboardSync) return false;
+    if (this.viewOnly || this.sid === null || !this.clipboardSync) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       this.pushToast({ kind: "filesUnsupported" });
       console.warn("can't offer the files", e);
@@ -1958,6 +1990,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   sendCombo(codes: string[]) {
+    if (this.viewOnly) return;
     const evs: InputEvent[] = [];
     for (const code of codes) evs.push({ type: "key", code, down: true });
     for (const code of [...codes].reverse()) evs.push({ type: "key", code, down: false });
@@ -1965,11 +1998,11 @@ export class RemoteSession implements GamepadTarget {
   }
 
   sendSystem(action: SystemAction) {
-    if (this.hostActions.includes(action)) this.enqueue([{ type: "system", action }], true);
+    if (!this.viewOnly && this.hostActions.includes(action)) this.enqueue([{ type: "system", action }], true);
   }
 
   sendText(text: string) {
-    if (!text) return;
+    if (this.viewOnly || !text) return;
     const t = text.replace(/\r\n/g, "\n").replace(/\n/g, "\r");
     let piece = "", count = 0;
     for (const char of t) {
@@ -1984,7 +2017,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setSwapCtrlCommand(enabled: boolean) {
-    if (this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
+    if (this.viewOnly || this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.markPrefsChanged();
@@ -1998,7 +2031,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   get canCaptureKeyboard(): boolean {
-    return this.state === "live" && this.sid !== null && !this.disposed && !this.appLocked && this.hostPlatform !== "ios";
+    return !this.viewOnly && this.state === "live" && this.sid !== null && !this.disposed && !this.appLocked && this.hostPlatform !== "ios";
   }
 
   get isDisposed(): boolean { return this.disposed; }
@@ -2007,6 +2040,7 @@ export class RemoteSession implements GamepadTarget {
   get gamePaused(): boolean { return this.input.gamePaused; }
 
   setMouseMode(mode: MouseMode) {
+    if (this.viewOnly) return;
     this.input.setMode(mode);
     this.focus();
   }

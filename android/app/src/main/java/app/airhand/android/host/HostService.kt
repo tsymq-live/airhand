@@ -198,6 +198,7 @@ class HostService : Service() {
                         it.optString("ip"),
                         it.optString("safety"),
                         it.optBoolean("justPaired"),
+                        it.optBoolean("viewOnly"),
                     )
                 }
                 val before = HostState.value.viewers.map { it.id }.toSet()
@@ -257,7 +258,7 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val name = v.name.ifBlank { getString(R.string.unknown_device) }
-        val what = getString(if (InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
+        val what = getString(if (!v.viewOnly && InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
         val text = getString(R.string.connected_text, what, v.ip, v.safety)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CONNECTION_CHANNEL)
@@ -434,7 +435,7 @@ class HostService : Service() {
             instance?.updateNotification()
         }
 
-        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.isNotEmpty()
+        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.any { !it.viewOnly }
 
         fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
             val h = instance?.handle ?: 0L
@@ -444,7 +445,7 @@ class HostService : Service() {
             }
             return runCatching {
                 Native.hostOfferFiles(h, files.metaJson, files.fds)
-                HostState.value.viewers.isNotEmpty()
+                canOfferFiles()
             }.getOrDefault(false)
         }
 

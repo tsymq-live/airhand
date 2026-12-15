@@ -61,7 +61,8 @@ final class AppModel {
         var code: String
         var problem: Problem
         var terminal = false
-        var id: String { code + problem.kind + (terminal ? "/terminal" : "") }
+        var viewOnly = false
+        var id: String { code + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : "") }
     }
 
     struct Toast: Equatable, Identifiable {
@@ -136,9 +137,10 @@ final class AppModel {
         toast = Toast(text: text, action: action)
     }
 
-    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, hostKey: String? = nil, resume: String? = nil) {
+    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, hostKey: String? = nil, resume: String? = nil, viewOnly: Bool? = nil) {
+        let only = viewOnly ?? settings.preferViewOnly
         if let s = session {
-            if s.code == code, pairing == nil, s.phase.isActive {
+            if s.code == code, s.requestedViewOnly == only, pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
                 return
             }
@@ -159,6 +161,7 @@ final class AppModel {
             hostKey: resolvedHostKey,
             pairing: pairing,
             initialPrefs: initialPrefs,
+            viewOnly: only,
         )
         session = s
         connectingCode = code
@@ -182,7 +185,7 @@ final class AppModel {
             session = nil
             showingSession = false
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p)
+                pairingFor = PairingRequest(code: s.code, problem: p, viewOnly: s.requestedViewOnly)
             } else {
                 connectError = Messages.problem(p)
             }

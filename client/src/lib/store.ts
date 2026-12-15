@@ -31,10 +31,12 @@ export type View = "new" | "grid" | string;
 export type HomeTab = "devices" | "assist" | "settings";
 export type SettingsTab = "general" | "keyboard" | "gamepad" | "security" | "proxy" | "about";
 
+export type DraftMode = "desktop" | "viewOnly" | "terminal";
+
 export interface Draft {
   digits: string[];
   pairing: string;
-  terminal: boolean;
+  mode: DraftMode;
   busy: boolean;
   error: Problem | null;
   fullHome?: boolean;
@@ -44,7 +46,11 @@ export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings | null;
+  mode: DraftMode;
 }
+
+const sessionMode = (s: Session): DraftMode =>
+  s.kind === "terminal" ? "terminal" : s.viewOnly ? "viewOnly" : "desktop";
 
 export type Confirm =
   | null
@@ -164,7 +170,7 @@ function isInitialRemoteWindow(): boolean {
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
   pairing: "",
-  terminal: false,
+  mode: "desktop",
   busy: false,
   error: null,
 });
@@ -380,11 +386,12 @@ export const store = {
     if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
       (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(state.appLocked);
     }
+    const mode = sessionMode(s);
     set({
       sessions: [...state.sessions, s],
       view: s.id,
       draft: null,
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     });
   },
   addAfter: (afterId: string, s: Session) => {
@@ -395,10 +402,11 @@ export const store = {
     const sessions = [...state.sessions];
     if (idx >= 0) sessions.splice(idx + 1, 0, s);
     else sessions.push(s);
+    const mode = sessionMode(s);
     set({
       sessions,
       view: s.id,
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     });
   },
   remove: (id: string, createDraftIfEmpty = true) => {
@@ -408,9 +416,10 @@ export const store = {
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
     const settings = isDesktop(s) ? s.settings : null;
+    const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings },
-      ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
+      { code: s.code, name: s.hostName, settings, mode },
+      ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view, draft } = state;
     if (sessions.length === 0) {

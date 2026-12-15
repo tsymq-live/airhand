@@ -9,7 +9,7 @@ import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitl
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
-  IconClose, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
+  IconClose, IconEye, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -198,7 +198,7 @@ function TabContextMenu({ x, y, session, hostDesktopCount, onClose }: {
 
   return createPortal(
     <div ref={ref} className="tab-ctx-menu" style={{ left: Math.max(8, Math.min(x, window.innerWidth - 236)), top: Math.max(8, Math.min(y, window.innerHeight - 160)) }} role="menu" onMouseDown={keepFocus}>
-      {desktop && (
+      {desktop && !desktop.viewOnly && (
         <button className={`dd-item ${newDisabled ? "disabled" : ""}`} disabled={newDisabled} onClick={() => { onClose(); void openVirtualScreen(desktop); }}>
           <span className="tab-ctx-label">
             <IconMonitorPlus size={15} />
@@ -234,11 +234,12 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
   const name = useSessionTitle(s);
   const badge = useSessionBadge(s);
   const terminal = s.kind === "terminal";
+  const viewOnly = s.kind === "desktop" && s.viewOnly;
   return (
     <div
       role="tab" aria-selected={active} data-session={s.id}
       className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
-      title={`${name}${terminal ? ` · ${t("terminal.label")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      title={`${name}${terminal ? ` · ${t("terminal.label")}` : viewOnly ? ` · ${t("connect.viewOnly")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
       onPointerDown={(e) => onPress(e, s.id)}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onContextMenu(e.clientX, e.clientY, s.id); }}
       {...middleClickCloses(s.id)}
@@ -247,6 +248,7 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
         {BUSY.has(s.state) ? <span className="spinner tiny" />
           : s.state === "closed" ? <IconWarn size={14} className="tab-warn" />
           : terminal ? <IconTerminal size={15} className={`tab-term ${s.state}`} />
+          : viewOnly ? <IconEye size={15} className={`tab-term ${s.state}`} />
           : <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>}
       </span>
       <span className="tab-title">{name}</span>

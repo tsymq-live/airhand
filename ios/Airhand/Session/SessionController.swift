@@ -278,7 +278,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private var relative: Bool {
-        guard !session.os.isPhone else { return false }
+        guard !session.viewOnly, !session.os.isPhone else { return false }
         if session.mouseLock { return true }
         return !session.cursor.visible && !session.cursor.inFrame && !lockSuspended
     }
@@ -432,7 +432,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if state == nil { gamepadTold = false }
         screenPadTold = false
         gamepads.refuse = state?.usable != true
-        gamepads.active = onScreen && session.phase == .live && state != nil && session.gamepadEnabled
+        gamepads.active = !session.viewOnly && onScreen && session.phase == .live && state != nil && session.gamepadEnabled
     }
 
     private func gamepadRefused() {
@@ -472,7 +472,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
         }
         #endif
-        if !app.settings.tipsShown {
+        if !session.viewOnly && !app.settings.tipsShown {
             app.settings.tipsShown = true
             showTips()
         }
@@ -557,7 +557,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func gameChanged() {
-        let l = session.os.isPhone ? nil : app.games.active(session.code)
+        let l = (session.viewOnly || session.os.isPhone) ? nil : app.games.active(session.code)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         if l?.usesPad != true { gamepads?.screen(nil) }
@@ -884,7 +884,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func updateNavBar() {
-        let show = session.os.isPhone && session.os != .ios && app.settings.navKeys
+        let show = !session.viewOnly && session.os.isPhone && session.os != .ios && app.settings.navKeys
             && (session.hello?.actions.contains(.back) ?? false)
         if show, navHost == nil {
             let h = UIHostingController(rootView: NavKeysBar(action: { [weak self] a in
@@ -939,7 +939,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = session.phase == .live && !session.os.isPhone && !relative && c.visible
+        let show = session.phase == .live && !session.viewOnly && !session.os.isPhone && !relative && c.visible
             && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1141,6 +1141,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func setKeyboard(_ on: Bool) {
         if on {
+            guard !session.viewOnly else { return }
             game.releaseAll()
             virtualMouse.releaseAll()
             keyField.becomeFirstResponder()
@@ -1359,7 +1360,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        session.phase == .live && !session.os.isPhone ? .hidden() : nil
+        session.phase == .live && !session.viewOnly && !session.os.isPhone ? .hidden() : nil
     }
 
     @objc private func edgeTapMenu() {

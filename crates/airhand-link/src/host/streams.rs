@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use airhand_proto::datagram;
 #[cfg(test)]
 use airhand_proto::framing;
-use airhand_proto::handshake::PublicKey;
+use airhand_proto::handshake::{PublicKey, SessionMode};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
     QualitySettings, StreamView,
@@ -276,7 +276,7 @@ pub struct Admitted {
     pub audio: bool,
     pub view: Vec<StreamView>,
     pub privacy: bool,
-    pub terminal: bool,
+    pub mode: SessionMode,
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
 }
 
@@ -330,7 +330,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
-            terminal: r.intro.terminal,
+            mode: r.intro.mode,
             virtual_display: r.intro.virtual_display.map(|v| v.sanitized()),
         };
         info!(
@@ -380,14 +380,19 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        let (files, files_task) = Files::start(
-            session_id,
-            paths.clone(),
-            secured.files,
-            inc.file_limit,
-            HostPeer(Mutex::new(Some(out.clone()))),
-            inbox.files,
-        );
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看不接入文件通道。
+        let (files, files_task) = (admitted.mode != SessionMode::ViewOnly)
+            .then(|| {
+                Files::start(
+                    session_id,
+                    paths.clone(),
+                    secured.files,
+                    inc.file_limit,
+                    HostPeer(Mutex::new(Some(out.clone()))),
+                    inbox.files,
+                )
+            })
+            .unzip();
         let direct_debug = Arc::new(Mutex::new(crate::debug::HostDirectState::default()));
         let direct = inc.direct.as_ref().map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
@@ -410,7 +415,7 @@ impl HostStreams {
             session_id,
             control,
             bulk,
-            files: Some(files.clone()),
+            files: files.clone(),
             datagrams: (inbox.datagrams, secured.datagrams.opener),
             mic: (inbox.audio, secured.audio.opener),
             express,
@@ -429,8 +434,8 @@ impl HostStreams {
                 writer: Writer(writer),
                 reader,
                 direct,
-                files: Some(files),
-                _files_task: Some(files_task),
+                files,
+                _files_task: files_task,
                 started,
                 _registration: registration,
                 _relay_guard: relay.guard,

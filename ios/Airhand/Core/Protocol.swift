@@ -78,10 +78,12 @@ enum Commands {
     private static func cmd(_ name: String, _ sid: UInt32) -> JSON { ["cmd": name, "sid": sid] }
 
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false, virtualDisplay: VirtualDisplayConfig? = nil) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, virtualDisplay: VirtualDisplayConfig? = nil,
+                        viewOnly: Bool = false) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
+        if viewOnly { c["viewOnly"] = true }
         if let virtualDisplay { c["virtualDisplay"] = virtualDisplay.json }
         return c
     }

@@ -16,9 +16,10 @@ class ShareFilesActivity : Activity() {
         super.onCreate(savedInstanceState)
         val uris = sharedUris(intent)
         val app = application as AirhandApp
-        val session = app.session.value?.takeIf { it.canOfferFiles() }
+        val session = app.session.value
         val send: ((ClipFiles.OfferedFiles) -> Boolean)? = when {
-            session != null -> { files -> session.offerFiles(files) }
+            session?.viewOnly == true -> null
+            session?.canOfferFiles() == true -> { files -> session.offerFiles(files) }
             HostService.canOfferFiles() -> { files -> HostService.offerFiles(files) }
             else -> null
         }

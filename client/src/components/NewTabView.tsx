@@ -16,7 +16,7 @@ import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import {
-  DeviceOsIcon, IconBolt, IconClose, IconExternalLink, IconFolder, IconGridFilled,
+  DeviceOsIcon, IconBolt, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
   IconLock, IconPlay, IconPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 
@@ -70,7 +70,7 @@ export function NewTabView() {
 
   const openSessions = useMemo(() => {
     const map = new Map<string, RemoteSession>();
-    for (const s of sessions) if (isDesktop(s) && !map.has(s.code)) map.set(s.code, s);
+    for (const s of sessions) if (isDesktop(s) && !s.viewOnly && !map.has(s.code)) map.set(s.code, s);
     return map;
   }, [sessions]);
 
@@ -160,17 +160,29 @@ export function NewTabView() {
     void openSession(code, quality, buildCodeOpts());
   };
 
+  const connectViewOnlyByCode = () => {
+    if (!ready || busy || !online) return;
+    const quality = knownDevice?.local?.quality ?? presetSettings(DEFAULT_PRESET, codec);
+    void openSession(code, quality, { ...buildCodeOpts(), viewOnly: true });
+  };
+
   const connectTerminalByCode = () => {
     if (!ready || busy || !online) return;
     void openTerminal(code, buildCodeOpts());
   };
 
-  const enter = () => (draft.terminal ? connectTerminalByCode() : connectByCode());
+  const enter = () => (draft.mode === "terminal" ? connectTerminalByCode() : draft.mode === "viewOnly" ? connectViewOnlyByCode() : connectByCode());
 
   const connectRow = (row: UnifiedDevice) => {
     if (!row.code) return;
     store.patchDraft({ pairing: "", error: null });
     void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row));
+  };
+
+  const connectRowViewOnly = (row: UnifiedDevice) => {
+    if (!row.code) return;
+    store.patchDraft({ pairing: "", error: null });
+    void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true });
   };
 
   const connectRowTerminal = (row: UnifiedDevice) => {
@@ -316,11 +328,13 @@ export function NewTabView() {
                     row={row}
                     session={row.code ? openSessions.get(row.code) : undefined}
                     busy={busy}
-                    connectingDesktop={busy && !draft.terminal && code === row.code}
-                    connectingTerminal={busy && draft.terminal && code === row.code}
+                    connectingDesktop={busy && draft.mode === "desktop" && code === row.code}
+                    connectingViewOnly={busy && draft.mode === "viewOnly" && code === row.code}
+                    connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
                     onlineServer={online}
                     locale={locale}
                     onConnect={() => connectRow(row)}
+                    onViewOnly={() => connectRowViewOnly(row)}
                     onTerminal={() => connectRowTerminal(row)}
                   />
                 ))
@@ -465,7 +479,7 @@ export function NewTabView() {
                 disabled={!ready || busy || !online}
                 onClick={connectByCode}
               >
-                {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
+                {busy && draft.mode === "desktop" ? <span className="spinner" /> : <IconBolt size={18} />}
                 <span>
                   {busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}
                 </span>
@@ -474,10 +488,20 @@ export function NewTabView() {
                 type="button"
                 className="secondary-btn"
                 disabled={!ready || busy || !online}
+                title={t("connect.viewOnlyTip")}
+                onClick={connectViewOnlyByCode}
+              >
+                {busy && draft.mode === "viewOnly" ? <span className="spinner" /> : <IconEye size={18} />}
+                <span>{t("connect.viewOnly")}</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                disabled={!ready || busy || !online}
                 title={t("connect.terminalTip")}
                 onClick={connectTerminalByCode}
               >
-                {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}
+                {busy && draft.mode === "terminal" ? <span className="spinner" /> : <IconTerminal size={18} />}
                 <span>{t("connect.terminal")}</span>
               </button>
               {busy && (
@@ -500,26 +524,31 @@ function QuickDeviceRow({
   session,
   busy,
   connectingDesktop,
+  connectingViewOnly,
   connectingTerminal,
   onlineServer,
   locale,
   onConnect,
+  onViewOnly,
   onTerminal,
 }: {
   row: UnifiedDevice;
   session: RemoteSession | undefined;
   busy: boolean;
   connectingDesktop: boolean;
+  connectingViewOnly: boolean;
   connectingTerminal: boolean;
   onlineServer: boolean;
   locale: string;
   onConnect: () => void;
+  onViewOnly: () => void;
   onTerminal: () => void;
 }) {
   const t = useT();
   useSession(session);
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !busy && onlineServer && validCode && row.online !== false;
+  const canViewOnly = !busy && onlineServer && validCode && row.online !== false;
   const canTerminal = !busy && onlineServer && validCode && row.online !== false;
 
   const statusKind = session
@@ -611,6 +640,19 @@ function QuickDeviceRow({
         >
           {connectingDesktop ? <span className="spinner tiny" /> : <IconPlay size={11} />}
           <span>{t(session ? "home.switch" : "home.connect")}</span>
+        </button>
+        <button
+          type="button"
+          className="newtab-term-btn"
+          disabled={!canViewOnly}
+          title={t("connect.viewOnly")}
+          aria-label={t("connect.viewOnly")}
+          onClick={(e) => {
+            e.stopPropagation();
+            onViewOnly();
+          }}
+        >
+          {connectingViewOnly ? <span className="spinner tiny" /> : <IconEye size={14} />}
         </button>
         <button
           type="button"

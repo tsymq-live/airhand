@@ -192,9 +192,54 @@ pub struct ControllerIntro {
     #[n(6)]
     pub privacy: bool,
     #[n(7)]
-    pub terminal: bool,
+    pub mode: SessionMode,
     #[n(8)]
     pub virtual_display: Option<crate::session::VirtualDisplayConfig>,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（false）、终端（true）的编码，仅观看用整数：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Desktop,
+    Terminal,
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
+}
+
+impl<C> Encode<C> for SessionMode {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match self {
+            Self::Desktop => e.bool(false)?,
+            Self::Terminal => e.bool(true)?,
+            Self::ViewOnly => e.u8(3)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for SessionMode {
+    fn decode(
+        d: &mut minicbor::Decoder<'b>,
+        _ctx: &mut C,
+    ) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == minicbor::data::Type::Bool {
+            return Ok(if d.bool()? {
+                Self::Terminal
+            } else {
+                Self::Desktop
+            });
+        }
+        match d.u8()? {
+            3 => Ok(Self::ViewOnly),
+            _ => Err(minicbor::decode::Error::message("unknown session mode")),
+        }
+    }
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]

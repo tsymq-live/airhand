@@ -140,6 +140,8 @@ pub struct Controller {
     pub safety: Option<String>,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

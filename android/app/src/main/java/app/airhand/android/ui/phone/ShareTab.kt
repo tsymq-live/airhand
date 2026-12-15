@@ -125,7 +125,7 @@ fun ShareTab(
     onCodeChange: (String) -> Unit,
     connectError: Pair<String?, String>?,
     onClearConnectError: () -> Unit,
-    onConnect: (String) -> Unit,
+    onConnect: (String, RemoteSession.Mode) -> Unit,
     onOpenTerminal: (String) -> Unit,
     onCloseTerminal: () -> Unit,
 ) {
@@ -199,6 +199,7 @@ fun ShareTab(
             ActiveSessionCard(
                 name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                 os = s.hostOs.collectAsState().value,
+                status = stringResource(if (s.viewOnly) R.string.view_only else R.string.session_active),
                 onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                 onDisconnect = { app.endSession(s) },
             )
@@ -228,6 +229,7 @@ fun ShareTab(
                 connectError = connectError,
                 onClearConnectError = onClearConnectError,
                 busyCode = busyCode,
+                sessionMode = session?.mode,
                 termBusyCode = termBusyCode,
                 onConnect = onConnect,
                 onOpenTerminal = onOpenTerminal,
@@ -407,7 +409,8 @@ fun ShareTab(
                                 Column(Modifier.weight(1f)) {
                                     Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
                                     Text(
-                                        "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                        (if (v.viewOnly) stringResource(R.string.view_only) + " · " else "") +
+                                            "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -453,6 +456,7 @@ fun ShareTab(
                 connectError = connectError,
                 onClearConnectError = onClearConnectError,
                 busyCode = busyCode,
+                sessionMode = session?.mode,
                 termBusyCode = termBusyCode,
                 onConnect = onConnect,
                 onOpenTerminal = onOpenTerminal,
@@ -591,28 +595,34 @@ private fun ConnectCodeCard(
     connectError: Pair<String?, String>?,
     onClearConnectError: () -> Unit,
     busyCode: String?,
+    sessionMode: RemoteSession.Mode?,
     termBusyCode: String?,
-    onConnect: (String) -> Unit,
+    onConnect: (String, RemoteSession.Mode) -> Unit,
     onOpenTerminal: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
+    val settings by app.settings.flow.collectAsState()
+    val desktopMode = if (settings.preferViewOnly) RemoteSession.Mode.VIEW_ONLY else RemoteSession.Mode.CONTROL
+    val selected = if (settings.preferTerminal) null else desktopMode
     val codeFocus = remember { FocusRequester() }
     val clipHasText = rememberClipHasText()
     val idle = busyCode == null && termBusyCode == null
 
-    fun go(c: String) {
+    fun go(c: String, mode: RemoteSession.Mode? = selected) {
         focus.clearFocus()
-        if (preferTerminal) onOpenTerminal(c) else onConnect(c)
+        if (mode == null) onOpenTerminal(c) else onConnect(c, mode)
     }
 
-    fun choose(terminalMode: Boolean) {
-        if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
+    fun choose(mode: RemoteSession.Mode?) {
+        if (selected != mode) {
+            app.updateSettings {
+                it.copy(preferTerminal = mode == null, preferViewOnly = mode == RemoteSession.Mode.VIEW_ONLY)
+            }
+        }
         if (code.length == 6) {
-            focus.clearFocus()
-            if (terminalMode) onOpenTerminal(code) else onConnect(code)
+            go(code, mode)
         } else {
             runCatching { codeFocus.requestFocus() }
         }
@@ -747,53 +757,41 @@ private fun ConnectCodeCard(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val connectEnabled = termBusyCode == null
-                val terminalEnabled = busyCode == null
-                ModeButton(
-                    primary = !preferTerminal,
-                    enabled = connectEnabled,
-                    onClick = {
-                        if (busyCode != null) app.endSession() else choose(false)
-                    },
-                    modifier = Modifier.weight(1.35f),
-                ) {
-                    if (busyCode != null) {
-                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                        Spacer(Modifier.width(7.dp))
-                        Text(stringResource(R.string.connecting), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    } else {
-                        Icon(
-                            Icons.Outlined.DesktopWindows,
-                            null,
-                            Modifier.size(18.dp),
-                            tint = if (!preferTerminal) LocalContentColor.current else MaterialTheme.colorScheme.primary.copy(alpha = if (connectEnabled) 1f else 0.38f),
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(stringResource(R.string.connect), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val modes = listOf(
+                    null to R.string.terminal,
+                    RemoteSession.Mode.VIEW_ONLY to R.string.view_only,
+                    RemoteSession.Mode.CONTROL to R.string.control,
+                )
+                for ((mode, label) in modes) {
+                    val busy = if (mode == null) termBusyCode != null else busyCode != null && sessionMode == mode
+                    ModeButton(
+                        primary = selected == mode,
+                        enabled = idle || busy,
+                        onClick = {
+                            if (busy) {
+                                if (mode == null) app.endTerminal() else app.endSession()
+                            } else {
+                                choose(mode)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        } else {
+                            Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
-                ModeButton(
-                    primary = preferTerminal,
-                    enabled = terminalEnabled,
-                    onClick = {
-                        if (termBusyCode != null) app.endTerminal() else choose(true)
-                    },
-                    modifier = Modifier.weight(0.95f),
-                ) {
-                    if (termBusyCode != null) {
-                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                    } else {
-                        Icon(
-                            Icons.Outlined.Terminal,
-                            null,
-                            Modifier.size(18.dp),
-                            tint = if (preferTerminal) LocalContentColor.current else MaterialTheme.colorScheme.primary.copy(alpha = if (terminalEnabled) 1f else 0.38f),
-                        )
-                    }
-                    Spacer(Modifier.width(7.dp))
-                    Text(stringResource(R.string.terminal), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            }
+            if (selected == RemoteSession.Mode.VIEW_ONLY) {
+                Text(
+                    stringResource(R.string.view_only_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
             }
         }
     }
@@ -808,7 +806,7 @@ private fun ModeButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(13.dp)
-    val pad = PaddingValues(horizontal = 12.dp)
+    val pad = PaddingValues(horizontal = 4.dp)
     if (primary) {
         Button(
             onClick = onClick,

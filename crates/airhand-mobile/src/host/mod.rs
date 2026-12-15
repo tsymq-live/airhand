@@ -132,6 +132,8 @@ pub(crate) struct ControllerView {
     pub safety: String,
     #[serde(rename = "justPaired")]
     pub just_paired: bool,
+    #[serde(rename = "viewOnly")]
+    pub view_only: bool,
 }
 
 impl Shared {
@@ -176,6 +178,7 @@ impl Shared {
                 ip: ip.to_string(),
                 safety: admitted.safety.clone(),
                 just_paired: admitted.admission == Admission::Paired,
+                view_only: admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly,
             });
         self.report_controllers();
     }
@@ -461,10 +464,11 @@ mod tests {
             ip: "1.2.3.4".into(),
             safety: "482-913".into(),
             just_paired: true,
+            view_only: true,
         };
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
-            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true })
+            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true, "viewOnly": true })
         );
     }
 

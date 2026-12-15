@@ -14,7 +14,7 @@ import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconChevron, IconClipboard, IconClose, IconController, IconCpu,
+  IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconEye,
   IconFit, IconGamepad, IconKeyboard, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
@@ -179,6 +179,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          {s.viewOnly && (
+            <span className="badge" title={t("connect.viewOnlyTip")}>
+              <IconEye size={14} /><span>{t("connect.viewOnly")}</span>
+            </span>
+          )}
           <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
           {s.toolbarNotices.length > 0 && (
             <div className="menu-anchor">
@@ -268,39 +273,43 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
-              <IconKeyboard size={16} /><span>{t(s.hostActions.length > 0 ? "session.systemKeysShort" : "session.shortcutsShort")}</span>
-            </button>
-            {menu === "keys" && (
-              <Dropdown onClose={closeMenu}>
-                {s.hostActions.length > 0
-                  ? s.hostActions.map((a) => <button key={a} className="dd-item" onClick={() => { s.sendSystem(a); closeMenu(); s.focus(); }}>{t(`action.${a}` as const)}</button>)
-                  : combosFor(s.hostPlatform, s.hostOs).map((c) => <button key={c.label} className="dd-item" onClick={() => { s.sendCombo(c.keys); closeMenu(); s.focus(); }}>{t(c.label)}</button>)}
-                <ShortcutPicker s={s} />
-                {s.hostPlatform === "mac" && (
-                  <><div className="dd-sep" /><MenuToggle label={t("session.swapCtrlCommand")} checked={s.swapCtrlCommand} onChange={(v) => { s.setSwapCtrlCommand(v); closeMenu(); s.focus(); }} /></>
-                )}
-              </Dropdown>
-            )}
-          </div>
+          {!s.viewOnly && (
+            <div className="menu-anchor">
+              <button className={`tb-btn ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
+                <IconKeyboard size={16} /><span>{t(s.hostActions.length > 0 ? "session.systemKeysShort" : "session.shortcutsShort")}</span>
+              </button>
+              {menu === "keys" && (
+                <Dropdown onClose={closeMenu}>
+                  {s.hostActions.length > 0
+                    ? s.hostActions.map((a) => <button key={a} className="dd-item" onClick={() => { s.sendSystem(a); closeMenu(); s.focus(); }}>{t(`action.${a}` as const)}</button>)
+                    : combosFor(s.hostPlatform, s.hostOs).map((c) => <button key={c.label} className="dd-item" onClick={() => { s.sendCombo(c.keys); closeMenu(); s.focus(); }}>{t(c.label)}</button>)}
+                  <ShortcutPicker s={s} />
+                  {s.hostPlatform === "mac" && (
+                    <><div className="dd-sep" /><MenuToggle label={t("session.swapCtrlCommand")} checked={s.swapCtrlCommand} onChange={(v) => { s.setSwapCtrlCommand(v); closeMenu(); s.focus(); }} /></>
+                  )}
+                </Dropdown>
+              )}
+            </div>
+          )}
 
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "clipboard" ? "on" : ""}`} title={t("session.clipboard")} onClick={() => toggleMenu("clipboard")}>
-              <IconClipboard size={16} /><span>{t("session.clipboard")}</span>{s.clipboardSync && <span className="tb-dot" />}
-            </button>
-            {menu === "clipboard" && (
-              <Dropdown onClose={closeMenu}>
-                <MenuToggle
-                  checked={s.clipboardSync} onChange={(v) => s.setClipboardSync(v)}
-                  label={<>{t("session.clipSync")}<span className="muted small block">{t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}</span><span className="muted small block">{t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}</span></>}
-                />
-                <button className="dd-item" onClick={() => { closeMenu(); void typeClipboard(); }}>
-                  <span>{t("session.clipType")}<span className="muted small block">{t("session.clipTypeHint")}</span></span>
-                </button>
-              </Dropdown>
-            )}
-          </div>
+          {!s.viewOnly && (
+            <div className="menu-anchor">
+              <button className={`tb-btn ${menu === "clipboard" ? "on" : ""}`} title={t("session.clipboard")} onClick={() => toggleMenu("clipboard")}>
+                <IconClipboard size={16} /><span>{t("session.clipboard")}</span>{s.clipboardSync && <span className="tb-dot" />}
+              </button>
+              {menu === "clipboard" && (
+                <Dropdown onClose={closeMenu}>
+                  <MenuToggle
+                    checked={s.clipboardSync} onChange={(v) => s.setClipboardSync(v)}
+                    label={<>{t("session.clipSync")}<span className="muted small block">{t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}</span><span className="muted small block">{t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}</span></>}
+                  />
+                  <button className="dd-item" onClick={() => { closeMenu(); void typeClipboard(); }}>
+                    <span>{t("session.clipType")}<span className="muted small block">{t("session.clipTypeHint")}</span></span>
+                  </button>
+                </Dropdown>
+              )}
+            </div>
+          )}
 
           <div className="menu-anchor">
             <button className={`tb-btn ${menu === "audio" ? "on" : ""}`} title={audioPlaybackWarn ? audioHint(s) : s.hostMuteFailed ? t("audio.hostMuteFailed") : s.audioEnabled ? t("session.sound") : t("session.soundMuted")} onClick={() => toggleMenu("audio")}>
@@ -310,7 +319,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "audio" && (
               <Dropdown onClose={closeMenu} className="audio-menu">
                 <MenuToggle checked={s.audioEnabled} onChange={(v) => s.setAudioEnabled(v)} label={<>{t("session.playSound")}<span className="muted small block">{audioHint(s)}</span></>} />
-                {s.hostMute !== null && (
+                {!s.viewOnly && s.hostMute !== null && (
                   <MenuToggle
                     checked={s.hostMute}
                     onChange={(v) => s.setHostMute(v)}
@@ -332,7 +341,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>
 
-          {s.micState !== null && s.micState !== "unsupported" && (
+          {!s.viewOnly && s.micState !== null && s.micState !== "unsupported" && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "mic" ? "on" : ""}`} title={s.micLive ? t("session.micOn") : t("session.mic")} onClick={() => toggleMenu("mic")}>
                 {s.micEnabled ? <IconMic size={16} /> : <IconMicOff size={16} />}<span>{t("session.micShort")}</span>
@@ -346,7 +355,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {(s.virtualDisplayState !== null || s.privacyState !== null) && (
+          {!s.viewOnly && (s.virtualDisplayState !== null || s.privacyState !== null) && (
             <div className="menu-anchor">
               <button
                 className={`tb-btn ${menu === "privacy" || virtualActive(s) || privacyActive(s) ? "on" : ""}`}
@@ -361,7 +370,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
+          {!s.viewOnly && s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "gamepad" ? "on" : ""}`} title={pads.length > 0 && s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")} onClick={() => toggleMenu("gamepad")}>
                 <IconController size={16} /><span>{t("session.gamepad")}</span>
@@ -386,7 +395,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+          {!s.viewOnly && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`} title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })} onClick={() => toggleMenu("mouse")}>
                 <MouseIcon size={16} /><span>{t("mouse.title")}</span>
@@ -410,6 +419,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         onDragOver={(e) => {
           if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (!s.clipboardSync) { e.dataTransfer.dropEffect = "none"; return; }
           e.preventDefault(); e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
         }}
@@ -417,6 +427,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         onDrop={(e) => {
           if (api.kind !== "web" || !live) return;
           e.preventDefault(); setDropping(false);
+          if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
@@ -684,10 +695,15 @@ function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose
 
 function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPick: () => void }) {
   useSession(s);
+  const t = useT();
   const title = useSessionTitle(s);
   return (
     <button className={`dd-item ${active ? "active" : ""}`} onClick={onPick}>
-      <span className="dd-main"><span className={`dot ${s.state}`} /><span className="ellipsis">{title}</span></span>
+      <span className="dd-main">
+        <span className={`dot ${s.state}`} />
+        <span className="ellipsis">{title}</span>
+        {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
+      </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>
   );

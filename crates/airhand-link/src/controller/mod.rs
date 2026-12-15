@@ -404,6 +404,9 @@ pub struct ConnectOptions {
     pub privacy: bool,
     #[serde(default)]
     pub terminal: bool,
+    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    #[serde(default)]
+    pub view_only: bool,
     #[serde(default)]
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
     #[serde(default)]
@@ -700,10 +703,20 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy,
+            opts.privacy && !opts.view_only,
         );
-        intro.terminal = opts.terminal;
-        intro.virtual_display = opts.virtual_display.map(|v| v.sanitized());
+        use airhand_proto::handshake::SessionMode;
+        intro.mode = match (opts.terminal, opts.view_only) {
+            (false, false) => SessionMode::Desktop,
+            (true, false) => SessionMode::Terminal,
+            (false, true) => SessionMode::ViewOnly,
+            (true, true) => return Err(Problem::failed("conflicting session modes")),
+        };
+        intro.virtual_display = if opts.view_only {
+            None
+        } else {
+            opts.virtual_display.map(|v| v.sanitized())
+        };
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,

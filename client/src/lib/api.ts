@@ -190,6 +190,8 @@ export interface ConnectOptions {
   view?: StreamView[];
   privacy?: boolean;
   terminal?: boolean;
+  /** 仅观看：从握手开始就不接受任何远程操作。 */
+  viewOnly?: boolean;
   virtualDisplay?: VirtualDisplayConfig;
   nativeDecode?: Codec[];
 }
@@ -586,6 +588,7 @@ export interface HostControllerView {
   ip: string;
   safety: string | null;
   terminal: boolean;
+  viewOnly: boolean;
 }
 
 export interface HostPermissionsView {
@@ -924,6 +927,7 @@ export interface RemoteOpenRequest {
     name?: string;
     os?: string;
     overrideQuality?: boolean;
+    viewOnly?: boolean;
   };
 }
 

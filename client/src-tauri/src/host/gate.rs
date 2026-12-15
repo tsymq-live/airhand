@@ -104,7 +104,8 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
-                terminal: a.terminal,
+                terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
+                view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly,
             });
         });
     }

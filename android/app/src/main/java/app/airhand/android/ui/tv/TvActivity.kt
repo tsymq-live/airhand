@@ -175,7 +175,7 @@ private fun TvHome(onSettings: (Boolean) -> Unit) {
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = true, pairing = c)
+            app.startSession(target, RemoteSession.Mode.TV, pairing = c)
             return
         }
         val parsed = Code.parse(c) ?: run {
@@ -183,7 +183,7 @@ private fun TvHome(onSettings: (Boolean) -> Unit) {
             return
         }
         error = null
-        app.startSession(parsed, viewOnly = true)
+        app.startSession(parsed, RemoteSession.Mode.TV)
     }
 
     fun type(d: Char) {
@@ -361,7 +361,7 @@ private fun TvHome(onSettings: (Boolean) -> Unit) {
                                     app.endSession()
                                 } else {
                                     error = null
-                                    app.startSession(d.code, viewOnly = true, hostKey = d.hostKey)
+                                    app.startSession(d.code, mode = RemoteSession.Mode.TV, hostKey = d.hostKey)
                                 }
                             }
                         }
@@ -380,7 +380,7 @@ private fun TvHome(onSettings: (Boolean) -> Unit) {
                                     app.endSession()
                                 } else {
                                     error = null
-                                    app.startSession(d.code, viewOnly = true, hostKey = d.hostKey, resume = d.resume)
+                                    app.startSession(d.code, mode = RemoteSession.Mode.TV, hostKey = d.hostKey, resume = d.resume)
                                 }
                             }
                         }

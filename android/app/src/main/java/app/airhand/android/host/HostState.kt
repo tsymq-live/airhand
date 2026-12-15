@@ -12,6 +12,7 @@ data class Viewer(
     val ip: String,
     val safety: String,
     val justPaired: Boolean = false,
+    val viewOnly: Boolean = false,
 )
 
 data class HostStatus(

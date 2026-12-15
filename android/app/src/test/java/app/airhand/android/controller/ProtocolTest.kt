@@ -160,6 +160,10 @@ class ProtocolTest {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
+        val viewer = Commands.connect("123456", null, q, viewOnly = true)
+        assertTrue(viewer.getBoolean("viewOnly"))
+        assertFalse(viewer.has("terminal"))
+        assertFalse(Commands.connect("123456", null, q).has("viewOnly"))
     }
 
     @Test

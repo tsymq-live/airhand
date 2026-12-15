@@ -203,7 +203,7 @@ fun PhoneSession(
     val preferredTouchMode by session.preferredTouchMode.collectAsState()
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
-    val actions = hello?.actions ?: emptyList()
+    val actions = if (session.viewOnly) emptyList() else hello?.actions ?: emptyList()
 
     var mode by remember(session.code, os, preferredTouchMode) {
         mutableStateOf(
@@ -237,11 +237,11 @@ fun PhoneSession(
     DisposableEffect(Unit) { onDispose { releaseVirtualMouse() } }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameOn = !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -265,7 +265,7 @@ fun PhoneSession(
     LaunchedEffect(gm) {
         view.gestures.cancel()
         view.gestures.mode = gm
-        view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
+        view.showCursor = !session.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
     val imeVisible = WindowInsets.isImeVisible
@@ -278,7 +278,7 @@ fun PhoneSession(
         if (imeWasVisible && !imeVisible && !customPanel) keyboardOpen.value = false
         imeWasVisible = imeVisible
     }
-    val inputBar = keyboardOpen.value
+    val inputBar = !session.viewOnly && keyboardOpen.value
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     BackHandler(enabled = inputBar && !imeVisible && !menu && editor == null) { keyboardOpen.value = false }
@@ -331,8 +331,12 @@ fun PhoneSession(
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
-        val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +
+        val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
+            val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
+            it.key to Messages.notice(ctx, n, os)
+        } +
             listOfNotNull(
+                if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
@@ -920,6 +924,7 @@ private fun MainMenu(
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
+                if (session.viewOnly) stringResource(R.string.view_only) else null,
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                 stats?.let { "${it.fps.roundToInt()} fps" },
@@ -949,7 +954,7 @@ private fun MainMenu(
         maxItemsInEachRow = 4,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -974,10 +979,12 @@ private fun MainMenu(
         val cell = Modifier.weight(1f)
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn && audioOn) || hostMute?.on == true) { onPage(Page.AUDIO) }
-        Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-        Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-        Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        if (!session.viewOnly) {
+            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
+            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
+            Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+            Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        }
     }
 }
 

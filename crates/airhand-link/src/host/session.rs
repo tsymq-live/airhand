@@ -26,6 +26,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airhand_proto::handshake::SessionMode;
 use airhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, StreamView};
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -155,6 +156,16 @@ impl std::fmt::Debug for Request {
             Self::Terminal(v) => f.debug_tuple("Terminal").field(v).finish(),
             Self::UnlockPin(_) => f.write_str("UnlockPin([REDACTED])"),
         }
+    }
+}
+
+impl Request {
+    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    fn allowed_for_viewer(&self) -> bool {
+        matches!(
+            self,
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+        )
     }
 }
 
@@ -364,8 +375,7 @@ where
         platform: platform.debug_source(),
     });
     let _debug_guard = inc.debug.register(session_id, collector);
-    let mut terms = admitted
-        .terminal
+    let mut terms = (admitted.mode == SessionMode::Terminal)
         .then(|| platform.terminals())
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
@@ -413,8 +423,9 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
+    let view_only = admitted.mode == SessionMode::ViewOnly;
     incoming.set_acks(platform.acks());
-    if let Some(mic) = platform.mic() {
+    if !view_only && let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
     platform
@@ -422,8 +433,12 @@ async fn drive<P: Platform>(
             settings: admitted.settings,
             audio: admitted.audio,
             view: admitted.view.clone(),
-            privacy: admitted.privacy,
-            virtual_display: admitted.virtual_display,
+            privacy: !view_only && admitted.privacy,
+            virtual_display: if view_only {
+                None
+            } else {
+                admitted.virtual_display
+            },
         })
         .await?;
     info!(session_id, "session started");
@@ -454,6 +469,7 @@ async fn drive<P: Platform>(
             req = incoming.recv(), if *confirmed => {
                 match req {
                     None => return Ok(()),
+                    Some(req) if view_only && !req.allowed_for_viewer() => {}
                     Some(Request::Terminal(r)) => match terms {
                         Some(t) => t.handle(r).await,
                         None => super::terminal::unavailable(out, &r),
@@ -583,7 +599,7 @@ mod tests {
             audio: true,
             view: Vec::new(),
             privacy: false,
-            terminal: false,
+            mode: SessionMode::Desktop,
             virtual_display: None,
         }
     }
@@ -595,6 +611,10 @@ mod tests {
     }
 
     fn unconfirmed(admission: Admission) -> Harness {
+        with_intro(admitted(admission))
+    }
+
+    fn with_intro(intro: Admitted) -> Harness {
         let log = Log::default();
         let (to_host, control_in) = mpsc::channel(16);
         let (events_tx, events) = mpsc::channel(16);
@@ -616,7 +636,7 @@ mod tests {
             let mut confirmed = false;
             drive(
                 7,
-                &admitted(admission),
+                &intro,
                 &mut platform,
                 &out,
                 &mut incoming,
@@ -706,6 +726,69 @@ mod tests {
             assert!(h.log.take().is_empty());
             assert!(h.task.await.unwrap().is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn view_only_accepts_media_but_no_control_requests() {
+        let mut h = with_intro(Admitted {
+            mode: SessionMode::ViewOnly,
+            privacy: true, // 即使控制端在握手里要求防窥也不执行。
+            virtual_display: Some(airhand_proto::session::VirtualDisplayConfig {
+                on: true,
+                width: 1920,
+                height: 1080,
+            }),
+            ..admitted(Admission::Known)
+        });
+        h.confirm();
+        h.settle().await;
+        for msg in [
+            ControllerMsg::Input {
+                t: 0,
+                events: click(),
+            },
+            ControllerMsg::Clipboard { text: "hi".into() },
+            ControllerMsg::Privacy { on: true },
+            ControllerMsg::HostMute { on: true },
+            ControllerMsg::VirtualDisplay {
+                on: true,
+                width: 1920,
+                height: 1080,
+            },
+            ControllerMsg::Mic { enabled: true },
+            ControllerMsg::UnlockPin { pin: "1234".into() },
+            ControllerMsg::View {
+                streams: vec![StreamView::display(1)],
+            },
+            ControllerMsg::Settings(fast()),
+            ControllerMsg::Audio { enabled: false },
+            ControllerMsg::RequestKeyframe {
+                stream: 0,
+                after: 3,
+            },
+        ] {
+            h.send(msg).await;
+        }
+        h.settle().await;
+        assert_eq!(
+            h.log.take(),
+            [
+                Call::Start(Start {
+                    settings: QualitySettings::default(),
+                    audio: true,
+                    view: Vec::new(),
+                    privacy: false,
+                    virtual_display: None,
+                }),
+                Call::Confirmed,
+                Call::Request(Request::View(vec![StreamView::display(1)])),
+                Call::Request(Request::Settings(fast().sanitized())),
+                Call::Request(Request::Audio(false)),
+                Call::Request(Request::Keyframe(Some((0, 3)))),
+            ]
+        );
+        drop(h.to_host);
+        assert!(h.task.await.unwrap().is_ok());
     }
 
     #[tokio::test]

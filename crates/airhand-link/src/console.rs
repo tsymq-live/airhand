@@ -971,8 +971,9 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
+                // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
+                    Some(new) if !opts.terminal && !opts.view_only => Frontend::Desktop {
                         clipboard: new(),
                         sync: clipboard,
                     },

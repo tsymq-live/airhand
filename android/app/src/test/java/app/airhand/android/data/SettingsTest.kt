@@ -23,6 +23,13 @@ class SettingsTest {
     }
 
     @Test
+    fun viewOnlyIsOptInAndRemembered() {
+        assertFalse(Settings.parse(JSONObject()).preferViewOnly)
+        val viewer = Settings(preferViewOnly = true)
+        assertEquals(viewer, Settings.parse(viewer.toJson()))
+    }
+
+    @Test
     fun localCursorIsOnByDefaultAndRemembered() {
         assertTrue(Settings().localCursor)
         assertTrue(Settings.parse(JSONObject().put("navKeys", false)).localCursor)

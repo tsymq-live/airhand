@@ -173,48 +173,43 @@ struct ShareView: View {
                     ConnectErrorBanner(message: e)
                         .transition(.opacity)
                 }
-                HStack(spacing: 10) {
-                    let ready = Code.parse(digits) != nil
-                    let preferTerminal = app.settings.preferTerminal
-                    Button {
-                        if connecting { app.closeSession() } else { choose(terminal: false) }
-                    } label: {
-                        HStack(spacing: 7) {
-                            if connecting {
-                                ProgressView().tint(preferTerminal ? Theme.accent : .white)
-                            } else {
-                                Image(systemName: "desktopcomputer")
-                                    .foregroundStyle(preferTerminal ? Theme.accent : Color.white)
-                            }
-                            Text(connecting ? L.t("connecting") : L.t("connect"))
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: !preferTerminal, enabled: ready))
-                    Button {
-                        if connectingTerminal { app.closeTerminal() } else { choose(terminal: true) }
-                    } label: {
-                        HStack(spacing: 7) {
-                            if connectingTerminal {
-                                ProgressView().tint(preferTerminal ? .white : Theme.accent)
-                            } else {
-                                Image(systemName: "terminal")
-                                    .foregroundStyle(preferTerminal ? Color.white : Theme.accent)
-                            }
-                            Text(L.t("terminal"))
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: preferTerminal, enabled: ready, compact: true))
+                HStack(spacing: 6) {
+                    modeButton("terminal", terminal: true)
+                    modeButton("view_only", viewOnly: true)
+                    modeButton("control")
+                }
+                if app.settings.preferViewOnly && !app.settings.preferTerminal {
+                    Text(L.t("view_only_hint"))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.sub)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    private func choose(terminal: Bool) {
-        if app.settings.preferTerminal != terminal { app.settings.preferTerminal = terminal }
-        if Code.parse(digits) != nil { submit() } else { focused = true }
+    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false) -> some View {
+        let primary = app.settings.preferTerminal == terminal && (terminal ? true : app.settings.preferViewOnly == viewOnly)
+        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly
+        return Button {
+            if busy {
+                if terminal { app.closeTerminal() } else { app.closeSession() }
+                return
+            }
+            var settings = app.settings
+            settings.preferTerminal = terminal
+            settings.preferViewOnly = viewOnly
+            app.settings = settings
+            if Code.parse(digits) != nil { submit() } else { focused = true }
+        } label: {
+            if busy {
+                ProgressView().tint(primary ? .white : Theme.accent).accessibilityLabel(L.t("connecting"))
+            } else {
+                Text(L.t(label)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .buttonStyle(ModeButtonStyle(primary: primary, enabled: Code.parse(digits) != nil))
     }
 
     private func onDigits(_ v: String) {
@@ -231,7 +226,7 @@ struct ShareView: View {
         }
         focused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code) }
+        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code, viewOnly: app.settings.preferViewOnly) }
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
@@ -456,7 +451,7 @@ struct ShareView: View {
                                             .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
                                     }
                                 }
-                                Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
+                                Text("\(v.viewOnly ? "\(L.t("view_only")) · " : "")\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
                             }
                             Spacer()
                         }
@@ -507,7 +502,7 @@ private struct ModeButtonStyle: ButtonStyle {
         return configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(primary ? Color.white : Theme.text)
-            .padding(.horizontal, compact ? 16 : 14)
+            .padding(.horizontal, compact ? 16 : 8)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: 46)
             .frame(minWidth: compact ? 104 : nil)
             .fixedSize(horizontal: compact, vertical: false)

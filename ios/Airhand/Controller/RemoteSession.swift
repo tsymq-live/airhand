@@ -78,7 +78,8 @@ final class RemoteSession {
         return OsKind.of(hostOs)
     }
 
-    var viewOnly: Bool { os == .ios }
+    let requestedViewOnly: Bool
+    var viewOnly: Bool { requestedViewOnly || os == .ios }
 
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private let client: ControllerClient
@@ -108,11 +109,14 @@ final class RemoteSession {
     @ObservationIgnored private var virtualDisplayPref = false
     @ObservationIgnored private var virtualDisplayTouched = false
     @ObservationIgnored private var virtualDisplayWanted = false
+    @ObservationIgnored private var matchScreenPref: PhoneScreenMode?
     @ObservationIgnored private var matchScreenTouched = false
     @ObservationIgnored private var lastSentVirtualRes: ScreenResolution?
     @ObservationIgnored private var screenResWork: DispatchWorkItem?
     @ObservationIgnored private var portraitAuto = PortraitAutoState()
     @ObservationIgnored private var micPref = false
+    @ObservationIgnored private var clipboardSyncPref = true
+    @ObservationIgnored private var gamepadPref = true
     @ObservationIgnored private var swapCtrlCommandPref: Bool?
     @ObservationIgnored private var preferredDisplayName: String?
     @ObservationIgnored private var prefsUpdatedAt: Int64 = 0
@@ -126,7 +130,8 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, initialPrefs: DevicePrefs? = nil) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, initialPrefs: DevicePrefs? = nil, viewOnly: Bool = false) {
+        self.requestedViewOnly = viewOnly
         self.app = app
         self.client = app.controller
         self.code = code
@@ -139,27 +144,30 @@ final class RemoteSession {
         let initialHostName = savedDevice?.title ?? Code.format(code)
         let initialHostOs = savedDevice?.hostOs ?? ""
         let initialOs = OsKind.of(initialHostOs)
-        let isViewOnly = initialOs == .ios
+        let isViewOnly = viewOnly || initialOs == .ios
         hostName = initialHostName
         hostOs = initialHostOs
         audioOn = merged?.audio ?? app.settings.audio
         avSyncOn = merged?.avSync ?? app.settings.avSync
-        clipboardSync = merged?.clipboardSync ?? true
-        gamepadEnabled = merged?.gamepad ?? true
+        clipboardSyncPref = merged?.clipboardSync ?? true
+        clipboardSync = viewOnly ? false : clipboardSyncPref
+        gamepadPref = merged?.gamepad ?? true
+        gamepadEnabled = viewOnly ? false : gamepadPref
         preferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
         preferredTouchMode = merged?.touchMode
         privacyPref = merged?.privacy ?? false
-        privacyWanted = privacyPref
+        privacyWanted = isViewOnly ? false : privacyPref
         let savedRes = VirtualDisplayRes.sanitize(width: merged?.virtualWidth, height: merged?.virtualHeight)
         virtualDisplayTouched = merged?.virtualDisplay != nil || savedRes != nil
         virtualDisplayPref = merged?.virtualDisplay ?? false
-        matchScreenTouched = merged?.virtualMatchScreen != nil
-        let initialMatch: PhoneScreenMode = isViewOnly ? .off : (merged?.virtualMatchScreen ?? app.settings.matchPhoneScreen)
+        matchScreenPref = merged?.virtualMatchScreen
+        matchScreenTouched = matchScreenPref != nil
+        let initialMatch: PhoneScreenMode = isViewOnly ? .off : (matchScreenPref ?? app.settings.matchPhoneScreen)
         matchScreenMode = initialMatch
         activeMatchScreenMode = initialMatch
         screenSizePx = isViewOnly ? nil : ScreenMetrics.initialSizePx()
-        let autoStartFromGlobalMatch = merged?.virtualMatchScreen == nil && app.settings.matchPhoneScreen.enabled && !isViewOnly && !initialOs.isPhone
-        virtualDisplayWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
+        let autoStartFromGlobalMatch = matchScreenPref == nil && app.settings.matchPhoneScreen.enabled && !isViewOnly && !initialOs.isPhone
+        virtualDisplayWanted = isViewOnly ? false : (virtualDisplayPref || privacyPref || autoStartFromGlobalMatch)
         linkedScreenMode = (!isViewOnly && !initialOs.isPhone && initialMatch.enabled && virtualDisplayWanted) ? initialMatch : .off
         virtualWidth = savedRes?.width ?? 0
         virtualHeight = savedRes?.height ?? 0
@@ -217,12 +225,12 @@ final class RemoteSession {
             virtualDisplay: hasVirtual ? virtualDisplayPref : nil,
             virtualWidth: vRes?.width,
             virtualHeight: vRes?.height,
-            virtualMatchScreen: matchScreenTouched ? matchScreenMode : nil,
+            virtualMatchScreen: matchScreenTouched ? (viewOnly ? matchScreenPref : matchScreenMode) : nil,
             audio: audioOn,
             avSync: avSyncOn,
             mic: micPref,
-            clipboardSync: clipboardSync,
-            gamepad: gamepadEnabled,
+            clipboardSync: clipboardSyncPref,
+            gamepad: gamepadPref,
             quality: quality,
             codec: preferredCodec ?? "",
             swapCtrlCommand: swapCtrlCommandPref,
@@ -279,7 +287,7 @@ final class RemoteSession {
         prefsUpdatedAt = latest.updatedAt ?? prefsUpdatedAt
         if let priv = latest.privacy {
             privacyPref = priv
-            privacyWanted = priv
+            if !viewOnly { privacyWanted = priv }
         }
         let latestRes = VirtualDisplayRes.sanitize(width: latest.virtualWidth, height: latest.virtualHeight)
         if latest.virtualDisplay != nil || latestRes != nil {
@@ -288,13 +296,14 @@ final class RemoteSession {
             virtualWidth = latestRes?.width ?? 0
             virtualHeight = latestRes?.height ?? 0
         }
-        if !viewOnly, let match = latest.virtualMatchScreen {
+        if let match = latest.virtualMatchScreen {
             matchScreenTouched = true
-            matchScreenMode = match
+            matchScreenPref = match
+            if !viewOnly { matchScreenMode = match }
         }
         let autoStartFromGlobalMatch = !matchScreenTouched && app.settings.matchPhoneScreen.enabled && !viewOnly && !os.isPhone
-        let baseVirtualWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
-        let basePrivacyWanted = privacyPref
+        let baseVirtualWanted = viewOnly ? false : (virtualDisplayPref || privacyPref || autoStartFromGlobalMatch)
+        let basePrivacyWanted = viewOnly ? false : privacyPref
         if portraitAuto.active {
             portraitAuto = portraitAuto.onCloudPrefsRefreshed(
                 baseVirtualActive: baseVirtualWanted,
@@ -312,8 +321,14 @@ final class RemoteSession {
         if let audio = latest.audio { audioOn = audio }
         if let avSync = latest.avSync { avSyncOn = avSync }
         if let mic = latest.mic { micPref = mic }
-        if let cs = latest.clipboardSync { clipboardSync = cs }
-        if let gp = latest.gamepad { gamepadEnabled = gp }
+        if let cs = latest.clipboardSync {
+            clipboardSyncPref = cs
+            if !requestedViewOnly { clipboardSync = cs }
+        }
+        if let gp = latest.gamepad {
+            gamepadPref = gp
+            if !requestedViewOnly { gamepadEnabled = gp }
+        }
         if let swap = latest.swapCtrlCommand { swapCtrlCommandPref = swap }
         if let codec = latest.codec { preferredCodec = codec }
         if let touch = latest.touchMode { preferredTouchMode = touch }
@@ -409,7 +424,7 @@ final class RemoteSession {
             sentSettings = settings
             sentAudio = withAudio
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, virtualDisplay: vd)
+                                       privacy: privacy, virtualDisplay: vd, viewOnly: requestedViewOnly)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -689,6 +704,7 @@ final class RemoteSession {
                 self.notices = m
             }
         case "clipboard":
+            guard !requestedViewOnly else { return }
             if let text = e.str("text"), !text.isEmpty {
                 main {
                     guard self.clipboardSync else { return }
@@ -697,6 +713,7 @@ final class RemoteSession {
                 }
             }
         case "clipboardFiles":
+            guard !requestedViewOnly else { return }
             let items = (e.arr("items") ?? []).compactMap { $0 as? JSON }
             let clip = e.int("clip") ?? 0
             guard handle != 0, sid >= 0, !items.isEmpty else { return }
@@ -708,6 +725,7 @@ final class RemoteSession {
         case "fileError":
             Log.warn("a clipboard file couldn't be transferred: \(e.str("name") ?? "") (\(e.str("error") ?? ""))")
         case "mic":
+            guard !requestedViewOnly else { return }
             let state = e.str("state")
             main {
                 self.micState = state
@@ -728,6 +746,7 @@ final class RemoteSession {
                 else { self.hostMuteWanted = on }
             }
         case "privacy":
+            guard !requestedViewOnly else { return }
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
@@ -746,6 +765,7 @@ final class RemoteSession {
                 }
             }
         case "virtualDisplay":
+            guard !requestedViewOnly else { return }
             let state = VirtualDisplayState.fromWire(e.str("state"))
             let disp = e.int("display")
             let w = e.int("width") ?? 0
@@ -782,6 +802,7 @@ final class RemoteSession {
                 }
             }
         case "gamepad":
+            guard !requestedViewOnly else { return }
             let state = GamepadSupport.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
@@ -789,6 +810,7 @@ final class RemoteSession {
                 self.gamepadState = state
             }
         case "rumble":
+            guard !requestedViewOnly else { return }
             onRumble?(e.int("pad") ?? 0, e.int("large") ?? 0, e.int("small") ?? 0)
         default: break
         }
@@ -846,15 +868,16 @@ final class RemoteSession {
     }
 
     func gamepad(_ events: [JSON], now: Bool) {
-        if phase == .live, gamepadEnabled { sender.send(events, now: now) }
+        if phase == .live, !viewOnly, gamepadEnabled { sender.send(events, now: now) }
     }
 
     func setGamepadEnabled(_ on: Bool) {
-        guard on != gamepadEnabled else { return }
+        guard !viewOnly, on != gamepadEnabled else { return }
         if !on, phase == .live, gamepadState != nil {
             sender.send((0..<Gamepads.maxPads).map { Input.gamepadRemoved($0) }, now: true)
         }
         gamepadEnabled = on
+        gamepadPref = on
         persistPrefs()
     }
 
@@ -995,6 +1018,7 @@ final class RemoteSession {
     }
 
     func setMic(_ on: Bool) {
+        if on && viewOnly { return }
         if on == micOn { return }
         if on {
             guard micState == "ready" else {
@@ -1259,6 +1283,7 @@ final class RemoteSession {
     }
 
     func setVirtualResolution(width: Int, height: Int) {
+        guard !viewOnly else { return }
         let wasMatching = matchScreenMode.enabled
         screenResWork?.cancel()
         screenResWork = nil
@@ -1285,8 +1310,9 @@ final class RemoteSession {
     }
 
     func setClipboardSync(_ on: Bool) {
-        guard clipboardSync != on else { return }
+        guard !viewOnly, clipboardSync != on else { return }
         clipboardSync = on
+        clipboardSyncPref = on
         command { Commands.clipboardSync($0, on) }
         persistPrefs()
     }
@@ -1296,7 +1322,8 @@ final class RemoteSession {
     }
 
     func sendClipboard(_ text: String) {
-        if !text.isEmpty { command { Commands.clipboard($0, text) } }
+        guard !viewOnly, !text.isEmpty else { return }
+        command { Commands.clipboard($0, text) }
     }
 
     func typeText(_ text: String) {
@@ -1311,7 +1338,7 @@ final class RemoteSession {
     func offerFiles(_ files: ClipFiles.OfferedFiles) -> Bool {
         let h = handle
         let s = sid
-        guard h != 0, s >= 0, !closed else {
+        guard !viewOnly, h != 0, s >= 0, !closed else {
             files.closeAll()
             return false
         }

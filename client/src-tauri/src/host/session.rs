@@ -147,6 +147,15 @@ async fn mic_changed(mic: &mut Option<MicLease>) -> mic::Status {
     }
 }
 
+async fn clip_changed(
+    rx: &mut Option<watch::Receiver<u64>>,
+) -> std::result::Result<(), watch::error::RecvError> {
+    match rx {
+        Some(r) => r.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
 fn permission_notice((screen, input): (bool, bool)) -> Notice {
     Notice::MissingPermissions { screen, input }
 }
@@ -199,14 +208,15 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         audio::QUEUE,
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            if admitted.terminal {
+            if admitted.mode == airhand_proto::handshake::SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
+            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
+            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key, view_only);
             desktop.identity = Some(identity);
             Either::Left(desktop)
         },
@@ -264,6 +274,8 @@ impl<T> Drop for BgTask<T> {
 
 struct Desktop {
     session_id: u64,
+    /// 仅观看不接入本机输入设备和剪贴板；请求已由 airhand-link 按握手模式过滤。
+    view_only: bool,
     identity: Option<(
         Arc<DesktopGate>,
         std::net::IpAddr,
@@ -278,11 +290,11 @@ struct Desktop {
     flows: Arc<Flows>,
     cursor: Arc<Mutex<SharedCursor>>,
     pipelines: Vec<Option<Pipeline>>,
-    injector: InjectorThread,
+    injector: Option<InjectorThread>,
     sound: Option<AudioSubscription>,
     host_mute: Option<audio::mute::Lease>,
-    clip: ClipSync,
-    clip_changes: watch::Receiver<u64>,
+    clip: Option<ClipSync>,
+    clip_changes: Option<watch::Receiver<u64>>,
     clip_tick: Interval,
     clip_offer: BgTask<Option<Arc<dyn airhand_link::files::Provider>>>,
     files: Option<airhand_link::files::Files>,
@@ -362,12 +374,14 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
+        view_only: bool,
     ) -> Self {
         let screens = virtual_display::join(session_id);
-        let clip = ClipSync::new();
-        let clip_changes = clip.changes();
+        let clip = (!view_only).then(ClipSync::new);
+        let clip_changes = clip.as_ref().map(ClipSync::changes);
         Self {
             session_id,
+            view_only,
             identity: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
@@ -383,7 +397,7 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector: (!view_only).then(InjectorThread::new),
             sound: None,
             host_mute: None,
             clip,
@@ -532,8 +546,14 @@ impl Desktop {
         self.send_mic(status)
     }
 
+    fn missing_permissions(&self) -> (bool, bool) {
+        let (screen, input) = super::missing_permissions();
+        (screen, input && !self.view_only)
+    }
+
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
+        s.draw_cursor |= self.view_only;
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -558,8 +578,8 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
-        if moved {
-            self.injector.release_all();
+        if moved && let Some(injector) = &mut self.injector {
+            injector.release_all();
         }
         self.cursor.lock().unwrap().set_streams(self.view.len());
         for stream in 0..self.pipelines.len() {
@@ -749,7 +769,8 @@ impl Platform for Desktop {
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
         self.virtual_at_start = start.virtual_display;
-        self.wake_deferred = cfg!(windows) && self.screens.defer_wake(start.privacy);
+        self.wake_deferred =
+            !self.view_only && cfg!(windows) && self.screens.defer_wake(start.privacy);
         if !self.wake_deferred {
             power::wake_display();
         }
@@ -802,7 +823,7 @@ impl Platform for Desktop {
         if let Some(n) = env_notice {
             self.out.send(&notice(n))?;
         }
-        self.missing = super::missing_permissions();
+        self.missing = self.missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
@@ -810,6 +831,9 @@ impl Platform for Desktop {
         self.apply_view(view).await;
         if start.audio {
             self.subscribe_audio()?;
+        }
+        if self.view_only {
+            return Ok(());
         }
         self.offer_host_mute()?;
         self.send_virtual_display().await?;
@@ -822,17 +846,21 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
-        self.screens
-            .confirm_desktop(&self.presence, self.virtual_at_start, self.privacy_at_start);
-        if self.wake_deferred
-            && self.screens.privacy().is_some_and(|p| {
-                matches!(p.state, PrivacyState::Off | PrivacyState::NotAllowed)
-            })
-        {
-            power::wake_display();
+        if self.view_only {
+            self.presence.confirmed(self.session_id, false);
+        } else {
+            self.screens
+                .confirm_desktop(&self.presence, self.virtual_at_start, self.privacy_at_start);
+            if self.wake_deferred
+                && self.screens.privacy().is_some_and(|p| {
+                    matches!(p.state, PrivacyState::Off | PrivacyState::NotAllowed)
+                })
+            {
+                power::wake_display();
+            }
+            self.privacy_changes.mark_changed();
+            self.gamepads.confirmed();
         }
-        self.privacy_changes.mark_changed();
-        self.gamepads.confirmed();
         #[cfg(target_os = "macos")]
         {
             self._wifi = Some(crate::awdl::session());
@@ -851,7 +879,7 @@ impl Platform for Desktop {
                         )
                     });
                 }
-                if !events.is_empty() {
+                if !events.is_empty() && self.injector.is_some() {
                     let displays = self.stream_displays();
                     if !self.first_input_logged {
                         self.first_input_logged = true;
@@ -871,7 +899,9 @@ impl Platform for Desktop {
                             "first remote input batch received"
                         );
                     }
-                    self.injector.handle(events, &displays);
+                    if let Some(injector) = &mut self.injector {
+                        injector.handle(events, &displays);
+                    }
                 }
             }
             Request::Settings(s) => {
@@ -899,13 +929,17 @@ impl Platform for Desktop {
                 }
             }
             Request::Clipboard(text) => {
-                if crate::client_settings::allow_clipboard_sync() {
-                    self.clip.apply(text);
+                if crate::client_settings::allow_clipboard_sync()
+                    && let Some(clip) = &mut self.clip
+                {
+                    clip.apply(text);
                 }
             }
             Request::ClipboardFiles(offer) => {
-                if crate::client_settings::allow_clipboard_sync() {
-                    self.clip.apply_files(offer);
+                if crate::client_settings::allow_clipboard_sync()
+                    && let Some(clip) = &mut self.clip
+                {
+                    clip.apply_files(offer);
                 } else {
                     offer.ready();
                 }
@@ -1019,8 +1053,8 @@ impl Platform for Desktop {
 
     async fn next_event(&mut self) -> Tick {
         tokio::select! {
-            _ = self.clip_tick.tick() => Tick::Clipboard,
-            Ok(()) = self.clip_changes.changed() => Tick::Clipboard,
+            _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
+            Ok(()) = clip_changed(&mut self.clip_changes) => Tick::Clipboard,
             Ok(provider) = self.clip_offer.next() => Tick::ClipFilesReady(provider),
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
@@ -1028,15 +1062,15 @@ impl Platform for Desktop {
             _ = self.display_tick.tick() => Tick::Displays,
             Ok((now, fill_in)) = self.display_probe.next() => Tick::DisplaysProbed(now, fill_in),
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
-            _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
-            _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.tick.tick(), if !self.view_only && self.mic.missing() => Tick::MicCheck,
             Ok(status) = self.mic_probe.next() => Tick::MicProbed(status),
-            _ = self.privacy_changes.changed(), if self.identity.is_none() => Tick::Privacy,
-            _ = self.virtual_changes.changed() => Tick::VirtualDisplay,
+            _ = self.privacy_changes.changed(), if !self.view_only && self.identity.is_none() => Tick::Privacy,
+            _ = self.virtual_changes.changed(), if !self.view_only => Tick::VirtualDisplay,
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
-            _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
+            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
+            _ = self.gamepad_tick.tick(), if !self.view_only && self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
             Ok(status) = self.gamepad_probe.next() => Tick::GamepadProbed(status),
@@ -1047,15 +1081,18 @@ impl Platform for Desktop {
         let session_id = self.session_id;
         match tick {
             Tick::Clipboard => {
+                let Some(clip) = &mut self.clip else {
+                    return Ok(());
+                };
                 if !crate::client_settings::allow_clipboard_sync() {
                     self.clip_offer.cancel();
-                    self.clip.skip_current();
+                    clip.skip_current();
                     if let Some(f) = &self.files {
                         f.remote_cleared();
                     }
                     return Ok(());
                 }
-                match self.clip.poll() {
+                match clip.poll() {
                     Some(Clip::Text(text)) => {
                         self.clip_offer.cancel();
                         if let Some(f) = &self.files {
@@ -1080,7 +1117,8 @@ impl Platform for Desktop {
                 }
             }
             Tick::ClipFilesReady(provider) => {
-                if crate::client_settings::allow_clipboard_sync()
+                if !self.view_only
+                    && crate::client_settings::allow_clipboard_sync()
                     && let Some(f) = &self.files
                     && let Some(provider) = provider
                 {
@@ -1100,7 +1138,7 @@ impl Platform for Desktop {
                 })?;
             }
             Tick::Permissions => {
-                let now = super::missing_permissions();
+                let now = self.missing_permissions();
                 if now != self.missing {
                     info!(
                         session_id,
@@ -1123,7 +1161,9 @@ impl Platform for Desktop {
                     self.apply_view(next).await;
                     self.out.send(&self.displays_msg())?;
                 }
-                self.send_virtual_display().await?;
+                if !self.view_only {
+                    self.send_virtual_display().await?;
+                }
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
@@ -1185,7 +1225,9 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
-        self.injector.cancel();
+        if let Some(mut injector) = self.injector {
+            injector.cancel();
+        }
         self.clip_offer.cancel();
         self.display_probe.cancel();
         self.mic_probe.cancel();

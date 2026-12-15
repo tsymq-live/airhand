@@ -165,7 +165,7 @@ final class HostRunner {
             case "controllers":
                 let list = (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
                     HostLive.Viewer(id: $0.str("id") ?? "", key: $0.str("key") ?? "", name: $0.str("name") ?? "", ip: $0.str("ip") ?? "",
-                                    safety: $0.str("safety") ?? "", justPaired: $0.bool("justPaired"))
+                                    safety: $0.str("safety") ?? "", justPaired: $0.bool("justPaired"), viewOnly: $0.bool("viewOnly"))
                 }
                 for v in list where !announced.contains(v.key) {
                     announced.insert(v.key)

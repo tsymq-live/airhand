@@ -755,6 +755,7 @@ pub struct HostControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    pub view_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

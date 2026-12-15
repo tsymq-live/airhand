@@ -60,6 +60,7 @@ function Tile({ s }: { s: RemoteSession }) {
       <div className="tile-bar">
         <span className={`dot ${s.state}`} />
         <span className="tile-name">{name}</span>
+        {s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
         {badge && (
           <span className={`tab-badge ${badge.virtual ? "virtual" : ""}`}>
             {badge.virtual

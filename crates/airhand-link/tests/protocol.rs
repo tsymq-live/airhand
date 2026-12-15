@@ -242,6 +242,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            view_only: false,
             virtual_display: None,
             preferred_node: None,
             native_decode: Vec::new(),
@@ -445,6 +446,11 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({ "viewOnly": true }))
+            .unwrap()
+            .view_only
     );
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),

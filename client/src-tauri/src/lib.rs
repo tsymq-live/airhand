@@ -1849,6 +1849,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             ip: c.peer.ip.to_string(),
             safety: c.safety.clone(),
             terminal: c.terminal,
+            view_only: c.view_only,
         })
         .collect();
     let hosting = state.services.lock().unwrap().host.is_some();
@@ -3257,6 +3258,7 @@ mod tests {
                 ip: "192.168.1.50".into(),
                 safety: Some("abc".into()),
                 terminal: false,
+                view_only: false,
             }],
             service_mode: false,
             service_connected: None,

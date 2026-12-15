@@ -6,7 +6,7 @@ use airhand_proto::framing::{self, PREFIX};
 use airhand_proto::handshake::{
     self, ControllerIntro, HandshakeError, HandshakeFinish, HandshakeInit, HandshakeReply,
     HostVerdict, MAX_MSG, NONCE_LEN, PAKE_CONTROLLER, PAKE_HOST, Pattern, PublicKey, Refusal,
-    SEAL_OVERHEAD,
+    SEAL_OVERHEAD, SessionMode,
 };
 use airhand_proto::minicbor::{self, Encode};
 use airhand_proto::session::{QualitySettings, StreamView};
@@ -904,8 +904,10 @@ where
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
-    let refused =
-        refused.or((intro.terminal && !p.gate.terminal()).then_some(Refusal::TerminalUnavailable));
+    let refused = refused.or(
+        (intro.mode == SessionMode::Terminal && !p.gate.terminal())
+            .then_some(Refusal::TerminalUnavailable),
+    );
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
@@ -954,7 +956,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
-        terminal: false,
+        mode: SessionMode::Desktop,
         virtual_display: None,
     }
 }
@@ -1140,7 +1142,7 @@ mod tests {
         let gate = TestGate::new(Some("123456"));
         let me = Identity::generate();
         let terminal = || ControllerIntro {
-            terminal: true,
+            mode: SessionMode::Terminal,
             ..test_intro()
         };
         let (c, h) = run_with(&gate, &me, None, Some("123456"), terminal()).await;
@@ -1149,11 +1151,29 @@ mod tests {
         assert!(gate.known.lock().unwrap().contains(me.public()));
         assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
         let (c, h) = run(&gate, &me, None, None).await;
-        assert!(c.is_ok() && !h.unwrap().intro.terminal);
+        assert!(c.is_ok() && h.unwrap().intro.mode == SessionMode::Desktop);
         gate.terminal.store(true, Ordering::Relaxed);
         let (c, h) = run_with(&gate, &me, None, None, terminal()).await;
         assert!(c.is_ok());
-        assert!(h.unwrap().intro.terminal);
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Terminal);
+    }
+
+    #[tokio::test]
+    async fn view_only_requires_pairing_and_survives_reconnect() {
+        let gate = TestGate::new(Some("482913"));
+        let me = Identity::generate();
+        let viewer = || ControllerIntro {
+            mode: SessionMode::ViewOnly,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, viewer()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+        let (c, h) = run_with(&gate, &me, None, Some("482913"), viewer()).await;
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+        let (c, h) = run_with(&gate, &me, Some(c.unwrap().secured.peer), None, viewer()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
     }
 
     #[tokio::test]

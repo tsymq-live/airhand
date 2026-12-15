@@ -26,7 +26,7 @@ See [How it works → Video](docs/architecture.md#video).
 - **Windows service & virtual display**: SYSTEM service controls UAC/lock/sign-in screens; bundled MttVDD handles monitor-off sessions, custom virtual displays (up to 4 tabs, `640×480`–`7680×4320`), and one-click **Privacy mode** (physical display isolation or a driverless privacy screen with an optional custom image that keeps monitor layout, locks local input, optional lock-screen on exit).
 - **macOS host**: ScreenCaptureKit + VideoToolbox, closed-lid clamshell virtual display on AC power, optional AWDL pause for stutter-free Wi-Fi, privacy curtain.
 - **Multi-node relay, accounts & admin UI**: Single `airhand-server` binary supports `full`, `control`, and stateless `relay` modes. Embedded HTTP/HTTPS control plane (`TCP 8091`) serves the official software website at `/`, account auth (open/invite/admin-only, Google/GitHub/WeChat OAuth, email verification), host binding (optional same-account pairing-free connect), cloud device groups, guest throttling, and the emerald-green admin SPA at `/manage`.
-- **Multi-session console & web console**: Tabbed React UI (`client/`), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
+- **Multi-session console & web console**: Tabbed React UI (`client/`), **View only** sessions (no input/clipboard/file injection), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
 - **Remote terminal**: Lightweight PTY/ConPTY terminal (`claude`, `codex`, builds) running as the signed-in user from desktop or mobile, surviving 30-min drops.
 - **Audio, mic & gamepads**: 48 kHz Opus system audio (RED + adaptive jitter buffer + optional A/V sync); controller microphone (`Airhand Plus Microphone` via `airhand-dock`/usbip-win2, Core Audio tap, PipeWire); Xbox 360 gamepad forwarding with rumble (and mobile on-screen gamepad layouts).
 - **Tools & security**: E2EE (Noise IK/XX + AES-256-GCM), TLS 1.3 cert pinning/TOFU, fixed control codes, brute-force limits, bidirectional clipboard text/screenshot/image sync & lazy file/folder transfer, system shortcuts, multi-display, auto-updates (GitHub Releases), EN/ZH UI, clean uninstall.
@@ -93,7 +93,7 @@ Outputs under `client/src-tauri/target/release/bundle/`: Windows `nsis/AirhandPl
 
 1. Install Airhand Plus on both machines (side-by-side safe with original Airhand). Windows all-users install enables lock-screen/UAC control.
 2. Read the host's 6-digit **control code** from the tray/menu bar.
-3. Choose **Open console** on the controller, enter the control code and (on first connection, unless bound to the same account) the 6-digit **pairing code**. See [Usage](docs/usage.md).
+3. Choose **Open console** on the controller, enter the control code (choose **Control** or **View only**) and (on first connection, unless bound to the same account) the 6-digit **pairing code**. See [Usage](docs/usage.md).
 
 ### Without installing a client: the web console
 

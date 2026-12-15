@@ -111,6 +111,8 @@ export default {
   "connect.pairingHint": "对方显示的 6 位配对码（对方“远程协助”页 / 电脑托盘菜单），配对后自动记住",
   "connect.terminal": "终端",
   "connect.terminalTip": "仅打开远程命令行终端，不传输画面（适合 claude、codex、pi 等）",
+  "connect.viewOnly": "仅观看",
+  "connect.viewOnlyTip": "只看画面、听声音，不操作对方设备，也不同步剪贴板。",
   "devices.noMatch": "没有匹配的设备",
   "devices.rename": "重命名",
   "devices.forget": "从我的设备移除",

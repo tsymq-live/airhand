@@ -64,10 +64,13 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    val viewOnly: Boolean,
+    val mode: Mode,
     hostKey: String? = null,
     pairing: String? = null,
 ) {
+    enum class Mode { CONTROL, VIEW_ONLY, TV }
+    val viewOnly get() = mode == Mode.VIEW_ONLY
+
     sealed interface Phase {
         data object Connecting : Phase
         data object Live : Phase
@@ -114,7 +117,9 @@ class RemoteSession(
     val hostMute = MutableStateFlow<HostMute?>(null)
     @Volatile private var hostMuteWanted = false
     val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
-    val clipboardSync = MutableStateFlow(initialPrefs?.clipboardSync ?: true)
+    @Volatile
+    private var clipboardSyncPref = initialPrefs?.clipboardSync ?: true
+    val clipboardSync = MutableStateFlow(if (viewOnly) false else clipboardSyncPref)
 
     val mouseLock = MutableStateFlow(false)
 
@@ -156,7 +161,7 @@ class RemoteSession(
     private var privacyPref = initialPrefs?.privacy ?: false
 
     @Volatile
-    private var privacyWanted = privacyPref
+    private var privacyWanted = if (mode == Mode.CONTROL) privacyPref else false
 
     val virtualDisplayState = MutableStateFlow<VirtualDisplayState?>(null)
     val virtualDisplayIndex = MutableStateFlow<Int?>(null)
@@ -172,9 +177,12 @@ class RemoteSession(
     @Volatile
     private var virtualDisplayTouched = initialPrefs?.virtualDisplay != null || initialVirtualRes != null
 
+    @Volatile
+    private var matchScreenPref: PhoneScreenMode? = initialPrefs?.virtualMatchScreen
+
     val matchScreenMode = MutableStateFlow(
         if (viewOnly || isTv) PhoneScreenMode.OFF
-        else (initialPrefs?.virtualMatchScreen ?: app.settings.value.matchPhoneScreen),
+        else (matchScreenPref ?: app.settings.value.matchPhoneScreen),
     )
 
     val activeMatchScreenMode = MutableStateFlow(matchScreenMode.value)
@@ -195,14 +203,16 @@ class RemoteSession(
 
     @Volatile
     private var virtualDisplayWanted =
-        virtualDisplayPref ||
-            privacyPref ||
-            (initialPrefs?.virtualMatchScreen == null &&
-                app.settings.value.matchPhoneScreen.enabled &&
-                !viewOnly && !isTv && !OsKind.of(saved?.hostOs).isPhone)
+        mode == Mode.CONTROL &&
+            !isTv &&
+            (virtualDisplayPref ||
+                privacyPref ||
+                (initialPrefs?.virtualMatchScreen == null &&
+                    app.settings.value.matchPhoneScreen.enabled &&
+                    !OsKind.of(saved?.hostOs).isPhone))
 
     val linkedScreenMode = MutableStateFlow(
-        if (!viewOnly && !isTv && !OsKind.of(saved?.hostOs).isPhone &&
+        if (mode == Mode.CONTROL && !isTv && !OsKind.of(saved?.hostOs).isPhone &&
             matchScreenMode.value.enabled && virtualDisplayWanted
         ) {
             matchScreenMode.value
@@ -216,10 +226,10 @@ class RemoteSession(
     }
 
     private fun syncLinkedScreenMode() {
-        val mode = matchScreenMode.value
-        val active = !viewOnly && !isTv && !os.isPhone && mode.enabled &&
+        val matchMode = matchScreenMode.value
+        val active = mode == Mode.CONTROL && !isTv && !os.isPhone && matchMode.enabled &&
             (virtualDisplayState.value?.active ?: virtualDisplayWanted)
-        linkedScreenMode.value = if (active) mode else PhoneScreenMode.OFF
+        linkedScreenMode.value = if (active) matchMode else PhoneScreenMode.OFF
     }
 
     fun phoneResolution(landscape: Boolean): Pair<Int, Int>? {
@@ -238,7 +248,9 @@ class RemoteSession(
 
     val gamepadDetail = MutableStateFlow<String?>(null)
 
-    val gamepadEnabled = MutableStateFlow(initialPrefs?.gamepad ?: true)
+    @Volatile
+    private var gamepadPref = initialPrefs?.gamepad ?: true
+    val gamepadEnabled = MutableStateFlow(if (viewOnly) false else gamepadPref)
 
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
 
@@ -257,11 +269,13 @@ class RemoteSession(
             virtualDisplay = if (hasVirtual) virtualDisplayPref else null,
             virtualWidth = vRes?.first,
             virtualHeight = vRes?.second,
-            virtualMatchScreen = if (matchScreenTouched && !isTv) matchScreenMode.value else null,
+            virtualMatchScreen = if (matchScreenTouched && !isTv) {
+                if (mode == Mode.CONTROL) matchScreenMode.value else matchScreenPref
+            } else null,
             audio = audioOn.value,
             avSync = avSyncOn.value,
-            clipboardSync = clipboardSync.value,
-            gamepad = gamepadEnabled.value,
+            clipboardSync = clipboardSyncPref,
+            gamepad = gamepadPref,
             quality = quality.value,
             codec = _preferredCodec.value ?: "",
             swapCtrlCommand = swapCtrlCommand.value,
@@ -300,7 +314,7 @@ class RemoteSession(
         prefsUpdatedAt = nextTs
         latest.privacy?.let {
             privacyPref = it
-            privacyWanted = it
+            if (mode == Mode.CONTROL) privacyWanted = it
         }
         val latestRes = VirtualDisplayRes.sanitize(latest.virtualWidth, latest.virtualHeight)
         if (latest.virtualDisplay != null || latestRes != null) {
@@ -309,19 +323,20 @@ class RemoteSession(
             virtualWidth.value = latestRes?.first ?: 0
             virtualHeight.value = latestRes?.second ?: 0
         }
-        if (!isTv && !viewOnly) {
+        if (!isTv) {
             latest.virtualMatchScreen?.let {
                 matchScreenTouched = true
-                matchScreenMode.value = it
+                matchScreenPref = it
+                if (mode == Mode.CONTROL) matchScreenMode.value = it
             }
         }
         val autoStartFromGlobalMatch =
             !matchScreenTouched &&
                 app.settings.value.matchPhoneScreen.enabled &&
-                !viewOnly && !isTv && !os.isPhone
+                mode == Mode.CONTROL && !isTv && !os.isPhone
         synchronized(screenResLock) {
-            val baseVirtualWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
-            val basePrivacyWanted = privacyPref
+            val baseVirtualWanted = if (mode == Mode.CONTROL && !isTv) virtualDisplayPref || privacyPref || autoStartFromGlobalMatch else false
+            val basePrivacyWanted = if (mode == Mode.CONTROL) privacyPref else false
             if (portraitAuto.active) {
                 portraitAuto = portraitAuto.onCloudPrefsRefreshed(
                     baseVirtualActive = baseVirtualWanted,
@@ -339,8 +354,14 @@ class RemoteSession(
         syncLinkedScreenMode()
         latest.audio?.let { audioOn.value = it }
         latest.avSync?.let { avSyncOn.value = it }
-        latest.clipboardSync?.let { clipboardSync.value = it }
-        latest.gamepad?.let { gamepadEnabled.value = it }
+        latest.clipboardSync?.let {
+            clipboardSyncPref = it
+            if (!viewOnly) clipboardSync.value = it
+        }
+        latest.gamepad?.let {
+            gamepadPref = it
+            if (!viewOnly) gamepadEnabled.value = it
+        }
         latest.swapCtrlCommand?.let { swapCtrlCommand.value = it }
         latest.codec?.let { _preferredCodec.value = it }
         latest.touchMode?.let { _preferredTouchMode.value = it }
@@ -435,7 +456,7 @@ class RemoteSession(
     private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
-    private val sender = InputSender { events -> command { Commands.input(it, events) } }
+    private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
         scope.launch {
@@ -487,7 +508,7 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 val (wantPrivacy, vd) = synchronized(screenResLock) {
-                    val eligible = !viewOnly && !isTv && !os.isPhone
+                    val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
                     val wantVirtual = eligible && portraitAuto.wantsVirtualOnConnect(virtualDisplayWanted)
                     val wantPriv = eligible && portraitAuto.wantsPrivacyOnConnect(privacyWanted)
                     val cfg = if (wantVirtual) {
@@ -501,7 +522,7 @@ class RemoteSession(
                     portraitAuto = portraitAuto.onConnectPrepared(sentVirtual = cfg != null, sentPrivacy = wantPriv)
                     wantPriv to cfg
                 }
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, wantPrivacy, virtualDisplay = vd)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, wantPrivacy, virtualDisplay = vd, viewOnly = viewOnly)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -608,7 +629,7 @@ class RemoteSession(
         hostOs.value = grantOs
         if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
-        if (!clipboardSync.value) command { Commands.clipboardSync(it, false) }
+        if (!viewOnly && !clipboardSync.value) command { Commands.clipboardSync(it, false) }
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
     }
 
@@ -770,7 +791,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
-                if (!clipboardSync.value) return
+                if (viewOnly || !clipboardSync.value) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     scope.launch {
@@ -780,7 +801,7 @@ class RemoteSession(
                 }
             }
             "clipboardFiles" -> {
-                if (!clipboardSync.value) return
+                if (viewOnly || !clipboardSync.value) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -800,6 +821,7 @@ class RemoteSession(
                 if (first && hostMuteWanted && !state.on) setHostMute(true) else hostMuteWanted = state.on
             }
             "privacy" -> {
+                if (mode != Mode.CONTROL) return
                 val wasActive = privacyState.value?.active == true
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 privacyDetail.value = e.optStringOrNull("detail")
@@ -810,6 +832,7 @@ class RemoteSession(
                 }
             }
             "virtualDisplay" -> {
+                if (mode != Mode.CONTROL) return
                 val wasActive = virtualDisplayState.value?.active == true
                 val s = VirtualDisplayState.fromWire(e.optStringOrNull("state"))
                 val w = e.optInt("width")
@@ -842,10 +865,14 @@ class RemoteSession(
                 syncLinkedScreenMode()
             }
             "gamepad" -> {
+                if (viewOnly) return
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
-            "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            "rumble" -> {
+                if (viewOnly) return
+                onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            }
         }
     }
 
@@ -855,14 +882,15 @@ class RemoteSession(
     }
 
     fun gamepad(events: List<Any>, now: Boolean) {
-        if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
+        if (!viewOnly && _phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
     }
 
     fun setGamepadEnabled(on: Boolean) {
-        if (gamepadEnabled.value == on) return
+        if (viewOnly || gamepadEnabled.value == on) return
         if (!on && _phase.value == Phase.Live && gamepadState.value != null) {
             sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
         }
+        gamepadPref = on
         gamepadEnabled.value = on
         persistPrefs()
     }
@@ -880,12 +908,12 @@ class RemoteSession(
         virtualDisplayDetail.value = null
     }
 
-    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
+    fun canOfferFiles() = !viewOnly && handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
 
     fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) {
+        if (viewOnly || h == 0L || s < 0 || closed) {
             files.closeAll()
             return false
         }
@@ -940,7 +968,7 @@ class RemoteSession(
     fun setSurface(surface: Surface?) = decoder.setSurface(surface)
 
     fun input(events: List<Any>, now: Boolean = true) {
-        if (viewOnly || _phase.value != Phase.Live) return
+        if (mode != Mode.CONTROL || _phase.value != Phase.Live) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
@@ -1039,7 +1067,7 @@ class RemoteSession(
 
     private fun applyPortraitHostStatus(): Triple<PortraitAutoEffect, Boolean, Boolean> {
         val (effect, pendingPriv, keepWanted) = synchronized(screenResLock) {
-            val eligible = !viewOnly && !isTv && !os.isPhone
+            val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
             val (next, eff) = portraitAuto.onHostStatus(
                 eligible = eligible,
                 virtualState = virtualDisplayState.value,
@@ -1056,7 +1084,7 @@ class RemoteSession(
     }
 
     fun setPortraitMode(portrait: Boolean) {
-        if (viewOnly || isTv) return
+        if (mode != Mode.CONTROL || isTv) return
         val effect = synchronized(screenResLock) {
             val eligible = !os.isPhone
             val currentVdActive = virtualDisplayWanted || virtualDisplayState.value?.active == true
@@ -1125,7 +1153,7 @@ class RemoteSession(
     }
 
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         synchronized(screenResLock) {
@@ -1139,7 +1167,7 @@ class RemoteSession(
     }
 
     fun setMatchScreenMode(mode: PhoneScreenMode, activate: Boolean) {
-        if (viewOnly || isTv) return
+        if (this.mode != Mode.CONTROL || isTv) return
         val s = virtualDisplayState.value
         if (mode.enabled && (s == VirtualDisplayState.UNAVAILABLE || os.isPhone)) return
         val changed: Boolean
@@ -1167,7 +1195,7 @@ class RemoteSession(
     }
 
     fun updateScreenSize(width: Int, height: Int) {
-        if (viewOnly || isTv || width <= 0 || height <= 0) return
+        if (mode != Mode.CONTROL || isTv || width <= 0 || height <= 0) return
         val canonical = VirtualDisplayRes.orient(width, height, landscape = true)
         if (screenSizePx.value == canonical) return
         screenSizePx.value = canonical
@@ -1175,7 +1203,7 @@ class RemoteSession(
     }
 
     private fun scheduleMatchScreenSync() {
-        if (viewOnly || isTv || closed) return
+        if (mode != Mode.CONTROL || isTv || closed) return
         val s = virtualDisplayState.value
         val effectiveMode = activeMatchScreenMode.value
         if (!effectiveMode.enabled || s == null || !s.active || os.isPhone) return
@@ -1209,7 +1237,7 @@ class RemoteSession(
     }
 
     fun setVirtualDisplay(on: Boolean, width: Int? = null, height: Int? = null) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = virtualDisplayState.value
         if (on && s == VirtualDisplayState.UNAVAILABLE) return
         val hasExplicitSize = width != null && height != null
@@ -1246,6 +1274,7 @@ class RemoteSession(
     }
 
     fun setVirtualResolution(width: Int, height: Int) {
+        if (mode != Mode.CONTROL) return
         val (w, h) = VirtualDisplayRes.clamp(width, height)
         val wasMatching = matchScreenMode.value.enabled
         val changed = virtualWidth.value != w || virtualHeight.value != h || !virtualDisplayTouched
@@ -1274,7 +1303,8 @@ class RemoteSession(
     }
 
     fun setClipboardSync(on: Boolean) {
-        if (clipboardSync.value == on) return
+        if (viewOnly || clipboardSync.value == on) return
+        clipboardSyncPref = on
         clipboardSync.value = on
         command { Commands.clipboardSync(it, on) }
         persistPrefs()
@@ -1326,7 +1356,7 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (!viewOnly && text.isNotEmpty()) command { Commands.clipboard(it, text) }
     }
 
     fun typeText(text: String) {

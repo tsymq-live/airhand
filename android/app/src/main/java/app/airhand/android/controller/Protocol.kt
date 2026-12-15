@@ -99,8 +99,12 @@ object Commands {
         privacy: Boolean = false,
         terminal: Boolean = false,
         virtualDisplay: VirtualDisplayConfig? = null,
+        viewOnly: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, virtualDisplay).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (terminal) put("terminal", true)
+            if (viewOnly) put("viewOnly", true)
+        }
 
     fun options(
         resume: String?,
