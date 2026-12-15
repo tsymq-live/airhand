@@ -36,6 +36,7 @@ export class Popout {
   onClosed: (() => void) | null = null;
   onResize: (() => void) | null = null;
   onChange: (() => void) | null = null;
+  getLockCodes: (() => string[] | undefined) | null = null;
 
   private readonly abort = new AbortController();
   private readyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -204,9 +205,18 @@ export class Popout {
     this.applyFullscreenFlag(on);
     const doc = this.doc;
     const keyboard = (this.win.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
+    const codes = this.getLockCodes
+      ? this.getLockCodes()
+      : api.keyboardCapture
+        ? ["Escape"]
+        : undefined;
     if (WEB_FULLSCREEN && on) {
       if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
+      if (codes === undefined || codes.length > 0) {
+        await keyboard?.lock?.(codes).catch(() => {});
+      } else {
+        keyboard?.unlock?.();
+      }
     } else if (WEB_FULLSCREEN) {
       keyboard?.unlock?.();
       if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});

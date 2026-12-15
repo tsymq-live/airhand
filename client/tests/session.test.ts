@@ -11,6 +11,7 @@ import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
+import { keyboardLockCodes } from "../src/lib/keyboard-settings.ts";
 
 function loadRecovers(): Record<string, string> {
   const src = fs.readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
@@ -59,7 +60,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
+    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, keyboardLockCodes, devicePixelRatio: dpr,
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
     nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,

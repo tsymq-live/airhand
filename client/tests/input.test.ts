@@ -596,3 +596,145 @@ test("keyup、releaseAll 与 reset 都会取消未触发的粘贴按键定时器
 
   input.dispose();
 });
+
+test("handleNativeKey 转发 Win+C / Win+V 并跟随 resolveKeyMap，混合组合键正确释放", async () => {
+  const { batches, fire, input } = mkInput({ interactive: true });
+  let map: ReadonlyMap<string, string> = new Map();
+  input.resolveKeyMap = () => map;
+
+  const native = (code: string, down: boolean, mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean; repeat: boolean }> = {}) =>
+    input.handleNativeKey({
+      code,
+      down,
+      repeat: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      ...mods,
+    });
+
+  // 默认映射：Win+C / Win+V -> MetaLeft + KeyC / KeyV（对应 macOS Cmd+C / Cmd+V）
+  native("MetaLeft", true, { metaKey: true });
+  native("KeyC", true, { metaKey: true });
+  native("KeyC", false, { metaKey: true });
+  native("KeyV", true, { metaKey: true });
+  native("KeyV", false, { metaKey: true });
+  native("MetaLeft", false, { metaKey: false });
+  await Promise.resolve();
+  assert.deepEqual(batches.flat(), [
+    { type: "key", code: "MetaLeft", down: true },
+    { type: "key", code: "KeyC", down: true },
+    { type: "key", code: "KeyC", down: false },
+    { type: "key", code: "KeyV", down: true },
+    { type: "key", code: "KeyV", down: false },
+    { type: "key", code: "MetaLeft", down: false },
+  ]);
+  batches.length = 0;
+
+  // 自定义映射：MetaLeft -> ControlLeft，松开后重置 chordMap
+  map = new Map([["MetaLeft", "ControlLeft"]]);
+  native("MetaLeft", true, { metaKey: true });
+  map = new Map();
+  native("KeyC", true, { metaKey: true });
+  native("KeyC", false, { metaKey: true });
+  native("MetaLeft", false, { metaKey: false });
+  native("MetaLeft", true, { metaKey: true });
+  native("MetaLeft", false, { metaKey: false });
+  await Promise.resolve();
+  assert.deepEqual(batches.flat(), [
+    { type: "key", code: "ControlLeft", down: true },
+    { type: "key", code: "KeyC", down: true },
+    { type: "key", code: "KeyC", down: false },
+    { type: "key", code: "ControlLeft", down: false },
+    { type: "key", code: "MetaLeft", down: true },
+    { type: "key", code: "MetaLeft", down: false },
+  ]);
+  batches.length = 0;
+
+  // 混合组合键：DOM 按下 ShiftLeft + native 按下 MetaLeft + native 按下 KeyZ
+  fire("keydown", { code: "ShiftLeft", repeat: false });
+  native("MetaLeft", true, { shiftKey: true, metaKey: true });
+  native("KeyZ", true, { shiftKey: true, metaKey: true });
+  native("KeyZ", false, { shiftKey: true, metaKey: true });
+  native("MetaLeft", false, { shiftKey: true, metaKey: false });
+  fire("keyup", { code: "ShiftLeft" });
+  await Promise.resolve();
+  assert.deepEqual(batches.flat(), [
+    { type: "key", code: "ShiftLeft", down: true },
+    { type: "key", code: "MetaLeft", down: true },
+    { type: "key", code: "KeyZ", down: true },
+    { type: "key", code: "KeyZ", down: false },
+    { type: "key", code: "MetaLeft", down: false },
+    { type: "key", code: "ShiftLeft", down: false },
+  ]);
+
+  input.dispose();
+});
+
+test("onCaptureChange 跟随 focus/blur、interactive、reset 与窗口 focus/blur 正确武装与解除", async () => {
+  const canvasHandlers = new Map<string, (e: any) => void>();
+  const winHandlers = new Map<string, (e: any) => void>();
+  let hasFocus = true;
+  const doc: any = {
+    activeElement: null,
+    hasFocus: () => hasFocus,
+    addEventListener() {},
+    defaultView: {
+      addEventListener(name: string, fn: (e: any) => void) { winHandlers.set(name, fn); },
+    },
+  };
+  const canvas: any = {
+    ownerDocument: doc,
+    addEventListener(name: string, fn: (e: any) => void) { canvasHandlers.set(name, fn); },
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+  };
+
+  let connected = true;
+  const states: boolean[] = [];
+  const batches: any[][] = [];
+  const input = new RemoteInput(canvas, () => connected, (evs) => batches.push(evs));
+  input.onCaptureChange = (active) => states.push(active);
+
+  doc.activeElement = canvas;
+  input.interactive = true;
+  assert.deepEqual(states, [true]);
+
+  hasFocus = false;
+  winHandlers.get("blur")!({});
+  assert.deepEqual(states, [true, false]);
+
+  hasFocus = true;
+  winHandlers.get("focus")!({});
+  assert.deepEqual(states, [true, false, true]);
+
+  doc.activeElement = null;
+  canvasHandlers.get("blur")!({});
+  assert.deepEqual(states, [true, false, true, false]);
+
+  doc.activeElement = canvas;
+  canvasHandlers.get("focus")!({});
+  assert.deepEqual(states, [true, false, true, false, true]);
+
+  input.reset();
+  assert.deepEqual(states, [true, false, true, false, true, false]);
+
+  input.interactive = false;
+  canvasHandlers.get("focus")!({});
+  assert.deepEqual(states, [true, false, true, false, true, false]);
+
+  // 非交互态（如后台标签）窗口失焦时不发送多余的 releaseAll
+  await Promise.resolve();
+  batches.length = 0;
+  winHandlers.get("blur")!({});
+  await Promise.resolve();
+  assert.deepEqual(batches, []);
+
+  connected = false;
+  input.interactive = true;
+  assert.deepEqual(states, [true, false, true, false, true, false]);
+
+  input.dispose();
+});
