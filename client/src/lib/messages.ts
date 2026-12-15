@@ -128,10 +128,14 @@ export function gamepadHint(state: GamepadSupport, platform: Platform | null, de
   }
 }
 
-export function noticeText(n: SessionNotice): string {
+export function noticeText(n: SessionNotice, platform: Platform | null = null): string {
   if (n.kind === "fileError") return t("notice.fileError", { name: n.name, reason: t(`fileError.${n.error}` as const) });
   if (n.kind === "gamepadUnavailable") {
     return t("notice.gamepadUnavailable", { reason: gamepadHint(n.state, n.platform, n.detail) });
+  }
+  if (n.kind === "missingPermissions" && platform === "linux") {
+    if (n.screen) return t("notice.waylandWaiting");
+    return n.input ? t("notice.waylandInput") : "";
   }
   const { kind, ...params } = n;
   return t(`notice.${kind}` as const, params);

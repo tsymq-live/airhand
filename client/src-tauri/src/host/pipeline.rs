@@ -77,7 +77,7 @@ struct Ctrl {
 
 pub struct Config {
     pub stream: u8,
-    pub display: u8,
+    pub display: capture::Source,
     pub settings: QualitySettings,
     pub video: mpsc::Sender<Bytes>,
     pub out: Outbox,
@@ -98,9 +98,10 @@ impl Pipeline {
             metrics,
             cursor,
         } = config;
-        metrics.set_config(display, settings.fps);
+        let display_index = display.index();
+        metrics.set_config(display_index, settings.fps);
         let ctrl = Arc::new(Ctrl {
-            display,
+            display: display_index,
             settings: Mutex::new(settings),
             settings_ver: AtomicU64::new(0),
             force_key: AtomicBool::new(true),
@@ -196,12 +197,18 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
-fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
+fn run(
+    ctrl: Arc<Ctrl>,
+    stream: u8,
+    screen: capture::Source,
+    video: mpsc::Sender<Bytes>,
+    out: Outbox,
+) {
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
     let mut draw = settings.draw_cursor;
-    let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+    let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
@@ -219,7 +226,12 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut reported_error: Option<String> = None;
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
-    info!(stream, screen, ?settings, "encoding pipeline started");
+    info!(
+        stream,
+        screen = sub.index(),
+        ?settings,
+        "encoding pipeline started"
+    );
 
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
@@ -266,7 +278,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                         draw,
                         "switching the capture"
                     );
-                    sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+                    sub = screen.subscribe(settings.fps, settings.max_short, draw);
                 }
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
@@ -595,7 +607,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         }
         last_frame = Some(frame);
     }
-    info!(stream, screen, "encoding pipeline stopped");
+    info!(stream, screen = sub.index(), "encoding pipeline stopped");
 }
 
 #[cfg(test)]

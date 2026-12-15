@@ -29,6 +29,8 @@ pub(crate) mod unlock;
 pub mod usbip;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
+pub(crate) mod wayland;
+#[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -9,6 +9,11 @@ Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = co
 - **Linux**: uses AppIndicator (GNOME needs the AppIndicator extension); falls back to headless logging if unavailable.
 - **macOS**: requires **Screen & System Audio Recording** and **Accessibility** permissions (reopen after granting Screen Recording). **Open at login** enables once on first launch from `/Applications` or `~/Applications`. **Prevent automatic sleeping** keeps AC-powered Macs awake (even with lid closed, via standby virtual display) without altering system energy settings. **Pause AirDrop during remote control** installs a root helper (`app.airhandplus.awdl`) to disable `awdl0` on Wi-Fi while active (or set router 5 GHz to channel 149/44, 2.4 GHz to 6).
 
+### Linux
+
+- **X11**: captures and controls monitors directly without per-connection prompts.
+- **Wayland**: uses `xdg-desktop-portal` (`ScreenCast` + `RemoteDesktop`) with `PipeWire` and `gstreamer1.0-pipewire`. After a controller connects, the host shows the desktop portal dialog so a local user can choose screen(s) to share and approve keyboard/mouse control (`View only` connections request capture only without input devices). Install a desktop portal backend (such as `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`) alongside `pipewire` and `gstreamer1.0-pipewire`. Clipboard sync on Linux uses X11/XWayland (`DISPLAY`).
+
 ## Windows installation
 
 The Windows installer always runs as **administrator** (`perMachine`) for all users:

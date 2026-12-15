@@ -60,6 +60,11 @@ impl InjectorThread {
         Self::spawn(Injector::new)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn wayland(session: Arc<crate::host::wayland::Session>) -> Self {
+        Self::spawn(move || super::wayland::WaylandInjector::new(session))
+    }
+
     fn spawn<I: Inject>(make: impl FnOnce() -> I + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {

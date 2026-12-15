@@ -1002,7 +1002,7 @@ export class RemoteSession implements GamepadTarget {
         } else if (n.kind === "awdl") {
           if (!n.active) this.removeToolbarNotice("awdl");
           else this.addToolbarNotice(n, false);
-        } else if (n.kind === "windowsToGo" || n.kind === "wayland") {
+        } else if (n.kind === "windowsToGo" || (n.kind === "wayland" && this.displays.length > 0)) {
           this.addToolbarNotice(n, false);
         } else if (n.kind === "audioFailed") {
           this.audioError = n.detail;

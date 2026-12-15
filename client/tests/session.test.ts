@@ -1243,6 +1243,7 @@ test("第 2 层工具栏提示队列：多种提示共存、权限升级/降级�
   r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
   assert.equal(s.toastNotice, null);
 
+  r.emit({ type: "displays", displays: [{ index: 0, name: "DISP-1", x: 0, y: 0, width: 1920, height: 1080, primary: true }], current: 0, shown: [0] });
   r.emit({ type: "notice", notice: { kind: "wayland" } });
   r.emit({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions", "wayland", "windowsToGo"]);
@@ -1919,4 +1920,27 @@ test("仅观看模式抑制控制权限、提示与控制状态变更，但保�
   assert.equal(s.audioEnabled, false);
   s.setAudioEnabled(true);
   assert.equal(s.audioEnabled, true);
+});
+
+test("Wayland 提示按是否已有显示器区分阻断与次级，且 Linux missingPermissions 文案独立映射", async () => {
+  const src = fs.readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(src).replace(/\bexport\s+/g, "") + "\nglobalThis.noticeText = noticeText;";
+  const box: any = { t: (k: string, p?: any) => (p ? `${k}:${JSON.stringify(p)}` : k) };
+  vm.runInNewContext(js, box);
+
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: true, input: true }, "linux"), "notice.waylandWaiting");
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: false, input: true }, "linux"), "notice.waylandInput");
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: false, input: false }, "linux"), "");
+  assert.match(box.noticeText({ kind: "missingPermissions", screen: true, input: false }, "macos"), /^notice\.missingPermissions:/);
+
+  const r = createRealSession();
+  const s = r.session;
+  await s.start();
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: true, input: true } });
+  assert.deepEqual(plain(s.blockingNotice), { kind: "missingPermissions", screen: true, input: true });
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: false } });
+  r.emit({ type: "notice", notice: { kind: "wayland" } });
+  assert.deepEqual(plain(s.blockingNotice), { kind: "wayland" });
+  assert.deepEqual(plain(s.toolbarNotices), []);
 });

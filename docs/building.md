@@ -22,6 +22,8 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
+For hosting under Wayland at runtime, also install `pipewire`, `gstreamer1.0-pipewire`, `xdg-desktop-portal`, and a desktop portal backend (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde`, etc.).
+
 ### Server address and certificate fingerprint
 
 Set `AIRHAND_SERVER` (default `127.0.0.1:4433`) and `AIRHAND_SERVER_FP` (64 hex digits, `:`/spaces allowed; malformed fails build) at build time, or edit `client/src-tauri/src/config.rs`. Runtime `server` / `server_fp` in `config.toml` override these ([Configuration file](usage.md#configuration-file)).

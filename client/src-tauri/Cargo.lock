@@ -108,6 +108,7 @@ dependencies = [
  "fast_image_resize",
  "fuser",
  "futures-util",
+ "gio",
  "glib 0.18.5",
  "gstreamer",
  "gstreamer-app",

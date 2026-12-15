@@ -412,7 +412,9 @@ const en: Record<MsgKey, Msg> = {
   "combo.lockMac": "Lock screen (Control + Command + Q)",
   "combo.screenshotMac": "Screenshot (Command + Shift + 5)",
   "notice.noDisplays": "The remote computer has no display to capture",
-  "notice.wayland": "Remote uses Wayland: only XWayland apps work; switch to an X11 (Xorg) session",
+  "notice.wayland": "Wayland screen sharing failed. Check the desktop portal, PipeWire and gstreamer1.0-pipewire on the remote computer, then reconnect",
+  "notice.waylandWaiting": "Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog",
+  "notice.waylandInput": "The Wayland desktop did not grant full keyboard and mouse access. To control it, reconnect and allow both devices if offered",
   "notice.captureFailed": "Screen capture failed remotely, retrying: {detail}",
   "notice.audioFailed": "Remote audio capture failed, retrying: {detail}",
   "notice.missingPermissions": (p) =>

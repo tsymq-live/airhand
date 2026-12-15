@@ -134,6 +134,8 @@ class MessagesTest {
         val mac = listOf(true to true, true to false, false to true).map { (s, i) -> Messages.noticeRes(Notice("missingPermissions", screen = s, input = i), OsKind.MAC) }
         assertEquals(3, mac.toSet().size)
         assertEquals(R.string.notice_android_no_input, Messages.noticeRes(Notice("missingPermissions", input = true), OsKind.ANDROID))
+        assertEquals(R.string.notice_wayland_waiting, Messages.noticeRes(Notice("missingPermissions", screen = true, input = true), OsKind.LINUX))
+        assertEquals(R.string.notice_wayland_input, Messages.noticeRes(Notice("missingPermissions", screen = false, input = true), OsKind.LINUX))
     }
 
     @Test

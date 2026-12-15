@@ -22,6 +22,8 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
+若需在 Wayland 会话作为被控端运行，还需在运行环境中安装 `pipewire`、`gstreamer1.0-pipewire`、`xdg-desktop-portal` 及对应桌面门户后端（如 `xdg-desktop-portal-gnome`、`xdg-desktop-portal-kde`）。
+
 ### 服务器地址和证书指纹
 
 构建时通过 `AIRHAND_SERVER`（默认 `127.0.0.1:4433`）与 `AIRHAND_SERVER_FP`（64 位十六进制，允许 `:` 和空格，格式错误阻断构建）注入，或修改 `client/src-tauri/src/config.rs`。安装后 `config.toml` 中的 `server` / `server_fp` 优先（[配置文件](usage.zh-CN.md#配置文件)）。

@@ -31,7 +31,7 @@ pub fn warp(window: &WebviewWindow, x: f64, y: f64) -> Result<()> {
         static X: RefCell<Option<X11>> = const { RefCell::new(None) };
     }
 
-    if wayland() {
+    if crate::host::wayland::active() {
         bail!("programs can't move the pointer in a Wayland session");
     }
     let origin = window.inner_position()?;
@@ -54,10 +54,4 @@ pub fn warp(window: &WebviewWindow, x: f64, y: f64) -> Result<()> {
         }
         moved
     })
-}
-
-#[cfg(target_os = "linux")]
-fn wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
 }

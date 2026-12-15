@@ -57,7 +57,7 @@ Console WebSocket protocol is documented in `crates/airhand-link/src/console.rs`
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` runs unit, Xvfb X11, audio, e2e, and frontend suites (needs `xvfb` and `x11-apps`). On WSL2, copy repo to the Linux filesystem first (`rsync`), use `AIRHAND_DEV_CONTROLLER=1` on WSLg or `Xvfb :99` for a host, and connect from Windows via WSL's `eth0` IP.
+`bash client/scripts/linux-test.sh` runs unit, Xvfb X11 (`XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=`), audio, e2e, and frontend suites (needs `xvfb` and `x11-apps`). To test Wayland hosts interactively inside a desktop Wayland session, run the `#[ignore]` portal tests (`wayland_capture` or `e2e_roundtrip -- --ignored`) and approve the system prompt. On WSL2, copy repo to the Linux filesystem first (`rsync`), use `AIRHAND_DEV_CONTROLLER=1` on WSLg or `Xvfb :99` for a host, and connect from Windows via WSL's `eth0` IP.
 
 ## Conventions
 

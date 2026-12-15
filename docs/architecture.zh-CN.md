@@ -62,15 +62,17 @@ flowchart LR
 
 ### 被控端在各平台上的实现
 
-| 环节 | Windows | macOS | Linux（X11） | Android |
+Linux Wayland 会话通过 `xdg-desktop-portal`（`ScreenCast` + PipeWire + `gstreamer1.0-pipewire`）采集画面，键鼠注入使用 `RemoteDesktop` 门户；X11 仍走 MIT-SHM + XTEST。
+
+| 环节 | Windows | macOS | Linux（X11 / Wayland） | Android |
 |---|---|---|---|---|
-| 屏幕采集 | DXGI 桌面复制 | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
-| 光标 / 游戏绘制 | DXGI / GPU 局部贴图 | `NSCursor` / SCK `showsCursor` | XFIXES 图像 + 轮询 | — |
+| 屏幕采集 | DXGI 桌面复制 | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR / 门户 + PipeWire | MediaProjection |
+| 光标 / 游戏绘制 | DXGI / GPU 局部贴图 | `NSCursor` / SCK `showsCursor` | XFIXES 图像 + 轮询 / 门户 | — |
 | 视频编码 | MF 硬编 + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| 输入注入 | USB/IP 键鼠（`airhand-dock` HID），兜底 `SendInput` | `CGEvent` | XTEST（evdev 键码） | 无障碍服务 |
+| 输入注入 | USB/IP 键鼠（`airhand-dock` HID），兜底 `SendInput` | `CGEvent` | XTEST（evdev 键码）/ RemoteDesktop 门户 | 无障碍服务 |
 | 音频采集 | WASAPI 环回 | ScreenCaptureKit 混音 | PulseAudio/PipeWire 监视器 | AudioPlaybackCapture（10+） |
 | 麦克风转发 | usbip-win2 虚拟麦 | Core Audio tap（14.2+） | PipeWire `Audio/Source` | — |
-| 剪贴板 / 文件 | 序号 + OLE 虚拟文件（托盘） | Pasteboard + 菜单接收 | XFIXES + FUSE | 只写 + `ClipFilesProvider` / 分享 |
+| 剪贴板 / 文件 | 序号 + OLE 虚拟文件（托盘） | Pasteboard + 菜单接收 | XFIXES（X11/XWayland）+ FUSE | 只写 + `ClipFilesProvider` / 分享 |
 
 ## Windows 服务
 

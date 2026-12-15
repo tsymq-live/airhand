@@ -465,7 +465,7 @@ pub enum Notice {
 open_enum! {
     /// 被控端结束会话的原因
     pub enum ByeReason {
-        /// 被控端的用户断开了所有控制端
+        /// 被控端的用户主动断开（例如停止屏幕共享或断开所有控制端）
         Kicked = 0 => "kicked",
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",

@@ -57,7 +57,7 @@ target\release\airhand-plus.exe --uninstall   # 卸载服务与启动项
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` 在 Xvfb 上跑完所有 Linux 测试（需 `xvfb` 与 `x11-apps`）。WSL2 请将仓库同步到 Linux 原生磁盘，可用 `AIRHAND_DEV_CONTROLLER=1` 在 WSLg 开控制台或 `Xvfb :99` 跑被控端，Windows 经 WSL `eth0` IP 连接。
+`bash client/scripts/linux-test.sh` 在 Xvfb（`XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=`）上跑完所有 Linux X11 测试（需 `xvfb` 与 `x11-apps`）。在真实 Wayland 桌面下可单独跑 `#[ignore]` 门户测试（`wayland_capture` 或 `e2e_roundtrip -- --ignored`）并手动确认系统弹窗。WSL2 请将仓库同步到 Linux 原生磁盘，可用 `AIRHAND_DEV_CONTROLLER=1` 在 WSLg 开控制台或 `Xvfb :99` 跑被控端，Windows 经 WSL `eth0` IP 连接。
 
 ## 约定
 

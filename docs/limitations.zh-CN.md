@@ -33,9 +33,9 @@
 
 ## Linux
 
-- 被控端**仅支持 X11**（Wayland 下仅可见 XWayland 窗口，原生 Wayland 窗口黑屏）。
+- **Wayland** 桌面通过 `xdg-desktop-portal`（`ScreenCast` + `RemoteDesktop`）与 `PipeWire`（`gstreamer1.0-pipewire`）共享画面与输入：每次连接需被控端本机用户在系统弹窗中选屏并授权，未授键鼠时按仅观看或受限控制运行（不支持无人值守静默接入 Wayland，除非桌面环境本身支持跨会话持久化且无弹窗）。
 - GStreamer 硬编（`va`/`nvcodec`）先在 CPU 转 NV12；AV1 VA-API 需 GStreamer 1.24+、NVENC AV1 需 1.26+。多显卡默认取输出显示器的 GPU（可通过托盘/`gpu`/`AIRHAND_GPU` 热切换）；VA-API 在码率持续变动时重启 GOP（上限 1024 帧）。
-- 锁屏不可控；文件接收需 FUSE（`fusermount3` + `/dev/fuse`；缺少时文本和位图仍可同步）；控制端解码依赖 GStreamer 插件（`bad` + `libav`/openh264）。
+- 锁屏不可控；剪贴板同步仍依赖 X11/XWayland（`DISPLAY`），无 `DISPLAY` 的纯 Wayland 会话暂不同步剪贴板；文件接收需 FUSE（`fusermount3` + `/dev/fuse`；缺少时文本和位图仍可同步）；控制端解码依赖 GStreamer 插件（`bad` + `libav`/openh264）。
 
 ## 网页控制台
 

@@ -1,6 +1,4 @@
-use std::sync::OnceLock;
-
-use airhand_proto::session::{DisplayInfo, Notice};
+use airhand_proto::session::DisplayInfo;
 use anyhow::{Context, Result, anyhow, bail};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::{self, ConnectionExt as _};
@@ -22,12 +20,7 @@ impl X11 {
                 } else {
                     e.to_string()
                 };
-                let hint = if is_wayland_session() {
-                    "; this is a Wayland session, log in with an X11 (Xorg) session instead"
-                } else {
-                    ""
-                };
-                bail!("can't connect to the X11 display server ({why}){hint}")
+                bail!("can't connect to the X11 display server ({why})")
             }
         }
     }
@@ -48,19 +41,6 @@ impl X11 {
         self.conn.get_input_focus()?.reply()?;
         Ok(())
     }
-}
-
-fn is_wayland_session() -> bool {
-    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
-}
-
-pub fn environment_notice() -> Option<Notice> {
-    static WAYLAND: OnceLock<bool> = OnceLock::new();
-    let wayland = *WAYLAND.get_or_init(|| {
-        let xwayland = X11::connect().is_ok_and(|x| x.has_extension("XWAYLAND"));
-        xwayland || is_wayland_session()
-    });
-    wayland.then_some(Notice::Wayland)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

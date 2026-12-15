@@ -9,12 +9,9 @@ use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, ModMask};
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 
-use super::evdev;
+use super::evdev::{self, WHEEL_STEP, accumulate, keysym};
 use crate::host::x11::X11;
 
-const WHEEL_STEP: i32 = 120;
-const MAX_WHEEL_CLICKS: i32 = 32;
-const MAX_WHEEL_ACC: i32 = WHEEL_STEP * MAX_WHEEL_CLICKS;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_CAPS_LOCK: u32 = 0xffe5;
 
@@ -155,15 +152,6 @@ impl X11Injector {
     }
 }
 
-fn accumulate(acc: i32, d: i32) -> i32 {
-    let next = if acc.signum() * d.signum() < 0 {
-        d
-    } else {
-        acc.saturating_add(d)
-    };
-    next.clamp(-MAX_WHEEL_ACC, MAX_WHEEL_ACC)
-}
-
 fn button_number(b: MouseButton) -> u8 {
     match b {
         MouseButton::Left => 1,
@@ -184,17 +172,6 @@ fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
         px.round().clamp(0.0, i16::MAX as f64) as i16,
         py.round().clamp(0.0, i16::MAX as f64) as i16,
     )
-}
-
-fn keysym(c: char) -> Option<u32> {
-    Some(match c {
-        '\r' | '\n' => 0xff0d,
-        '\t' => 0xff09,
-        '\u{8}' => 0xff08,
-        c if c.is_control() => return None,
-        c if matches!(c as u32, 0x20..=0x7e | 0xa0..=0xff) => c as u32,
-        c => 0x0100_0000 | c as u32,
-    })
 }
 
 struct Conn {
@@ -437,6 +414,7 @@ impl Drop for Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::evdev::MAX_WHEEL_ACC;
 
     #[test]
     fn wheel_accumulation() {

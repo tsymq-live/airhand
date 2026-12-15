@@ -219,7 +219,7 @@ pub trait Platform: Send {
 
     fn next_event(&mut self) -> impl Future<Output = Self::Event> + Send;
 
-    fn event(&mut self, event: Self::Event) -> impl Future<Output = Result<()>> + Send;
+    fn event(&mut self, event: Self::Event) -> impl Future<Output = Result<Option<ByeReason>>> + Send;
 
     fn video_stalled(&self) -> bool {
         false
@@ -288,11 +288,11 @@ impl<A: Platform, B: Platform> Platform for Either<A, B> {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match (self, event) {
             (Either::Left(a), Either::Left(e)) => a.event(e).await,
             (Either::Right(b), Either::Right(e)) => b.event(e).await,
-            _ => Ok(()),
+            _ => Ok(None),
         }
     }
 
@@ -517,7 +517,12 @@ async fn drive<P: Platform>(
                 out.send(&HostMsg::Bye(reason))?;
                 return Ok(());
             }
-            event = platform.next_event() => platform.event(event).await?,
+            event = platform.next_event() => {
+                if let Some(reason) = platform.event(event).await? {
+                    out.send(&HostMsg::Bye(reason))?;
+                    return Ok(());
+                }
+            }
             e = writer.failed() => return Err(e),
             _ = watchdog.tick() => {
                 if platform.video_stalled() {
@@ -596,12 +601,12 @@ mod tests {
         async fn next_event(&mut self) -> Option<u32> {
             self.events.recv().await
         }
-        async fn event(&mut self, e: Option<u32>) -> Result<()> {
+        async fn event(&mut self, e: Option<u32>) -> Result<Option<ByeReason>> {
             match e {
                 Some(e) => self.log.push(Call::Event(e)),
-                None => std::future::pending().await,
+                None => return Ok(Some(ByeReason::Kicked)),
             }
-            Ok(())
+            Ok(None)
         }
         async fn stop(self) {}
     }
@@ -819,6 +824,20 @@ mod tests {
         );
         drop(h.to_host);
         assert!(h.task.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn stopping_sharing_ends_the_session_without_waiting_for_the_controller() {
+        let mut h = session(Admission::Known);
+        h.settle().await;
+        // 模拟平台从系统收到停止共享通知，控制端仍连着。
+        drop(h.events);
+        assert!(h.task.await.unwrap().is_ok());
+        let frame = h.control.try_recv().unwrap();
+        assert!(matches!(
+            framing::decode_known(&frame[framing::PREFIX..]).unwrap(),
+            HostMsg::Bye(ByeReason::Kicked)
+        ));
     }
 
     #[tokio::test]

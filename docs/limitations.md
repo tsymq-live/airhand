@@ -33,9 +33,9 @@
 
 ## Linux
 
-- Host supports **X11 only** (under Wayland only XWayland apps capture; native Wayland windows render black).
+- On **Wayland**, host sharing uses `xdg-desktop-portal` (`ScreenCast` + `RemoteDesktop`) and `PipeWire` (`gstreamer1.0-pipewire`): a local user at the host must approve screen selection and input access in the system dialog for each connection (unattended Wayland hosts are not supported unless the desktop environment preserves portal tokens outside the session, and denied or partial RemoteDesktop grants fall back to view-only or partial input).
 - Hardware encode via GStreamer (`va` / `nvcodec`) converts to NV12 on CPU first (no zero-copy); AV1 VA-API needs GStreamer 1.24+, NVENC AV1 needs 1.26+. Defaults to display-owning GPU (live-switchable via tray/`gpu`/`AIRHAND_GPU`). VA-API restarts GOP on sustained bitrate changes (max GOP 1024).
-- Lock screen cannot be controlled (screensaver grabs input). File paste requires FUSE (`fusermount3`, `/dev/fuse`; without it text and bitmaps still sync). Controller decoding requires GStreamer plugins (`bad` + `libav`/openh264).
+- Lock screen cannot be controlled (screensaver grabs input). Clipboard sync relies on X11/XWayland (`DISPLAY`), so pure Wayland sessions without `DISPLAY` skip clipboard sync; file paste requires FUSE (`fusermount3`, `/dev/fuse`; without it text and bitmaps still sync). Controller decoding requires GStreamer plugins (`bad` + `libav`/openh264).
 
 ## Web console
 

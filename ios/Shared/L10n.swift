@@ -82,6 +82,10 @@ enum Messages {
         case "audioFailed": return L.t("notice_audio_failed", n.detail ?? "")
         case "missingPermissions":
             if host == .android { return n.input ? L.t("notice_android_no_input") : nil }
+            if host == .linux {
+                if n.screen { return L.t("notice_wayland_waiting") }
+                return n.input ? L.t("notice_wayland_input") : nil
+            }
             if n.screen && n.input { return L.t("notice_mac_no_screen_input") }
             if n.input { return L.t("notice_mac_no_input") }
             if n.screen { return L.t("notice_mac_no_screen") }

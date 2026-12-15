@@ -5,6 +5,8 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -12,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::{CursorShape, CursorVisibility, DisplayInfo, Notice};
+use airhand_proto::session::{CursorShape, CursorVisibility, DisplayInfo};
 use anyhow::{Result, anyhow};
 use tracing::{info, warn};
 
@@ -40,7 +42,10 @@ impl GpuFrame {
     }
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) fn next_source() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -386,7 +391,15 @@ trait Capturer {
     fn set_shows_cursor(&mut self, _shows_cursor: bool) {}
 }
 
-type Key = (u8, bool);
+/// 系统显示器，或这次门户授权选中的屏幕。不能在不同授权之间复用采集或缓存的最后一帧。
+#[derive(Clone)]
+pub(super) enum Source {
+    Display(u8),
+    #[cfg(target_os = "linux")]
+    Wayland(Arc<super::wayland::Session>, u8),
+}
+
+type Key = (u8, bool, u64);
 
 #[derive(Clone, Copy)]
 struct Want {
@@ -409,6 +422,7 @@ fn combine_max_short(values: impl IntoIterator<Item = u16>) -> u16 {
 struct CaptureShared {
     index: u8,
     key_draw: AtomicBool,
+    source_id: u64,
     slot: FrameSlot,
     stop: AtomicBool,
     subs: Mutex<HashMap<u64, Want>>,
@@ -416,7 +430,11 @@ struct CaptureShared {
 
 impl CaptureShared {
     fn hub_key(&self) -> Key {
-        (self.index, self.key_draw.load(Ordering::Acquire))
+        (
+            self.index,
+            self.key_draw.load(Ordering::Acquire),
+            self.source_id,
+        )
     }
 
     fn max_fps(&self) -> u8 {
@@ -445,6 +463,10 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    pub(super) fn index(&self) -> u8 {
+        self.shared.index
+    }
+
     pub fn slot(&self) -> &FrameSlot {
         &self.shared.slot
     }
@@ -482,7 +504,7 @@ impl Subscription {
         if subs.len() != 1 || !subs.contains_key(&self.id) {
             return false;
         }
-        let new_key = (self.shared.index, draw);
+        let new_key = (self.shared.index, draw, self.shared.source_id);
         if hub
             .get(&new_key)
             .and_then(Weak::upgrade)
@@ -490,7 +512,7 @@ impl Subscription {
         {
             return false;
         }
-        let old_key = (self.shared.index, old_draw);
+        let old_key = (self.shared.index, old_draw, self.shared.source_id);
         if hub
             .get(&old_key)
             .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.shared)))
@@ -529,57 +551,93 @@ static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 
 pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription {
-    let key_draw = cfg!(target_os = "macos") && draw;
-    let key = (index, key_draw);
-    let want = Want {
-        fps,
-        max_short,
-        draw,
-    };
-    let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
-    let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
-    if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
-        && !shared.stop.load(Ordering::Acquire)
-    {
-        shared
-            .subs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, want);
-        return Subscription { shared, id };
-    }
-    let shared = Arc::new(CaptureShared {
-        index,
-        key_draw: AtomicBool::new(key_draw),
-        slot: FrameSlot::new(),
-        stop: AtomicBool::new(false),
-        subs: Mutex::new(HashMap::from([(id, want)])),
-    });
-    hub.insert(key, Arc::downgrade(&shared));
-    let thread_shared = shared.clone();
-    if let Err(e) = std::thread::Builder::new()
-        .name(format!("airhand-capture-{index}"))
-        .spawn(move || capture_loop(thread_shared))
-    {
-        warn!(screen = index, "can't spawn capture thread: {e}");
-        shared.stop.store(true, Ordering::Release);
-        shared
-            .slot
-            .set_error(Some(format!("can't spawn capture thread: {e}")));
-        let hub_key = shared.hub_key();
-        if hub
-            .get(&hub_key)
-            .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&shared)))
-        {
-            hub.remove(&hub_key);
+    Source::Display(index).subscribe(fps, max_short, draw)
+}
+
+impl Source {
+    pub(super) fn index(&self) -> u8 {
+        match self {
+            Self::Display(i) => *i,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_, i) => *i,
         }
     }
-    Subscription { shared, id }
+
+    fn source_id(&self) -> u64 {
+        match self {
+            Self::Display(_) => 0,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(session, _) => session.id,
+        }
+    }
+
+    fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
+        match self {
+            Self::Display(i) => open(*i, fps, max_short, draw),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(session, i) => {
+                Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
+            }
+        }
+    }
+
+    pub(super) fn subscribe(&self, fps: u8, max_short: u16, draw: bool) -> Subscription {
+        let index = self.index();
+        let source_id = self.source_id();
+        let key_draw = cfg!(target_os = "macos") && draw;
+        let key = (index, key_draw, source_id);
+        let want = Want {
+            fps,
+            max_short,
+            draw,
+        };
+        let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
+        let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
+        if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
+            && !shared.stop.load(Ordering::Acquire)
+        {
+            shared
+                .subs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, want);
+            return Subscription { shared, id };
+        }
+        let shared = Arc::new(CaptureShared {
+            index,
+            key_draw: AtomicBool::new(key_draw),
+            source_id,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::new(HashMap::from([(id, want)])),
+        });
+        hub.insert(key, Arc::downgrade(&shared));
+        let thread_shared = shared.clone();
+        let source = self.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name(format!("airhand-capture-{index}"))
+            .spawn(move || capture_loop(thread_shared, source))
+        {
+            warn!(screen = index, "can't spawn capture thread: {e}");
+            shared.stop.store(true, Ordering::Release);
+            shared
+                .slot
+                .set_error(Some(format!("can't spawn capture thread: {e}")));
+            let hub_key = shared.hub_key();
+            if hub
+                .get(&hub_key)
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&shared)))
+            {
+                hub.remove(&hub_key);
+            }
+        }
+        Subscription { shared, id }
+    }
 }
 
 const REPORT_AFTER: u32 = 4;
 
-fn capture_loop(shared: Arc<CaptureShared>) {
+fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     struct StopOnExit<'a>(&'a AtomicBool);
     impl Drop for StopOnExit<'_> {
         fn drop(&mut self) {
@@ -616,7 +674,7 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                 let open_fps = shared.max_fps();
                 let open_short = shared.desired_max_short();
                 let open_cursor = cfg!(target_os = "macos") && shared.wants_drawn();
-                match open(index, open_fps, open_short, open_cursor) {
+                match source.open(open_fps, open_short, open_cursor) {
                     Ok(c) => {
                         failures = 0;
                         fps = shared.max_fps();
@@ -726,6 +784,10 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 
 #[cfg(target_os = "linux")]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+    anyhow::ensure!(
+        !super::wayland::active(),
+        "Wayland capture requires a portal session"
+    );
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
 
@@ -748,6 +810,9 @@ pub fn displays() -> Vec<DisplayInfo> {
     }
     #[cfg(target_os = "linux")]
     {
+        if super::wayland::active() {
+            return Vec::new();
+        }
         super::x11::displays().unwrap_or_else(|e| {
             warn!("can't list displays: {e:#}");
             Vec::new()
@@ -760,17 +825,6 @@ pub fn displays() -> Vec<DisplayInfo> {
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
-    }
-}
-
-pub fn environment_notice() -> Option<Notice> {
-    #[cfg(target_os = "linux")]
-    {
-        super::x11::environment_notice()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
     }
 }
 

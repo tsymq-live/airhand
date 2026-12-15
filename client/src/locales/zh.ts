@@ -408,7 +408,9 @@ export default {
   "combo.lockMac": "Control + Command + Q 锁屏",
   "combo.screenshotMac": "Command + Shift + 5 截屏",
   "notice.noDisplays": "对方没有可采集的显示器",
-  "notice.wayland": "对方使用 Wayland 桌面，目前仅支持 XWayland 程序；请改用 X11 (Xorg) 登录",
+  "notice.wayland": "Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接",
+  "notice.waylandWaiting": "正在等待对方在系统对话框中选择屏幕并允许共享",
+  "notice.waylandInput": "对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标",
   "notice.captureFailed": "对方电脑的屏幕采集失败，正在重试：{detail}",
   "notice.audioFailed": "对方无法采集声音，正在重试：{detail}",
   "notice.missingPermissions": (p) =>

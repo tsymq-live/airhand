@@ -9,6 +9,11 @@
 - **Linux**：托盘走 AppIndicator（原生 GNOME 需装扩展）；无库时后台无托盘运行并在 stderr 输出控制码。
 - **macOS**：需授“屏幕与系统录音”和“辅助功能”（录屏授权后重开）。**登录时自动启动**在首次从应用程序目录运行时默认开启一次。**不自动睡眠**在接电源期间保活（合盖依靠镜像虚拟屏）。**暂停隔空投送**安装 root 组件 `app.airhandplus.awdl` 在 Wi-Fi 远程期间关闭 `awdl0`（或将路由器 5 GHz 设信道 149/44、2.4 GHz 设 6）。
 
+### Linux
+
+- **X11**：直接采集和控制显示器，无需每次连接弹窗授权。
+- **Wayland**：通过 `xdg-desktop-portal`（`ScreenCast` + `RemoteDesktop`）、`PipeWire` 与 `gstreamer1.0-pipewire` 工作。控制端握手确认后，被控端本机将弹出桌面门户对话框供选择屏幕并授予键鼠控制权限（**仅观看**会话只请求录屏，不申请输入控制）。请确保已安装 `pipewire`、`gstreamer1.0-pipewire` 与对应桌面门户后端（如 `xdg-desktop-portal-gnome`、`xdg-desktop-portal-kde`）；Linux 剪贴板同步仍依赖 X11/XWayland（`DISPLAY`）。
+
 ## Windows 安装版
 
 Windows 安装包统一以**管理员权限**为所有用户安装：

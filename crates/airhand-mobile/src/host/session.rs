@@ -8,7 +8,7 @@ use airhand_link::host::{
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::DeviceAction;
 use airhand_proto::session::{
-    DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
 };
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -302,13 +302,13 @@ impl Platform for Phone {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match event {
             Ok(msg) => {
                 let lane = msg.lane();
                 // 手机的广播中只有剪贴板走大块通道。
                 if self.view_only && lane == SessionLane::Bulk {
-                    return Ok(());
+                    return Ok(None);
                 }
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
@@ -323,7 +323,7 @@ impl Platform for Phone {
             }
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {

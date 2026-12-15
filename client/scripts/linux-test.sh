@@ -16,6 +16,7 @@ Xvfb :$n -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 &
 PIDS+=($!)
 export DISPLAY=:$n
 export WAYLAND_DISPLAY=
+export XDG_SESSION_TYPE=x11
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X$n ] && break; sleep 0.1; done
 if command -v xclock >/dev/null; then
   xclock -update 1 -geometry 300x300+100+100 >/dev/null 2>&1 &

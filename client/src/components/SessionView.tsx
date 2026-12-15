@@ -197,7 +197,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   <div className="dd-title pop-title">{t("notice.centerTitle")}</div>
                   {s.toolbarNotices.map((n) => (
                     <div key={n.kind} className="notice-item">
-                      <div className="notice-item-head"><IconWarn size={15} /><span>{noticeText(n)}</span></div>
+                      <div className="notice-item-head"><IconWarn size={15} /><span>{noticeText(n, s.hostPlatform)}</span></div>
                       <div className="notice-item-actions">
                         <button type="button" className="notice-action" onClick={() => s.dismissToolbarNotice(n.kind)}>{t("notice.dismiss")}</button>
                         {isMutableNoticeKind(n.kind) && <button type="button" className="notice-action primary" onClick={() => isMutableNoticeKind(n.kind) && s.muteNotice(n.kind)}>{t("notice.muteForDevice")}</button>}
@@ -449,7 +449,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (s.blockingNotice) {
             return (
               <div className="notice">
-                <IconWarn size={16} /><span className="notice-body">{noticeText(s.blockingNotice)}</span>
+                <IconWarn size={16} /><span className="notice-body">{noticeText(s.blockingNotice, s.hostPlatform)}</span>
                 <button type="button" className="notice-close" aria-label={t("notice.dismiss")} onClick={() => s.dismissBlockingNotice()}><IconClose size={14} /></button>
               </div>
             );
@@ -471,7 +471,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {s.toastNotice && (
           <div className="notice-toast" onMouseEnter={() => setToastHovered(true)} onMouseLeave={() => setToastHovered(false)}>
             <div className="notice-toast-main">
-              <IconWarn size={16} /><span className="notice-toast-text">{noticeText(s.toastNotice.notice)}</span>
+              <IconWarn size={16} /><span className="notice-toast-text">{noticeText(s.toastNotice.notice, s.hostPlatform)}</span>
               <button type="button" className="notice-close" aria-label={t("notice.dismiss")} onClick={() => s.dismissToast(s.toastNotice!.id)}><IconClose size={14} /></button>
             </div>
             {(s.toastNotice.action === "muteAudio" || s.toastNotice.mutable) && (

@@ -62,15 +62,17 @@ Exact matching on `SIGNAL_VERSION` & `SESSION_VERSION`; capabilities live in `Ho
 
 ### The host on each platform
 
-| Stage | Windows | macOS | Linux (X11) | Android |
+On Linux Wayland sessions, screen capture runs through `xdg-desktop-portal` (`ScreenCast` + PipeWire + `gstreamer1.0-pipewire`) and input injection uses the `RemoteDesktop` portal, while X11 continues to use MIT-SHM + XTEST.
+
+| Stage | Windows | macOS | Linux (X11 / Wayland) | Android |
 |---|---|---|---|---|
-| Capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
-| Cursor / Game draw | DXGI / GPU patch | `NSCursor` / SCK `showsCursor` | XFIXES image + poll | — |
+| Capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR / Portal + PipeWire | MediaProjection |
+| Cursor / Game draw | DXGI / GPU patch | `NSCursor` / SCK `showsCursor` | XFIXES image + poll / Portal | — |
 | Video encode | MF HW + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| Input inject | USB/IP HID (`airhand-dock`), `SendInput` fallback | `CGEvent` | XTEST (evdev codes) | Accessibility service |
+| Input inject | USB/IP HID (`airhand-dock`), `SendInput` fallback | `CGEvent` | XTEST (evdev codes) / RemoteDesktop portal | Accessibility service |
 | Audio capture | WASAPI loopback | ScreenCaptureKit mix | PulseAudio/PipeWire monitor | AudioPlaybackCapture (10+) |
 | Mic forward | USB mic via usbip-win2 | Core Audio tap (14.2+) | PipeWire `Audio/Source` | — |
-| Clipboard / Files | Seq + OLE virtual files (tray) | Pasteboard + Menu receive | XFIXES + FUSE | Write-only + `ClipFilesProvider` / Share |
+| Clipboard / Files | Seq + OLE virtual files (tray) | Pasteboard + Menu receive | XFIXES (X11/XWayland) + FUSE | Write-only + `ClipFilesProvider` / Share |
 
 ## Windows service
 

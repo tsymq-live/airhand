@@ -9,8 +9,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyState, QualitySettings,
-    StreamView, VirtualDisplayConfig, VirtualDisplayState, stricter_short,
+    ByeReason, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyState,
+    QualitySettings, StreamView, VirtualDisplayConfig, VirtualDisplayState, stricter_short,
 };
 
 #[derive(Default)]
@@ -76,6 +76,8 @@ use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
 use super::virtual_display::{self, Lease, Privacy};
+#[cfg(target_os = "linux")]
+use super::wayland;
 use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
@@ -295,8 +297,12 @@ struct Desktop {
     cursor: Arc<Mutex<SharedCursor>>,
     pipelines: Vec<Option<Pipeline>>,
     injector: Option<InjectorThread>,
+    /// Wayland：握手确认之后才向本机用户请求授权，等待时照常处理 Ping 和断开。
+    #[cfg(target_os = "linux")]
+    portal: Option<wayland::Portal>,
     sound: Option<AudioSubscription>,
     host_mute: Option<audio::mute::Lease>,
+    /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
     clip: Option<ClipSync>,
     clip_changes: Option<watch::Receiver<u64>>,
     clip_tick: Interval,
@@ -361,6 +367,8 @@ enum Tick {
     Permissions,
     Displays,
     DisplaysProbed(Vec<DisplayInfo>, Option<String>),
+    #[cfg(target_os = "linux")]
+    Portal(wayland::Event),
     Mic(mic::Status),
     MicCheck,
     MicProbed(mic::Status),
@@ -381,8 +389,6 @@ impl Desktop {
         view_only: bool,
     ) -> Self {
         let screens = virtual_display::join(session_id);
-        let clip = (!view_only).then(ClipSync::new);
-        let clip_changes = clip.as_ref().map(ClipSync::changes);
         Self {
             session_id,
             view_only,
@@ -401,11 +407,13 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: (!view_only).then(InjectorThread::new),
+            injector: None,
+            #[cfg(target_os = "linux")]
+            portal: None,
             sound: None,
             host_mute: None,
-            clip,
-            clip_changes,
+            clip: None,
+            clip_changes: None,
             clip_tick: ticker(clipboard::POLL),
             clip_offer: BgTask::default(),
             files: senders.files,
@@ -620,7 +628,7 @@ impl Desktop {
                         Some((metrics.clone(), flow.clone()));
                     self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
                         stream: stream as u8,
-                        display: n.display,
+                        display: self.source(n.display),
                         settings: self.stream_settings(stream),
                         video: self.video[stream].clone(),
                         out: self.out.clone(),
@@ -635,6 +643,55 @@ impl Desktop {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
         moved
+    }
+
+    fn source(&self, index: u8) -> capture::Source {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &self.portal {
+            return capture::Source::Wayland(portal.session.clone().expect("shared screen"), index);
+        }
+        capture::Source::Display(index)
+    }
+
+    fn enable_input(&mut self, injector: InjectorThread) {
+        self.injector = Some(injector);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        let clip = ClipSync::new();
+        self.clip_changes = Some(clip.changes());
+        self.clip = Some(clip);
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn shared(&mut self, session: Arc<wayland::Session>) -> Result<()> {
+        let interactive = !self.view_only && session.devices != 0;
+        let input_missing =
+            !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
+        self.displays = session.displays();
+        self.presence.confirmed(self.session_id, interactive);
+        if interactive {
+            self.enable_input(InjectorThread::wayland(session.clone()));
+            self.gamepads.confirmed();
+        }
+        let portal = self.portal.as_mut().expect("Wayland session");
+        portal.session = Some(session);
+        let view = resolve_view(&portal.view, self.displays.len(), MAX_STREAMS);
+        let audio = portal.audio;
+        self.apply_view(view).await;
+        self.out.send(&self.displays_msg())?;
+        self.out
+            .send(&notice(permission_notice((false, input_missing))))?;
+        if audio {
+            self.subscribe_audio()?;
+        }
+        if interactive {
+            self.offer_host_mute()?;
+            self.start_mic_probe();
+            self.start_gamepad_probe();
+        }
+        Ok(())
     }
 
     fn stream_displays(&self) -> Vec<DisplayInfo> {
@@ -778,12 +835,8 @@ impl Platform for Desktop {
         if !self.wake_deferred {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-            )
+        let (mut displays, codecs) = tokio::task::spawn_blocking(|| {
+            (capture::displays(), super::encoder::available_codecs())
         })
         .await
         .unwrap_or_default();
@@ -821,17 +874,28 @@ impl Platform for Desktop {
             shown: view.iter().map(|v| v.display).collect(),
             streams: MAX_STREAMS,
         }))?;
+        self.settings = start.settings;
+        #[cfg(target_os = "linux")]
+        if wayland::active() {
+            self.portal = Some(wayland::Portal::new(
+                start.view,
+                start.audio,
+                self.view_only,
+            ));
+            self.out
+                .send(&notice(permission_notice((true, !self.view_only))))?;
+            return Ok(());
+        }
+        if !self.view_only {
+            self.enable_input(InjectorThread::new());
+        }
         if self.displays.is_empty() {
             self.out.send(&notice(Notice::NoDisplays))?;
-        }
-        if let Some(n) = env_notice {
-            self.out.send(&notice(n))?;
         }
         self.missing = self.missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
-        self.settings = start.settings;
         self.apply_view(view).await;
         if start.audio {
             self.subscribe_audio()?;
@@ -849,6 +913,11 @@ impl Platform for Desktop {
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal {
+            portal.confirmed();
+            return;
         }
         if self.view_only {
             self.presence.confirmed(self.session_id, false);
@@ -876,7 +945,21 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal
+            && portal.session.is_none()
+        {
+            match req {
+                Request::Settings(s) => self.settings = s,
+                Request::View(view) => portal.view = view,
+                Request::Audio(audio) => portal.audio = audio,
+                Request::ClipboardFiles(offer) => offer.ready(),
+                _ => {}
+            }
+            return Ok(());
+        }
         match req {
+            Request::Input(_) | Request::Mic(_) | Request::HostMute(_) if self.injector.is_none() => {}
             Request::Input(mut events) => {
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
@@ -1068,6 +1151,13 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let portal = async {
+            #[cfg(target_os = "linux")]
+            if let Some(portal) = &mut self.portal {
+                return Tick::Portal(portal.next().await);
+            }
+            std::future::pending().await
+        };
         tokio::select! {
             _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
             Ok(()) = clip_changed(&mut self.clip_changes) => Tick::Clipboard,
@@ -1077,28 +1167,40 @@ impl Platform for Desktop {
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             Ok((now, fill_in)) = self.display_probe.next() => Tick::DisplaysProbed(now, fill_in),
+            event = portal => event,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
-            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
-            _ = self.mic.tick.tick(), if !self.view_only && self.mic.missing() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if self.injector.is_some() && self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.tick.tick(), if self.injector.is_some() && self.mic.missing() => Tick::MicCheck,
             Ok(status) = self.mic_probe.next() => Tick::MicProbed(status),
             _ = self.privacy_changes.changed(), if !self.view_only && self.identity.is_none() => Tick::Privacy,
             _ = self.virtual_changes.changed(), if !self.view_only => Tick::VirtualDisplay,
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
-            _ = self.gamepad_tick.tick(), if !self.view_only && self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
+            Ok(()) = self.gamepad_changes.changed(), if self.injector.is_some() => Tick::Gamepad,
+            _ = self.gamepad_tick.tick(), if self.injector.is_some() && self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
             Ok(status) = self.gamepad_probe.next() => Tick::GamepadProbed(status),
         }
     }
 
-    async fn event(&mut self, tick: Tick) -> Result<()> {
+    async fn event(&mut self, tick: Tick) -> Result<Option<ByeReason>> {
         let session_id = self.session_id;
         match tick {
+            #[cfg(target_os = "linux")]
+            Tick::Portal(event) => match event {
+                wayland::Event::Started(session) => self.shared(session).await?,
+                wayland::Event::Closed => return Ok(Some(ByeReason::Kicked)),
+                wayland::Event::Failed => {
+                    self._awake = None;
+                    self.out
+                        .send(&notice(permission_notice((false, false))))?;
+                    self.out.send(&notice(Notice::Wayland))?;
+                }
+            },
             Tick::Clipboard => {
                 let Some(clip) = &mut self.clip else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if !crate::client_settings::allow_clipboard_sync() {
                     self.clip_offer.cancel();
@@ -1106,7 +1208,7 @@ impl Platform for Desktop {
                     if let Some(f) = &self.files {
                         f.remote_cleared();
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
                 match clip.poll() {
                     Some(Clip::Text(text)) => {
@@ -1167,6 +1269,20 @@ impl Platform for Desktop {
                 }
             }
             Tick::Displays => {
+                #[cfg(target_os = "linux")]
+                if let Some(portal) = &self.portal {
+                    if let Some(session) = &portal.session {
+                        let now = session.displays();
+                        if !now.is_empty() && now != self.displays {
+                            let next = follow_view(&self.displays, &self.view, &now, None);
+                            info!(session_id, ?now, view = ?next, "displays changed");
+                            self.displays = now;
+                            self.apply_view(next).await;
+                            self.out.send(&self.displays_msg())?;
+                        }
+                    }
+                    return Ok(None);
+                }
                 self.start_display_probe();
             }
             Tick::DisplaysProbed(now, fill_in) => {
@@ -1221,7 +1337,7 @@ impl Platform for Desktop {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {
@@ -1243,6 +1359,10 @@ impl Platform for Desktop {
     async fn stop(mut self) {
         if let Some(mut injector) = self.injector {
             injector.cancel();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.portal = None;
         }
         self.clip_offer.cancel();
         self.display_probe.cancel();
@@ -1353,5 +1473,44 @@ mod tests {
             follow_view(&filling, &view(&[0]), &resized, Some("DISPLAY19")),
             view(&[0])
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn waiting_for_wayland_only_keeps_viewing_preferences() {
+        let (out, _control, _bulk) = airhand_link::host::queue::channel();
+        let senders = Senders {
+            out,
+            video: (0..MAX_STREAMS).map(|_| mpsc::channel(1).0).collect(),
+            audio: mpsc::channel(1).0,
+            files: None,
+        };
+        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32], false);
+        desktop.portal = Some(wayland::Portal::new(Vec::new(), false, false));
+
+        let wanted_view = vec![StreamView::display(1)];
+        let wanted_settings = QualitySettings {
+            fps: 60,
+            ..Default::default()
+        };
+        desktop
+            .request(Request::Settings(wanted_settings.clone()))
+            .await
+            .unwrap();
+        desktop
+            .request(Request::View(wanted_view.clone()))
+            .await
+            .unwrap();
+        desktop.request(Request::Audio(true)).await.unwrap();
+        desktop
+            .request(Request::Input(vec![InputEvent::ReleaseAll]))
+            .await
+            .unwrap();
+
+        let portal = desktop.portal.as_ref().unwrap();
+        assert_eq!(portal.view, wanted_view);
+        assert!(portal.audio);
+        assert_eq!(desktop.settings, wanted_settings);
+        assert!(desktop.injector.is_none());
     }
 }
