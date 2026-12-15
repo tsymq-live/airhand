@@ -15,6 +15,7 @@ mod e2e;
 mod ephemeral;
 mod fullscreen;
 pub mod host;
+mod keyboard_hook;
 #[cfg(target_os = "macos")]
 mod login_item;
 mod logs;
@@ -103,6 +104,9 @@ impl AppState {
 
     fn set_app_locked(&self, locked: bool) {
         self.app_locked.store(locked, Ordering::Release);
+        if locked {
+            keyboard_hook::disarm();
+        }
     }
 
     fn ensure_unlocked(&self) -> Result<(), Problem> {
@@ -1075,6 +1079,18 @@ fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Prob
 }
 
 #[tauri::command]
+fn set_keyboard_capture(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    active: bool,
+    window_label: Option<String>,
+) {
+    let allow = active && !state.is_app_locked();
+    keyboard_hook::set_capture(&app, &window, allow, window_label.as_deref());
+}
+
+#[tauri::command]
 fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), Problem> {
     match popout::window(&app, &label) {
         Some(w) => w.set_fullscreen(on).map_err(Problem::failed),
@@ -2003,11 +2019,13 @@ async fn settings_set_keyboard(
             },
         )?;
         config::apply_keyboard(&clean);
+        keyboard_hook::update_settings(&clean);
         emit_settings_changed(&app, &state);
         return Ok(clean);
     }
     let to_save = clean.clone();
     run_blocking_problem(move || config::save_keyboard(&to_save)).await?;
+    keyboard_hook::update_settings(&clean);
     emit_settings_changed(&app, &state);
     Ok(clean)
 }
@@ -2586,6 +2604,7 @@ pub fn run() {
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
+            set_keyboard_capture,
             popout_set_fullscreen,
             popout_fullscreen,
             popout_focus,
@@ -2815,11 +2834,14 @@ pub fn run() {
                 api.prevent_close();
                 hide_console_window(window.app_handle());
             }
-            WindowEvent::Destroyed => match window.label() {
-                CONSOLE => on_console_destroyed(window.app_handle()),
-                REMOTE => on_remote_destroyed(window.app_handle()),
-                _ => {}
-            },
+            WindowEvent::Destroyed => {
+                keyboard_hook::on_window_destroyed(window.label());
+                match window.label() {
+                    CONSOLE => on_console_destroyed(window.app_handle()),
+                    REMOTE => on_remote_destroyed(window.app_handle()),
+                    _ => {}
+                }
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -2847,6 +2869,7 @@ pub fn run() {
         RunEvent::Reopen { .. } => open_console(app),
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
+            keyboard_hook::shutdown();
             let state = app.state::<AppState>();
             {
                 let mut sv = state.services.lock().unwrap();

@@ -324,9 +324,15 @@ export function classifyHotkey(
   return "passthrough";
 }
 
-export function keyboardLockCodes(settings: KeyboardSettings): string[] {
+export function keyboardLockCodes(
+  settings: KeyboardSettings,
+  opts?: { nativeHook?: boolean },
+): string[] {
   const pt = settings.passthrough;
   if (!pt.enabled) return [];
+  if (opts?.nativeHook) {
+    return pt.escape ? ["Escape"] : [];
+  }
 
   const codes = new Set<string>();
   const add = (...keys: string[]) => keys.forEach((k) => codes.add(k));

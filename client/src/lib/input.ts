@@ -1,4 +1,4 @@
-import type { InputEvent, MouseButton, MouseMode } from "./api";
+import type { InputEvent, MouseButton, MouseMode, NativeKeyEvent } from "./api";
 import { isPasteKey } from "./files.ts";
 import type { HotkeyAction } from "./keyboard-settings.ts";
 
@@ -23,8 +23,28 @@ export function physicalCode(e: KeyboardEvent): string {
   return "";
 }
 
-export function isLockShortcut(e: KeyboardEvent): boolean {
+export function isLockShortcut(
+  e: Pick<KeyboardEvent, "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
+): boolean {
   return e.code === "KeyM" && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
+}
+
+function nativeKeyLike(ev: NativeKeyEvent): KeyboardEvent {
+  const key =
+    ev.code.startsWith("Key") && ev.code.length === 4
+      ? ev.code.slice(3).toLowerCase()
+      : ev.code.startsWith("Digit") && ev.code.length === 6
+        ? ev.code.slice(5)
+        : ev.code;
+  return {
+    code: ev.code,
+    key,
+    ctrlKey: ev.ctrlKey,
+    altKey: ev.altKey,
+    shiftKey: ev.shiftKey,
+    metaKey: ev.metaKey,
+    repeat: ev.repeat,
+  } as KeyboardEvent;
 }
 
 type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void };
@@ -38,6 +58,8 @@ export class RemoteInput {
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private _interactive = false;
+  private _focused = false;
+  private _capturing = false;
   private queue: InputEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private scheduled = false;
@@ -51,6 +73,7 @@ export class RemoteInput {
   classifyHotkey: ((e: KeyboardEvent) => HotkeyAction) | null = null;
   onLocalConsoleShortcut: ((e: KeyboardEvent) => void) | null = null;
   onLocalFullscreen: (() => void) | null = null;
+  onCaptureChange: ((active: boolean) => void) | null = null;
   private chordMap: ReadonlyMap<string, string> | null = null;
   private snapshotChordMap() {
     if (this.pressed.size) return;
@@ -62,6 +85,12 @@ export class RemoteInput {
   }
   private outgoingCode(code: string) {
     return this.chordMap?.get(code) ?? code;
+  }
+  private syncCapture() {
+    const next = this._interactive && this._focused && this.connected();
+    if (next === this._capturing) return;
+    this._capturing = next;
+    this.onCaptureChange?.(next);
   }
   private buttons = 0;
   private swallowed = new Set<string>();
@@ -100,9 +129,14 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this._focused = false;
+      this.syncCapture();
       this.cancelEscHold();
       this.unlock();
       this.swallowing = false;
+    } else {
+      this._focused = (this.doc?.hasFocus ? this.doc.hasFocus() : true) && this.doc?.activeElement === this.canvas;
+      this.syncCapture();
     }
   }
 
@@ -170,6 +204,8 @@ export class RemoteInput {
     this.userUnlocked = false;
     this.swallowing = false;
     this.cancelEscHold();
+    this._focused = false;
+    this.syncCapture();
     this.unlock();
   }
   dispose() { this.reset(); this.abort.abort(); }
@@ -406,6 +442,21 @@ export class RemoteInput {
         win.addEventListener("pointercancel", () => {
           this.swallowing = false;
         }, { signal });
+        win.addEventListener("blur", () => {
+          if (!this._interactive && !this._focused) return;
+          if (this._focused) {
+            this._focused = false;
+            this.syncCapture();
+          }
+          this.cancelEscHold();
+          this.releaseAll();
+        }, { signal });
+        win.addEventListener("focus", () => {
+          if (this._interactive && this.doc?.activeElement === this.canvas) {
+            this._focused = true;
+            this.syncCapture();
+          }
+        }, { signal });
       }
     }
     on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
@@ -547,7 +598,77 @@ export class RemoteInput {
       if (!this.pressed.size) this.chordMap = null;
       this.enqueue(events, true);
     });
-    on("blur", () => { this.cancelEscHold(); this.releaseAll(); });
+    on("focus", () => {
+      if (!this._interactive) return;
+      this._focused = true;
+      this.syncCapture();
+    });
+    on("blur", () => {
+      if (!this._interactive && !this._focused) return;
+      this._focused = false;
+      this.syncCapture();
+      this.cancelEscHold();
+      this.releaseAll();
+    });
+  }
+
+  handleNativeKey(ev: NativeKeyEvent) {
+    if (!this._interactive || !ev.code) return;
+    if (ev.down) {
+      if (isLockShortcut(ev)) {
+        if (!ev.repeat) this.toggleGame();
+        this.swallowed.add(ev.code);
+        return;
+      }
+      const keyEv = nativeKeyLike(ev);
+      const action = this.classifyHotkey?.(keyEv) ?? "passthrough";
+      if (action === "local-console") {
+        if (!ev.repeat) {
+          this.releaseAll();
+          this.swallowed.add(ev.code);
+          this.onLocalConsoleShortcut?.(keyEv);
+        }
+        return;
+      }
+      if (action === "local-fullscreen") {
+        if (!ev.repeat) {
+          this.releaseAll();
+          this.swallowed.add(ev.code);
+          this.onLocalFullscreen?.();
+        }
+        return;
+      }
+      if (action === "local-system") {
+        if (!ev.repeat) this.releaseAll();
+        this.swallowed.add(ev.code);
+        return;
+      }
+      this.snapshotChordMap();
+      if (
+        ev.code === "Escape" &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.shiftKey &&
+        !ev.metaKey &&
+        (this.escHeld || this.locked)
+      ) {
+        if (ev.repeat) return;
+        this.holdEsc();
+      }
+      const out = this.outgoingCode(ev.code);
+      if (ev.repeat && !this.pressed.has(ev.code)) return;
+      this.pressed.add(ev.code);
+      this.enqueue([{ type: "key", code: out, down: true }], true);
+      return;
+    }
+
+    if (this.swallowed.delete(ev.code)) return;
+    if (ev.code === "Escape") this.cancelEscHold();
+    const out = this.outgoingCode(ev.code);
+    this.pressed.delete(ev.code);
+    const events: InputEvent[] = [{ type: "key", code: out, down: false }];
+    if (!this.pressed.size) this.chordMap = null;
+    this.enqueue(events, true);
   }
 
   private tapCaps() {

@@ -962,7 +962,10 @@ export async function syncKeyboardLock(fullscreen: boolean) {
     kb.unlock?.();
     return;
   }
-  const codes = keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings());
+  const codes = keyboardLockCodes(
+    store.get().settings?.keyboard ?? defaultKeyboardSettings(),
+    { nativeHook: Boolean(api.keyboardCapture) },
+  );
   if (codes.length === 0) {
     kb.unlock?.();
     return;
