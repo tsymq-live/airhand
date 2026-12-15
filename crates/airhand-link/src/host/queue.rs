@@ -52,7 +52,7 @@ impl Place {
             HostMsg::Rumble { pad, .. } if *pad < MAX_GAMEPADS => Place::Latest(RUMBLE + *pad as usize),
             HostMsg::Rumble { .. } => queued(None),
             HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
-            HostMsg::Bye(_) => Place::Tail,
+            HostMsg::Bye(_) | HostMsg::DeviceAction(_) => Place::Tail,
             HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::CursorImage { .. }

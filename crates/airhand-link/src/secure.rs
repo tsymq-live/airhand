@@ -892,7 +892,10 @@ where
         Some(Refusal::Incompatible)
     } else if let Some(r) = policy_refusal {
         Some(r)
-    } else if admission.is_none() {
+    } else if admission.is_none()
+        || (matches!(intro.mode, SessionMode::DeviceAction(_)) && pattern != Pattern::Known)
+    {
+        // 设备操作要求双方已有既有信任（Pattern::Known），不能顺带配对或重新信任另一台设备。
         Some(Refusal::PairingRequired)
     } else {
         None
@@ -1622,5 +1625,43 @@ mod tests {
         read_frame(&mut cr, 1 << 16, &mut buf).await.unwrap();
         let reply: HandshakeReply = framing::decode_known(&buf).unwrap();
         assert_eq!(reply.error, Some(HandshakeError::Malformed));
+    }
+
+    #[tokio::test]
+    async fn device_actions_require_mutual_prior_pairing() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let key = Some(*gate.me.public());
+        let intro = || ControllerIntro {
+            mode: SessionMode::DeviceAction(handshake::DeviceAction::Restart),
+            ..test_intro()
+        };
+        for (host, pairing) in [(key, None), (None, Some("123456")), (key, Some("123456"))] {
+            let (c, h) = run_with(&gate, &me, host, pairing, intro()).await;
+            assert_eq!(problem(c), Problem::PairingRequired);
+            assert!(h.is_err() && !gate.is_known(me.public()));
+        }
+        gate.same_account.store(true, Ordering::Relaxed);
+        let (c, h) = run_with_account(&gate, &me, None, None, intro(), true).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+        let (c, h) = run_with_account(&gate, &me, key, None, intro(), true).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().admission, Admission::SameAccount);
+        gate.same_account.store(false, Ordering::Relaxed);
+
+        gate.known.lock().unwrap().insert(*me.public());
+        let (c, _) = run_with(&gate, &me, None, None, intro()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        let (c, h) = run_with(&gate, &me, key, None, intro()).await;
+        assert!(c.is_ok());
+        let h = h.unwrap();
+        assert_eq!(h.admission, Admission::Known);
+        assert_eq!(h.intro.mode, intro().mode);
+
+        *gate.policy.lock().unwrap() = IncomingPolicy::Disabled;
+        let (c, h) = run_with(&gate, &me, key, None, intro()).await;
+        assert_eq!(problem(c), Problem::RemoteControlDisabled);
+        assert!(h.is_err());
     }
 }

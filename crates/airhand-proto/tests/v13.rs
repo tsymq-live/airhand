@@ -1,5 +1,6 @@
 use airhand_proto::handshake::{
-    ControllerIntro, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal, SessionMode,
+    ControllerIntro, DeviceAction, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal,
+    SessionMode,
 };
 use airhand_proto::media::{VIDEO_HEADER_LEN, VideoHeader};
 use airhand_proto::minicbor::{Decode, Encode};
@@ -330,6 +331,15 @@ fn signal_and_handshake_layout() {
         },
         "8803625043615786181e190fa0190438f500f4f580f403",
     );
+    golden(
+        SessionMode::DeviceAction(DeviceAction::LockScreen),
+        "820500",
+    );
+    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
+    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
+    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
+    assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
+    assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
     let unknown_mode = [
         0x88, 0x03, 0x62, 0x50, 0x43, 0x61, 0x57, 0x86, 0x18, 0x1e, 0x19, 0x0f, 0xa0, 0x19, 0x04,
         0x38, 0xf5, 0x00, 0xf4, 0xf5, 0x80, 0xf4, 0x18, 0x63,
@@ -387,6 +397,10 @@ fn session_messages_layout() {
         "82018318631903e800",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82068100");
+    golden(
+        HostMsg::DeviceAction(DeviceActionStatus::Accepted),
+        "82158100",
+    );
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,

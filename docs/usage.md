@@ -124,7 +124,7 @@ Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as w
 
 ### Remote terminal
 
-Click **Terminal** on connect or device list to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT; mobile clients provide sticky key bar, touch scroll, pinch font size, and copy modal without resizing on keyboard toggle.
+Click **Terminal** on connect or device list (or **⋮ More → Open terminal** on Android) to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT; mobile clients provide sticky key bar, touch scroll, pinch font size, and copy modal without resizing on keyboard toggle.
 
 ## Language
 

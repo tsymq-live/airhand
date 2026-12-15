@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
@@ -30,9 +31,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Support
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
@@ -44,6 +48,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,8 +78,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.DeviceAction
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.CloudSavedDevice
 import app.airhand.android.data.DeviceGroup
@@ -99,6 +107,23 @@ import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.launch
 
+private data class DeviceActionTarget(
+    val title: String,
+    val code: String,
+    val hostKey: String?,
+    val resume: String?,
+)
+
+private val DeviceAction.label get() = when (this) {
+    DeviceAction.LOCK_SCREEN -> R.string.action_lock_screen
+    DeviceAction.RESTART -> R.string.action_restart
+    DeviceAction.SHUTDOWN -> R.string.action_shutdown
+    DeviceAction.POWER_MENU -> R.string.action_power_menu
+}
+
+private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
+private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsKind.IOS
+
 @Composable
 fun ConnectTab(
     modifier: Modifier,
@@ -115,6 +140,7 @@ fun ConnectTab(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val server by app.controller.server.collectAsState()
+    val pendingActions by app.controller.pendingActions.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val acct by app.account.state.collectAsState()
     val hostStatus by HostState.flow.collectAsState()
@@ -133,6 +159,7 @@ fun ConnectTab(
 
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var confirming by remember { mutableStateOf<Pair<DeviceActionTarget, DeviceAction>?>(null) }
     var selectedGroup by remember { mutableStateOf<String?>(null) }
     var showNewGroup by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<DeviceGroup?>(null) }
@@ -428,12 +455,14 @@ fun ConnectTab(
                 when (item) {
                     is UnifiedDevice.Owned -> {
                         val d = item.device
+                        val osKind = OsKind.of(d.displayOs)
                         val waiting = waitingCode == d.code || termWaitingCode == d.code
-                        val connecting = busyCode == d.code || termBusyCode == d.code
+                        val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
                         CloudDeviceRow(
                             title = d.label,
                             code = d.code,
                             os = d.displayOs,
+                            osKind = osKind,
                             hostname = d.liveName?.takeIf { it.isNotBlank() } ?: d.hostName,
                             subtitle = buildString {
                                 append(Code.format(d.code))
@@ -451,6 +480,9 @@ fun ConnectTab(
                             onClick = {
                                 if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, null)
                             },
+                            onControl = {
+                                if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.CONTROL, d.hostKey, null)
+                            },
                             onViewOnly = {
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, null)
                             },
@@ -459,6 +491,8 @@ fun ConnectTab(
                                     onOpenTerminal(d.code, d.hostKey, null)
                                 }
                             },
+                            actions = if (d.hostKey.isNullOrBlank()) emptyList() else DeviceAction.forHost(osKind),
+                            onAction = { confirming = DeviceActionTarget(d.label, d.code, d.hostKey, null) to it },
                             onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
                             onRename = { renamingOwned = d },
                             onMoveGroup = { movingGroupTarget = true to d.id },
@@ -473,12 +507,14 @@ fun ConnectTab(
                     }
                     is UnifiedDevice.CloudSaved -> {
                         val d = item.device
+                        val osKind = OsKind.of(d.hostOs)
                         val waiting = waitingCode == d.code || termWaitingCode == d.code
-                        val connecting = busyCode == d.code || termBusyCode == d.code
+                        val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
                         CloudDeviceRow(
                             title = d.label,
                             code = d.code,
                             os = d.hostOs,
+                            osKind = osKind,
                             hostname = d.hostName,
                             subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · "),
                             online = null,
@@ -488,6 +524,9 @@ fun ConnectTab(
                             onClick = {
                                 if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, d.resume)
                             },
+                            onControl = {
+                                if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.CONTROL, d.hostKey, d.resume)
+                            },
                             onViewOnly = {
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, d.resume)
                             },
@@ -496,6 +535,8 @@ fun ConnectTab(
                                     onOpenTerminal(d.code, d.hostKey, d.resume)
                                 }
                             },
+                            actions = if (d.hostKey.isBlank()) emptyList() else DeviceAction.forHost(osKind),
+                            onAction = { confirming = DeviceActionTarget(d.label, d.code, d.hostKey, d.resume) to it },
                             onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
                             onRename = { renamingCloudSaved = d },
                             onMoveGroup = { movingGroupTarget = false to d.id },
@@ -510,22 +551,39 @@ fun ConnectTab(
                     }
                     is UnifiedDevice.Local -> {
                         val d = item.device
+                        val osKind = OsKind.of(d.hostOs)
+                        val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
+                        val waiting = waitingCode == d.code || termWaitingCode == d.code
                         DeviceRow(
                             d,
-                            connecting = busyCode == d.code || termBusyCode == d.code,
-                            waiting = waitingCode == d.code || termWaitingCode == d.code,
+                            osKind = osKind,
+                            connecting = connecting,
+                            waiting = waiting,
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
-                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                if (waiting || connecting) return@DeviceRow
                                 onConnect(d.code, desktopMode, null, null)
                             },
+                            onControl = {
+                                if (waiting || connecting) return@DeviceRow
+                                onConnect(d.code, RemoteSession.Mode.CONTROL, null, null)
+                            },
                             onViewOnly = {
-                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                if (waiting || connecting) return@DeviceRow
                                 onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, null, null)
                             },
                             onTerminal = {
                                 if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
                                 onOpenTerminal(d.code, null, null)
+                            },
+                            actions = if (d.hostKey.isNullOrBlank()) emptyList() else DeviceAction.forHost(osKind),
+                            onAction = {
+                                confirming = DeviceActionTarget(
+                                    title = d.title().ifBlank { Code.format(d.code) },
+                                    code = d.code,
+                                    hostKey = d.hostKey,
+                                    resume = d.resume,
+                                ) to it
                             },
                             onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
                             onRename = { renaming = d },
@@ -697,6 +755,34 @@ fun ConnectTab(
             confirmButton = { TextButton(onClick = { serverDetails = false }) { Text(stringResource(R.string.close)) } },
         )
     }
+    confirming?.let { (target, action) ->
+        val name = listOf(target.title, Code.format(target.code)).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+        val label = stringResource(action.label)
+        val message = when (action) {
+            DeviceAction.LOCK_SCREEN -> R.string.device_lock_confirm
+            DeviceAction.RESTART -> R.string.device_restart_confirm
+            DeviceAction.SHUTDOWN -> R.string.device_shutdown_confirm
+            DeviceAction.POWER_MENU -> R.string.device_power_menu_confirm
+        }
+        ConfirmDialog(
+            title = label,
+            text = stringResource(message, name),
+            confirm = label,
+            destructive = action.destructive,
+            onDismiss = { confirming = null },
+            onConfirm = {
+                if (confirming == null) return@ConfirmDialog
+                confirming = null
+                scope.launch {
+                    val problem = app.controller.deviceAction(target.code, target.hostKey, target.resume, action)
+                    val result = if (problem == null) {
+                        ctx.getString(R.string.device_action_received, name, label)
+                    } else "$name · ${Messages.problem(ctx, problem)}"
+                    snackbar.showSnackbar(result)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -704,6 +790,7 @@ private fun CloudDeviceRow(
     title: String,
     code: String,
     os: String,
+    osKind: OsKind,
     hostname: String? = null,
     subtitle: String,
     online: Boolean?,
@@ -711,14 +798,17 @@ private fun CloudDeviceRow(
     waiting: Boolean,
     error: String? = null,
     onClick: () -> Unit,
+    onControl: () -> Unit,
     onViewOnly: () -> Unit,
     onTerminal: () -> Unit,
+    actions: List<DeviceAction>,
+    onAction: (DeviceAction) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onMoveGroup: () -> Unit,
     onCopy: () -> Unit,
     destructiveLabel: String,
-    destructiveIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    destructiveIcon: ImageVector,
     onDestructive: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -775,70 +865,60 @@ private fun CloudDeviceRow(
             } else if (waiting) {
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             } else {
-                Spacer(Modifier.width(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onTerminal),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Outlined.Terminal,
-                            stringResource(R.string.terminal_open),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                if (osKind.canOpenTerminal) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onTerminal),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Terminal,
+                                stringResource(R.string.terminal_open),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
             Box {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Outlined.MoreVert, stringResource(R.string.more))
+                IconButton(onClick = { menu = true }, enabled = !connecting && !waiting) {
+                    Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.view_only)) },
-                        leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
-                        onClick = {
-                            menu = false
-                            onViewOnly()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_open)) },
-                        leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
-                        onClick = {
-                            menu = false
-                            onTerminal()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_rename)) },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                        onClick = {
-                            menu = false
-                            onRename()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.account_move_group)) },
-                        leadingIcon = { Icon(Icons.Outlined.Folder, null) },
-                        onClick = {
-                            menu = false
-                            onMoveGroup()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.copy_code)) },
-                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                        onClick = {
-                            menu = false
-                            onCopy()
-                        },
-                    )
+                    @Composable
+                    fun item(label: Int, icon: ImageVector, destructive: Boolean = false, click: () -> Unit) {
+                        val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        DropdownMenuItem(
+                            text = { Text(stringResource(label), color = color) },
+                            leadingIcon = { Icon(icon, null, tint = color) },
+                            onClick = { menu = false; click() },
+                        )
+                    }
+
+                    if (osKind != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onControl() }
+                    item(R.string.view_only, Icons.Outlined.Visibility) { onViewOnly() }
+                    if (osKind.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onTerminal() }
+
+                    if (actions.isNotEmpty()) HorizontalDivider()
+                    for (action in actions) {
+                        val icon = when (action) {
+                            DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                            DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                            DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                        }
+                        item(action.label, icon, action.destructive) { onAction(action) }
+                    }
+
+                    HorizontalDivider()
+                    item(R.string.device_rename, Icons.Outlined.Edit, click = onRename)
+                    item(R.string.account_move_group, Icons.Outlined.Folder, click = onMoveGroup)
+                    item(R.string.copy_code, Icons.Outlined.ContentCopy, click = onCopy)
                     DropdownMenuItem(
                         text = { Text(destructiveLabel, color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(destructiveIcon, null, tint = MaterialTheme.colorScheme.error) },
@@ -1003,18 +1083,23 @@ private fun EmptyDevices(onSignIn: () -> Unit = {}, onGoAssist: () -> Unit = {})
 @Composable
 private fun DeviceRow(
     d: SavedDevice,
+    osKind: OsKind,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
     onClick: () -> Unit,
+    onControl: () -> Unit,
     onViewOnly: () -> Unit,
     onTerminal: () -> Unit,
+    actions: List<DeviceAction>,
+    onAction: (DeviceAction) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val title = d.title().ifBlank { Code.format(d.code) }
     var menu by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
     Card(
@@ -1038,7 +1123,7 @@ private fun DeviceRow(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    d.title().ifBlank { Code.format(d.code) },
+                    title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1062,52 +1147,59 @@ private fun DeviceRow(
                 }
                 waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
                 else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onTerminal),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Outlined.Terminal,
-                                stringResource(R.string.terminal_open),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
+                    if (osKind.canOpenTerminal) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onTerminal),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Outlined.Terminal,
+                                    stringResource(R.string.terminal_open),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                     Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
+                        IconButton(onClick = { menu = true }) {
+                            Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
+                        }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.view_only)) },
-                                leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
-                                onClick = { menu = false; onViewOnly() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.terminal_open)) },
-                                leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
-                                onClick = { menu = false; onTerminal() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.device_rename)) },
-                                leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                                onClick = { menu = false; onRename() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.copy_code)) },
-                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                                onClick = { menu = false; onCopy() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = { menu = false; onDelete() },
-                            )
+                            @Composable
+                            fun item(label: Int, icon: ImageVector, destructive: Boolean = false, click: () -> Unit) {
+                                val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(label), color = color) },
+                                    leadingIcon = { Icon(icon, null, tint = color) },
+                                    onClick = { menu = false; click() },
+                                )
+                            }
+
+                            if (osKind != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onControl() }
+                            item(R.string.view_only, Icons.Outlined.Visibility) { onViewOnly() }
+                            if (osKind.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onTerminal() }
+
+                            if (actions.isNotEmpty()) HorizontalDivider()
+                            for (action in actions) {
+                                val icon = when (action) {
+                                    DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                                    DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                                    DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                                }
+                                item(action.label, icon, action.destructive) { onAction(action) }
+                            }
+
+                            HorizontalDivider()
+                            item(R.string.device_rename, Icons.Outlined.Edit, click = onRename)
+                            item(R.string.copy_code, Icons.Outlined.ContentCopy, click = onCopy)
+                            item(R.string.delete, Icons.Outlined.DeleteOutline, destructive = true, click = onDelete)
                         }
                     }
                 }

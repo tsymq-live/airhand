@@ -6,6 +6,8 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（显示主界面时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Airhand Plus asks System Events to restart or shut down this Mac when requested by a paired controller. 已配对或同账号绑定的控制端请求重启或关机时，Airhand Plus 会交给“系统事件”处理。</string>
 	<!-- 声明支持简体中文与英文，使 macOS 系统自带菜单项（听写、表情与符号、窗口拼贴等）及文件对话框跟随系统语言 -->
 	<key>CFBundleLocalizations</key>
 	<array>

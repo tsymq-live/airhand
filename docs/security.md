@@ -36,6 +36,11 @@ Sessions layer E2EE over relay TLS (`crates/airhand-proto/src/handshake.rs`):
 - Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), restoring monitors/covers; if `lock_on_end` is enabled (off by default) the screen is **locked first**.
 - Windows isolation uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
 
+## Device actions
+
+- From [My devices](android.md#phone-remote) on Android, controllers with a pinned host key can issue one-shot screen lock, restart, shutdown, or Android power-menu requests without opening a terminal. Disabling "Allow remote terminal" does not revoke this permission; use "Forget paired controllers" or unbind/turn off same-account access on the host to revoke it.
+- Each request requires explicit UI confirmation, strictly uses Noise IK (`Pattern::Known` with pinned `host_key` — never anonymous or pairing fallback), verifies handshake confirmation, and rechecks active authorization and incoming policy before running once. No screen capture, input, clipboard, file channel, or arbitrary shell command is started, and view-only sessions cannot upgrade to control.
+
 ## Remote terminal
 
 - Requires the same pairing/same-account authentication as desktop sessions and runs E2EE.

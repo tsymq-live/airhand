@@ -49,6 +49,9 @@ object Messages {
         "peerIncompatible" -> if ((p.peer ?: 0) > (p.ours ?: 0)) R.string.problem_peer_incompatible_update_app
         else R.string.problem_peer_incompatible_update_peer
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
+        "deviceActionUnavailable" -> R.string.device_action_unavailable
+        "deviceActionFailed" -> R.string.device_action_failed
+        "deviceActionUnknown" -> R.string.device_action_unknown
         "remoteControlDisabled" -> R.string.problem_remote_control_disabled
         "doNotDisturb" -> R.string.problem_do_not_disturb
         "hostEnded" -> R.string.problem_host_ended

@@ -242,6 +242,14 @@ fn lock() -> bool {
     if cfg!(test) {
         return true;
     }
+    lock_now()
+}
+
+/// 明确请求锁屏时不依赖“结束远程后锁屏”的偏好。测试不能锁运行测试的电脑。
+pub(super) fn lock_now() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     info!("locking the screen");
     imp::lock()
 }

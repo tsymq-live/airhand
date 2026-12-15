@@ -123,7 +123,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 远程终端
 
-新建连接或设备列表点**终端**即开登录用户 Shell（Windows ConPTY 助手 / macOS & Linux 登录 Shell，可配 `terminal_shell`），不传画面、仅限已配对/同账号授权（托盘可开关**允许远程终端**）。断线保活 30 分钟（缓存 1 MiB）；`Ctrl+C` 复制选区或中断；手机端支持粘滞键栏、触摸滚动、捏合字号与防重绘浮层键盘。
+新建连接或设备列表点**终端**（Android 设备行点 **⋮ 更多 → 打开终端**）即开登录用户 Shell（Windows ConPTY 助手 / macOS & Linux 登录 Shell，可配 `terminal_shell`），不传画面、仅限已配对/同账号授权（托盘可开关**允许远程终端**）。断线保活 30 分钟（缓存 1 MiB）；`Ctrl+C` 复制选区或中断；手机端支持粘滞键栏、触摸滚动、捏合字号与防重绘浮层键盘。
 
 ## 界面语言
 

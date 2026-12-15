@@ -107,6 +107,9 @@ pub enum HostMsg {
         #[n(0)]
         direct: bool,
     },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
     /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
     /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
     #[n(22)]
@@ -116,6 +119,15 @@ pub enum HostMsg {
         #[n(1)]
         failed: bool,
     },
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
 }
 
 impl std::fmt::Debug for HostMsg {
@@ -191,6 +203,7 @@ impl std::fmt::Debug for HostMsg {
                 .debug_struct("MediaPath")
                 .field("direct", direct)
                 .finish(),
+            Self::DeviceAction(s) => f.debug_tuple("DeviceAction").field(s).finish(),
             Self::HostMute { on, failed } => f
                 .debug_struct("HostMute")
                 .field("on", on)
@@ -387,6 +400,7 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::DeviceAction(_)
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
             | HostMsg::Encoder(_)

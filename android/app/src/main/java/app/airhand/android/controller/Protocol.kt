@@ -1,8 +1,11 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.OsKind
+import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
 import app.airhand.android.core.VirtualDisplayConfig
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -86,8 +89,50 @@ object Media {
     }
 }
 
+enum class DeviceAction(val wire: String) {
+    LOCK_SCREEN("lockScreen"), RESTART("restart"), SHUTDOWN("shutdown"), POWER_MENU("powerMenu");
+
+    companion object {
+        fun forHost(os: OsKind): List<DeviceAction> = when (os) {
+            OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX -> listOf(LOCK_SCREEN, RESTART, SHUTDOWN)
+            OsKind.ANDROID -> listOf(LOCK_SCREEN, POWER_MENU)
+            OsKind.IOS, OsKind.UNKNOWN -> emptyList()
+        }
+
+        /** 只有收到明确回执才算提交。断线、旧版被控端不认识请求等情况不能当作成功。 */
+        fun problem(reply: JSONObject?): Problem? {
+            if (reply?.has("err") == true) {
+                val error = Problem.parse(reply.optJSONObject("err"))
+                return when (error.kind) {
+                    "failed", "hostEnded", "hostUnresponsive" -> Problem("deviceActionUnknown")
+                    else -> error
+                }
+            }
+            return when (reply?.optString("ok")) {
+                "accepted" -> null
+                "unavailable" -> Problem("deviceActionUnavailable")
+                "failed" -> Problem("deviceActionFailed")
+                else -> Problem("deviceActionUnknown")
+            }
+        }
+    }
+}
+
 object Commands {
     private fun cmd(name: String, sid: Int): JSONObject = JSONObject().put("cmd", name).put("sid", sid)
+
+    fun deviceAction(code: String, hostKey: String?, resume: String?, action: DeviceAction): JSONObject {
+        require(!hostKey.isNullOrBlank())
+        return JSONObject()
+            .put("cmd", "deviceAction")
+            .put("code", code)
+            .put("hostKey", hostKey)
+            .put("resume", Resume.toJson(resume))
+            .put("action", action.wire)
+    }
+
+    fun deviceAction(device: SavedDevice, action: DeviceAction): JSONObject =
+        deviceAction(device.code, device.hostKey, device.resume, action)
 
     fun connect(
         code: String,

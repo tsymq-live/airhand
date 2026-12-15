@@ -6,6 +6,8 @@ use airhand_link::controller::{Command, ConnectOptions, ControllerService, Front
 use airhand_link::net::{Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::signal::ResumeToken;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -129,6 +131,13 @@ pub enum Cmd {
         code: String,
         #[serde(flatten)]
         opts: ConnectOptions,
+    },
+    /// 已保存或同账号绑定设备的一次性请求。必须指定对方公钥，不能在这里配对。
+    DeviceAction {
+        code: String,
+        host_key: String,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
     },
     RemoteFiles { sid: u32, clip: u32 },
     #[serde(untagged)]
@@ -260,6 +269,18 @@ impl Ctl {
                 Ok(())
             }
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::DeviceAction {
+                code,
+                host_key,
+                resume,
+                action,
+            } => {
+                return match rt().block_on(self.svc.device_action(&code, &host_key, resume, action))
+                {
+                    Ok(status) => json!({ "ok": status }).to_string(),
+                    Err(p) => err(p),
+                };
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -345,6 +366,26 @@ mod tests {
         assert!(opts.audio && opts.resume.is_some_and(|r| r[15] == 16));
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+    }
+
+    #[test]
+    fn device_actions_are_typed_and_require_a_host_key() {
+        let mut cmd = json!({
+            "cmd": "deviceAction", "code": "123456", "hostKey": "ab".repeat(32), "action": "lockScreen",
+        });
+        assert!(matches!(
+            serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::DeviceAction {
+                action: DeviceAction::LockScreen,
+                resume: None,
+                ..
+            }
+        ));
+        cmd["action"] = json!("unknown");
+        assert!(serde_json::from_value::<Cmd>(cmd.clone()).is_err());
+        cmd["action"] = json!("shutdown");
+        cmd["hostKey"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
     }
 
     #[test]

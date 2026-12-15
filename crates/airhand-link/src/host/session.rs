@@ -325,16 +325,18 @@ impl<A: Platform, B: Platform> Platform for Either<A, B> {
     }
 }
 
-pub async fn serve<P, F>(
+pub async fn serve<P, F, A>(
     inc: Incoming,
     gate: &dyn Gate,
     video_queue: usize,
     audio_queue: usize,
+    on_action: impl FnOnce(&Admitted, airhand_proto::handshake::DeviceAction) -> A,
     platform: F,
 ) -> Result<()>
 where
     P: Platform,
     F: FnOnce(&Admitted, Senders) -> P,
+    A: Future<Output = airhand_proto::session::DeviceActionStatus> + Send,
 {
     let session_id = inc.session_id;
     let mut kick = inc.kick.clone();
@@ -349,6 +351,34 @@ where
         Admission::Known => info!(session_id, "a known controller connected"),
         Admission::SameAccount => info!(session_id, "a same-account controller connected"),
         Admission::Paired => {}
+    }
+    if let SessionMode::DeviceAction(action) = admitted.mode {
+        // IK 的第一条消息可被重放：必须先解开本次握手的确认，再检查本机策略、断开或授权撤销状态。
+        // 不启动采集、终端或输入处理，也不接收第二个操作。
+        let reply = tokio::select! {
+            biased;
+            _ = kick.changed() => HostMsg::Bye(*kick.borrow()),
+            () = tokio::time::sleep(CONFIRM_TIMEOUT) => bail!("unconfirmed device action"),
+            confirmed = io.incoming.confirmation() => {
+                confirmed?;
+                let still_authorized = match admitted.admission {
+                    Admission::Known => gate.is_known(&admitted.key),
+                    Admission::SameAccount => gate.allows_same_account(),
+                    Admission::Paired => false,
+                };
+                if kick.has_changed().unwrap_or(true)
+                    || gate.incoming_policy() != crate::host::IncomingPolicy::Allow
+                    || !still_authorized
+                {
+                    HostMsg::Bye(ByeReason::Kicked)
+                } else {
+                    info!(session_id, ?action, "confirmed device action");
+                    HostMsg::DeviceAction(on_action(&admitted, action).await)
+                }
+            }
+        };
+        io.out.send(&reply)?;
+        return io.close(session_id, Ok(())).await;
     }
     let out = io.out.clone();
     let started = io.started();
@@ -930,5 +960,101 @@ mod tests {
         let dbg = format!("{:?}", Request::UnlockPin("135790".into()));
         assert!(!dbg.contains("135790"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn device_action_runs_once_only_after_confirmation_and_never_starts_a_desktop() {
+        use crate::controller::{FromHost, establish};
+        use crate::lanes::{Router, open_lane};
+        use crate::secure::{Identity, InitiatorParams, controller_intro, initiate};
+        use airhand_proto::SessionLane;
+        use airhand_proto::handshake::{DeviceAction, PublicKey};
+
+        struct Paired(Identity, PublicKey);
+        impl Gate for Paired {
+            fn identity(&self) -> Identity {
+                self.0.clone()
+            }
+            fn is_known(&self, key: &PublicKey) -> bool {
+                *key == self.1
+            }
+        }
+
+        let me = Identity::generate();
+        let gate = Paired(Identity::generate(), *me.public());
+        let mut intro =
+            controller_intro("phone", "Android", Default::default(), false, vec![], false);
+        intro.mode = SessionMode::DeviceAction(DeviceAction::Shutdown);
+        let (initiator, init) = initiate(InitiatorParams {
+            code: 123456,
+            me: &me,
+            host_key: Some(*gate.0.public()),
+            pairing: None,
+            intro: &intro,
+        })
+        .unwrap();
+        let (client, host) = crate::tests::quic_pair().await;
+        let (client_router, _c) = Router::start(&client);
+        let (router, _h) = Router::start(&host);
+        let (kick, _) = watch::channel(ByeReason::Kicked);
+        let dummy_ep =
+            quinn::Endpoint::client(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let incoming = |session_id| Incoming {
+            conn: host.clone(),
+            router: router.clone(),
+            session_id,
+            init: init.clone(),
+            code: 123456,
+            peer: airhand_proto::signal::Peer {
+                name: "phone".into(),
+                ip: "127.0.0.1".parse().unwrap(),
+            },
+            kick: kick.subscribe(),
+            direct: None,
+            file_limit: None,
+            same_account: false,
+            endpoint: dummy_ep.clone(),
+            relays: Vec::new(),
+            debug: crate::host::HostDebugSlot::default(),
+        };
+        let mut calls = Vec::new();
+        let handle = |_: &Admitted, action| {
+            calls.push(action);
+            std::future::ready(airhand_proto::session::DeviceActionStatus::Accepted)
+        };
+        let desktop = |_: &Admitted, _: Senders| -> Fake { panic!("started a desktop") };
+        let controller = async {
+            let mut link = establish(&client_router, &client, 1, initiator)
+                .await
+                .unwrap();
+            assert!(matches!(
+                link.receiver.recv().await.unwrap(),
+                FromHost::Control(HostMsg::DeviceAction(
+                    airhand_proto::session::DeviceActionStatus::Accepted
+                ))
+            ));
+        };
+        let (result, ()) = tokio::join!(
+            serve(incoming(1), &gate, 1, 1, handle, desktop),
+            controller
+        );
+        result.unwrap();
+
+        // 重放相同的握手首包，但拿不出本次的确认。不得再次执行。
+        let mut stream = open_lane(&client, 2, SessionLane::Control).await.unwrap();
+        stream.write_all(&framing::frame(&[0; 40])).await.unwrap();
+        assert!(
+            serve(
+                incoming(2),
+                &gate,
+                1,
+                1,
+                |_, _| std::future::ready(airhand_proto::session::DeviceActionStatus::Accepted),
+                desktop
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(calls, [DeviceAction::Shutdown]);
     }
 }

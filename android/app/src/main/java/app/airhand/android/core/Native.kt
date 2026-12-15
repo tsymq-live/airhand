@@ -15,6 +15,7 @@ object Native {
     @JvmStatic external fun ctlStart(configJson: String): Long
     @JvmStatic external fun ctlStop(handle: Long)
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
+    /** `connect` 与 `deviceAction` 会阻塞到有结果，请在后台线程调用。 */
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
     /** 返回值与 video 是同一个数组时，是写入其中的视频包，实际长度在 videoSize[0]；否则按返回数组的长度读取。 */
     @JvmStatic external fun ctlPollSession(

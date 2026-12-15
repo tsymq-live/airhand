@@ -206,6 +206,10 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         &*gate,
         VIDEO_QUEUE,
         audio::QUEUE,
+        |admitted, action| {
+            gate.admitted(session_id, ip, admitted);
+            super::device_action::run(action)
+        },
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
             if admitted.mode == airhand_proto::handshake::SessionMode::Terminal {

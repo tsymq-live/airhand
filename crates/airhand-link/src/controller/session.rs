@@ -833,6 +833,8 @@ pub(super) async fn run(
                     }
                 }
                 HostMsg::Files(None) => {}
+                // 只有独立的设备操作会话才接收结果，普通会话不处理。
+                HostMsg::DeviceAction(_) => {}
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(
